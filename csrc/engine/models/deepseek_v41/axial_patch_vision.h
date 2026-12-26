@@ -22,9 +22,7 @@ struct Config {
     double rms_eps = 1e-6;
 
     void validate() const;
-    std::int64_t patch_width() const noexcept {
-        return 3 * patch_size * patch_size;
-    }
+    std::int64_t patch_width() const noexcept { return 3 * patch_size * patch_size; }
     std::int64_t head_dim() const noexcept { return hidden / heads; }
 };
 
@@ -32,9 +30,7 @@ struct AlignedGrid {
     std::int32_t height = 0;
     std::int32_t width = 0;
 
-    std::int64_t count() const noexcept {
-        return static_cast<std::int64_t>(height) * width;
-    }
+    std::int64_t count() const noexcept { return static_cast<std::int64_t>(height) * width; }
 };
 
 // ceil(vit/ratio) in both axes, matching spatial aligner output rows.
@@ -50,15 +46,7 @@ std::vector<std::int64_t> span_token_types(int llm_height, int llm_width);
 // Validates one image span against its prompt positions, preprocessed ViT grid
 // and the declared aligner grid. Inconsistent placeholder layouts must fail
 // instead of shifting image rows into unrelated text tokens.
-void validate_span(
-    int begin,
-    int end,
-    int vit_height,
-    int vit_width,
-    int llm_height,
-    int llm_width,
-    int prompt_tokens,
-    int downsample_ratio,
-    const std::vector<std::int64_t>& token_types);
+void validate_span(int begin, int end, int vit_height, int vit_width, int llm_height, int llm_width, int prompt_tokens,
+                   int downsample_ratio, const std::vector<std::int64_t>& token_types);
 
 } // namespace tyloi::models::axial_patch_vision

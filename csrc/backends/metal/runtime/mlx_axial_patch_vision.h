@@ -27,30 +27,23 @@ struct MlxAxialPatchVisionConfig {
 };
 
 class MlxAxialPatchVisionTower {
-public:
-    static MlxAxialPatchVisionTower load(
-        const MfqContainer& model,
-        const MlxAxialPatchVisionConfig& config);
+  public:
+    static MlxAxialPatchVisionTower load(const MfqContainer& model, const MlxAxialPatchVisionConfig& config);
 
     MlxAxialPatchVisionTower(MlxAxialPatchVisionTower&&) noexcept;
-    MlxAxialPatchVisionTower& operator=(
-        MlxAxialPatchVisionTower&&) noexcept;
+    MlxAxialPatchVisionTower& operator=(MlxAxialPatchVisionTower&&) noexcept;
     ~MlxAxialPatchVisionTower();
 
     MlxAxialPatchVisionTower(const MlxAxialPatchVisionTower&) = delete;
-    MlxAxialPatchVisionTower& operator=(
-        const MlxAxialPatchVisionTower&) = delete;
+    MlxAxialPatchVisionTower& operator=(const MlxAxialPatchVisionTower&) = delete;
 
     // patches accepts [H*W,3,P,P] or [H*W,3*P*P]. The output is the
     // row-major, ceil(H/R)*ceil(W/R) aligned LLM embedding grid.
-    mlx::core::array encode(
-        const mlx::core::array& patches,
-        int height,
-        int width) const;
+    mlx::core::array encode(const mlx::core::array& patches, int height, int width) const;
 
     const MlxAxialPatchVisionConfig& config() const noexcept;
 
-private:
+  private:
     struct Impl;
     explicit MlxAxialPatchVisionTower(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;

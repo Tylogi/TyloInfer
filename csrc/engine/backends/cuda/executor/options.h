@@ -42,7 +42,7 @@ bool gdn_independent_batch_trace();
 bool batch_packed_prefill();
 int batch_packed_prefill_token_budget();
 bool nint_compressed_decode_batch();
-bool nint_compressed_large_batch(bool vocabulary=false);
+bool nint_compressed_large_batch(bool vocabulary = false);
 bool nint_large_output_tiling();
 int continuous_batch_kv_initial_capacity();
 std::size_t workspace_reserve_bytes();
@@ -133,12 +133,13 @@ std::optional<bool> mtp_predictor_graph();
 std::optional<std::int64_t> mtp_attention_window();
 // Freeze the residency decision across graph admission and recording.
 class VerificationFfnScope {
-public:
+  public:
     explicit VerificationFfnScope(bool resident) noexcept;
     ~VerificationFfnScope();
     VerificationFfnScope(const VerificationFfnScope&) = delete;
     VerificationFfnScope& operator=(const VerificationFfnScope&) = delete;
-private:
+
+  private:
     bool previous_;
 };
 std::int64_t continuous_ffn_tile();

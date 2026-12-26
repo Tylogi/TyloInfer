@@ -15,7 +15,8 @@
 namespace tyloi::models::qwen4 {
 
 std::string State::session_cache_key() const {
-    if (!model_.device.is_metal()) return {};
+    if (!model_.device.is_metal())
+        return {};
     return model_.activation_type == kBFloat16 ? "metal-qwen4-bf16" : "metal-qwen4-fp16";
 }
 

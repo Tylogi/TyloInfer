@@ -10,22 +10,25 @@ std::vector<std::int64_t> shape(const MfqContainer& source, const std::string& n
     return source.tensor_shape(name);
 }
 void prepared(const MfqContainer& source, const std::string& name) { source.record_prepared(name); }
-std::optional<Projection::Rotation> rotation(const MfqContainer&, const nlohmann::json& layouts, const std::string& name) {
-    if (!layouts.contains(name)) return std::nullopt;
+std::optional<Projection::Rotation> rotation(const MfqContainer&, const nlohmann::json& layouts,
+                                             const std::string& name) {
+    if (!layouts.contains(name))
+        return std::nullopt;
     const auto& entry = layouts.at(name);
-    return Projection::Rotation{entry.at("block_size").get<std::int64_t>(), entry.at("signs").get<std::vector<float>>()};
+    return Projection::Rotation{entry.at("block_size").get<std::int64_t>(),
+                                entry.at("signs").get<std::vector<float>>()};
 }
 bool normalized_rotations(const MfqContainer&) { return false; }
 } // namespace gguf_cache_detail
 
-MlxGgufExpertCache::Plan MlxGgufExpertCache::plan_legacy(
-        const MfqContainer& model, const std::vector<std::string>& prefixes) {
+MlxGgufExpertCache::Plan MlxGgufExpertCache::plan_legacy(const MfqContainer& model,
+                                                         const std::vector<std::string>& prefixes) {
     auto description = gguf_cache_detail::describe(model, prefixes);
     auto segments = MlxExpertSegmentCache::plan_legacy(model, std::move(description.segments));
     segments.reserve_metadata(gguf_cache_detail::metadata_reservation(description.layers));
     return Plan(std::make_unique<Plan::Impl>(std::move(description.layers), std::move(segments)));
 }
-MlxGgufExpertCache::MlxGgufExpertCache(const MfqContainer& model,
-        const std::vector<std::string>& prefixes, std::size_t budget, int workers)
+MlxGgufExpertCache::MlxGgufExpertCache(const MfqContainer& model, const std::vector<std::string>& prefixes,
+                                       std::size_t budget, int workers)
     : MlxGgufExpertCache(plan_legacy(model, prefixes), budget, workers) {}
 } // namespace tyloi::metal

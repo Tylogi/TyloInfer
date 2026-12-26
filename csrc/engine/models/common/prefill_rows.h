@@ -9,8 +9,8 @@
 
 namespace tyloi::models {
 
-inline AttentionStep prefill_row_step(const AttentionStep& step, std::int64_t first,
-        std::int64_t last, std::int64_t complete_kv_length = 0) {
+inline AttentionStep prefill_row_step(const AttentionStep& step, std::int64_t first, std::int64_t last,
+                                      std::int64_t complete_kv_length = 0) {
     auto result = step;
     result.positions = ops::contiguous(ops::slice(step.positions, -1, first, last));
     if (step.cache_positions)
@@ -21,17 +21,18 @@ inline AttentionStep prefill_row_step(const AttentionStep& step, std::int64_t fi
 }
 
 // Keep the input and output rows while releasing each tile's intermediates.
-template<class Function>
-Tensor map_prefill_rows(const Tensor& input, std::int64_t compute, Function&& transform) {
+template <class Function> Tensor map_prefill_rows(const Tensor& input, std::int64_t compute, Function&& transform) {
     const auto tokens = input.size(1);
-    if (compute <= 0) throw std::invalid_argument("prefill compute tile must be positive");
+    if (compute <= 0)
+        throw std::invalid_argument("prefill compute tile must be positive");
     Tensor output;
     for (std::int64_t first = 0; first < tokens; first += compute) {
         const auto last = std::min(first + compute, tokens);
         auto part = transform(ops::contiguous(ops::slice(input, 1, first, last)), first, last);
         if (!output) {
             std::vector<std::int64_t> full(part.dim());
-            for (std::int64_t dim = 0; dim < part.dim(); ++dim) full[dim] = part.size(dim);
+            for (std::int64_t dim = 0; dim < part.dim(); ++dim)
+                full[dim] = part.size(dim);
             full.at(1) = tokens;
             output = ops::empty(full, part.options());
         }
@@ -40,10 +41,10 @@ Tensor map_prefill_rows(const Tensor& input, std::int64_t compute, Function&& tr
     return output;
 }
 
-inline std::size_t prefill_retained_rows_bytes(std::int64_t tokens, std::int64_t width,
-        std::size_t element_bytes, std::size_t buffers = 2) {
+inline std::size_t prefill_retained_rows_bytes(std::int64_t tokens, std::int64_t width, std::size_t element_bytes,
+                                               std::size_t buffers = 2) {
     return engine::prefill_budget_mul(engine::prefill_budget_mul(tokens, width),
-        engine::prefill_budget_mul(element_bytes, buffers));
+                                      engine::prefill_budget_mul(element_bytes, buffers));
 }
 
 } // namespace tyloi::models

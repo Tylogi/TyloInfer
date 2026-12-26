@@ -60,10 +60,7 @@ struct MlxSsdExpertCacheStats {
     std::uint64_t prefill_read_batches = 0;
 
     double hit_rate() const noexcept {
-        return requests == 0
-            ? 0.0
-            : static_cast<double>(hits) /
-                static_cast<double>(requests);
+        return requests == 0 ? 0.0 : static_cast<double>(hits) / static_cast<double>(requests);
     }
 };
 
@@ -79,20 +76,18 @@ struct MlxSsdExpertRouteTransactionResult {
 };
 
 class MlxSsdPrefetchedExpertLayer {
-public:
+  public:
     MlxSsdPrefetchedExpertLayer(MlxSsdPrefetchedExpertLayer&&) noexcept = default;
     MlxSsdPrefetchedExpertLayer& operator=(MlxSsdPrefetchedExpertLayer&&) noexcept = default;
     ~MlxSsdPrefetchedExpertLayer() = default;
 
-    MlxSsdPrefetchedExpertLayer(
-        const MlxSsdPrefetchedExpertLayer&) = delete;
-    MlxSsdPrefetchedExpertLayer& operator=(
-        const MlxSsdPrefetchedExpertLayer&) = delete;
+    MlxSsdPrefetchedExpertLayer(const MlxSsdPrefetchedExpertLayer&) = delete;
+    MlxSsdPrefetchedExpertLayer& operator=(const MlxSsdPrefetchedExpertLayer&) = delete;
 
     const MlxSsdExpertWeights& wait();
     std::size_t layer() const noexcept;
 
-private:
+  private:
     struct Impl;
     explicit MlxSsdPrefetchedExpertLayer(std::unique_ptr<Impl> impl);
     std::shared_ptr<Impl> impl_;
@@ -101,7 +96,7 @@ private:
 };
 
 class MlxSsdPreparedExperts {
-public:
+  public:
     MlxSsdPreparedExperts(MlxSsdPreparedExperts&&) noexcept;
     MlxSsdPreparedExperts& operator=(MlxSsdPreparedExperts&&) noexcept;
     ~MlxSsdPreparedExperts();
@@ -112,11 +107,9 @@ public:
     const MlxSsdExpertWeights& weights() const noexcept;
     std::span<const std::int32_t> slot_for_expert() const noexcept;
 
-private:
-    MlxSsdPreparedExperts(
-        MlxSsdExpertWeights weights,
-        std::vector<std::int32_t> slot_for_expert,
-        std::function<void()> release);
+  private:
+    MlxSsdPreparedExperts(MlxSsdExpertWeights weights, std::vector<std::int32_t> slot_for_expert,
+                          std::function<void()> release);
 
     std::unique_ptr<MlxSsdExpertWeights> weights_;
     std::vector<std::int32_t> slot_for_expert_;
@@ -129,7 +122,7 @@ private:
 // global-expert to arena-slot mapping; model code consumes only the remapped
 // IDs and the common routed projections.
 class MlxSsdPreparedRoutes {
-public:
+  public:
     MlxSsdPreparedRoutes(MlxSsdPreparedRoutes&&) noexcept;
     MlxSsdPreparedRoutes& operator=(MlxSsdPreparedRoutes&&) noexcept;
     ~MlxSsdPreparedRoutes();
@@ -140,10 +133,8 @@ public:
     const MlxSsdExpertWeights& weights() const noexcept;
     const mlx::core::array& expert_ids() const noexcept;
 
-private:
-    MlxSsdPreparedRoutes(
-        MlxSsdPreparedExperts experts,
-        mlx::core::array expert_ids);
+  private:
+    MlxSsdPreparedRoutes(MlxSsdPreparedExperts experts, mlx::core::array expert_ids);
 
     MlxSsdPreparedExperts experts_;
     mlx::core::array expert_ids_;
@@ -157,15 +148,13 @@ private:
 // slot -1, which routed Metal kernels treat as a zero-output route. Call
 // finish() only after all arrays using the page table have been evaluated.
 class MlxSsdExpertPageTableSnapshot {
-public:
+  public:
     MlxSsdExpertPageTableSnapshot(MlxSsdExpertPageTableSnapshot&&) noexcept = default;
     MlxSsdExpertPageTableSnapshot& operator=(MlxSsdExpertPageTableSnapshot&&) noexcept = default;
     ~MlxSsdExpertPageTableSnapshot() = default;
 
-    MlxSsdExpertPageTableSnapshot(
-        const MlxSsdExpertPageTableSnapshot&) = delete;
-    MlxSsdExpertPageTableSnapshot& operator=(
-        const MlxSsdExpertPageTableSnapshot&) = delete;
+    MlxSsdExpertPageTableSnapshot(const MlxSsdExpertPageTableSnapshot&) = delete;
+    MlxSsdExpertPageTableSnapshot& operator=(const MlxSsdExpertPageTableSnapshot&) = delete;
 
     const MlxSsdExpertWeights& weights() const noexcept;
     const mlx::core::array& slot_ids() const noexcept;
@@ -173,23 +162,14 @@ public:
     const mlx::core::array& readiness() const noexcept;
     std::span<const std::int32_t> slot_for_expert() const noexcept;
 
-    void finish(
-        std::span<const std::int32_t> active_experts,
-        bool all_hit,
-        double eval_seconds,
-        double host_seconds);
-    void defer_finish(
-        std::span<const std::int32_t> active_experts,
-        double eval_seconds,
-        double host_seconds);
+    void finish(std::span<const std::int32_t> active_experts, bool all_hit, double eval_seconds, double host_seconds);
+    void defer_finish(std::span<const std::int32_t> active_experts, double eval_seconds, double host_seconds);
     void defer_transaction(const mlx::core::array& packed_expert_ids);
-    void defer_transaction_global(
-        const mlx::core::array& global_expert_ids);
+    void defer_transaction_global(const mlx::core::array& global_expert_ids);
 
-private:
+  private:
     struct Impl;
-    explicit MlxSsdExpertPageTableSnapshot(
-        std::unique_ptr<Impl> impl);
+    explicit MlxSsdExpertPageTableSnapshot(std::unique_ptr<Impl> impl);
     std::shared_ptr<Impl> impl_;
 
     friend class MlxMoeSsdExpertCache;
@@ -205,51 +185,33 @@ private:
 class MfqContainer;
 
 class MlxMoeSsdExpertCache {
-public:
-    MlxMoeSsdExpertCache(
-        const MfqContainer& model,
-        std::vector<std::string> layer_prefixes,
-        std::size_t hidden_size,
-        std::size_t intermediate_size,
-        std::vector<std::size_t> experts_per_layer,
-        std::size_t cache_bytes,
-        std::size_t io_workers = 8,
-        bool prefill_overlap = false);
-    MlxMoeSsdExpertCache(
-        const MfqContainer& model,
-        std::vector<std::string> layer_prefixes,
-        std::size_t hidden_size,
-        std::size_t intermediate_size,
-        std::size_t num_experts,
-        std::size_t cache_bytes,
-        std::size_t io_workers = 8,
-        bool prefill_overlap = false);
+  public:
+    MlxMoeSsdExpertCache(const MfqContainer& model, std::vector<std::string> layer_prefixes, std::size_t hidden_size,
+                         std::size_t intermediate_size, std::vector<std::size_t> experts_per_layer,
+                         std::size_t cache_bytes, std::size_t io_workers = 8, bool prefill_overlap = false);
+    MlxMoeSsdExpertCache(const MfqContainer& model, std::vector<std::string> layer_prefixes, std::size_t hidden_size,
+                         std::size_t intermediate_size, std::size_t num_experts, std::size_t cache_bytes,
+                         std::size_t io_workers = 8, bool prefill_overlap = false);
     virtual ~MlxMoeSsdExpertCache();
 
     MlxMoeSsdExpertCache(const MlxMoeSsdExpertCache&) = delete;
     MlxMoeSsdExpertCache& operator=(const MlxMoeSsdExpertCache&) = delete;
 
-    virtual MlxSsdPreparedExperts prepare(
-        std::size_t layer,
-        std::span<const std::int32_t> active_experts,
-        std::function<void(
-            const MlxSsdExpertWeights&,
-            std::span<const std::int32_t> ready_experts,
-            std::span<const std::int32_t> slot_for_expert)> overlap = {},
-        std::function<void(
-            const MlxSsdExpertWeights&,
-            std::span<const std::int32_t> pending_experts,
-            std::span<const std::int32_t> slot_for_expert)> gate_up_ready = {});
+    virtual MlxSsdPreparedExperts
+    prepare(std::size_t layer, std::span<const std::int32_t> active_experts,
+            std::function<void(const MlxSsdExpertWeights&, std::span<const std::int32_t> ready_experts,
+                               std::span<const std::int32_t> slot_for_expert)>
+                overlap = {},
+            std::function<void(const MlxSsdExpertWeights&, std::span<const std::int32_t> pending_experts,
+                               std::span<const std::int32_t> slot_for_expert)>
+                gate_up_ready = {});
 
-    virtual MlxSsdPreparedRoutes prepare_routes(
-        std::size_t layer,
-        const mlx::core::array& expert_ids);
+    virtual MlxSsdPreparedRoutes prepare_routes(std::size_t layer, const mlx::core::array& expert_ids);
 
     // Freeze the current resident mapping for a layer and expose it as device
     // arrays. This is the decode fast path: routing IDs can be remapped to
     // arena slots without a host synchronization before routed MoE execution.
-    virtual MlxSsdExpertPageTableSnapshot snapshot_page_table(
-        std::size_t layer);
+    virtual MlxSsdExpertPageTableSnapshot snapshot_page_table(std::size_t layer);
 
     // A decode route transaction keeps all page-table generations frozen
     // while one complete lazy token graph runs. Packed route IDs are checked
@@ -274,10 +236,7 @@ public:
     virtual bool prefill_overlap_enabled() const noexcept;
     virtual MlxSsdExpertCacheStats stats() const;
 
-    virtual void record_route_timing(
-        double sync_seconds,
-        double sync_cpu_seconds,
-        double host_seconds) noexcept;
+    virtual void record_route_timing(double sync_seconds, double sync_cpu_seconds, double host_seconds) noexcept;
     virtual void reset_stats();
     virtual void prewarm_metal();
     // Release slots retained for a lazy Metal graph after that graph has
@@ -285,7 +244,7 @@ public:
     virtual void release_deferred();
     virtual void clear();
 
-private:
+  private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
 

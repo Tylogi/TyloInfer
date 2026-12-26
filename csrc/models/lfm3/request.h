@@ -27,13 +27,13 @@ struct Request {
             document.value("warmup", 0),
         };
         const auto count = request.tokens.size();
-        if (count == 0 || count > std::size_t(config.context) || count != request.groups.size()
-                || request.state_tokens < 0 || std::size_t(request.state_tokens) >= count
-                || request.slots.empty() || request.candidates.empty())
+        if (count == 0 || count > std::size_t(config.context) || count != request.groups.size() ||
+            request.state_tokens < 0 || std::size_t(request.state_tokens) >= count || request.slots.empty() ||
+            request.candidates.empty())
             throw std::invalid_argument("invalid native d1 input geometry");
         for (std::size_t i = 0; i < count; ++i) {
-            if (request.tokens[i] < 0 || request.tokens[i] >= config.vocabulary
-                    || (i >= std::size_t(request.state_tokens) && request.groups[i] <= 0))
+            if (request.tokens[i] < 0 || request.tokens[i] >= config.vocabulary ||
+                (i >= std::size_t(request.state_tokens) && request.groups[i] <= 0))
                 throw std::invalid_argument("invalid native d1 token/group");
         }
         for (int slot : request.slots)

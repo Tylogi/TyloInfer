@@ -47,23 +47,20 @@ struct Mamba2MixerBlock final : Block {
     bool supports_speculation() const noexcept override { return true; }
     std::vector<mfq_tensor_backend::Tensor*> graph_warmup_state() override {
         TYLOINFER_RUNTIME_CHECK(!mixer.speculative_pending && mixer.defined(),
-                          "decode warmup requires confirmed mamba state");
+                                "decode warmup requires confirmed mamba state");
         return {&mixer.convolution, &mixer.recurrent};
     }
     void reset(int64_t batch) override {
         clear_speculative();
         mixer.reset(batch);
     }
-    mfq_tensor_backend::Tensor forward(
-        CudaExecutionContext& execution, mfq_tensor_backend::Tensor x,
-        mfq_tensor_backend::Tensor positions, int64_t cache_position,
-        const MfqOptional<mfq_tensor_backend::Tensor>& sequence_lengths, const RopeCache& rope,
-        const MfqOptional<mfq_tensor_backend::Tensor>& cache_positions = mfq_nullopt,
-        const MfqOptional<mfq_tensor_backend::Tensor>& attention_mask = mfq_nullopt) override;
-    mfq_tensor_backend::Tensor forward_context(CudaExecutionContext& execution,
-                                               mfq_tensor_backend::Tensor x,
-                                               const Block::Context& context,
-                                               const RopeCache& rope) override;
+    mfq_tensor_backend::Tensor
+    forward(CudaExecutionContext& execution, mfq_tensor_backend::Tensor x, mfq_tensor_backend::Tensor positions,
+            int64_t cache_position, const MfqOptional<mfq_tensor_backend::Tensor>& sequence_lengths,
+            const RopeCache& rope, const MfqOptional<mfq_tensor_backend::Tensor>& cache_positions = mfq_nullopt,
+            const MfqOptional<mfq_tensor_backend::Tensor>& attention_mask = mfq_nullopt) override;
+    mfq_tensor_backend::Tensor forward_context(CudaExecutionContext& execution, mfq_tensor_backend::Tensor x,
+                                               const Block::Context& context, const RopeCache& rope) override;
     void commit_speculative() noexcept override { clear_speculative(); }
     void rollback_speculative(int64_t keep_position) override;
 
@@ -82,20 +79,17 @@ struct MoeMixerBlock final : Block {
 
     bool supports_speculation() const noexcept override { return true; }
     void reset(int64_t) override {}
-    mfq_tensor_backend::Tensor forward(
-        CudaExecutionContext& execution, mfq_tensor_backend::Tensor x,
-        mfq_tensor_backend::Tensor positions, int64_t cache_position,
-        const MfqOptional<mfq_tensor_backend::Tensor>& sequence_lengths, const RopeCache& rope,
-        const MfqOptional<mfq_tensor_backend::Tensor>& cache_positions = mfq_nullopt,
-        const MfqOptional<mfq_tensor_backend::Tensor>& attention_mask = mfq_nullopt) override;
+    mfq_tensor_backend::Tensor
+    forward(CudaExecutionContext& execution, mfq_tensor_backend::Tensor x, mfq_tensor_backend::Tensor positions,
+            int64_t cache_position, const MfqOptional<mfq_tensor_backend::Tensor>& sequence_lengths,
+            const RopeCache& rope, const MfqOptional<mfq_tensor_backend::Tensor>& cache_positions = mfq_nullopt,
+            const MfqOptional<mfq_tensor_backend::Tensor>& attention_mask = mfq_nullopt) override;
 };
 
 // NoPE attention mixer: the shared full-attention block without its FFN tail.
 struct AttentionMixerBlock final : FullBlock {
-    mfq_tensor_backend::Tensor forward_ffn(CudaExecutionContext& execution,
-                                           mfq_tensor_backend::Tensor residual,
-                                           mfq_tensor_backend::Tensor attention_output,
-                                           int64_t batch, int64_t tokens,
+    mfq_tensor_backend::Tensor forward_ffn(CudaExecutionContext& execution, mfq_tensor_backend::Tensor residual,
+                                           mfq_tensor_backend::Tensor attention_output, int64_t batch, int64_t tokens,
                                            int64_t hidden) override;
 };
 

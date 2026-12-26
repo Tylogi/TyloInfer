@@ -12,8 +12,8 @@ int main() {
 
     std::array<std::uint16_t, 24> storage{};
     const std::array<std::int64_t, 3> shape = {2, 3, 4};
-    const auto source = tyloi::make_contiguous_view(
-        storage.data(), shape, ScalarType::float16, Device{DeviceType::cuda, 1});
+    const auto source =
+        tyloi::make_contiguous_view(storage.data(), shape, ScalarType::float16, Device{DeviceType::cuda, 1});
     assert(source.defined());
     assert(source.rank == 3);
     assert(source.size(-1) == 4);

@@ -12,14 +12,20 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi::engine { class Budget; struct KvLoadOptions; }
-namespace tyloi::ops { struct KvGatherWorkspace; }
-namespace tyloi::state { struct KvPrecisionPolicy; }
+namespace tyloi::engine {
+class Budget;
+struct KvLoadOptions;
+} // namespace tyloi::engine
+namespace tyloi::ops {
+struct KvGatherWorkspace;
+}
+namespace tyloi::state {
+struct KvPrecisionPolicy;
+}
 namespace tyloi::cuda {
 
 engine::KvOptions kv_memory_options(const state::KvPrecisionPolicy* precision = nullptr);
-void configure_qsa_kv_memory(engine::KvOptions&, const engine::KvLoadOptions&,
-    bool supported_layout, bool packed_kv);
+void configure_qsa_kv_memory(engine::KvOptions&, const engine::KvLoadOptions&, bool supported_layout, bool packed_kv);
 std::string qsa_session_key(const engine::KvOptions&);
 class QsaTqCache;
 class QsaRamCache;
@@ -64,24 +70,24 @@ struct KvMemoryAllocation {
     std::size_t growth_bytes(std::int64_t tokens) const;
     void ensure(std::int64_t tokens);
 
-private:
+  private:
     struct Virtual;
     std::shared_ptr<Virtual> virtual_keys_, virtual_values_;
     std::shared_ptr<tyloi::ops::KvGatherWorkspace> graph_gather_;
     std::vector<weights::KvRegion> expert_regions_;
     std::size_t initial_bytes() const;
-    void materialize(const engine::KvOptions&, const engine::KvPlacement&,
-        std::shared_ptr<state::KvOffloadStore>, weights::Cache* lending);
+    void materialize(const engine::KvOptions&, const engine::KvPlacement&, std::shared_ptr<state::KvOffloadStore>,
+                     weights::Cache* lending);
     friend class KvMemoryManager;
 };
 
 // Root-owned registration and storage; forked executors borrow this manager.
 class KvMemoryManager {
-public:
+  public:
     explicit KvMemoryManager(engine::KvOptions options = kv_memory_options());
-    std::shared_ptr<KvMemoryAllocation> add(std::int64_t maximum, std::int64_t heads,
-        std::int64_t key_width, std::int64_t value_width, std::int64_t index_width,
-        std::int64_t pool, const TensorOptions& options, std::int64_t selected_columns = 0);
+    std::shared_ptr<KvMemoryAllocation> add(std::int64_t maximum, std::int64_t heads, std::int64_t key_width,
+                                            std::int64_t value_width, std::int64_t index_width, std::int64_t pool,
+                                            const TensorOptions& options, std::int64_t selected_columns = 0);
     std::shared_ptr<CompactQsaAllocation> register_compact_index(Device device, std::size_t bytes);
     // Called after decode graphs have retired, before the next graph is planned.
     std::size_t spill_compact_indexes(Device device, std::size_t bytes);
@@ -99,11 +105,11 @@ public:
     std::size_t expert_budget_charge() const;
     std::vector<std::pair<std::string, double>> metrics() const;
 
-private:
+  private:
     friend class QsaRamCache;
     void finalize_packed(PackedKvAllocation&, weights::Cache&, std::size_t minimum_experts);
     std::mutex qsa_stage_mutex_;
-    std::map<int,std::weak_ptr<QsaSharedRamStageCache>> qsa_stage_caches_;
+    std::map<int, std::weak_ptr<QsaSharedRamStageCache>> qsa_stage_caches_;
     engine::KvOptions options_;
     std::vector<std::weak_ptr<KvMemoryAllocation>> allocations_;
     std::vector<std::weak_ptr<CompactQsaAllocation>> compact_indexes_;

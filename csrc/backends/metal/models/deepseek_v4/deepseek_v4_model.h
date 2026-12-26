@@ -86,31 +86,14 @@ struct DeepseekV4Config {
 
     void validate() const;
 
-    std::int64_t attention_size() const noexcept {
-        return n_heads * head_dim;
-    }
-    std::int64_t shared_intermediate_size() const noexcept {
-        return n_shared * moe_inter;
-    }
-    std::int64_t hyper_connection_projection_size() const noexcept {
-        return hc_mult * hc_mult + 2 * hc_mult;
-    }
-    bool fast_attention() const noexcept {
-        return n_heads == 64 && head_dim == 512;
-    }
-    bool fast_hyper_connections() const noexcept {
-        return hidden == 4096;
-    }
-    bool fast_indexer() const noexcept {
-        return index_n_heads == 64 &&
-            index_head_dim == 128;
-    }
-    bool has_vision() const noexcept {
-        return vision_n_layers > 0;
-    }
-    bool has_dspark() const noexcept {
-        return n_mtp_layers > 0 && dspark_block_size > 0;
-    }
+    std::int64_t attention_size() const noexcept { return n_heads * head_dim; }
+    std::int64_t shared_intermediate_size() const noexcept { return n_shared * moe_inter; }
+    std::int64_t hyper_connection_projection_size() const noexcept { return hc_mult * hc_mult + 2 * hc_mult; }
+    bool fast_attention() const noexcept { return n_heads == 64 && head_dim == 512; }
+    bool fast_hyper_connections() const noexcept { return hidden == 4096; }
+    bool fast_indexer() const noexcept { return index_n_heads == 64 && index_head_dim == 128; }
+    bool has_vision() const noexcept { return vision_n_layers > 0; }
+    bool has_dspark() const noexcept { return n_mtp_layers > 0 && dspark_block_size > 0; }
 };
 
 struct DeepseekV4TensorNames {
@@ -121,12 +104,9 @@ struct DeepseekV4TensorNames {
     std::string hc_head_base = "model.mhc.output.base";
     std::string hc_head_scale = "model.mhc.output.scale";
 
-    static std::string layer(
-        std::size_t index,
-        std::string_view suffix);
+    static std::string layer(std::size_t index, std::string_view suffix);
 
-    static std::vector<std::string> required(
-        const DeepseekV4Config& config);
+    static std::vector<std::string> required(const DeepseekV4Config& config);
 };
 
 enum class DeepseekV4TensorKind {
@@ -153,19 +133,13 @@ struct DeepseekV4TensorMetadata {
 //   0   -> local attention only
 //   4   -> main compressor plus Indexer compressor/query/weights
 //   128 -> main compressor without the Indexer branch
-std::vector<DeepseekV4TensorBinding>
-deepseek_v4_required_bindings(
-    const DeepseekV4Config& config,
-    const DeepseekV4TensorNames& names = {});
+std::vector<DeepseekV4TensorBinding> deepseek_v4_required_bindings(const DeepseekV4Config& config,
+                                                                   const DeepseekV4TensorNames& names = {});
 
-DeepseekV4TensorMetadata inspect_deepseek_v4_tensor_metadata(
-    const MfqContainer& model,
-    const std::string& name);
+DeepseekV4TensorMetadata inspect_deepseek_v4_tensor_metadata(const MfqContainer& model, const std::string& name);
 
-void validate_deepseek_v4_model_bindings(
-    const MfqContainer& model,
-    const DeepseekV4Config& config,
-    const DeepseekV4TensorNames& names = {});
+void validate_deepseek_v4_model_bindings(const MfqContainer& model, const DeepseekV4Config& config,
+                                         const DeepseekV4TensorNames& names = {});
 
 using MlxDeepseekV4Config = DeepseekV4Config;
 using MlxDeepseekV4Names = DeepseekV4TensorNames;

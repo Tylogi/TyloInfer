@@ -20,13 +20,17 @@ struct PoolSnapshot {
     ::tyloi::Tensor previous_gate;
     ::tyloi::Tensor pool;
 
-    template <class Visit>
-    void tensors(const Visit& visit) const {
-        if (state_kv) visit(state_kv);
-        if (state_gate) visit(state_gate);
-        if (previous_kv) visit(previous_kv);
-        if (previous_gate) visit(previous_gate);
-        if (pool) visit(pool);
+    template <class Visit> void tensors(const Visit& visit) const {
+        if (state_kv)
+            visit(state_kv);
+        if (state_gate)
+            visit(state_gate);
+        if (previous_kv)
+            visit(previous_kv);
+        if (previous_gate)
+            visit(previous_gate);
+        if (pool)
+            visit(pool);
     }
 };
 
@@ -35,9 +39,9 @@ struct BlockSnapshot {
     PoolSnapshot compressor;
     PoolSnapshot indexer_compressor;
 
-    template <class Visit>
-    void tensors(const Visit& visit) const {
-        if (local_cache) visit(local_cache);
+    template <class Visit> void tensors(const Visit& visit) const {
+        if (local_cache)
+            visit(local_cache);
         compressor.tensors(visit);
         indexer_compressor.tensors(visit);
     }

@@ -39,9 +39,9 @@ struct ShardTensorInfo {
 };
 
 class Shard {
-public:
-    explicit Shard(const std::filesystem::path& path, int split_count = 1,
-                   std::size_t split_no = 0, std::optional<source::ModelReadPolicy> policy = {});
+  public:
+    explicit Shard(const std::filesystem::path& path, int split_count = 1, std::size_t split_no = 0,
+                   std::optional<source::ModelReadPolicy> policy = {});
     ~Shard();
 
     std::int64_t count() const;
@@ -54,7 +54,7 @@ public:
     const std::vector<std::filesystem::path>& source_paths() const noexcept;
     std::shared_ptr<const File> retain_file() const noexcept;
 
-private:
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

@@ -15,19 +15,16 @@ auto engram(Gather gather, Project project, Gate gate, Add add) {
     return add(std::move(gated), key_value);
 }
 
-template <class Embed, class Expand, class InitialPre, class Layer, class Collapse, class Logits,
-          class Slice>
-auto dspark_draft(int64_t width, int64_t requested, size_t stages, Embed embed, Expand expand,
-                  InitialPre initial_pre, Layer layer, Collapse collapse, Logits logits,
-                  Slice slice) {
+template <class Embed, class Expand, class InitialPre, class Layer, class Collapse, class Logits, class Slice>
+auto dspark_draft(int64_t width, int64_t requested, size_t stages, Embed embed, Expand expand, InitialPre initial_pre,
+                  Layer layer, Collapse collapse, Logits logits, Slice slice) {
     if (!(requested > 0 && requested <= width && stages > 0))
         throw std::runtime_error("invalid DSpark draft width");
     auto embedded = embed(width);
     auto hidden = expand(embedded);
     auto previous_pre = initial_pre(embedded);
     for (size_t index = 0; index < stages; ++index)
-        hidden = layer(index, std::move(hidden), previous_pre,
-                       index + 1 == stages ? requested : width);
+        hidden = layer(index, std::move(hidden), previous_pre, index + 1 == stages ? requested : width);
     // Predictor stages attend across the full physical block. After their
     // final collapse, vocabulary projection is independent for each row;
     // discard unused rows before normalization and the large output head.
@@ -35,18 +32,16 @@ auto dspark_draft(int64_t width, int64_t requested, size_t stages, Embed embed, 
 }
 
 template <class Project, class Keys, class Store>
-void dspark_context(int64_t &position, int64_t tokens, size_t stages, Project project, Keys keys,
-                    Store store) {
+void dspark_context(int64_t& position, int64_t tokens, size_t stages, Project project, Keys keys, Store store) {
     auto main = project();
     for (size_t index = 0; index < stages; ++index)
         store(index, keys(index, main));
     position += tokens;
 }
 
-template <class Query, class Key, class Cache, class Plan, class Attend, class Inverse,
-          class Output>
-auto dspark_attention(int64_t context, Query query, Key key, Cache cache, Plan plan, Attend attend,
-                      Inverse inverse, Output output) {
+template <class Query, class Key, class Cache, class Plan, class Attend, class Inverse, class Output>
+auto dspark_attention(int64_t context, Query query, Key key, Cache cache, Plan plan, Attend attend, Inverse inverse,
+                      Output output) {
     if (!(context > 0))
         throw std::runtime_error("DeepSeek-V4.1 DSpark draft requires committed context");
     auto q = query();

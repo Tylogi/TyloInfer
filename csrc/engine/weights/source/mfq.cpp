@@ -39,24 +39,21 @@ std::uint64_t usable_file_size(const std::filesystem::path& path) {
     std::error_code error;
     const auto value = std::filesystem::file_size(path, error);
     if (error || value > std::numeric_limits<std::uint64_t>::max() ||
-        value > static_cast<std::uintmax_t>(
-                    std::numeric_limits<std::streamoff>::max())) {
-        throw std::runtime_error("cannot determine usable MFQ file size: " +
-                                 path_to_utf8(path));
+        value > static_cast<std::uintmax_t>(std::numeric_limits<std::streamoff>::max())) {
+        throw std::runtime_error("cannot determine usable MFQ file size: " + path_to_utf8(path));
     }
     return static_cast<std::uint64_t>(value);
 }
 
 class Input {
-public:
+  public:
     Input(std::istream& stream, std::uint64_t size, const std::filesystem::path& path)
         : stream_(stream), size_(size), path_(path) {}
 
     std::uint64_t position() const noexcept { return position_; }
     std::uint64_t remaining() const noexcept { return size_ - position_; }
 
-    template <typename T>
-    T scalar(const char* what) {
+    template <typename T> T scalar(const char* what) {
         T value{};
         read(reinterpret_cast<char*>(&value), sizeof(value), what);
         return value;
@@ -68,26 +65,22 @@ public:
             throw std::runtime_error("Model configuration exceeds 4 MiB");
         if (size > kMaxStringBytes) {
             throw std::runtime_error(std::string("MFQ ") + what +
-                                     " exceeds the supported string length: " +
-                                     path_to_utf8(path_));
+                                     " exceeds the supported string length: " + path_to_utf8(path_));
         }
         std::string result(size, '\0');
-        if (size != 0) read(result.data(), size, what);
+        if (size != 0)
+            read(result.data(), size, what);
         return result;
     }
 
-private:
+  private:
     void read(char* destination, std::uint64_t size, const char* what) {
-        if (size > remaining() ||
-            size > static_cast<std::uint64_t>(
-                       std::numeric_limits<std::streamsize>::max())) {
-            throw std::runtime_error(std::string("unexpected EOF reading ") +
-                                     what + ": " + path_to_utf8(path_));
+        if (size > remaining() || size > static_cast<std::uint64_t>(std::numeric_limits<std::streamsize>::max())) {
+            throw std::runtime_error(std::string("unexpected EOF reading ") + what + ": " + path_to_utf8(path_));
         }
         stream_.read(destination, static_cast<std::streamsize>(size));
         if (!stream_) {
-            throw std::runtime_error(std::string("failed reading MFQ ") + what +
-                                     ": " + path_to_utf8(path_));
+            throw std::runtime_error(std::string("failed reading MFQ ") + what + ": " + path_to_utf8(path_));
         }
         position_ += size;
     }
@@ -98,16 +91,10 @@ private:
     std::uint64_t position_ = 0;
 };
 
-void validate_count(
-    std::uint32_t count,
-    std::uint32_t limit,
-    std::uint64_t minimum_bytes,
-    std::uint64_t remaining,
-    const char* what,
-    const std::filesystem::path& path) {
+void validate_count(std::uint32_t count, std::uint32_t limit, std::uint64_t minimum_bytes, std::uint64_t remaining,
+                    const char* what, const std::filesystem::path& path) {
     if (count > limit || count > remaining / minimum_bytes) {
-        throw std::runtime_error(std::string("invalid MFQ ") + what + ": " +
-                                 path_to_utf8(path));
+        throw std::runtime_error(std::string("invalid MFQ ") + what + ": " + path_to_utf8(path));
     }
 }
 
@@ -129,7 +116,8 @@ std::filesystem::path resolve(const std::filesystem::path& requested) {
     }
 #ifdef _WIN32
     // Preserve the canonical archive identity when it can be opened without a prefix.
-    if (!std::filesystem::is_regular_file(result, error)) return native_path(result);
+    if (!std::filesystem::is_regular_file(result, error))
+        return native_path(result);
 #endif
     return result;
 }
@@ -138,11 +126,13 @@ File read(const std::filesystem::path& requested) {
     const auto path = resolve(requested);
     const auto size = usable_file_size(path);
     std::ifstream stream(path, std::ios::binary);
-    if (!stream) throw std::runtime_error("cannot open MFQ file: " + path_to_utf8(path));
+    if (!stream)
+        throw std::runtime_error("cannot open MFQ file: " + path_to_utf8(path));
     Input input(stream, size, path);
 
     char magic[4]{};
-    for (char& value : magic) value = input.scalar<char>("MFQ magic");
+    for (char& value : magic)
+        value = input.scalar<char>("MFQ magic");
     if (std::memcmp(magic, "MFQ1", sizeof(magic)) != 0) {
         throw std::runtime_error("bad MFQ magic: " + path_to_utf8(path));
     }
@@ -151,15 +141,14 @@ File read(const std::filesystem::path& requested) {
     result.path = path;
     result.header.version = input.scalar<std::uint32_t>("MFQ version");
     if (result.header.version == 0 || result.header.version > 2) {
-        throw std::runtime_error("unsupported MFQ version " +
-                                 std::to_string(result.header.version) + ": " +
+        throw std::runtime_error("unsupported MFQ version " + std::to_string(result.header.version) + ": " +
                                  path_to_utf8(path));
     }
     result.header.architecture = input.string("architecture");
     if (result.header.version >= 2) {
         const auto count = input.scalar<std::uint32_t>("metadata count");
-        validate_count(count, kMaxMetadataEntries, 2 * sizeof(std::uint32_t),
-                       input.remaining(), "metadata count", path);
+        validate_count(count, kMaxMetadataEntries, 2 * sizeof(std::uint32_t), input.remaining(), "metadata count",
+                       path);
         for (std::uint32_t index = 0; index < count; ++index) {
             auto key = input.string("metadata key");
             auto value = input.string("metadata value", key == "hf_config");
@@ -172,23 +161,22 @@ File read(const std::filesystem::path& requested) {
             auto manifest = nlohmann::json::parse(assets->second);
             if (manifest.is_object() && manifest.contains("assets") && manifest["assets"].is_object())
                 for (auto& asset : manifest["assets"].items())
-                    if (asset.value().is_object() && asset.value().contains("record") && asset.value()["record"].is_string())
+                    if (asset.value().is_object() && asset.value().contains("record") &&
+                        asset.value()["record"].is_string())
                         asset.value()["record"] = canonical_asset_name(asset.value()["record"].get<std::string>());
             assets->second = manifest.dump();
         }
     }
 
     result.header.record_count = input.scalar<std::uint32_t>("record count");
-    validate_count(result.header.record_count, kMaxRecordEntries,
-                   2 * sizeof(std::uint32_t) + sizeof(std::uint64_t),
+    validate_count(result.header.record_count, kMaxRecordEntries, 2 * sizeof(std::uint32_t) + sizeof(std::uint64_t),
                    input.remaining(), "record count", path);
     result.records.reserve(result.header.record_count);
     for (std::uint32_t index = 0; index < result.header.record_count; ++index) {
         Record record;
         record.tensor.name = canonical_asset_name(input.string("record name"));
         record.tensor.stored_dtype = input.string("record dtype");
-        const auto dtype =
-            std::string_view(record.tensor.stored_dtype);
+        const auto dtype = std::string_view(record.tensor.stored_dtype);
         if (!supported_tensor_dtype(dtype)) {
             throw UnsupportedTensorFormat(record.tensor.stored_dtype, record.tensor.name);
         }
@@ -197,8 +185,7 @@ File read(const std::filesystem::path& requested) {
         constexpr std::string_view legacy_asset_prefix = "__tinfer_asset__/";
         if (record.tensor.name.compare(0, legacy_asset_prefix.size(), legacy_asset_prefix) == 0)
             record.tensor.name = std::string(kAssetPrefix) + record.tensor.name.substr(legacy_asset_prefix.size());
-        record.asset = record.tensor.name.compare(
-                           0, kAssetPrefix.size(), kAssetPrefix) == 0;
+        record.asset = record.tensor.name.compare(0, kAssetPrefix.size(), kAssetPrefix) == 0;
         record.source_path = path;
         result.records.push_back(std::move(record));
     }
@@ -206,47 +193,37 @@ File read(const std::filesystem::path& requested) {
     for (auto& record : result.records) {
         record.offset = offset;
         if (record.tensor.nbytes > size - offset) {
-            throw std::runtime_error(
-                "MFQ file length does not match record table: " + path_to_utf8(path));
+            throw std::runtime_error("MFQ file length does not match record table: " + path_to_utf8(path));
         }
         offset += record.tensor.nbytes;
     }
     if (offset != size) {
-        throw std::runtime_error(
-            "MFQ file length does not match record table: " + path_to_utf8(path));
+        throw std::runtime_error("MFQ file length does not match record table: " + path_to_utf8(path));
     }
     return result;
 }
 
-std::uint64_t integer(
-    const Header& header,
-    const std::string& key,
-    std::uint64_t fallback) {
+std::uint64_t integer(const Header& header, const std::string& key, std::uint64_t fallback) {
     const auto found = header.metadata.find(key);
-    if (found == header.metadata.end()) return fallback;
+    if (found == header.metadata.end())
+        return fallback;
     std::size_t parsed = 0;
     std::uint64_t result = 0;
     try {
         result = std::stoull(found->second, &parsed, 10);
     } catch (const std::exception&) {
-        throw std::runtime_error("invalid MFQ integer metadata " + key + ": " +
-                                 found->second);
+        throw std::runtime_error("invalid MFQ integer metadata " + key + ": " + found->second);
     }
-    while (parsed < found->second.size() &&
-           std::isspace(static_cast<unsigned char>(found->second[parsed]))) {
+    while (parsed < found->second.size() && std::isspace(static_cast<unsigned char>(found->second[parsed]))) {
         ++parsed;
     }
     if (parsed != found->second.size()) {
-        throw std::runtime_error("invalid MFQ integer metadata " + key + ": " +
-                                 found->second);
+        throw std::runtime_error("invalid MFQ integer metadata " + key + ": " + found->second);
     }
     return result;
 }
 
-Shards shards(
-    const std::filesystem::path& path,
-    std::uint64_t split_no,
-    std::uint64_t split_count) {
+Shards shards(const std::filesystem::path& path, std::uint64_t split_no, std::uint64_t split_count) {
     static const std::regex pattern(shard_pattern, std::regex::icase);
     std::smatch match;
     const auto filename = path_to_utf8(path.filename());
@@ -254,13 +231,10 @@ Shards shards(
     auto suffix = root_entry ? path_to_utf8(path.extension()) : match[4].str();
     std::transform(suffix.begin(), suffix.end(), suffix.begin(), [](unsigned char c) { return std::tolower(c); });
     if (root_entry && (split_no != 0 || (suffix != ".tq" && suffix != ".mfq"))) {
-        throw std::runtime_error(
-            "sharded MFQ path lacks -00001-of-00000 suffix: " + path_to_utf8(path));
+        throw std::runtime_error("sharded MFQ path lacks -00001-of-00000 suffix: " + path_to_utf8(path));
     }
-    if (!root_entry && (std::stoull(match[2].str()) != split_no + 1 ||
-        std::stoull(match[3].str()) != split_count)) {
-        throw std::runtime_error("MFQ shard filename/metadata mismatch: " +
-                                 path_to_utf8(path));
+    if (!root_entry && (std::stoull(match[2].str()) != split_no + 1 || std::stoull(match[3].str()) != split_count)) {
+        throw std::runtime_error("MFQ shard filename/metadata mismatch: " + path_to_utf8(path));
     }
     const auto stem = root_entry ? path_to_utf8(path.stem()) : match[1].str();
     const auto root = root_entry ? path : path.parent_path() / path_from_utf8(stem + path_to_utf8(path.extension()));
@@ -276,22 +250,21 @@ Shards shards(
     result.paths.resize(static_cast<std::size_t>(split_count));
     for (std::uint64_t index = 1; index <= split_count; ++index) {
         std::ostringstream name;
-        name << stem << '-' << std::setfill('0') << std::setw(5)
-             << index << "-of-" << std::setw(5) << split_count << suffix;
+        name << stem << '-' << std::setfill('0') << std::setw(5) << index << "-of-" << std::setw(5) << split_count
+             << suffix;
         result.paths[index - 1] = path.parent_path() / path_from_utf8(name.str());
     }
     if (root_entry) {
-        if (std::filesystem::is_regular_file(result.paths[0]) &&
-            !std::filesystem::equivalent(result.paths[0], root))
+        if (std::filesystem::is_regular_file(result.paths[0]) && !std::filesystem::equivalent(result.paths[0], root))
             throw std::runtime_error("duplicate MFQ shard index 1: " + path_to_utf8(path));
         result.paths[0] = root;
-    } else if (!std::filesystem::is_regular_file(result.paths[0]) &&
-               std::filesystem::is_regular_file(root)) {
+    } else if (!std::filesystem::is_regular_file(result.paths[0]) && std::filesystem::is_regular_file(root)) {
         result.paths[0] = root;
     }
     if (std::all_of(result.paths.begin(), result.paths.end(),
-            [](const auto& candidate) { return std::filesystem::is_regular_file(candidate); })) {
-        for (auto& candidate : result.paths) candidate = resolve(candidate);
+                    [](const auto& candidate) { return std::filesystem::is_regular_file(candidate); })) {
+        for (auto& candidate : result.paths)
+            candidate = resolve(candidate);
         result.complete = true;
         return result;
     }
@@ -306,9 +279,9 @@ Shards shards(
             continue;
         }
         const auto index = std::stoull(candidate[2].str());
-        if (index < 1 || index > split_count) continue;
-        if (result.found[index - 1] &&
-            !std::filesystem::equivalent(result.paths[index - 1], entry.path())) {
+        if (index < 1 || index > split_count)
+            continue;
+        if (result.found[index - 1] && !std::filesystem::equivalent(result.paths[index - 1], entry.path())) {
             throw std::runtime_error("duplicate MFQ shard index " + std::to_string(index) + ": " + path_to_utf8(path));
         }
         result.paths[index - 1] = entry.path();
@@ -318,57 +291,50 @@ Shards shards(
 }
 
 std::vector<std::filesystem::path> resolve(Shards parts) {
-    if (parts.complete) return std::move(parts.paths);
-    for (auto& path : parts.paths) path = resolve(path);
+    if (parts.complete)
+        return std::move(parts.paths);
+    for (auto& path : parts.paths)
+        path = resolve(path);
     return std::move(parts.paths);
 }
 
 Merge::Merge(const Header& initial, std::uint64_t split_count)
-    : initial_version_(initial.version),
-      initial_architecture_(initial.architecture),
-      split_count_(split_count),
+    : initial_version_(initial.version), initial_architecture_(initial.architecture), split_count_(split_count),
       expected_records_(std::numeric_limits<std::uint64_t>::max()),
       expected_tensors_(std::numeric_limits<std::uint64_t>::max()) {}
 
 void Merge::add(File parsed, std::uint64_t index) {
     if (split_count_ > 1) {
-        if (parsed.header.version != initial_version_ ||
-            parsed.header.architecture != initial_architecture_ ||
+        if (parsed.header.version != initial_version_ || parsed.header.architecture != initial_architecture_ ||
             integer(parsed.header, "split.no", split_count_) != index ||
             integer(parsed.header, "split.count", 0) != split_count_) {
-            throw std::runtime_error("MFQ shard metadata mismatch: " +
-                                     path_to_utf8(parsed.path));
+            throw std::runtime_error("MFQ shard metadata mismatch: " + path_to_utf8(parsed.path));
         }
-        if (index == 0) output_.header = parsed.header;
-        const auto records = integer(
-            parsed.header, "split.records.count",
-            std::numeric_limits<std::uint64_t>::max());
-        const auto tensors = integer(
-            parsed.header, "split.tensors.count",
-            std::numeric_limits<std::uint64_t>::max());
+        if (index == 0)
+            output_.header = parsed.header;
+        const auto records = integer(parsed.header, "split.records.count", std::numeric_limits<std::uint64_t>::max());
+        const auto tensors = integer(parsed.header, "split.tensors.count", std::numeric_limits<std::uint64_t>::max());
         if (expected_records_ == std::numeric_limits<std::uint64_t>::max()) {
             expected_records_ = records;
-        } else if (records != std::numeric_limits<std::uint64_t>::max() &&
-                   records != expected_records_) {
+        } else if (records != std::numeric_limits<std::uint64_t>::max() && records != expected_records_) {
             throw std::runtime_error("MFQ shard record count mismatch");
         }
         if (expected_tensors_ == std::numeric_limits<std::uint64_t>::max()) {
             expected_tensors_ = tensors;
-        } else if (tensors != std::numeric_limits<std::uint64_t>::max() &&
-                   tensors != expected_tensors_) {
+        } else if (tensors != std::numeric_limits<std::uint64_t>::max() && tensors != expected_tensors_) {
             throw std::runtime_error("MFQ shard tensor count mismatch");
         }
         actual_records_ += parsed.header.record_count;
         for (const auto& record : parsed.records) {
-            if (!record.asset) ++actual_tensors_;
+            if (!record.asset)
+                ++actual_tensors_;
         }
     } else {
         output_.header = parsed.header;
     }
     for (auto& record : parsed.records) {
         if (!output_.names.emplace(record.tensor.name, output_.records.size()).second) {
-            throw std::runtime_error("duplicate MFQ tensor record: " +
-                                     path_to_utf8(record.source_path));
+            throw std::runtime_error("duplicate MFQ tensor record: " + path_to_utf8(record.source_path));
         }
         output_.records.push_back(std::move(record));
     }
@@ -376,12 +342,10 @@ void Merge::add(File parsed, std::uint64_t index) {
 
 Index Merge::finish() {
     if (split_count_ > 1) {
-        if (expected_records_ != std::numeric_limits<std::uint64_t>::max() &&
-            actual_records_ != expected_records_) {
+        if (expected_records_ != std::numeric_limits<std::uint64_t>::max() && actual_records_ != expected_records_) {
             throw std::runtime_error("MFQ shard record total mismatch");
         }
-        if (expected_tensors_ != std::numeric_limits<std::uint64_t>::max() &&
-            actual_tensors_ != expected_tensors_) {
+        if (expected_tensors_ != std::numeric_limits<std::uint64_t>::max() && actual_tensors_ != expected_tensors_) {
             throw std::runtime_error("MFQ shard tensor total mismatch");
         }
     }

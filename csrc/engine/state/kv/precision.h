@@ -20,9 +20,12 @@ struct KvPrecisionPolicy {
     std::optional<double> turboquant_bits;
 
     KvQuantization resolve(KvPrecisionCapability capability, KvQuantization inherited = {}) const {
-        if (turboquant_bits) return {*turboquant_bits};
-        if (inherited.enabled()) return inherited;
-        if (capability == KvPrecisionCapability::packed && raw == RawKvPrecision::int8) return {8};
+        if (turboquant_bits)
+            return {*turboquant_bits};
+        if (inherited.enabled())
+            return inherited;
+        if (capability == KvPrecisionCapability::packed && raw == RawKvPrecision::int8)
+            return {8};
         return inherited;
     }
 
@@ -34,16 +37,20 @@ struct KvPrecisionPolicy {
 };
 
 inline KvPrecisionPolicy parse_kv_precision(std::string_view dtype, std::string_view turboquant,
-        std::optional<double> key_bits = {}, std::optional<double> value_bits = {}) {
+                                            std::optional<double> key_bits = {},
+                                            std::optional<double> value_bits = {}) {
     KvPrecisionPolicy result;
-    if (dtype == "q8" || dtype == "int8") result.raw = RawKvPrecision::int8;
-    else if (dtype == "fp16") result.raw = RawKvPrecision::fp16;
-    else if (!dtype.empty()) throw std::invalid_argument("invalid raw KV dtype");
+    if (dtype == "q8" || dtype == "int8")
+        result.raw = RawKvPrecision::int8;
+    else if (dtype == "fp16")
+        result.raw = RawKvPrecision::fp16;
+    else if (!dtype.empty())
+        throw std::invalid_argument("invalid raw KV dtype");
 
     if (key_bits || value_bits) {
         const auto k = key_bits ? *key_bits : *value_bits;
         const auto v = value_bits.value_or(k);
-        const auto bits = (k+v)/2;
+        const auto bits = (k + v) / 2;
         if (!kv_bits_valid(bits) || std::floor(bits) != k || std::ceil(bits) != v)
             throw std::invalid_argument("unsupported TurboQuant K/V precision");
         result.turboquant_bits = bits;
@@ -58,8 +65,9 @@ inline KvPrecisionPolicy parse_kv_precision(std::string_view dtype, std::string_
 }
 
 inline std::string kv_quantization_key(KvQuantization quantization) {
-    return quantization.enabled() ? "-tq-k"+std::to_string(quantization.key_bits())+
-        "v"+std::to_string(quantization.value_bits()) : std::string{};
+    return quantization.enabled()
+               ? "-tq-k" + std::to_string(quantization.key_bits()) + "v" + std::to_string(quantization.value_bits())
+               : std::string{};
 }
 
 } // namespace tyloi::state

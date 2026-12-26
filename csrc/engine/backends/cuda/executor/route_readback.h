@@ -12,7 +12,7 @@ namespace tyloi::cuda {
 // One lease retains the route packet and any subsequent index upload until its
 // consumer completes. Encoding-specific operators only consume the returned IDs.
 class RouteReadback final : public std::enable_shared_from_this<RouteReadback> {
-public:
+  public:
     explicit RouteReadback(StreamHandle stream);
     ~RouteReadback();
     bool matches(const StreamHandle& stream) const noexcept;
@@ -27,19 +27,21 @@ public:
     DenseTensor host_indices(std::int64_t count);
     void begin_use();
     void record_use();
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 
 class RouteReadbacks final {
-public:
+  public:
     std::shared_ptr<RouteReadback> acquire(const StreamHandle& stream);
     // An optional ticket is already submitted for these IDs by the producer.
     std::vector<std::int64_t> read(const DenseTensor& ids, RouteReadback* submitted = nullptr);
     void drain();
     void clear();
-private:
+
+  private:
     std::mutex mutex_;
     std::vector<std::shared_ptr<RouteReadback>> buffers_;
 };

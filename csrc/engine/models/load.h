@@ -16,7 +16,9 @@ struct LayerPlacementConfig;
 
 namespace tyloi {
 class ModelSource;
-namespace weights { struct Loader; }
+namespace weights {
+struct Loader;
+}
 
 namespace models {
 class CausalModel;
@@ -48,15 +50,12 @@ struct LoadOptions {
 };
 
 /** Assemble the model into an owner retained by the caller. */
-void load(std::unique_ptr<CausalModel>& owner,
-    std::shared_ptr<const ModelSource> source, std::string_view definition,
-    const weights::Loader& weights, LayerPlacementConfig& placement,
-    LoadOptions options = {});
+void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource> source, std::string_view definition,
+          const weights::Loader& weights, LayerPlacementConfig& placement, LoadOptions options = {});
 
-std::unique_ptr<CausalModel> load(
-    std::shared_ptr<const ModelSource> source, std::string_view definition,
-    const weights::Loader& weights, LayerPlacementConfig& placement,
-    LoadOptions options = {});
+std::unique_ptr<CausalModel> load(std::shared_ptr<const ModelSource> source, std::string_view definition,
+                                  const weights::Loader& weights, LayerPlacementConfig& placement,
+                                  LoadOptions options = {});
 
 } // namespace models
 } // namespace tyloi

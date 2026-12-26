@@ -22,8 +22,8 @@ struct Router {
 /** Launch the original router kernel on the supplied stream. */
 void topk(const Router&, cudaStream_t);
 /** Compute the original sqrt-softplus weights for selected experts. */
-void sqrt_weights(const void* logits, const int32_t* ids, float* weights,
-    int rows, int experts, int top_k, float floor, float scale, NumericType, cudaStream_t);
+void sqrt_weights(const void* logits, const int32_t* ids, float* weights, int rows, int experts, int top_k, float floor,
+                  float scale, NumericType, cudaStream_t);
 /** Describe caller-owned route-map workspaces and optional additional tilings. */
 struct RouteMap {
     const int32_t* ids;
@@ -38,12 +38,11 @@ void reduce(const void*, const float*, void*, int tokens, int routes, int width,
 // Round host pairs to the input storage type, then accumulate in route order
 // with separately rounded FP32 products and additions. The caller joins host
 // completion before passing both optional host pointers.
-void reduce_rounded_pairs(const void*, const float*, void*, int tokens, int routes,
-    int width, NumericType, cudaStream_t, const float* host_values = nullptr,
-    const std::uint32_t* host_masks = nullptr);
+void reduce_rounded_pairs(const void*, const float*, void*, int tokens, int routes, int width, NumericType,
+                          cudaStream_t, const float* host_values = nullptr, const std::uint32_t* host_masks = nullptr);
 // The caller waits for host completion before writing disjoint CPU route slots.
-void merge_host_pairs(void*, const float*, const std::uint32_t*, int tokens,
-    int routes, int width, NumericType, cudaStream_t);
+void merge_host_pairs(void*, const float*, const std::uint32_t*, int tokens, int routes, int width, NumericType,
+                      cudaStream_t);
 /** Apply the original split SiLU or GELU gate. */
 void glu(const void*, void*, int rows, int width, bool gelu, cudaStream_t);
 /** Fill the original single- and double-precision sigmoid tables. */
@@ -55,5 +54,6 @@ void expert_scale(float*, const int32_t*, const float*, int count, cudaStream_t)
 /** Add a sigmoid-gated shared output. */
 void add_shared(const void*, const void*, const float*, void*, int rows, int width, cudaStream_t);
 /** Reduce routed outputs and add a sigmoid-gated shared output. */
-void reduce_shared(const void*, const float*, const void*, const float*, void*, int tokens, int routes, int width, cudaStream_t);
-}
+void reduce_shared(const void*, const float*, const void*, const float*, void*, int tokens, int routes, int width,
+                   cudaStream_t);
+} // namespace tyloi::cuda::moe_raw

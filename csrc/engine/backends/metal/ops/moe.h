@@ -12,14 +12,12 @@ class MlxPackedExpertCache;
 class MlxTqExpertCache;
 
 enum class ExpertRole { gate, up, down, gate_up };
-using ExpertCache = std::variant<std::shared_ptr<MlxPackedExpertCache>,
-                                 std::shared_ptr<MlxTqExpertCache>>;
+using ExpertCache = std::variant<std::shared_ptr<MlxPackedExpertCache>, std::shared_ptr<MlxTqExpertCache>>;
 
 // A logical expert bank backed by the shared, budgeted cache for its layer.
 class ExpertBank final : public TensorImpl {
-public:
-    ExpertBank(ExpertCache cache, std::size_t layer, ExpertRole role,
-               std::array<std::int64_t, 3> shape);
+  public:
+    ExpertBank(ExpertCache cache, std::size_t layer, ExpertRole role, std::array<std::int64_t, 3> shape);
 
     const ExpertCache& cache() const noexcept { return cache_; }
     std::size_t layer() const noexcept { return layer_; }
@@ -38,7 +36,7 @@ public:
     std::vector<const DenseTensor*> buffers() const override { return {}; }
     void record_stream(std::uintptr_t, std::shared_ptr<void> = {}) const override;
 
-private:
+  private:
     ExpertCache cache_;
     std::size_t layer_;
     ExpertRole role_;

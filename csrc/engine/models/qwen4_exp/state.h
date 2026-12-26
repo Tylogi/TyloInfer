@@ -11,14 +11,16 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi::models { struct Mtp; }
+namespace tyloi::models {
+struct Mtp;
+}
 namespace tyloi::models::qwen4_exp {
 
 struct Model;
 
 // Optional request graph implemented by backends that support capture.
 class DecodeGraph {
-public:
+  public:
     virtual ~DecodeGraph() = default;
     virtual bool reset(std::int64_t batch, bool reuse) = 0;
     virtual bool begin_forward(bool reuse) = 0;
@@ -42,21 +44,21 @@ struct LayerState {
     std::vector<::tyloi::Tensor*> graph_state(const Layer& layer);
 };
 
-tyloi::models::qwen4_exp::LayerSnapshot capture_layer_session(
-    const Layer& layer, const LayerState& state, std::int64_t position, std::size_t& bytes, bool host = false);
-void validate_layer_session(const Layer&, const LayerState&,
-    const tyloi::models::qwen4_exp::LayerSnapshot&, std::int64_t position);
-void stage_layer_session(const Layer&, LayerState&,
-    const tyloi::models::qwen4_exp::LayerSnapshot&, std::int64_t position);
-std::size_t layer_session_growth(const Layer&, const LayerState&,
-    const tyloi::models::qwen4_exp::LayerSnapshot&, std::int64_t position);
+tyloi::models::qwen4_exp::LayerSnapshot capture_layer_session(const Layer& layer, const LayerState& state,
+                                                              std::int64_t position, std::size_t& bytes,
+                                                              bool host = false);
+void validate_layer_session(const Layer&, const LayerState&, const tyloi::models::qwen4_exp::LayerSnapshot&,
+                            std::int64_t position);
+void stage_layer_session(const Layer&, LayerState&, const tyloi::models::qwen4_exp::LayerSnapshot&,
+                         std::int64_t position);
+std::size_t layer_session_growth(const Layer&, const LayerState&, const tyloi::models::qwen4_exp::LayerSnapshot&,
+                                 std::int64_t position);
 void stage_session_tensor(::tyloi::Tensor&, const ::tyloi::Tensor&, tyloi::Device);
-void add_session_growth(std::vector<std::pair<tyloi::Device, std::size_t>>&,
-    tyloi::Device, std::size_t);
+void add_session_growth(std::vector<std::pair<tyloi::Device, std::size_t>>&, tyloi::Device, std::size_t);
 
 // One request owns its layer caches, decode graph, positions and journal.
 class State : public tyloi::models::State {
-public:
+  public:
     explicit State(const Model& model, bool initialize_layers = true);
     State(const State&) = delete;
     State& operator=(const State&) = delete;
@@ -81,8 +83,8 @@ public:
     tyloi::engine::Metrics metrics() const override;
     void advance(std::int64_t tokens) noexcept override { cache_pos += tokens; }
     void set_position_delta(std::int64_t delta) noexcept override { decode_position_delta = delta; }
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth(
-        const tyloi::models::Input&, const tyloi::models::ForwardOptions&) const override;
+    std::vector<std::pair<tyloi::Device, std::size_t>> growth(const tyloi::models::Input&,
+                                                              const tyloi::models::ForwardOptions&) const override;
     std::vector<std::pair<Device, std::size_t>> batch_growth(std::int64_t tokens) const;
     engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t tokens) const override;
     std::optional<std::size_t> verification_workspace_bytes(Device device, std::int64_t maximum_width) const override;
@@ -96,8 +98,8 @@ public:
     TextSessionStateKind text_session_state_kind() const;
     TextSessionState capture_text_session_state(const std::vector<std::int64_t>& tokens) const override;
     TextSessionState capture_host_text_session_state(const std::vector<std::int64_t>& tokens) const override;
-    std::unique_ptr<tyloi::models::Restore> prepare_restore(
-        const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;
+    std::unique_ptr<tyloi::models::Restore>
+    prepare_restore(const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;
     void publish_restore(State& candidate) noexcept;
 
     // Speculative suffix journal; the layer records hold the checkpoints.
@@ -108,8 +110,7 @@ public:
         return speculative_prefix_retention && accepted >= 0;
     }
     void begin_forward();
-    void finish_forward(const ::tyloi::Tensor& full_positions, std::int64_t batch,
-                        std::int64_t tokens);
+    void finish_forward(const ::tyloi::Tensor& full_positions, std::int64_t batch, std::int64_t tokens);
 
     std::int64_t cache_pos = 0;
     std::int64_t decode_position_delta = 0;
@@ -127,10 +128,11 @@ public:
     std::uint64_t decode_graph_captures = 0;
     bool speculative_prefix_retention = false;
 
-private:
+  private:
     TextSessionState capture_session(const std::vector<std::int64_t>& tokens, bool host) const;
-    std::vector<std::pair<Device, std::size_t>> plan_growth(std::int64_t input_batch,
-        std::int64_t tokens, const tyloi::models::Input&, const tyloi::models::ForwardOptions&) const;
+    std::vector<std::pair<Device, std::size_t>> plan_growth(std::int64_t input_batch, std::int64_t tokens,
+                                                            const tyloi::models::Input&,
+                                                            const tyloi::models::ForwardOptions&) const;
     friend tyloi::models::SnapshotSize snapshot_size(const State&, const tyloi::models::Mtp*);
     const Model& model_;
 };

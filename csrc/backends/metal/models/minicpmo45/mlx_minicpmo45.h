@@ -126,11 +126,9 @@ void test_minicpmo45_chunked_prefill_generation();
 // CUDA runtime documented in docs/architecture/runtime.md#minicpm-o-45-runtime.
 // This runtime emits S3 codes. Token2wav renders them outside the weight graph.
 class MlxMiniCPMO45Runtime {
-public:
-    static MlxMiniCPMO45Runtime load(
-        const MfqContainer& model,
-        std::int64_t context_size = 0,
-        bool load_modalities = true);
+  public:
+    static MlxMiniCPMO45Runtime load(const MfqContainer& model, std::int64_t context_size = 0,
+                                     bool load_modalities = true);
 
     MlxMiniCPMO45Runtime(MlxMiniCPMO45Runtime&&) noexcept;
     MlxMiniCPMO45Runtime& operator=(MlxMiniCPMO45Runtime&&) noexcept;
@@ -139,91 +137,62 @@ public:
     MlxMiniCPMO45Runtime(const MlxMiniCPMO45Runtime&) = delete;
     MlxMiniCPMO45Runtime& operator=(const MlxMiniCPMO45Runtime&) = delete;
 
-    MlxMiniCPMO45ForwardResult forward(
-        const MlxMiniCPMO45Inputs& inputs);
+    MlxMiniCPMO45ForwardResult forward(const MlxMiniCPMO45Inputs& inputs);
 
-    mlx::core::array tts_condition(
-        const mlx::core::array& text_ids,
-        const mlx::core::array& language_hidden) const;
+    mlx::core::array tts_condition(const mlx::core::array& text_ids, const mlx::core::array& language_hidden) const;
 
-    mlx::core::array tts_duplex_condition(
-        const mlx::core::array& text_ids,
-        const mlx::core::array& language_hidden,
-        std::int64_t audio_bos_token) const;
+    mlx::core::array tts_duplex_condition(const mlx::core::array& text_ids, const mlx::core::array& language_hidden,
+                                          std::int64_t audio_bos_token) const;
 
-    MlxMiniCPMO45TtsResult generate_tts(
-        const mlx::core::array& condition_embeddings,
-        std::int32_t steps,
-        std::uint64_t seed = 0);
+    MlxMiniCPMO45TtsResult generate_tts(const mlx::core::array& condition_embeddings, std::int32_t steps,
+                                        std::uint64_t seed = 0);
 
-    mlx::core::array encode_audio_streaming(
-        const mlx::core::array& features,
-        std::int64_t prefix_extra_frames,
-        std::int64_t suffix_extra_frames);
+    mlx::core::array encode_audio_streaming(const mlx::core::array& features, std::int64_t prefix_extra_frames,
+                                            std::int64_t suffix_extra_frames);
 
     // Start a stateful MiniCPM-o duplex session. The optional reference audio
     // is embedded between the system prefix and suffix, then the streaming
     // audio cache is reset before the first live unit.
-    void prepare_duplex(
-        const MlxMiniCPMO45DuplexConfig& config,
-        const std::optional<mlx::core::array>& system_prefix_ids = std::nullopt,
-        const std::optional<mlx::core::array>& reference_audio_features =
-            std::nullopt,
-        const std::optional<mlx::core::array>& system_suffix_ids = std::nullopt);
+    void prepare_duplex(const MlxMiniCPMO45DuplexConfig& config,
+                        const std::optional<mlx::core::array>& system_prefix_ids = std::nullopt,
+                        const std::optional<mlx::core::array>& reference_audio_features = std::nullopt,
+                        const std::optional<mlx::core::array>& system_suffix_ids = std::nullopt);
 
-    MlxMiniCPMO45DuplexResult duplex_step(
-        const MlxMiniCPMO45DuplexInputs& inputs);
+    MlxMiniCPMO45DuplexResult duplex_step(const MlxMiniCPMO45DuplexInputs& inputs);
 
     bool duplex_prepared() const noexcept;
 
     void reset();
 
-    std::int32_t generate(
-        const std::vector<std::int64_t>& prompt,
-        const MlxSamplingParams& sampling,
-        std::int32_t max_tokens,
-        const std::function<bool(std::int64_t)>& callback = {},
-        const std::function<void(std::size_t, double)>&
-            prefill_callback = {},
-        const MfqTokenConstraintPtr& token_constraint = {},
-        std::optional<std::size_t> stable_prefix_tokens =
-            std::nullopt,
-        int prefill_chunk_size = 2048);
+    std::int32_t generate(const std::vector<std::int64_t>& prompt, const MlxSamplingParams& sampling,
+                          std::int32_t max_tokens, const std::function<bool(std::int64_t)>& callback = {},
+                          const std::function<void(std::size_t, double)>& prefill_callback = {},
+                          const MfqTokenConstraintPtr& token_constraint = {},
+                          std::optional<std::size_t> stable_prefix_tokens = std::nullopt,
+                          int prefill_chunk_size = 2048);
 
-    std::int32_t generate_multimodal(
-        const MlxMiniCPMO45Inputs& inputs,
-        const MlxSamplingParams& sampling,
-        std::int32_t max_tokens,
-        const std::function<bool(std::int64_t)>& callback = {},
-        const std::function<void(
-            std::size_t, double, double, double)>&
-            prefill_callback = {},
-        const MfqTokenConstraintPtr& token_constraint = {});
+    std::int32_t
+    generate_multimodal(const MlxMiniCPMO45Inputs& inputs, const MlxSamplingParams& sampling, std::int32_t max_tokens,
+                        const std::function<bool(std::int64_t)>& callback = {},
+                        const std::function<void(std::size_t, double, double, double)>& prefill_callback = {},
+                        const MfqTokenConstraintPtr& token_constraint = {});
 
-    MlxMiniCPMO45TextSessionState capture_text_session_state(
-        const std::vector<std::int64_t>& tokens) const;
-    void restore_text_session_state(
-        const MlxMiniCPMO45TextSessionState& state);
-    void restore_text_session_state(
-        MlxMiniCPMO45TextSessionState&& state);
-    bool supports_text_session_state() const noexcept {
-        return true;
-    }
+    MlxMiniCPMO45TextSessionState capture_text_session_state(const std::vector<std::int64_t>& tokens) const;
+    void restore_text_session_state(const MlxMiniCPMO45TextSessionState& state);
+    void restore_text_session_state(MlxMiniCPMO45TextSessionState&& state);
+    bool supports_text_session_state() const noexcept { return true; }
 
     std::size_t layer_count() const noexcept;
     std::int64_t maximum_context() const noexcept;
     std::int64_t vocabulary_size() const noexcept;
     int cache_position() const noexcept;
-    const std::vector<std::size_t>& last_prefill_chunk_sizes() const noexcept {
-        return last_prefill_chunk_sizes_;
-    }
+    const std::vector<std::size_t>& last_prefill_chunk_sizes() const noexcept { return last_prefill_chunk_sizes_; }
 
-private:
+  private:
     friend void detail::test_minicpmo45_chunked_prefill_generation();
     class Impl;
     explicit MlxMiniCPMO45Runtime(std::unique_ptr<Impl> implementation);
-    MlxMiniCPMO45ForwardResult prepare_inputs(
-        const MlxMiniCPMO45Inputs& inputs);
+    MlxMiniCPMO45ForwardResult prepare_inputs(const MlxMiniCPMO45Inputs& inputs);
     std::unique_ptr<Impl> implementation_;
     std::vector<std::size_t> last_prefill_chunk_sizes_;
 };

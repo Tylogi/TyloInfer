@@ -16,9 +16,16 @@
 #include <iosfwd>
 #include <vector>
 
-namespace tyloi::ops { class Residual; }
-namespace tyloi::models { struct Mtp; struct LoadOptions; }
-namespace tyloi::weights { struct Loader; }
+namespace tyloi::ops {
+class Residual;
+}
+namespace tyloi::models {
+struct Mtp;
+struct LoadOptions;
+} // namespace tyloi::models
+namespace tyloi::weights {
+struct Loader;
+}
 struct LayerPlacementConfig;
 
 namespace tyloi::models::qwen4 {
@@ -41,24 +48,26 @@ struct Model : tyloi::models::CausalModel {
     tyloi::models::Mtp* predictor() const noexcept override;
     std::unique_ptr<tyloi::models::State> make_state() const override;
     tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>& tokens,
-        const MfqMultimodalInput& media, tyloi::models::State& state) const override;
+                                                         const MfqMultimodalInput& media,
+                                                         tyloi::models::State& state) const override;
     ::tyloi::Tensor embedding(const ::tyloi::Tensor& ids, int primary = 0) const override;
-    ::tyloi::Tensor normalize(const ::tyloi::Tensor& hidden, std::int64_t batch,
-        std::int64_t tokens) const override;
+    ::tyloi::Tensor normalize(const ::tyloi::Tensor& hidden, std::int64_t batch, std::int64_t tokens) const override;
     ::tyloi::Tensor softcap(const ::tyloi::Tensor& logits) const override;
-    ::tyloi::Tensor logits(const ::tyloi::Tensor& hidden, bool capped = true, tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
+    ::tyloi::Tensor
+    logits(const ::tyloi::Tensor& hidden, bool capped = true,
+           tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
     ::tyloi::Tensor forward(tyloi::models::Input input, tyloi::models::State& state,
-                                 const tyloi::models::ForwardOptions& options = {}) const override;
+                            const tyloi::models::ForwardOptions& options = {}) const override;
     tyloi::models::PrefillPlan prefill_plan(const tyloi::models::State&,
-        const tyloi::models::PrefillOptions&) const override;
-    tyloi::StepSequence<tyloi::models::Prefill> prefill(tyloi::models::Input,
-        tyloi::models::State&, const tyloi::models::ForwardOptions&,
-        const tyloi::models::PrefillOptions&) const override;
-    tyloi::StepSequence<tyloi::models::Decoded> decode(tyloi::models::Input,
-        tyloi::models::State&, const tyloi::models::ForwardOptions&,
-        const tyloi::models::DecodeOptions&) const override;
+                                            const tyloi::models::PrefillOptions&) const override;
+    tyloi::StepSequence<tyloi::models::Prefill> prefill(tyloi::models::Input, tyloi::models::State&,
+                                                        const tyloi::models::ForwardOptions&,
+                                                        const tyloi::models::PrefillOptions&) const override;
+    tyloi::StepSequence<tyloi::models::Decoded> decode(tyloi::models::Input, tyloi::models::State&,
+                                                       const tyloi::models::ForwardOptions&,
+                                                       const tyloi::models::DecodeOptions&) const override;
     tyloi::StepSequence<tyloi::models::Decoded> warmup(tyloi::models::State&,
-        const tyloi::models::DecodeOptions&) const override;
+                                                       const tyloi::models::DecodeOptions&) const override;
     std::unique_ptr<tyloi::models::Batch> make_batch(const tyloi::models::BatchConfig&) const override;
 
     // ---- speculative contract used by the MTP sequence
@@ -81,13 +90,10 @@ struct Model : tyloi::models::CausalModel {
     std::vector<std::unique_ptr<qwen4::Layer>> layers;
 
     // ---- helpers absorbed from the retired CausalLm plumbing
-    Tensor device_ids(const Tensor& ids) const {
-        return ops::contiguous(ops::copy(ops::cast(ids, kInt64), device));
-    }
+    Tensor device_ids(const Tensor& ids) const { return ops::contiguous(ops::copy(ops::cast(ids, kInt64), device)); }
     Tensor embed_tokens(const Tensor& ids) const {
         ops::ProfileRange range("model.embed", ids.device());
-        auto result = ops::embedding(ids, embed,
-            device.is_metal() ? std::optional{activation_type} : std::nullopt);
+        auto result = ops::embedding(ids, embed, device.is_metal() ? std::optional{activation_type} : std::nullopt);
         range.finish();
         return result;
     }
@@ -103,11 +109,10 @@ struct Model : tyloi::models::CausalModel {
     ~Model();
     Model(Model&&) noexcept;
     Model& operator=(Model&&) noexcept;
-
 };
 
-void read(Model& model, std::shared_ptr<const tyloi::ModelSource> source,
-          std::string_view definition, std::int64_t context_size);
+void read(Model& model, std::shared_ptr<const tyloi::ModelSource> source, std::string_view definition,
+          std::int64_t context_size);
 void load(Model& model, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
           const tyloi::models::LoadOptions& options, bool load_layers);
 

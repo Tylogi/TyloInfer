@@ -9,7 +9,7 @@
 namespace tyloi::engine {
 
 class MfqTokenizer {
-public:
+  public:
     explicit MfqTokenizer(const std::string& path);
     explicit MfqTokenizer(const std::vector<uint8_t>& gguf);
     ~MfqTokenizer();
@@ -26,13 +26,12 @@ public:
     int32_t pad_token() const;
     bool add_bos() const;
     bool add_eos() const;
-    std::vector<int64_t> tokenize(
-        const std::string& text, bool parse_special, bool add_special = false) const;
+    std::vector<int64_t> tokenize(const std::string& text, bool parse_special, bool add_special = false) const;
     int64_t special_token_id(const std::string& text) const;
     bool is_eog(int64_t token) const;
     std::string piece(int64_t token, bool special = false) const;
 
-private:
+  private:
     void load_from_file(const std::string& path);
     void finish_init();
 
@@ -54,13 +53,7 @@ struct MfqTokenizerProbe {
     std::vector<int64_t> tokens;
 };
 
-MfqTokenizerProbe probe_mfq_tokenizer(
-    const std::vector<uint8_t> & tokenizer_gguf,
-    const std::string & text,
-    bool add_special = false,
-    bool parse_special = true);
-MfqTokenizerProbe probe_mfq_tokenizer(
-    const std::string & tokenizer_model,
-    const std::string & text,
-    bool add_special = false,
-    bool parse_special = true);
+MfqTokenizerProbe probe_mfq_tokenizer(const std::vector<uint8_t>& tokenizer_gguf, const std::string& text,
+                                      bool add_special = false, bool parse_special = true);
+MfqTokenizerProbe probe_mfq_tokenizer(const std::string& tokenizer_model, const std::string& text,
+                                      bool add_special = false, bool parse_special = true);

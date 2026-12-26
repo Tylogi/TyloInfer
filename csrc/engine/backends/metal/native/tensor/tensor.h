@@ -26,9 +26,9 @@ mlx::core::Dtype dtype(ScalarType type);
 ScalarType scalar_type(mlx::core::Dtype dtype);
 std::vector<std::shared_ptr<TensorStorage>> backings(const mlx::core::array& value);
 std::vector<std::shared_ptr<TensorStorage>> backings(std::span<const mlx::core::array> values,
-    std::vector<mlx::core::Stream>* streams = nullptr);
+                                                     std::vector<mlx::core::Stream>* streams = nullptr);
 Tensor allocate(std::span<const std::int64_t> shape, ScalarType type);
 Tensor copy_from_host(const void* data, std::span<const std::int64_t> shape, ScalarType type);
 Tensor copy(const Tensor& value, Device target);
 
-}  // namespace tyloi::metal
+} // namespace tyloi::metal

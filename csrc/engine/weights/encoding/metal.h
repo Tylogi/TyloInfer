@@ -6,25 +6,32 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::metal { class MlxLinear; class MlxEmbedding; struct PreparedProjectionGroup; }
-namespace tyloi::source { class Source; }
+namespace tyloi::metal {
+class MlxLinear;
+class MlxEmbedding;
+struct PreparedProjectionGroup;
+} // namespace tyloi::metal
+namespace tyloi::source {
+class Source;
+}
 
 namespace tyloi::encoding {
 
 // A packed Metal weight. Both operations share the underlying format buffers.
 class MetalTensor final : public TensorImpl {
-public:
-    MetalTensor(std::shared_ptr<const metal::MlxLinear> linear,
-        std::shared_ptr<const metal::MlxEmbedding> embedding,
-        std::vector<std::int64_t> shape);
+  public:
+    MetalTensor(std::shared_ptr<const metal::MlxLinear> linear, std::shared_ptr<const metal::MlxEmbedding> embedding,
+                std::vector<std::int64_t> shape);
 
     const metal::MlxLinear& linear() const noexcept { return *linear_; }
     const metal::MlxEmbedding& embedding() const {
-        if (!embedding_) throw std::invalid_argument("Metal projection format does not support row lookup");
+        if (!embedding_)
+            throw std::invalid_argument("Metal projection format does not support row lookup");
         return *embedding_;
     }
     const std::shared_ptr<const metal::PreparedProjectionGroup>& projection_group() const noexcept { return group_; }
-    std::shared_ptr<MetalTensor> with_projection_group(std::shared_ptr<const metal::PreparedProjectionGroup> group) const {
+    std::shared_ptr<MetalTensor>
+    with_projection_group(std::shared_ptr<const metal::PreparedProjectionGroup> group) const {
         auto result = std::make_shared<MetalTensor>(linear_, embedding_, shape_);
         result->group_ = std::move(group);
         return result;
@@ -45,7 +52,7 @@ public:
         throw std::runtime_error("Metal tensor stream recording is not supported");
     }
 
-private:
+  private:
     std::shared_ptr<const metal::MlxLinear> linear_;
     std::shared_ptr<const metal::MlxEmbedding> embedding_;
     std::shared_ptr<const metal::PreparedProjectionGroup> group_;

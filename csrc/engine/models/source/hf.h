@@ -9,10 +9,7 @@
 
 namespace tyloi::models {
 
-Names hf_names(
-    std::string_view architecture,
-    const std::vector<std::string>& stored_names,
-    std::optional<std::string_view> source_map,
-    std::optional<std::string_view> config);
+Names hf_names(std::string_view architecture, const std::vector<std::string>& stored_names,
+               std::optional<std::string_view> source_map, std::optional<std::string_view> config);
 
 } // namespace tyloi::models

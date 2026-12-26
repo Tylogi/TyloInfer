@@ -32,39 +32,20 @@ enum common_reasoning_format {
 
 using mfq_text_tokens = std::vector<mfq_text_token>;
 
-std::string string_join(
-    const std::vector<std::string> & values,
-    const std::string & separator);
-std::vector<std::string> string_split(
-    const std::string & str,
-    const std::string & delimiter);
-std::string string_repeat(const std::string & str, size_t n);
-void string_replace_all(
-    std::string & value,
-    const std::string & search,
-    const std::string & replacement);
-std::string regex_escape(const std::string & value);
+std::string string_join(const std::vector<std::string>& values, const std::string& separator);
+std::vector<std::string> string_split(const std::string& str, const std::string& delimiter);
+std::string string_repeat(const std::string& str, size_t n);
+void string_replace_all(std::string& value, const std::string& search, const std::string& replacement);
+std::string regex_escape(const std::string& value);
 
-inline bool string_starts_with(
-        std::string_view value,
-        std::string_view prefix) {
-    return value.size() >= prefix.size() &&
-        value.compare(0, prefix.size(), prefix) == 0;
+inline bool string_starts_with(std::string_view value, std::string_view prefix) {
+    return value.size() >= prefix.size() && value.compare(0, prefix.size(), prefix) == 0;
 }
 
-inline bool string_ends_with(
-        std::string_view value,
-        std::string_view suffix) {
-    return value.size() >= suffix.size() &&
-        value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
+inline bool string_ends_with(std::string_view value, std::string_view suffix) {
+    return value.size() >= suffix.size() && value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-std::vector<mfq_text_token> common_tokenize(
-    const mfq_text_vocab * vocab,
-    const std::string & text,
-    bool add_special,
-    bool parse_special);
-std::string common_token_to_piece(
-    const mfq_text_vocab * vocab,
-    mfq_text_token token,
-    bool special);
+std::vector<mfq_text_token> common_tokenize(const mfq_text_vocab* vocab, const std::string& text, bool add_special,
+                                            bool parse_special);
+std::string common_token_to_piece(const mfq_text_vocab* vocab, mfq_text_token token, bool special);

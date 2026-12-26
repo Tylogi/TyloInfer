@@ -9,7 +9,7 @@
 namespace tyloi::metal {
 
 class AneMatmul {
-public:
+  public:
     AneMatmul(int rows, int inner, int columns);
     ~AneMatmul();
     AneMatmul(const AneMatmul&) = delete;
@@ -17,7 +17,7 @@ public:
     std::vector<float> operator()(std::span<const float> left, std::span<const float> right);
     std::size_t bytes() const noexcept;
 
-private:
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

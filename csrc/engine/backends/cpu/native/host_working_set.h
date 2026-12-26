@@ -11,4 +11,4 @@ namespace tyloi {
 // without this optional mechanism return an empty lease. No CUDA dependency.
 std::shared_ptr<void> retain_host_working_set(void* allocation, std::size_t bytes) noexcept;
 
-}
+} // namespace tyloi

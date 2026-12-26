@@ -16,13 +16,13 @@ namespace tb = ::tyloi;
 constexpr int kThreads = 256;
 constexpr int kTileWidth = 1024;
 
-template<class T> __device__ float load(T value) { return static_cast<float>(value); }
-template<> __device__ float load(half value) { return __half2float(value); }
-template<> __device__ float load(__nv_bfloat16 value) { return __bfloat162float(value); }
+template <class T> __device__ float load(T value) { return static_cast<float>(value); }
+template <> __device__ float load(half value) { return __half2float(value); }
+template <> __device__ float load(__nv_bfloat16 value) { return __bfloat162float(value); }
 
-template<class T> __device__ T rounded(float value) { return static_cast<T>(value); }
-template<> __device__ half rounded(float value) { return __float2half_rn(value); }
-template<> __device__ __nv_bfloat16 rounded(float value) { return __float2bfloat16_rn(value); }
+template <class T> __device__ T rounded(float value) { return static_cast<T>(value); }
+template <> __device__ half rounded(float value) { return __float2half_rn(value); }
+template <> __device__ __nv_bfloat16 rounded(float value) { return __float2bfloat16_rn(value); }
 
 __device__ float warp_sum(float value) {
     for (int offset = 16; offset; offset /= 2)
@@ -32,8 +32,9 @@ __device__ float warp_sum(float value) {
 
 // Split the wide, few-output projection across SMs even for a single token.
 // One warp also accumulates the squared norm while reading the same input.
-template<class T> __global__ void projection_partials(
-    const T* streams, const float* function, float* partials, int width, int gates, int tiles) {
+template <class T>
+__global__ void projection_partials(const T* streams, const float* function, float* partials, int width, int gates,
+                                    int tiles) {
     const int row = blockIdx.x / tiles;
     const int first = (blockIdx.x % tiles) * kTileWidth;
     const int end = first + min(kTileWidth, width - first);
@@ -47,13 +48,16 @@ template<class T> __global__ void projection_partials(
         for (int column = first + lane; column < end; column += 32) {
             const float value = load(input[column]);
             dot = fmaf(value, weight[column], dot);
-            if (gate == 0) squares = fmaf(value, value, squares);
+            if (gate == 0)
+                squares = fmaf(value, value, squares);
         }
         dot = warp_sum(dot);
-        if (gate == 0) squares = warp_sum(squares);
+        if (gate == 0)
+            squares = warp_sum(squares);
         if (lane == 0) {
             output[gate] = dot;
-            if (gate == 0) output[gates] = squares;
+            if (gate == 0)
+                output[gates] = squares;
         }
     }
 }
@@ -65,11 +69,11 @@ __device__ void normalize_log_pair(float& a, float& b) {
     b = normalizer - fmaxf(0.0f, delta);
 }
 
-template<class T, bool Matrix = false> __global__ void prepare_branch(
-    const T* streams, const float* partials, const float* scale, const float* bias,
-    T* branch, float* post, int width, int count, int hidden, int tiles,
-    float rms_epsilon, float gate_epsilon, float post_magnitude,
-    float pre_scale = 1.0f, float* combination = nullptr, int iterations = 0) {
+template <class T, bool Matrix = false>
+__global__ void prepare_branch(const T* streams, const float* partials, const float* scale, const float* bias,
+                               T* branch, float* post, int width, int count, int hidden, int tiles, float rms_epsilon,
+                               float gate_epsilon, float post_magnitude, float pre_scale = 1.0f,
+                               float* combination = nullptr, int iterations = 0) {
     extern __shared__ float pre[];
     __shared__ float inverse_rms;
     const int row = blockIdx.x;
@@ -89,11 +93,15 @@ template<class T, bool Matrix = false> __global__ void prepare_branch(
             dot += row_partials[int64_t(tile) * (gates + 1) + gate];
         const bool is_post = gate >= count;
         float logit = dot * inverse_rms;
-        if constexpr (Matrix) logit += bias[gate];
-        else logit = fmaf(logit, scale[is_post], bias[gate]);
+        if constexpr (Matrix)
+            logit += bias[gate];
+        else
+            logit = fmaf(logit, scale[is_post], bias[gate]);
         const float sigmoid = 1.0f / (1.0f + expf(-logit));
-        if (is_post) post[int64_t(row) * count + gate - count] = fmaf(post_magnitude, sigmoid, gate_epsilon);
-        else pre[gate] = sigmoid + gate_epsilon;
+        if (is_post)
+            post[int64_t(row) * count + gate - count] = fmaf(post_magnitude, sigmoid, gate_epsilon);
+        else
+            pre[gate] = sigmoid + gate_epsilon;
     }
     if constexpr (Matrix) {
         if (combination && threadIdx.x == 0) {
@@ -123,11 +131,12 @@ template<class T, bool Matrix = false> __global__ void prepare_branch(
     }
 }
 
-template<class T, bool Matrix = false> __global__ void merge_streams(
-    const T* streams, const T* branch, const float* post, T* output,
-    int64_t elements, int count, int hidden, const float* combination = nullptr) {
+template <class T, bool Matrix = false>
+__global__ void merge_streams(const T* streams, const T* branch, const float* post, T* output, int64_t elements,
+                              int count, int hidden, const float* combination = nullptr) {
     const int64_t index = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (index >= elements) return;
+    if (index >= elements)
+        return;
     const int64_t stream = index / hidden;
     const auto row = stream / count;
     const auto feature = index % hidden;
@@ -156,9 +165,10 @@ bool valid_streams(const DenseTensor& streams) {
            streams.size(3) <= INT_MAX / streams.size(2);
 }
 
-template<bool Matrix> TwoStreamMhcMix prepare_routes(
-    const DenseTensor& streams, const DenseTensor& function, const DenseTensor& scale, const DenseTensor& bias,
-    float rms_epsilon, float gate_epsilon, float post_magnitude, float pre_scale, int iterations, bool fixed_identity) {
+template <bool Matrix>
+TwoStreamMhcMix prepare_routes(const DenseTensor& streams, const DenseTensor& function, const DenseTensor& scale,
+                               const DenseTensor& bias, float rms_epsilon, float gate_epsilon, float post_magnitude,
+                               float pre_scale, int iterations, bool fixed_identity) {
     if (!(valid_streams(streams) && (!Matrix || streams.size(2) == 2)))
         throw std::invalid_argument("hyperconnection streams must have a compatible CUDA [B,T,S,H] layout");
     const auto batch = streams.size(0), tokens = streams.size(1);
@@ -169,12 +179,11 @@ template<bool Matrix> TwoStreamMhcMix prepare_routes(
     const bool with_matrix = Matrix && !fixed_identity;
     const int gates = (with_post ? 2 * count : count) + (with_matrix ? 4 : 0);
     if (!(rows <= INT_MAX / tiles && float_parameter(function, streams) && function.dim() == 2 &&
-            function.size(0) == gates && function.size(1) == width &&
-            (Matrix || (float_parameter(scale, streams) && (with_post || scale.numel() == 1))) &&
-            float_parameter(bias, streams) && bias.numel() == gates &&
-            std::isfinite(rms_epsilon) && rms_epsilon > 0 && std::isfinite(gate_epsilon) && gate_epsilon >= 0 &&
-            std::isfinite(post_magnitude) && post_magnitude > 0 && std::isfinite(pre_scale) && pre_scale > 0 &&
-            (!with_matrix || iterations > 0)))
+          function.size(0) == gates && function.size(1) == width &&
+          (Matrix || (float_parameter(scale, streams) && (with_post || scale.numel() == 1))) &&
+          float_parameter(bias, streams) && bias.numel() == gates && std::isfinite(rms_epsilon) && rms_epsilon > 0 &&
+          std::isfinite(gate_epsilon) && gate_epsilon >= 0 && std::isfinite(post_magnitude) && post_magnitude > 0 &&
+          std::isfinite(pre_scale) && pre_scale > 0 && (!with_matrix || iterations > 0)))
         throw std::invalid_argument("invalid hyperconnection router geometry or parameters");
     DenseTensor partials = cuda::empty({rows, tiles, gates + 1}, function.options());
     DenseTensor branch = cuda::empty({batch, tokens, hidden}, streams.options());
@@ -187,32 +196,35 @@ template<bool Matrix> TwoStreamMhcMix prepare_routes(
             streams.data_ptr<T>(), function.data_ptr<float>(), partials.data_ptr<float>(), width, gates, tiles);
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
         prepare_branch<T, Matrix><<<int(rows), kThreads, count * sizeof(float), stream>>>(
-            streams.data_ptr<T>(), partials.data_ptr<float>(), Matrix ? nullptr : scale.data_ptr<float>(), bias.data_ptr<float>(),
-            branch.data_ptr<T>(), with_post ? post.data_ptr<float>() : nullptr, width, count, hidden, tiles,
-            rms_epsilon, gate_epsilon, post_magnitude, pre_scale,
+            streams.data_ptr<T>(), partials.data_ptr<float>(), Matrix ? nullptr : scale.data_ptr<float>(),
+            bias.data_ptr<float>(), branch.data_ptr<T>(), with_post ? post.data_ptr<float>() : nullptr, width, count,
+            hidden, tiles, rms_epsilon, gate_epsilon, post_magnitude, pre_scale,
             with_matrix ? matrix.data_ptr<float>() : nullptr, iterations);
     };
-    if (streams.scalar_type() == tb::kFloat16) launch(half{});
-    else if (streams.scalar_type() == tb::kBFloat16) launch(__nv_bfloat16{});
-    else launch(float{});
+    if (streams.scalar_type() == tb::kFloat16)
+        launch(half{});
+    else if (streams.scalar_type() == tb::kBFloat16)
+        launch(__nv_bfloat16{});
+    else
+        launch(float{});
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return {std::move(branch), std::move(post), std::move(matrix)};
 }
 
 DenseTensor apply_routes(const DenseTensor& streams, const DenseTensor& branch, const DenseTensor& post,
-                        const DenseTensor& combination) {
+                         const DenseTensor& combination) {
     if (!(valid_streams(streams)))
         throw std::invalid_argument("hyperconnection streams must be contiguous CUDA [B,T,S,H]");
     const auto batch = streams.size(0), tokens = streams.size(1);
     const auto count = streams.size(2), hidden = streams.size(3), elements = streams.numel();
     if (!(branch.is_cuda() && branch.is_contiguous() && branch.device() == streams.device() &&
-            branch.scalar_type() == streams.scalar_type() && branch.dim() == 3 && branch.size(0) == batch &&
-            branch.size(1) == tokens && branch.size(2) == hidden && float_parameter(post, streams) &&
-            post.dim() == 3 && post.size(0) == batch && post.size(1) == tokens && post.size(2) == count &&
-            (elements - 1) / kThreads < INT_MAX &&
-            (!combination.defined() || (count == 2 && float_parameter(combination, streams) &&
-                combination.dim() == 3 && combination.size(0) == batch && combination.size(1) == tokens &&
-                combination.size(2) == 4))))
+          branch.scalar_type() == streams.scalar_type() && branch.dim() == 3 && branch.size(0) == batch &&
+          branch.size(1) == tokens && branch.size(2) == hidden && float_parameter(post, streams) && post.dim() == 3 &&
+          post.size(0) == batch && post.size(1) == tokens && post.size(2) == count &&
+          (elements - 1) / kThreads < INT_MAX &&
+          (!combination.defined() ||
+           (count == 2 && float_parameter(combination, streams) && combination.dim() == 3 &&
+            combination.size(0) == batch && combination.size(1) == tokens && combination.size(2) == 4))))
         throw std::invalid_argument("invalid hyperconnection branch or post gate geometry");
     auto output = cuda::empty_like(streams);
     const auto grid = int((elements - 1) / kThreads + 1);
@@ -220,24 +232,31 @@ DenseTensor apply_routes(const DenseTensor& streams, const DenseTensor& branch, 
     const auto launch = [&](auto sample) {
         using T = decltype(sample);
         if (combination.defined())
-            merge_streams<T, true><<<grid, kThreads, 0, stream>>>(streams.data_ptr<T>(), branch.data_ptr<T>(),
-                post.data_ptr<float>(), output.data_ptr<T>(), elements, int(count), int(hidden), combination.data_ptr<float>());
+            merge_streams<T, true><<<grid, kThreads, 0, stream>>>(
+                streams.data_ptr<T>(), branch.data_ptr<T>(), post.data_ptr<float>(), output.data_ptr<T>(), elements,
+                int(count), int(hidden), combination.data_ptr<float>());
         else
             merge_streams<T, false><<<grid, kThreads, 0, stream>>>(streams.data_ptr<T>(), branch.data_ptr<T>(),
-                post.data_ptr<float>(), output.data_ptr<T>(), elements, int(count), int(hidden));
+                                                                   post.data_ptr<float>(), output.data_ptr<T>(),
+                                                                   elements, int(count), int(hidden));
     };
-    if (streams.scalar_type() == tb::kFloat16) launch(half{});
-    else if (streams.scalar_type() == tb::kBFloat16) launch(__nv_bfloat16{});
-    else launch(float{});
+    if (streams.scalar_type() == tb::kFloat16)
+        launch(half{});
+    else if (streams.scalar_type() == tb::kBFloat16)
+        launch(__nv_bfloat16{});
+    else
+        launch(float{});
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return output;
 }
 
-}  // namespace
+} // namespace
 
 IndependentHcMix independent_hc_prepare(const DenseTensor& streams, const DenseTensor& function,
-    const DenseTensor& scale, const DenseTensor& bias, float rms_epsilon, float gate_epsilon, float post_magnitude) {
-    auto result = prepare_routes<false>(streams, function, scale, bias, rms_epsilon, gate_epsilon, post_magnitude, 1.f, 0, true);
+                                        const DenseTensor& scale, const DenseTensor& bias, float rms_epsilon,
+                                        float gate_epsilon, float post_magnitude) {
+    auto result =
+        prepare_routes<false>(streams, function, scale, bias, rms_epsilon, gate_epsilon, post_magnitude, 1.f, 0, true);
     return {std::move(result.branch), std::move(result.post)};
 }
 
@@ -245,13 +264,14 @@ DenseTensor independent_hc_merge(const DenseTensor& streams, const DenseTensor& 
     return apply_routes(streams, branch, post, {});
 }
 
-TwoStreamMhcMix two_stream_mhc_prepare(const DenseTensor& streams, const DenseTensor& function,
-    const DenseTensor& bias, float epsilon, float pre_scale, int sinkhorn_iterations, bool fixed_identity) {
-    return prepare_routes<true>(streams, function, {}, bias, epsilon, 0.f, 2.f, pre_scale, sinkhorn_iterations, fixed_identity);
+TwoStreamMhcMix two_stream_mhc_prepare(const DenseTensor& streams, const DenseTensor& function, const DenseTensor& bias,
+                                       float epsilon, float pre_scale, int sinkhorn_iterations, bool fixed_identity) {
+    return prepare_routes<true>(streams, function, {}, bias, epsilon, 0.f, 2.f, pre_scale, sinkhorn_iterations,
+                                fixed_identity);
 }
 
 DenseTensor two_stream_mhc_merge(const DenseTensor& streams, const DenseTensor& branch, const TwoStreamMhcMix& mix) {
     return apply_routes(streams, branch, mix.post, mix.combination);
 }
 
-}  // namespace tyloi::cuda
+} // namespace tyloi::cuda

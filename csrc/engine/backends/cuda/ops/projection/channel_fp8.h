@@ -14,18 +14,12 @@ struct ChannelFp8Input {
     DenseTensor scales;
 };
 
-ChannelFp8Input prepare_channel_fp8_input(
-    const DenseTensor& input, CudaProfiler* profiler = nullptr);
+ChannelFp8Input prepare_channel_fp8_input(const DenseTensor& input, CudaProfiler* profiler = nullptr);
 
-DenseTensor channel_fp8_projection(
-    const ChannelFp8Tensor& weight,
-    DenseTensor input,
-    CudaProfiler* profiler = nullptr,
-    const ChannelFp8Input* prepared = nullptr,
-    const DenseTensor& residual = {});
+DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor input, CudaProfiler* profiler = nullptr,
+                                   const ChannelFp8Input* prepared = nullptr, const DenseTensor& residual = {});
 
-DenseTensor channel_fp8_rows(
-    const ChannelFp8Tensor& weight, DenseTensor ids);
+DenseTensor channel_fp8_rows(const ChannelFp8Tensor& weight, DenseTensor ids);
 
 DenseTensor dequant_channel_fp8(const ChannelFp8Tensor& weight);
 

@@ -16,9 +16,7 @@ DenseTensor copy_or_convert_cuda(const DenseTensor&, const TensorOptions&) {
     throw std::runtime_error("CUDA is unavailable in the host-only tensor test");
 }
 
-void fill_cuda(DenseTensor&, double) {
-    throw std::runtime_error("CUDA is unavailable in the host-only tensor test");
-}
+void fill_cuda(DenseTensor&, double) { throw std::runtime_error("CUDA is unavailable in the host-only tensor test"); }
 
 void copy_cuda(DenseTensor&, const DenseTensor&, bool) {
     throw std::runtime_error("CUDA is unavailable in the host-only tensor test");
@@ -32,29 +30,18 @@ DenseTensor mean_cuda(const DenseTensor&, std::int64_t, bool) {
     throw std::runtime_error("CUDA is unavailable in the host-only tensor test");
 }
 
-#define TYLOINFER_HOST_CUDA_STUB(name, signature) \
-    DenseTensor name signature { \
-        throw std::runtime_error("CUDA is unavailable in the host-only tensor test"); \
-    }
+#define TYLOINFER_HOST_CUDA_STUB(name, signature)                                                                      \
+    DenseTensor name signature { throw std::runtime_error("CUDA is unavailable in the host-only tensor test"); }
 
-TYLOINFER_HOST_CUDA_STUB(reduce_cuda,
-    (const DenseTensor&, std::int64_t, bool, int))
-TYLOINFER_HOST_CUDA_STUB(unary_cuda,
-    (const DenseTensor&, int, double, double))
-TYLOINFER_HOST_CUDA_STUB(binary_cuda,
-    (const DenseTensor&, const DenseTensor&, int))
-TYLOINFER_HOST_CUDA_STUB(scalar_binary_cuda,
-    (const DenseTensor&, double, int, bool))
-TYLOINFER_HOST_CUDA_STUB(index_select_cuda,
-    (const DenseTensor&, std::int64_t, const DenseTensor&))
-TYLOINFER_HOST_CUDA_STUB(gather_cuda,
-    (const DenseTensor&, std::int64_t, const DenseTensor&))
-TYLOINFER_HOST_CUDA_STUB(repeat_cuda,
-    (const DenseTensor&, std::span<const std::int64_t>))
-TYLOINFER_HOST_CUDA_STUB(repeat_interleave_cuda,
-    (const DenseTensor&, std::int64_t, std::int64_t))
-TYLOINFER_HOST_CUDA_STUB(masked_select_cuda,
-    (const DenseTensor&, const DenseTensor&))
+TYLOINFER_HOST_CUDA_STUB(reduce_cuda, (const DenseTensor&, std::int64_t, bool, int))
+TYLOINFER_HOST_CUDA_STUB(unary_cuda, (const DenseTensor&, int, double, double))
+TYLOINFER_HOST_CUDA_STUB(binary_cuda, (const DenseTensor&, const DenseTensor&, int))
+TYLOINFER_HOST_CUDA_STUB(scalar_binary_cuda, (const DenseTensor&, double, int, bool))
+TYLOINFER_HOST_CUDA_STUB(index_select_cuda, (const DenseTensor&, std::int64_t, const DenseTensor&))
+TYLOINFER_HOST_CUDA_STUB(gather_cuda, (const DenseTensor&, std::int64_t, const DenseTensor&))
+TYLOINFER_HOST_CUDA_STUB(repeat_cuda, (const DenseTensor&, std::span<const std::int64_t>))
+TYLOINFER_HOST_CUDA_STUB(repeat_interleave_cuda, (const DenseTensor&, std::int64_t, std::int64_t))
+TYLOINFER_HOST_CUDA_STUB(masked_select_cuda, (const DenseTensor&, const DenseTensor&))
 
 #undef TYLOINFER_HOST_CUDA_STUB
 
@@ -90,4 +77,4 @@ DenseTensor operator+(const DenseTensor&, double) {
     throw std::runtime_error("CUDA is unavailable in the host-only tensor test");
 }
 
-}  // namespace tyloi::cuda
+} // namespace tyloi::cuda

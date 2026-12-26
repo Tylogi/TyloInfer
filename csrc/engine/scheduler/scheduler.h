@@ -14,7 +14,7 @@
 namespace tyloi::engine {
 
 class Scheduler {
-public:
+  public:
     struct Limits {
         std::size_t events = 64, bytes = 1024 * 1024;
         std::size_t requests = 64, input_bytes = 16 * 1024 * 1024, commands = 128;
@@ -39,7 +39,7 @@ public:
     void enable_reload();
     std::optional<ScheduledEngine::Reload> next_reload();
 
-private:
+  private:
     struct Submit {
         EngineRequest input;
         std::shared_ptr<Output> outbox;
@@ -56,10 +56,21 @@ private:
             return all || (session ? request.submitted.input.cache_plan.session_id : request.submitted.id) == id;
         }
     };
-    struct Control { ControlRequest request; std::promise<ControlResult> reply; };
-    struct Session { SessionCommand request; std::promise<SessionResult> reply; };
-    struct Reload { std::int64_t context; std::promise<std::int64_t> reply; };
-    struct Status { std::promise<EngineStatus> reply; };
+    struct Control {
+        ControlRequest request;
+        std::promise<ControlResult> reply;
+    };
+    struct Session {
+        SessionCommand request;
+        std::promise<SessionResult> reply;
+    };
+    struct Reload {
+        std::int64_t context;
+        std::promise<std::int64_t> reply;
+    };
+    struct Status {
+        std::promise<EngineStatus> reply;
+    };
     struct Coordinate {
         std::shared_ptr<ExecutionGroup> group;
         ExecutionGroup::Role role;

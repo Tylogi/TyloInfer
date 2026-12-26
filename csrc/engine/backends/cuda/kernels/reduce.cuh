@@ -4,18 +4,16 @@
 
 #include <cuda_runtime.h>
 
-__device__ __forceinline__ float warp_sum(float v)
-{
-    #pragma unroll
+__device__ __forceinline__ float warp_sum(float v) {
+#pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
         v += __shfl_xor_sync(0xffffffff, v, o);
     }
     return v;
 }
 
-__device__ __forceinline__ float warp_max(float v)
-{
-    #pragma unroll
+__device__ __forceinline__ float warp_max(float v) {
+#pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
         v = fmaxf(v, __shfl_xor_sync(0xffffffff, v, o));
     }
@@ -23,9 +21,7 @@ __device__ __forceinline__ float warp_max(float v)
 }
 
 // NW = blockDim.x / 32 (compile-time).
-template <int NW>
-__device__ __forceinline__ float block_sum(float v)
-{
+template <int NW> __device__ __forceinline__ float block_sum(float v) {
     __shared__ float sm[NW];
     int lane = threadIdx.x & 31;
     int wid = threadIdx.x >> 5;
@@ -42,16 +38,14 @@ __device__ __forceinline__ float block_sum(float v)
         }
     }
     __syncthreads();
-    const float result=sm[0];
+    const float result = sm[0];
     // A loop can invoke this reduction again immediately. Every warp must
     // consume the published result before any warp overwrites its scratch.
     __syncthreads();
     return result;
 }
 
-template <int NW>
-__device__ __forceinline__ float block_max(float v)
-{
+template <int NW> __device__ __forceinline__ float block_max(float v) {
     __shared__ float sm[NW];
     int lane = threadIdx.x & 31;
     int wid = threadIdx.x >> 5;
@@ -68,7 +62,7 @@ __device__ __forceinline__ float block_max(float v)
         }
     }
     __syncthreads();
-    const float result=sm[0];
+    const float result = sm[0];
     __syncthreads();
     return result;
 }

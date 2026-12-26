@@ -12,7 +12,7 @@ namespace tyloi::cuda {
 // Per-device, per-stream cuBLAS handles. The owner retains each stream until
 // its handle can no longer be used; callers only borrow this resource.
 class BlasResources final {
-public:
+  public:
     explicit BlasResources(int device) : device_(device) {}
 
     BlasResources(const BlasResources&) = delete;
@@ -38,7 +38,7 @@ public:
 
     cublasHandle_t get() { return get(mfq_get_current_cuda_stream(device_)); }
 
-private:
+  private:
     struct Entry {
         MfqCudaStream stream;
         std::unique_ptr<BlasHandle> handle;

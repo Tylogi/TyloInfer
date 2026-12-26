@@ -8,8 +8,7 @@
 
 namespace tyloi::weights {
 
-Tensor read_rows(const source::Source& source, std::string_view name,
-        std::int64_t first, std::int64_t count) {
+Tensor read_rows(const source::Source& source, std::string_view name, std::int64_t first, std::int64_t count) {
     const auto* record = source.find_tensor(name);
     if (!record || !record->shape || record->shape->size() != 2)
         throw std::runtime_error("reference requires a matrix: " + std::string(name));
@@ -17,10 +16,14 @@ Tensor read_rows(const source::Source& source, std::string_view name,
     if (first < 0 || count < 1 || shape[0] < count || first > shape[0] - count || shape[1] < 1)
         throw std::runtime_error("reference matrix row range is invalid");
     ScalarType dtype;
-    if (record->dtype == "F16") dtype = kFloat16;
-    else if (record->dtype == "BF16") dtype = kBFloat16;
-    else if (record->dtype == "F32") dtype = kFloat32;
-    else throw std::runtime_error("reference embedding/output matrix requires a floating source: " + std::string(name));
+    if (record->dtype == "F16")
+        dtype = kFloat16;
+    else if (record->dtype == "BF16")
+        dtype = kBFloat16;
+    else if (record->dtype == "F32")
+        dtype = kFloat32;
+    else
+        throw std::runtime_error("reference embedding/output matrix requires a floating source: " + std::string(name));
     constexpr auto header = sizeof(std::uint32_t) + 2 * sizeof(std::int64_t);
     const auto element = scalar_size(dtype);
     if (std::uint64_t(shape[1]) > (std::numeric_limits<std::uint64_t>::max() - header) / element)

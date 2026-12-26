@@ -15,12 +15,10 @@
 #include <string>
 #include <utility>
 
-
 namespace tyloi::cuda::deepseek_v41 {
 
-
-void read(Model& model, std::shared_ptr<const tyloi::ModelSource> model_source,
-          std::string_view definition, std::int64_t context_size) {
+void read(Model& model, std::shared_ptr<const tyloi::ModelSource> model_source, std::string_view definition,
+          std::int64_t context_size) {
     model.source = std::move(model_source);
     const auto& source = *model.source;
     ::tyloi::models::validate_model_source(source);
@@ -29,13 +27,12 @@ void read(Model& model, std::shared_ptr<const tyloi::ModelSource> model_source,
         throw std::runtime_error("model backbone does not match the requested causal model");
     if (const auto* vision = model.graph.component("vision")) {
         if (!(vision->tensor_root == "vision" && vision->implementation == "deepseek_v41_vision" &&
-            vision->input_contract == "deepseek_v41_vision" &&
-            vision->position_policy == "deepseek_v41_positions"))
+              vision->input_contract == "deepseek_v41_vision" && vision->position_policy == "deepseek_v41_positions"))
             throw std::runtime_error("unsupported DeepSeek-V4.1 vision component declaration");
     }
     if (const auto* predictor = model.graph.component("predictor")) {
         if (!(predictor->tensor_root == "predictor" && predictor->implementation == "deepseek_v41_dspark" &&
-            predictor->input_contract.empty() && predictor->position_policy.empty()))
+              predictor->input_contract.empty() && predictor->position_policy.empty()))
             throw std::runtime_error("unsupported DeepSeek-V4.1 predictor component declaration");
     }
     model.load_config(definition);
@@ -50,31 +47,33 @@ void read(Model& model, std::shared_ptr<const tyloi::ModelSource> model_source,
 }
 
 namespace {
-void load_weights(Model& model, const tyloi::weights::Loader& tensors,
-                  LayerPlacementConfig& placement, std::size_t cache_rows, bool load_blocks) {
+void load_weights(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementConfig& placement,
+                  std::size_t cache_rows, bool load_blocks) {
     constexpr auto embedding = "model.token_embedding.weight";
     constexpr auto output = "model.output.weight";
     const bool independent_output = !model.tie_word_embeddings() && tensors.has(output);
     model.embed = tensors.embedding(embedding, independent_output);
     model.output_norm = tensors.tensor("model.output_norm.weight");
-    model.lm_head = model.tie_word_embeddings() || !tensors.has(output)
-        ? (tensors.placement.tensor.enabled() ? tensors.weight(embedding, TensorParallelAxis::Output) : model.embed)
-        : tensors.weight(output, TensorParallelAxis::Output);
+    model.lm_head =
+        model.tie_word_embeddings() || !tensors.has(output)
+            ? (tensors.placement.tensor.enabled() ? tensors.weight(embedding, TensorParallelAxis::Output) : model.embed)
+            : tensors.weight(output, TensorParallelAxis::Output);
     if (load_blocks) {
-        model.tables.engram_parameters = deepseek_v41_runtime::EngramHashState::load_parameters(tensors.source, model.config);
+        model.tables.engram_parameters =
+            deepseek_v41_runtime::EngramHashState::load_parameters(tensors.source, model.config);
         model.blocks.reserve(static_cast<std::size_t>(model.num_hidden_layers()));
         for (int layer = 0; layer < model.num_hidden_layers(); ++layer) {
             const auto progress = tensors.track_layer(layer, model.num_hidden_layers());
             const auto type = std::string(model.metadata.layer_types.at(static_cast<std::size_t>(layer)));
             const int device = placement.device_for_layer(layer);
             const bool cpu_offloaded = false;
-            std::cerr << "loading layer " << layer << ' ' << type << ' '
-                      << (cpu_offloaded ? "CPU" : "CUDA") << std::endl;
-            auto placed = tensors.for_layer(cpu_offloaded ? ::tyloi::Device(::tyloi::kCPU) : ::tyloi::Device(::tyloi::kCUDA, device));
+            std::cerr << "loading layer " << layer << ' ' << type << ' ' << (cpu_offloaded ? "CPU" : "CUDA")
+                      << std::endl;
+            auto placed = tensors.for_layer(cpu_offloaded ? ::tyloi::Device(::tyloi::kCPU)
+                                                          : ::tyloi::Device(::tyloi::kCUDA, device));
             if (!(type == "deepseek_v41" && model.tables.engram_parameters))
                 throw std::runtime_error("invalid DeepSeek-V4.1 block loader state");
-            auto block = deepseek_v41_runtime::load_block(placed,
-                layer, model.config, model.tables, cache_rows);
+            auto block = deepseek_v41_runtime::load_block(placed, layer, model.config, model.tables, cache_rows);
             block->cuda_device = device;
             block->cpu_offloaded = cpu_offloaded;
             model.blocks.push_back(std::move(block));
@@ -83,10 +82,9 @@ void load_weights(Model& model, const tyloi::weights::Loader& tensors,
 }
 } // namespace
 
-void load(std::unique_ptr<tyloi::models::CausalModel>& owner,
-        std::shared_ptr<const tyloi::ModelSource> source, std::string_view definition,
-        const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
-        const tyloi::models::LoadOptions& options) {
+void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource> source,
+          std::string_view definition, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+          const tyloi::models::LoadOptions& options) {
     owner = std::make_unique<Model>();
     auto* model = static_cast<Model*>(owner.get());
     read(*model, std::move(source), definition, options.context);

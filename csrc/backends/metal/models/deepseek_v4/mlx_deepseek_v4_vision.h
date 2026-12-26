@@ -22,17 +22,14 @@ struct MlxDeepseekV4ImageInput {
 };
 
 class MlxDeepseekV4Affine {
-public:
-    MlxDeepseekV4Affine(
-        MlxLinear linear,
-        mlx::core::array bias);
+  public:
+    MlxDeepseekV4Affine(MlxLinear linear, mlx::core::array bias);
 
-    mlx::core::array operator()(
-        const mlx::core::array& input) const;
+    mlx::core::array operator()(const mlx::core::array& input) const;
     int input_size() const noexcept { return linear_.input_size(); }
     int output_size() const noexcept { return linear_.output_size(); }
 
-private:
+  private:
     MlxLinear linear_;
     mlx::core::array bias_;
 };
@@ -50,45 +47,26 @@ struct MlxDeepseekV4VisionBlock {
 // text-model policy: its output is a set of ordinary embedding spans consumed
 // through the common multimodal injection API.
 class MlxDeepseekV4Vision {
-public:
-    static MlxDeepseekV4Vision load(
-        const MfqContainer& model,
-        const DeepseekV4Config& config);
-    MlxDeepseekV4Vision(
-        DeepseekV4Config config,
-        MlxDeepseekV4Affine patch_embedding,
-        std::vector<MlxDeepseekV4VisionBlock> blocks,
-        mlx::core::array final_norm,
-        MlxDeepseekV4Affine aligner_input,
-        MlxDeepseekV4Affine aligner_output,
-        mlx::core::array image_start,
-        mlx::core::array image_pad,
-        mlx::core::array image_newline,
-        mlx::core::array image_end);
+  public:
+    static MlxDeepseekV4Vision load(const MfqContainer& model, const DeepseekV4Config& config);
+    MlxDeepseekV4Vision(DeepseekV4Config config, MlxDeepseekV4Affine patch_embedding,
+                        std::vector<MlxDeepseekV4VisionBlock> blocks, mlx::core::array final_norm,
+                        MlxDeepseekV4Affine aligner_input, MlxDeepseekV4Affine aligner_output,
+                        mlx::core::array image_start, mlx::core::array image_pad, mlx::core::array image_newline,
+                        mlx::core::array image_end);
 
-    mlx::core::array encode(
-        const mlx::core::array& patches,
-        int n_vit_h,
-        int n_vit_w) const;
+    mlx::core::array encode(const mlx::core::array& patches, int n_vit_h, int n_vit_w) const;
 
-    mlx::core::array embed_prompt(
-        const std::vector<std::int64_t>& token_ids,
-        const std::vector<MlxDeepseekV4ImageInput>& images,
-        const MlxEmbedding& embedding,
-        mlx::core::Dtype dtype = mlx::core::float16) const;
+    mlx::core::array embed_prompt(const std::vector<std::int64_t>& token_ids,
+                                  const std::vector<MlxDeepseekV4ImageInput>& images, const MlxEmbedding& embedding,
+                                  mlx::core::Dtype dtype = mlx::core::float16) const;
 
     const DeepseekV4Config& config() const noexcept { return config_; }
 
-private:
-    mlx::core::array attention(
-        const MlxDeepseekV4VisionBlock& block,
-        const mlx::core::array& input,
-        int n_vit_h,
-        int n_vit_w) const;
-    mlx::core::array align(
-        const mlx::core::array& input,
-        int n_vit_h,
-        int n_vit_w) const;
+  private:
+    mlx::core::array attention(const MlxDeepseekV4VisionBlock& block, const mlx::core::array& input, int n_vit_h,
+                               int n_vit_w) const;
+    mlx::core::array align(const mlx::core::array& input, int n_vit_h, int n_vit_w) const;
 
     DeepseekV4Config config_;
     MlxDeepseekV4Affine patch_embedding_;

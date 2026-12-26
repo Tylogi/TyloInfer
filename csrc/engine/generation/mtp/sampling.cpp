@@ -12,16 +12,14 @@
 namespace tyloi::engine::mtp {
 namespace {
 
-std::vector<CompactDistribution> distributions(
-        const std::pair<std::vector<float>, std::vector<std::int64_t>>& topk,
-        const MfqSamplingParams& parameters) {
+std::vector<CompactDistribution> distributions(const std::pair<std::vector<float>, std::vector<std::int64_t>>& topk,
+                                               const MfqSamplingParams& parameters) {
     const auto count = static_cast<std::size_t>(parameters.top_k);
     std::vector<CompactDistribution> result;
     result.reserve(topk.first.size() / count);
     for (std::size_t offset = 0; offset < topk.first.size(); offset += count) {
-        result.push_back(compact_distribution_from_topk(
-            topk.first.data() + offset, topk.second.data() + offset,
-            parameters.top_k, parameters.temperature, parameters.top_p));
+        result.push_back(compact_distribution_from_topk(topk.first.data() + offset, topk.second.data() + offset,
+                                                        parameters.top_k, parameters.temperature, parameters.top_p));
     }
     return result;
 }
@@ -29,13 +27,13 @@ std::vector<CompactDistribution> distributions(
 } // namespace
 
 bool compact_sampling(const MfqSamplingParams& parameters, Device device) noexcept {
-    return parameters.temperature > 0 && parameters.top_k > 1 &&
-        parameters.top_k <= ops::compact_topk_limit(device);
+    return parameters.temperature > 0 && parameters.top_k > 1 && parameters.top_k <= ops::compact_topk_limit(device);
 }
 
 void draw_conditional_block(const Tensor& edges, int depth, std::int64_t vocabulary,
-        const MfqSamplingParams& parameters, const std::function<double()>& uniform,
-        std::vector<std::int32_t>& tokens, std::vector<CompactDistribution>& proposals, bool adapt_depth) {
+                            const MfqSamplingParams& parameters, const std::function<double()>& uniform,
+                            std::vector<std::int32_t>& tokens, std::vector<CompactDistribution>& proposals,
+                            bool adapt_depth) {
     if (depth <= 0 || edges.dim() != 2 || edges.size(1) <= 0 || edges.size(1) > vocabulary ||
         edges.size(0) != 1 + (depth - 1) * edges.size(1) || parameters.top_k <= 0)
         throw std::invalid_argument("invalid conditional draft dimensions");
@@ -68,12 +66,14 @@ void draw_conditional_block(const Tensor& edges, int depth, std::int64_t vocabul
         if (adapt_depth) {
             // Decide before drawing. Reuse verification graphs at widths 2, 3 and the full window.
             double mass = 0;
-            for (float score : scores) mass += std::exp(double(score - ranked.front()));
+            for (float score : scores)
+                mass += std::exp(double(score - ranked.front()));
             confidence /= mass;
-            if ((step == 1 && confidence < 0.34) || (step == 2 && confidence < 0.66)) break;
+            if ((step == 1 && confidence < 0.34) || (step == 2 && confidence < 0.66))
+                break;
         }
-        auto proposal = compact_distribution_from_topk(ranked.data(), selected.data(), keep,
-            parameters.temperature, parameters.top_p);
+        auto proposal = compact_distribution_from_topk(ranked.data(), selected.data(), keep, parameters.temperature,
+                                                       parameters.top_p);
         const auto token = sample_compact(proposal, uniform());
         tokens.push_back(token);
         proposals.push_back(std::move(proposal));
@@ -82,17 +82,15 @@ void draw_conditional_block(const Tensor& edges, int depth, std::int64_t vocabul
 }
 
 std::vector<float> probabilities(const Tensor& logits, const MfqSamplingParams& parameters) {
-    return distribution(ops::read_floats(logits), parameters.temperature,
-                        parameters.top_k, parameters.top_p);
+    return distribution(ops::read_floats(logits), parameters.temperature, parameters.top_k, parameters.top_p);
 }
 
-std::vector<CompactDistribution> compact_rows(
-        const Tensor& logits, const MfqSamplingParams& parameters, bool force_compact) {
+std::vector<CompactDistribution> compact_rows(const Tensor& logits, const MfqSamplingParams& parameters,
+                                              bool force_compact) {
     return distributions(ops::read_topk(logits, parameters.top_k, force_compact), parameters);
 }
 
-std::vector<CompactDistribution> compact_rows(
-        const Tensor& logits, std::span<const MfqSamplingParams> parameters) {
+std::vector<CompactDistribution> compact_rows(const Tensor& logits, std::span<const MfqSamplingParams> parameters) {
     if (parameters.empty() || logits.dim() != 2 || std::size_t(logits.size(0)) != parameters.size())
         throw std::invalid_argument("compact sampling rows differ from request parameters");
     const auto count = std::ranges::max(parameters, {}, &MfqSamplingParams::top_k).top_k;
@@ -104,13 +102,13 @@ std::vector<CompactDistribution> compact_rows(
     for (std::size_t i = 0; i < parameters.size(); ++i) {
         const auto offset = i * count;
         result.push_back(compact_distribution_from_topk(values.data() + offset, tokens.data() + offset,
-            parameters[i].top_k, parameters[i].temperature, parameters[i].top_p));
+                                                        parameters[i].top_k, parameters[i].temperature,
+                                                        parameters[i].top_p));
     }
     return result;
 }
 
-std::vector<CompactDistribution> compact_rows_from_packed(
-        const Tensor& packed, const MfqSamplingParams& parameters) {
+std::vector<CompactDistribution> compact_rows_from_packed(const Tensor& packed, const MfqSamplingParams& parameters) {
     return distributions(ops::unpack_topk(packed, parameters.top_k), parameters);
 }
 

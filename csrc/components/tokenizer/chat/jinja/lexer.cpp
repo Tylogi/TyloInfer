@@ -11,7 +11,7 @@
 
 namespace jinja {
 
-static void string_lstrip(std::string & s, const char * chars) {
+static void string_lstrip(std::string& s, const char* chars) {
     size_t start = s.find_first_not_of(chars);
     if (start == std::string::npos) {
         s.clear();
@@ -20,7 +20,7 @@ static void string_lstrip(std::string & s, const char * chars) {
     }
 }
 
-static void string_rstrip(std::string & s, const char * chars) {
+static void string_rstrip(std::string& s, const char* chars) {
     size_t end = s.find_last_not_of(chars);
     if (end == std::string::npos) {
         s.clear();
@@ -29,7 +29,7 @@ static void string_rstrip(std::string & s, const char * chars) {
     }
 }
 
-lexer_result lexer::tokenize(const std::string & source) {
+lexer_result lexer::tokenize(const std::string& source) {
     std::vector<token> tokens;
 
     // NOTE: do NOT transform the source string (i.e. preprocessing), as we need to keep
@@ -41,11 +41,11 @@ lexer_result lexer::tokenize(const std::string & source) {
     }
 
     // Normalize \r\n or \r to \n
-    for (std::string::size_type pos = 0; (pos = src.find("\r\n", pos)) != std::string::npos; ) {
+    for (std::string::size_type pos = 0; (pos = src.find("\r\n", pos)) != std::string::npos;) {
         src.erase(pos, 1);
         ++pos;
     }
-    for (std::string::size_type pos = 0; (pos = src.find("\r", pos)) != std::string::npos; ) {
+    for (std::string::size_type pos = 0; (pos = src.find("\r", pos)) != std::string::npos;) {
         src.replace(pos, 1, 1, '\n');
         ++pos;
     }
@@ -62,7 +62,7 @@ lexer_result lexer::tokenize(const std::string & source) {
     size_t curly_bracket_depth = 0;
 
     using pred = std::function<bool(char)>;
-    auto consume_while = [&](const pred & predicate) -> std::string {
+    auto consume_while = [&](const pred& predicate) -> std::string {
         std::string str;
         while (predicate(src[pos])) {
             // check for escape char
@@ -102,9 +102,11 @@ lexer_result lexer::tokenize(const std::string & source) {
     };
 
     auto next_pos_is = [&](std::initializer_list<char> chars, size_t n = 1) -> bool {
-        if (pos + n >= src.size()) return false;
+        if (pos + n >= src.size())
+            return false;
         for (char c : chars) {
-            if (src[pos + n] == c) return true;
+            if (src[pos + n] == c)
+                return true;
         }
         return false;
     };
@@ -126,11 +128,9 @@ lexer_result lexer::tokenize(const std::string & source) {
         // JJ_DEBUG("lexer main loop at pos %zu: '%s...'", pos, src.substr(pos, 10).c_str());
 
         // First, consume all text that is outside of a Jinja statement or expression
-        token::type last_token_type = tokens.empty()
-                                            ? token::close_statement // initial state
-                                            : tokens.back().t;
-        if (last_token_type == token::close_statement ||
-            last_token_type == token::close_expression ||
+        token::type last_token_type = tokens.empty() ? token::close_statement // initial state
+                                                     : tokens.back().t;
+        if (last_token_type == token::close_statement || last_token_type == token::close_expression ||
             last_token_type == token::comment) {
 
             bool last_block_can_rm_newline = false;
@@ -140,9 +140,7 @@ lexer_result lexer::tokenize(const std::string & source) {
                 char c1 = src[pos - 2];
                 char c2 = src[pos - 1];
                 // strip if: -[%}#]}text
-                is_rstrip_block = c0 == '-'
-                                    && (c1 == '%' || c1 == '}' || c1 == '#')
-                                    && c2 == '}';
+                is_rstrip_block = c0 == '-' && (c1 == '%' || c1 == '}' || c1 == '#') && c2 == '}';
                 // match behavior of hf.js: exclude {{ and }} cases, regex: ([#%-]})
                 last_block_can_rm_newline = (c1 == '#' || c1 == '%' || c1 == '-') && c2 == '}';
             }
@@ -150,11 +148,8 @@ lexer_result lexer::tokenize(const std::string & source) {
             size_t start = pos;
             size_t end = start;
             while (pos < src.size() &&
-                    // Keep going until we hit the next Jinja statement or expression
-                    !(
-                        src[pos] == '{' &&
-                        next_pos_is( {'%', '{', '#'} )
-                    )) {
+                   // Keep going until we hit the next Jinja statement or expression
+                   !(src[pos] == '{' && next_pos_is({'%', '{', '#'}))) {
                 end = ++pos;
             }
 
@@ -211,11 +206,11 @@ lexer_result lexer::tokenize(const std::string & source) {
 
         // Possibly consume a comment
         // TODO: handle lstrip/rstrip for comments? (not important for now)
-        if (src[pos] == '{' && next_pos_is( {'#'} )) {
+        if (src[pos] == '{' && next_pos_is({'#'})) {
             start_pos = pos;
             pos += 2; // Skip the opening {#
             std::string comment;
-            while (!(src[pos] == '#' && next_pos_is( {'}'} ))) {
+            while (!(src[pos] == '#' && next_pos_is({'}'}))) {
                 if (pos + 2 >= src.size()) {
                     throw lexer_exception("missing end of comment tag", source, pos);
                 }
@@ -227,23 +222,23 @@ lexer_result lexer::tokenize(const std::string & source) {
             continue;
         }
 
-        if (src[pos] == '-' && (
-                last_token_type == token::open_expression ||
-                last_token_type == token::open_statement)
-        ) {
+        if (src[pos] == '-' &&
+            (last_token_type == token::open_expression || last_token_type == token::open_statement)) {
             JJ_DEBUG("lexer main loop at pos %zu: '%s...'", pos, src.substr(pos, 10).c_str());
             pos++; // consume '-' in {%- or {{-
-            if (pos >= src.size()) break;
+            if (pos >= src.size())
+                break;
         }
 
         // Consume (and ignore) all whitespace inside Jinja statements or expressions
         consume_while([](char c) { return std::isspace(static_cast<unsigned char>(c)); });
 
-        if (pos >= src.size()) break;
+        if (pos >= src.size())
+            break;
 
         char ch = src[pos];
 
-        bool is_closing_block = ch == '-' && next_pos_is( {'%', '}'} );
+        bool is_closing_block = ch == '-' && next_pos_is({'%', '}'});
 
         // Check for unary operators
         if (!is_closing_block && (ch == '-' || ch == '+')) {
@@ -253,34 +248,34 @@ lexer_result lexer::tokenize(const std::string & source) {
                 throw lexer_exception(std::string("unexpected character: ") + ch, source, pos);
             }
             switch (last_token_type) {
-                case token::identifier:
-                case token::numeric_literal:
-                case token::string_literal:
-                case token::close_paren:
-                case token::close_square_bracket:
-                    // Part of a binary operator
-                    // a - 1, 1 - 1, true - 1, "apple" - 1, (1) - 1, a[1] - 1
-                    // Continue parsing normally
-                    break;
-                default: {
-                    // Is part of a unary operator
-                    // (-1), [-1], (1 + -1), not -1, -apple
-                    ++pos; // Consume the operator
+            case token::identifier:
+            case token::numeric_literal:
+            case token::string_literal:
+            case token::close_paren:
+            case token::close_square_bracket:
+                // Part of a binary operator
+                // a - 1, 1 - 1, true - 1, "apple" - 1, (1) - 1, a[1] - 1
+                // Continue parsing normally
+                break;
+            default: {
+                // Is part of a unary operator
+                // (-1), [-1], (1 + -1), not -1, -apple
+                ++pos; // Consume the operator
 
-                    // Check for numbers following the unary operator
-                    std::string num = consume_numeric();
-                    std::string value = std::string(1, ch) + num;
-                    token::type t = num.empty() ? token::unary_operator : token::numeric_literal;
-                    // JJ_DEBUG("consumed unary operator or numeric literal: '%s'", value.c_str());
-                    tokens.push_back({t, value, start_pos});
-                    continue;
-                }
+                // Check for numbers following the unary operator
+                std::string num = consume_numeric();
+                std::string value = std::string(1, ch) + num;
+                token::type t = num.empty() ? token::unary_operator : token::numeric_literal;
+                // JJ_DEBUG("consumed unary operator or numeric literal: '%s'", value.c_str());
+                tokens.push_back({t, value, start_pos});
+                continue;
+            }
             }
         }
 
         // Try to match one of the tokens in the mapping table
         bool matched = false;
-        for (const auto & [seq, typ] : ordered_mapping_table) {
+        for (const auto& [seq, typ] : ordered_mapping_table) {
             start_pos = pos;
             // Inside an object literal, don't treat "}}" as expression-end
             if (seq == "}}" && curly_bracket_depth > 0) {
@@ -301,7 +296,8 @@ lexer_result lexer::tokenize(const std::string & source) {
                 break; // continue main loop
             }
         }
-        if (matched) continue; // continue main loop
+        if (matched)
+            continue; // continue main loop
 
         // Strings
         if (ch == '\'' || ch == '"') {

@@ -10,7 +10,7 @@ void geometry(int inputs, int outputs, int rank) {
     if (inputs <= 0 || inputs > 8388608 || outputs <= 0 || outputs > 8388608 || rank <= 0 || rank > 32)
         throw std::invalid_argument("invalid packed MTP LoRA geometry");
 }
-}
+} // namespace
 
 MtpLoraState MtpLoraState::create(int inputs, int outputs, int rank, bool randomize) {
     geometry(inputs, outputs, rank);
@@ -24,7 +24,9 @@ MtpLoraState MtpLoraState::create(int inputs, int outputs, int rank, bool random
     result.second_moment.resize(result.first_moment.size());
     std::mt19937 generator(0x4d465154);
     std::normal_distribution<float> normal(0, 1.0f / std::sqrt(float(inputs)));
-    if (randomize) for (auto& value : result.a) value = normal(generator);
+    if (randomize)
+        for (auto& value : result.a)
+            value = normal(generator);
     return result;
 }
 
@@ -34,11 +36,13 @@ void MtpLoraState::validate() const {
         first_moment.size() != a.size() + b.size() || second_moment.size() != first_moment.size() ||
         version != optimizer_step || optimizer_step > 1000000000)
         throw std::invalid_argument("invalid MTP LoRA state shape or version");
-    for (const auto* values : {&a, &b, &first_moment, &second_moment}) for (auto value : *values)
-        if (!std::isfinite(value) || std::abs(value) > 65504)
-            throw std::invalid_argument("non-finite MTP LoRA state");
-    for (auto value : second_moment) if (value < 0)
-        throw std::invalid_argument("negative MTP LoRA second moment");
+    for (const auto* values : {&a, &b, &first_moment, &second_moment})
+        for (auto value : *values)
+            if (!std::isfinite(value) || std::abs(value) > 65504)
+                throw std::invalid_argument("non-finite MTP LoRA state");
+    for (auto value : second_moment)
+        if (value < 0)
+            throw std::invalid_argument("negative MTP LoRA second moment");
 }
 
 std::size_t MtpLoraState::bytes() const noexcept {
@@ -51,7 +55,8 @@ std::shared_ptr<MtpLoraState> mtp_lora_adam(const MtpLoraState& state, std::span
         throw std::invalid_argument("MTP LoRA gradient shape mismatch");
     double squared_norm = 0;
     for (auto value : gradients) {
-        if (!std::isfinite(value)) return {};
+        if (!std::isfinite(value))
+            return {};
         squared_norm += double(value) * value;
     }
     const auto clipping = 1.0 / std::max(1.0, std::sqrt(squared_norm));

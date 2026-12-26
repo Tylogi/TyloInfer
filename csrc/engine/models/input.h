@@ -36,14 +36,22 @@ struct Input {
     std::pair<std::int64_t, std::int64_t> shape() const {
         std::int64_t batch = 0, tokens = 0;
         if (ids && ids.defined()) {
-            if (ids.dim() == 1) { batch = 1; tokens = ids.size(0); }
-            else if (ids.dim() == 2) { batch = ids.size(0); tokens = ids.size(1); }
-            else throw std::invalid_argument("token IDs require [tokens] or [batch,tokens]");
+            if (ids.dim() == 1) {
+                batch = 1;
+                tokens = ids.size(0);
+            } else if (ids.dim() == 2) {
+                batch = ids.size(0);
+                tokens = ids.size(1);
+            } else
+                throw std::invalid_argument("token IDs require [tokens] or [batch,tokens]");
         } else if (embeddings && embeddings.defined() && embeddings.dim() == 3) {
-            batch = embeddings.size(0); tokens = embeddings.size(1);
-        } else throw std::invalid_argument("model input requires token IDs or embeddings");
-        if (batch <= 0 || tokens <= 0 || (embeddings && embeddings.defined() &&
-            (embeddings.dim() != 3 || embeddings.size(0) != batch || embeddings.size(1) != tokens)))
+            batch = embeddings.size(0);
+            tokens = embeddings.size(1);
+        } else
+            throw std::invalid_argument("model input requires token IDs or embeddings");
+        if (batch <= 0 || tokens <= 0 ||
+            (embeddings && embeddings.defined() &&
+             (embeddings.dim() != 3 || embeddings.size(0) != batch || embeddings.size(1) != tokens)))
             throw std::invalid_argument("model input batch and token dimensions must agree and be positive");
         return {batch, tokens};
     }
@@ -119,10 +127,8 @@ struct Prepared {
     std::size_t required_prefix_tokens = 0;
 
     bool transformed() const noexcept {
-        return (embeddings && embeddings.defined()) ||
-            (positions && positions.defined()) ||
-            (image_mask && image_mask.defined()) ||
-            decode_position_delta != 0;
+        return (embeddings && embeddings.defined()) || (positions && positions.defined()) ||
+               (image_mask && image_mask.defined()) || decode_position_delta != 0;
     }
 };
 

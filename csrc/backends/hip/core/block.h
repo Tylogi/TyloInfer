@@ -8,18 +8,11 @@
 
 struct CudaExecutionContext;
 
-mfq_tensor_backend::Tensor qwen_rms_norm(
-    mfq_tensor_backend::Tensor x,
-    mfq_tensor_backend::Tensor weight,
-    double eps,
-    double weight_offset);
+mfq_tensor_backend::Tensor qwen_rms_norm(mfq_tensor_backend::Tensor x, mfq_tensor_backend::Tensor weight, double eps,
+                                         double weight_offset);
 
-mfq_tensor_backend::Tensor qwen_rms_norm_bf16(
-    const CudaExecutionConfig& config,
-    mfq_tensor_backend::Tensor x,
-    mfq_tensor_backend::Tensor weight,
-    double eps,
-    double weight_offset);
+mfq_tensor_backend::Tensor qwen_rms_norm_bf16(const CudaExecutionConfig& config, mfq_tensor_backend::Tensor x,
+                                              mfq_tensor_backend::Tensor weight, double eps, double weight_offset);
 
 struct Block {
     struct Context {
@@ -48,20 +41,13 @@ struct Block {
     virtual void begin_speculative(int64_t) {}
     virtual void commit_speculative() {}
     virtual void rollback_speculative(int64_t) {}
-    virtual mfq_tensor_backend::Tensor forward(
-        CudaExecutionContext& execution,
-        mfq_tensor_backend::Tensor x,
-        mfq_tensor_backend::Tensor positions,
-        int64_t cache_position,
-        const MfqOptional<mfq_tensor_backend::Tensor>& sequence_lengths,
-        const RopeCache& rope,
-        const MfqOptional<mfq_tensor_backend::Tensor>& cache_positions = mfq_nullopt,
-        const MfqOptional<mfq_tensor_backend::Tensor>& attention_mask = mfq_nullopt) = 0;
-    virtual mfq_tensor_backend::Tensor forward_context(
-        CudaExecutionContext& execution,
-        mfq_tensor_backend::Tensor x,
-        const Context& context,
-        const RopeCache& rope);
+    virtual mfq_tensor_backend::Tensor
+    forward(CudaExecutionContext& execution, mfq_tensor_backend::Tensor x, mfq_tensor_backend::Tensor positions,
+            int64_t cache_position, const MfqOptional<mfq_tensor_backend::Tensor>& sequence_lengths,
+            const RopeCache& rope, const MfqOptional<mfq_tensor_backend::Tensor>& cache_positions = mfq_nullopt,
+            const MfqOptional<mfq_tensor_backend::Tensor>& attention_mask = mfq_nullopt) = 0;
+    virtual mfq_tensor_backend::Tensor forward_context(CudaExecutionContext& execution, mfq_tensor_backend::Tensor x,
+                                                       const Context& context, const RopeCache& rope);
 };
 
 using mfq_tensor_backend::indexing::Slice;

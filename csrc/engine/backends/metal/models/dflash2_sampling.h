@@ -39,25 +39,28 @@ struct Draw {
 // Each sibling uses the draft distribution conditioned on all earlier draws
 // having been removed. A rejection also changes the target for its siblings.
 inline int select_child(Distribution target, std::span<const Draw> draws, int parent,
-        const std::function<double()>& uniform, SampleHistory& history) {
+                        const std::function<double()>& uniform, SampleHistory& history) {
     bool first = true;
     for (const auto& draw : draws) {
-        if (draw.parent != parent) continue;
+        if (draw.parent != parent)
+            continue;
         const double p = target.probability(draw.token);
         const double q = draw.proposal.probability(draw.token);
-        if (!(q > 0)) throw std::logic_error("DFlash2 sampled an empty proposal");
+        if (!(q > 0))
+            throw std::logic_error("DFlash2 sampled an empty proposal");
         const bool accepted = uniform() * q < p;
-        if (first) history.record(draw.position, accepted);
+        if (first)
+            history.record(draw.position, accepted);
         first = false;
-        if (accepted) return draw.token;
+        if (accepted)
+            return draw.token;
         target = engine::mtp::positive_residual(target, draw.proposal);
     }
     return engine::mtp::sample_compact(target, uniform());
 }
 
-inline models::MtpTree sampled_tree(int anchor, const models::MtpTreeInput& input,
-        std::span<const std::uint32_t> ids, std::span<const float> scores,
-        const std::shared_ptr<SampleHistory>& history) {
+inline models::MtpTree sampled_tree(int anchor, const models::MtpTreeInput& input, std::span<const std::uint32_t> ids,
+                                    std::span<const float> scores, const std::shared_ptr<SampleHistory>& history) {
     constexpr int choices = 16;
     if (!history || !input.uniform || !(input.temperature > 0.) || input.depth < 1 || input.depth > 7 ||
         input.rows < 2 || input.rows > input.depth + 1 || ids.size() != choices * input.depth ||
@@ -81,19 +84,27 @@ inline models::MtpTree sampled_tree(int anchor, const models::MtpTreeInput& inpu
         double best = -1.;
         for (int i = 0; i < row; ++i) {
             const auto& node = nodes[i];
-            if (node.position >= input.depth) continue;
+            if (node.position >= input.depth)
+                continue;
             const auto edge = scores.subspan((node.position * choices + node.slot) * choices, choices);
             double peak = -INFINITY;
             for (int j = 0; j < choices; ++j)
-                if (!node.used[j]) peak = std::max(peak, double(edge[j]));
-            if (!std::isfinite(peak)) continue;
+                if (!node.used[j])
+                    peak = std::max(peak, double(edge[j]));
+            if (!std::isfinite(peak))
+                continue;
             double total = 0.;
             for (int j = 0; j < choices; ++j)
-                if (!node.used[j]) total += std::exp((edge[j] - peak) / input.temperature);
+                if (!node.used[j])
+                    total += std::exp((edge[j] - peak) / input.temperature);
             const auto value = node.remaining * history->acceptance(node.position, 1. / total);
-            if (value > best) { best = value; parent = i; }
+            if (value > best) {
+                best = value;
+                parent = i;
+            }
         }
-        if (parent < 0) throw std::runtime_error("DFlash2 candidate tree is empty");
+        if (parent < 0)
+            throw std::runtime_error("DFlash2 candidate tree is empty");
         auto& node = nodes[parent];
         const auto edge = scores.subspan((node.position * choices + node.slot) * choices, choices);
         const auto tokens = ids.subspan(node.position * choices, choices);
@@ -101,18 +112,22 @@ inline models::MtpTree sampled_tree(int anchor, const models::MtpTreeInput& inpu
         std::iota(order.begin(), order.end(), 0);
         std::sort(order.begin(), order.end(), [&](int i, int j) { return tokens[i] < tokens[j]; });
         double peak = -INFINITY;
-        for (int j : order) if (!node.used[j]) peak = std::max(peak, double(edge[j]));
+        for (int j : order)
+            if (!node.used[j])
+                peak = std::max(peak, double(edge[j]));
         Distribution q;
         double total = 0.;
-        for (int j : order) if (!node.used[j]) {
-            const float mass = float(std::exp((edge[j] - peak) / input.temperature));
-            if (mass > 0) {
-                q.tokens.push_back(int(tokens[j]));
-                q.probabilities.push_back(mass);
-                total += mass;
+        for (int j : order)
+            if (!node.used[j]) {
+                const float mass = float(std::exp((edge[j] - peak) / input.temperature));
+                if (mass > 0) {
+                    q.tokens.push_back(int(tokens[j]));
+                    q.probabilities.push_back(mass);
+                    total += mass;
+                }
             }
-        }
-        for (auto& prob : q.probabilities) prob = float(prob / total);
+        for (auto& prob : q.probabilities)
+            prob = float(prob / total);
         const int token = engine::mtp::sample_compact(q, input.uniform());
         const int slot = int(std::find(tokens.begin(), tokens.end(), token) - tokens.begin());
         node.used[slot] = true;
@@ -127,7 +142,7 @@ inline models::MtpTree sampled_tree(int anchor, const models::MtpTreeInput& inpu
     history->curve = curve;
     history->rows = input.rows;
     result.sample = [draws = std::move(draws), history](std::span<const Distribution> target,
-            const std::function<double()>& uniform) {
+                                                        const std::function<double()>& uniform) {
         if (target.empty() || target.size() > draws.size() + 1)
             throw std::logic_error("invalid sampled verification width");
         const auto kept = std::span(draws).first(target.size() - 1);
@@ -135,10 +150,10 @@ inline models::MtpTree sampled_tree(int anchor, const models::MtpTreeInput& inpu
         int node = 0;
         for (;;) {
             selected[node] = select_child(target[node], kept, node, uniform, *history);
-            const auto child = std::find_if(kept.begin(), kept.end(), [&](const auto& d) {
-                return d.parent == node && d.token == selected[node];
-            });
-            if (child == kept.end()) break;
+            const auto child = std::find_if(
+                kept.begin(), kept.end(), [&](const auto& d) { return d.parent == node && d.token == selected[node]; });
+            if (child == kept.end())
+                break;
             node = 1 + int(child - kept.begin());
         }
         return selected;

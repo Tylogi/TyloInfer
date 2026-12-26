@@ -31,16 +31,12 @@ struct RadioVisionConfig {
     std::int64_t head_dim() const noexcept { return hidden_size / num_heads; }
     // Side of the cropped-position table in patches (max_img_size / patch_size).
     std::int64_t position_side() const noexcept { return max_img_size / patch_size; }
-    std::int64_t patch_width() const noexcept {
-        return num_channels * patch_size * patch_size;
-    }
+    std::int64_t patch_width() const noexcept { return num_channels * patch_size * patch_size; }
     // cls + register tokens prepended by the patch generator; the tower's
     // `features` output drops exactly these.
     std::int64_t summary_tokens() const noexcept { return num_cls_tokens + num_registers; }
     // Width one pixel-shuffled patch group is projected from.
-    std::int64_t shuffle_width() const noexcept {
-        return hidden_size * downsample_factor * downsample_factor;
-    }
+    std::int64_t shuffle_width() const noexcept { return hidden_size * downsample_factor * downsample_factor; }
 
     void validate() const;
     static RadioVisionConfig from_json(std::string_view payload);
@@ -54,11 +50,11 @@ struct RadioVisionConfig {
 // `align_corners=False` semantics with the source coordinate clamped at zero.
 struct RadioPositionInterpolation {
     std::vector<std::int32_t> indices; // flattened [patches, 4] table rows
-    std::vector<float> weights; // flattened [patches, 4]
+    std::vector<float> weights;        // flattened [patches, 4]
     std::int64_t patch_count = 0;
 };
 
-RadioPositionInterpolation make_radio_position_interpolation(
-        std::int32_t rows, std::int32_t columns, std::int32_t position_side);
+RadioPositionInterpolation make_radio_position_interpolation(std::int32_t rows, std::int32_t columns,
+                                                             std::int32_t position_side);
 
 } // namespace tyloi::models::nemotron_h

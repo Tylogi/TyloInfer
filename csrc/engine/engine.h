@@ -23,10 +23,20 @@
 #include <utility>
 #include <variant>
 
-namespace tyloi::models { class CausalModel; class State; }
-namespace tyloi { class ModelSource; }
-namespace tyloi::weights { class Memory; class Cache; }
-namespace tyloi::state { class Sessions; }
+namespace tyloi::models {
+class CausalModel;
+class State;
+} // namespace tyloi::models
+namespace tyloi {
+class ModelSource;
+}
+namespace tyloi::weights {
+class Memory;
+class Cache;
+} // namespace tyloi::weights
+namespace tyloi::state {
+class Sessions;
+}
 
 namespace tyloi::engine {
 
@@ -55,10 +65,13 @@ struct EngineStatus {
     bool healthy = true;
 };
 class ScheduledEngine {
-public:
+  public:
     // Start one consumer before enable_reload(); next_reload() delivers posted work before shutdown.
     // Complete reply only after binding and its execution scopes have exited.
-    struct Reload { std::int64_t context; std::promise<void> reply; };
+    struct Reload {
+        std::int64_t context;
+        std::promise<void> reply;
+    };
     struct Snapshot {
         EngineStatus status;
         Metrics engine, session;
@@ -85,7 +98,7 @@ public:
     void shutdown();
     // Join while idle. An auxiliary runs exclusively between primary execution steps.
     void coordinate(std::shared_ptr<ExecutionGroup> group, ExecutionGroup::Role role,
-        ExecutionGroup::Priority priority = ExecutionGroup::Priority::primary);
+                    ExecutionGroup::Priority priority = ExecutionGroup::Priority::primary);
 
     bool supports_multimodal_generation() const { return info().multimodal; }
     bool supports_reload() const { return info().reload; }
@@ -94,9 +107,9 @@ public:
     void prepare_duplex_session(const std::string& prompt, MfqDuplexSessionParams& params) const;
     void prepare_duplex_step(const std::string& text, MfqDuplexStepInput& input) const;
     std::string decode_tokens(const std::vector<std::int64_t>& tokens,
-        const std::unordered_set<std::int64_t>& excluded = {}) const;
+                              const std::unordered_set<std::int64_t>& excluded = {}) const;
 
-protected:
+  protected:
     ScheduledEngine();
     // Start after loading; shut down before derived members are destroyed.
     void start();
@@ -120,31 +133,29 @@ protected:
     std::unique_ptr<Scheduler> scheduler_;
     std::jthread reload_worker_;
 
-private:
+  private:
     friend class Scheduler;
 };
 
 class Engine : public ScheduledEngine {
-public:
+  public:
     // A batch borrows the model and execution resources; Engine retires it first.
-    Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor,
-        Config config, std::shared_ptr<const ModelSource> source,
-        std::shared_ptr<weights::Memory> memory, std::unique_ptr<weights::Cache> weights,
-        std::unique_ptr<models::State> model_state, std::unique_ptr<state::Sessions> sessions,
-        std::unique_ptr<TextProcessor> text, models::ForwardOptions forward,
-        std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<Batch> batch = {},
-        std::unique_ptr<tyloi::Executor> predictor_execution = {});
+    Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor, Config config,
+           std::shared_ptr<const ModelSource> source, std::shared_ptr<weights::Memory> memory,
+           std::unique_ptr<weights::Cache> weights, std::unique_ptr<models::State> model_state,
+           std::unique_ptr<state::Sessions> sessions, std::unique_ptr<TextProcessor> text,
+           models::ForwardOptions forward, std::unique_ptr<tyloi::Executor::Graph> graph,
+           std::unique_ptr<Batch> batch = {}, std::unique_ptr<tyloi::Executor> predictor_execution = {});
     // Retire active requests first. Failed retirement leaves incoming owners with the caller.
     void rebind(std::unique_ptr<models::CausalModel>&& model, std::unique_ptr<tyloi::Executor>&& executor,
-        Config config, std::shared_ptr<const ModelSource>&& source,
-        std::shared_ptr<weights::Memory>&& memory, std::unique_ptr<weights::Cache>&& weights,
-        std::unique_ptr<models::State>&& model_state, std::unique_ptr<state::Sessions>&& sessions,
-        std::unique_ptr<TextProcessor>&& text, models::ForwardOptions forward,
-        std::unique_ptr<tyloi::Executor::Graph>&& graph, std::unique_ptr<Batch>&& batch = {},
-        std::unique_ptr<tyloi::Executor>&& predictor_execution = {});
+                Config config, std::shared_ptr<const ModelSource>&& source, std::shared_ptr<weights::Memory>&& memory,
+                std::unique_ptr<weights::Cache>&& weights, std::unique_ptr<models::State>&& model_state,
+                std::unique_ptr<state::Sessions>&& sessions, std::unique_ptr<TextProcessor>&& text,
+                models::ForwardOptions forward, std::unique_ptr<tyloi::Executor::Graph>&& graph,
+                std::unique_ptr<Batch>&& batch = {}, std::unique_ptr<tyloi::Executor>&& predictor_execution = {});
     ~Engine() override;
 
-protected:
+  protected:
     Engine();
     EngineInfo describe() const override;
     bool ready() const override;
@@ -168,7 +179,7 @@ protected:
     models::ForwardOptions forward_options_{};
     std::optional<Budget> budget_;
 
-private:
+  private:
     friend class Scheduler;
     weights::ExpertActivitySnapshot expert_activity() const override;
     Engine* execution_lender() override { return this; }

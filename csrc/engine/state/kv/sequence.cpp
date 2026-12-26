@@ -12,13 +12,15 @@ namespace tyloi::state {
 namespace {
 Tensor indices(const std::vector<int64_t>& values, Device device) {
     auto host = ::tyloi::ops::empty({static_cast<int64_t>(values.size())},
-        TensorOptions().device(Device{DeviceType::cpu, 0}).dtype(kInt64));
-    if (!values.empty()) std::memcpy(host.dense().data_ptr(), values.data(), values.size() * sizeof(int64_t));
+                                    TensorOptions().device(Device{DeviceType::cpu, 0}).dtype(kInt64));
+    if (!values.empty())
+        std::memcpy(host.dense().data_ptr(), values.data(), values.size() * sizeof(int64_t));
     return host.relocated(device);
 }
-}
+} // namespace
 
-KvOffloadSequence::KvOffloadSequence(std::shared_ptr<KvOffloadStore> store, int64_t width, int64_t block_rows, ScalarType dtype)
+KvOffloadSequence::KvOffloadSequence(std::shared_ptr<KvOffloadStore> store, int64_t width, int64_t block_rows,
+                                     ScalarType dtype)
     : store_(std::move(store)), width_(width), block_rows_(block_rows), dtype_(dtype) {
     if (!store_ || width <= 0 || block_rows <= 0)
         throw std::invalid_argument("invalid CUDA KV sequence geometry");
@@ -36,12 +38,16 @@ KvOffloadSequence::KvOffloadSequence(std::shared_ptr<KvOffloadStore> store, int6
         throw std::invalid_argument("invalid CUDA KV sequence geometry");
 }
 
-void KvOffloadSequence::reset() { blocks_.clear(); position_ = 0; options_ = {}; }
+void KvOffloadSequence::reset() {
+    blocks_.clear();
+    position_ = 0;
+    options_ = {};
+}
 
 void KvOffloadSequence::append(const Tensor& source) {
     const auto device = store_->config().device;
-    if (source.device() != device || source.is_encoded() ||
-        source.dim() != 2 || source.size(1) != width_ || source.size(0) <= 0)
+    if (source.device() != device || source.is_encoded() || source.dim() != 2 || source.size(1) != width_ ||
+        source.size(0) <= 0)
         throw std::invalid_argument("invalid CUDA KV rows");
     if (host_only()) {
         append_host_only(ops::contiguous(ops::cast(source, dtype_)).relocated(Device{kCPU, 0}), true);
@@ -60,19 +66,21 @@ void KvOffloadSequence::append(const Tensor& source) {
             blocks_.pop_back();
         }
         for (int64_t begin = 0; begin < rows.size(0); begin += block_rows_)
-            blocks_.push_back(store_->write(::tyloi::ops::slice(rows, 0, begin, begin + std::min(block_rows_, rows.size(0) - begin))));
+            blocks_.push_back(store_->write(
+                ::tyloi::ops::slice(rows, 0, begin, begin + std::min(block_rows_, rows.size(0) - begin))));
         position_ += source.size(0);
-        if (offset == 0) options_ = options;
+        if (offset == 0)
+            options_ = options;
     } catch (...) {
         blocks_.resize(previous_count - (previous_tail ? 1 : 0));
-        if (previous_tail) blocks_.push_back(previous_tail);
-        position_ = offset; throw;
+        if (previous_tail)
+            blocks_.push_back(previous_tail);
+        position_ = offset;
+        throw;
     }
 }
 
-bool KvOffloadSequence::supports_staged_host_append(ScalarType dtype) const {
-    return dtype == dtype_ && host_only();
-}
+bool KvOffloadSequence::supports_staged_host_append(ScalarType dtype) const { return dtype == dtype_ && host_only(); }
 
 void KvOffloadSequence::append_host(const Tensor& source, bool transferred_from_device) {
     if (source.device() != Device{kCPU, 0} || source.is_encoded() || source.scalar_type() != dtype_ ||
@@ -97,9 +105,11 @@ void KvOffloadSequence::append_host(const Tensor& source, bool transferred_from_
         }
     } catch (...) {
         blocks_.resize(previous_count - bool(previous_tail));
-        if (previous_tail) blocks_.push_back(previous_tail);
+        if (previous_tail)
+            blocks_.push_back(previous_tail);
         position_ = offset;
-        if (!offset) options_ = {};
+        if (!offset)
+            options_ = {};
         throw;
     }
 }
@@ -121,11 +131,12 @@ void KvOffloadSequence::restore_host(const Tensor& source, const Bookmark& saved
         throw std::invalid_argument("invalid streamed KV checkpoint");
     KvOffloadSequence restored(store_, width_, block_rows_, dtype_);
     if (saved.owner.lock() == store_ && saved.position == source.size(0) && saved.width == width_ &&
-            saved.block_rows == block_rows_ && saved.dtype == dtype_) {
+        saved.block_rows == block_rows_ && saved.dtype == dtype_) {
         restored.blocks_.reserve(saved.blocks.size());
         for (const auto& previous : saved.blocks) {
             auto block = previous.lock();
-            if (!block) break;
+            if (!block)
+                break;
             restored.blocks_.push_back(std::move(block));
         }
         restored.position_ = std::min(saved.position, int64_t(restored.blocks_.size()) * block_rows_);
@@ -137,9 +148,12 @@ void KvOffloadSequence::restore_host(const Tensor& source, const Bookmark& saved
 }
 
 void KvOffloadSequence::truncate(int64_t position) {
-    if (position < 0 || position > position_) throw std::out_of_range("CUDA KV trim exceeds its sequence");
-    if (position == position_) return;
-    if (truncate_host(position)) return;
+    if (position < 0 || position > position_)
+        throw std::out_of_range("CUDA KV trim exceeds its sequence");
+    if (position == position_)
+        return;
+    if (truncate_host(position))
+        return;
     const auto full = position / block_rows_, tail = position % block_rows_;
     KvOffloadStore::BlockPtr remainder;
     if (tail) {
@@ -147,17 +161,21 @@ void KvOffloadSequence::truncate(int64_t position) {
         remainder = store_->write(::tyloi::ops::slice(source, 0, 0, tail));
     }
     blocks_.resize(full);
-    if (remainder) blocks_.push_back(std::move(remainder));
+    if (remainder)
+        blocks_.push_back(std::move(remainder));
     position_ = position;
 }
 
 Tensor KvOffloadSequence::gather(const std::vector<int64_t>& rows) const {
-    if (rows.empty() || blocks_.empty()) throw std::invalid_argument("empty CUDA KV selection");
+    if (rows.empty() || blocks_.empty())
+        throw std::invalid_argument("empty CUDA KV selection");
     std::map<int64_t, std::pair<std::vector<int64_t>, std::vector<int64_t>>> groups;
     for (std::size_t output = 0; output < rows.size(); ++output) {
-        if (rows[output] < 0 || rows[output] >= position_) throw std::out_of_range("CUDA KV selected row exceeds its sequence");
+        if (rows[output] < 0 || rows[output] >= position_)
+            throw std::out_of_range("CUDA KV selected row exceeds its sequence");
         auto& group = groups[rows[output] / block_rows_];
-        group.first.push_back(rows[output] % block_rows_); group.second.push_back(output);
+        group.first.push_back(rows[output] % block_rows_);
+        group.second.push_back(output);
     }
     auto result = ::tyloi::ops::empty({static_cast<int64_t>(rows.size()), width_}, options_);
     for (const auto& [block, group] : groups) {

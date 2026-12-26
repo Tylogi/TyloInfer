@@ -17,35 +17,24 @@
 namespace tyloi::metal {
 
 class MfqMappedBytes {
-public:
+  public:
     using FileIdentity = std::pair<std::uint64_t, std::uint64_t>;
     MfqMappedBytes() = default;
 
-    std::span<const std::uint8_t> view() const noexcept {
-        return {data_, size_};
-    }
+    std::span<const std::uint8_t> view() const noexcept { return {data_, size_}; }
 
-    const std::uint8_t* data() const noexcept {
-        return data_;
-    }
+    const std::uint8_t* data() const noexcept { return data_; }
 
-    std::size_t size() const noexcept {
-        return size_;
-    }
+    std::size_t size() const noexcept { return size_; }
 
     FileIdentity file_identity() const noexcept { return file_identity_; }
 
-private:
+  private:
     friend class MfqContainer;
 
-    MfqMappedBytes(
-        std::shared_ptr<void> mapping,
-        const std::uint8_t* data,
-        std::size_t size,
-        FileIdentity file_identity = {})
-        : mapping_(std::move(mapping)),
-          data_(data),
-          size_(size), file_identity_(file_identity) {}
+    MfqMappedBytes(std::shared_ptr<void> mapping, const std::uint8_t* data, std::size_t size,
+                   FileIdentity file_identity = {})
+        : mapping_(std::move(mapping)), data_(data), size_(size), file_identity_(file_identity) {}
 
     std::shared_ptr<void> mapping_;
     const std::uint8_t* data_ = nullptr;
@@ -72,29 +61,21 @@ struct MfqHeader {
 };
 
 class MfqContainer {
-public:
+  public:
     explicit MfqContainer(std::filesystem::path path, std::string hf_source_prefix = {},
-        std::vector<std::filesystem::path> gguf_companions = {});
+                          std::vector<std::filesystem::path> gguf_companions = {});
 
-    const MfqHeader& header() const noexcept {
-        return header_;
-    }
+    const MfqHeader& header() const noexcept { return header_; }
 
-    const std::vector<std::filesystem::path>& source_paths() const noexcept {
-        return source_paths_;
-    }
+    const std::vector<std::filesystem::path>& source_paths() const noexcept { return source_paths_; }
 
-    bool is_hf_source() const noexcept {
-        return static_cast<bool>(hf_source_);
-    }
+    bool is_hf_source() const noexcept { return static_cast<bool>(hf_source_); }
 
     const mfq::ModelSource* native_source() const noexcept {
         return hf_source_ ? hf_source_.get() : gguf_source_.get();
     }
 
-    const std::unordered_map<std::string, MfqRecord>& records() const noexcept {
-        return records_;
-    }
+    const std::unordered_map<std::string, MfqRecord>& records() const noexcept { return records_; }
 
     bool contains(const std::string& name) const;
     const MfqRecord& record(const std::string& name) const;
@@ -106,25 +87,19 @@ public:
     // Read one exact byte range relative to a record.  This is the native
     // streaming primitive used by bounded expert residency; it never
     // materializes bytes outside [relative_offset, relative_offset+nbytes).
-    std::vector<std::uint8_t> read_range(
-        const std::string& name,
-        std::uint64_t relative_offset,
-        std::uint64_t nbytes) const;
-    void read_range_into(
-        const std::string& name,
-        std::uint64_t relative_offset,
-        std::span<std::byte> destination) const;
-    void readv_range(
-        const std::string& name,
-        std::uint64_t relative_offset,
-        std::span<const std::span<std::byte>> destinations) const;
+    std::vector<std::uint8_t> read_range(const std::string& name, std::uint64_t relative_offset,
+                                         std::uint64_t nbytes) const;
+    void read_range_into(const std::string& name, std::uint64_t relative_offset,
+                         std::span<std::byte> destination) const;
+    void readv_range(const std::string& name, std::uint64_t relative_offset,
+                     std::span<const std::span<std::byte>> destinations) const;
     std::vector<std::uint8_t> read(const std::string& name) const;
     // Read-only mmap view used by full-resident model loading. The mapping is
     // released as soon as the parser has copied the record into its final MLX
     // buffers, so record staging never enters the process malloc depot.
     MfqMappedBytes map_record(const std::string& name, bool random_access = false) const;
-    MfqMappedBytes map_record_range(const std::string& name, std::uint64_t offset,
-        std::size_t size, bool random_access = false) const;
+    MfqMappedBytes map_record_range(const std::string& name, std::uint64_t offset, std::size_t size,
+                                    bool random_access = false) const;
     std::string read_text(const std::string& name) const;
     // Best-effort source cache eviction used by storage benchmarks.
     void drop_source_file_cache() const noexcept;
@@ -136,17 +111,12 @@ public:
     // Compatibility adapters may expose a pre-schema record under its
     // canonical name exactly once at the container boundary. Runtime modules
     // never probe aliases or source-framework spellings themselves.
-    void install_legacy_aliases(
-        std::unordered_map<std::string, std::string> canonical_to_stored,
-        tyloi::TensorLayout layout = {});
-    bool has_legacy_aliases() const noexcept {
-        return !legacy_aliases_.empty();
-    }
-    const tyloi::TensorLayout& legacy_tensor_layout() const noexcept {
-        return legacy_tensor_layout_;
-    }
+    void install_legacy_aliases(std::unordered_map<std::string, std::string> canonical_to_stored,
+                                tyloi::TensorLayout layout = {});
+    bool has_legacy_aliases() const noexcept { return !legacy_aliases_.empty(); }
+    const tyloi::TensorLayout& legacy_tensor_layout() const noexcept { return legacy_tensor_layout_; }
 
-private:
+  private:
     using RecordMap = std::unordered_map<std::string, MfqRecord>;
     struct RandomAccessFiles;
     struct LoadProgress;

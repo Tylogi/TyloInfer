@@ -6,9 +6,6 @@
 struct CudaScope {
     MfqCudaGuard device;
     tyloi::cuda::ContextGuard context;
-    explicit CudaScope(
-            int primary, [[maybe_unused]] tyloi::cuda::ContextSet& contexts)
-        : device(primary)
-        , context(contexts)
-    {}
+    explicit CudaScope(int primary, [[maybe_unused]] tyloi::cuda::ContextSet& contexts)
+        : device(primary), context(contexts) {}
 };

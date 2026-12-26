@@ -20,20 +20,15 @@ struct QsaKvSequenceSnapshot {
     QsaKvStore::BlockPtr tail_block;
 
     QsaKvSequenceSnapshot prefix(std::size_t rows) const;
-    void read_rows(
-        std::size_t start, std::size_t rows, std::uint8_t* output) const;
+    void read_rows(std::size_t start, std::size_t rows, std::uint8_t* output) const;
     // Gather caller-selected groups, clipped at the query visibility boundary.
-    std::size_t read_groups(const std::vector<std::size_t>& groups, std::size_t visible_rows,
-                            std::uint8_t* output, std::size_t capacity) const;
+    std::size_t read_groups(const std::vector<std::size_t>& groups, std::size_t visible_rows, std::uint8_t* output,
+                            std::size_t capacity) const;
 };
 
 class QsaKvSequence {
-public:
-    QsaKvSequence(
-        std::shared_ptr<QsaKvStore> store,
-        std::size_t row_bytes,
-        std::size_t block_rows,
-        int priority = 0);
+  public:
+    QsaKvSequence(std::shared_ptr<QsaKvStore> store, std::size_t row_bytes, std::size_t block_rows, int priority = 0);
     void append(const std::uint8_t* rows, std::size_t count);
     void seal_tail();
     void trim(std::size_t position);
@@ -42,7 +37,7 @@ public:
     const QsaKvSequenceSnapshot& view() const noexcept { return state_; }
     std::size_t position() const noexcept { return state_.position; }
 
-private:
+  private:
     QsaKvSequenceSnapshot state_;
 };
 

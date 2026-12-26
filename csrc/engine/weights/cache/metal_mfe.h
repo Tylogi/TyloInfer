@@ -42,62 +42,44 @@ struct MlxMfeCacheReuseStats {
 // backing uses read_range(); the LRU limit accounts for the actual MLX/Metal
 // backings retained by active dispatches, including nested page resources.
 class MlxMfeOffloadCache {
-public:
-    MlxMfeOffloadCache(
-        const tyloi::source::Source& source,
-        std::size_t cache_limit_bytes,
-        int experts = 0);
-    MlxMfeOffloadCache(
-        const MfqContainer& model,
-        std::size_t cache_limit_bytes,
-        int experts = 0);
+  public:
+    MlxMfeOffloadCache(const tyloi::source::Source& source, std::size_t cache_limit_bytes, int experts = 0);
+    MlxMfeOffloadCache(const MfqContainer& model, std::size_t cache_limit_bytes, int experts = 0);
     virtual ~MlxMfeOffloadCache();
 
-    MlxMfeOffloadCache(
-        const MlxMfeOffloadCache&) = delete;
-    MlxMfeOffloadCache& operator=(
-        const MlxMfeOffloadCache&) = delete;
+    MlxMfeOffloadCache(const MlxMfeOffloadCache&) = delete;
+    MlxMfeOffloadCache& operator=(const MlxMfeOffloadCache&) = delete;
 
     // Returns false only for a valid non-streamable representation (for
     // example legacy NINTv1, dense cohorts, or unsupported VQ layouts).
     // Malformed streamable records still raise.
     virtual bool can_offload(const std::string& name);
     virtual void activate_record(const std::string& name);
-    virtual void prepare_projection(
-        const std::string& name, bool shared_input, bool fused_swiglu = false);
-    virtual void prepare_swiglu_pair(
-        const std::string& gate, const std::string& up, int routes);
+    virtual void prepare_projection(const std::string& name, bool shared_input, bool fused_swiglu = false);
+    virtual void prepare_swiglu_pair(const std::string& gate, const std::string& up, int routes);
     virtual std::size_t backing_payload_bytes() const;
 
-    virtual MlxMfeProjectionInfo projection_info(
-        const std::string& name);
-    virtual std::vector<std::uint8_t> availability(
-        const std::string& name);
+    virtual MlxMfeProjectionInfo projection_info(const std::string& name);
+    virtual std::vector<std::uint8_t> availability(const std::string& name);
 
     // Materialize only the requested experts from a native MFE record and
     // return one ordinary heterogeneous execution weight whose local expert
     // order matches active_experts. NINTv2, NVQ1-S/L, NVQ-JSC, MXFP4, and aligned
     // MXFP8 reuse their existing packed kernels after paging.
-    virtual MlxMfeWeight grouped_mfe(
-        const std::string& name,
-        const std::vector<std::int32_t>& active_experts,
-        std::span<const std::uint32_t> activation_counts = {},
-        bool prefill_scan = false);
+    virtual MlxMfeWeight grouped_mfe(const std::string& name, const std::vector<std::int32_t>& active_experts,
+                                     std::span<const std::uint32_t> activation_counts = {}, bool prefill_scan = false);
 
-    virtual std::vector<MlxMfeWeight> grouped_mfe(
-        std::span<const std::string> names,
-        const std::vector<std::int32_t>& active_experts,
-        std::span<const std::uint32_t> activation_counts = {},
-        bool prefill_scan = false,
-        const std::function<void(const std::vector<MlxMfeWeight>&)>& prefix_ready = {});
+    virtual std::vector<MlxMfeWeight>
+    grouped_mfe(std::span<const std::string> names, const std::vector<std::int32_t>& active_experts,
+                std::span<const std::uint32_t> activation_counts = {}, bool prefill_scan = false,
+                const std::function<void(const std::vector<MlxMfeWeight>&)>& prefix_ready = {});
 
-    virtual std::optional<std::vector<MlxMfeWeight>> layer_mfe(
-        std::span<const std::string> names,
-        std::span<const std::int32_t> active_experts = {});
+    virtual std::optional<std::vector<MlxMfeWeight>> layer_mfe(std::span<const std::string> names,
+                                                               std::span<const std::int32_t> active_experts = {});
 
     virtual std::shared_ptr<const MlxMfeCachedProjection> cached_projection(const std::string& name);
     virtual bool resolve_cached_projections(std::span<const std::shared_ptr<const MlxMfeCachedProjection>> views,
-        std::span<const std::int32_t> experts);
+                                            std::span<const std::int32_t> experts);
 
     virtual std::size_t cache_limit_bytes() const noexcept;
     // Historical name retained for callers; this is physical retained backing
@@ -112,35 +94,26 @@ public:
     // must pass every weight read by the output; this is a per-dispatch lease,
     // not ownership of a weight held outside the cache. The output roots are
     // evaluated by drain() before the held weights are released.
-    virtual void retain_until_drain(
-        std::vector<MlxMfeWeight> weights,
-        std::vector<mlx::core::array> outputs);
+    virtual void retain_until_drain(std::vector<MlxMfeWeight> weights, std::vector<mlx::core::array> outputs);
     virtual void drain();
 
     // Atomically forget one parsed projection and all of its resident
     // experts.  Already returned routed weights retain their own Metal
     // arrays and remain executable.
-    virtual void discard_record(
-        const std::string& name) noexcept;
+    virtual void discard_record(const std::string& name) noexcept;
     virtual void clear();
 
-private:
-    friend mlx::core::array cached_mfe(
-        MlxMfeCachedRoute& route,
-        const mlx::core::array& source,
-        const mlx::core::array& routes,
-        float swiglu_limit,
-        const mlx::core::array* reduce_weights);
+  private:
+    friend mlx::core::array cached_mfe(MlxMfeCachedRoute& route, const mlx::core::array& source,
+                                       const mlx::core::array& routes, float swiglu_limit,
+                                       const mlx::core::array* reduce_weights);
     using WeightImpl = MlxMfeWeight::Impl;
-    static std::weak_ptr<const WeightImpl> weight_impl(
-        const MlxMfeWeight& weight) noexcept;
-    static MlxMfeWeight weight_from_impl(
-        const std::shared_ptr<const WeightImpl>& impl);
-    void retain_cached_until_drain(
-        std::vector<std::shared_ptr<const MlxMfeCachedProjection>> projections,
-        std::vector<mlx::core::array> outputs);
+    static std::weak_ptr<const WeightImpl> weight_impl(const MlxMfeWeight& weight) noexcept;
+    static MlxMfeWeight weight_from_impl(const std::shared_ptr<const WeightImpl>& impl);
+    void retain_cached_until_drain(std::vector<std::shared_ptr<const MlxMfeCachedProjection>> projections,
+                                   std::vector<mlx::core::array> outputs);
     MlxMfeOffloadCache(const tyloi::source::Source& source, std::size_t limit, int experts,
-        std::function<void(const std::string&)> prepared);
+                       std::function<void(const std::string&)> prepared);
     MlxMfeOffloadCache(std::shared_ptr<MfqContainer> model, std::size_t limit, int experts);
     struct Impl;
     std::unique_ptr<Impl> impl_;

@@ -18,15 +18,14 @@ inline MfqMultimodalInput parse_media(const json& value, bool enabled, const Mfq
         throw ApiError(501, "unsupported_parameter", "the loaded model has no native media runtime", "mfq_multimodal");
     auto input = parse_mfq_vision(value);
     const bool has_video = !input.video_grid.empty();
-    const bool has_image = !input.image_grid.empty() ||
-        (!input.pixel_values.empty() && !has_video);
+    const bool has_image = !input.image_grid.empty() || (!input.pixel_values.empty() && !has_video);
     if (has_video && !capabilities.video_input)
         throw ApiError(422, "video_unavailable", "the loaded model does not support video input", "mfq_multimodal");
     if (has_image && !capabilities.image_input)
         throw ApiError(422, "image_unavailable", "the loaded model does not support image input", "mfq_multimodal");
     if (has_video && (has_image || input.video_grid.size() > 3) && !capabilities.interleaved_vision)
         throw ApiError(422, "mixed_vision_unavailable",
-            "the loaded model does not support multiple visual inputs with video", "mfq_multimodal");
+                       "the loaded model does not support multiple visual inputs with video", "mfq_multimodal");
     if (!input.audio_features.empty() && !capabilities.audio_input)
         throw ApiError(422, "audio_unavailable", "the loaded model does not support audio input", "mfq_multimodal");
     return input;
@@ -37,11 +36,11 @@ inline MfqModelCapabilities decision_capabilities(const engine::EngineInfo& info
 }
 
 // Keep tensor descriptors out of the model's prompt, including D1's ordered JSON.
-template<class Json>
-DecisionRequest parse_runtime_decision(engine::EngineRequest& work, Json body,
-                                       const MfqModelCapabilities& capabilities,
+template <class Json>
+DecisionRequest parse_runtime_decision(engine::EngineRequest& work, Json body, const MfqModelCapabilities& capabilities,
                                        DecisionRequest (*parse)(const Json&, bool)) {
-    if (!body.contains("mfq_multimodal")) return parse(body, true);
+    if (!body.contains("mfq_multimodal"))
+        return parse(body, true);
     if (!body.contains("media_prompt") || !body["media_prompt"].is_string() ||
         body["media_prompt"].template get_ref<const std::string&>().empty())
         throw ApiError(400, "invalid_request_error", "expected prepared media placeholders", "media_prompt");

@@ -35,30 +35,35 @@ namespace session_capture_placement_detail {
 namespace ops = ::tyloi::ops;
 
 inline void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
 inline void same(const Tensor& actual, const Tensor& expected) {
     require(actual.device().is_cpu() && actual.scalar_type() == expected.scalar_type() &&
-        actual.dim() == expected.dim() && actual.nbytes() == expected.nbytes(),
-        "session host copy changed tensor metadata");
+                actual.dim() == expected.dim() && actual.nbytes() == expected.nbytes(),
+            "session host copy changed tensor metadata");
     for (std::int64_t axis = 0; axis < actual.dim(); ++axis)
         require(actual.size(axis) == expected.size(axis), "session host copy changed tensor shape");
     const auto a = ops::contiguous(actual), b = ops::contiguous(expected);
     require(!std::memcmp(a.dense().data_ptr(), b.dense().data_ptr(), a.nbytes()),
-        "session host copy changed tensor values");
+            "session host copy changed tensor values");
 }
 
 class Sink final : public state::Sessions {
-public:
+  public:
     bool host = true, fail = false;
     std::optional<TextSessionState> saved;
     bool persistent_prefix_enabled() const noexcept override { return true; }
     bool prefer_host_capture() const noexcept override { return host; }
-    state::SessionRestore restore_matching(models::State&, const RestoreSnapshot&, models::Mtp*, const std::string&, const std::vector<std::int64_t>&,
-        std::size_t, const std::string&, const std::function<void()>&, std::span<const tyloi::MediaSpan>) override { return {}; }
+    state::SessionRestore restore_matching(models::State&, const RestoreSnapshot&, models::Mtp*, const std::string&,
+                                           const std::vector<std::int64_t>&, std::size_t, const std::string&,
+                                           const std::function<void()>&, std::span<const tyloi::MediaSpan>) override {
+        return {};
+    }
     void store(const std::string&, TextSessionState value) override {
-        if (fail) throw std::runtime_error("injected session store failure");
+        if (fail)
+            throw std::runtime_error("injected session store failure");
         saved = std::move(value);
     }
     engine::SessionResult control(const engine::SessionCommand&) override { return {}; }
@@ -69,12 +74,15 @@ public:
 };
 
 class Replay final : public models::qwen4_exp::DecodeGraph {
-public:
+  public:
     Graph graph;
     int released = 0;
     bool reset(std::int64_t, bool) override { return graph.valid(); }
     bool begin_forward(bool) override { return graph.valid(); }
-    void release() override { ++released; graph.reset(); }
+    void release() override {
+        ++released;
+        graph.reset();
+    }
     engine::Metrics metrics() const override { return {}; }
     std::vector<Tensor> storage() const override { return {}; }
 };
@@ -83,21 +91,24 @@ public:
 // Its numerical implementation and restore validation remain the Qwen4 ones.
 class NativePredictor final : public models::Mtp {
     const models::qwen4_exp::Predictor& model_;
-public:
+
+  public:
     mutable int captures = 0;
     explicit NativePredictor(const models::qwen4_exp::Predictor& model) : model_(model) {}
     std::unique_ptr<models::MtpState> make_state() const override { return model_.make_state(); }
     void reset(models::MtpState& value, std::int64_t batch) const override { model_.reset(value, batch); }
-    models::MtpStep step(models::MtpState& value, const Tensor& hidden, const Tensor& ids,
-            const Tensor& positions, const models::ForwardOptions& options) const override {
+    models::MtpStep step(models::MtpState& value, const Tensor& hidden, const Tensor& ids, const Tensor& positions,
+                         const models::ForwardOptions& options) const override {
         return model_.step(value, hidden, ids, positions, options);
     }
-    void trim_cache_to(models::MtpState& value, std::int64_t position) const override { model_.trim_cache_to(value, position); }
+    void trim_cache_to(models::MtpState& value, std::int64_t position) const override {
+        model_.trim_cache_to(value, position);
+    }
     bool teacher_forced_prompt_prime() const noexcept override { return model_.teacher_forced_prompt_prime(); }
     bool target_bootstrap_decode() const noexcept override { return model_.target_bootstrap_decode(); }
     bool preserve_output_dtype() const noexcept override { return model_.preserve_output_dtype(); }
     MtpSessionState capture_session_state(const models::MtpState& value, std::int64_t position,
-            const Tensor& hidden) const override {
+                                          const Tensor& hidden) const override {
         ++captures;
         return model_.capture_session_state(value, position, hidden);
     }
@@ -109,7 +120,7 @@ inline void placement() {
     prefix.hot_bytes = 0;
     engine::SessionCache archive(sessions, prefix, {}, true, 0, true, false);
     require(archive.prefer_host_capture() && !archive.host_snapshots(),
-        "disabled native hot snapshots still require device capture");
+            "disabled native hot snapshots still require device capture");
     prefix.hot_bytes = 4096;
     engine::SessionCache hot(sessions, prefix, {}, true, 0, true, false);
     require(!hot.prefer_host_capture(), "enabled native hot snapshots lost device placement");
@@ -124,7 +135,7 @@ inline void placement() {
     engine::SessionCache explicit_session(sessions, prefix);
     require(!explicit_session.prefer_host_capture(), "ordinary session snapshots changed placement");
     require(explicit_session.snapshot_enabled() && !explicit_session.persistent_prefix_enabled(),
-        "Named sessions must still support private snapshots without a shared prefix cache");
+            "Named sessions must still support private snapshots without a shared prefix cache");
     engine::SessionCache host(sessions, prefix, {}, true, 0, false, true);
     require(host.prefer_host_capture() && host.host_snapshots(), "explicit RAM snapshots lost host placement");
 }
@@ -196,28 +207,30 @@ inline void host_capture() {
         no_storage.hot_bytes = no_storage.ram_bytes = no_storage.disk_bytes = 0;
         engine::SessionCache disabled({}, no_storage, {}, true, 0, true);
         require(engine::save_session(target, disabled, "named", history) == 0,
-            "A named request saved a snapshot with all storage disabled");
+                "A named request saved a snapshot with all storage disabled");
         require(engine::save_session(target, sink, {}, history) == history.size() && sink.saved,
-            "RAM archive capture failed at the live device allocation limit");
+                "RAM archive capture failed at the live device allocation limit");
         require(context->memory_stats().allocated == owned && graph->released == 0 && graph->graph.valid(),
-            "RAM archive capture allocated device copies or retired a reusable Graph");
-        sink.saved->tensors([](const Tensor& value) {
-            require(value.device().is_cpu(), "RAM archive retained a device tensor");
-        });
+                "RAM archive capture allocated device copies or retired a reusable Graph");
+        sink.saved->tensors(
+            [](const Tensor& value) { require(value.device().is_cpu(), "RAM archive retained a device tensor"); });
         const auto& saved = std::get<models::qwen4_exp::Snapshot>(sink.saved->payload);
         require(saved.positions_device == test.device && saved.layers[0].devices[3] == test.device &&
-            saved.layers[0].devices[4] == test.device, "host snapshot lost restore destinations");
+                    saved.layers[0].devices[4] == test.device,
+                "host snapshot lost restore destinations");
         same(saved.positions, wanted_positions);
         same(saved.layers[0].convolution, wanted_conv);
         same(saved.layers[0].recurrent, wanted_recurrent);
         (void)target.prepare_restore(*sink.saved);
         Sink mtp_sink;
         require(engine::save_session(target, mtp_sink, {}, history, {}, &predictor, hidden) == history.size() &&
-            mtp_sink.saved && mtp_sink.saved->mtp, "host archive dropped the predictor checkpoint");
+                    mtp_sink.saved && mtp_sink.saved->mtp,
+                "host archive dropped the predictor checkpoint");
         const auto& mtp = *mtp_sink.saved->mtp;
         const auto& mtp_payload = std::get<models::qwen4_exp::MtpSnapshot>(mtp.payload);
         require(mtp_payload.hidden_device == test.device && mtp_payload.positions_devices[0] == test.device &&
-            mtp_payload.layers[0].devices[4] == test.device, "predictor host capture lost restore destinations");
+                    mtp_payload.layers[0].devices[4] == test.device,
+                "predictor host capture lost restore destinations");
         mtp_sink.saved->tensors([](const Tensor& value) {
             require(value.device().is_cpu(), "predictor archive retained a device tensor");
         });
@@ -239,15 +252,16 @@ inline void host_capture() {
             const auto current = capture_session_tensor(recurrent.recurrent, true);
             const auto values = ops::read_floats(current);
             require(std::all_of(values.begin(), values.end(), [value](float x) { return x == float(value); }),
-                "session capture damaged later Graph replay");
+                    "session capture damaged later Graph replay");
             same(saved.layers[0].recurrent, wanted_recurrent);
         }
         sink.fail = true;
         require(engine::save_session(target, sink, {}, history) == 0 && target.position() == 3 &&
-            graph->released == 0 && graph->graph.valid(), "failed session store changed active state or Graph");
+                    graph->released == 0 && graph->graph.valid(),
+                "failed session store changed active state or Graph");
         sink.fail = false;
         require(engine::save_session(target, sink, {}, history) == history.size(),
-            "session capture could not retry after a store failure");
+                "session capture could not retry after a store failure");
         require(context->memory_stats().allocated == owned, "host capture retry leaked device storage");
         context->set_memory_limit(limit);
     } catch (...) {
@@ -258,18 +272,19 @@ inline void host_capture() {
     require(engine::save_session(target, sink, {}, history) == history.size(), "GPU hot capture failed");
     const auto& hot = std::get<models::qwen4_exp::Snapshot>(sink.saved->payload);
     require(hot.positions.device() == test.device && hot.layers[0].recurrent.device() == test.device &&
-        !hot.positions_device && !hot.layers[0].devices[4], "GPU hot snapshot was silently moved to RAM");
+                !hot.positions_device && !hot.layers[0].devices[4],
+            "GPU hot snapshot was silently moved to RAM");
     sink.host = true;
     NativePredictor native(predictor);
-    require(engine::save_session(target, sink, {}, history, {}, &native, hidden) == history.size() &&
-        sink.saved && sink.saved->mtp && native.captures == 1,
-        "host target capture discarded a predictor without host snapshot support");
+    require(engine::save_session(target, sink, {}, history, {}, &native, hidden) == history.size() && sink.saved &&
+                sink.saved->mtp && native.captures == 1,
+            "host target capture discarded a predictor without host snapshot support");
     const auto& mixed = std::get<models::qwen4_exp::Snapshot>(sink.saved->payload);
     const auto& native_mtp = std::get<models::qwen4_exp::MtpSnapshot>(sink.saved->mtp->payload);
     require(mixed.positions.device().is_cpu() && mixed.layers[0].recurrent.device().is_cpu() &&
-        sink.saved->mtp->last_target_hidden.device() == test.device &&
-        native_mtp.layers[0].recurrent.device() == test.device && sink.saved->bytes > sink.saved->mtp->bytes,
-        "native predictor fallback changed target placement or snapshot accounting");
+                sink.saved->mtp->last_target_hidden.device() == test.device &&
+                native_mtp.layers[0].recurrent.device() == test.device && sink.saved->bytes > sink.saved->mtp->bytes,
+            "native predictor fallback changed target placement or snapshot accounting");
     (void)target.prepare_restore(*sink.saved, &predictor);
 
     // A checkpoint inside A must keep A's identity and exclude B's position offset.
@@ -282,28 +297,31 @@ inline void host_capture() {
         engine::SessionCache cache({}, {});
         target.decode_position_delta = -4;
         require(engine::save_session(target, cache, "video", prompt, {}, draft, hidden, media) == 3,
-            "visual checkpoint capture failed");
+                "visual checkpoint capture failed");
         const auto restore = [&] {
-            return cache.restore_best(target, test.executor, test.weights, test.budget, draft,
-                "video", prompt, 3, {}, {}, media);
+            return cache.restore_best(target, test.executor, test.weights, test.budget, draft, "video", prompt, 3, {},
+                                      {}, media);
         };
         media[0].key = "replacement";
         require(!restore().tokens, "same-size replacement reused A's KV");
         media[0].key = "A";
         media[1].key = "C";
-        const auto restored = cache.restore_best(target, test.executor, test.weights, test.budget, draft,
-            "video", prompt, 3, {}, [&] {
+        const auto restored = cache.restore_best(
+            target, test.executor, test.weights, test.budget, draft, "video", prompt, 3, {},
+            [&] {
                 engine::SessionCommand clear{};
                 clear.kind = engine::SessionCommand::Kind::clear;
                 require(cache.control(clear).count == 1, "graph exit did not evict the matched entry");
-            }, media);
+            },
+            media);
         require(restored.tokens == 3 && target.decode_position_delta == -1,
-            "visual restore retained a future position offset");
+                "visual restore retained a future position offset");
         same(capture_session_tensor(target.positions, true), axes);
-        if (draft) same(capture_session_tensor(restored.mtp_last_target_hidden, true), wanted_hidden);
+        if (draft)
+            same(capture_session_tensor(restored.mtp_last_target_hidden, true), wanted_hidden);
         engine::retain_live_session(target, cache, "video", prompt, {}, draft, hidden, media);
         require(engine::take_live_session(target, cache, "video", prompt, 3, {}, draft, media).tokens == 3,
-            "live visual prefix was not reused");
+                "live visual prefix was not reused");
     }
 }
 
@@ -311,7 +329,12 @@ struct Environment {
     const char* name;
     std::optional<std::string> previous;
     Environment(const char* name, const char* value) : name(name), previous(env_value(name)) { env_set(name, value); }
-    ~Environment() { if (previous) env_set(name, previous->c_str()); else env_clear(name); }
+    ~Environment() {
+        if (previous)
+            env_set(name, previous->c_str());
+        else
+            env_clear(name);
+    }
 };
 
 inline std::unique_ptr<models::qwen4_exp::Layer> qsa_layer(Device device) {
@@ -326,32 +349,41 @@ inline std::unique_ptr<models::qwen4_exp::Layer> qsa_layer(Device device) {
     weights.query_norm = weights.key_norm = cuda::zeros({32}, options);
     weights.index_query_norm = weights.index_key_norm = cuda::zeros({8}, options);
     ops::QsaConfig config{};
-    config.heads = 2; config.kv_heads = config.index_heads = 1;
-    config.width = 32; config.index_width = 8;
-    config.pool = 4; config.budget = 8; config.maximum = 32;
-    config.eps = 1e-6; config.rotary = 8; config.rope_base = 10000;
+    config.heads = 2;
+    config.kv_heads = config.index_heads = 1;
+    config.width = 32;
+    config.index_width = 8;
+    config.pool = 4;
+    config.budget = 8;
+    config.maximum = 32;
+    config.eps = 1e-6;
+    config.rotary = 8;
+    config.rope_base = 10000;
     config.device = device;
     layer->qsa = std::make_unique<ops::Qsa>(std::move(weights), config);
     return layer;
 }
 
-inline Tensor qsa_append(const models::qwen4_exp::Layer& layer,
-        models::qwen4_exp::LayerState& state, std::int64_t begin, std::int64_t count, int salt) {
+inline Tensor qsa_append(const models::qwen4_exp::Layer& layer, models::qwen4_exp::LayerState& state,
+                         std::int64_t begin, std::int64_t count, int salt) {
     const auto options = TensorOptions{}.device(layer.device).dtype(kFloat32);
     const auto data = [&](std::int64_t width, int phase) -> Tensor {
         std::vector<float> values(std::size_t(count * width));
-        for (std::int64_t row = 0; row < count; ++row) for (std::int64_t d = 0; d < width; ++d)
-            values[std::size_t(row * width + d)] = .2f * std::sin(float((begin + row) * width + d) * .017f + float(salt + phase));
+        for (std::int64_t row = 0; row < count; ++row)
+            for (std::int64_t d = 0; d < width; ++d)
+                values[std::size_t(row * width + d)] =
+                    .2f * std::sin(float((begin + row) * width + d) * .017f + float(salt + phase));
         return cuda::tensor(values, options).reshape({1, count, width});
     };
     const auto hidden = cuda::zeros({1, count, 64}, options);
     const auto positions = cuda::arange(begin, begin + count, options.dtype(kInt64));
     const auto full = cuda::arange(begin + count, options.dtype(kInt64));
     return capture_session_tensor(layer.qsa->forward(*state.qsa, hidden, positions, full, true, nullptr,
-        {data(128, 0), data(32, 1), data(32, 2), data(16, 3)}, false), true);
+                                                     {data(128, 0), data(32, 1), data(32, 2), data(16, 3)}, false),
+                                  true);
 }
 
-template<class Model = models::qwen4_exp::Model, class Layer = models::qwen4_exp::Layer>
+template <class Model = models::qwen4_exp::Model, class Layer = models::qwen4_exp::Layer>
 inline Model qwen4_test_model(TestExecution& test, int layers = 1) {
     constexpr std::int64_t hidden = 32, width = 128, kernel = 4, channels = 3 * width;
     constexpr std::int64_t vocab = 16, maximum = 512;
@@ -380,8 +412,7 @@ inline Model qwen4_test_model(TestExecution& test, int layers = 1) {
     model.embed = data({vocab, hidden}, .1f);
     model.lm_head = data({vocab, hidden}, .2f);
     const auto residual = [&](bool final = false) {
-        return ops::Residual({.norm = cuda::ones({hidden}, options)},
-            {hidden, 1, 1e-6, final, test.device});
+        return ops::Residual({.norm = cuda::ones({hidden}, options)}, {hidden, 1, 1e-6, final, test.device});
     };
     model.final_mixer = std::make_unique<ops::Residual>(residual(true));
     for (int i = 0; i < layers; ++i) {
@@ -391,8 +422,8 @@ inline Model qwen4_test_model(TestExecution& test, int layers = 1) {
         layer->attention_gr = residual();
         layer->ffn_gr = residual();
         ops::GdnWeights gdn;
-        gdn.input_projection = {data({channels, hidden}, .3f), data({width, hidden}, .4f),
-            data({1, hidden}, .5f), data({1, hidden}, .6f)};
+        gdn.input_projection = {data({channels, hidden}, .3f), data({width, hidden}, .4f), data({1, hidden}, .5f),
+                                data({1, hidden}, .6f)};
         gdn.output = data({hidden, width}, .7f);
         gdn.conv = data({channels, kernel}, .8f);
         gdn.dt_bias = data({1}, .9f);
@@ -407,12 +438,12 @@ inline Model qwen4_test_model(TestExecution& test, int layers = 1) {
     return model;
 }
 
-template<bool experimental>
-inline void qwen4_batch_restore() {
+template <bool experimental> inline void qwen4_batch_restore() {
     using Model = std::conditional_t<experimental, models::qwen4_exp::Model, models::qwen4::Model>;
     using Layer = std::conditional_t<experimental, models::qwen4_exp::Layer, models::qwen4::Layer>;
     using State = std::conditional_t<experimental, models::qwen4_exp::State, models::qwen4::State>;
-    using Graph = std::conditional_t<experimental, models::qwen4_exp::Qwen4BatchDecodeGraph, models::qwen4::Qwen4BatchDecodeGraph>;
+    using Graph = std::conditional_t<experimental, models::qwen4_exp::Qwen4BatchDecodeGraph,
+                                     models::qwen4::Qwen4BatchDecodeGraph>;
     TestExecution test;
     auto model = qwen4_test_model<Model, Layer>(test);
     State first(model), second(model);
@@ -427,13 +458,17 @@ inline void qwen4_batch_restore() {
         auto planner = graph.plan(rows, greedy);
         std::optional<typename Graph::Plan> plan;
         while (auto step = planner.next()) {
-            if (step.graph) capture.step(*step.graph);
-            if (step.value) plan = std::move(step.value);
+            if (step.graph)
+                capture.step(*step.graph);
+            if (step.value)
+                plan = std::move(step.value);
         }
         require(plan.has_value(), "missing batch plan");
         test.budget.reserve_graph(plan->growth, false, plan->pinned_growth);
         auto job = graph.run(rows, ids, greedy, *plan, false);
-        while (auto step = job.next()) if (step.graph) capture.step(*step.graph);
+        while (auto step = job.next())
+            if (step.graph)
+                capture.step(*step.graph);
         capture.finish();
     };
     decode(false);
@@ -447,7 +482,7 @@ inline void qwen4_batch_restore() {
     decode(true);
     const auto after = capture_session_tensor(second.layers.front()->gdn.conv, true);
     require(std::memcmp(before.dense().data_ptr(), after.dense().data_ptr(), before.nbytes()) != 0,
-        "new batch variant wrote to the previous session's GDN state");
+            "new batch variant wrote to the previous session's GDN state");
 }
 
 inline void qwen4_discovery_retry() {
@@ -474,7 +509,8 @@ inline void qwen4_discovery_retry() {
     const auto decode = [&](models::qwen4_exp::State& state, std::int64_t token, bool reject) {
         discoveries.clear();
         engine::Capture capture(test.executor, test.weights, test.budget, test.device);
-        auto job = model.decode({.ids = cuda::full({1, 1}, token, options.dtype(kInt64))}, state, forward_options, decode_options);
+        auto job = model.decode({.ids = cuda::full({1, 1}, token, options.dtype(kInt64))}, state, forward_options,
+                                decode_options);
         std::optional<models::Decoded> result;
         while (auto step = job.next()) {
             if (step.graph) {
@@ -483,7 +519,7 @@ inline void qwen4_discovery_retry() {
                     discoveries.push_back(phase.growth);
                     if (reject && discoveries.size() == 2) {
                         require(phase.growth.empty() && !DecodeWindow::recording(),
-                            "Qwen4 discovery rejection did not reach the pre-recording boundary");
+                                "Qwen4 discovery rejection did not reach the pre-recording boundary");
                         capture.drain();
                         throw DiscoveryRejected{};
                     }
@@ -500,11 +536,14 @@ inline void qwen4_discovery_retry() {
     };
 
     bool rejected = false;
-    try { (void)decode(retry, 4, true); }
-    catch (const DiscoveryRejected&) { rejected = true; }
+    try {
+        (void)decode(retry, 4, true);
+    } catch (const DiscoveryRejected&) {
+        rejected = true;
+    }
     require(rejected && discoveries.size() == 2 && !discoveries[0].empty() && discoveries[1].empty() &&
-            retry.position() == previous_position && retry.decode_graph_captures == 0,
-        "Qwen4 advanced state or skipped fixed admission at the failed discovery boundary");
+                retry.position() == previous_position && retry.decode_graph_captures == 0,
+            "Qwen4 advanced state or skipped fixed admission at the failed discovery boundary");
     const auto fixed_growth = discoveries.front();
     same(capture_session_tensor(recurrent.conv, true), before_conv);
     same(capture_session_tensor(recurrent.recurrent, true), before_recurrent);
@@ -512,12 +551,12 @@ inline void qwen4_discovery_retry() {
 
     const auto recovered = decode(retry, 4, false);
     require(discoveries.size() == 2 && discoveries[0] == fixed_growth && discoveries[1].empty() &&
-            retry.decode_graph_captures == 1 && retry.position() == previous_position + 1,
-        "Qwen4 reused an unrecorded Cell without readmitting its fixed storage");
+                retry.decode_graph_captures == 1 && retry.position() == previous_position + 1,
+            "Qwen4 reused an unrecorded Cell without readmitting its fixed storage");
     const auto recovered_hidden = capture_session_tensor(recovered.hidden, true);
     const auto replay = decode(retry, 5, false);
     require(discoveries.empty() && retry.decode_graph_captures == 1 && retry.position() == previous_position + 2,
-        "Qwen4 failed to reuse the newly admitted graph");
+            "Qwen4 failed to reuse the newly admitted graph");
     const auto replay_hidden = capture_session_tensor(replay.hidden, true);
 
     const auto expected = decode(control, 4, false);
@@ -525,12 +564,12 @@ inline void qwen4_discovery_retry() {
     const auto expected_replay = decode(control, 5, false);
     same(replay_hidden, capture_session_tensor(expected_replay.hidden, true));
     same(capture_session_tensor(recurrent.conv, true), capture_session_tensor(control.layers.front()->gdn.conv, true));
-    same(capture_session_tensor(recurrent.recurrent, true), capture_session_tensor(control.layers.front()->gdn.recurrent, true));
+    same(capture_session_tensor(recurrent.recurrent, true),
+         capture_session_tensor(control.layers.front()->gdn.recurrent, true));
     same(capture_session_tensor(retry.positions, true), capture_session_tensor(control.positions, true));
 }
 
-template<bool attention_input>
-inline void qwen4_draft_taps() {
+template <bool attention_input> inline void qwen4_draft_taps() {
     using Model = std::conditional_t<attention_input, models::qwen4::Model, models::qwen4_exp::Model>;
     using Layer = std::conditional_t<attention_input, models::qwen4::Layer, models::qwen4_exp::Layer>;
     using State = std::conditional_t<attention_input, models::qwen4::State, models::qwen4_exp::State>;
@@ -551,9 +590,10 @@ inline void qwen4_draft_taps() {
         require(a.sizes() == b.sizes(), "Qwen4 draft tap shape changed");
         for (std::int64_t i = 0; i < a.numel(); ++i) {
             const auto x = a.data_ptr<float>()[i], y = b.data_ptr<float>()[i];
-            if (!(std::isfinite(x) && std::abs(x-y) < .003f + .003f*std::abs(y)))
+            if (!(std::isfinite(x) && std::abs(x - y) < .003f + .003f * std::abs(y)))
                 throw std::runtime_error(std::string(attention_input ? "Qwen4 " : "Flash-Next ") + phase +
-                    " draft tap mismatch at " + std::to_string(i) + ": " + std::to_string(x) + " vs " + std::to_string(y));
+                                         " draft tap mismatch at " + std::to_string(i) + ": " + std::to_string(x) +
+                                         " vs " + std::to_string(y));
         }
     };
     // Compare a cold visual prefill with restoring the checkpoint just before B.
@@ -566,16 +606,18 @@ inline void qwen4_draft_taps() {
         const auto input = ops::reshape(ops::tensor(tokens, test.device), {1, -1});
         const auto prefill = [&](State& state, int begin, int end) {
             return model.forward({.ids = ops::slice(input, 1, begin, end),
-                .positions = ops::slice(positions, 1, begin, end), .advance = true}, state);
+                                  .positions = ops::slice(positions, 1, begin, end),
+                                  .advance = true},
+                                 state);
         };
         State cold(model), first(model), resumed(model);
         const auto full = prefill(cold, 0, 11);
         prefill(first, 0, 6);
         engine::SessionCache cache({}, {});
         require(engine::save_session(first, cache, "AB", tokens, {}, nullptr, {}, media) == 6,
-            "visual prefix was not captured");
-        const auto hit = cache.restore_best(resumed, test.executor, test.weights, test.budget, nullptr,
-            "AB", tokens, 10, {}, {}, media);
+                "visual prefix was not captured");
+        const auto hit = cache.restore_best(resumed, test.executor, test.weights, test.budget, nullptr, "AB", tokens,
+                                            10, {}, {}, media);
         require(hit.tokens == 6 && resumed.decode_position_delta == -2, "A checkpoint includes B");
         const auto suffix = prefill(resumed, 6, 11);
         close(model.logits(ops::select(suffix, 1, -1)), model.logits(ops::select(full, 1, -1)));
@@ -586,8 +628,10 @@ inline void qwen4_draft_taps() {
     models::Input::Trace trace;
     Tensor raw;
     (void)model.forward({.ids = ids, .trace = &trace, .raw_hidden = &raw, .advance = true}, eager);
-    if constexpr (attention_input) close(raw, model.layers[1]->attention_gr.pre(trace.at(1)).mixed);
-    else close(raw, trace.at(1));
+    if constexpr (attention_input)
+        close(raw, model.layers[1]->attention_gr.pre(trace.at(1)).mixed);
+    else
+        close(raw, trace.at(1));
     const auto reference = ops::clone(raw);
 
     // Chunked prefill must expose the same features as the unchunked target.
@@ -602,7 +646,8 @@ inline void qwen4_draft_taps() {
     auto job = model.prefill({.ids = ids, .raw_hidden = &raw, .advance = true}, layered, forward_options, policy);
     bool completed = false;
     while (auto step = job.next()) {
-        if (step.graph) capture.step(*step.graph);
+        if (step.graph)
+            capture.step(*step.graph);
         if (step.value && step.value->phase == models::Prefill::Phase::complete) {
             close(step.value->raw, reference);
             completed = true;
@@ -622,35 +667,45 @@ inline void qwen4_draft_taps() {
         auto sequence = model.decode({.ids = next, .raw_hidden = &raw}, layered, forward_options, decode_options);
         bool produced = false;
         while (auto step = sequence.next()) {
-            if (step.graph) decode.step(*step.graph);
-            if (step.value) { close(step.value->raw, expected); produced = true; }
+            if (step.graph)
+                decode.step(*step.graph);
+            if (step.value) {
+                close(step.value->raw, expected);
+                produced = true;
+            }
         }
         decode.finish();
         require(produced, "Qwen4 graph returned no draft taps");
     }
     require(layered.decode_graph_captures == 1, "Qwen4 tap graph did not replay");
     std::vector<std::int64_t> history(129, 3);
-    history.push_back(4); history.push_back(5);
+    history.push_back(4);
+    history.push_back(5);
     const auto snapshot = layered.capture_host_text_session_state(history);
     const auto payload = models::SessionOps::encode(snapshot, history.size(), 0);
-    require(!models::SessionOps::decodable_blocks({payload}, true),
-        "target-only prefix satisfied a predictor lookup");
+    require(!models::SessionOps::decodable_blocks({payload}, true), "target-only prefix satisfied a predictor lookup");
     const auto decoded = models::SessionOps::decode({payload}, history, history.size());
     require(decoded.kind() == (attention_input ? TextSessionStateKind::Qwen4 : TextSessionStateKind::Qwen4Exp),
-        "prefix codec restored the other model's snapshot type");
+            "prefix codec restored the other model's snapshot type");
     auto restore = layered.prepare_restore(decoded, nullptr);
     test.budget.reserve(restore->growth());
-    restore->stage(); test.executor.submit(restore->storage()); test.executor.drain(); restore->publish();
+    restore->stage();
+    test.executor.submit(restore->storage());
+    test.executor.drain();
+    restore->publish();
     require(layered.position() == static_cast<std::int64_t>(history.size()),
-        "restored prefix changed its token boundary");
+            "restored prefix changed its token boundary");
     using OtherModel = std::conditional_t<attention_input, models::qwen4_exp::Model, models::qwen4::Model>;
     using OtherLayer = std::conditional_t<attention_input, models::qwen4_exp::Layer, models::qwen4::Layer>;
     using OtherState = std::conditional_t<attention_input, models::qwen4_exp::State, models::qwen4::State>;
     auto other_model = qwen4_test_model<OtherModel, OtherLayer>(test, 2);
     OtherState other(other_model);
     bool rejected = false;
-    try { (void)other.prepare_restore(decoded, nullptr); }
-    catch (const std::exception&) { rejected = true; }
+    try {
+        (void)other.prepare_restore(decoded, nullptr);
+    } catch (const std::exception&) {
+        rejected = true;
+    }
     require(rejected, "different model classes shared a prefix snapshot");
 }
 
@@ -662,18 +717,23 @@ inline void quantized_qsa_capture() {
     const auto options = TensorOptions{}.device(test.device).dtype(kFloat32);
     constexpr std::int64_t prefix = 9;
     models::qwen4_exp::Model model;
-    model.device = test.device; model.config = {}; model.config.maximum = 32;
+    model.device = test.device;
+    model.config = {};
+    model.config.maximum = 32;
     model.layers.push_back(qsa_layer(test.device));
     models::qwen4_exp::Predictor predictor;
-    predictor.device = test.device; predictor.config = model.config;
+    predictor.device = test.device;
+    predictor.config = model.config;
     predictor.hidden_norm = cuda::ones({64}, options);
     predictor.layers.push_back(qsa_layer(test.device));
     models::qwen4_exp::State target(model);
-    target.batch = 1; target.cache_pos = prefix;
+    target.batch = 1;
+    target.cache_pos = prefix;
     target.positions = cuda::arange(prefix, options.dtype(kInt64));
     target.predictor = predictor.make_state();
     auto& draft = static_cast<models::qwen4_exp::PredictorState&>(*target.predictor);
-    draft.batch = 1; draft.lengths[0] = prefix - 1;
+    draft.batch = 1;
+    draft.lengths[0] = prefix - 1;
     draft.positions[0] = cuda::arange(3 * (prefix - 1), options.dtype(kInt32)).reshape({3, 1, prefix - 1});
     (void)qsa_append(*model.layers[0], *target.layers[0], 0, prefix, 3);
     (void)qsa_append(*predictor.layers[0], *draft.layer_states[0], 0, prefix - 1, 7);
@@ -692,15 +752,16 @@ inline void quantized_qsa_capture() {
     const auto owned = context->memory_stats().allocated;
     try {
         require(engine::save_session(target, sink, {}, history, {}, &predictor, hidden) == history.size() &&
-            sink.saved && sink.saved->mtp, "quantized QSA host archive lost target or MTP state");
+                    sink.saved && sink.saved->mtp,
+                "quantized QSA host archive lost target or MTP state");
         const auto& target_saved = std::get<models::qwen4_exp::Snapshot>(sink.saved->payload);
         const auto& draft_saved = std::get<models::qwen4_exp::MtpSnapshot>(sink.saved->mtp->payload);
         for (const auto* layer : {&target_saved.layers[0], &draft_saved.layers[0]}) {
             require(layer->ram && layer->ram->ram_bits == 8 && layer->ram->kv && layer->ram->kv->blocks.size() == 2,
-                "session fixture did not execute quantized RAM QSA for target and predictor");
-            require(std::all_of(layer->ram->kv->blocks.begin(), layer->ram->kv->blocks.end(), [](const auto& block) {
-                return block.tier == tyloinfer::qsa::RamKvTier::Affine8;
-            }), "session fixture retained unquantized QSA blocks");
+                    "session fixture did not execute quantized RAM QSA for target and predictor");
+            require(std::all_of(layer->ram->kv->blocks.begin(), layer->ram->kv->blocks.end(),
+                                [](const auto& block) { return block.tier == tyloinfer::qsa::RamKvTier::Affine8; }),
+                    "session fixture retained unquantized QSA blocks");
         }
         sink.saved->tensors([](const Tensor& tensor) {
             require(tensor.device().is_cpu(), "quantized host archive retained GPU tensors");
@@ -708,12 +769,15 @@ inline void quantized_qsa_capture() {
         const auto block = models::qwen4_exp::encode_block(*sink.saved, prefix, 0);
         decoded = models::qwen4_exp::decode_session({block}, history, prefix);
         require(decoded.mtp && std::get<models::qwen4_exp::Snapshot>(decoded.payload).layers[0].ram &&
-            std::get<models::qwen4_exp::MtpSnapshot>(decoded.mtp->payload).layers[0].ram,
-            "QSA codec discarded quantized target or predictor state");
+                    std::get<models::qwen4_exp::MtpSnapshot>(decoded.mtp->payload).layers[0].ram,
+                "QSA codec discarded quantized target or predictor state");
         require(context->memory_stats().allocated == owned, "QSA host archive or codec added GPU backing");
         (void)target.prepare_restore(decoded, &predictor);
         context->set_memory_limit(limit);
-    } catch (...) { context->set_memory_limit(limit); throw; }
+    } catch (...) {
+        context->set_memory_limit(limit);
+        throw;
+    }
     std::vector<Tensor> expected_target, expected_draft;
     for (int step = 0; step < 3; ++step) {
         expected_target.push_back(qsa_append(*model.layers[0], *target.layers[0], prefix + step, 1, 3));
@@ -726,7 +790,7 @@ inline void quantized_qsa_capture() {
     test.executor.drain();
     restore->publish();
     require(target.position() == prefix && draft.position() == prefix - 1,
-        "QSA target/predictor restore changed committed positions");
+            "QSA target/predictor restore changed committed positions");
     for (int step = 0; step < 3; ++step) {
         same(qsa_append(*model.layers[0], *target.layers[0], prefix + step, 1, 3), expected_target[step]);
         same(qsa_append(*predictor.layers[0], *draft.layer_states[0], prefix - 1 + step, 1, 7), expected_draft[step]);
@@ -749,9 +813,12 @@ inline void physical_layouts() {
         std::optional<Device> destination;
         same(capture_session_tensor(sliced, true, &destination), reference);
         require(destination == test.device && context->memory_stats().allocated == owned,
-            "strided snapshot used a temporary device image or lost its destination");
+                "strided snapshot used a temporary device image or lost its destination");
         context->set_memory_limit(previous);
-    } catch (...) { context->set_memory_limit(previous); throw; }
+    } catch (...) {
+        context->set_memory_limit(previous);
+        throw;
+    }
 
     // Include opaque packed words: capture must preserve physical storage,
     // independent of the numerical interpretation used by attention.
@@ -761,10 +828,10 @@ inline void physical_layouts() {
         const std::vector<std::int32_t> archived{-1, -1, 4, 5, 0, 1, -1, 2, 3};
         HotKvCache cache;
         const auto cpu_options = options.device(kCPU).dtype(type);
-        const auto gpu_source = cuda::arange(heads * cells * width, cpu_options.dtype(kFloat32))
-            .to(type).reshape({1, heads, cells, width});
-        const auto cold_source = cuda::arange(heads * cold * width, cpu_options.dtype(kFloat32))
-            .to(type).reshape({1, heads, cold, width});
+        const auto gpu_source =
+            cuda::arange(heads * cells * width, cpu_options.dtype(kFloat32)).to(type).reshape({1, heads, cells, width});
+        const auto cold_source =
+            cuda::arange(heads * cold * width, cpu_options.dtype(kFloat32)).to(type).reshape({1, heads, cold, width});
         cache.keys = gpu_source.to(test.device);
         cache.values = (gpu_source.to(kFloat32) + 23).to(type).to(test.device);
         cache.cold_keys = cold_source;
@@ -774,14 +841,15 @@ inline void physical_layouts() {
         auto expected_k = cuda::empty({1, heads, count, width}, cpu_options);
         auto expected_v = cuda::empty_like(expected_k);
         const auto gpu_values = cache.values.to(kCPU);
-        for (std::int64_t head = 0; head < heads; ++head) for (std::int64_t row = 0; row < count; ++row) {
-            const auto hot = resident[row] >= 0;
-            const auto slot = hot ? resident[row] : archived[row];
-            auto k = expected_k.select(1, head).select(1, row);
-            auto v = expected_v.select(1, head).select(1, row);
-            k.copy_((hot ? gpu_source : cold_source).select(1, head).select(1, slot));
-            v.copy_((hot ? gpu_values : cache.cold_values).select(1, head).select(1, slot));
-        }
+        for (std::int64_t head = 0; head < heads; ++head)
+            for (std::int64_t row = 0; row < count; ++row) {
+                const auto hot = resident[row] >= 0;
+                const auto slot = hot ? resident[row] : archived[row];
+                auto k = expected_k.select(1, head).select(1, row);
+                auto v = expected_v.select(1, head).select(1, row);
+                k.copy_((hot ? gpu_source : cold_source).select(1, head).select(1, slot));
+                v.copy_((hot ? gpu_values : cache.cold_values).select(1, head).select(1, slot));
+            }
         context->reclaim_idle_memory();
         context->set_memory_limit(std::max(context->resident_memory_usage(), context->memory_stats().allocated));
         const auto before = context->memory_stats().allocated;
@@ -790,9 +858,13 @@ inline void physical_layouts() {
             same(result.first, expected_k);
             same(result.second, expected_v);
             require(!result.first.options().pinned() && !result.second.options().pinned() &&
-                context->memory_stats().allocated == before, "host KV gather retained pinned staging or allocated VRAM");
+                        context->memory_stats().allocated == before,
+                    "host KV gather retained pinned staging or allocated VRAM");
             context->set_memory_limit(previous);
-        } catch (...) { context->set_memory_limit(previous); throw; }
+        } catch (...) {
+            context->set_memory_limit(previous);
+            throw;
+        }
     }
 }
 

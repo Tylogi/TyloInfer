@@ -25,13 +25,18 @@ void append(bool grow) {
     auto write = [&](int row) {
         const auto values = ops::cast(ops::full(shape, row, device), kFloat32);
         cache.physical_key = ops::update_slice(cache.physical_key, values, 2, row % cache.physical_key.size(2));
-        cache.physical_value = ops::update_slice(cache.physical_value, ops::cast(ops::full(shape, -row, device), kFloat32), 2, row % cache.physical_value.size(2));
+        cache.physical_value =
+            ops::update_slice(cache.physical_value, ops::cast(ops::full(shape, -row, device), kFloat32), 2,
+                              row % cache.physical_value.size(2));
     };
-    for (int row = 12; row < 16; ++row) write(row);
+    for (int row = 12; row < 16; ++row)
+        write(row);
     state::RingKvAppend pending;
     pending.preserve(cache, 5);
-    if (grow) cache = state::resize_ring_kv(cache, 9, 16, 4);
-    for (int row = 16; row < 18; ++row) write(row);
+    if (grow)
+        cache = state::resize_ring_kv(cache, 9, 16, 4);
+    for (int row = 16; row < 18; ++row)
+        write(row);
     pending.finish(18);
     if (cache.physical_key.size(2) != 5 || cache.physical_value.size(2) != 5)
         throw std::runtime_error("append did not restore ring capacity");
@@ -47,7 +52,7 @@ void append(bool grow) {
     if (!cache.physical_key.same_view(finished_key) || !cache.physical_value.same_view(finished_value))
         throw std::runtime_error("completed append was restored twice");
 }
-}
+} // namespace
 
 int main() {
     try {
@@ -56,7 +61,8 @@ int main() {
         auto stream = std::make_shared<metal::Stream>(mx::default_stream(mx::Device::gpu));
         metal::Executor executor(stream);
         auto execution = executor.enter();
-        append(false); append(true);
+        append(false);
+        append(true);
         executor.drain();
         std::cout << "Metal ring append: lazy updates, resize and wrapped history PASS\n";
     } catch (const std::exception& error) {

@@ -14,8 +14,8 @@ std::string media_cache_key(const MfqMultimodalInput& media) {
     const auto hash = [](const auto& values) {
         return cache::block_hash_hex(cache::sha256(values.data(), values.size() * sizeof(values[0])));
     };
-    return "minicpmo45|" + hash(media.pixel_values) + hash(media.pixel_shape) +
-        hash(media.patch_mask) + hash(media.patch_mask_shape) + hash(media.target_sizes) + hash(media.target_sizes_shape);
+    return "minicpmo45|" + hash(media.pixel_values) + hash(media.pixel_shape) + hash(media.patch_mask) +
+           hash(media.patch_mask_shape) + hash(media.target_sizes) + hash(media.target_sizes_shape);
 }
 
 StepSequence<Tensor> encode(const Model& model, const MfqMultimodalInput& media, Device device) {
@@ -35,12 +35,13 @@ StepSequence<Tensor> encode(const Model& model, const MfqMultimodalInput& media,
 
 } // namespace
 
-StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens,
-        const MfqMultimodalInput& media, models::State& value) const {
+StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens, const MfqMultimodalInput& media,
+                                              models::State& value) const {
     auto* state = dynamic_cast<State*>(&value);
     if (!state || !state->belongs_to(*this))
         throw std::invalid_argument("MiniCPM-o state belongs to a different model");
-    if (!vision || !resampler || !audio) throw std::invalid_argument("model has no multimodal component");
+    if (!vision || !resampler || !audio)
+        throw std::invalid_argument("model has no multimodal component");
     const Device device{kCUDA, primary};
     auto prompt = vision::embed(*this, tokens, device);
     const auto images = models::minicpmo45::media_bounds(media.image_bounds);
@@ -56,9 +57,10 @@ StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens
         }
         Tensor features;
         const auto key = media_cache_key(media);
-        auto encoding = vision::encode_cached(encode(*this, media, device), state->images,
-            key, count * queries, config.hidden_size, features);
-        while (auto step = encoding.next()) co_yield std::move(step);
+        auto encoding = vision::encode_cached(encode(*this, media, device), state->images, key, count * queries,
+                                              config.hidden_size, features);
+        while (auto step = encoding.next())
+            co_yield std::move(step);
         for (const auto& bound : images) {
             auto first = bound.source * queries;
             auto image = tyloi::ops::slice(features, 0, first, first + queries);
@@ -69,14 +71,17 @@ StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens
 
     const auto audios = models::minicpmo45::media_bounds(media.audio_bounds);
     if (!audios.empty()) {
-        auto features = tyloi::ops::reshape(tyloi::ops::tensor(media.audio_features, device), media.audio_features_shape);
+        auto features =
+            tyloi::ops::reshape(tyloi::ops::tensor(media.audio_features, device), media.audio_features_shape);
         auto lengths = cuda::tensor(media.audio_lengths);
         MiniCPMO45AudioEncoder::State audio_state(*audio);
         auto steps = audio->forward_steps(features, Tensor(lengths), audio_state, false);
         Tensor encoded;
         while (auto step = steps.next()) {
-            if (step.value) encoded = std::move(*step.value);
-            else co_yield step.state;
+            if (step.value)
+                encoded = std::move(*step.value);
+            else
+                co_yield step.state;
         }
         const auto pooled = MiniCPMO45AudioEncoder::pooled_lengths(lengths);
         for (const auto& bound : audios) {

@@ -9,8 +9,8 @@
 namespace tyloi::cuda {
 
 DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tensor& down,
-    const weights::ExpertRows& rows, const DenseTensor& input,
-    const std::function<DenseTensor(const DenseTensor&, const DenseTensor&)>& activate,
-    std::optional<double> fused_swiglu = std::nullopt);
+                                    const weights::ExpertRows& rows, const DenseTensor& input,
+                                    const std::function<DenseTensor(const DenseTensor&, const DenseTensor&)>& activate,
+                                    std::optional<double> fused_swiglu = std::nullopt);
 
 } // namespace tyloi::cuda

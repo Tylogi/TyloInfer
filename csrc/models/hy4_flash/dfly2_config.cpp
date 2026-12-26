@@ -12,12 +12,12 @@ namespace {
 
 std::vector<int64_t> weight_shape(const ModelSource& source, const std::string& name) {
     const auto* tensor = source.find_tensor(name);
-    if (!tensor || !tensor->shape) throw std::runtime_error("missing DFly2 weight: " + name);
+    if (!tensor || !tensor->shape)
+        throw std::runtime_error("missing DFly2 weight: " + name);
     return *tensor->shape;
 }
 
-void require_shape(const ModelSource& source, const std::string& name,
-                   const std::vector<int64_t>& expected) {
+void require_shape(const ModelSource& source, const std::string& name, const std::vector<int64_t>& expected) {
     if (weight_shape(source, name) != expected)
         throw std::runtime_error("DFly2 weight shape differs from the model: " + name);
 }
@@ -50,7 +50,8 @@ Dfly2Config Dfly2Config::from_sources(const ModelSource& target, const ModelSour
     config.mask_token_id = draft_config.at("dfly_mask_token_id").get<int64_t>();
     config.hidden_correction = draft_config.value("dfly_enable_hidden_correction", false);
     config.fusion = draft_config.value("dfly_mtp_fusion", std::string("none"));
-    if (const auto window = draft_config.find("dfly_context_local_window"); window != draft_config.end() && !window->is_null())
+    if (const auto window = draft_config.find("dfly_context_local_window");
+        window != draft_config.end() && !window->is_null())
         config.recent_window = window->get<int64_t>();
     if (layer_count <= 0 || target_layers <= 0 || uint64_t(layer_count) != storage_layers.size() ||
         storage_layers.size() != index_layers.size() || !layer_types.is_array() ||
@@ -58,8 +59,8 @@ Dfly2Config Dfly2Config::from_sources(const ModelSource& target, const ModelSour
         config.hidden_size <= 0 || config.hidden_size > std::numeric_limits<int64_t>::max() / 2 ||
         draft_text.at("hidden_size") != config.hidden_size || draft_text.at("vocab_size") != vocab ||
         config.target_top_k <= 0 || target_index.at("token_budget") != config.target_top_k ||
-        config.mask_token_id < 0 || config.mask_token_id >= vocab || config.recent_window < 0 ||
-        q_rank <= 0 || kv_rank <= 0 || rope_dim <= 0 || rope_dim >= q_dim || v_dim <= 0 ||
+        config.mask_token_id < 0 || config.mask_token_id >= vocab || config.recent_window < 0 || q_rank <= 0 ||
+        kv_rank <= 0 || rope_dim <= 0 || rope_dim >= q_dim || v_dim <= 0 ||
         kv_rank > std::numeric_limits<int64_t>::max() - rope_dim ||
         q_dim - rope_dim > std::numeric_limits<int64_t>::max() - v_dim)
         throw std::runtime_error("DFly2 draft geometry is incompatible with the target");
@@ -91,13 +92,13 @@ Dfly2Config Dfly2Config::from_sources(const ModelSource& target, const ModelSour
             return id >= 0 && id < target_layers && layer_types[id] == "index_pool_attention";
         };
         if (!indexed(kv_layer) || !indexed(index_layer) || !kv_seen.insert(kv_layer).second)
-            throw std::runtime_error("DFly2 requires a distinct target KV layer and an IndexPool selection for each draft layer");
+            throw std::runtime_error(
+                "DFly2 requires a distinct target KV layer and an IndexPool selection for each draft layer");
         const auto root = prefix + std::to_string(layer) + ".";
         const auto q = weight_shape(draft, root + "self_attn.q_b_proj.weight");
         const auto ffn = weight_shape(draft, root + "mlp.gate_proj.weight");
-        if (q.size() != 2 || q[0] <= 0 || q[0] % q_dim || q[1] != q_rank ||
-            ffn.size() != 2 || ffn[0] <= 0 || ffn[1] != hidden ||
-            (config.intermediate_size && ffn[0] != config.intermediate_size))
+        if (q.size() != 2 || q[0] <= 0 || q[0] % q_dim || q[1] != q_rank || ffn.size() != 2 || ffn[0] <= 0 ||
+            ffn[1] != hidden || (config.intermediate_size && ffn[0] != config.intermediate_size))
             throw std::runtime_error("invalid DFly2 attention or FFN geometry");
         config.intermediate_size = ffn[0];
         const auto heads = q[0] / q_dim;

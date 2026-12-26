@@ -10,8 +10,7 @@
 
 namespace tyloi::ops {
 
-Tensor storage_view(const Tensor& arena, std::size_t offset,
-        std::span<const std::int64_t> shape, ScalarType dtype) {
+Tensor storage_view(const Tensor& arena, std::size_t offset, std::span<const std::int64_t> shape, ScalarType dtype) {
     const auto* dense = arena.representation<DenseTensor>();
     const auto width = scalar_size(dtype);
     if (!dense || !dense->defined() || dense->is_encoded() || !dense->is_contiguous() ||
@@ -25,8 +24,7 @@ Tensor storage_view(const Tensor& arena, std::size_t offset,
     return Tensor{dense->alias(view, dense->byte_offset() + offset)};
 }
 
-void bind_kv_chunk(Tensor keys, Tensor values, std::size_t index,
-        const Tensor& key_chunk, const Tensor& value_chunk) {
+void bind_kv_chunk(Tensor keys, Tensor values, std::size_t index, const Tensor& key_chunk, const Tensor& value_chunk) {
 #if TYLOINFER_HAS_CUDA
     cuda::ops::bind_kv_chunk(std::move(keys), std::move(values), index, key_chunk, value_chunk);
 #else
@@ -34,8 +32,7 @@ void bind_kv_chunk(Tensor keys, Tensor values, std::size_t index,
 #endif
 }
 
-std::size_t gather_kv(std::span<const KvGatherRow> rows, const KvGatherWorkspace& workspace,
-        const void* mapped_host) {
+std::size_t gather_kv(std::span<const KvGatherRow> rows, const KvGatherWorkspace& workspace, const void* mapped_host) {
 #if TYLOINFER_HAS_CUDA
     return cuda::ops::gather_kv(rows, workspace, mapped_host);
 #else

@@ -8,11 +8,11 @@
 #include "metal/abi/QuantFormat.h"
 
 struct GgufRepackParams {
-  uint32_t rows;          // rows of the chunk (a multiple of QUANT_TILE_ROWS)
-  uint32_t input_size;    // K of the chunk (a multiple of 256)
-  uint32_t fmt;           // GGUF_FMT_*
-  uint32_t src_row_bytes; // bytes per staged row
-  uint32_t dst_plane1;    // byte offsets in the output buffer
-  uint32_t dst_meta;
+    uint32_t rows;          // rows of the chunk (a multiple of QUANT_TILE_ROWS)
+    uint32_t input_size;    // K of the chunk (a multiple of 256)
+    uint32_t fmt;           // GGUF_FMT_*
+    uint32_t src_row_bytes; // bytes per staged row
+    uint32_t dst_plane1;    // byte offsets in the output buffer
+    uint32_t dst_meta;
 };
 static_assert(sizeof(GgufRepackParams) == 24, "GGUF repack parameters are 24 bytes on both sides");

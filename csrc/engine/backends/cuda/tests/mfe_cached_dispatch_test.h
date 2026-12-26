@@ -14,7 +14,8 @@
 // projection as a missing cohort classifies every route as a transfer that no
 // producer staged, which silently drops all routed experts.
 static void mfe_test_require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
 namespace mfe_cached_dispatch_test_detail {
@@ -23,18 +24,20 @@ struct Option {
     std::string previous;
     bool present = tyloi::cuda::env_lookup(name) != nullptr;
     Option(const char* key, const char* value) : name(key) {
-        if (present) previous = tyloi::cuda::env_lookup(key);
+        if (present)
+            previous = tyloi::cuda::env_lookup(key);
         tyloi::cuda::env_set(name, value);
     }
     ~Option() {
-        if (present) tyloi::cuda::env_set(name, previous.c_str());
-        else tyloi::cuda::env_clear(name);
+        if (present)
+            tyloi::cuda::env_set(name, previous.c_str());
+        else
+            tyloi::cuda::env_clear(name);
     }
 };
-}  // namespace mfe_cached_dispatch_test_detail
+} // namespace mfe_cached_dispatch_test_detail
 
-static MixedMoePool mfe_test_nint_pool(int experts, int rows, int width, int group_size,
-                                       int payload) {
+static MixedMoePool mfe_test_nint_pool(int experts, int rows, int width, int group_size, int payload) {
     namespace tb = tyloi::cuda;
     const auto options = tyloi::TensorOptions().device(tyloi::kCUDA);
     MixedMoePool pool;
@@ -56,12 +59,13 @@ static MixedMoePool mfe_test_nint_pool(int experts, int rows, int width, int gro
         packed[i] = static_cast<uint8_t>((i * 7 + payload) % 61);
     // Row metadata is stored for every local expert, like a released bank.
     const std::size_t local_rows = static_cast<std::size_t>(experts) * rows;
-    std::vector<uint8_t> row_bits(local_rows, 8), sub_scale(local_rows * groups, 200),
-        sub_min(local_rows * groups, 40);
+    std::vector<uint8_t> row_bits(local_rows, 8), sub_scale(local_rows * groups, 200), sub_min(local_rows * groups, 40);
     std::vector<int64_t> offsets(local_rows);
-    for (std::size_t row = 0; row < local_rows; ++row) offsets[row] = int64_t(row % rows) * 8;
+    for (std::size_t row = 0; row < local_rows; ++row)
+        offsets[row] = int64_t(row % rows) * 8;
     std::vector<int32_t> locals(static_cast<std::size_t>(experts));
-    for (int expert = 0; expert < experts; ++expert) locals[std::size_t(expert)] = expert;
+    for (int expert = 0; expert < experts; ++expert)
+        locals[std::size_t(expert)] = expert;
     weight.q_packed = tb::tensor(packed).to(tyloi::kCUDA);
     weight.row_q_bits = tb::tensor(row_bits).to(tyloi::kCUDA);
     weight.row_q_bit_offsets = tb::tensor(offsets).to(tyloi::kCUDA);
@@ -102,7 +106,8 @@ static void check_mfe_cached_dispatch_geometry() {
         input_values[i] = std::sin(float(i) * 0.11f) * 0.4f;
     auto input = tb::tensor(input_values).reshape({tokens, width}).to(tyloi::kFloat16).to(tyloi::kCUDA);
     std::vector<int32_t> route_ids(std::size_t(tokens) * routes);
-    for (std::size_t i = 0; i < route_ids.size(); ++i) route_ids[i] = int32_t(i % experts);
+    for (std::size_t i = 0; i < route_ids.size(); ++i)
+        route_ids[i] = int32_t(i % experts);
     auto ids = tb::tensor(route_ids).reshape({tokens, routes}).to(tyloi::kCUDA);
     auto weights = tb::full({tokens, routes}, 1.0 / routes, gpu_options.dtype(tyloi::kFloat32));
     // [plan, transfer, cpu_ready, abort, transfer index * experts, kinds * experts]
@@ -112,9 +117,7 @@ static void check_mfe_cached_dispatch_geometry() {
     TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(&mapped_device, mapped_state.data(), 0));
     auto* host_words = static_cast<int32_t*>(mapped_state.data());
     auto* device_words = static_cast<int32_t*>(mapped_device);
-    const auto mapped_flag = [&](std::size_t index) {
-        return reinterpret_cast<uint32_t*>(host_words + index);
-    };
+    const auto mapped_flag = [&](std::size_t index) { return reinterpret_cast<uint32_t*>(host_words + index); };
     const auto mapped_device_flag = [&](std::size_t index) {
         return reinterpret_cast<const uint32_t*>(device_words + index);
     };
@@ -124,19 +127,16 @@ static void check_mfe_cached_dispatch_geometry() {
     void* published_device = nullptr;
     TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(&published_device, published_ids.data(), 0));
     auto cpu_pairs = tb::zeros({tokens, routes, width}, gpu_options.dtype(tyloi::kFloat16));
-    MfeFfnRuntime runtime({nullptr, &projections[1], &projections[2]}, input, ids, weights, sigmoid,
-                          {}, {}, 0, 0, nullptr, false, false, 0, 0, true, false);
-    mfe_test_require(runtime.batch().expert_activation == 1,
-                     "relu-squared bank did not reach the fused runtime");
-    mfe_test_require(runtime.batch().projection_counts[0] == 0 &&
-                         runtime.batch().projection_counts[1] == 1 &&
+    MfeFfnRuntime runtime({nullptr, &projections[1], &projections[2]}, input, ids, weights, sigmoid, {}, {}, 0, 0,
+                          nullptr, false, false, 0, 0, true, false);
+    mfe_test_require(runtime.batch().expert_activation == 1, "relu-squared bank did not reach the fused runtime");
+    mfe_test_require(runtime.batch().projection_counts[0] == 0 && runtime.batch().projection_counts[1] == 1 &&
                          runtime.batch().projection_counts[2] == 1,
                      "ungated fused runtime did not keep the empty Gate projection");
     const auto bind = [&](bool overlap) {
         Option value("TYLOINFER_MFE_RESIDENT_PLAN_OVERLAP", overlap ? "1" : "0");
-        runtime.asynchronous(device_words + 4 + experts, mapped_device_flag(0),
-                             mapped_device_flag(1), mapped_device_flag(2), mapped_device_flag(3),
-                             device_words + 4, cpu_pairs.data_ptr());
+        runtime.asynchronous(device_words + 4 + experts, mapped_device_flag(0), mapped_device_flag(1),
+                             mapped_device_flag(2), mapped_device_flag(3), device_words + 4, cpu_pairs.data_ptr());
     };
     const auto run = [&](bool overlap, bool cached) {
         bind(overlap);
@@ -147,15 +147,15 @@ static void check_mfe_cached_dispatch_geometry() {
             host_words[4 + experts + expert] = 1;
         }
         if (cached)
-            runtime.prepare(static_cast<int32_t*>(published_device),
-                            const_cast<uint32_t*>(mapped_device_flag(0)));
-        else runtime.prepare();
+            runtime.prepare(static_cast<int32_t*>(published_device), const_cast<uint32_t*>(mapped_device_flag(0)));
+        else
+            runtime.prepare();
         TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
         // The device classification must be read before the transfer fence
         // republishes the host plan over it.
         std::vector<int32_t> kinds(static_cast<std::size_t>(experts));
-        TYLOINFER_CUDA_CHECK(cudaMemcpy(kinds.data(), runtime.batch().kinds,
-                                  sizeof(int32_t) * kinds.size(), cudaMemcpyDeviceToHost));
+        TYLOINFER_CUDA_CHECK(
+            cudaMemcpy(kinds.data(), runtime.batch().kinds, sizeof(int32_t) * kinds.size(), cudaMemcpyDeviceToHost));
         mfe_test_require(std::all_of(kinds.begin(), kinds.end(), [](int kind) { return kind == 1; }),
                          "ungated resident bank was not classified as GPU resident");
         runtime.resident();
@@ -165,16 +165,15 @@ static void check_mfe_cached_dispatch_geometry() {
         runtime.down_reduce_compute();
         TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_current_cuda_stream()));
         auto host = runtime.output().to(tyloi::kFloat16).contiguous().cpu();
-        return std::vector<unsigned char>(
-            static_cast<const unsigned char*>(host.data_ptr()),
-            static_cast<const unsigned char*>(host.data_ptr()) + host.numel() * host.element_size());
+        return std::vector<unsigned char>(static_cast<const unsigned char*>(host.data_ptr()),
+                                          static_cast<const unsigned char*>(host.data_ptr()) +
+                                              host.numel() * host.element_size());
     };
     // A host-published resident plan is the reference for the fixed-quota
     // device-classified plan the server's streaming workers run.
     const auto reference = run(false, false);
     const auto device_plan = run(true, false);
-    mfe_test_require(device_plan == reference,
-                     "device-classified ungated residency changed the routed expert output");
+    mfe_test_require(device_plan == reference, "device-classified ungated residency changed the routed expert output");
     // The cached resident dispatch receives the RAM pipeline's cohort bytes,
     // where the ungated bank reports the same Up cohorts for Gate and Up.
     std::array<std::vector<std::vector<int64_t>>, 3> sizes;
@@ -182,24 +181,20 @@ static void check_mfe_cached_dispatch_geometry() {
     sizes[1].push_back(mfe_test_nint_bytes(projections[1].pools[0]));
     sizes[2].push_back(mfe_test_nint_bytes(projections[2].pools[0]));
     auto cached_table =
-        tb::zeros({int64_t(experts) * int64_t(sizeof(tyloi::cuda::MfeCachedExpert))},
-                  gpu_options.dtype(tyloi::kUInt8));
+        tb::zeros({int64_t(experts) * int64_t(sizeof(tyloi::cuda::MfeCachedExpert))}, gpu_options.dtype(tyloi::kUInt8));
     std::vector<tyloi::cuda::MfeCachedExpert> cached_host(static_cast<std::size_t>(experts));
-    for (auto& expert : cached_host) expert.ready_mask = 7;
+    for (auto& expert : cached_host)
+        expert.ready_mask = 7;
     TYLOINFER_CUDA_CHECK(cudaMemcpy(cached_table.data_ptr(), cached_host.data(),
-                              sizeof(tyloi::cuda::MfeCachedExpert) * cached_host.size(),
-                              cudaMemcpyHostToDevice));
-    runtime.enable_cached_dispatch(
-        static_cast<const tyloi::cuda::MfeCachedExpert*>(cached_table.data_ptr()), sizes,
-        const_cast<uint32_t*>(mapped_device_flag(0)));
-    mfe_test_require(runtime.batch().projection_counts[0] == 0 &&
-                         runtime.batch().projection_offsets[0] == 0,
+                                    sizeof(tyloi::cuda::MfeCachedExpert) * cached_host.size(), cudaMemcpyHostToDevice));
+    runtime.enable_cached_dispatch(static_cast<const tyloi::cuda::MfeCachedExpert*>(cached_table.data_ptr()), sizes,
+                                   const_cast<uint32_t*>(mapped_device_flag(0)));
+    mfe_test_require(runtime.batch().projection_counts[0] == 0 && runtime.batch().projection_offsets[0] == 0,
                      "cached resident dispatch installed descriptors for the missing Gate projection");
     mfe_test_require(runtime.batch().projection_counts[1] == 1 + experts &&
                          runtime.batch().projection_counts[2] == 1 + experts,
                      "cached resident dispatch lost the Up or Down per-expert slots");
     const auto cached = run(true, true);
-    mfe_test_require(cached == reference,
-                     "cached resident dispatch changed the ungated expert output");
+    mfe_test_require(cached == reference, "cached resident dispatch changed the ungated expert output");
     std::cout << "MFE ungated resident plan and cached dispatch keep Up/Down geometry PASS\n";
 }

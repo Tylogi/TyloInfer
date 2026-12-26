@@ -12,12 +12,11 @@
 
 struct CudaProfiler;
 
-mfq_tensor_backend::Tensor nint_row_embedding_lookup(
-    const mfq::NintRows& table, const mfq_tensor_backend::Tensor& ids);
-mfq_tensor_backend::Tensor nint_sharded_embedding_lookup(
-    const std::vector<std::shared_ptr<mfq::NintRows>>& tables,
-    const std::vector<int64_t>& ids,const std::vector<int64_t>& shape,
-    const mfq_tensor_backend::Device& device);
+mfq_tensor_backend::Tensor nint_row_embedding_lookup(const mfq::NintRows& table, const mfq_tensor_backend::Tensor& ids);
+mfq_tensor_backend::Tensor nint_sharded_embedding_lookup(const std::vector<std::shared_ptr<mfq::NintRows>>& tables,
+                                                         const std::vector<int64_t>& ids,
+                                                         const std::vector<int64_t>& shape,
+                                                         const mfq_tensor_backend::Device& device);
 
 struct Workspace {
     int M = 0;
@@ -61,50 +60,35 @@ struct NintWeight {
     std::vector<int64_t> shape;
     mutable std::unordered_map<int, Workspace> workspaces;
 
-    Workspace & workspace(int M) const {
+    Workspace& workspace(int M) const {
         int K_pad = (int)(ng * gs);
         auto it = workspaces.find(M);
-        if (it != workspaces.end() && it->second.K_pad == K_pad) return it->second;
+        if (it != workspaces.end() && it->second.K_pad == K_pad)
+            return it->second;
         Workspace ws;
         ws.M = M;
         ws.K_pad = K_pad;
         const auto workspace_options = q_packed.options();
-        ws.qx = mfq_tensor_backend::empty(
-            {M, K_pad}, workspace_options.dtype(mfq_tensor_backend::kInt8));
-        ws.xscale = mfq_tensor_backend::empty(
-            {M, ng}, workspace_options.dtype(mfq_tensor_backend::kFloat32));
-        ws.xsum = mfq_tensor_backend::empty(
-            {M, ng}, workspace_options.dtype(mfq_tensor_backend::kInt32));
+        ws.qx = mfq_tensor_backend::empty({M, K_pad}, workspace_options.dtype(mfq_tensor_backend::kInt8));
+        ws.xscale = mfq_tensor_backend::empty({M, ng}, workspace_options.dtype(mfq_tensor_backend::kFloat32));
+        ws.xsum = mfq_tensor_backend::empty({M, ng}, workspace_options.dtype(mfq_tensor_backend::kInt32));
         auto res = workspaces.emplace(M, std::move(ws));
         return res.first->second;
     }
-
 };
 
-mfq_tensor_backend::Tensor nint_matmul(
-    CudaProfiler& profiler,
-    const NintWeight& weight,
-    mfq_tensor_backend::Tensor input);
-mfq_tensor_backend::Tensor nint_matmul_input_mul(
-    CudaProfiler& profiler,
-    const NintWeight& weight,
-    mfq_tensor_backend::Tensor input,
-    mfq_tensor_backend::Tensor gate,
-    int mode);
-mfq_tensor_backend::Tensor nint_matmul_input_mul_f32(
-    CudaProfiler& profiler,
-    const NintWeight& weight,
-    mfq_tensor_backend::Tensor input,
-    mfq_tensor_backend::Tensor gate,
-    int mode);
-mfq_tensor_backend::Tensor nint_matmul_swiglu(
-    CudaProfiler& profiler,
-    const NintWeight& weight,
-    mfq_tensor_backend::Tensor input);
-mfq_tensor_backend::Tensor nint_matmul_geglu(
-    CudaProfiler& profiler,
-    const NintWeight& weight,
-    mfq_tensor_backend::Tensor input);
+mfq_tensor_backend::Tensor nint_matmul(CudaProfiler& profiler, const NintWeight& weight,
+                                       mfq_tensor_backend::Tensor input);
+mfq_tensor_backend::Tensor nint_matmul_input_mul(CudaProfiler& profiler, const NintWeight& weight,
+                                                 mfq_tensor_backend::Tensor input, mfq_tensor_backend::Tensor gate,
+                                                 int mode);
+mfq_tensor_backend::Tensor nint_matmul_input_mul_f32(CudaProfiler& profiler, const NintWeight& weight,
+                                                     mfq_tensor_backend::Tensor input, mfq_tensor_backend::Tensor gate,
+                                                     int mode);
+mfq_tensor_backend::Tensor nint_matmul_swiglu(CudaProfiler& profiler, const NintWeight& weight,
+                                              mfq_tensor_backend::Tensor input);
+mfq_tensor_backend::Tensor nint_matmul_geglu(CudaProfiler& profiler, const NintWeight& weight,
+                                             mfq_tensor_backend::Tensor input);
 
 struct NintCpu {
     int format_version = 2;
@@ -147,52 +131,34 @@ struct CpuQuantizedActivation {
     std::vector<int32_t> sums;
 };
 
-void require_tp_row_major_weight(
-    const std::vector<int64_t>& shape,
-    int axis,
-    int out,
-    int neuron_len,
-    const char* format);
+void require_tp_row_major_weight(const std::vector<int64_t>& shape, int axis, int out, int neuron_len,
+                                 const char* format);
 NintCpu unpack_nint(const std::vector<uint8_t>& blob);
 Nint8ZeroCpu unpack_nint8_zero(const std::vector<uint8_t>& blob);
-NintCpu slice_nint_cpu_output(
-    const NintCpu& source, int64_t begin, int64_t end);
-NintCpu slice_nint_cpu_input_groups(
-    const NintCpu& source, int64_t begin, int64_t end);
-NintCpu select_nint_cpu_rows(
-    const NintCpu& source, const std::vector<int64_t>& rows);
-Nint8ZeroCpu slice_nint8_zero_cpu_output(
-    const Nint8ZeroCpu& source, int64_t begin, int64_t end);
-Nint8ZeroCpu slice_nint8_zero_cpu_input_groups(
-    const Nint8ZeroCpu& source, int64_t begin, int64_t end);
-Nint8ZeroCpu select_nint8_zero_cpu_rows(
-    const Nint8ZeroCpu& source, const std::vector<int64_t>& rows);
+NintCpu slice_nint_cpu_output(const NintCpu& source, int64_t begin, int64_t end);
+NintCpu slice_nint_cpu_input_groups(const NintCpu& source, int64_t begin, int64_t end);
+NintCpu select_nint_cpu_rows(const NintCpu& source, const std::vector<int64_t>& rows);
+Nint8ZeroCpu slice_nint8_zero_cpu_output(const Nint8ZeroCpu& source, int64_t begin, int64_t end);
+Nint8ZeroCpu slice_nint8_zero_cpu_input_groups(const Nint8ZeroCpu& source, int64_t begin, int64_t end);
+Nint8ZeroCpu select_nint8_zero_cpu_rows(const Nint8ZeroCpu& source, const std::vector<int64_t>& rows);
 NintWeight to_device_nint(const NintCpu& source, bool cuda);
 NintWeight to_gpu_nint(const NintCpu& source);
 NintWeight to_cuda_device_nint(const NintCpu& source, int device);
 NintWeight to_cpu_nint(const NintCpu& source);
-NintWeight to_device_mfe_nint(
-    const NintCpu& source, int local_experts, int out_per_expert, bool cuda);
+NintWeight to_device_mfe_nint(const NintCpu& source, int local_experts, int out_per_expert, bool cuda);
 NintWeight to_device_nint8_zero(const Nint8ZeroCpu& source, bool cuda);
 NintWeight to_gpu_nint8_zero(const Nint8ZeroCpu& source);
-NintWeight to_cuda_device_nint8_zero(
-    const Nint8ZeroCpu& source, int device);
+NintWeight to_cuda_device_nint8_zero(const Nint8ZeroCpu& source, int device);
 NintWeight to_cpu_nint8_zero(const Nint8ZeroCpu& source);
-mfq_tensor_backend::Tensor dequant_nint8_zero_cpu(
-    const Nint8ZeroCpu& source);
+mfq_tensor_backend::Tensor dequant_nint8_zero_cpu(const Nint8ZeroCpu& source);
 
-mfq_tensor_backend::Tensor pad_last(
-    mfq_tensor_backend::Tensor input, int64_t target);
-uint32_t cpu_load_packed_bits(
-    const uint8_t* data, int64_t nbytes, int64_t bit, int bits);
-int32_t cpu_dot_s8_s8_64(
-    const int8_t* left, const int8_t* right, int32_t right_sum);
-int32_t cpu_dot_u8_s8_64(
-    const uint8_t* left, const int8_t* right);
-void cpu_unpack_nint_group(
-    const uint8_t* packed, int bits, int valid, uint8_t* values);
-void cpu_unpack_nint_group_at_bit_offset(
-    const uint8_t* packed, uint64_t bit_offset, int bits, int valid, uint8_t* values);
-CpuQuantizedActivation cpu_quantize_activation(
-    mfq_tensor_backend::Tensor input, int64_t width, int64_t group_size, bool with_sums);
+mfq_tensor_backend::Tensor pad_last(mfq_tensor_backend::Tensor input, int64_t target);
+uint32_t cpu_load_packed_bits(const uint8_t* data, int64_t nbytes, int64_t bit, int bits);
+int32_t cpu_dot_s8_s8_64(const int8_t* left, const int8_t* right, int32_t right_sum);
+int32_t cpu_dot_u8_s8_64(const uint8_t* left, const int8_t* right);
+void cpu_unpack_nint_group(const uint8_t* packed, int bits, int valid, uint8_t* values);
+void cpu_unpack_nint_group_at_bit_offset(const uint8_t* packed, uint64_t bit_offset, int bits, int valid,
+                                         uint8_t* values);
+CpuQuantizedActivation cpu_quantize_activation(mfq_tensor_backend::Tensor input, int64_t width, int64_t group_size,
+                                               bool with_sums);
 float cpu_half_from_bytes(const int8_t* bytes, int64_t offset);

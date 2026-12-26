@@ -41,7 +41,8 @@ struct RoutedReplayProfile {
         route_slots += slots;
         grouped_experts += experts.size();
         auto& seen = routes_[layer];
-        for (const auto expert : experts) unique_experts += seen.insert(expert).second;
+        for (const auto expert : experts)
+            unique_experts += seen.insert(expert).second;
     }
 
     void record_upload(const void* bank, std::int64_t expert, std::size_t bytes) {
@@ -50,7 +51,8 @@ struct RoutedReplayProfile {
         if (uploads_[bank].insert(expert).second) {
             ++unique_upload_images;
             unique_upload_bytes += bytes;
-        } else repeated_payload_bytes += bytes;
+        } else
+            repeated_payload_bytes += bytes;
     }
 
     void record_device_hit(std::size_t bytes) noexcept {
@@ -58,15 +60,14 @@ struct RoutedReplayProfile {
         device_hit_bytes += bytes;
     }
 
-private:
+  private:
     using ExpertSet = std::unordered_map<const void*, std::unordered_set<std::int64_t>>;
     ExpertSet routes_, uploads_;
 };
 
 inline thread_local RoutedReplayProfile* routed_replay_profile = nullptr;
 
-inline void routed_copy_host_ranges(const std::vector<HostCopy>& copies,
-        HostCopyProfile RoutedReplayProfile::* field) {
+inline void routed_copy_host_ranges(const std::vector<HostCopy>& copies, HostCopyProfile RoutedReplayProfile::* field) {
     auto* profile = routed_replay_profile;
     if (!profile || !profile->collect_host_copy_details) {
         copy_host_ranges(copies);
@@ -75,23 +76,28 @@ inline void routed_copy_host_ranges(const std::vector<HostCopy>& copies,
     HostCopyProfile observation;
     observation.inspect_source_pages = true;
     observation.inspect_destination_pages = true;
-    try { copy_host_ranges_profiled(copies, observation); }
-    catch (...) { (profile->*field).merge(observation); throw; }
+    try {
+        copy_host_ranges_profiled(copies, observation);
+    } catch (...) {
+        (profile->*field).merge(observation);
+        throw;
+    }
     (profile->*field).merge(observation);
 }
 
 class RoutedProfileScope {
-public:
+  public:
     explicit RoutedProfileScope(std::chrono::nanoseconds RoutedReplayProfile::* field)
         : target_(routed_replay_profile ? &(routed_replay_profile->*field) : nullptr),
           started_(target_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
     ~RoutedProfileScope() {
-        if (target_) *target_ += std::chrono::steady_clock::now() - started_;
+        if (target_)
+            *target_ += std::chrono::steady_clock::now() - started_;
     }
     RoutedProfileScope(const RoutedProfileScope&) = delete;
     RoutedProfileScope& operator=(const RoutedProfileScope&) = delete;
 
-private:
+  private:
     std::chrono::nanoseconds* target_;
     std::chrono::steady_clock::time_point started_;
 };

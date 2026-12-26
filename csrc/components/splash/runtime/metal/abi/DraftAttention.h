@@ -16,13 +16,9 @@
 #define SPLASH_DRAFT_QUERY_HEADS 32u
 #define SPLASH_DRAFT_KV_HEADS 8u
 #define SPLASH_DRAFT_HEAD_DIMENSION 128u
-#define SPLASH_DRAFT_ATTENTION_WIDTH                                           \
-  (SPLASH_DRAFT_QUERY_HEADS * SPLASH_DRAFT_HEAD_DIMENSION)
-#define SPLASH_DRAFT_QKV_WIDTH                                                 \
-  (SPLASH_DRAFT_ATTENTION_WIDTH +                                              \
-   2u * SPLASH_DRAFT_KV_HEADS * SPLASH_DRAFT_HEAD_DIMENSION)
-#define SPLASH_DRAFT_ATTENTION_ROWS                                            \
-  (SPLASH_DRAFT_QUERY_HEADS / SPLASH_DRAFT_KV_HEADS * SPLASH_DRAFT_QUERY_ROWS)
+#define SPLASH_DRAFT_ATTENTION_WIDTH (SPLASH_DRAFT_QUERY_HEADS * SPLASH_DRAFT_HEAD_DIMENSION)
+#define SPLASH_DRAFT_QKV_WIDTH (SPLASH_DRAFT_ATTENTION_WIDTH + 2u * SPLASH_DRAFT_KV_HEADS * SPLASH_DRAFT_HEAD_DIMENSION)
+#define SPLASH_DRAFT_ATTENTION_ROWS (SPLASH_DRAFT_QUERY_HEADS / SPLASH_DRAFT_KV_HEADS * SPLASH_DRAFT_QUERY_ROWS)
 
 // The dynamic convolutions of a draft layer (draft_conv), each run in two
 // stages, before its attention or MLP and after it with the residual: a
@@ -34,8 +30,7 @@
 #define SPLASH_DRAFT_CONVOLUTION_TAPS 2u
 #define SPLASH_DRAFT_CONVOLUTION_GROUP 16u
 inline constexpr uint32_t draft_dynamic_width(uint32_t hidden) {
-  return SPLASH_DRAFT_CONVOLUTION_STAGES * SPLASH_DRAFT_CONVOLUTION_TAPS *
-         (hidden / SPLASH_DRAFT_CONVOLUTION_GROUP);
+    return SPLASH_DRAFT_CONVOLUTION_STAGES * SPLASH_DRAFT_CONVOLUTION_TAPS * (hidden / SPLASH_DRAFT_CONVOLUTION_GROUP);
 }
 
 // The batched draft kernels' grids cover exactly the dispatch's lanes:
@@ -44,12 +39,11 @@ inline constexpr uint32_t draft_dynamic_width(uint32_t hidden) {
 // A convolution stage (finish: the second, with the residual) of a draft
 // `hidden` wide, a whole number of convolution groups.
 struct DraftConvBatchParams {
-  uint32_t finish;
-  uint32_t hidden;
+    uint32_t finish;
+    uint32_t hidden;
 };
 
-static_assert(sizeof(DraftConvBatchParams) == 8,
-              "Draft convolution parameters are 8 bytes on both sides");
+static_assert(sizeof(DraftConvBatchParams) == 8, "Draft convolution parameters are 8 bytes on both sides");
 
 // The attention core's split count (SPLASH_DRAFT_ATTENTION_SPLITS) and its
 // rings' slots per KV head (SPLASH_DRAFT_SLIDING_WINDOW) are compiled in.
@@ -61,28 +55,25 @@ static_assert(sizeof(DraftConvBatchParams) == 8,
 // three off, without validation, or on an M3 Max, its output is bitwise that
 // of the run-time stride.
 struct DraftAttentionBatchParams {
-  uint32_t value_stride;
-  uint32_t lanes;
-  uint32_t cache_length[SPLASH_MAXIMUM_BATCH_WIDTH];
+    uint32_t value_stride;
+    uint32_t lanes;
+    uint32_t cache_length[SPLASH_MAXIMUM_BATCH_WIDTH];
 };
 
-static_assert(sizeof(DraftAttentionBatchParams) == 24,
-              "Draft attention parameters are 24 bytes on both sides");
+static_assert(sizeof(DraftAttentionBatchParams) == 24, "Draft attention parameters are 24 bytes on both sides");
 
 struct DraftContextParams {
-  uint32_t tokens;
-  uint32_t start_position;
+    uint32_t tokens;
+    uint32_t start_position;
 };
 
-static_assert(sizeof(DraftContextParams) == 8,
-              "Draft context prefill parameters are 8 bytes on both sides");
+static_assert(sizeof(DraftContextParams) == 8, "Draft context prefill parameters are 8 bytes on both sides");
 
 struct DraftContextBatchParams {
-  uint32_t start_position[SPLASH_MAXIMUM_BATCH_WIDTH];
+    uint32_t start_position[SPLASH_MAXIMUM_BATCH_WIDTH];
 };
 
-static_assert(sizeof(DraftContextBatchParams) == 16,
-              "Draft context commit parameters are 16 bytes on both sides");
+static_assert(sizeof(DraftContextBatchParams) == 16, "Draft context commit parameters are 16 bytes on both sides");
 
 // A context window holds, per ring slot, the draft's context row, from which
 // every layer's ring keys and values are computed: 4-bit codes over groups of
@@ -92,18 +83,17 @@ static_assert(sizeof(DraftContextBatchParams) == 16,
 #define SPLASH_DRAFT_CONTEXT_GROUP 64u
 #define SPLASH_DRAFT_CONTEXT_SIMDGROUPS 8u
 inline constexpr uint64_t draft_context_codes_bytes(uint32_t width) {
-  return uint64_t(SPLASH_DRAFT_SLIDING_WINDOW) * (width / 2);
+    return uint64_t(SPLASH_DRAFT_SLIDING_WINDOW) * (width / 2);
 }
 inline constexpr uint64_t draft_context_window_bytes(uint32_t width) {
-  return draft_context_codes_bytes(width) +
-         uint64_t(SPLASH_DRAFT_SLIDING_WINDOW) * (width / SPLASH_DRAFT_CONTEXT_GROUP) * 4;
+    return draft_context_codes_bytes(width) +
+           uint64_t(SPLASH_DRAFT_SLIDING_WINDOW) * (width / SPLASH_DRAFT_CONTEXT_GROUP) * 4;
 }
 
 struct DraftContextWindowParams {
-  uint32_t rows;
-  uint32_t start_position;
-  uint32_t width;
+    uint32_t rows;
+    uint32_t start_position;
+    uint32_t width;
 };
 
-static_assert(sizeof(DraftContextWindowParams) == 12,
-              "Draft context window parameters are 12 bytes on both sides");
+static_assert(sizeof(DraftContextWindowParams) == 12, "Draft context window parameters are 12 bytes on both sides");

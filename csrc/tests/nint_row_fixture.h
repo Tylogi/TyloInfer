@@ -7,8 +7,7 @@
 
 namespace tyloi::test {
 
-template <typename T>
-void append(std::vector<std::uint8_t>& bytes, T value) {
+template <typename T> void append(std::vector<std::uint8_t>& bytes, T value) {
     const auto* start = reinterpret_cast<const std::uint8_t*>(&value);
     bytes.insert(bytes.end(), start, start + sizeof(value));
 }
@@ -48,8 +47,8 @@ inline Fixture fixture(int rows, int width, int gs, int nominal_k, bool adaptive
         for (int column = 0; column < padded; ++column) {
             q[row * padded + column] = (row * 17 + column * 11 + 1) % (1 << qb);
             if (column < width) {
-                reference[row * width + column] = (row % 2 ? 0.5f : 1.0f) *
-                    s[row * groups + column / gs] * q[row * padded + column] -
+                reference[row * width + column] =
+                    (row % 2 ? 0.5f : 1.0f) * s[row * groups + column / gs] * q[row * padded + column] -
                     0.25f * m[row * groups + column / gs];
             }
         }
@@ -65,16 +64,19 @@ inline Fixture fixture(int rows, int width, int gs, int nominal_k, bool adaptive
     append<std::int64_t>(blob, width);
     append<std::uint32_t>(blob, rows);
     append<std::uint32_t>(blob, groups);
-    for (int row = 0; row < rows; ++row) append<std::uint16_t>(blob, row % 2 ? 0x3800 : 0x3c00);
-    for (int row = 0; row < rows; ++row) append<std::uint16_t>(blob, 0x3400);
+    for (int row = 0; row < rows; ++row)
+        append<std::uint16_t>(blob, row % 2 ? 0x3800 : 0x3c00);
+    for (int row = 0; row < rows; ++row)
+        append<std::uint16_t>(blob, 0x3400);
     if (adaptive) {
         pack(blob, ks, 2);
         for (int cohort = 0; cohort < 4; ++cohort) {
             for (const auto& values : {s, m}) {
                 std::vector<std::uint8_t> selected;
                 for (int row = 0; row < rows; ++row) {
-                    if (ks[row] == cohort) selected.insert(selected.end(),
-                        values.begin() + row * groups, values.begin() + (row + 1) * groups);
+                    if (ks[row] == cohort)
+                        selected.insert(selected.end(), values.begin() + row * groups,
+                                        values.begin() + (row + 1) * groups);
                 }
                 pack(blob, selected, nominal_k - 1 + cohort);
             }
@@ -83,8 +85,8 @@ inline Fixture fixture(int rows, int width, int gs, int nominal_k, bool adaptive
         for (int cohort = 0; cohort < 8; ++cohort) {
             std::vector<std::uint8_t> selected;
             for (int row = 0; row < rows; ++row) {
-                if (qs[row] == cohort) selected.insert(selected.end(),
-                    q.begin() + row * padded, q.begin() + (row + 1) * padded);
+                if (qs[row] == cohort)
+                    selected.insert(selected.end(), q.begin() + row * padded, q.begin() + (row + 1) * padded);
             }
             pack(blob, selected, cohort + 1);
         }
@@ -100,9 +102,8 @@ inline Fixture fixture(int rows, int width, int gs, int nominal_k, bool adaptive
 inline float half_value(std::uint16_t bits) {
     const int exponent = (bits >> 10) & 31;
     const int fraction = bits & 1023;
-    const float magnitude = exponent == 0
-        ? std::ldexp(float(fraction), -24)
-        : std::ldexp(float(1024 + fraction), exponent - 25);
+    const float magnitude =
+        exponent == 0 ? std::ldexp(float(fraction), -24) : std::ldexp(float(1024 + fraction), exponent - 25);
     return bits & 0x8000u ? -magnitude : magnitude;
 }
 

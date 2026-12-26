@@ -8,12 +8,13 @@
 namespace tyloi {
 
 class UnsupportedTensorFormat : public std::runtime_error {
-public:
+  public:
     UnsupportedTensorFormat(std::string dtype, std::string_view tensor)
         : std::runtime_error("TyloInfer does not support tensor format " + dtype + ": " + std::string(tensor)),
           dtype_(std::move(dtype)) {}
     const std::string& dtype() const noexcept { return dtype_; }
-private:
+
+  private:
     std::string dtype_;
 };
 

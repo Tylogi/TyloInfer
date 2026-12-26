@@ -46,15 +46,8 @@ struct Record {
     TensorMetadata metadata;
     std::vector<Segment> segments;
 
-    void read(
-        const Safetensors& files,
-        std::uint64_t relative_offset,
-        std::byte* destination,
-        std::size_t size) const;
-    std::optional<TensorFileRange> file_range(
-        const Safetensors& files,
-        std::uint64_t offset,
-        std::size_t size) const;
+    void read(const Safetensors& files, std::uint64_t relative_offset, std::byte* destination, std::size_t size) const;
+    std::optional<TensorFileRange> file_range(const Safetensors& files, std::uint64_t offset, std::size_t size) const;
 };
 
 } // namespace hf

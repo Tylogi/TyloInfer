@@ -22,7 +22,8 @@ namespace tyloi::cuda {
 // launch argument, so a new acceptance length never needs a new CUDA Graph.
 class RecordedGdnReplayBatch {
     using Tensor = ::tyloi::DenseTensor;
-public:
+
+  public:
     struct Layer {
         Tensor qkv, updates, initial_convolution, convolution, recurrent;
         int key_heads = 0;
@@ -37,12 +38,15 @@ public:
         std::vector<std::pair<Device, std::size_t>> growth_;
         std::size_t descriptor_bytes_ = 0;
 
-    public:
+      public:
         const std::vector<std::pair<Device, std::size_t>>& growth() const noexcept { return growth_; }
     };
 
-private:
-    struct Span { const void* pointer; std::uint64_t bytes; };
+  private:
+    struct Span {
+        const void* pointer;
+        std::uint64_t bytes;
+    };
     std::vector<Layer> layers_;
     std::vector<Tensor> scratch_;
     Tensor host_, descriptors_;
@@ -58,39 +62,42 @@ private:
     }
 
     static bool compatible(const std::vector<Layer>& layers, std::vector<Span>& protected_storage) {
-        if (layers.empty() || layers.size() > std::size_t(std::numeric_limits<int>::max())) return false;
+        if (layers.empty() || layers.size() > std::size_t(std::numeric_limits<int>::max()))
+            return false;
         const auto& first = layers.front().qkv;
-        if (!first.defined() || !first.is_cuda() || first.dim() != 3) return false;
+        if (!first.defined() || !first.is_cuda() || first.dim() != 3)
+            return false;
         const auto real = [&](const Tensor& value) {
             return value.defined() && value.is_cuda() && value.device() == first.device() &&
-                value.scalar_type() == ::tyloi::kFloat32 && value.is_contiguous();
+                   value.scalar_type() == ::tyloi::kFloat32 && value.is_contiguous();
         };
         std::vector<Span> writes, reads;
         for (const auto& layer : layers) {
             const auto& qkv = layer.qkv;
-            if (!qkv.defined() || !qkv.is_cuda() || qkv.device() != first.device() ||
-                qkv.dim() != 3 || qkv.size(0) != 1 || qkv.size(1) < 1 || qkv.size(1) > 8 ||
-                qkv.size(1) != first.size(1) || qkv.size(2) < 1 ||
-                qkv.size(2) > std::numeric_limits<int>::max() || qkv.stride(2) != 1 ||
+            if (!qkv.defined() || !qkv.is_cuda() || qkv.device() != first.device() || qkv.dim() != 3 ||
+                qkv.size(0) != 1 || qkv.size(1) < 1 || qkv.size(1) > 8 || qkv.size(1) != first.size(1) ||
+                qkv.size(2) < 1 || qkv.size(2) > std::numeric_limits<int>::max() || qkv.stride(2) != 1 ||
                 qkv.stride(1) < qkv.size(2) ||
                 (qkv.scalar_type() != ::tyloi::kFloat16 && qkv.scalar_type() != ::tyloi::kFloat32) ||
-                !real(layer.updates) || !real(layer.initial_convolution) ||
-                !real(layer.convolution) || !real(layer.recurrent)) return false;
+                !real(layer.updates) || !real(layer.initial_convolution) || !real(layer.convolution) ||
+                !real(layer.recurrent))
+                return false;
             const auto& updates = layer.updates;
             const auto& state = layer.recurrent;
             if (updates.dim() != 3 || updates.size(0) != qkv.size(1) || updates.size(1) < 1 ||
-                updates.size(1) > std::numeric_limits<int>::max() || updates.size(2) != 257 ||
-                layer.key_heads <= 0 || updates.size(1) % layer.key_heads != 0 ||
+                updates.size(1) > std::numeric_limits<int>::max() || updates.size(2) != 257 || layer.key_heads <= 0 ||
+                updates.size(1) % layer.key_heads != 0 ||
                 qkv.size(2) != (2 * int64_t(layer.key_heads) + updates.size(1)) * 128 ||
                 state.sizes().vec() != std::vector<int64_t>({1, updates.size(1), 128, 128}) ||
                 layer.convolution.sizes().vec() != std::vector<int64_t>({1, 3, qkv.size(2)}) ||
-                layer.initial_convolution.sizes() != layer.convolution.sizes()) return false;
+                layer.initial_convolution.sizes() != layer.convolution.sizes())
+                return false;
             const auto bytes = qkv.scalar_type() == ::tyloi::kFloat32 ? 4u : 2u;
             const auto safe = std::uint64_t(std::numeric_limits<int64_t>::max()) / bytes;
-            if (std::uint64_t(qkv.size(2)) > safe || (qkv.size(1) > 1 &&
-                std::uint64_t(qkv.stride(1)) > (safe - qkv.size(2)) / (qkv.size(1) - 1))) return false;
-            reads.push_back({qkv.data_ptr(), std::uint64_t(
-                ((qkv.size(1) - 1) * qkv.stride(1) + qkv.size(2)) * bytes)});
+            if (std::uint64_t(qkv.size(2)) > safe ||
+                (qkv.size(1) > 1 && std::uint64_t(qkv.stride(1)) > (safe - qkv.size(2)) / (qkv.size(1) - 1)))
+                return false;
+            reads.push_back({qkv.data_ptr(), std::uint64_t(((qkv.size(1) - 1) * qkv.stride(1) + qkv.size(2)) * bytes)});
             reads.push_back({updates.data_ptr(), std::uint64_t(updates.nbytes())});
             const Span conv{layer.convolution.data_ptr(), std::uint64_t(layer.convolution.nbytes())};
             const Span initial{layer.initial_convolution.data_ptr(), std::uint64_t(layer.initial_convolution.nbytes())};
@@ -103,26 +110,33 @@ private:
                 const auto& other = layers[i];
                 if (other.convolution.defined() && other.convolution.is_cuda() &&
                     overlaps(initial, {other.convolution.data_ptr(), std::uint64_t(other.convolution.nbytes())}) &&
-                    (&other != &layer || initial.pointer != conv.pointer)) return false;
+                    (&other != &layer || initial.pointer != conv.pointer))
+                    return false;
                 if (other.recurrent.defined() && other.recurrent.is_cuda() &&
-                    overlaps(initial, {other.recurrent.data_ptr(), std::uint64_t(other.recurrent.nbytes())})) return false;
+                    overlaps(initial, {other.recurrent.data_ptr(), std::uint64_t(other.recurrent.nbytes())}))
+                    return false;
             }
         }
         for (std::size_t i = 0; i < writes.size(); ++i) {
-            for (std::size_t j = 0; j < i; ++j) if (overlaps(writes[i], writes[j])) return false;
-            for (const auto& read : reads) if (overlaps(writes[i], read)) return false;
+            for (std::size_t j = 0; j < i; ++j)
+                if (overlaps(writes[i], writes[j]))
+                    return false;
+            for (const auto& read : reads)
+                if (overlaps(writes[i], read))
+                    return false;
         }
         protected_storage.insert(protected_storage.end(), writes.begin(), writes.end());
         protected_storage.insert(protected_storage.end(), reads.begin(), reads.end());
         return true;
     }
 
-public:
+  public:
     // The plan keeps the chosen scratch owners alive through admission.
     // Missing slots and the two descriptor buffers are the only new storage.
     static std::optional<Plan> plan(std::vector<Layer> layers, std::span<const Tensor> workspace) {
         std::vector<Span> protected_storage;
-        if (!compatible(layers, protected_storage)) return std::nullopt;
+        if (!compatible(layers, protected_storage))
+            return std::nullopt;
         constexpr auto limit = std::numeric_limits<std::size_t>::max();
         if (layers.size() > limit / sizeof(GdnReplayLayer))
             throw std::overflow_error("recorded GDN descriptor size overflow");
@@ -136,11 +150,11 @@ public:
             if (i < workspace.size()) {
                 const auto& scratch = workspace[i];
                 if (scratch.defined() && scratch.device() == convolution.device() &&
-                        scratch.scalar_type() == convolution.scalar_type() &&
-                        scratch.sizes() == convolution.sizes() && scratch.is_contiguous()) {
+                    scratch.scalar_type() == convolution.scalar_type() && scratch.sizes() == convolution.sizes() &&
+                    scratch.is_contiguous()) {
                     const Span span{scratch.data_ptr(), std::uint64_t(scratch.nbytes())};
                     if (std::none_of(protected_storage.begin(), protected_storage.end(),
-                            [&](Span owner) { return overlaps(span, owner); })) {
+                                     [&](Span owner) { return overlaps(span, owner); })) {
                         result.scratch_[i] = scratch;
                         protected_storage.push_back(span);
                         continue;
@@ -166,12 +180,13 @@ public:
         const auto& example = batch->layers_.front().qkv;
         const MfqCudaGuard guard(example.device());
         batch->host_ = ::tyloi::cuda::empty({static_cast<std::int64_t>(plan.descriptor_bytes_)},
-            example.options().device(kCPU).dtype(kUInt8));
+                                            example.options().device(kCPU).dtype(kUInt8));
         auto* metadata = batch->host_.data_ptr<std::byte>();
         for (std::size_t i = 0; i < batch->layers_.size(); ++i) {
             const auto& layer = batch->layers_[i];
             auto& scratch = batch->scratch_[i];
-            if (!scratch.defined()) scratch = ::tyloi::cuda::empty_like(layer.convolution);
+            if (!scratch.defined())
+                scratch = ::tyloi::cuda::empty_like(layer.convolution);
             GdnReplayLayer descriptor{};
             descriptor.qkv = layer.qkv.data_ptr();
             descriptor.updates = layer.updates.data_ptr<float>();
@@ -191,7 +206,7 @@ public:
             std::memcpy(metadata + i * sizeof(descriptor), &descriptor, sizeof(descriptor));
             if (layer.convolution.data_ptr() != layer.initial_convolution.data_ptr())
                 batch->copies_.push_back({layer.convolution.data_ptr(), layer.initial_convolution.data_ptr(),
-                    std::size_t(layer.convolution.nbytes())});
+                                          std::size_t(layer.convolution.nbytes())});
         }
         batch->descriptors_ = batch->host_.to(example.device());
         workspace.resize(std::max(workspace.size(), batch->scratch_.size()));
@@ -199,8 +214,7 @@ public:
         return batch;
     }
 
-    static std::unique_ptr<RecordedGdnReplayBatch> create(
-            std::vector<Layer> layers, std::vector<Tensor>& workspace) {
+    static std::unique_ptr<RecordedGdnReplayBatch> create(std::vector<Layer> layers, std::vector<Tensor>& workspace) {
         auto pending = plan(std::move(layers), workspace);
         return pending ? materialize(std::move(*pending), workspace) : nullptr;
     }
@@ -214,37 +228,42 @@ public:
         // covers later submissions on it; no tensor allocation changes here.
         if (!stream_recorded_ || recorded_stream_ != stream.stream()) {
             for (const auto& layer : layers_)
-                for (const auto* tensor : {&layer.qkv, &layer.updates, &layer.initial_convolution,
-                                          &layer.convolution, &layer.recurrent})
+                for (const auto* tensor :
+                     {&layer.qkv, &layer.updates, &layer.initial_convolution, &layer.convolution, &layer.recurrent})
                     mfq_cuda_record_stream(*tensor, stream);
-            for (const auto& tensor : scratch_) mfq_cuda_record_stream(tensor, stream);
+            for (const auto& tensor : scratch_)
+                mfq_cuda_record_stream(tensor, stream);
             mfq_cuda_record_stream(descriptors_, stream);
             recorded_stream_ = stream.stream();
             stream_recorded_ = true;
         }
         const auto* copy_batch = tyloi::cuda::env_lookup("TYLOINFER_RECURRENT_COPY_BATCH");
         if (!copy_batch || copy_batch[0] != '0') {
-            if (!copies_.empty()) copy_recurrent_states(copies_.data(), copies_.size(), stream.stream());
+            if (!copies_.empty())
+                copy_recurrent_states(copies_.data(), copies_.size(), stream.stream());
         } else {
             for (auto& layer : layers_)
                 if (layer.convolution.data_ptr() != layer.initial_convolution.data_ptr())
                     layer.convolution.copy_(layer.initial_convolution);
         }
-        gdn_replay_commit_layers_cuda(descriptors_, int(layers_.size()), maximum_heads_,
-            maximum_channels_, int(retained_tokens), true);
+        gdn_replay_commit_layers_cuda(descriptors_, int(layers_.size()), maximum_heads_, maximum_channels_,
+                                      int(retained_tokens), true);
     }
 };
 
 class RecordedGdnCommit final : public ::tyloi::ops::Gdn::VerificationCommit {
     std::shared_ptr<RecordedGdnReplayBatch> batch_;
     std::int64_t resolved_ = 0;
-public:
+
+  public:
     explicit RecordedGdnCommit(std::shared_ptr<RecordedGdnReplayBatch> batch) : batch_(std::move(batch)) {
-        if (!batch_) throw std::invalid_argument("missing recorded GDN replay batch");
+        if (!batch_)
+            throw std::invalid_argument("missing recorded GDN replay batch");
     }
     void resolve(std::int64_t tokens) override {
         if (resolved_) {
-            if (resolved_ != tokens) throw std::logic_error("inconsistent recorded GDN prefix across layers");
+            if (resolved_ != tokens)
+                throw std::logic_error("inconsistent recorded GDN prefix across layers");
             return;
         }
         batch_->run(tokens);

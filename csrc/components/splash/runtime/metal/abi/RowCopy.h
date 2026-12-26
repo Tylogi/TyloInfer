@@ -11,15 +11,14 @@
 // rows of source_stride values, at source_column, to the destination's
 // alike (ops::RowCopy).
 struct RowCopyParams {
-  uint32_t rows;
-  uint32_t width;
-  uint32_t source_row;
-  uint32_t source_stride;
-  uint32_t source_column;
-  uint32_t destination_row;
-  uint32_t destination_stride;
-  uint32_t destination_column;
+    uint32_t rows;
+    uint32_t width;
+    uint32_t source_row;
+    uint32_t source_stride;
+    uint32_t source_column;
+    uint32_t destination_row;
+    uint32_t destination_stride;
+    uint32_t destination_column;
 };
 
-static_assert(sizeof(RowCopyParams) == 32,
-              "Row copy parameters are 32 bytes on both sides");
+static_assert(sizeof(RowCopyParams) == 32, "Row copy parameters are 32 bytes on both sides");

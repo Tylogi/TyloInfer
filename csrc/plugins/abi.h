@@ -26,7 +26,7 @@ typedef struct TyloInferPluginHostV1 {
     uint32_t abi_version;
     uint32_t cuda_runtime_major;
     uint32_t pointer_bits;
-    const char* (TYLOINFER_PLUGIN_CALL *environment)(const char* name);
+    const char*(TYLOINFER_PLUGIN_CALL* environment)(const char* name);
 } TyloInferPluginHostV1;
 
 typedef struct TyloInferPluginV1 {
@@ -37,12 +37,11 @@ typedef struct TyloInferPluginV1 {
     const char* id;
     const char* version;
     /* Probe the current device before capture. It must not launch work. */
-    int32_t (TYLOINFER_PLUGIN_CALL *probe)(char* error, size_t capacity);
-    const void* (TYLOINFER_PLUGIN_CALL *get_interface)(const char* name, uint32_t version);
+    int32_t(TYLOINFER_PLUGIN_CALL* probe)(char* error, size_t capacity);
+    const void*(TYLOINFER_PLUGIN_CALL* get_interface)(const char* name, uint32_t version);
 } TyloInferPluginV1;
 
-typedef const TyloInferPluginV1* (TYLOINFER_PLUGIN_CALL *TyloInferPluginQuery)(
-    const TyloInferPluginHostV1* host);
+typedef const TyloInferPluginV1*(TYLOINFER_PLUGIN_CALL* TyloInferPluginQuery)(const TyloInferPluginHostV1* host);
 
 #ifdef __cplusplus
 }

@@ -40,8 +40,8 @@ struct QsaKvStore::Impl {
     explicit Impl(QsaKvStoreConfig value) : config(std::move(value)) {
         if (config.buffer_bytes < 4096 || config.budget_bytes < config.buffer_bytes)
             throw std::invalid_argument("QSA KV budget is smaller than its required I/O buffer");
-        directory = config.directory.empty() ? std::filesystem::temp_directory_path()
-            : std::filesystem::path(config.directory);
+        directory =
+            config.directory.empty() ? std::filesystem::temp_directory_path() : std::filesystem::path(config.directory);
         std::filesystem::create_directories(directory);
         file = std::make_unique<TemporaryFile>(directory, "mfq-qsa-kv-");
         worker = std::thread([this] { run(); });
@@ -53,23 +53,28 @@ struct QsaKvStore::Impl {
             stopping = true;
             changed.notify_all();
         }
-        if (worker.joinable()) worker.join();
+        if (worker.joinable())
+            worker.join();
     }
-    ~Impl() {
-        stop();
-    }
+    ~Impl() { stop(); }
 
-    void check() const { if (error) std::rethrow_exception(error); }
-    void read_payload(const Block& block,std::uint8_t* destination) {
-        std::size_t done=0;
-        while(done<block.bytes) {
-            const auto count=file->read_some(destination+done,block.bytes-done,
-                static_cast<std::int64_t>(block.offset+done));
-            if(count<0 && errno==EINTR)continue;
-            if(count<=0)throw std::runtime_error("QSA KV SSD read failed");
-            done+=static_cast<std::size_t>(count);
+    void check() const {
+        if (error)
+            std::rethrow_exception(error);
+    }
+    void read_payload(const Block& block, std::uint8_t* destination) {
+        std::size_t done = 0;
+        while (done < block.bytes) {
+            const auto count =
+                file->read_some(destination + done, block.bytes - done, static_cast<std::int64_t>(block.offset + done));
+            if (count < 0 && errno == EINTR)
+                continue;
+            if (count <= 0)
+                throw std::runtime_error("QSA KV SSD read failed");
+            done += static_cast<std::size_t>(count);
         }
-        ++reads;read_bytes+=block.bytes;
+        ++reads;
+        read_bytes += block.bytes;
     }
 
     std::size_t hot_limit() const {
@@ -83,13 +88,15 @@ struct QsaKvStore::Impl {
         while (hot_bytes > capacity && !hot.empty()) {
             int priority = 0;
             if (live_index_bytes <= pinned_index_capacity) {
-                while (priority < 2 && lru[priority].empty()) ++priority;
+                while (priority < 2 && lru[priority].empty())
+                    ++priority;
             } else {
                 // A large index scan must share the hot tier with the rows
                 // it selects. Leave room for history even when the index fits.
                 auto oldest = std::numeric_limits<std::uint64_t>::max();
                 for (int candidate = 0; candidate < 3; ++candidate) {
-                    if (lru[candidate].empty()) continue;
+                    if (lru[candidate].empty())
+                        continue;
                     const auto age = hot.at(lru[candidate].back()).last_access;
                     if (age < oldest) {
                         oldest = age;
@@ -104,8 +111,10 @@ struct QsaKvStore::Impl {
                 changed.wait(guard, [&] { return error || pending_bytes <= config.buffer_bytes / 2 - size; });
                 check();
                 found = hot.find(id);
-                if (found == hot.end()) continue;
-                if (block->queued || block->ready) continue;
+                if (found == hot.end())
+                    continue;
+                if (block->queued || block->ready)
+                    continue;
                 block->pending = found->second.bytes;
                 block->queued = true;
                 pending_bytes += size;
@@ -128,8 +137,10 @@ struct QsaKvStore::Impl {
             hot.erase(found);
         }
         free_offsets[block->bytes].push_back(block->offset);
-        if (block->queued) disk_bytes -= block->bytes;
-        if (block->priority == 2) live_index_bytes -= block->bytes;
+        if (block->queued)
+            disk_bytes -= block->bytes;
+        if (block->priority == 2)
+            live_index_bytes -= block->bytes;
         if (--live_blocks == 0 && file->truncate(0)) {
             free_offsets.clear();
             next_offset = 0;
@@ -139,58 +150,78 @@ struct QsaKvStore::Impl {
     void run() {
         while (true) {
             std::vector<std::shared_ptr<Block>> batch;
-            std::size_t batch_bytes=0;
+            std::size_t batch_bytes = 0;
             try {
                 std::unique_lock<std::recursive_mutex> guard(mutex);
                 changed.wait(guard, [&] { return stopping || !queue.empty(); });
-                if (queue.empty()) return;
+                if (queue.empty())
+                    return;
                 // Pending payloads occupy at most half the I/O budget. The
                 // other half holds this bounded contiguous write image.
                 batch.reserve(queue.size());
-                while(!queue.empty() && queue.front()->bytes<=config.buffer_bytes/2-batch_bytes) {
-                    batch_bytes+=queue.front()->bytes;
-                    batch.push_back(std::move(queue.front()));queue.pop_front();
+                while (!queue.empty() && queue.front()->bytes <= config.buffer_bytes / 2 - batch_bytes) {
+                    batch_bytes += queue.front()->bytes;
+                    batch.push_back(std::move(queue.front()));
+                    queue.pop_front();
                 }
-            }catch(...) {
+            } catch (...) {
                 std::lock_guard<std::recursive_mutex> guard(mutex);
-                if(!error)error=std::current_exception();changed.notify_all();return;
+                if (!error)
+                    error = std::current_exception();
+                changed.notify_all();
+                return;
             }
             std::exception_ptr failure;
             try {
-                DiskWriteGuard space_guard(directory,batch_bytes);
-                if (!space_guard.allowed()) throw std::runtime_error("SSD space is reserved for downloads; QSA KV cannot grow");
-                std::sort(batch.begin(),batch.end(),[](const auto& a,const auto& b){return a->offset<b->offset;});
+                DiskWriteGuard space_guard(directory, batch_bytes);
+                if (!space_guard.allowed())
+                    throw std::runtime_error("SSD space is reserved for downloads; QSA KV cannot grow");
+                std::sort(batch.begin(), batch.end(),
+                          [](const auto& a, const auto& b) { return a->offset < b->offset; });
                 std::vector<std::uint8_t> bytes(batch_bytes);
-                std::size_t at=0;
-                for(const auto& block:batch) {
-                    std::memcpy(bytes.data()+at,block->pending->data(),block->bytes);at+=block->bytes;
+                std::size_t at = 0;
+                for (const auto& block : batch) {
+                    std::memcpy(bytes.data() + at, block->pending->data(), block->bytes);
+                    at += block->bytes;
                 }
-                std::size_t begin=0,buffer_offset=0,operations=0;
-                while(begin<batch.size()) {
-                    auto end=begin+1;auto size=batch[begin]->bytes;
-                    while(end<batch.size() && batch[end]->offset==batch[begin]->offset+size)
-                        size+=batch[end++]->bytes;
-                    std::size_t done=0;
-                    while(done<size) {
-                        const auto written=file->write_some(bytes.data()+buffer_offset+done,size-done,
-                            static_cast<std::int64_t>(batch[begin]->offset+done));
-                        if(written<0 && errno==EINTR)continue;
-                        if(written<=0)throw std::runtime_error("QSA KV SSD write failed");
-                        done+=static_cast<std::size_t>(written);++operations;
+                std::size_t begin = 0, buffer_offset = 0, operations = 0;
+                while (begin < batch.size()) {
+                    auto end = begin + 1;
+                    auto size = batch[begin]->bytes;
+                    while (end < batch.size() && batch[end]->offset == batch[begin]->offset + size)
+                        size += batch[end++]->bytes;
+                    std::size_t done = 0;
+                    while (done < size) {
+                        const auto written = file->write_some(bytes.data() + buffer_offset + done, size - done,
+                                                              static_cast<std::int64_t>(batch[begin]->offset + done));
+                        if (written < 0 && errno == EINTR)
+                            continue;
+                        if (written <= 0)
+                            throw std::runtime_error("QSA KV SSD write failed");
+                        done += static_cast<std::size_t>(written);
+                        ++operations;
                     }
-                    buffer_offset+=size;begin=end;
+                    buffer_offset += size;
+                    begin = end;
                 }
-                if(std::getenv("TYLOINFER_TRACE_QSA_IO"))std::fprintf(stderr,
-                    "native_qsa_ssd_write_batch actual_match=1 blocks=%zu bytes=%zu operations=%zu buffer_limit=%zu\n",
-                    batch.size(),batch_bytes,operations,config.buffer_bytes/2);
-            } catch (...) { failure = std::current_exception(); }
+                if (std::getenv("TYLOINFER_TRACE_QSA_IO"))
+                    std::fprintf(stderr,
+                                 "native_qsa_ssd_write_batch actual_match=1 blocks=%zu bytes=%zu operations=%zu "
+                                 "buffer_limit=%zu\n",
+                                 batch.size(), batch_bytes, operations, config.buffer_bytes / 2);
+            } catch (...) {
+                failure = std::current_exception();
+            }
             {
                 std::lock_guard<std::recursive_mutex> guard(mutex);
-                if (failure && !error) error = failure;
-                for(const auto& block:batch) {
-                    block->ready=!failure;
-                    if(!failure)written_bytes+=block->bytes;
-                    pending_bytes-=block->bytes;block->pending.reset();
+                if (failure && !error)
+                    error = failure;
+                for (const auto& block : batch) {
+                    block->ready = !failure;
+                    if (!failure)
+                        written_bytes += block->bytes;
+                    pending_bytes -= block->bytes;
+                    block->pending.reset();
                 }
                 changed.notify_all();
             }
@@ -225,7 +256,10 @@ struct QsaKvStore::Impl {
 
 QsaKvStore::QsaKvStore(QsaKvStoreConfig config) : impl_(std::make_shared<Impl>(std::move(config))) {}
 QsaKvStore::~QsaKvStore() {
-    try { flush(); } catch (...) {}
+    try {
+        flush();
+    } catch (...) {
+    }
     impl_->stop();
 }
 const QsaKvStoreConfig& QsaKvStore::config() const noexcept { return impl_->config; }
@@ -234,13 +268,15 @@ QsaKvStore::BlockPtr QsaKvStore::write(std::vector<std::uint8_t> bytes, int prio
     if (bytes.empty() || bytes.size() > impl_->config.buffer_bytes / 2 || priority < 0 || priority > 2)
         throw std::invalid_argument("QSA KV microblock exceeds the bounded write buffer");
     const auto size = bytes.size();
-    if (impl_->config.reserve) impl_->config.reserve(size);
+    if (impl_->config.reserve)
+        impl_->config.reserve(size);
     std::unique_lock<std::recursive_mutex> guard(impl_->mutex);
     impl_->check();
     auto* raw = new Block;
     std::weak_ptr<Impl> weak = impl_;
     auto block = std::shared_ptr<Block>(raw, [weak](Block* value) {
-        if (auto impl = weak.lock()) impl->release(value);
+        if (auto impl = weak.lock())
+            impl->release(value);
         delete value;
     });
     block->id = ++impl_->next_id;
@@ -255,7 +291,8 @@ QsaKvStore::BlockPtr QsaKvStore::write(std::vector<std::uint8_t> bytes, int prio
         free.pop_back();
     }
     block->bytes = size;
-    if (priority == 2) impl_->live_index_bytes += size;
+    if (priority == 2)
+        impl_->live_index_bytes += size;
     auto payload = std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
     impl_->lru[priority].push_front(block->id);
     impl_->hot.emplace(block->id, Impl::Hot{payload, impl_->lru[priority].begin(), block, ++impl_->access});
@@ -265,7 +302,8 @@ QsaKvStore::BlockPtr QsaKvStore::write(std::vector<std::uint8_t> bytes, int prio
 }
 
 std::shared_ptr<const std::vector<std::uint8_t>> QsaKvStore::read(const BlockPtr& block) {
-    if (!block) throw std::invalid_argument("missing QSA KV microblock");
+    if (!block)
+        throw std::invalid_argument("missing QSA KV microblock");
     std::unique_lock<std::recursive_mutex> guard(impl_->mutex);
     impl_->check();
     if (block->pending) {
@@ -280,35 +318,43 @@ std::shared_ptr<const std::vector<std::uint8_t>> QsaKvStore::read(const BlockPtr
         found->second.last_access = ++impl_->access;
         return found->second.bytes;
     }
-    if (!block->ready) throw std::runtime_error("QSA KV microblock was not written");
+    if (!block->ready)
+        throw std::runtime_error("QSA KV microblock was not written");
     auto bytes = std::make_shared<std::vector<std::uint8_t>>(block->bytes);
-    impl_->read_payload(*block,bytes->data());
+    impl_->read_payload(*block, bytes->data());
     if (bytes->size() <= impl_->hot_limit()) {
         auto& order = impl_->lru[block->priority];
         order.push_front(block->id);
-        impl_->hot.emplace(block->id, Impl::Hot{bytes, order.begin(), std::const_pointer_cast<Block>(block), ++impl_->access});
+        impl_->hot.emplace(block->id,
+                           Impl::Hot{bytes, order.begin(), std::const_pointer_cast<Block>(block), ++impl_->access});
         impl_->hot_bytes += bytes->size();
         impl_->evict(guard);
     }
     return bytes;
 }
 
-void QsaKvStore::read_into(const BlockPtr& block,std::uint8_t* destination,std::size_t bytes) {
-    if(!block || !destination || bytes!=block->bytes)
+void QsaKvStore::read_into(const BlockPtr& block, std::uint8_t* destination, std::size_t bytes) {
+    if (!block || !destination || bytes != block->bytes)
         throw std::invalid_argument("QSA KV destination size differs from its block");
-    std::unique_lock<std::recursive_mutex> guard(impl_->mutex);impl_->check();
-    if(block->pending) {
-        ++impl_->hits;std::memcpy(destination,block->pending->data(),bytes);return;
+    std::unique_lock<std::recursive_mutex> guard(impl_->mutex);
+    impl_->check();
+    if (block->pending) {
+        ++impl_->hits;
+        std::memcpy(destination, block->pending->data(), bytes);
+        return;
     }
-    const auto found=impl_->hot.find(block->id);
-    if(found!=impl_->hot.end()) {
-        ++impl_->hits;auto& order=impl_->lru[block->priority];
-        order.splice(order.begin(),order,found->second.order);
+    const auto found = impl_->hot.find(block->id);
+    if (found != impl_->hot.end()) {
+        ++impl_->hits;
+        auto& order = impl_->lru[block->priority];
+        order.splice(order.begin(), order, found->second.order);
         found->second.last_access = ++impl_->access;
-        std::memcpy(destination,found->second.bytes->data(),bytes);return;
+        std::memcpy(destination, found->second.bytes->data(), bytes);
+        return;
     }
-    if(!block->ready)throw std::runtime_error("QSA KV microblock was not written");
-    impl_->read_payload(*block,destination);
+    if (!block->ready)
+        throw std::runtime_error("QSA KV microblock was not written");
+    impl_->read_payload(*block, destination);
 }
 
 void QsaKvStore::flush() {
@@ -318,73 +364,99 @@ void QsaKvStore::flush() {
 }
 
 void QsaKvStore::read_into_batch(const std::vector<ReadRequest>& requests) {
-    for(const auto& r:requests)if(!r.block || !r.destination || r.bytes!=r.block->bytes)
-        throw std::invalid_argument("QSA KV batch destination differs from its block");
-    std::unique_lock<std::recursive_mutex> guard(impl_->mutex);impl_->check();
-    std::vector<const ReadRequest*> disk;disk.reserve(requests.size());
-    for(const auto& r:requests) {
-        if(r.block->pending || impl_->hot.count(r.block->id))read_into(r.block,r.destination,r.bytes);
+    for (const auto& r : requests)
+        if (!r.block || !r.destination || r.bytes != r.block->bytes)
+            throw std::invalid_argument("QSA KV batch destination differs from its block");
+    std::unique_lock<std::recursive_mutex> guard(impl_->mutex);
+    impl_->check();
+    std::vector<const ReadRequest*> disk;
+    disk.reserve(requests.size());
+    for (const auto& r : requests) {
+        if (r.block->pending || impl_->hot.count(r.block->id))
+            read_into(r.block, r.destination, r.bytes);
         else {
-            if(!r.block->ready)throw std::runtime_error("QSA KV microblock was not written");
+            if (!r.block->ready)
+                throw std::runtime_error("QSA KV microblock was not written");
             disk.push_back(&r);
         }
     }
-    std::sort(disk.begin(),disk.end(),[](const auto* a,const auto* b){return a->block->offset<b->block->offset;});
-    constexpr std::size_t window=tyloinfer::ScopedFileReadWindow::capacity;
-    const bool sequential=tyloinfer::ScopedFileReadWindow::read_ahead_enabled();
-    std::size_t requested=0,physical=0,operations=0;
+    std::sort(disk.begin(), disk.end(),
+              [](const auto* a, const auto* b) { return a->block->offset < b->block->offset; });
+    constexpr std::size_t window = tyloinfer::ScopedFileReadWindow::capacity;
+    const bool sequential = tyloinfer::ScopedFileReadWindow::read_ahead_enabled();
+    std::size_t requested = 0, physical = 0, operations = 0;
     std::vector<std::uint8_t> buffer;
-    for(std::size_t begin=0;begin<disk.size();) {
-        auto end=begin+1;std::size_t bytes=disk[begin]->bytes,useful=bytes;
-        const auto start=disk[begin]->block->offset;
-        const auto destination=reinterpret_cast<std::uintptr_t>(disk[begin]->destination);
-        bool direct=true;
-        while(end<disk.size()) {
-            const auto& next=*disk[end];const auto offset=next.block->offset;
-            if(next.bytes>SIZE_MAX-offset || next.bytes>SIZE_MAX-useful)break;
-            const auto finish=std::max(start+bytes,offset+next.bytes);
-            const auto extent=finish-start;
-            const bool contiguous=direct && offset==start+bytes && bytes<=UINTPTR_MAX-destination &&
-                reinterpret_cast<std::uintptr_t>(next.destination)==destination+bytes;
+    for (std::size_t begin = 0; begin < disk.size();) {
+        auto end = begin + 1;
+        std::size_t bytes = disk[begin]->bytes, useful = bytes;
+        const auto start = disk[begin]->block->offset;
+        const auto destination = reinterpret_cast<std::uintptr_t>(disk[begin]->destination);
+        bool direct = true;
+        while (end < disk.size()) {
+            const auto& next = *disk[end];
+            const auto offset = next.block->offset;
+            if (next.bytes > SIZE_MAX - offset || next.bytes > SIZE_MAX - useful)
+                break;
+            const auto finish = std::max(start + bytes, offset + next.bytes);
+            const auto extent = finish - start;
+            const bool contiguous = direct && offset == start + bytes && bytes <= UINTPTR_MAX - destination &&
+                                    reinterpret_cast<std::uintptr_t>(next.destination) == destination + bytes;
             // A contiguous caller-owned span needs no scatter workspace.
             // Keep random reads and gapped bounce reads within their window.
-            if(extent>window && !(sequential && contiguous))break;
-            if(sequential) {
+            if (extent > window && !(sequential && contiguous))
+                break;
+            if (sequential) {
                 // Only recovery opts into gaps. Bound actual read bytes by
                 // twice the requested payload and the existing workspace cap.
-                if((extent+1)/2>useful+next.bytes)break;
-            }else if(offset!=start+bytes)break;
-            direct=contiguous;bytes=extent;useful+=next.bytes;++end;
+                if ((extent + 1) / 2 > useful + next.bytes)
+                    break;
+            } else if (offset != start + bytes)
+                break;
+            direct = contiguous;
+            bytes = extent;
+            useful += next.bytes;
+            ++end;
         }
-        Block span;span.offset=start;span.bytes=bytes;
-        if(direct)impl_->read_payload(span,disk[begin]->destination);
+        Block span;
+        span.offset = start;
+        span.bytes = bytes;
+        if (direct)
+            impl_->read_payload(span, disk[begin]->destination);
         else {
             buffer.resize(bytes);
-            impl_->read_payload(span,buffer.data());
-            for(auto i=begin;i<end;++i)
-                std::memcpy(disk[i]->destination,buffer.data()+disk[i]->block->offset-start,disk[i]->bytes);
+            impl_->read_payload(span, buffer.data());
+            for (auto i = begin; i < end; ++i)
+                std::memcpy(disk[i]->destination, buffer.data() + disk[i]->block->offset - start, disk[i]->bytes);
         }
-        requested+=useful;physical+=bytes;++operations;
-        begin=end;
+        requested += useful;
+        physical += bytes;
+        ++operations;
+        begin = end;
     }
-    if(sequential && !disk.empty())if(const auto* trace=std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
-        static std::atomic<bool> reported{false};
-        if(!reported.exchange(true))std::fprintf(stderr,
-            "native_qsa_session_window actual_match=1 blocks=%zu reads=%zu requested_bytes=%zu physical_bytes=%zu scatter_window_bytes=%zu contiguous_direct=1 max_read_amplification=2\n",
-            disk.size(),operations,requested,physical,window);
-    }
+    if (sequential && !disk.empty())
+        if (const auto* trace = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
+            static std::atomic<bool> reported{false};
+            if (!reported.exchange(true))
+                std::fprintf(
+                    stderr,
+                    "native_qsa_session_window actual_match=1 blocks=%zu reads=%zu requested_bytes=%zu "
+                    "physical_bytes=%zu scatter_window_bytes=%zu contiguous_direct=1 max_read_amplification=2\n",
+                    disk.size(), operations, requested, physical, window);
+        }
 }
 
 QsaKvStoreStats QsaKvStore::stats() const {
     std::lock_guard<std::recursive_mutex> guard(impl_->mutex);
     std::size_t index = 0;
-    for (const auto& id : impl_->lru[2]) index += impl_->hot.at(id).bytes->size();
-    return {index, impl_->hot_bytes, impl_->hot_limit(), impl_->pending_bytes,
-        impl_->disk_bytes, impl_->reads, impl_->hits, impl_->read_bytes, impl_->written_bytes, impl_->config.budget_bytes};
+    for (const auto& id : impl_->lru[2])
+        index += impl_->hot.at(id).bytes->size();
+    return {index,        impl_->hot_bytes, impl_->hot_limit(), impl_->pending_bytes, impl_->disk_bytes,
+            impl_->reads, impl_->hits,      impl_->read_bytes,  impl_->written_bytes, impl_->config.budget_bytes};
 }
 
 std::size_t QsaKvStore::block_bytes(const BlockPtr& block) {
-    if (!block) throw std::invalid_argument("missing QSA KV microblock");
+    if (!block)
+        throw std::invalid_argument("missing QSA KV microblock");
     return block->bytes;
 }
 

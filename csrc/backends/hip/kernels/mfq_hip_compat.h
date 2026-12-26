@@ -22,23 +22,19 @@
 #ifndef TYLOINFER_HIP_COMPAT_SHFL
 #define TYLOINFER_HIP_COMPAT_SHFL
 namespace mfq::hip_compat {
-template<typename T>
-__device__ __forceinline__ T shuffle(T value, int source, int width = 32) {
+template <typename T> __device__ __forceinline__ T shuffle(T value, int source, int width = 32) {
     return __shfl(value, source, width);
 }
-template<typename T>
-__device__ __forceinline__ T shuffle_down(T value, unsigned delta, int width = 32) {
+template <typename T> __device__ __forceinline__ T shuffle_down(T value, unsigned delta, int width = 32) {
     return __shfl_down(value, delta, width);
 }
-template<typename T>
-__device__ __forceinline__ T shuffle_up(T value, unsigned delta, int width = 32) {
+template <typename T> __device__ __forceinline__ T shuffle_up(T value, unsigned delta, int width = 32) {
     return __shfl_up(value, delta, width);
 }
-template<typename T>
-__device__ __forceinline__ T shuffle_xor(T value, int lane, int width = 32) {
+template <typename T> __device__ __forceinline__ T shuffle_xor(T value, int lane, int width = 32) {
     return __shfl_xor(value, lane, width);
 }
-}
+} // namespace mfq::hip_compat
 #define __shfl_sync(mask, ...) ::mfq::hip_compat::shuffle(__VA_ARGS__)
 #define __shfl_down_sync(mask, ...) ::mfq::hip_compat::shuffle_down(__VA_ARGS__)
 #define __shfl_up_sync(mask, ...) ::mfq::hip_compat::shuffle_up(__VA_ARGS__)
@@ -50,13 +46,14 @@ __device__ __forceinline__ T shuffle_xor(T value, int lane, int width = 32) {
 #if !defined(TYLOINFER_HIP_COMPAT_BALLOT)
 #define TYLOINFER_HIP_COMPAT_BALLOT
 namespace mfq::hip_compat {
-__device__ __forceinline__ unsigned ballot(unsigned mask, unsigned long long votes,
-        unsigned thread, unsigned wave_width) {
+__device__ __forceinline__ unsigned ballot(unsigned mask, unsigned long long votes, unsigned thread,
+                                           unsigned wave_width) {
     return static_cast<unsigned>(votes >> ((thread % wave_width) & 32u)) & mask;
 }
-}
-#define __ballot_sync(mask, predicate) ::mfq::hip_compat::ballot(mask, __ballot(predicate), \
-    threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z), warpSize)
+} // namespace mfq::hip_compat
+#define __ballot_sync(mask, predicate)                                                                                 \
+    ::mfq::hip_compat::ballot(mask, __ballot(predicate),                                                               \
+                              threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z), warpSize)
 #endif
 
 // cuBLAS enum names left behind by partial hipify passes map onto the
@@ -74,8 +71,7 @@ __device__ __forceinline__ unsigned ballot(unsigned mask, unsigned long long vot
 #if !defined(TYLOINFER_HIP_COMPAT_DP4A)
 #define TYLOINFER_HIP_COMPAT_DP4A
 __device__ __forceinline__ int __dp4a(int a, int b, int c) {
-#if defined(__HIP_DEVICE_COMPILE__) && \
-    (defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx942__)) && \
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx908__) || defined(__gfx90a__) || defined(__gfx942__)) &&          \
     __has_builtin(__builtin_amdgcn_sdot4)
     return __builtin_amdgcn_sdot4(a, b, c, false);
 #else
@@ -91,8 +87,7 @@ __device__ __forceinline__ int __dp4a(int a, int b, int c) {
 // CUDA backoff intrinsic absent from HIP; map to the GCN sleep instruction.
 #if !defined(TYLOINFER_HIP_COMPAT_NANOSLEEP)
 #define TYLOINFER_HIP_COMPAT_NANOSLEEP
-#define __nanosleep(nanoseconds) \
-    __builtin_amdgcn_s_sleep(static_cast<unsigned>((nanoseconds) / 64u + 1u))
+#define __nanosleep(nanoseconds) __builtin_amdgcn_s_sleep(static_cast<unsigned>((nanoseconds) / 64u + 1u))
 #endif
 
 #if !defined(TYLOINFER_HIP_COMPAT_VSUB4)
@@ -101,7 +96,8 @@ __device__ __forceinline__ unsigned int __vsub4(unsigned int a, unsigned int b) 
     const unsigned char* av = reinterpret_cast<const unsigned char*>(&a);
     const unsigned char* bv = reinterpret_cast<const unsigned char*>(&b);
     unsigned char out[4];
-    for (int i = 0; i < 4; ++i) out[i] = static_cast<unsigned char>(av[i] - bv[i]);
+    for (int i = 0; i < 4; ++i)
+        out[i] = static_cast<unsigned char>(av[i] - bv[i]);
     unsigned int result;
     __builtin_memcpy(&result, out, sizeof(result));
     return result;
@@ -111,7 +107,6 @@ __device__ __forceinline__ unsigned int __vsub4(unsigned int a, unsigned int b) 
 #if !defined(__HIP_NO_BF16_CONVERSIONS__) && !defined(__float2bfloat16_rn)
 #define __float2bfloat16_rn(value) __float2bfloat16(value)
 #endif
-
 
 // OCKL sdot4 takes the packed-byte vectors as raw 32-bit registers.
 __device__ __attribute__((const)) int __ockl_sdot4_pv(int, int, int, bool);
@@ -140,8 +135,6 @@ __device__ __forceinline__ unsigned int __vcmpne4(unsigned int a, unsigned int b
     }
     return result;
 }
-__device__ __forceinline__ void __trap() {
-    __builtin_trap();
-}
+__device__ __forceinline__ void __trap() { __builtin_trap(); }
 #endif
 #endif // __HIP_PLATFORM_AMD__

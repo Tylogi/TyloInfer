@@ -6,13 +6,15 @@
 
 #include <string>
 
-namespace tyloi::weights { class RoutedExpertCache; }
+namespace tyloi::weights {
+class RoutedExpertCache;
+}
 
 namespace tyloi {
 
 // Rank-three routed weights publish one quantized matrix per selected expert.
 class GgmlExpertBank final : public TensorImpl, public weights::RoutedExpertBank, public weights::ExpertImageProvider {
-public:
+  public:
     GgmlQuantizedTensor image;
 
     const weights::RoutedExpertBank* expert_images(Device device) const override {
@@ -22,12 +24,17 @@ public:
     bool defined() const noexcept override { return source_id && experts > 0; }
     std::int64_t dim() const noexcept override { return 3; }
     std::int64_t size(std::int64_t axis) const override {
-        if (axis < 0) axis += 3;
+        if (axis < 0)
+            axis += 3;
         switch (axis) {
-            case 0: return experts;
-            case 1: return image.out;
-            case 2: return image.neuron_len;
-            default: throw std::out_of_range("GGUF expert bank dimension is out of range");
+        case 0:
+            return experts;
+        case 1:
+            return image.out;
+        case 2:
+            return image.neuron_len;
+        default:
+            throw std::out_of_range("GGUF expert bank dimension is out of range");
         }
     }
     std::int64_t numel() const override {
@@ -46,12 +53,14 @@ public:
     bool is_encoded() const noexcept override { return true; }
     std::vector<const DenseTensor*> buffers() const override {
         auto result = image.buffers();
-        if (resident_addresses.defined()) result.push_back(&resident_addresses);
+        if (resident_addresses.defined())
+            result.push_back(&resident_addresses);
         return result;
     }
     void record_stream(std::uintptr_t stream, std::shared_ptr<void> lifetime = {}) const override {
         image.record_stream(stream, lifetime);
-        if (resident_addresses.defined()) resident_addresses.record_stream(stream, std::move(lifetime));
+        if (resident_addresses.defined())
+            resident_addresses.record_stream(stream, std::move(lifetime));
     }
     std::shared_ptr<TensorImpl> relocated(Device) const override {
         throw std::invalid_argument("GGUF expert bank relocation is unsupported");

@@ -33,7 +33,8 @@ namespace tyloi::cuda::test {
 namespace row_prefetch_detail {
 
 inline void require(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
 
 struct RowImage {
@@ -47,13 +48,12 @@ struct RowImage {
     std::size_t batches = 0;
     std::atomic<bool> fail_next{false}, failed_on_worker{false};
 
-    RowImage(std::int64_t rows, int shard)
-        : bytes(std::size_t(rows) * stride), decoded(std::size_t(rows * width)) {
+    RowImage(std::int64_t rows, int shard) : bytes(std::size_t(rows) * stride), decoded(std::size_t(rows * width)) {
         std::array<float, width> values;
         for (std::int64_t row = 0; row < rows; ++row) {
             for (std::int64_t column = 0; column < width; ++column)
-                values[column] = float(((column * 7 + row * 11 + shard * 13) % 43) - 21) *
-                    float(row + shard * 3 + 1) / 128.f;
+                values[column] =
+                    float(((column * 7 + row * 11 + shard * 13) % 43) - 21) * float(row + shard * 3 + 1) / 128.f;
             auto* output = reinterpret_cast<block_q4_0*>(bytes.data() + row * stride);
             quantize_row_q4_0_ref(values.data(), output, width);
             dequantize_row_q4_0(output, decoded.data() + row * width, width);
@@ -62,7 +62,7 @@ struct RowImage {
 
     void copy(std::uint64_t offset, std::byte* output, std::size_t size) {
         require(size == stride && offset % stride == 0 && offset < bytes.size() && output,
-            "row prefetch requested an unbounded or partial fixture row");
+                "row prefetch requested an unbounded or partial fixture row");
         if (fail_next.exchange(false)) {
             failed_on_worker = std::this_thread::get_id() != caller;
             throw std::runtime_error("row prefetch fixture read failure");
@@ -87,17 +87,16 @@ struct RowImage {
 };
 
 class Source final : public source::Source {
-public:
+  public:
     std::vector<std::shared_ptr<RowImage>> images;
     std::vector<TensorMetadata> records;
     const bool parallel, batched;
 
-    Source(std::vector<std::int64_t> rows, bool batch, bool concurrent = true)
-        : parallel(concurrent), batched(batch) {
+    Source(std::vector<std::int64_t> rows, bool batch, bool concurrent = true) : parallel(concurrent), batched(batch) {
         for (std::size_t shard = 0; shard < rows.size(); ++shard) {
             auto image = std::make_shared<RowImage>(rows[shard], int(shard));
             records.push_back({"rows." + std::to_string(shard), "GGUF_Q4_0", "GGUF_Q4_0",
-                std::vector<std::int64_t>{rows[shard], RowImage::width}, image->bytes.size()});
+                               std::vector<std::int64_t>{rows[shard], RowImage::width}, image->bytes.size()});
             images.push_back(std::move(image));
         }
     }
@@ -112,12 +111,15 @@ public:
     }
     const std::vector<TensorMetadata>& tensors() const noexcept override { return records; }
     const TensorMetadata* find_tensor(std::string_view name) const noexcept override {
-        for (const auto& record : records) if (record.name == name) return &record;
+        for (const auto& record : records)
+            if (record.name == name)
+                return &record;
         return nullptr;
     }
     std::shared_ptr<RowImage> image(std::string_view name) const {
         for (std::size_t i = 0; i < records.size(); ++i)
-            if (records[i].name == name) return images[i];
+            if (records[i].name == name)
+                return images[i];
         throw std::out_of_range("row prefetch fixture tensor");
     }
     bool supports_parallel_tensor_reads() const noexcept override { return parallel; }
@@ -127,14 +129,19 @@ public:
         };
     }
     TensorBatchReader tensor_batch_reader(std::string_view name) const override {
-        if (!batched) return {};
+        if (!batched)
+            return {};
         return [data = image(name)](const std::vector<ReadSpan>& spans) {
-            { std::lock_guard lock(data->mutex); ++data->batches; }
-            for (const auto& span : spans) data->copy(span.offset, span.destination, span.size);
+            {
+                std::lock_guard lock(data->mutex);
+                ++data->batches;
+            }
+            for (const auto& span : spans)
+                data->copy(span.offset, span.destination, span.size);
         };
     }
     void read_range_into(std::string_view name, std::uint64_t offset, std::byte* output,
-            std::size_t size) const override {
+                         std::size_t size) const override {
         image(name)->copy(offset, output, size);
     }
     const std::vector<std::string>& assets() const noexcept override {
@@ -152,26 +159,26 @@ public:
             auto rows = std::make_shared<weights::GgufRows>(*this, record.name);
             tables.emplace_back(std::make_shared<weights::Rows>(std::move(rows)));
         }
-        if (alias) tables.push_back(tables.front());
+        if (alias)
+            tables.push_back(tables.front());
         return weights::RowReader::source(std::move(tables), 11);
     }
 };
 
-inline void same_rows(const Tensor& output, const Source& source,
-        const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
-        bool alias = false) {
+inline void same_rows(const Tensor& output, const Source& source, const std::vector<std::int64_t>& ids,
+                      const std::vector<std::int64_t>& shape, bool alias = false) {
     auto expected_shape = shape;
     expected_shape.push_back(RowImage::width);
     const auto value = output.dense().to(kCPU, kFloat32).contiguous();
     require(value.sizes().vec() == expected_shape && output.scalar_type() == kFloat16,
-        "row prefetch changed output shape or CUDA precision");
+            "row prefetch changed output shape or CUDA precision");
     for (std::size_t row = 0; row < ids.size(); ++row) {
         const auto& image = source.images[alias ? 0 : std::size_t(ids[row] / 11)];
         for (std::int64_t column = 0; column < RowImage::width; ++column) {
             const auto exact = image->decoded[(ids[row] % 11) * RowImage::width + column];
             const auto rounded = ggml_fp16_to_fp32(ggml_fp32_to_fp16(exact));
             require(value.data_ptr<float>()[row * RowImage::width + column] == rounded,
-                "row prefetch changed shard, duplicate, tail or row order");
+                    "row prefetch changed shard, duplicate, tail or row order");
         }
     }
 }
@@ -192,19 +199,22 @@ inline void shards(Device device, bool batched, bool alias) {
         same_rows(reader.collect(ids, shape, device), source, ids, shape, alias);
         for (std::size_t shard = 0; shard < source.images.size(); ++shard)
             source.images[shard]->expect({expected[shard].begin(), expected[shard].end()},
-                "multi-shard PLE read an extra, omitted or repeated row");
+                                         "multi-shard PLE read an extra, omitted or repeated row");
     }
     for (const auto& image : source.images)
         require((image->batches > 0) == batched, "PLE did not use the provider's batch capability");
     for (const std::int64_t invalid : {-1, rows, rows + 11}) {
         bool rejected = false;
-        try { reader.prefetch({invalid}, {1}, false); }
-        catch (const std::out_of_range&) { rejected = true; }
+        try {
+            reader.prefetch({invalid}, {1}, false);
+        } catch (const std::out_of_range&) {
+            rejected = true;
+        }
         require(rejected, "row prefetch accepted an invalid shard or partial-shard tail");
     }
     for (std::size_t shard = 0; shard < source.images.size(); ++shard)
         source.images[shard]->expect({expected[shard].begin(), expected[shard].end()},
-            "invalid PLE request reached the source");
+                                     "invalid PLE request reached the source");
 }
 
 inline void cancellation(Device device, bool batched) {
@@ -237,13 +247,13 @@ inline void stage_cache(Device device, bool batched) {
     weights::RowReader reader(shared);
     std::size_t pinned = 0;
     const auto growth = weights::RowReader::stage_growth(shared, {3}, device, &pinned);
-    require(growth == weights::RowReader::stage_growth(shared, {3}, device) &&
-        growth.front().first.is_cpu() && pinned > 0 && pinned < growth.front().second,
-        "GGUF row accounting includes pageable source bytes in the pinned subset");
+    require(growth == weights::RowReader::stage_growth(shared, {3}, device) && growth.front().first.is_cpu() &&
+                pinned > 0 && pinned < growth.front().second,
+            "GGUF row accounting includes pageable source bytes in the pinned subset");
     const auto host_before = tensor_host_bytes.load();
     auto stage = reader.stage({3}, device);
     require(tensor_host_bytes.load() == host_before + pinned,
-        "GGUF row accounting differs from the pinned stage allocation");
+            "GGUF row accounting differs from the pinned stage allocation");
     auto cpu_pinned = pinned;
     weights::RowReader::stage_growth(shared, {3}, Device(kCPU), &cpu_pinned);
     require(cpu_pinned == 0, "CPU GGUF row growth included pinned memory");
@@ -260,8 +270,7 @@ inline void stage_cache(Device device, bool batched) {
     }
     recording->complete();
     source.images[0]->expect({}, "row graph capture read source payloads");
-    for (const std::vector<std::int64_t> ids : {
-            std::vector<std::int64_t>{7, 1, 7}, {3, 10, 0}, {7, 1, 7}}) {
+    for (const std::vector<std::int64_t> ids : {std::vector<std::int64_t>{7, 1, 7}, {3, 10, 0}, {7, 1, 7}}) {
         stage->upload(ids, {3});
         window.run();
         same_rows(stage->output(), source, ids, {3});
@@ -274,7 +283,7 @@ inline void serial_and_failure(Device device, bool batched) {
     Source serial({11}, batched, false);
     weights::RowReader serial_reader(serial.reader_source());
     require(!serial_reader.prefetch({1, 2}, {2}, false),
-        "PLE scheduled concurrent reads for a provider with a shared seek cursor");
+            "PLE scheduled concurrent reads for a provider with a shared seek cursor");
     serial.images[0]->expect({}, "serial-only provider was read during prefetch");
     same_rows(serial_reader.collect({1, 2}, {2}, device), serial, {1, 2}, {2});
     serial.images[0]->expect({1, 2}, "serial-only provider did not serve the exact requested rows");
@@ -285,19 +294,20 @@ inline void serial_and_failure(Device device, bool batched) {
     source.images[0]->fail_next = true;
     require(reader.prefetch(ids, {3}, false), "failing PLE read was not submitted");
     bool rejected = false;
-    try { (void)reader.collect(ids, {3}, device); }
-    catch (const std::runtime_error& error) {
+    try {
+        (void)reader.collect(ids, {3}, device);
+    } catch (const std::runtime_error& error) {
         rejected = std::string(error.what()) == "row prefetch fixture read failure";
     }
     require(rejected && source.images[0]->failed_on_worker,
-        "PLE swallowed a provider exception or executed the read on the caller");
+            "PLE swallowed a provider exception or executed the read on the caller");
     require(reader.prefetch(ids, {3}, false), "PLE could not retry after a source failure");
     same_rows(reader.collect(ids, {3}, device), source, ids, {3});
     source.images[0]->expect({1, 7}, "PLE failure/retry repeated or omitted successful source reads");
 }
 
 class DenseSource final : public source::Source {
-public:
+  public:
     static constexpr std::int64_t width = 8, rows = 11;
     static constexpr std::size_t header = 20, row_bytes = width * 2;
     struct Image {
@@ -324,11 +334,13 @@ public:
             if (offset >= header) {
                 require(size == row_bytes && (offset - header) % row_bytes == 0, "dense fixture read a partial row");
                 worker = std::this_thread::get_id() != caller;
-                if (fail.exchange(false)) throw std::runtime_error("dense row fixture failure");
+                if (fail.exchange(false))
+                    throw std::runtime_error("dense row fixture failure");
                 if (probe_concurrency) {
                     const auto count = active.fetch_add(1) + 1;
                     auto maximum = maximum_active.load();
-                    while (maximum < count && !maximum_active.compare_exchange_weak(maximum, count)) {}
+                    while (maximum < count && !maximum_active.compare_exchange_weak(maximum, count)) {
+                    }
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
                     active.fetch_sub(1);
                 }
@@ -340,7 +352,8 @@ public:
         void expect(std::vector<std::int64_t> wanted) {
             std::lock_guard lock(mutex);
             auto actual = reads;
-            std::sort(actual.begin(), actual.end()); std::sort(wanted.begin(), wanted.end());
+            std::sort(actual.begin(), actual.end());
+            std::sort(wanted.begin(), wanted.end());
             require(actual == wanted, "dense row packet repeated or omitted a source row");
         }
     };
@@ -351,10 +364,12 @@ public:
         records.push_back({"dense", "BF16", "BF16", std::vector<std::int64_t>{rows, width}, image->bytes.size()});
     }
     const std::vector<std::filesystem::path>& source_paths() const noexcept override {
-        static const std::vector<std::filesystem::path> empty; return empty;
+        static const std::vector<std::filesystem::path> empty;
+        return empty;
     }
     const std::unordered_map<std::string, std::string>& metadata() const noexcept override {
-        static const std::unordered_map<std::string, std::string> empty; return empty;
+        static const std::unordered_map<std::string, std::string> empty;
+        return empty;
     }
     const std::vector<TensorMetadata>& tensors() const noexcept override { return records; }
     const TensorMetadata* find_tensor(std::string_view name) const noexcept override {
@@ -366,7 +381,8 @@ public:
     }
     TensorBatchReader tensor_batch_reader(std::string_view) const override {
         return [data = image](const auto& spans) {
-            for (const auto& span : spans) data->copy(span.offset, span.destination, span.size);
+            for (const auto& span : spans)
+                data->copy(span.offset, span.destination, span.size);
         };
     }
     TensorBatchReader mapped_tensor_batch_reader(std::string_view name) const override {
@@ -376,20 +392,23 @@ public:
         image->copy(offset, target, size);
     }
     const std::vector<std::string>& assets() const noexcept override {
-        static const std::vector<std::string> empty; return empty;
+        static const std::vector<std::string> empty;
+        return empty;
     }
     bool has_asset(std::string_view) const noexcept override { return false; }
-    std::vector<std::byte> read_asset(std::string_view) const override { throw std::out_of_range("dense fixture asset"); }
+    std::vector<std::byte> read_asset(std::string_view) const override {
+        throw std::out_of_range("dense fixture asset");
+    }
     std::shared_ptr<const weights::RowReader::Source> reader_source() const {
         return weights::RowReader::source({Tensor(weights::load_dense_rows(*this, "dense"))}, rows);
     }
 };
 
-inline void same_dense_rows(const Tensor& output, const DenseSource& source,
-        const std::vector<std::int64_t>& ids, const char* context = "collect") {
+inline void same_dense_rows(const Tensor& output, const DenseSource& source, const std::vector<std::int64_t>& ids,
+                            const char* context = "collect") {
     const auto actual = output.dense().to(kCPU).contiguous();
     require(actual.scalar_type() == kBFloat16 && actual.numel() == std::int64_t(ids.size()) * DenseSource::width,
-        "dense rows changed source precision or shape");
+            "dense rows changed source precision or shape");
     for (std::size_t i = 0; i < ids.size(); ++i) {
         const auto* found = static_cast<const std::byte*>(actual.data_ptr()) + i * DenseSource::row_bytes;
         const auto* expected = source.image->bytes.data() + DenseSource::header + ids[i] * DenseSource::row_bytes;
@@ -398,21 +417,23 @@ inline void same_dense_rows(const Tensor& output, const DenseSource& source,
             std::memcpy(&found_bits, found, sizeof(found_bits));
             std::memcpy(&expected_bits, expected, sizeof(expected_bits));
             throw std::runtime_error(std::string("dense row packet changed BF16 data context=") + context +
-                " row=" + std::to_string(i) + " source_id=" + std::to_string(ids[i]) +
-                " first_bits=" + std::to_string(found_bits) + " expected_bits=" + std::to_string(expected_bits));
+                                     " row=" + std::to_string(i) + " source_id=" + std::to_string(ids[i]) +
+                                     " first_bits=" + std::to_string(found_bits) +
+                                     " expected_bits=" + std::to_string(expected_bits));
         }
     }
 }
 
 inline void same_dense_packet(const DenseTensor& packet, const DenseSource& source,
-        const std::vector<std::int64_t>& ids) {
+                              const std::vector<std::int64_t>& ids) {
     require(packet.is_cpu() && packet.scalar_type() == kUInt8 && packet.dim() == 2 &&
-        packet.size(0) == std::int64_t(ids.size()) && packet.size(1) == DenseSource::row_bytes,
-        "fixed row reader changed its encoded byte-packet contract");
+                packet.size(0) == std::int64_t(ids.size()) && packet.size(1) == DenseSource::row_bytes,
+            "fixed row reader changed its encoded byte-packet contract");
     for (std::size_t i = 0; i < ids.size(); ++i)
         require(!std::memcmp(static_cast<const std::byte*>(packet.data_ptr()) + i * DenseSource::row_bytes,
-            source.image->bytes.data() + DenseSource::header + ids[i] * DenseSource::row_bytes,
-            DenseSource::row_bytes), "fixed row packet changed BF16 source bytes");
+                             source.image->bytes.data() + DenseSource::header + ids[i] * DenseSource::row_bytes,
+                             DenseSource::row_bytes),
+                "fixed row packet changed BF16 source bytes");
 }
 
 inline void dense_packets(Device device) {
@@ -422,31 +443,42 @@ inline void dense_packets(Device device) {
     std::size_t pinned = 0;
     const auto growth = weights::RowReader::stage_growth(shared, {3}, device, &pinned);
     require(growth.front().first.is_cpu() && pinned == 3 * DenseSource::row_bytes &&
-        growth.front().second == 2 * pinned,
-        "dense row accounting must separate the pageable reader packet from the pinned upload buffer");
+                growth.front().second == 2 * pinned,
+            "dense row accounting must separate the pageable reader packet from the pinned upload buffer");
     weights::RowPrefetchGroup group;
     const std::vector<std::int64_t> first{7, 1, 7}, second{3, 10, 0};
     require(reader.prefetch(first, {3}, false, &group) && reader.prefetch(first, {3}, false, &group) &&
-        group.submit() == 1, "dense prefetch did not reuse one pending group transaction");
+                group.submit() == 1,
+            "dense prefetch did not reuse one pending group transaction");
     same_dense_rows(reader.collect(first, {3}, device), source, first);
     require(source.image->worker, "parallel dense rows ran on the scheduler thread");
     source.image->expect({1, 7});
     require(reader.prefetch(first, {3}, false) && reader.prefetch(second, {3}, false),
-        "dense prefetch did not replace a submitted request");
+            "dense prefetch did not replace a submitted request");
     same_dense_rows(reader.collect(second, {3}, device), source, second);
-    { weights::RowReader cancelled(shared); require(cancelled.prefetch({9}, {1}, false), "dense cancellation did not submit"); }
+    {
+        weights::RowReader cancelled(shared);
+        require(cancelled.prefetch({9}, {1}, false), "dense cancellation did not submit");
+    }
     same_dense_rows(reader.collect({9}, {1}, device), source, {9});
     source.image->expect({0, 1, 3, 7, 9, 10});
     source.image->fail = true;
     require(reader.prefetch({2}, {1}, false), "failing dense prefetch did not submit");
     bool failed = false;
-    try { (void)reader.collect({2}, {1}, device); }
-    catch (const std::runtime_error& error) { failed = std::string(error.what()) == "dense row fixture failure"; }
+    try {
+        (void)reader.collect({2}, {1}, device);
+    } catch (const std::runtime_error& error) {
+        failed = std::string(error.what()) == "dense row fixture failure";
+    }
     require(failed && reader.prefetch({2}, {1}, false), "dense provider failure was swallowed or prevented retry");
     same_dense_rows(reader.collect({2}, {1}, device), source, {2});
     for (const auto ids : {std::vector<std::int64_t>{-1}, {DenseSource::rows}}) {
         bool rejected = false;
-        try { reader.prefetch(ids, {1}, false); } catch (const std::out_of_range&) { rejected = true; }
+        try {
+            reader.prefetch(ids, {1}, false);
+        } catch (const std::out_of_range&) {
+            rejected = true;
+        }
         require(rejected, "dense prefetch accepted an invalid row");
     }
     DenseSource serial(false);
@@ -457,8 +489,8 @@ inline void dense_packets(Device device) {
     // Independently owned readers can still share one serial table callback.
     // Exercise both public copy and relocation without relying on cache hits.
     const auto original = weights::load_dense_rows(serial, "dense");
-    const std::array<Tensor, 2> aliases{
-        Tensor(std::make_shared<weights::Rows>(*original)), Tensor(original->relocated(Device(kCPU)))};
+    const std::array<Tensor, 2> aliases{Tensor(std::make_shared<weights::Rows>(*original)),
+                                        Tensor(original->relocated(Device(kCPU)))};
     serial.image->probe_concurrency = true;
     int shift = 0;
     for (const auto& alias : aliases) {
@@ -469,16 +501,18 @@ inline void dense_packets(Device device) {
         const auto ready = begin.get_future().share();
         const auto first_id = std::int64_t(4 + shift), second_id = std::int64_t(5 + shift);
         auto a = std::async(std::launch::async, [&left, ready, first_id] {
-            ready.wait(); return left.collect({first_id}, {1});
+            ready.wait();
+            return left.collect({first_id}, {1});
         });
         auto b = std::async(std::launch::async, [&right, ready, second_id] {
-            ready.wait(); return right.collect({second_id}, {1});
+            ready.wait();
+            return right.collect({second_id}, {1});
         });
         begin.set_value();
         same_dense_packet(a.get(), serial, {first_id});
         same_dense_packet(b.get(), serial, {second_id});
         require(serial.image->maximum_active == 1,
-            "copied or relocated Rows let two readers overlap a serial source callback");
+                "copied or relocated Rows let two readers overlap a serial source callback");
         shift += 2;
     }
     DenseSource mapped(false, true);
@@ -490,15 +524,21 @@ inline void dense_packets(Device device) {
     const StreamHandle side(device.index, side_owner->get(), side_owner);
     std::shared_ptr<RowStage> stage;
     const auto host_before = tensor_host_bytes.load();
-    { StreamGuard selected(side); stage = reader.stage({3}, device); }
+    {
+        StreamGuard selected(side);
+        stage = reader.stage({3}, device);
+    }
     require(tensor_host_bytes.load() == host_before + pinned,
-        "dense row accounting differs from the pinned stage allocation");
+            "dense row accounting differs from the pinned stage allocation");
     stage->upload_graph(first, {3});
     stage->decode();
     same_dense_rows(stage->output(), source, first, "first cross-stream upload_graph");
     // Record a cross-stream dependency on the upload event, then replay it
     // after each new upload generation without moving the stage's output.
-    { StreamGuard selected(side); stage->upload(first, {3}); }
+    {
+        StreamGuard selected(side);
+        stage->upload(first, {3});
+    }
     auto copied = cuda::empty({3, DenseSource::width}, TensorOptions().device(device).dtype(kBFloat16));
     const auto address = stage->output().dense().data_ptr();
     DecodeWindow window(current_stream(device.index).stream());
@@ -507,12 +547,18 @@ inline void dense_packets(Device device) {
     while (recording->next()) {
         stage->decode();
         copied.copy_(stage->output().dense());
-        if (recording->finish()) { recording->pause(); recording->resume(); }
+        if (recording->finish()) {
+            recording->pause();
+            recording->resume();
+        }
     }
     recording->complete();
     for (const auto& ids : {first, second, first}) {
         require(reader.prefetch(ids, {3}, false), "dense Graph input did not prefetch");
-        { StreamGuard selected(side); stage->upload_graph(ids, {3}); }
+        {
+            StreamGuard selected(side);
+            stage->upload_graph(ids, {3});
+        }
         window.run();
         same_dense_rows(Tensor(copied), source, ids, "cross-stream Graph replay");
         require(stage->output().dense().data_ptr() == address, "dense Graph replay replaced its row storage");
@@ -520,8 +566,7 @@ inline void dense_packets(Device device) {
     source.image->expect({0, 1, 2, 3, 7, 9, 10});
 }
 
-template<class Source, class Check>
-void deferred_stage(Device device, Source& source, Check check) {
+template <class Source, class Check> void deferred_stage(Device device, Source& source, Check check) {
     weights::RowReader reader(source.reader_source());
     DecodeWindow window(current_stream(device.index).stream());
     window.prepare_pool();
@@ -533,13 +578,15 @@ void deferred_stage(Device device, Source& source, Check check) {
     auto recording = window.begin_capture();
     while (recording->next()) {
         stage->decode();
-        if (recording->finish()) { recording->pause(); recording->resume(); }
+        if (recording->finish()) {
+            recording->pause();
+            recording->resume();
+        }
     }
     recording->complete();
     window.run();
     check(stage->output(), previous);
-    for (const std::vector<std::int64_t> ids : {
-            std::vector<std::int64_t>{3, 10, 0}, {7, 1, 7}, {2, 9, 2}}) {
+    for (const std::vector<std::int64_t> ids : {std::vector<std::int64_t>{3, 10, 0}, {7, 1, 7}, {2, 9, 2}}) {
         reader.prefetch(ids, {3}, false);
         stage->upload_graph(ids, {3});
         check(stage->output(), previous);
@@ -552,9 +599,8 @@ void deferred_stage(Device device, Source& source, Check check) {
 
 inline void deferred_stages(Device device) {
     Source quantized({11}, true);
-    deferred_stage(device, quantized, [&](const Tensor& value, const auto& ids) {
-        same_rows(value, quantized, ids, {3});
-    });
+    deferred_stage(device, quantized,
+                   [&](const Tensor& value, const auto& ids) { same_rows(value, quantized, ids, {3}); });
     DenseSource dense(true);
     deferred_stage(device, dense, [&](const Tensor& value, const auto& ids) {
         same_dense_rows(value, dense, ids, "deferred dense row replay");
@@ -581,27 +627,33 @@ inline void failed_stage_retirement(Device device) {
     stage.reset();
     cudaGraph_t abandoned = nullptr;
     const auto ended = cudaStreamEndCapture(stream.stream(), &abandoned);
-    if (ended != cudaErrorStreamCaptureInvalidated) TYLOINFER_NATIVE_CUDA_CHECK(ended);
+    if (ended != cudaErrorStreamCaptureInvalidated)
+        TYLOINFER_NATIVE_CUDA_CHECK(ended);
     (void)cudaGetLastError();
-    if (abandoned) TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphDestroy(abandoned));
+    if (abandoned)
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphDestroy(abandoned));
     require(context->has_failed_retirements() && !output.expired() && tensor_host_bytes.load() == charged,
-        "GGUF stage released pinned or device storage before its Context could drain");
+            "GGUF stage released pinned or device storage before its Context could drain");
     const auto failure_message = [&] {
-        try { context->check_failure(); }
-        catch (const std::exception& error) { return std::string(error.what()); }
+        try {
+            context->check_failure();
+        } catch (const std::exception& error) {
+            return std::string(error.what());
+        }
         return std::string{};
     };
     const auto original = failure_message();
     require(original.find("cudaStreamSynchronize") != std::string::npos,
-        "GGUF stage did not preserve its stream synchronization error");
+            "GGUF stage did not preserve its stream synchronization error");
     bool reported = false;
-    try { context->drain_graph_retirements(); }
-    catch (const std::exception& error) {
+    try {
+        context->drain_graph_retirements();
+    } catch (const std::exception& error) {
         require(original == error.what(), "GGUF retirement changed the first CUDA error");
         reported = true;
     }
     require(reported && !context->has_failed_retirements() && output.expired() && tensor_host_bytes.load() == before,
-        "GGUF failed stage storage survived a confirmed Context drain");
+            "GGUF failed stage storage survived a confirmed Context drain");
     require(failure_message() == original, "GGUF retirement allowed new work on the failed CUDA Context");
 }
 

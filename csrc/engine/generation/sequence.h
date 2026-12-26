@@ -17,13 +17,25 @@ class Tensor;
 enum class StepState { waiting, advanced, complete };
 
 /** Report graph allocation, input readiness and synthetic startup boundaries. */
-enum class GraphPhase { admit, snapshot, prepare, ready, before_discovery, before_validation, before_recording, installed, warmup, target, settle };
+enum class GraphPhase {
+    admit,
+    snapshot,
+    prepare,
+    ready,
+    before_discovery,
+    before_validation,
+    before_recording,
+    installed,
+    warmup,
+    target,
+    settle
+};
 
 struct GraphRequest {
     // A constructor preserves the vector's ownership when GCC lowers co_yield.
     explicit GraphRequest(GraphPhase phase, bool* prepared = nullptr,
-            std::vector<std::pair<Device, std::size_t>> growth = {}, bool measured = false,
-            std::vector<std::pair<Device, std::size_t>> pinned_growth = {})
+                          std::vector<std::pair<Device, std::size_t>> growth = {}, bool measured = false,
+                          std::vector<std::pair<Device, std::size_t>> pinned_growth = {})
         : phase(phase), prepared(prepared), growth(std::move(growth)), measured(measured),
           pinned_growth(std::move(pinned_growth)) {}
 
@@ -123,18 +135,24 @@ template <class T> class StepSequence {
     StepSequence(StepSequence&& other) noexcept : handle_(std::exchange(other.handle_, {})) {}
     StepSequence& operator=(StepSequence&& other) noexcept {
         if (this != &other) {
-            if (handle_) handle_.destroy();
+            if (handle_)
+                handle_.destroy();
             handle_ = std::exchange(other.handle_, {});
         }
         return *this;
     }
-    ~StepSequence() { if (handle_) handle_.destroy(); }
+    ~StepSequence() {
+        if (handle_)
+            handle_.destroy();
+    }
     StepResult<T> next() {
-        if (!handle_ || handle_.done()) return {};
+        if (!handle_ || handle_.done())
+            return {};
         auto& promise = handle_.promise();
         promise.step = {};
         handle_.resume();
-        if (promise.error) std::rethrow_exception(promise.error);
+        if (promise.error)
+            std::rethrow_exception(promise.error);
         return std::move(promise.step);
     }
 
@@ -146,8 +164,10 @@ template <class T> class StepSequence {
 template <class T> T finish_steps(StepSequence<T> sequence) {
     std::optional<T> result;
     while (auto step = sequence.next())
-        if (step.workspace || step.graph || step.layer) throw std::logic_error("resource requests require an execution owner");
-        else if (step.value) result = std::move(step.value);
+        if (step.workspace || step.graph || step.layer)
+            throw std::logic_error("resource requests require an execution owner");
+        else if (step.value)
+            result = std::move(step.value);
     return std::move(result.value());
 }
 

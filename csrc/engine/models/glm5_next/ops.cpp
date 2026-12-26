@@ -44,34 +44,35 @@ DenseTensor feed_forward(const tyloi::models::Ffn& weights, const DenseTensor& x
     const auto hidden = moe.down.size(1), intermediate = moe.down.size(2);
     const auto limit = moe.swiglu_limit;
     auto source = x.reshape({-1, hidden}).to(::tyloi::kFloat16);
-    auto logits = ::tyloi::ops::project(source.to(::tyloi::kFloat32), moe.router).dense()
-        .to(::tyloi::kFloat32).contiguous();
+    auto logits =
+        ::tyloi::ops::project(source.to(::tyloi::kFloat32), moe.router).dense().to(::tyloi::kFloat32).contiguous();
     auto selected = ::tyloi::ops::topk(logits, moe.top_k, moe.routing, moe.router_bias);
     auto shared_output = dense_ffn(moe.shared, source);
     DenseTensor routed;
     {
         const auto activate = [&](const DenseTensor& left, const DenseTensor& right) {
             auto g = ::tyloi::cuda::clamp_max(right.defined() ? left : left.narrow(-1, 0, intermediate), limit);
-            auto u = ::tyloi::cuda::clamp(right.defined() ? right : left.narrow(-1, intermediate, intermediate), -limit, limit);
+            auto u = ::tyloi::cuda::clamp(right.defined() ? right : left.narrow(-1, intermediate, intermediate), -limit,
+                                          limit);
             return (g * ::tyloi::cuda::sigmoid(g)) * u;
         };
-        auto pairs = ::tyloi::ops::routed_activated_pairs(moe.gate_up, moe.down, selected.ids.dense(), source,
-            activate, 0, static_cast<int>(source.size(0)));
+        auto pairs = ::tyloi::ops::routed_activated_pairs(moe.gate_up, moe.down, selected.ids.dense(), source, activate,
+                                                          0, static_cast<int>(source.size(0)));
         if (!pairs.defined()) {
             // Existing expert-parallel and dense representations keep their
             // placement/collective semantics outside the image runtime.
             auto gate = ::tyloi::ops::project(source, moe.gate_up[0], selected.ids).dense();
-            auto up = moe.gate_up.size() == 2
-                ? ::tyloi::ops::project(source, moe.gate_up[1], selected.ids).dense() : DenseTensor{};
+            auto up = moe.gate_up.size() == 2 ? ::tyloi::ops::project(source, moe.gate_up[1], selected.ids).dense()
+                                              : DenseTensor{};
             auto activation = activate(gate, up);
-            gate = {}; up = {};
+            gate = {};
+            up = {};
             pairs = ::tyloi::ops::project(activation, moe.down, selected.ids).dense();
         }
-        auto reduced = ::tyloi::cuda::zeros({source.size(0), hidden},
-                                            source.options().dtype(::tyloi::kFloat32));
+        auto reduced = ::tyloi::cuda::zeros({source.size(0), hidden}, source.options().dtype(::tyloi::kFloat32));
         for (int64_t r = 0; r < moe.top_k; ++r)
-            reduced = reduced + pairs.select(1, r).to(::tyloi::kFloat32) *
-                                selected.weights.dense().select(1, r).unsqueeze(-1);
+            reduced = reduced +
+                      pairs.select(1, r).to(::tyloi::kFloat32) * selected.weights.dense().select(1, r).unsqueeze(-1);
         routed = reduced.to(pairs.scalar_type());
     }
     return (routed + shared_output).reshape(x.sizes());
@@ -84,31 +85,30 @@ struct LayerLoader : ::tyloi::weights::Loader {
     static Mhc mhc(Parameter function, Parameter base, Parameter scale) {
         return {std::move(function), std::move(base), std::move(scale)};
     }
-    static Parameter concat(const std::vector<Parameter> &parts) {
+    static Parameter concat(const std::vector<Parameter>& parts) {
         std::vector<DenseTensor> dense;
         dense.reserve(parts.size());
-        for (const auto& part : parts) dense.push_back(part.dense());
+        for (const auto& part : parts)
+            dense.push_back(part.dense());
         return std::make_shared<DenseTensor>(::tyloi::cuda::cat(dense, 0));
     }
-    static auto kda(KdaWeights weights, const Config &c) {
-        return std::make_unique<Kda>(std::move(weights), c.kda_heads, c.kda_width, c.kda_kernel,
-                                     c.lower_bound, c.eps);
+    static auto kda(KdaWeights weights, const Config& c) {
+        return std::make_unique<Kda>(std::move(weights), c.kda_heads, c.kda_width, c.kda_kernel, c.lower_bound, c.eps);
     }
-    static auto mla(MlaWeights weights, const Config &c) {
-        MlaConfig geometry{c.heads, c.nope, c.latent, c.value_width, c.index_heads, c.index_width,
-                           c.pool, c.budget, c.maximum, c.tail, c.eps};
+    static auto mla(MlaWeights weights, const Config& c) {
+        MlaConfig geometry{c.heads, c.nope,   c.latent,  c.value_width, c.index_heads, c.index_width,
+                           c.pool,  c.budget, c.maximum, c.tail,        c.eps};
         return std::make_unique<SparseMla>(std::move(weights), geometry);
     }
 };
 
-static DenseTensor execute(const Layer& layer, LayerState& activity,
-                      const DenseTensor &x, int64_t position, int64_t confirmed = 0) {
+static DenseTensor execute(const Layer& layer, LayerState& activity, const DenseTensor& x, int64_t position,
+                           int64_t confirmed = 0) {
     const auto& [config, attention_hc, ffn_hc, attention_norm, ffn_norm, ffn, kda, mla, device] = layer;
-    if (mla)
-        {
-            if (!(std::get<MlaState>(activity).position() == position))
-                throw std::runtime_error("GLM MLA/model cache positions diverged");
-        }
+    if (mla) {
+        if (!(std::get<MlaState>(activity).position() == position))
+            throw std::runtime_error("GLM MLA/model cache positions diverged");
+    }
     auto attention_mix = attention_hc.pre(x, config);
     auto normalized = rms_norm(attention_mix[2], attention_norm.dense(), config.eps);
     auto branch = kda ? kda->forward(std::get<KdaState>(activity), std::move(normalized), true, confirmed)
@@ -128,8 +128,7 @@ void load_layer(Layer& layer, const ::tyloi::weights::Loader& weights, const Con
     tyloi::models::glm5_next::load_layer_weights(layer, loader, config, index);
 }
 
-Model read(std::shared_ptr<const tyloi::ModelSource> source, std::string_view definition,
-           int64_t context) {
+Model read(std::shared_ptr<const tyloi::ModelSource> source, std::string_view definition, int64_t context) {
     ::tyloi::models::validate_model_source(*source);
     Model model;
     model.source = std::move(source);
@@ -139,9 +138,10 @@ Model read(std::shared_ptr<const tyloi::ModelSource> source, std::string_view de
     for (const auto& component : model.graph.components)
         if (component.kind != "text" && component.kind != "predictor")
             throw std::runtime_error("GLM5-Next CUDA does not support component: " + component.kind);
-    if (const auto* predictor = model.graph.component("predictor"); predictor &&
-        (predictor->tensor_root != "predictor" || predictor->implementation != "next_token_prediction"))
-        throw std::runtime_error("GLM5-Next CUDA requires a next_token_prediction predictor under the predictor tensor root");
+    if (const auto* predictor = model.graph.component("predictor");
+        predictor && (predictor->tensor_root != "predictor" || predictor->implementation != "next_token_prediction"))
+        throw std::runtime_error(
+            "GLM5-Next CUDA requires a next_token_prediction predictor under the predictor tensor root");
     tyloi::models::glm5_next::load_config(definition, model.config, model.metadata);
     if (!(model.config.layers == model.graph.topology.text_layers))
         throw std::runtime_error("model graph/config text-layer topology mismatch");
@@ -154,9 +154,8 @@ Model read(std::shared_ptr<const tyloi::ModelSource> source, std::string_view de
     return model;
 }
 
-void load(std::unique_ptr<tyloi::models::CausalModel>& owner,
-          std::shared_ptr<const tyloi::ModelSource> source, std::string_view definition,
-          const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource> source,
+          std::string_view definition, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
           const tyloi::models::LoadOptions& options) {
     if (!options.cpu_offload_layers.empty())
         throw std::invalid_argument("GLM5-Next does not support --cpu-offload-layers");
@@ -164,7 +163,8 @@ void load(std::unique_ptr<tyloi::models::CausalModel>& owner,
     auto& model = static_cast<Model&>(*owner);
     if (!weights.placement.target.is_cuda() || weights.placement.target.index < 0)
         throw std::invalid_argument("GLM5-Next requires a CUDA target");
-    if (placement.devices.empty()) placement.devices = {weights.placement.target.index};
+    if (placement.devices.empty())
+        placement.devices = {weights.placement.target.index};
     if (placement.primary_device() != weights.placement.target.index)
         throw std::invalid_argument("GLM5-Next weight and layer primary devices differ");
     if (options.expert_parallel && model.config.experts <= 0)
@@ -173,9 +173,8 @@ void load(std::unique_ptr<tyloi::models::CausalModel>& owner,
     load_components(model, weights, options.optional_components && options.native_predictor);
 }
 
-void load(Model& model, const ::tyloi::weights::Loader& weights,
-          LayerPlacementConfig& placement, int gpu_layers, bool load_layers,
-          bool load_input_output) {
+void load(Model& model, const ::tyloi::weights::Loader& weights, LayerPlacementConfig& placement, int gpu_layers,
+          bool load_layers, bool load_input_output) {
     tyloi::models::validate_native_placement(weights.placement.tensor, placement, gpu_layers);
     placement.prepare(model.config.layers);
     MfqCudaGuard guard(placement.primary_device());
@@ -183,33 +182,35 @@ void load(Model& model, const ::tyloi::weights::Loader& weights,
         const bool separate = !model.config.tied_embeddings && weights.has("model.output.weight");
         model.embed = weights.embedding("model.token_embedding.weight", separate);
         model.output_norm = weights.tensor("model.output_norm.weight");
-        model.lm_head = separate ? weights.weight("model.output.weight", TensorParallelAxis::Output)
-                                 : model.embed;
+        model.lm_head = separate ? weights.weight("model.output.weight", TensorParallelAxis::Output) : model.embed;
         if (load_layers) {
             model.layers.reserve(static_cast<size_t>(model.config.layers));
             for (int index = 0; index < model.config.layers; ++index) {
                 const auto progress = weights.track_layer(index, model.config.layers);
                 model.layers.emplace_back();
-                load_layer(model.layers.back(), weights.for_layer(::tyloi::Device(::tyloi::kCUDA, placement.device_for_layer(index))),
+                load_layer(model.layers.back(),
+                           weights.for_layer(::tyloi::Device(::tyloi::kCUDA, placement.device_for_layer(index))),
                            model.config, index);
             }
         }
     } else {
-        if (load_layers) throw std::invalid_argument("streamed model setup requires deferred blocks");
+        if (load_layers)
+            throw std::invalid_argument("streamed model setup requires deferred blocks");
         model.output_norm = weights.tensor("model.output_norm.weight");
     }
 }
 
 State::State(const Model& model)
-    : maximum_(model.config.maximum), kda_heads_(model.config.kda_heads),
-      kda_width_(model.config.kda_width), kda_kernel_(model.config.kda_kernel)
-{
+    : maximum_(model.config.maximum), kda_heads_(model.config.kda_heads), kda_width_(model.config.kda_width),
+      kda_kernel_(model.config.kda_kernel) {
     layers.reserve(model.layers.size());
     for (const auto& layer : model.layers) {
         devices.push_back(layer.device);
-        if (layer.kda) layers.emplace_back(std::in_place_type<KdaState>);
-        else layers.emplace_back(std::in_place_type<MlaState>, model.config.maximum,
-                                 model.config.latent, model.config.index_width);
+        if (layer.kda)
+            layers.emplace_back(std::in_place_type<KdaState>);
+        else
+            layers.emplace_back(std::in_place_type<MlaState>, model.config.maximum, model.config.latent,
+                                model.config.index_width);
     }
 }
 
@@ -226,7 +227,8 @@ void State::commit_speculative() {
     if (!(speculative_start >= 0))
         throw std::runtime_error("no speculative transaction");
     for (auto& layer : layers)
-        if (auto* kda = std::get_if<KdaState>(&layer)) kda->commit();
+        if (auto* kda = std::get_if<KdaState>(&layer))
+            kda->commit();
     speculative_start = -1;
     speculative_confirmed = 0;
 }
@@ -238,18 +240,20 @@ void State::restore_text_session_state(const TextSessionState&) {
     throw CudaSessionStateError("text session state is unsupported by this model");
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(
-        const tyloi::models::Input& input, const tyloi::models::ForwardOptions&) const {
+std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(const tyloi::models::Input& input,
+                                                                 const tyloi::models::ForwardOptions&) const {
     const auto [input_batch, tokens] = input.shape();
-    if (input.suffix || input.positions.defined() || input.cache_positions.defined() || input_batch != batch || input.confirmed < 0 ||
-        (input.confirmed > 0 && (input.confirmed >= tokens || batch != 1 || cache_pos <= 0)) ||
+    if (input.suffix || input.positions.defined() || input.cache_positions.defined() || input_batch != batch ||
+        input.confirmed < 0 || (input.confirmed > 0 && (input.confirmed >= tokens || batch != 1 || cache_pos <= 0)) ||
         batch <= 0 || tokens <= 0 || maximum_ <= 0 || cache_pos < 0 || cache_pos > maximum_ ||
-        tokens > maximum_ - cache_pos || speculative_start >= 0 ||
-        kda_heads_ <= 0 || kda_width_ <= 0 || kda_kernel_ <= 1)
+        tokens > maximum_ - cache_pos || speculative_start >= 0 || kda_heads_ <= 0 || kda_width_ <= 0 ||
+        kda_kernel_ <= 1)
         throw std::invalid_argument("invalid GLM Flash-Next ordinary state growth");
     if (tokens > std::numeric_limits<std::int64_t>::max() - (kda_kernel_ - 1))
         throw std::overflow_error("GLM KDA convolution length overflow");
-    struct Growth { std::size_t retained = 0, peak = 0; };
+    struct Growth {
+        std::size_t retained = 0, peak = 0;
+    };
     std::map<int, Growth> growth;
     const auto add = [](std::size_t& total, std::size_t value) {
         if (total > std::numeric_limits<std::size_t>::max() - value)
@@ -257,7 +261,8 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(
         total += value;
     };
     for (std::size_t i = 0; i < layers.size(); ++i) {
-        if (devices[i] < 0) throw std::invalid_argument("invalid GLM state device");
+        if (devices[i] < 0)
+            throw std::invalid_argument("invalid GLM state device");
         const tyloi::Device device(tyloi::kCUDA, devices[i]);
         std::size_t retained = 0, temporary = 0;
         if (const auto* kda = std::get_if<KdaState>(&layers[i])) {
@@ -266,22 +271,31 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(
             const std::array<int64_t, 5> conv{batch, kda_kernel_ - 1, 3, kda_heads_, kda_width_};
             const std::array<int64_t, 4> recurrent{batch, kda_heads_, kda_width_, kda_width_};
             const auto conv_bytes = tyloi::make_contiguous_view(nullptr, conv, tyloi::kFloat32, device).nbytes();
-            const auto recurrent_bytes = tyloi::make_contiguous_view(nullptr, recurrent, tyloi::kFloat32, device).nbytes();
+            const auto recurrent_bytes =
+                tyloi::make_contiguous_view(nullptr, recurrent, tyloi::kFloat32, device).nbytes();
             if (input.confirmed > 0) {
                 if (!kda->conv.defined() || !kda->recurrent.defined())
                     throw std::invalid_argument("GLM KDA verification requires existing state");
-                const std::array<int64_t, 5> prefix{batch, kda_kernel_ - 1 + input.confirmed, 3, kda_heads_, kda_width_};
-                const std::array<int64_t, 5> suffix{batch, kda_kernel_ - 1 + tokens - input.confirmed, 3, kda_heads_, kda_width_};
+                const std::array<int64_t, 5> prefix{batch, kda_kernel_ - 1 + input.confirmed, 3, kda_heads_,
+                                                    kda_width_};
+                const std::array<int64_t, 5> suffix{batch, kda_kernel_ - 1 + tokens - input.confirmed, 3, kda_heads_,
+                                                    kda_width_};
                 add(retained, tyloi::make_contiguous_view(nullptr, prefix, tyloi::kFloat32, device).nbytes());
                 add(retained, tyloi::make_contiguous_view(nullptr, suffix, tyloi::kFloat32, device).nbytes());
                 add(retained, recurrent_bytes);
                 add(retained, recurrent_bytes);
             } else {
                 const std::array<int64_t, 5> joined{batch, kda_kernel_ - 1 + tokens, 3, kda_heads_, kda_width_};
-                const auto joined_bytes = tyloi::make_contiguous_view(nullptr, joined, tyloi::kFloat32, device).nbytes();
-                if (batch == 1) add(retained, joined_bytes);
-                else { add(temporary, joined_bytes); add(retained, conv_bytes); }
-                if (!kda->conv.defined()) add(temporary, conv_bytes);
+                const auto joined_bytes =
+                    tyloi::make_contiguous_view(nullptr, joined, tyloi::kFloat32, device).nbytes();
+                if (batch == 1)
+                    add(retained, joined_bytes);
+                else {
+                    add(temporary, joined_bytes);
+                    add(retained, conv_bytes);
+                }
+                if (!kda->conv.defined())
+                    add(temporary, conv_bytes);
                 add(retained, recurrent_bytes);
             }
         } else {
@@ -306,13 +320,20 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(
 
 std::vector<::tyloi::Tensor> State::storage() const {
     std::vector<::tyloi::Tensor> result;
-    const auto add = [&](const ::tyloi::Tensor& value) { if (value.defined()) result.emplace_back(value); };
+    const auto add = [&](const ::tyloi::Tensor& value) {
+        if (value.defined())
+            result.emplace_back(value);
+    };
     for (const auto& layer : layers) {
         if (const auto* kda = std::get_if<KdaState>(&layer)) {
-            add(kda->conv); add(kda->recurrent); add(kda->rollback_conv); add(kda->rollback_recurrent);
+            add(kda->conv);
+            add(kda->recurrent);
+            add(kda->rollback_conv);
+            add(kda->rollback_recurrent);
         } else {
             const auto& mla = std::get<MlaState>(layer);
-            add(mla.latent.storage()); add(mla.index.storage());
+            add(mla.latent.storage());
+            add(mla.index.storage());
         }
     }
     return result;
@@ -324,8 +345,10 @@ void State::rollback_speculative(std::int64_t accepted) {
     const auto keep = speculative_start + speculative_confirmed + accepted;
     for (std::size_t i = 0; i < layers.size(); ++i) {
         MfqCudaGuard guard(devices[i]);
-        if (auto* kda = std::get_if<KdaState>(&layers[i])) kda->rollback();
-        else std::get<MlaState>(layers[i]).truncate(keep);
+        if (auto* kda = std::get_if<KdaState>(&layers[i]))
+            kda->rollback();
+        else
+            std::get<MlaState>(layers[i]).truncate(keep);
     }
     cache_pos = keep;
     speculative_start = -1;
@@ -334,24 +357,28 @@ void State::rollback_speculative(std::int64_t accepted) {
 
 tyloi::models::Info Model::info() const { return tyloi::models::model_info(metadata); }
 MfqModelCapabilities Model::capabilities() const {
-    return {graph.architecture, graph.has_component("text"), false, false,
-        false, false, false, bool(mtp), "model"};
+    return {graph.architecture, graph.has_component("text"), false, false, false, false, false, bool(mtp), "model"};
 }
 tyloi::engine::Metrics Model::metrics() const {
     const bool mtp_declared = graph.has_component("predictor");
-    return {{"kv_memory_supported", 0.0}, {"kv_quantization_supported", 0.0},
-        {"kv_quantization_bits", 0.0}, {"vision_declared", double(graph.has_component("vision"))},
-        {"vision_supported", 0.0}, {"vision_available", 0.0},
-        {"mtp_declared", double(mtp_declared)}, {"mtp_supported", double(mtp_declared)},
-        {"mtp_available", double(bool(mtp))}};
+    return {{"kv_memory_supported", 0.0},
+            {"kv_quantization_supported", 0.0},
+            {"kv_quantization_bits", 0.0},
+            {"vision_declared", double(graph.has_component("vision"))},
+            {"vision_supported", 0.0},
+            {"vision_available", 0.0},
+            {"mtp_declared", double(mtp_declared)},
+            {"mtp_supported", double(mtp_declared)},
+            {"mtp_available", double(bool(mtp))}};
 }
 std::unique_ptr<tyloi::models::State> Model::make_state() const {
     auto state = std::make_unique<State>(*this);
-    if (mtp) state->predictor = mtp->make_state();
+    if (mtp)
+        state->predictor = mtp->make_state();
     return state;
 }
-tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(
-        const std::vector<std::int64_t>&, const MfqMultimodalInput&, tyloi::models::State&) const {
+tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(const std::vector<std::int64_t>&, const MfqMultimodalInput&,
+                                                            tyloi::models::State&) const {
     throw std::invalid_argument("model has no multimodal component");
 }
 
@@ -359,13 +386,14 @@ tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(
     auto ids = input_ids.dense();
     if (!(ids.dim() == 1 || ids.dim() == 2))
         throw std::runtime_error("token IDs must have shape [tokens] or [batch,tokens]");
-    if (ids.dim() == 1) ids = ids.unsqueeze(0);
+    if (ids.dim() == 1)
+        ids = ids.unsqueeze(0);
     if (!(ids.size(0) > 0 && ids.size(1) > 0))
         throw std::runtime_error("token IDs must not be empty");
-    auto normalized = tyloi::ops::contiguous(tyloi::ops::copy(tyloi::ops::cast(ids, tyloi::kInt64), tyloi::Device(tyloi::kCUDA, primary)));
-    return tyloi::ops::measure("model.embed", normalized.device(), [&] {
-        return tyloi::ops::embedding(normalized, embed);
-    });
+    auto normalized = tyloi::ops::contiguous(
+        tyloi::ops::copy(tyloi::ops::cast(ids, tyloi::kInt64), tyloi::Device(tyloi::kCUDA, primary)));
+    return tyloi::ops::measure("model.embed", normalized.device(),
+                               [&] { return tyloi::ops::embedding(normalized, embed); });
 }
 ::tyloi::Tensor Model::normalize(const ::tyloi::Tensor& hidden, std::int64_t, std::int64_t) const {
     return rms_norm(hidden.dense().mean(2), output_norm.dense(), metadata.rms_norm_eps);
@@ -376,9 +404,7 @@ tyloi::StepSequence<tyloi::models::Prepared> Model::prepare(
 }
 
 bool supports_speculation(const Model& model) noexcept { return !model.layers.empty(); }
-bool Model::supports_speculation() const noexcept {
-    return glm5_next::supports_speculation(*this);
-}
+bool Model::supports_speculation() const noexcept { return glm5_next::supports_speculation(*this); }
 
 ::tyloi::Tensor Model::forward(tyloi::models::Input input, tyloi::models::State& state_value,
                                const tyloi::models::ForwardOptions& mode) const {
@@ -389,57 +415,66 @@ bool Model::supports_speculation() const noexcept {
     auto ids = input.ids.dense();
     if (!(ids.dim() == 1 || ids.dim() == 2))
         throw std::runtime_error("token IDs must have shape [tokens] or [batch,tokens]");
-    if (ids.dim() == 1) ids = ids.unsqueeze(0);
+    if (ids.dim() == 1)
+        ids = ids.unsqueeze(0);
     if (!(ids.size(0) > 0 && ids.size(1) > 0))
         throw std::runtime_error("token IDs must not be empty");
-    ids = tyloi::ops::contiguous(tyloi::ops::copy(tyloi::ops::cast(ids, tyloi::kInt64), tyloi::Device(tyloi::kCUDA, mode.primary))).dense();
+    ids = tyloi::ops::contiguous(
+              tyloi::ops::copy(tyloi::ops::cast(ids, tyloi::kInt64), tyloi::Device(tyloi::kCUDA, mode.primary)))
+              .dense();
     auto embeddings = input.embeddings.defined() ? input.embeddings.dense() : embedding(ids, mode.primary).dense();
     const auto B = ids.size(0), T = ids.size(1);
-    if (!(embeddings.dim() == 3 && embeddings.size(0) == B &&
-        embeddings.size(1) == T && embeddings.size(2) == metadata.hidden_size))
+    if (!(embeddings.dim() == 3 && embeddings.size(0) == B && embeddings.size(1) == T &&
+          embeddings.size(2) == metadata.hidden_size))
         throw std::runtime_error("inputs_embeds shape must match [batch,tokens,hidden_size]");
-    if (!(T > 0 && state.cache_pos + T <= metadata.max_position_embeddings &&
-        !input.positions.defined() && !input.cache_positions.defined()))
+    if (!(T > 0 && state.cache_pos + T <= metadata.max_position_embeddings && !input.positions.defined() &&
+          !input.cache_positions.defined()))
         throw std::runtime_error("GLM Flash-Next currently requires contiguous causal cache positions");
     if (!(state.speculative_start < 0))
         throw std::runtime_error("commit or roll back the pending speculative pass before forwarding");
     if (!(input.confirmed >= 0 &&
-        (input.confirmed == 0 || (input.confirmed < T && B == 1 && state.cache_pos > 0 && supports_speculation()))))
+          (input.confirmed == 0 || (input.confirmed < T && B == 1 && state.cache_pos > 0 && supports_speculation()))))
         throw std::runtime_error("unsupported speculative backbone geometry");
     if (input.confirmed > 0) {
         state.speculative_start = state.cache_pos;
         state.speculative_confirmed = input.confirmed;
     }
-    if (state.cache_pos == 0) state.reset(B);
-    auto hidden = tyloi::ops::copy(embeddings, tyloi::Device(tyloi::kCUDA, mode.primary)).dense().contiguous()
-        .to(::tyloi::kFloat16).unsqueeze(2).expand({B, T, config.streams, config.hidden}).contiguous();
+    if (state.cache_pos == 0)
+        state.reset(B);
+    auto hidden = tyloi::ops::copy(embeddings, tyloi::Device(tyloi::kCUDA, mode.primary))
+                      .dense()
+                      .contiguous()
+                      .to(::tyloi::kFloat16)
+                      .unsqueeze(2)
+                      .expand({B, T, config.streams, config.hidden})
+                      .contiguous();
     const auto trace = [&](const DenseTensor& value) {
-        if (input.trace) input.trace->push_back(tyloi::ops::clone(tyloi::ops::cast(
-            tyloi::ops::copy(value, tyloi::Device(tyloi::kCUDA, mode.primary)), tyloi::kFloat32)));
+        if (input.trace)
+            input.trace->push_back(tyloi::ops::clone(
+                tyloi::ops::cast(tyloi::ops::copy(value, tyloi::Device(tyloi::kCUDA, mode.primary)), tyloi::kFloat32)));
     };
     trace(hidden);
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& layer = layers[i];
         MfqCudaGuard layer_guard(layer.device);
-        hidden = execute(layer, state.layers[i],
-                         tyloi::ops::copy(hidden, tyloi::Device(tyloi::kCUDA, layer.device)).dense(),
-                         state.cache_pos, input.confirmed);
+        hidden =
+            execute(layer, state.layers[i], tyloi::ops::copy(hidden, tyloi::Device(tyloi::kCUDA, layer.device)).dense(),
+                    state.cache_pos, input.confirmed);
         trace(hidden);
     }
     state.cache_pos += T;
     hidden = tyloi::ops::copy(hidden, tyloi::Device(tyloi::kCUDA, mode.primary)).dense();
     auto finalized = normalize(hidden, B, T);
-    if (input.raw_hidden) *input.raw_hidden = finalized;
+    if (input.raw_hidden)
+        *input.raw_hidden = finalized;
     return finalized;
 }
 
-Mtp::Mtp(::tyloi::Tensor embedding, int primary)
-    : embedding_(std::move(embedding)), primary_(primary) {}
+Mtp::Mtp(::tyloi::Tensor embedding, int primary) : embedding_(std::move(embedding)), primary_(primary) {}
 Mtp::~Mtp() = default;
 Mtp::Mtp(Mtp&&) noexcept = default;
 
-bool Mtp::load_weights(const ::tyloi::weights::Loader& weights,
-                       const tyloi::models::glm5_next::Config &main) {
+bool Mtp::load_weights(const ::tyloi::weights::Loader& weights, const tyloi::models::glm5_next::Config& main) {
     LayerLoader loader{weights};
     loader.role = "glm5_next";
     return tyloi::models::glm5_next::load_predictor(*this, loader, main);
@@ -449,21 +484,19 @@ void Mtp::reset(tyloi::models::MtpState& value, int64_t next_batch) const {
     auto& state = this->state<PredictorState>(value);
     if (!(next_batch > 0))
         throw std::runtime_error("GLM5-Next MTP batch must be positive");
-    for (auto &layer : state.states)
+    for (auto& layer : state.states)
         layer.reset();
     std::fill(state.lengths.begin(), state.lengths.end(), 0);
     state.batch = next_batch;
 }
 
-std::pair<DenseTensor, DenseTensor> Mtp::evaluate(tyloi::models::MtpState& value,
-                                       const DenseTensor &hidden,
-                                       const DenseTensor &ids, int64_t depth, bool cache,
-                                       const DenseTensor &supplied_positions,
-                                       const DenseTensor &supplied_embeddings) const {
+std::pair<DenseTensor, DenseTensor> Mtp::evaluate(tyloi::models::MtpState& value, const DenseTensor& hidden,
+                                                  const DenseTensor& ids, int64_t depth, bool cache,
+                                                  const DenseTensor& supplied_positions,
+                                                  const DenseTensor& supplied_embeddings) const {
     auto& state = this->state<PredictorState>(value);
-    if (!(ids.dim() == 2 && ids.size(0) > 0 && ids.size(1) > 0 &&
-                          hidden.dim() == 3 && hidden.size(0) == ids.size(0) &&
-                          hidden.size(1) == ids.size(1) && hidden.size(2) == hidden_norm.numel()))
+    if (!(ids.dim() == 2 && ids.size(0) > 0 && ids.size(1) > 0 && hidden.dim() == 3 && hidden.size(0) == ids.size(0) &&
+          hidden.size(1) == ids.size(1) && hidden.size(2) == hidden_norm.numel()))
         throw std::runtime_error("GLM5-Next MTP input geometry mismatch");
     const auto b = ids.size(0), t = ids.size(1);
     auto dtype = ::tyloi::kFloat16;
@@ -480,23 +513,21 @@ std::pair<DenseTensor, DenseTensor> Mtp::evaluate(tyloi::models::MtpState& value
     auto embeds = supplied_embeddings;
     if (!embeds.defined()) {
         const auto device = ::tyloi::Device(::tyloi::kCUDA, primary_);
-        auto normalized = ::tyloi::ops::contiguous(::tyloi::ops::copy(::tyloi::ops::cast(ids, ::tyloi::kInt64), device));
+        auto normalized =
+            ::tyloi::ops::contiguous(::tyloi::ops::copy(::tyloi::ops::cast(ids, ::tyloi::kInt64), device));
         embeds = ::tyloi::ops::measure("model.embed", device, [&] {
-            return ::tyloi::ops::embedding(normalized, embedding_);
-        }).dense();
+                     return ::tyloi::ops::embedding(normalized, embedding_);
+                 }).dense();
     }
-    if (!(embeds.sizes().vec() ==
-                          std::vector<int64_t>({b, t, config.hidden})))
+    if (!(embeds.sizes().vec() == std::vector<int64_t>({b, t, config.hidden})))
         throw std::runtime_error("GLM5-Next MTP embedding shape mismatch");
     DenseTensor pos;
     {
         auto current = supplied_positions.defined()
                            ? supplied_positions
-                           : ::tyloi::cuda::arange(start, start + t,
-                                        ids.options().dtype(::tyloi::kInt32));
-        if (!((current.dim() == 1 || current.dim() == 2) &&
-                              current.size(-1) == t &&
-                              (current.dim() == 1 || current.size(0) == b)))
+                           : ::tyloi::cuda::arange(start, start + t, ids.options().dtype(::tyloi::kInt32));
+        if (!((current.dim() == 1 || current.dim() == 2) && current.size(-1) == t &&
+              (current.dim() == 1 || current.size(0) == b)))
             throw std::runtime_error("GLM MTP positions require [T] or [B,T]");
         current = current.to(::tyloi::kInt32);
         pos = std::move(current);
@@ -517,7 +548,7 @@ std::pair<DenseTensor, DenseTensor> Mtp::evaluate(tyloi::models::MtpState& value
     }
     DenseTensor multi;
     {
-        auto &block = layers[layer];
+        auto& block = layers[layer];
         dtype = x.scalar_type() == ::tyloi::kFloat32 ? ::tyloi::kFloat32 : ::tyloi::kFloat16;
         auto normalized = rms_norm(x, block.attention_norm.dense(), config.eps);
         auto branch = block.attention->forward(state.states[layer], normalized, cache);
@@ -536,14 +567,12 @@ std::pair<DenseTensor, DenseTensor> Mtp::evaluate(tyloi::models::MtpState& value
     return {std::move(result), std::move(multi)};
 }
 
-tyloi::models::MtpStep Mtp::step(tyloi::models::MtpState& value,
-                                  const ::tyloi::Tensor& hidden, const ::tyloi::Tensor& ids,
-                                  const ::tyloi::Tensor& positions,
-                                  const tyloi::models::ForwardOptions&) const {
+tyloi::models::MtpStep Mtp::step(tyloi::models::MtpState& value, const ::tyloi::Tensor& hidden,
+                                 const ::tyloi::Tensor& ids, const ::tyloi::Tensor& positions,
+                                 const tyloi::models::ForwardOptions&) const {
     if (positions.defined())
         throw std::runtime_error("this CUDA MTP predictor does not accept explicit positions");
-    auto result = evaluate(value, hidden.dense(),
-                           ids.dense());
+    auto result = evaluate(value, hidden.dense(), ids.dense());
     return {std::make_shared<DenseTensor>(std::move(result.first)),
             std::make_shared<DenseTensor>(std::move(result.second))};
 }

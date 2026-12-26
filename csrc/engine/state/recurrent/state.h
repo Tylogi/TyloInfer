@@ -14,14 +14,12 @@ struct RecurrentView {
 };
 
 class Recurrent {
-public:
+  public:
     struct State {
         ::tyloi::Tensor convolution, recurrent;
         bool transposed = true;
 
-        bool defined() const noexcept {
-            return convolution.defined() && recurrent.defined();
-        }
+        bool defined() const noexcept { return convolution.defined() && recurrent.defined(); }
     };
 
     struct Checkpoint {
@@ -59,7 +57,7 @@ public:
     void abort();
     void commit() noexcept;
 
-private:
+  private:
     void copy(const State& source);
 
     State state_, saved_;

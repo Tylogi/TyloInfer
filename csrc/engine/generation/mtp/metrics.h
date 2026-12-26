@@ -10,7 +10,6 @@
 
 namespace tyloi::engine::mtp {
 
-
 struct GenerationStats {
     bool available = false;
     bool used = false;
@@ -32,8 +31,6 @@ struct GenerationStats {
     double rollback_ms = 0;
 };
 
-void append_generation_metrics(
-    std::vector<std::pair<std::string, double>>& metrics,
-    const GenerationStats& stats);
+void append_generation_metrics(std::vector<std::pair<std::string, double>>& metrics, const GenerationStats& stats);
 
 } // namespace tyloi::engine::mtp

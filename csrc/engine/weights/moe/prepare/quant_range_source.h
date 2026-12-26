@@ -13,14 +13,16 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi { class MfeTensor; }
+namespace tyloi {
+class MfeTensor;
+}
 
 // Shared source for GPU cache misses and CPU cold expert leases.
 // Only one prototype per format cohort is read at registration. Its codebook
 // is shared by all experts; fields are released after arena registration.
 class MoePinnedExpertArena;
 class MoeQuantRangeSource : public tyloi::weights::MfqExpertImageSource {
-public:
+  public:
     explicit MoeQuantRangeSource(std::shared_ptr<tyloi::MfeQuantExpertStore> store);
     const std::shared_ptr<::tyloi::MfeTensor>& metadata() const override { return metadata_; }
     const tyloi::MfeQuantExpertStore& store() const { return *store_; }
@@ -38,19 +40,22 @@ public:
     tyloi::MfeQuantExpertStore::PlannedRead plan_image(const Read& entry) const;
     enum class FieldRead { demand, scan, temporary };
     void copy_expert_fields(int expert, const std::vector<::tyloi::DenseTensor>& targets,
-        FieldRead use = FieldRead::demand) const;
+                            FieldRead use = FieldRead::demand) const;
     bool copy_nvq_expert_fields(const std::vector<int>& experts,
-        const std::array<::tyloi::DenseTensor,4>& targets) const;
-    MixedMoePool decode_expert(int expert,const tyloi::MfeQuantExpert& encoded) const;
-    void mark_preload_complete(bool assert_resident) { disk_sealed_.store(assert_resident); preloaded_.store(true); }
+                                const std::array<::tyloi::DenseTensor, 4>& targets) const;
+    MixedMoePool decode_expert(int expert, const tyloi::MfeQuantExpert& encoded) const;
+    void mark_preload_complete(bool assert_resident) {
+        disk_sealed_.store(assert_resident);
+        preloaded_.store(true);
+    }
     bool expert_disk_sealed() const { return disk_sealed_.load(); }
-    void bind_host_cache(std::shared_ptr<MoeHostExpertCache> cache,int source_id);
-    void bind_pinned_arena(std::shared_ptr<MoePinnedExpertArena> arena) {pinned_arena_=std::move(arena);}
-    MoeHostExpertCache::Lease acquire_expert(int expert,bool touch=true) const;
-    bool demote_expert(int expert,const MoeHostExpertCache::Load& copy);
-    void mark_gpu_resident(int expert,bool resident);
+    void bind_host_cache(std::shared_ptr<MoeHostExpertCache> cache, int source_id);
+    void bind_pinned_arena(std::shared_ptr<MoePinnedExpertArena> arena) { pinned_arena_ = std::move(arena); }
+    MoeHostExpertCache::Lease acquire_expert(int expert, bool touch = true) const;
+    bool demote_expert(int expert, const MoeHostExpertCache::Load& copy);
+    void mark_gpu_resident(int expert, bool resident);
     // Cache transactions already publish/remove the corresponding RAM entry.
-    void publish_gpu_resident(int expert,bool resident) noexcept { gpu_resident_[expert].store(resident); }
+    void publish_gpu_resident(int expert, bool resident) noexcept { gpu_resident_[expert].store(resident); }
     bool gpu_resident(int expert) const;
     std::size_t expert_field_bytes(int expert) const;
     const std::shared_ptr<MoeHostExpertCache>& host_cache() const { return host_cache_; }
@@ -68,11 +73,12 @@ public:
     std::uint64_t direct_field_reads() const { return direct_field_reads_.load(); }
     std::uint64_t bulk_field_reads() const { return bulk_field_reads_.load(); }
     // Per-format totals: reads, source bytes, encoded read ns, materialization ns.
-    using FormatIoStats=std::array<std::array<std::uint64_t,4>,18>;
+    using FormatIoStats = std::array<std::array<std::uint64_t, 4>, 18>;
     FormatIoStats format_io_stats() const;
-private:
-    void record_format_io(int format,std::uint64_t bytes,std::uint64_t encoded_ns,
-                          std::uint64_t materialize_ns,std::uint64_t reads=1) const;
+
+  private:
+    void record_format_io(int format, std::uint64_t bytes, std::uint64_t encoded_ns, std::uint64_t materialize_ns,
+                          std::uint64_t reads = 1) const;
     MixedMoePool read_expert_canonical(int expert) const;
     std::shared_ptr<tyloi::MfeQuantExpertStore> store_;
     std::shared_ptr<::tyloi::MfeTensor> metadata_;
@@ -81,10 +87,10 @@ private:
     std::vector<tyloi::weights::MfqExpertImageLayout> image_layouts_;
     std::vector<std::size_t> arena_bytes_;
     std::shared_ptr<MoePinnedExpertArena> pinned_arena_;
-    bool dense_groups_=false;
-    bool profile_ssd_=false;
+    bool dense_groups_ = false;
+    bool profile_ssd_ = false;
     std::shared_ptr<MoeHostExpertCache> host_cache_;
-    int source_id_=-1;
+    int source_id_ = -1;
     std::unique_ptr<std::atomic_bool[]> gpu_resident_;
     mutable std::atomic<std::uint64_t> cpu_projections_{0};
     mutable std::atomic<std::uint64_t> materializations_{0};
@@ -94,9 +100,9 @@ private:
     std::atomic_bool preloaded_{false};
     mutable std::atomic<std::uint64_t> disk_reads_after_preload_{0};
     mutable std::atomic<std::uint64_t> disk_bytes_after_preload_{0};
-    mutable std::atomic<std::uint64_t> encoded_ns_{0},materialize_ns_{0};
-    mutable std::atomic<std::uint64_t> nint_materialize_ns_{0},nvq_materialize_ns_{0};
+    mutable std::atomic<std::uint64_t> encoded_ns_{0}, materialize_ns_{0};
+    mutable std::atomic<std::uint64_t> nint_materialize_ns_{0}, nvq_materialize_ns_{0};
     mutable std::atomic<std::uint64_t> direct_field_reads_{0};
     mutable std::atomic<std::uint64_t> bulk_field_reads_{0};
-    mutable std::array<std::array<std::atomic<std::uint64_t>,4>,18> format_io_{};
+    mutable std::array<std::array<std::atomic<std::uint64_t>, 4>, 18> format_io_{};
 };

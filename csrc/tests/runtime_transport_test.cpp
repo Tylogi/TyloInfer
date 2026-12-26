@@ -30,16 +30,15 @@ using namespace tyloi::engine;
 using namespace std::chrono_literals;
 
 std::string base64(const void* data, std::size_t size) {
-    static constexpr char alphabet[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     std::string result;
     result.reserve((size + 2) / 3 * 4);
     for (std::size_t offset = 0; offset < size; offset += 3) {
         const auto remaining = size - offset;
         const std::uint32_t value = (std::uint32_t(bytes[offset]) << 16) |
-            (remaining > 1 ? std::uint32_t(bytes[offset + 1]) << 8 : 0) |
-            (remaining > 2 ? bytes[offset + 2] : 0);
+                                    (remaining > 1 ? std::uint32_t(bytes[offset + 1]) << 8 : 0) |
+                                    (remaining > 2 ? bytes[offset + 2] : 0);
         result.push_back(alphabet[(value >> 18) & 63]);
         result.push_back(alphabet[(value >> 12) & 63]);
         result.push_back(remaining > 1 ? alphabet[(value >> 6) & 63] : '=');
@@ -50,50 +49,60 @@ std::string base64(const void* data, std::size_t size) {
 
 template <typename Value>
 json tensor(const char* dtype, std::vector<std::int64_t> shape, const std::vector<Value>& values) {
-    return {{"dtype", dtype}, {"shape", std::move(shape)},
-        {"data_base64", base64(values.data(), values.size() * sizeof(Value))}};
+    return {{"dtype", dtype},
+            {"shape", std::move(shape)},
+            {"data_base64", base64(values.data(), values.size() * sizeof(Value))}};
 }
 
 json grid_media(std::optional<std::vector<std::string>> cached, bool image = true) {
-    const std::vector<std::int32_t> grid = image
-        ? std::vector<std::int32_t>{1, 1, 1, 2, 1, 1, 1, 1, 2}
-        : std::vector<std::int32_t>{2, 1, 1, 1, 1, 2};
-    const std::vector<std::int32_t> types = image
-        ? std::vector<std::int32_t>{1, 2, 2}
-        : std::vector<std::int32_t>{2, 2};
+    const std::vector<std::int32_t> grid =
+        image ? std::vector<std::int32_t>{1, 1, 1, 2, 1, 1, 1, 1, 2} : std::vector<std::int32_t>{2, 1, 1, 1, 1, 2};
+    const std::vector<std::int32_t> types =
+        image ? std::vector<std::int32_t>{1, 2, 2} : std::vector<std::int32_t>{2, 2};
     std::size_t rows = image ? 1 : 0;
-    if (!cached) rows += 4;
+    if (!cached)
+        rows += 4;
     if (cached) {
-        for (const auto& hash : *cached) if (hash.empty()) rows += 2;
+        for (const auto& hash : *cached)
+            if (hash.empty())
+                rows += 2;
     }
     json result = {
         {"processor", "grid_vision"},
-        {"pixel_values", tensor("float32", {static_cast<std::int64_t>(rows), 4},
-            std::vector<float>(rows * 4))},
+        {"pixel_values", tensor("float32", {static_cast<std::int64_t>(rows), 4}, std::vector<float>(rows * 4))},
         {"vision_grid_thw", tensor("int32", {static_cast<std::int64_t>(types.size()), 3}, grid)},
         {"vision_types", tensor("int32", {static_cast<std::int64_t>(types.size())}, types)},
-        {"video_grid_thw", tensor("int32", {2, 3},
-            std::vector<std::int32_t>(grid.begin() + (image ? 3 : 0), grid.end()))},
+        {"video_grid_thw",
+         tensor("int32", {2, 3}, std::vector<std::int32_t>(grid.begin() + (image ? 3 : 0), grid.end()))},
     };
     if (image)
         result["image_grid_thw"] = tensor("int32", {1, 3}, std::vector<std::int32_t>{1, 1, 1});
-    if (cached) result["cached_video_hashes"] = *cached;
+    if (cached)
+        result["cached_video_hashes"] = *cached;
     return result;
 }
 
-template <typename Function>
-void expect_api_error(Function&& function) {
+template <typename Function> void expect_api_error(Function&& function) {
     bool rejected = false;
-    try { function(); }
-    catch (const tyloi::protocol::ApiError&) { rejected = true; }
+    try {
+        function();
+    } catch (const tyloi::protocol::ApiError&) {
+        rejected = true;
+    }
     assert(rejected);
 }
 
 struct FakeEngine final : ScheduledEngine {
     using ScheduledEngine::start;
-    ~FakeEngine() override { if (scheduler_) shutdown(); }
+    ~FakeEngine() override {
+        if (scheduler_)
+            shutdown();
+    }
     std::function<void()> batch_check;
-    struct Work { EngineRequest request; int steps = 0; };
+    struct Work {
+        EngineRequest request;
+        int steps = 0;
+    };
     std::map<std::string, Work> active;
     std::array<std::atomic<int>, 16> advances{};
     std::atomic<int> released{0}, reloads{0};
@@ -101,14 +110,19 @@ struct FakeEngine final : ScheduledEngine {
     std::thread::id owner;
     std::atomic<int64_t> context{128};
     std::atomic<bool> loaded{true};
-protected:
+
+  protected:
     EngineInfo describe() const override { return {2, context.load(), 64, false, false, true, {}}; }
     bool ready() const override { return loaded; }
     bool can_batch(const EngineRequest&) const override { return true; }
     bool exclusive() const override { return false; }
-    std::unique_ptr<tyloi::Executor::Scope> enter() override { check_thread(); return {}; }
+    std::unique_ptr<tyloi::Executor::Scope> enter() override {
+        check_thread();
+        return {};
+    }
     void check_thread() {
-        if (owner == std::thread::id{}) owner = std::this_thread::get_id();
+        if (owner == std::thread::id{})
+            owner = std::this_thread::get_id();
         assert(owner == std::this_thread::get_id());
     }
     void prepare_request(Request& request, bool batched) override {
@@ -119,16 +133,19 @@ protected:
     }
     void execute(const std::vector<RequestId>& eligible) override {
         check_thread();
-        if (batch_check && active.size() == 2) std::exchange(batch_check, {})();
+        if (batch_check && active.size() == 2)
+            std::exchange(batch_check, {})();
         for (const auto& id : eligible) {
             const auto& work = active.at(id);
             if (work.request.token_ids == std::vector<int64_t>{58} && work.steps == 2)
                 throw tyloi::GraphMemoryBudgetExceeded("graph reservation refused");
             if (work.request.token_ids == std::vector<int64_t>{59} && !resume.load()) {
                 blocked = true;
-                while (!resume) std::this_thread::sleep_for(1ms);
+                while (!resume)
+                    std::this_thread::sleep_for(1ms);
             }
-            if (work.request.token_ids == std::vector<int64_t>{63}) throw std::runtime_error("device failure");
+            if (work.request.token_ids == std::vector<int64_t>{63})
+                throw std::runtime_error("device failure");
         }
     }
     Generation generate(const RequestId& id, Request& request) override {
@@ -148,12 +165,12 @@ protected:
             else {
                 OutputDelta delta{{1, 2, 3}, {}};
                 if (work.request.token_ids == std::vector<int64_t>{60} ||
-                        work.request.token_ids == std::vector<int64_t>{61} ||
-                        work.request.token_ids == std::vector<int64_t>{62}) {
+                    work.request.token_ids == std::vector<int64_t>{61} ||
+                    work.request.token_ids == std::vector<int64_t>{62}) {
                     common_chat_msg_diff diff;
                     const auto marker = work.request.token_ids.front();
-                    diff.content_delta.assign(marker == 60 ? (work.steps == 2 ? 2000 : 6000)
-                        : (marker == 61 ? 1024 : 8192), 'x');
+                    diff.content_delta.assign(
+                        marker == 60 ? (work.steps == 2 ? 2000 : 6000) : (marker == 61 ? 1024 : 8192), 'x');
                     delta.diffs.push_back(std::move(diff));
                 }
                 output.result.completion_tokens += 3;
@@ -169,56 +186,76 @@ protected:
     void retire_request(Request& request) noexcept override {
         check_thread();
         request.generation = {};
-        if (active.erase(request.submitted.id)) ++released;
+        if (active.erase(request.submitted.id))
+            ++released;
     }
-    SessionResult session_command(const SessionCommand&) override { check_thread(); return {7, {}}; }
-    void unload_model() override { check_thread(); assert(active.empty()); loaded = false; }
-    ControlResult control_command(ControlRequest) override { check_thread(); return Metrics{{"released", released.load()}}; }
+    SessionResult session_command(const SessionCommand&) override {
+        check_thread();
+        return {7, {}};
+    }
+    void unload_model() override {
+        check_thread();
+        assert(active.empty());
+        loaded = false;
+    }
+    ControlResult control_command(ControlRequest) override {
+        check_thread();
+        return Metrics{{"released", released.load()}};
+    }
 };
 
 // The production Scheduler owns execution, while a separate reload consumer
 // supplies the new model. Keep both owners alive until shutdown has joined.
 class TestScheduler final : public Scheduler {
-public:
-    explicit TestScheduler(FakeEngine& engine, Limits limits = {}) : Scheduler(engine, limits),
-        reloader_([this, &engine] {
-            while (auto job = next_reload()) {
-                assert(engine.active.empty());
-                if (job->context == 13) {
-                    job->reply.set_exception(std::make_exception_ptr(std::runtime_error("load failed")));
-                } else {
-                    engine.context = job->context;
-                    engine.loaded = true;
-                    ++engine.reloads;
-                    job->reply.set_value();
-                }
-            }
-        }) { enable_reload(); }
-    ~TestScheduler() { shutdown(); reloader_.join(); }
-private:
+  public:
+    explicit TestScheduler(FakeEngine& engine, Limits limits = {})
+        : Scheduler(engine, limits), reloader_([this, &engine] {
+              while (auto job = next_reload()) {
+                  assert(engine.active.empty());
+                  if (job->context == 13) {
+                      job->reply.set_exception(std::make_exception_ptr(std::runtime_error("load failed")));
+                  } else {
+                      engine.context = job->context;
+                      engine.loaded = true;
+                      ++engine.reloads;
+                      job->reply.set_value();
+                  }
+              }
+          }) {
+        enable_reload();
+    }
+    ~TestScheduler() {
+        shutdown();
+        reloader_.join();
+    }
+
+  private:
     std::jthread reloader_;
 };
 EngineRequest request(int id, int tokens = 12) {
     EngineRequest result;
-    result.id = std::to_string(id); result.token_ids = {1, 2};
-    result.input.sampling.max_tokens = tokens; return result;
+    result.id = std::to_string(id);
+    result.token_ids = {1, 2};
+    result.input.sampling.max_tokens = tokens;
+    return result;
 }
 int drain(const std::shared_ptr<Output>& handle, bool cancelled = false, bool failed = false) {
     int terminals = 0;
-    while (!handle->done()) for (const auto& event : handle->wait()) {
-        if (const auto* delta = std::get_if<OutputDelta>(&event.data))
-            assert(delta->token_ids == std::vector<int64_t>({1, 2, 3}));
-        if (terminal(event.data)) {
-            ++terminals;
-            assert(std::holds_alternative<Cancelled>(event.data) == cancelled);
-            assert(std::holds_alternative<Failed>(event.data) == failed);
-            if (const auto* completed = std::get_if<Completed>(&event.data)) {
-                assert(completed->metrics.mtp.available);
-                assert(completed->metrics.mtp.cycles == std::stoul(event.id));
-                assert(completed->metrics.cached_tokens == 16 + std::stoul(event.id));
+    while (!handle->done())
+        for (const auto& event : handle->wait()) {
+            if (const auto* delta = std::get_if<OutputDelta>(&event.data))
+                assert(delta->token_ids == std::vector<int64_t>({1, 2, 3}));
+            if (terminal(event.data)) {
+                ++terminals;
+                assert(std::holds_alternative<Cancelled>(event.data) == cancelled);
+                assert(std::holds_alternative<Failed>(event.data) == failed);
+                if (const auto* completed = std::get_if<Completed>(&event.data)) {
+                    assert(completed->metrics.mtp.available);
+                    assert(completed->metrics.mtp.cycles == std::stoul(event.id));
+                    assert(completed->metrics.cached_tokens == 16 + std::stoul(event.id));
+                }
             }
         }
-    }
     assert(terminals == 1);
     assert(handle->wait().empty());
     return terminals;
@@ -252,12 +289,18 @@ void test_decode_timing() {
 void test_token_count_contract() {
     using namespace tyloi::protocol;
     assert(parse_token_count_request({{"prompt", "raw <s> text"}}).prompt == "raw <s> text");
-    for (const auto& invalid : std::vector<json>{
-            json::array(), json::object(), {{"prompt", ""}}, {{"prompt", 1}},
-            {{"prompt", "a"}, {"parse_special", true}}, {{"prompt", std::string(262145, 'a')}}}) {
+    for (const auto& invalid : std::vector<json>{json::array(),
+                                                 json::object(),
+                                                 {{"prompt", ""}},
+                                                 {{"prompt", 1}},
+                                                 {{"prompt", "a"}, {"parse_special", true}},
+                                                 {{"prompt", std::string(262145, 'a')}}}) {
         bool rejected = false;
-        try { (void)parse_token_count_request(invalid); }
-        catch (const ApiError&) { rejected = true; }
+        try {
+            (void)parse_token_count_request(invalid);
+        } catch (const ApiError&) {
+            rejected = true;
+        }
         assert(rejected);
     }
     const auto counted = token_count_json(TokenCount{2100, 2048});
@@ -267,13 +310,16 @@ void test_token_count_contract() {
 
 void test_benchmark_input_contract() {
     using namespace tyloi::protocol;
-    json params = {{"input", {{"messages", json::array({{{"role", "user"}, {"content", "test input"}}})}, {"preformatted_prompt", "test input"},
-        {"benchmark_prompt_tokens", 32}}}, {"cache", {{"enabled", false}}}};
+    json params = {{"input",
+                    {{"messages", json::array({{{"role", "user"}, {"content", "test input"}}})},
+                     {"preformatted_prompt", "test input"},
+                     {"benchmark_prompt_tokens", 32}}},
+                   {"cache", {{"enabled", false}}}};
     json chat = {{"input", {{"messages", params["input"]["messages"]}}},
-                   {"tools", json::array({{{"type","function"},{"function",{{"name","weather"}}}}})},
-                   {"tool_choice","none"}};
+                 {"tools", json::array({{{"type", "function"}, {"function", {{"name", "weather"}}}}})},
+                 {"tool_choice", "none"}};
     for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
-        auto prompt = runtime_generate_body(chat,architecture).at("mfq_preformatted_prompt").get<std::string>();
+        auto prompt = runtime_generate_body(chat, architecture).at("mfq_preformatted_prompt").get<std::string>();
         assert(prompt.find("weather") == std::string::npos);
         assert(prompt.find("test input") != std::string::npos);
     }
@@ -281,22 +327,26 @@ void test_benchmark_input_contract() {
     tool_request["tool_choice"] = "auto";
     assert(!parse_input(runtime_generate_body(tool_request), true, {}).chat_input->parallel_tool_calls.has_value());
     tool_request["parallel_tool_calls"] = nullptr;
-    assert(runtime_generate_body(tool_request, "deepseek_v4").at("mfq_preformatted_prompt")
-        .get<std::string>().find("at most one tool") == std::string::npos);
+    assert(runtime_generate_body(tool_request, "deepseek_v4")
+               .at("mfq_preformatted_prompt")
+               .get<std::string>()
+               .find("at most one tool") == std::string::npos);
     for (bool parallel : {false, true}) {
         tool_request["parallel_tool_calls"] = parallel;
         auto parsed = parse_input(runtime_generate_body(tool_request), true, {});
         assert(parsed.chat_input && parsed.chat_input->parallel_tool_calls == parallel);
         for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
-            auto rendered = runtime_generate_body(tool_request, architecture).at("mfq_preformatted_prompt").get<std::string>();
+            auto rendered =
+                runtime_generate_body(tool_request, architecture).at("mfq_preformatted_prompt").get<std::string>();
             assert((rendered.find("at most one tool") != std::string::npos) == !parallel);
         }
     }
-    chat["input"]["messages"].push_back({{"role","assistant"},{"reasoning_content","private"},{"content","answer"}});
-    chat["input"]["messages"].push_back({{"role","user"},{"content","followup"}});
-    auto prompt = runtime_generate_body(chat,"deepseek_v4").at("mfq_preformatted_prompt").get<std::string>();
+    chat["input"]["messages"].push_back(
+        {{"role", "assistant"}, {"reasoning_content", "private"}, {"content", "answer"}});
+    chat["input"]["messages"].push_back({{"role", "user"}, {"content", "followup"}});
+    auto prompt = runtime_generate_body(chat, "deepseek_v4").at("mfq_preformatted_prompt").get<std::string>();
     assert(prompt.find("private") == std::string::npos && prompt.find("answer") != std::string::npos);
-    assert(runtime_generate_body(params,"deepseek_v4").at("mfq_preformatted_prompt") == "test input");
+    assert(runtime_generate_body(params, "deepseek_v4").at("mfq_preformatted_prompt") == "test input");
     auto body = runtime_generate_body(params);
     const auto input = parse_input(body, true, {});
     assert(!input.prefix_cache_enabled && input.benchmark_prompt_tokens == 32);
@@ -330,11 +380,19 @@ void test_benchmark_input_contract() {
     limited["max_completion_tokens"] = nullptr;
     assert(parse_input(limited, true, defaults).default_output_limit);
     for (const auto& invalid : std::vector<json>{
-            {{"mfq_benchmark_prompt_tokens", 0}, {"mfq_prefix_cache_enabled", false}, {"mfq_preformatted_prompt", "test"}},
-            {{"mfq_benchmark_prompt_tokens", 32}, {"mfq_prefix_cache_enabled", true}, {"mfq_preformatted_prompt", "test"}},
-            {{"mfq_benchmark_prompt_tokens", 32}, {"mfq_prefix_cache_enabled", false}, {"messages", json::array()}}}) {
+             {{"mfq_benchmark_prompt_tokens", 0},
+              {"mfq_prefix_cache_enabled", false},
+              {"mfq_preformatted_prompt", "test"}},
+             {{"mfq_benchmark_prompt_tokens", 32},
+              {"mfq_prefix_cache_enabled", true},
+              {"mfq_preformatted_prompt", "test"}},
+             {{"mfq_benchmark_prompt_tokens", 32}, {"mfq_prefix_cache_enabled", false}, {"messages", json::array()}}}) {
         bool rejected = false;
-        try { parse_input(invalid, true, {}); } catch (const ApiError&) { rejected = true; }
+        try {
+            parse_input(invalid, true, {});
+        } catch (const ApiError&) {
+            rejected = true;
+        }
         assert(rejected);
     }
 }
@@ -352,8 +410,7 @@ void test_cached_video_media_contract() {
     assert(parsed.pixel_values.size() == 12);
     assert(parsed.cached_video_hashes == std::vector<std::string>({first_hash, ""}));
 
-    const auto all_cached = parse_mfq_vision(
-        grid_media(std::vector<std::string>{first_hash, second_hash}, false));
+    const auto all_cached = parse_mfq_vision(grid_media(std::vector<std::string>{first_hash, second_hash}, false));
     assert(all_cached.pixel_shape == std::vector<std::int64_t>({0, 4}));
     assert(all_cached.pixel_values.empty());
 
@@ -361,9 +418,8 @@ void test_cached_video_media_contract() {
     expect_api_error([&] { (void)parse_mfq_vision(wrong_count); });
     auto uppercase = grid_media(std::vector<std::string>{std::string(63, 'a') + "A", ""});
     expect_api_error([&] { (void)parse_mfq_vision(uppercase); });
-    expect_api_error([&] {
-        (void)parse_mfq_vision({{"processor", "minicpmo"}, {"cached_video_hashes", json::array()}});
-    });
+    expect_api_error(
+        [&] { (void)parse_mfq_vision({{"processor", "minicpmo"}, {"cached_video_hashes", json::array()}}); });
 
     auto missing = cached;
     missing.erase("cached_video_hashes");
@@ -388,8 +444,8 @@ void test_decision_media_contract() {
     info.multimodal = false;
     const auto capabilities = decision_capabilities(info);
     assert(capabilities.image_input && capabilities.video_input && !info.capabilities.image_input);
-    auto body = nlohmann::ordered_json::parse(
-        R"({"state":"look","questions":{"z":{"type":"noul"},"a":{"type":"noul"}}})");
+    auto body =
+        nlohmann::ordered_json::parse(R"({"state":"look","questions":{"z":{"type":"noul"},"a":{"type":"noul"}}})");
     const auto original = body.dump();
     body["mfq_multimodal"] = grid_media(std::nullopt);
     EngineRequest work;
@@ -412,17 +468,21 @@ void test_decision_media_contract() {
 
 void test_probability_contract() {
     using namespace tyloi::protocol;
-    const auto request = parse_score_request({{"prompt", "Q:\nA:"}, {"continuations", {"A", "B"}}, {"mode", "next_token"}});
+    const auto request =
+        parse_score_request({{"prompt", "Q:\nA:"}, {"continuations", {"A", "B"}}, {"mode", "next_token"}});
     assert(request.next_token && request.prompt == "Q:\nA:" && request.continuations.size() == 2);
-    for (const auto& invalid : std::vector<json>{
-            {{"prompt", ""}, {"continuations", {"A"}}},
-            {{"prompt", "x"}, {"continuations", json::array()}},
-            {{"prompt", "x"}, {"continuations", {1}}},
-            {{"prompt", "x"}, {"continuations", {"A"}}, {"mode", 1}},
-            {{"prompt", "x"}, {"continuations", {"A"}}, {"mode", "generate"}},
-            {{"prompt", "x"}, {"continuations", {"A"}}, {"temperature", 1}}}) {
+    for (const auto& invalid : std::vector<json>{{{"prompt", ""}, {"continuations", {"A"}}},
+                                                 {{"prompt", "x"}, {"continuations", json::array()}},
+                                                 {{"prompt", "x"}, {"continuations", {1}}},
+                                                 {{"prompt", "x"}, {"continuations", {"A"}}, {"mode", 1}},
+                                                 {{"prompt", "x"}, {"continuations", {"A"}}, {"mode", "generate"}},
+                                                 {{"prompt", "x"}, {"continuations", {"A"}}, {"temperature", 1}}}) {
         bool rejected = false;
-        try { (void)parse_score_request(invalid); } catch (const ApiError& error) { rejected = error.status == 400; }
+        try {
+            (void)parse_score_request(invalid);
+        } catch (const ApiError& error) {
+            rejected = error.status == 400;
+        }
         assert(rejected);
     }
     const auto result = likelihood_result_json({3, {{{1, 2}, {-1., -2.}, -3.}}});
@@ -447,9 +507,9 @@ void test_live_request_metrics() {
     assert(store.snapshot({}, 512, false)["live_requests"].empty());
     FakeEngine engine;
     TestScheduler scheduler(engine);
-    CompletionStream completion(scheduler.submit(request(0, 2)), false,
-        [&] { scheduler.cancel_request("0"); });
-    while (completion.next()) {}
+    CompletionStream completion(scheduler.submit(request(0, 2)), false, [&] { scheduler.cancel_request("0"); });
+    while (completion.next()) {
+    }
     assert(completion.progress()["generated_tokens"] == 6);
     assert(completion.metrics.cached_tokens == 16);
 }
@@ -506,23 +566,31 @@ void test_verification_refusal() {
         const auto rewind = [](Row* row) { row->position = row->predictor_base; };
         std::weak_ptr<int> routes;
         try {
-            verify_draft_round(rows, [&](bool&) {
-                auto pending = std::make_shared<int>(2);
-                routes = pending;
-                throw InferenceInputError(InferenceInputErrorCode::ContextLength, "verification admission");
-            }, rewind);
+            verify_draft_round(
+                rows,
+                [&](bool&) {
+                    auto pending = std::make_shared<int>(2);
+                    routes = pending;
+                    throw InferenceInputError(InferenceInputErrorCode::ContextLength, "verification admission");
+                },
+                rewind);
             assert(false);
-        } catch (const InferenceInputError& error) { assert(error.code == InferenceInputErrorCode::ContextLength); }
+        } catch (const InferenceInputError& error) {
+            assert(error.code == InferenceInputErrorCode::ContextLength);
+        }
         assert(routes.expired());
         for (auto* row : rows)
-            assert(row->position == 7 && !row->tree && !row->tree_depth && row->drafts.empty()
-                && row->proposals.empty() && row->compact_proposals.empty());
+            assert(row->position == 7 && !row->tree && !row->tree_depth && row->drafts.empty() &&
+                   row->proposals.empty() && row->compact_proposals.empty());
         rows.pop_back();
-        verify_draft_round(rows, [&](bool& committed) {
-            survivor.drafts.push_back(3);
-            ++survivor.position;
-            committed = true;
-        }, rewind);
+        verify_draft_round(
+            rows,
+            [&](bool& committed) {
+                survivor.drafts.push_back(3);
+                ++survivor.position;
+                committed = true;
+            },
+            rewind);
         continued = survivor.position == 8 && survivor.drafts.size() == 1;
     };
     TestScheduler scheduler(engine, {8, 4096});
@@ -540,10 +608,11 @@ void test_draft_isolation() {
     engine.batch_check = [&] {
         const auto cpu = Device(kCPU);
         const auto nan = std::numeric_limits<float>::quiet_NaN();
-        const auto edges = ops::reshape(ops::tensor(std::array<std::int64_t, 3>{0, 0,
-            std::int64_t(std::bit_cast<std::uint32_t>(nan)) << 32}, cpu), {3, 1});
+        const auto edges = ops::reshape(
+            ops::tensor(std::array<std::int64_t, 3>{0, 0, std::int64_t(std::bit_cast<std::uint32_t>(nan)) << 32}, cpu),
+            {3, 1});
         for (bool conditional : {false, true}) {
-            MfqSamplingParams params{.temperature=.8, .top_k=conditional ? 2 : 0, .top_p=1};
+            MfqSamplingParams params{.temperature = .8, .top_k = conditional ? 2 : 0, .top_p = 1};
             BatchDraft bad, peer;
             bad.predictor_base = 7;
             bad.drafts = {1};
@@ -552,18 +621,22 @@ void test_draft_isolation() {
             std::int64_t position = 9;
             const auto draw = [&] {
                 if (conditional)
-                    mtp::draw_conditional_block(edges, 3, 2, params, [] { return .25; },
-                        bad.drafts, bad.compact_proposals);
-                else bad.proposals.push_back(mtp::probabilities(ops::tensor(
-                    std::array<float, 2>{nan, -std::numeric_limits<float>::infinity()}, cpu), params));
+                    mtp::draw_conditional_block(
+                        edges, 3, 2, params, [] { return .25; }, bad.drafts, bad.compact_proposals);
+                else
+                    bad.proposals.push_back(mtp::probabilities(
+                        ops::tensor(std::array<float, 2>{nan, -std::numeric_limits<float>::infinity()}, cpu), params));
             };
             assert(!bad.sample_draft(depth, 1, draw, [&](auto base) { position = base; }));
-            assert(position == 7 && depth == 1 && bad.drafts.empty() &&
-                bad.proposals.empty() && bad.compact_proposals.empty());
-            assert(peer.sample_draft(healthy_depth, 0, [&] {
-                auto proposal = mtp::probabilities(ops::tensor(std::array<float, 2>{0, 10}, cpu), params);
-                peer.drafts.push_back(mtp::sample(proposal, .5));
-            }, [](auto) { assert(false); }));
+            assert(position == 7 && depth == 1 && bad.drafts.empty() && bad.proposals.empty() &&
+                   bad.compact_proposals.empty());
+            assert(peer.sample_draft(
+                healthy_depth, 0,
+                [&] {
+                    auto proposal = mtp::probabilities(ops::tensor(std::array<float, 2>{0, 10}, cpu), params);
+                    peer.drafts.push_back(mtp::sample(proposal, .5));
+                },
+                [](auto) { assert(false); }));
             assert(healthy_depth == 3 && peer.drafts == std::vector<std::int32_t>{1});
         }
         checked = true;
@@ -588,9 +661,11 @@ void test_dsml_transport() {
     for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
         FakeEngine engine;
         engine.start();
-        std::istringstream input(R"({"id":"bad","op":"generate","params":{"input":{"messages":[{"role":"user","content":"hello"}]},"template":{"reasoning_effort":"minimal"}}})" "\n");
+        std::istringstream input(
+            R"({"id":"bad","op":"generate","params":{"input":{"messages":[{"role":"user","content":"hello"}]},"template":{"reasoning_effort":"minimal"}}})"
+            "\n");
         auto* saved = std::cin.rdbuf(input.rdbuf());
-        assert(make_mfq_stdio_transport({.model_type=architecture})->run(engine) == 0);
+        assert(make_mfq_stdio_transport({.model_type = architecture})->run(engine) == 0);
         std::cin.rdbuf(saved);
         engine.shutdown();
     }
@@ -599,7 +674,8 @@ void test_dsml_transport() {
     char line[4096];
     while (std::fgets(line, sizeof line, output)) {
         const auto event = json::parse(line);
-        if (event.value("id", "") != "bad") continue;
+        if (event.value("id", "") != "bad")
+            continue;
         assert(event.at("error").at("status_code") == 400);
         assert(event.at("error").at("code") == "invalid_request_error");
         ++rejected;
@@ -616,15 +692,23 @@ int main() {
         FakeEngine engine;
         engine.start();
         throw std::runtime_error("leave live scheduler");
-    } catch (const std::runtime_error& error) { assert(std::string(error.what()) == "leave live scheduler"); }
+    } catch (const std::runtime_error& error) {
+        assert(std::string(error.what()) == "leave live scheduler");
+    }
     for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
         using Json = nlohmann::ordered_json;
         for (const auto* key : {"tool_calls", "tools", "parallelToolCalls"}) {
             Json message{{"role", "system"}, {"content", "test"}}, options = Json::object();
-            if (std::string_view(key) == "parallelToolCalls") options[key] = "true";
-            else message[key] = Json{{"bad", 1}};
-            try { render_dsml(architecture, Json::array({message}), options); assert(false); }
-            catch (const std::invalid_argument& error) { assert(std::string(error.what()).find(key) != std::string::npos); }
+            if (std::string_view(key) == "parallelToolCalls")
+                options[key] = "true";
+            else
+                message[key] = Json{{"bad", 1}};
+            try {
+                render_dsml(architecture, Json::array({message}), options);
+                assert(false);
+            } catch (const std::invalid_argument& error) {
+                assert(std::string(error.what()).find(key) != std::string::npos);
+            }
         }
     }
 #ifndef _WIN32
@@ -646,10 +730,14 @@ int main() {
         auto input = request(0, 1);
         input.token_ids = {59};
         auto handle = scheduler.submit(input);
-        while (!engine.blocked) std::this_thread::yield();
+        while (!engine.blocked)
+            std::this_thread::yield();
         bool busy = false;
-        try { scheduler.submit(request(1)); }
-        catch (const AdmissionError& error) { busy = error.reason == AdmissionError::Reason::busy; }
+        try {
+            scheduler.submit(request(1));
+        } catch (const AdmissionError& error) {
+            busy = error.reason == AdmissionError::Reason::busy;
+        }
         engine.resume = true;
         drain(handle);
         const auto completed = scheduler.snapshot();
@@ -666,12 +754,14 @@ int main() {
         auto input = request(0, 20);
         input.token_ids = {59};
         auto handle = scheduler.submit(input);
-        while (!engine.blocked) std::this_thread::yield();
+        while (!engine.blocked)
+            std::this_thread::yield();
         // A stale cancellation must not consume the last active request's stop slot.
         scheduler.cancel_async("expired");
         bool rejected = false;
         try {
-            for (int n = 0; n < 16; ++n) scheduler.cancel_async("0");
+            for (int n = 0; n < 16; ++n)
+                scheduler.cancel_async("0");
         } catch (const tyloi::ResourceExhausted&) {
             rejected = true;
         }
@@ -693,21 +783,31 @@ int main() {
         pixels.resize(limits.pixel_bytes / sizeof(float));
         drain(scheduler.submit(input));
         pixels.push_back(0);
-        try { scheduler.submit(input); assert(false); }
-        catch (const AdmissionError& error) { assert(error.reason == AdmissionError::Reason::too_large); }
+        try {
+            scheduler.submit(input);
+            assert(false);
+        } catch (const AdmissionError& error) {
+            assert(error.reason == AdmissionError::Reason::too_large);
+        }
         pixels.pop_back();
         input.input.prompt.resize(limits.input_bytes);
-        try { scheduler.submit(input); assert(false); }
-        catch (const AdmissionError& error) { assert(error.reason == AdmissionError::Reason::too_large); }
+        try {
+            scheduler.submit(input);
+            assert(false);
+        } catch (const AdmissionError& error) {
+            assert(error.reason == AdmissionError::Reason::too_large);
+        }
         input.input.prompt.clear();
         drain(scheduler.submit(input));
     }
     {
         FakeEngine engine;
         TestScheduler scheduler(engine);
-        auto input = request(0, 1); input.token_ids = {59};
+        auto input = request(0, 1);
+        input.token_ids = {59};
         auto handle = scheduler.submit(input);
-        while (!engine.blocked) std::this_thread::yield();
+        while (!engine.blocked)
+            std::this_thread::yield();
         const auto started = Clock::now();
         for (int index = 0; index < 1000; ++index) {
             const auto snapshot = scheduler.snapshot();
@@ -737,31 +837,49 @@ int main() {
         assert(engine.advances[0] == paused);
         drain(slow);
         auto blocked = scheduler.submit(request(3, 100));
-        while (engine.advances[3] == 0) std::this_thread::yield();
+        while (engine.advances[3] == 0)
+            std::this_thread::yield();
         assert(scheduler.cancel_request("3"));
         assert(!scheduler.cancel_request("unknown"));
         drain(blocked, true);
-        auto session = request(4, 100); session.input.cache_plan.session_id = "session";
+        auto session = request(4, 100);
+        session.input.cache_plan.session_id = "session";
         auto handle = scheduler.submit(session);
         assert(scheduler.session({SessionCommand::Kind::trim}).count == 7);
         assert(scheduler.session({SessionCommand::Kind::budget}).count == 7);
-        for (const auto kind : {SessionCommand::Kind::clear, SessionCommand::Kind::memory_budget,
-                SessionCommand::Kind::refresh}) {
+        for (const auto kind :
+             {SessionCommand::Kind::clear, SessionCommand::Kind::memory_budget, SessionCommand::Kind::refresh}) {
             bool rejected = false;
-            try { scheduler.session({kind}); } catch (const std::runtime_error&) { rejected = true; }
+            try {
+                scheduler.session({kind});
+            } catch (const std::runtime_error&) {
+                rejected = true;
+            }
             assert(rejected);
         }
         session.id = "5";
         bool conflict = false;
-        try { scheduler.submit(session); } catch (const std::invalid_argument&) { conflict = true; }
+        try {
+            scheduler.submit(session);
+        } catch (const std::invalid_argument&) {
+            conflict = true;
+        }
         assert(conflict);
         conflict = false;
-        try { scheduler.session({SessionCommand::Kind::close, "session"}); } catch (const std::runtime_error&) { conflict = true; }
+        try {
+            scheduler.session({SessionCommand::Kind::close, "session"});
+        } catch (const std::runtime_error&) {
+            conflict = true;
+        }
         assert(conflict);
         for (const auto& fork : {SessionCommand{SessionCommand::Kind::fork, "session", "other"},
                                  SessionCommand{SessionCommand::Kind::fork, "other", "session"}}) {
             conflict = false;
-            try { scheduler.session(fork); } catch (const std::runtime_error&) { conflict = true; }
+            try {
+                scheduler.session(fork);
+            } catch (const std::runtime_error&) {
+                conflict = true;
+            }
             assert(conflict);
         }
         assert(scheduler.cancel_session("session"));
@@ -770,7 +888,8 @@ int main() {
         assert(scheduler.session({SessionCommand::Kind::close, "session"}).count == 7);
         assert(!scheduler.cancel_session(""));
         drain(anonymous);
-        auto deadline = request(6, 100); deadline.deadline = Clock::now() + 15ms;
+        auto deadline = request(6, 100);
+        deadline.deadline = Clock::now() + 15ms;
         auto expiring = scheduler.submit(deadline);
         std::this_thread::sleep_for(30ms);
         drain(expiring, true);
@@ -780,7 +899,8 @@ int main() {
         assert(scheduler.cancel_request("9"));
         drain(waiting, true);
         assert(scheduler.reload(64) == 64 && engine.reloads == 1);
-        drain(active, true); drain(queued, true);
+        drain(active, true);
+        drain(queued, true);
         auto shutdown = scheduler.submit(request(10, 100));
         scheduler.shutdown();
         drain(shutdown, true);
@@ -788,16 +908,18 @@ int main() {
     {
         FakeEngine engine;
         TestScheduler scheduler(engine);
-        auto pressure = request(0); pressure.token_ids = {58};
+        auto pressure = request(0);
+        pressure.token_ids = {58};
         auto output = scheduler.submit(pressure);
         bool failed = false;
-        while (!output->done()) for (const auto& event : output->wait()) {
-            if (const auto* failure = std::get_if<Failed>(&event.data)) {
-                assert(failure->code == "resource_exhausted" && failure->retryable);
-                assert(failure->message == "graph reservation refused");
-                failed = true;
+        while (!output->done())
+            for (const auto& event : output->wait()) {
+                if (const auto* failure = std::get_if<Failed>(&event.data)) {
+                    assert(failure->code == "resource_exhausted" && failure->retryable);
+                    assert(failure->message == "graph reservation refused");
+                    failed = true;
+                }
             }
-        }
         assert(failed && engine.released == 1 && scheduler.status().healthy);
         drain(scheduler.submit(request(1)));
     }
@@ -805,16 +927,19 @@ int main() {
         FakeEngine engine;
         TestScheduler scheduler(engine);
         auto first = scheduler.submit(request(0, 100));
-        auto bad = request(1); bad.token_ids = {63};
+        auto bad = request(1);
+        bad.token_ids = {63};
         auto second = scheduler.submit(bad);
-        drain(first, false, true); drain(second, false, true);
+        drain(first, false, true);
+        drain(second, false, true);
         assert(!scheduler.status().healthy);
         assert(engine.active.empty());
     }
     {
         FakeEngine engine;
         TestScheduler scheduler(engine, {64, 4096}); // bytes, not event count, limits progress
-        auto large = request(0, 100); large.token_ids = {61};
+        auto large = request(0, 100);
+        large.token_ids = {61};
         auto slow = scheduler.submit(large);
         drain(scheduler.submit(request(1, 4)));
         const auto paused = engine.advances[0].load();
@@ -823,16 +948,25 @@ int main() {
         assert(engine.advances[0] == paused);
         scheduler.cancel_request("0");
         drain(slow, true); // reserved terminal space remains available
-        auto oversized = request(3); oversized.token_ids = {62};
+        auto oversized = request(3);
+        oversized.token_ids = {62};
         auto bad = scheduler.submit(oversized);
         drain(scheduler.submit(request(4, 4)));
         drain(bad, false, true);
         assert(engine.released == 5);
         bool failed = false;
-        try { scheduler.reload(13); } catch (const std::runtime_error&) { failed = true; }
+        try {
+            scheduler.reload(13);
+        } catch (const std::runtime_error&) {
+            failed = true;
+        }
         assert(failed);
         failed = false;
-        try { scheduler.submit(request(5)); } catch (const std::runtime_error&) { failed = true; }
+        try {
+            scheduler.submit(request(5));
+        } catch (const std::runtime_error&) {
+            failed = true;
+        }
         assert(failed);
         assert(scheduler.reload(64) == 64);
         assert(scheduler.status().healthy);
@@ -841,28 +975,32 @@ int main() {
     {
         FakeEngine engine;
         TestScheduler scheduler(engine, {64, 8192});
-        auto variable = request(0, 4); variable.token_ids = {60};
+        auto variable = request(0, 4);
+        variable.token_ids = {60};
         auto slow = scheduler.submit(variable);
         drain(scheduler.submit(request(1, 4)));
         // Both deltas fit individually. Their sum pauses the producer instead
         // of reporting output_limit or losing the second delta.
         int outputs = 0, terminals = 0;
-        while (!slow->done()) for (const auto& event : slow->wait()) {
-            outputs += std::holds_alternative<OutputDelta>(event.data);
-            if (terminal(event.data)) {
-                assert(std::holds_alternative<Completed>(event.data));
-                ++terminals;
+        while (!slow->done())
+            for (const auto& event : slow->wait()) {
+                outputs += std::holds_alternative<OutputDelta>(event.data);
+                if (terminal(event.data)) {
+                    assert(std::holds_alternative<Completed>(event.data));
+                    ++terminals;
+                }
             }
-        }
         assert(outputs == 4 && terminals == 1);
     }
     {
         FakeEngine engine;
         TestScheduler scheduler(engine, {64, 8192});
-        auto variable = request(0, 2); variable.token_ids = {60};
+        auto variable = request(0, 2);
+        variable.token_ids = {60};
         auto slow = scheduler.submit(variable);
         // The final delta and terminal arrive together, with the delta blocked.
-        while (engine.released == 0) std::this_thread::yield();
+        while (engine.released == 0)
+            std::this_thread::yield();
         scheduler.shutdown();
         drain(slow); // shutdown must not wait for the consumer to drain
         assert(scheduler.snapshot().requests == 0);

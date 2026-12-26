@@ -9,7 +9,9 @@
 #include <memory>
 #include <string>
 
-namespace mfq::engine { class Engine; }
+namespace mfq::engine {
+class Engine;
+}
 
 namespace mfq::cuda {
 
@@ -65,11 +67,7 @@ std::unique_ptr<mfq::engine::Engine> load_cuda_engine(CudaEngineOptions options)
 namespace mfq::cuda::internal {
 
 CudaRuntimeConfig resolve_cuda_runtime_config(const CudaEngineOptions& options);
-void setup_cuda_load(
-    const CudaLoadOptions& options,
-    CudaExecutionContext& execution);
-int with_cuda_load(
-    const CudaLoadOptions& options,
-    const std::function<int(CudaExecutionContext&)>& run);
+void setup_cuda_load(const CudaLoadOptions& options, CudaExecutionContext& execution);
+int with_cuda_load(const CudaLoadOptions& options, const std::function<int(CudaExecutionContext&)>& run);
 
 } // namespace mfq::cuda::internal

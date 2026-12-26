@@ -39,8 +39,7 @@ Stream::~Stream() {
 }
 
 StreamGuard::StreamGuard(Stream& stream)
-    : previous_(active_stream),
-      previous_default_(mlx::core::default_stream(stream.get().device)) {
+    : previous_(active_stream), previous_default_(mlx::core::default_stream(stream.get().device)) {
     mlx::core::set_default_stream(stream.get());
     active_stream = &stream;
 }
@@ -59,9 +58,8 @@ void Stream::record(const std::vector<mlx::core::array>& values) {
 
 void Stream::retire_ready() {
     std::erase_if(pending_, [](const Submission& submission) {
-        return std::all_of(
-            submission.outputs.begin(), submission.outputs.end(),
-            [](const auto& node) { return node.is_available(); });
+        return std::all_of(submission.outputs.begin(), submission.outputs.end(),
+                           [](const auto& node) { return node.is_available(); });
     });
 }
 
@@ -90,7 +88,8 @@ void eval(std::vector<mlx::core::array> values) {
 }
 
 void submit(std::vector<mlx::core::array> values) {
-    if (!active_stream) throw std::logic_error("Metal submission requires an active stream");
+    if (!active_stream)
+        throw std::logic_error("Metal submission requires an active stream");
     std::lock_guard lock(active_stream->mutex_);
     active_stream->retire_ready();
     active_stream->record(values);
@@ -99,7 +98,8 @@ void submit(std::vector<mlx::core::array> values) {
     std::erase_if(values, [&](const auto& value) {
         return value.status() != mlx::core::array::Status::unscheduled || !unique.insert(value.id()).second;
     });
-    if (!values.empty()) mlx::core::async_eval(std::move(values));
+    if (!values.empty())
+        mlx::core::async_eval(std::move(values));
 }
 
 void wait(Stream& stream) {
@@ -109,8 +109,10 @@ void wait(Stream& stream) {
 }
 
 void submit_write(std::vector<mlx::core::array> values) {
-    if (active_stream) submit(std::move(values));
-    else mlx::core::async_eval(std::move(values));
+    if (active_stream)
+        submit(std::move(values));
+    else
+        mlx::core::async_eval(std::move(values));
 }
 
 void drain(Stream& stream) {
@@ -123,7 +125,8 @@ void drain(Stream& stream) {
         streams.erase(*current);
     mlx::core::synchronize(stream.get());
     mlx::core::synchronize();
-    for (const auto& recorded : streams) mlx::core::synchronize(recorded);
+    for (const auto& recorded : streams)
+        mlx::core::synchronize(recorded);
     stream.pending_.clear();
 }
 

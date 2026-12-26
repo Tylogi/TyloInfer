@@ -32,7 +32,8 @@ DenseTensor values(std::initializer_list<std::int64_t> shape, int seed, ScalarTy
 }
 
 void equal(const DenseTensor& lhs, const DenseTensor& rhs, float tolerance = 0) {
-    if (lhs.sizes() != rhs.sizes()) throw std::runtime_error("Inkling result shape differs");
+    if (lhs.sizes() != rhs.sizes())
+        throw std::runtime_error("Inkling result shape differs");
     const auto x = lhs.to(Device{kCPU}, kFloat32).contiguous(), y = rhs.to(Device{kCPU}, kFloat32).contiguous();
     for (std::int64_t i = 0; i < x.numel(); ++i) {
         const auto a = x.data_ptr<float>()[i], b = y.data_ptr<float>()[i];
@@ -56,10 +57,10 @@ void check_attention(int width, int window) {
     std::array<gpu::attention::RelativeCache, 2> caches;
     for (int lane = 0; lane < 2; ++lane)
         caches[lane] = {values({1, heads, window + 2 + 2 * lane, width}, 6 + lane, kFloat16),
-            values({1, heads, window + 2 + 2 * lane, width}, 9 + lane, kFloat16), window + lane};
-    const std::array<gpu::attention::RelativeCache, 2> reference{{
-        {caches[0].key.clone(), caches[0].value.clone(), caches[0].window},
-        {caches[1].key.clone(), caches[1].value.clone(), caches[1].window}}};
+                        values({1, heads, window + 2 + 2 * lane, width}, 9 + lane, kFloat16), window + lane};
+    const std::array<gpu::attention::RelativeCache, 2> reference{
+        {{caches[0].key.clone(), caches[0].value.clone(), caches[0].window},
+         {caches[1].key.clone(), caches[1].value.clone(), caches[1].window}}};
     const auto result = gpu::attention::relative_decode(q, k, v, lengths, bias, sinks, caches);
     for (int lane = 0; lane < 2; ++lane) {
         const auto& old = reference[lane];
@@ -68,17 +69,18 @@ void check_attention(int width, int window) {
             old.key.narrow(2, slot, 1).copy_(k.narrow(0, lane, 1).narrow(2, t, 1));
             old.value.narrow(2, slot, 1).copy_(v.narrow(0, lane, 1).narrow(2, t, 1));
         }
-        const auto expected = gpu::attention::relative_attention(q.narrow(0, lane, 1), old.key, old.value,
-            lengths.narrow(0, lane, 1), bias.narrow(0, lane, 1), sinks.narrow(0, lane, 1), old.window);
+        const auto expected =
+            gpu::attention::relative_attention(q.narrow(0, lane, 1), old.key, old.value, lengths.narrow(0, lane, 1),
+                                               bias.narrow(0, lane, 1), sinks.narrow(0, lane, 1), old.window);
         equal(result.narrow(0, lane, 1), expected, 0.001f);
         equal(caches[lane].key, old.key);
         equal(caches[lane].value, old.value);
     }
 }
 
-DenseTensor relative_attention_reference(const DenseTensor& q, const DenseTensor& k,
-        const DenseTensor& v, const DenseTensor& bias, const DenseTensor& sinks,
-        std::span<const std::int64_t> end, int window) {
+DenseTensor relative_attention_reference(const DenseTensor& q, const DenseTensor& k, const DenseTensor& v,
+                                         const DenseTensor& bias, const DenseTensor& sinks,
+                                         std::span<const std::int64_t> end, int window) {
     const int batch = int(q.size(0)), heads = int(q.size(1)), tokens = int(q.size(2)), width = int(q.size(3));
     const int kv_heads = int(k.size(1)), capacity = int(k.size(2)), group = heads / kv_heads;
     const int extent = int(bias.size(3));
@@ -105,13 +107,17 @@ DenseTensor relative_attention_reference(const DenseTensor& q, const DenseTensor
                 for (auto p = std::max<std::int64_t>(0, position + 1 - window); p <= position; ++p) {
                     const auto offset = bank + (p % capacity) * width;
                     double score = 0;
-                    for (int d = 0; d < width; ++d) score += double(q_data[row * width + d]) * k_data[offset + d];
+                    for (int d = 0; d < width; ++d)
+                        score += double(q_data[row * width + d]) * k_data[offset + d];
                     const auto distance = position - p;
-                    const auto weight = std::exp(score * scale + (distance < extent ? b_data[row * extent + distance] : 0.f));
+                    const auto weight =
+                        std::exp(score * scale + (distance < extent ? b_data[row * extent + distance] : 0.f));
                     mass += weight;
-                    for (int d = 0; d < width; ++d) sum[d] += weight * v_data[offset + d];
+                    for (int d = 0; d < width; ++d)
+                        sum[d] += weight * v_data[offset + d];
                 }
-                for (int d = 0; d < width; ++d) expected_data[row * width + d] = float(sum[d] / mass);
+                for (int d = 0; d < width; ++d)
+                    expected_data[row * width + d] = float(sum[d] / mass);
             }
         }
     }
@@ -151,7 +157,8 @@ void check_relative_attention_partition(int window) {
     std::copy(end.begin(), end.end(), host_lengths.data_ptr<std::int64_t>());
     const auto lengths = host_lengths.to(q.device());
     auto first_host_lengths = gpu::empty_like(host_lengths);
-    for (int lane = 0; lane < batch; ++lane) first_host_lengths.data_ptr<std::int64_t>()[lane] = end[lane] - 1;
+    for (int lane = 0; lane < batch; ++lane)
+        first_host_lengths.data_ptr<std::int64_t>()[lane] = end[lane] - 1;
     const auto first_lengths = first_host_lengths.to(q.device());
 
     const auto whole = gpu::attention::relative_attention(q, k, v, lengths, bias, sinks, window);
@@ -175,14 +182,14 @@ void check_relative_attention_partition(int window) {
         }
     }
     gpu::attention::append_relative_kv(keys.narrow(2, 0, tokens - 1).contiguous(),
-        vals.narrow(2, 0, tokens - 1).contiguous(), first_lengths, partition);
-    const auto first = gpu::attention::relative_attention(q.narrow(2, 0, tokens - 1).contiguous(),
-        partition.key, partition.value, first_lengths, bias.narrow(2, 0, tokens - 1).contiguous(),
-        sinks.narrow(2, 0, tokens - 1).contiguous(), window);
+                                       vals.narrow(2, 0, tokens - 1).contiguous(), first_lengths, partition);
+    const auto first = gpu::attention::relative_attention(
+        q.narrow(2, 0, tokens - 1).contiguous(), partition.key, partition.value, first_lengths,
+        bias.narrow(2, 0, tokens - 1).contiguous(), sinks.narrow(2, 0, tokens - 1).contiguous(), window);
     gpu::attention::append_relative_kv(keys.narrow(2, tokens - 1, 1).contiguous(),
-        vals.narrow(2, tokens - 1, 1).contiguous(), lengths, partition);
-    const auto last = gpu::attention::relative_attention(last_q, partition.key, partition.value,
-        lengths, last_bias, last_sinks, window);
+                                       vals.narrow(2, tokens - 1, 1).contiguous(), lengths, partition);
+    const auto last = gpu::attention::relative_attention(last_q, partition.key, partition.value, lengths, last_bias,
+                                                         last_sinks, window);
     equal(partition.key, k);
     equal(partition.value, v);
 
@@ -194,9 +201,8 @@ void check_relative_attention_partition(int window) {
             maximum = std::max(maximum, std::abs(error));
             square_sum += error * error;
         }
-        std::cout << "relative_attention_partition window=" << window << " path=" << path
-                  << " max_error=" << maximum << " rms_error=" << std::sqrt(square_sum / result.numel())
-                  << " tolerance=0.001" << std::endl;
+        std::cout << "relative_attention_partition window=" << window << " path=" << path << " max_error=" << maximum
+                  << " rms_error=" << std::sqrt(square_sum / result.numel()) << " tolerance=0.001" << std::endl;
     };
     report("M15.last", whole.narrow(2, tokens - 1, 1));
     report("M14+1.last", last);
@@ -229,9 +235,10 @@ void check_ram_and_int8_attention(int tokens) {
         DenseTensor resident;
         for (const auto device : {q.device(), Device{kCPU}}) {
             const auto row = gpu::attention::relative_kv_width(width, type);
-            const auto storage = state::allocate_kv(batch, heads, capacity, row, true, device, type, {}, device.is_cpu());
-            const auto cache = gpu::attention::RelativeCache{storage.physical_key.dense(),
-                storage.physical_value.dense(), window};
+            const auto storage =
+                state::allocate_kv(batch, heads, capacity, row, true, device, type, {}, device.is_cpu());
+            const auto cache =
+                gpu::attention::RelativeCache{storage.physical_key.dense(), storage.physical_value.dense(), window};
             gpu::attention::append_relative_kv(k, v, fill_lengths, cache);
             auto result = gpu::attention::relative_attention(q, cache.key, cache.value, lengths, bias, sinks, window);
             if (device.is_cuda()) {
@@ -240,7 +247,8 @@ void check_ram_and_int8_attention(int tokens) {
             } else {
                 equal(result, resident);
             }
-            if (tokens != 3) continue;
+            if (tokens != 3)
+                continue;
             const auto next_k = values({batch, heads, tokens, width}, 31, kFloat16);
             const auto next_v = values({batch, heads, tokens, width}, 32, kFloat16);
             const std::array<gpu::attention::RelativeCache, batch> rows{{
@@ -260,9 +268,11 @@ void check_ram_and_int8_attention(int tokens) {
                 }
                 gpu::copy_pinned_batch(targets, sources);
             }
-            result = gpu::attention::relative_decode(q, next_k, next_v, lengths, bias, sinks, rows,
+            result = gpu::attention::relative_decode(
+                q, next_k, next_v, lengths, bias, sinks, rows,
                 std::span<const gpu::attention::RelativeCache>{staged.data(), device.is_cpu() ? staged.size() : 0});
-            const auto after_append = gpu::attention::relative_attention(q, cache.key, cache.value, lengths, bias, sinks, window);
+            const auto after_append =
+                gpu::attention::relative_attention(q, cache.key, cache.value, lengths, bias, sinks, window);
             equal(result, after_append, 0.001f);
             if (device.is_cpu()) {
                 for (std::size_t lane = 0; lane < rows.size(); ++lane) {
@@ -282,12 +292,12 @@ void check_loop_operators() {
     const auto queries = values({3, width}, 5);
     const auto packed = gpu::stack({history, message, current}, 2).reshape({6, 3, width});
     equal(inkling::residual_depth_mix({history, message}, current, queries, 1e-6f),
-        inkling::residual_depth_mix(packed, queries, 1e-6f), 0.00001f);
+          inkling::residual_depth_mix(packed, queries, 1e-6f), 0.00001f);
 
     const Tensor down = values({rank, width * 2}, 17), gain = values({width, rank}, 9),
-        forget = values({width, rank}, 8);
+                 forget = values({width, rank}, 8);
     const std::array branches{gpu::projection::LowRankBlend{current, message, down, gain, forget},
-        gpu::projection::LowRankBlend{message, current, down, forget, gain}};
+                              gpu::projection::LowRankBlend{message, current, down, forget, gain}};
     const auto output = gpu::projection::grouped_low_rank_blend(branches, 1e-6f);
     const auto unit = gpu::ones({width}, current.options());
     for (std::size_t i = 0; i < branches.size(); ++i) {
@@ -365,7 +375,8 @@ void check_draft_cache_layout() {
 
 int main() {
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) return 77;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
+        return 77;
     try {
         gpu::Executor executor({}, mfq_current_cuda_device());
         auto scope = executor.enter();

@@ -8,12 +8,9 @@
 
 namespace tyloi::mx {
 
-std::vector<std::byte> prefix(
-    std::string_view dtype,
-    const std::vector<std::int64_t>& logical_shape,
-    const std::vector<std::int64_t>& storage_shape,
-    const std::vector<std::int64_t>& scale_shape,
-    const std::string& name);
+std::vector<std::byte> prefix(std::string_view dtype, const std::vector<std::int64_t>& logical_shape,
+                              const std::vector<std::int64_t>& storage_shape,
+                              const std::vector<std::int64_t>& scale_shape, const std::string& name);
 
 } // namespace tyloi::mx
 

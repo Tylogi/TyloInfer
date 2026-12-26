@@ -12,7 +12,9 @@
 #include <unordered_set>
 #include <vector>
 
-namespace tyloi::engine { class Engine; }
+namespace tyloi::engine {
+class Engine;
+}
 
 namespace tyloi::engine {
 

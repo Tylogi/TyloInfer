@@ -17,23 +17,33 @@ Preparation::Preparation(StepSequence<models::Prepared> job, Executor& executor,
 Preparation::~Preparation() { close(); }
 
 void Preparation::close() noexcept {
-    if (closed_) return;
+    if (closed_)
+        return;
     closed_ = true;
-    try { weights_.drain(); } catch (...) {}
-    try { executor_.drain(); } catch (...) {}
+    try {
+        weights_.drain();
+    } catch (...) {
+    }
+    try {
+        executor_.drain();
+    } catch (...) {
+    }
     job_ = {};
     loan_.reset();
 }
 
 StepResult<models::Prepared> Preparation::next() {
-    if (closed_) return {};
+    if (closed_)
+        return {};
     StepResult<models::Prepared> step;
     try {
         for (;;) {
             step = job_.next();
-            if (step.graph || step.layer) throw std::logic_error("preparation does not support graph or layer events");
+            if (step.graph || step.layer)
+                throw std::logic_error("preparation does not support graph or layer events");
             if (!step.workspace) {
-                if (loan_) throw std::logic_error("preparation yielded while workspace is borrowed");
+                if (loan_)
+                    throw std::logic_error("preparation yielded while workspace is borrowed");
                 return step;
             }
             if (step.state != StepState::advanced || step.value)
@@ -42,11 +52,13 @@ StepResult<models::Prepared> Preparation::next() {
             if (request.tile || request.extra)
                 throw std::logic_error("preparation does not support tiled or multiple-output workspace");
             if (request.bytes) {
-                if (loan_ || request.output) throw std::logic_error("invalid preparation workspace acquisition");
+                if (loan_ || request.output)
+                    throw std::logic_error("invalid preparation workspace acquisition");
                 loan_ = std::make_unique<weights::Loan>(weights_);
                 loan_->begin(request.bytes);
             } else {
-                if (!loan_ || !request.output) throw std::logic_error("invalid preparation workspace completion");
+                if (!loan_ || !request.output)
+                    throw std::logic_error("invalid preparation workspace completion");
                 loan_->finish(*request.output);
                 loan_.reset();
             }
@@ -59,7 +71,8 @@ StepResult<models::Prepared> Preparation::next() {
 }
 
 std::optional<StepState> Preparation::advance(InferenceOutput& output, std::optional<models::Prepared>& prompt) {
-    if (output.stopped()) return std::nullopt;
+    if (output.stopped())
+        return std::nullopt;
     auto timer = executor_.timer();
     auto step = next();
     if (step.value)
@@ -67,8 +80,10 @@ std::optional<StepState> Preparation::advance(InferenceOutput& output, std::opti
     else
         timer->stop();
     output.metrics.multimodal_ms += timer->elapsed_ms();
-    if (!step) throw std::runtime_error("media preparation returned no prompt");
-    if (!step.value) return step.state;
+    if (!step)
+        throw std::runtime_error("media preparation returned no prompt");
+    if (!step.value)
+        return step.state;
     prompt = std::move(step.value);
     return std::nullopt;
 }

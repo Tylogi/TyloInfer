@@ -28,12 +28,11 @@ class Qwen4BatchDecodeGraph {
     using Output = ::tyloi::cuda::BatchGraphOutput;
     explicit Qwen4BatchDecodeGraph(Model&);
     ~Qwen4BatchDecodeGraph();
-    tyloi::StepSequence<Plan> plan(std::vector<State*>, bool greedy,
-        std::vector<std::int64_t> widths = {}, bool retain_raw = false,
-        std::span<const std::int64_t> maximum_verification_widths = {});
-    tyloi::StepSequence<Output> run(
-        const std::vector<State*>&,
-        const ::tyloi::Tensor& host_ids, bool greedy, const Plan&, bool prepared);
+    tyloi::StepSequence<Plan> plan(std::vector<State*>, bool greedy, std::vector<std::int64_t> widths = {},
+                                   bool retain_raw = false,
+                                   std::span<const std::int64_t> maximum_verification_widths = {});
+    tyloi::StepSequence<Output> run(const std::vector<State*>&, const ::tyloi::Tensor& host_ids, bool greedy,
+                                    const Plan&, bool prepared);
     bool refresh(Plan&, const std::vector<State*>&, bool greedy, bool retain_raw);
     void completed(Plan&);
     BatchGrowth exit_growth() const;
@@ -46,6 +45,7 @@ class Qwen4BatchDecodeGraph {
     int64_t captures() const;
     double capture_ms() const;
     int64_t replays() const;
+
   private:
     struct Impl;
     std::unique_ptr<Impl> graph_;

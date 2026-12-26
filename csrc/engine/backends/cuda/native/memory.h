@@ -13,7 +13,7 @@ namespace tyloi::cuda {
 class Context;
 
 class Buffer final {
-public:
+  public:
     Buffer() = default;
     Buffer(std::shared_ptr<Context> context, std::size_t bytes);
     ~Buffer() noexcept;
@@ -27,7 +27,7 @@ public:
     std::size_t size() const noexcept { return bytes_; }
     explicit operator bool() const noexcept { return data_ != nullptr; }
 
-private:
+  private:
     void reset() noexcept;
 
     std::shared_ptr<Context> context_;
@@ -56,16 +56,16 @@ class PinnedAllocationScope {
     cudaStream_t stream_;
     bool current_stream_ = false;
     std::function<std::size_t(std::size_t)> reclaim_;
-public:
-    PinnedAllocationScope(int device, cudaStream_t stream,
-        std::function<std::size_t(std::size_t)> reclaim);
+
+  public:
+    PinnedAllocationScope(int device, cudaStream_t stream, std::function<std::size_t(std::size_t)> reclaim);
     PinnedAllocationScope(int device, std::function<std::size_t(std::size_t)> reclaim);
     ~PinnedAllocationScope() noexcept;
     PinnedAllocationScope(const PinnedAllocationScope&) = delete;
     PinnedAllocationScope& operator=(const PinnedAllocationScope&) = delete;
 };
 class PinnedReclaimPause {
-public:
+  public:
     PinnedReclaimPause() noexcept;
     ~PinnedReclaimPause() noexcept;
     PinnedReclaimPause(const PinnedReclaimPause&) = delete;
@@ -75,22 +75,22 @@ bool pinned_allocation_scope_active() noexcept;
 std::size_t reclaim_pinned_allocation(std::size_t bytes);
 // Upload arenas may use registered pages if their owner tracks the matching release.
 enum class PinnedHostSource { allocated, registered_pages };
-cudaError_t allocate_pinned_host(void** destination, std::size_t bytes,
-    unsigned flags, const char* role, PinnedHostSource* upload = nullptr);
+cudaError_t allocate_pinned_host(void** destination, std::size_t bytes, unsigned flags, const char* role,
+                                 PinnedHostSource* upload = nullptr);
 cudaError_t release_pinned_host(void* pointer, std::size_t bytes,
-    PinnedHostSource source = PinnedHostSource::allocated) noexcept;
+                                PinnedHostSource source = PinnedHostSource::allocated) noexcept;
 struct PinnedMemoryBudgetStats {
     std::size_t live_bytes = 0, proven_bytes = 0;
     bool proven = false;
 };
 PinnedMemoryBudgetStats pinned_memory_budget_stats() noexcept;
-std::size_t pinned_headroom_shortage(std::size_t live, std::size_t budget,
-    std::size_t required, std::size_t margin) noexcept;
+std::size_t pinned_headroom_shortage(std::size_t live, std::size_t budget, std::size_t required,
+                                     std::size_t margin) noexcept;
 void reserve_pinned_workspace(std::size_t required, std::size_t margin,
-    const std::function<std::size_t(std::size_t)>& reclaim);
+                              const std::function<std::size_t(std::size_t)>& reclaim);
 
 class HostBuffer final {
-public:
+  public:
     explicit HostBuffer(std::size_t bytes, bool mapped = false);
     ~HostBuffer() noexcept;
 
@@ -102,7 +102,7 @@ public:
     void* data() const noexcept { return data_; }
     std::size_t size() const noexcept { return bytes_; }
 
-private:
+  private:
     void reset() noexcept;
 
     void* data_ = nullptr;
@@ -110,4 +110,4 @@ private:
     std::shared_ptr<void> working_set_;
 };
 
-}  // namespace tyloi::cuda
+} // namespace tyloi::cuda

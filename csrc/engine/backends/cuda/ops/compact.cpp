@@ -29,11 +29,12 @@ Compact& Compact::operator=(Compact&&) noexcept = default;
 
 void Compact::set(bool enabled, const char* role, std::int64_t rows) {
     (void)cuda::Executor::current();
-    if (impl_->previous == int(enabled)) return;
+    if (impl_->previous == int(enabled))
+        return;
     const MfqCudaGuard guard(impl_->storage.device());
     *static_cast<std::int32_t*>(impl_->host.data()) = enabled ? 1 : 0;
     TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(impl_->storage.data_ptr(), impl_->host.data(), sizeof(std::int32_t),
-        cudaMemcpyHostToDevice, mfq_current_cuda_stream()));
+                                         cudaMemcpyHostToDevice, mfq_current_cuda_stream()));
     std::cerr << "runtime_mtp_compact_control role=" << role << " rows=" << rows << " enabled=" << int(enabled) << '\n';
     impl_->previous = int(enabled);
 }

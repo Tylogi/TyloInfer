@@ -14,8 +14,7 @@ struct MlxHyperNorm {
     const mlx::core::array& weight() const { return weights; }
     float eps() const { return epsilon; }
     int width() const { return weights.shape(-1); }
-    mlx::core::array operator()(const mlx::core::array& input,
-            std::optional<mlx::core::Dtype> output = {}) const {
+    mlx::core::array operator()(const mlx::core::array& input, std::optional<mlx::core::Dtype> output = {}) const {
         auto value = mlx::core::astype(mlx::core::fast::rms_norm(input, weights, epsilon), input.dtype());
         return output ? mlx::core::astype(value, *output) : value;
     }
@@ -37,26 +36,25 @@ struct MlxHyperConnectionState {
 };
 
 // Fuse the residual RMS and narrow projection for a small decode batch.
-std::optional<mlx::core::array> mlx_hyper_connection_decode_projection(
-    const mlx::core::array& residual, const mlx::core::array& weight, float epsilon);
+std::optional<mlx::core::array> mlx_hyper_connection_decode_projection(const mlx::core::array& residual,
+                                                                       const mlx::core::array& weight, float epsilon);
 
 class MlxHyperConnection {
-public:
-    MlxHyperConnection(mlx::core::array weight, mlx::core::array bias,
-        MlxHyperConnectionConfig config,
-        std::optional<mlx::core::array> projection_scale = std::nullopt);
+  public:
+    MlxHyperConnection(mlx::core::array weight, mlx::core::array bias, MlxHyperConnectionConfig config,
+                       std::optional<mlx::core::array> projection_scale = std::nullopt);
 
     // When supplied, normalize the collapsed branch before returning it.
-    MlxHyperConnectionState collapse(const mlx::core::array& residual,
-        const MlxHyperNorm* branch_norm = nullptr, bool packed_decode = false) const;
-    std::pair<mlx::core::array, MlxHyperConnectionState> expand_and_collapse(
-        const mlx::core::array& residual, const mlx::core::array& branch,
-        const MlxHyperConnectionState& state, const MlxHyperNorm* branch_norm = nullptr,
-        bool packed_decode = false, const MlxHyperNorm* update_norm = nullptr) const;
-    static mlx::core::array expand(const mlx::core::array& residual,
-        const mlx::core::array& branch, const MlxHyperConnectionState& state);
+    MlxHyperConnectionState collapse(const mlx::core::array& residual, const MlxHyperNorm* branch_norm = nullptr,
+                                     bool packed_decode = false) const;
+    std::pair<mlx::core::array, MlxHyperConnectionState>
+    expand_and_collapse(const mlx::core::array& residual, const mlx::core::array& branch,
+                        const MlxHyperConnectionState& state, const MlxHyperNorm* branch_norm = nullptr,
+                        bool packed_decode = false, const MlxHyperNorm* update_norm = nullptr) const;
+    static mlx::core::array expand(const mlx::core::array& residual, const mlx::core::array& branch,
+                                   const MlxHyperConnectionState& state);
 
-private:
+  private:
     mlx::core::array weight_;
     mlx::core::array prefill_weight_;
     mlx::core::array bias_;
@@ -64,4 +62,4 @@ private:
     std::optional<mlx::core::array> projection_scale_;
 };
 
-}  // namespace tyloi::metal
+} // namespace tyloi::metal

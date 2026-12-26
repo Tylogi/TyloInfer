@@ -13,12 +13,15 @@ namespace tyloi::cuda {
 // Both live views and in-flight copies prevent reuse or pressure reclamation.
 // Physical bytes stay charged by the tensor.
 class RoutePlanStaging final : public HostCache {
-public:
+  public:
     static constexpr std::size_t byte_limit = 1u << 20;
     explicit RoutePlanStaging(int device) : device_(device) {}
     ~RoutePlanStaging() override {
         if (copied_) {
-            try { copied_->synchronize(); } catch (const std::exception&) {}
+            try {
+                copied_->synchronize();
+            } catch (const std::exception&) {
+            }
         }
     }
 
@@ -31,7 +34,8 @@ public:
         {
             std::lock_guard lock(mutex_);
             if (idle()) {
-                if (host_.numel() >= elements) return host_.narrow(0, 0, elements);
+                if (host_.numel() >= elements)
+                    return host_.narrow(0, 0, elements);
                 host_ = {}; // release idle capacity before attempting growth
             }
         }
@@ -39,8 +43,9 @@ public:
         const DeviceGuard guard(device_);
         const auto capacity = (elements + 1023) / 1024 * 1024;
         DenseTensor next;
-        try { next = cuda::empty({capacity}, options.pinned_memory(true)); }
-        catch (const ResourceExhausted&) {
+        try {
+            next = cuda::empty({capacity}, options.pinned_memory(true));
+        } catch (const ResourceExhausted&) {
             // Pinning is optional for a blocking upload. Do not turn a small
             // routing workspace into a request failure under host pressure.
             return cuda::empty({elements}, options);
@@ -48,7 +53,8 @@ public:
         {
             std::lock_guard lock(mutex_);
             // Concurrent/live leases are not retained as a second idle block.
-            if (!host_.defined()) host_ = next;
+            if (!host_.defined())
+                host_ = next;
         }
         return next.narrow(0, 0, elements);
     }
@@ -57,7 +63,8 @@ public:
     // oversized plan or a pageable allocation keeps the blocking copy path.
     DenseTensor upload(const DenseTensor& host) {
         const Device device(kCUDA, device_);
-        if (!host.is_pinned()) return host.to(device);
+        if (!host.is_pinned())
+            return host.to(device);
         const DeviceGuard guard(device_);
         auto target = cuda::empty(host.sizes(), TensorOptions{}.device(device).dtype(kInt32));
         const auto stream = current_stream(device_);
@@ -67,10 +74,12 @@ public:
             cuda::copy_into(target, host);
             return target;
         }
-        if (!copied_) copied_.emplace();
+        if (!copied_)
+            copied_.emplace();
         cuda::copy_into(target, host, true);
-        try { copied_->record(stream.stream()); }
-        catch (...) {
+        try {
+            copied_->record(stream.stream());
+        } catch (...) {
             (void)cudaStreamSynchronize(stream.stream());
             throw;
         }
@@ -78,11 +87,13 @@ public:
     }
 
     std::size_t reclaim(std::size_t bytes) override {
-        if (!bytes) return 0;
+        if (!bytes)
+            return 0;
         DenseTensor retired;
         {
             std::lock_guard lock(mutex_);
-            if (!idle()) return 0;
+            if (!idle())
+                return 0;
             retired = std::move(host_);
         }
         const auto released = retired.nbytes();
@@ -91,10 +102,9 @@ public:
     }
     std::size_t reclaim_unused(std::size_t bytes) override { return reclaim(bytes); }
 
-private:
+  private:
     bool idle() const {
-        return host_.defined() && host_.weak_storage_owner().use_count() == 1 &&
-            (!copied_ || copied_->ready());
+        return host_.defined() && host_.weak_storage_owner().use_count() == 1 && (!copied_ || copied_->ready());
     }
     int device_;
     std::mutex mutex_;

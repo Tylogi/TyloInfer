@@ -16,9 +16,7 @@ struct MlxNemotronHRecurrentSnapshot {
     int position = 0;
     int batch = 0;
 
-    std::size_t nbytes() const noexcept {
-        return convolution_state.nbytes() + recurrent_state.nbytes();
-    }
+    std::size_t nbytes() const noexcept { return convolution_state.nbytes() + recurrent_state.nbytes(); }
 };
 
 // Mamba-2 mixer: fused in-projection (z, xBC, dt), causal depthwise
@@ -26,39 +24,22 @@ struct MlxNemotronHRecurrentSnapshot {
 // The convolution and scan states are float32 and are checkpointed across a
 // speculative verification window.
 class MlxNemotronHLinearAttentionBlock {
-public:
-    static MlxNemotronHLinearAttentionBlock load(
-        const MfqContainer& model,
-        const NemotronHConfig& config,
-        const std::string& tensor_root,
-        std::size_t layer_index);
+  public:
+    static MlxNemotronHLinearAttentionBlock load(const MfqContainer& model, const NemotronHConfig& config,
+                                                 const std::string& tensor_root, std::size_t layer_index);
 
-    MlxNemotronHLinearAttentionBlock(
-        NemotronHConfig config,
-        MlxRmsNorm mixer_norm,
-        MlxLinear in_projection,
-        mlx::core::array convolution_weight,
-        std::optional<mlx::core::array> convolution_bias,
-        mlx::core::array decay,
-        mlx::core::array skip,
-        mlx::core::array dt_bias,
-        mlx::core::array scan_weight,
-        MlxLinear out_projection);
+    MlxNemotronHLinearAttentionBlock(NemotronHConfig config, MlxRmsNorm mixer_norm, MlxLinear in_projection,
+                                     mlx::core::array convolution_weight,
+                                     std::optional<mlx::core::array> convolution_bias, mlx::core::array decay,
+                                     mlx::core::array skip, mlx::core::array dt_bias, mlx::core::array scan_weight,
+                                     MlxLinear out_projection);
 
     // Returns the mixer branch, not the residual sum.
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        bool use_cache);
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        int position_offset,
-        bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, int position_offset, bool use_cache);
     // Verify a confirmed prefix plus a speculative suffix in one recurrent
     // chunk. Rejection replays only the retained window rows.
-    mlx::core::array forward_speculative(
-        const mlx::core::array& input,
-        int position_offset,
-        int confirmed_tokens);
+    mlx::core::array forward_speculative(const mlx::core::array& input, int position_offset, int confirmed_tokens);
     void commit_speculative() noexcept;
     void rollback_speculative(int accepted_tokens);
 
@@ -68,22 +49,13 @@ public:
     MlxNemotronHRecurrentSnapshot snapshot_cache() const;
     void restore_cache(const MlxNemotronHRecurrentSnapshot& snapshot);
 
-    int cache_position() const noexcept {
-        return cache_position_;
-    }
-    int cache_batch() const noexcept {
-        return cache_batch_;
-    }
-    bool speculative_pending() const noexcept {
-        return speculative_pending_;
-    }
+    int cache_position() const noexcept { return cache_position_; }
+    int cache_batch() const noexcept { return cache_batch_; }
+    bool speculative_pending() const noexcept { return speculative_pending_; }
 
-private:
+  private:
     void validate_components() const;
-    mlx::core::array project_and_scan(
-        const mlx::core::array& input,
-        int batch,
-        int tokens);
+    mlx::core::array project_and_scan(const mlx::core::array& input, int batch, int tokens);
     void replay_recurrent(int retained_tokens);
 
     NemotronHConfig config_;

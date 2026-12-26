@@ -28,26 +28,21 @@ struct MlxDeepseekV41MoeResult {
 // DeepSeek-V4.1 routed + shared expert block.  The architecture owns router
 // semantics; only the heterogeneous MFE projection primitive is shared.
 class MlxDeepseekV41Moe {
-public:
-    static MlxDeepseekV41Moe load(
-        const MfqContainer& model,
-        const DeepseekV41Config& config,
-        const std::string& prefix,
-        bool predictor = false,
-        std::shared_ptr<MlxMoeSsdExpertCache> ssd_expert_cache = nullptr,
-        std::shared_ptr<MlxMfeOffloadCache> mfe_offload_cache = nullptr,
-        std::size_t expert_cache_layer = 0,
-        std::shared_ptr<MlxTqExpertCache> tq_expert_cache = nullptr,
-        std::shared_ptr<MlxGgufExpertCache> gguf_expert_cache = nullptr);
+  public:
+    static MlxDeepseekV41Moe load(const MfqContainer& model, const DeepseekV41Config& config, const std::string& prefix,
+                                  bool predictor = false,
+                                  std::shared_ptr<MlxMoeSsdExpertCache> ssd_expert_cache = nullptr,
+                                  std::shared_ptr<MlxMfeOffloadCache> mfe_offload_cache = nullptr,
+                                  std::size_t expert_cache_layer = 0,
+                                  std::shared_ptr<MlxTqExpertCache> tq_expert_cache = nullptr,
+                                  std::shared_ptr<MlxGgufExpertCache> gguf_expert_cache = nullptr);
 
-    MlxDeepseekV41MoeResult forward(
-        const mlx::core::array& input,
-        const std::optional<mlx::core::array>& image_mask = std::nullopt,
-        MlxSsdPrefetchedExpertLayer* prefetched = nullptr,
-        MlxMfeCachedRoute* deferred_route = nullptr) const;
+    MlxDeepseekV41MoeResult forward(const mlx::core::array& input,
+                                    const std::optional<mlx::core::array>& image_mask = std::nullopt,
+                                    MlxSsdPrefetchedExpertLayer* prefetched = nullptr,
+                                    MlxMfeCachedRoute* deferred_route = nullptr) const;
 
-    std::optional<MlxSsdPrefetchedExpertLayer> prefetch_routed(
-        std::size_t rows) const;
+    std::optional<MlxSsdPrefetchedExpertLayer> prefetch_routed(std::size_t rows) const;
 
     int recommended_prefill_chunk_size() const noexcept;
     std::size_t resident_routed_bytes() const noexcept;
@@ -59,37 +54,22 @@ public:
     void use_gguf_offload(const std::shared_ptr<MlxGgufExpertCache>& cache);
     std::optional<MlxMfeCachedRoute> cached_route() const;
 
-private:
+  private:
     using TqWeights = MlxTqExpertWeights;
     using GgufWeights = std::array<MlxGgufWeight, 3>;
-    MlxDeepseekV41Moe(
-        int hidden,
-        int intermediate,
-        int experts,
-        int top_k,
-        bool normalize,
-        float scale,
-        float swiglu_limit,
-        MlxLinear router,
-        mlx::core::array router_bias,
-        std::optional<mlx::core::array> vision_bias,
-        MlxLinear shared_gate,
-        MlxLinear shared_up,
-        MlxLinear shared_down,
-        std::optional<MlxMfeWeight> routed_gate_up,
-        std::optional<MlxRoutedLinear> routed_gate,
-        std::optional<MlxRoutedLinear> routed_up,
-        std::optional<MlxRoutedLinear> routed_down,
-        std::shared_ptr<MlxMoeSsdExpertCache> ssd_expert_cache,
-        std::shared_ptr<MlxMfeOffloadCache> mfe_offload_cache,
-        std::string streamed_gate_up_name,
-        std::optional<std::string> streamed_up_name,
-        std::string streamed_down_name,
-        std::size_t expert_cache_layer,
-        std::optional<TqWeights> tq = std::nullopt,
-        std::shared_ptr<MlxTqExpertCache> tq_expert_cache = nullptr,
-        std::optional<GgufWeights> gguf = std::nullopt,
-        std::shared_ptr<MlxGgufExpertCache> gguf_expert_cache = nullptr);
+    MlxDeepseekV41Moe(int hidden, int intermediate, int experts, int top_k, bool normalize, float scale,
+                      float swiglu_limit, MlxLinear router, mlx::core::array router_bias,
+                      std::optional<mlx::core::array> vision_bias, MlxLinear shared_gate, MlxLinear shared_up,
+                      MlxLinear shared_down, std::optional<MlxMfeWeight> routed_gate_up,
+                      std::optional<MlxRoutedLinear> routed_gate, std::optional<MlxRoutedLinear> routed_up,
+                      std::optional<MlxRoutedLinear> routed_down,
+                      std::shared_ptr<MlxMoeSsdExpertCache> ssd_expert_cache,
+                      std::shared_ptr<MlxMfeOffloadCache> mfe_offload_cache, std::string streamed_gate_up_name,
+                      std::optional<std::string> streamed_up_name, std::string streamed_down_name,
+                      std::size_t expert_cache_layer, std::optional<TqWeights> tq = std::nullopt,
+                      std::shared_ptr<MlxTqExpertCache> tq_expert_cache = nullptr,
+                      std::optional<GgufWeights> gguf = std::nullopt,
+                      std::shared_ptr<MlxGgufExpertCache> gguf_expert_cache = nullptr);
 
     int hidden_;
     int intermediate_;

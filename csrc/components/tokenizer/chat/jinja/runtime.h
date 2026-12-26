@@ -10,7 +10,11 @@
 #include <string>
 #include <vector>
 
-#define JJ_DEBUG(msg, ...)  do { if (g_jinja_debug) printf("%s:%-3d : " msg "\n", FILENAME, __LINE__, __VA_ARGS__); } while (0)
+#define JJ_DEBUG(msg, ...)                                                                                             \
+    do {                                                                                                               \
+        if (g_jinja_debug)                                                                                             \
+            printf("%s:%-3d : " msg "\n", FILENAME, __LINE__, __VA_ARGS__);                                            \
+    } while (0)
 
 extern bool g_jinja_debug;
 
@@ -21,40 +25,28 @@ using statement_ptr = std::unique_ptr<statement>;
 using statements = std::vector<statement_ptr>;
 
 // Helpers for dynamic casting and type checking
-template<typename T>
-struct extract_pointee_unique {
+template <typename T> struct extract_pointee_unique {
     using type = T;
 };
-template<typename U>
-struct extract_pointee_unique<std::unique_ptr<U>> {
+template <typename U> struct extract_pointee_unique<std::unique_ptr<U>> {
     using type = U;
 };
-template<typename T>
-bool is_stmt(const statement_ptr & ptr) {
-    return dynamic_cast<const T*>(ptr.get()) != nullptr;
-}
-template<typename T>
-T * cast_stmt(statement_ptr & ptr) {
-    return dynamic_cast<T*>(ptr.get());
-}
-template<typename T>
-const T * cast_stmt(const statement_ptr & ptr) {
-    return dynamic_cast<const T*>(ptr.get());
-}
+template <typename T> bool is_stmt(const statement_ptr& ptr) { return dynamic_cast<const T*>(ptr.get()) != nullptr; }
+template <typename T> T* cast_stmt(statement_ptr& ptr) { return dynamic_cast<T*>(ptr.get()); }
+template <typename T> const T* cast_stmt(const statement_ptr& ptr) { return dynamic_cast<const T*>(ptr.get()); }
 // End Helpers
-
 
 // not thread-safe
 void enable_debug(bool enable);
 
 // for visiting AST nodes
 // function signature: void(bool is_leaf, statement * node, pair of <label, children>)
-using visitor_pair = std::pair<std::string, std::vector<statement *>>;
-using visitor_fn = std::function<void(bool, statement *, std::vector<visitor_pair>)>;
+using visitor_pair = std::pair<std::string, std::vector<statement*>>;
+using visitor_fn = std::function<void(bool, statement*, std::vector<visitor_pair>)>;
 
 struct context {
     std::shared_ptr<std::string> src; // for debugging; use shared_ptr to avoid copying on scope creation
-    std::time_t current_time; // for functions that need current time
+    std::time_t current_time;         // for functions that need current time
 
     bool is_get_stats = false; // whether to collect stats
 
@@ -64,20 +56,20 @@ struct context {
     context(std::string src = "") : src(std::make_shared<std::string>(std::move(src))) {
         env = mk_val<value_object>();
         env->has_builtins = false; // context object has no builtins
-        env->insert("true",  mk_val<value_bool>(true));
-        env->insert("True",  mk_val<value_bool>(true));
+        env->insert("true", mk_val<value_bool>(true));
+        env->insert("True", mk_val<value_bool>(true));
         env->insert("false", mk_val<value_bool>(false));
         env->insert("False", mk_val<value_bool>(false));
-        env->insert("none",  mk_val<value_none>());
-        env->insert("None",  mk_val<value_none>());
+        env->insert("none", mk_val<value_none>());
+        env->insert("None", mk_val<value_none>());
         current_time = std::time(nullptr);
     }
     ~context() = default;
 
-    context(const context & parent) : context() {
+    context(const context& parent) : context() {
         // inherit variables (for example, when entering a new scope)
-        auto & pvar = parent.env->as_ordered_object();
-        for (const auto & pair : pvar) {
+        auto& pvar = parent.env->as_ordered_object();
+        for (const auto& pair : pvar) {
             set_val(pair.first, pair.second);
         }
         current_time = parent.current_time;
@@ -85,31 +77,25 @@ struct context {
         src = parent.src;
     }
 
-    value get_val(const std::string & name) {
+    value get_val(const std::string& name) {
         value default_val = mk_val<value_undefined>(name);
         return env->at(name, default_val);
     }
 
-    void set_val(const std::string & name, const value & val) {
-        env->insert(name, val);
-    }
+    void set_val(const std::string& name, const value& val) { env->insert(name, val); }
 
-    void set_val(const value & name, const value & val) {
-        env->insert(name, val);
-    }
+    void set_val(const value& name, const value& val) { env->insert(name, val); }
 
-    void print_vars() const {
-        printf("Context Variables:\n%s\n", value_to_json(env, 2).c_str());
-    }
+    void print_vars() const { printf("Context Variables:\n%s\n", value_to_json(env, 2).c_str()); }
 
-private:
+  private:
     value_object env;
 };
 
 // utils for visiting AST nodes
-static std::vector<statement *> stmts_to_ptr(const statements & stmts) {
-    std::vector<statement *> children;
-    for (const auto & stmt : stmts) {
+static std::vector<statement*> stmts_to_ptr(const statements& stmts) {
+    std::vector<statement*> children;
+    for (const auto& stmt : stmts) {
         children.push_back(stmt.get());
     }
     return children;
@@ -122,31 +108,29 @@ struct statement {
     size_t pos; // position in source, for debugging
     virtual ~statement() = default;
     virtual std::string type() const { return "Statement"; }
-    virtual void visit(context & ctx) { ctx.visitor(true, this, {}); }
+    virtual void visit(context& ctx) { ctx.visitor(true, this, {}); }
 
     // execute_impl must be overridden by derived classes
-    virtual value execute_impl(context &) { throw_exec_error(); }
+    virtual value execute_impl(context&) { throw_exec_error(); }
     // execute is the public method to execute a statement with error handling
-    value execute(context &);
+    value execute(context&);
 
-private:
-    [[noreturn]] void throw_exec_error() const {
-        throw std::runtime_error("cannot exec " + type());
-    }
+  private:
+    [[noreturn]] void throw_exec_error() const { throw std::runtime_error("cannot exec " + type()); }
 };
 
 // Type Checking Utilities
 
-template<typename T>
-static void chk_type(const statement_ptr & ptr) {
-    if (!ptr) return; // Allow null for optional fields
-    assert(dynamic_cast<T *>(ptr.get()) != nullptr);
+template <typename T> static void chk_type(const statement_ptr& ptr) {
+    if (!ptr)
+        return; // Allow null for optional fields
+    assert(dynamic_cast<T*>(ptr.get()) != nullptr);
 }
 
-template<typename T, typename U>
-static void chk_type(const statement_ptr & ptr) {
-    if (!ptr) return;
-    assert(dynamic_cast<T *>(ptr.get()) != nullptr || dynamic_cast<U *>(ptr.get()) != nullptr);
+template <typename T, typename U> static void chk_type(const statement_ptr& ptr) {
+    if (!ptr)
+        return;
+    assert(dynamic_cast<T*>(ptr.get()) != nullptr || dynamic_cast<U*>(ptr.get()) != nullptr);
 }
 
 // Base Types
@@ -164,9 +148,9 @@ struct program : public statement {
     statements body;
 
     program() = default;
-    explicit program(statements && body) : body(std::move(body)) {}
+    explicit program(statements&& body) : body(std::move(body)) {}
     std::string type() const override { return "Program"; }
-    [[noreturn]] value execute_impl(context &) override {
+    [[noreturn]] value execute_impl(context&) override {
         throw std::runtime_error("Cannot execute program directly, use jinja::runtime instead");
     }
 };
@@ -176,19 +160,16 @@ struct if_statement : public statement {
     statements body;
     statements alternate;
 
-    if_statement(statement_ptr && test, statements && body, statements && alternate)
+    if_statement(statement_ptr&& test, statements&& body, statements&& alternate)
         : test(std::move(test)), body(std::move(body)), alternate(std::move(alternate)) {
         chk_type<expression>(this->test);
     }
 
     std::string type() const override { return "If"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"test", {test.get()}},
-            {"body", stmts_to_ptr(body)},
-            {"alternate", stmts_to_ptr(alternate)}
-        });
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override {
+        ctx.visitor(false, this,
+                    {{"test", {test.get()}}, {"body", stmts_to_ptr(body)}, {"alternate", stmts_to_ptr(alternate)}});
     }
 };
 
@@ -205,22 +186,21 @@ struct for_statement : public statement {
     statements body;
     statements default_block; // if no iteration took place
 
-    for_statement(statement_ptr && loopvar, statement_ptr && iterable, statements && body, statements && default_block)
-        : loopvar(std::move(loopvar)), iterable(std::move(iterable)),
-          body(std::move(body)), default_block(std::move(default_block)) {
+    for_statement(statement_ptr&& loopvar, statement_ptr&& iterable, statements&& body, statements&& default_block)
+        : loopvar(std::move(loopvar)), iterable(std::move(iterable)), body(std::move(body)),
+          default_block(std::move(default_block)) {
         chk_type<identifier, tuple_literal>(this->loopvar);
         chk_type<expression>(this->iterable);
     }
 
     std::string type() const override { return "For"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"loopvar", {loopvar.get()}},
-            {"iterable", {iterable.get()}},
-            {"body", stmts_to_ptr(body)},
-            {"default_block", stmts_to_ptr(default_block)}
-        });
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override {
+        ctx.visitor(false, this,
+                    {{"loopvar", {loopvar.get()}},
+                     {"iterable", {iterable.get()}},
+                     {"body", stmts_to_ptr(body)},
+                     {"default_block", stmts_to_ptr(default_block)}});
     }
 };
 
@@ -228,36 +208,26 @@ struct break_statement : public statement {
     std::string type() const override { return "Break"; }
 
     struct signal : public std::exception {
-        const char* what() const noexcept override {
-            return "Break statement executed";
-        }
+        const char* what() const noexcept override { return "Break statement executed"; }
     };
 
-    [[noreturn]] value execute_impl(context &) override {
-        throw break_statement::signal();
-    }
+    [[noreturn]] value execute_impl(context&) override { throw break_statement::signal(); }
 };
 
 struct continue_statement : public statement {
     std::string type() const override { return "Continue"; }
 
     struct signal : public std::exception {
-        const char* what() const noexcept override {
-            return "Continue statement executed";
-        }
+        const char* what() const noexcept override { return "Continue statement executed"; }
     };
 
-    [[noreturn]] value execute_impl(context &) override {
-        throw continue_statement::signal();
-    }
+    [[noreturn]] value execute_impl(context&) override { throw continue_statement::signal(); }
 };
 
 // do nothing
 struct noop_statement : public statement {
     std::string type() const override { return "Noop"; }
-    value execute_impl(context &) override {
-        return mk_val<value_undefined>();
-    }
+    value execute_impl(context&) override { return mk_val<value_undefined>(); }
 };
 
 struct set_statement : public statement {
@@ -265,20 +235,17 @@ struct set_statement : public statement {
     statement_ptr val;
     statements body;
 
-    set_statement(statement_ptr && assignee, statement_ptr && value, statements && body)
+    set_statement(statement_ptr&& assignee, statement_ptr&& value, statements&& body)
         : assignee(std::move(assignee)), val(std::move(value)), body(std::move(body)) {
         chk_type<expression>(this->assignee);
         chk_type<expression>(this->val);
     }
 
     std::string type() const override { return "Set"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"assignee", {assignee.get()}},
-            {"value", {val.get()}},
-            {"body", stmts_to_ptr(body)}
-        });
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override {
+        ctx.visitor(false, this,
+                    {{"assignee", {assignee.get()}}, {"value", {val.get()}}, {"body", stmts_to_ptr(body)}});
     }
 };
 
@@ -287,30 +254,25 @@ struct macro_statement : public statement {
     statements args;
     statements body;
 
-    macro_statement(statement_ptr && name, statements && args, statements && body)
+    macro_statement(statement_ptr&& name, statements&& args, statements&& body)
         : name(std::move(name)), args(std::move(args)), body(std::move(body)) {
         chk_type<identifier>(this->name);
-        for (const auto& arg : this->args) chk_type<expression>(arg);
+        for (const auto& arg : this->args)
+            chk_type<expression>(arg);
     }
 
     std::string type() const override { return "Macro"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"name", {name.get()}},
-            {"args", stmts_to_ptr(args)},
-            {"body", stmts_to_ptr(body)}
-        });
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override {
+        ctx.visitor(false, this, {{"name", {name.get()}}, {"args", stmts_to_ptr(args)}, {"body", stmts_to_ptr(body)}});
     }
 };
 
 struct comment_statement : public statement {
     std::string val;
-    explicit comment_statement(const std::string & v) : val(v) {}
+    explicit comment_statement(const std::string& v) : val(v) {}
     std::string type() const override { return "Comment"; }
-    value execute_impl(context &) override {
-        return mk_val<value_undefined>();
-    }
+    value execute_impl(context&) override { return mk_val<value_undefined>(); }
 };
 
 // Expressions
@@ -318,9 +280,7 @@ struct comment_statement : public statement {
 // Represents an omitted expression in a computed member, e.g. `a[]`.
 struct blank_expression : public expression {
     std::string type() const override { return "BlankExpression"; }
-    value execute_impl(context &) override {
-        return mk_val<value_undefined>();
-    }
+    value execute_impl(context&) override { return mk_val<value_undefined>(); }
 };
 
 struct member_expression : public expression {
@@ -328,18 +288,15 @@ struct member_expression : public expression {
     statement_ptr property;
     bool computed; // true if obj[expr] and false if obj.prop
 
-    member_expression(statement_ptr && object, statement_ptr && property, bool computed)
+    member_expression(statement_ptr&& object, statement_ptr&& property, bool computed)
         : object(std::move(object)), property(std::move(property)), computed(computed) {
         chk_type<expression>(this->object);
         chk_type<expression>(this->property);
     }
     std::string type() const override { return "MemberExpression"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"object", {object.get()}},
-            {"property", {property.get()}}
-        });
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override {
+        ctx.visitor(false, this, {{"object", {object.get()}}, {"property", {property.get()}}});
     }
 };
 
@@ -347,18 +304,15 @@ struct call_expression : public expression {
     statement_ptr callee;
     statements args;
 
-    call_expression(statement_ptr && callee, statements && args)
-        : callee(std::move(callee)), args(std::move(args)) {
+    call_expression(statement_ptr&& callee, statements&& args) : callee(std::move(callee)), args(std::move(args)) {
         chk_type<expression>(this->callee);
-        for (const auto& arg : this->args) chk_type<expression>(arg);
+        for (const auto& arg : this->args)
+            chk_type<expression>(arg);
     }
     std::string type() const override { return "CallExpression"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"callee", {callee.get()}},
-            {"args", stmts_to_ptr(args)}
-        });
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override {
+        ctx.visitor(false, this, {{"callee", {callee.get()}}, {"args", stmts_to_ptr(args)}});
     }
 };
 
@@ -367,9 +321,9 @@ struct call_expression : public expression {
  */
 struct identifier : public expression {
     std::string val;
-    explicit identifier(const std::string & val) : val(val) {}
+    explicit identifier(const std::string& val) : val(val) {}
     std::string type() const override { return "Identifier"; }
-    value execute_impl(context & ctx) override;
+    value execute_impl(context& ctx) override;
 };
 
 // Literals
@@ -378,38 +332,33 @@ struct integer_literal : public expression {
     int64_t val;
     explicit integer_literal(int64_t val) : val(val) {}
     std::string type() const override { return "IntegerLiteral"; }
-    value execute_impl(context &) override {
-        return mk_val<value_int>(val);
-    }
+    value execute_impl(context&) override { return mk_val<value_int>(val); }
 };
 
 struct float_literal : public expression {
     double val;
     explicit float_literal(double val) : val(val) {}
     std::string type() const override { return "FloatLiteral"; }
-    value execute_impl(context &) override {
-        return mk_val<value_float>(val);
-    }
+    value execute_impl(context&) override { return mk_val<value_float>(val); }
 };
 
 struct string_literal : public expression {
     std::string val;
-    explicit string_literal(const std::string & val) : val(val) {}
+    explicit string_literal(const std::string& val) : val(val) {}
     std::string type() const override { return "StringLiteral"; }
-    value execute_impl(context &) override {
-        return mk_val<value_string>(val);
-    }
+    value execute_impl(context&) override { return mk_val<value_string>(val); }
 };
 
 struct array_literal : public expression {
     statements val;
-    explicit array_literal(statements && val) : val(std::move(val)) {
-        for (const auto& item : this->val) chk_type<expression>(item);
+    explicit array_literal(statements&& val) : val(std::move(val)) {
+        for (const auto& item : this->val)
+            chk_type<expression>(item);
     }
     std::string type() const override { return "ArrayLiteral"; }
-    value execute_impl(context & ctx) override {
+    value execute_impl(context& ctx) override {
         auto arr = mk_val<value_array>();
-        for (const auto & item_stmt : val) {
+        for (const auto& item_stmt : val) {
             arr->push_back(item_stmt->execute(ctx));
         }
         return arr;
@@ -418,13 +367,14 @@ struct array_literal : public expression {
 
 struct tuple_literal : public expression {
     statements val;
-    explicit tuple_literal(statements && val) : val(std::move(val)) {
-        for (const auto& item : this->val) chk_type<expression>(item);
+    explicit tuple_literal(statements&& val) : val(std::move(val)) {
+        for (const auto& item : this->val)
+            chk_type<expression>(item);
     }
     std::string type() const override { return "TupleLiteral"; }
-    value execute_impl(context & ctx) override {
+    value execute_impl(context& ctx) override {
         auto arr = mk_val<value_array>();
-        for (const auto & item_stmt : val) {
+        for (const auto& item_stmt : val) {
             arr->push_back(item_stmt->execute(ctx));
         }
         return mk_val<value_tuple>(std::move(arr->as_array()));
@@ -433,15 +383,14 @@ struct tuple_literal : public expression {
 
 struct object_literal : public expression {
     std::vector<std::pair<statement_ptr, statement_ptr>> val;
-    explicit object_literal(std::vector<std::pair<statement_ptr, statement_ptr>> && val)
-        : val(std::move(val)) {
-        for (const auto & pair : this->val) {
+    explicit object_literal(std::vector<std::pair<statement_ptr, statement_ptr>>&& val) : val(std::move(val)) {
+        for (const auto& pair : this->val) {
             chk_type<expression>(pair.first);
             chk_type<expression>(pair.second);
         }
     }
     std::string type() const override { return "ObjectLiteral"; }
-    value execute_impl(context & ctx) override;
+    value execute_impl(context& ctx) override;
 };
 
 // Complex Expressions
@@ -456,19 +405,14 @@ struct binary_expression : public expression {
     statement_ptr left;
     statement_ptr right;
 
-    binary_expression(token op, statement_ptr && left, statement_ptr && right)
+    binary_expression(token op, statement_ptr&& left, statement_ptr&& right)
         : op(std::move(op)), left(std::move(left)), right(std::move(right)) {
         chk_type<expression>(this->left);
         chk_type<expression>(this->right);
     }
     std::string type() const override { return "BinaryExpression"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"left", {left.get()}},
-            {"right", {right.get()}}
-        });
-    }
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override { ctx.visitor(false, this, {{"left", {left.get()}}, {"right", {right.get()}}}); }
 };
 
 /**
@@ -482,24 +426,20 @@ struct filter_expression : public expression {
 
     statement_ptr filter;
 
-    filter_expression(statement_ptr && operand, statement_ptr && filter)
+    filter_expression(statement_ptr&& operand, statement_ptr&& filter)
         : operand(std::move(operand)), filter(std::move(filter)) {
         chk_type<expression>(this->operand);
         chk_type<identifier, call_expression>(this->filter);
     }
 
-    filter_expression(value_string && val, statement_ptr && filter)
-        : val(std::move(val)), filter(std::move(filter)) {
+    filter_expression(value_string&& val, statement_ptr&& filter) : val(std::move(val)), filter(std::move(filter)) {
         chk_type<identifier, call_expression>(this->filter);
     }
 
     std::string type() const override { return "FilterExpression"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"operand", {operand.get()}},
-            {"filter", {filter.get()}}
-        });
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override {
+        ctx.visitor(false, this, {{"operand", {operand.get()}}, {"filter", {filter.get()}}});
     }
 };
 
@@ -507,17 +447,13 @@ struct filter_statement : public statement {
     statement_ptr filter;
     statements body;
 
-    filter_statement(statement_ptr && filter, statements && body)
-        : filter(std::move(filter)), body(std::move(body)) {
+    filter_statement(statement_ptr&& filter, statements&& body) : filter(std::move(filter)), body(std::move(body)) {
         chk_type<identifier, call_expression>(this->filter);
     }
     std::string type() const override { return "FilterStatement"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"filter", {filter.get()}},
-            {"body", stmts_to_ptr(body)}
-        });
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override {
+        ctx.visitor(false, this, {{"filter", {filter.get()}}, {"body", stmts_to_ptr(body)}});
     }
 };
 
@@ -531,25 +467,19 @@ struct select_expression : public expression {
     statement_ptr lhs;
     statement_ptr test;
 
-    select_expression(statement_ptr && lhs, statement_ptr && test)
-        : lhs(std::move(lhs)), test(std::move(test)) {
+    select_expression(statement_ptr&& lhs, statement_ptr&& test) : lhs(std::move(lhs)), test(std::move(test)) {
         chk_type<expression>(this->lhs);
         chk_type<expression>(this->test);
     }
     std::string type() const override { return "SelectExpression"; }
-    value execute_impl(context & ctx) override {
+    value execute_impl(context& ctx) override {
         auto predicate = test->execute_impl(ctx);
         if (!predicate->as_bool()) {
             return mk_val<value_undefined>();
         }
         return lhs->execute_impl(ctx);
     }
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"lhs", {lhs.get()}},
-            {"test", {test.get()}}
-        });
-    }
+    void visit(context& ctx) override { ctx.visitor(false, this, {{"lhs", {lhs.get()}}, {"test", {test.get()}}}); }
 };
 
 /**
@@ -561,18 +491,15 @@ struct test_expression : public expression {
     bool negate;
     statement_ptr test;
 
-    test_expression(statement_ptr && operand, bool negate, statement_ptr && test)
+    test_expression(statement_ptr&& operand, bool negate, statement_ptr&& test)
         : operand(std::move(operand)), negate(negate), test(std::move(test)) {
         chk_type<expression>(this->operand);
         chk_type<identifier, call_expression>(this->test);
     }
     std::string type() const override { return "TestExpression"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"operand", {operand.get()}},
-            {"test", {test.get()}}
-        });
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override {
+        ctx.visitor(false, this, {{"operand", {operand.get()}}, {"test", {test.get()}}});
     }
 };
 
@@ -583,17 +510,12 @@ struct unary_expression : public expression {
     token op;
     statement_ptr argument;
 
-    unary_expression(token op, statement_ptr && argument)
-        : op(std::move(op)), argument(std::move(argument)) {
+    unary_expression(token op, statement_ptr&& argument) : op(std::move(op)), argument(std::move(argument)) {
         chk_type<expression>(this->argument);
     }
     std::string type() const override { return "UnaryExpression"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"argument", {argument.get()}}
-        });
-    }
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override { ctx.visitor(false, this, {{"argument", {argument.get()}}}); }
 };
 
 struct slice_expression : public expression {
@@ -601,22 +523,20 @@ struct slice_expression : public expression {
     statement_ptr stop_expr;
     statement_ptr step_expr;
 
-    slice_expression(statement_ptr && start_expr, statement_ptr && stop_expr, statement_ptr && step_expr)
+    slice_expression(statement_ptr&& start_expr, statement_ptr&& stop_expr, statement_ptr&& step_expr)
         : start_expr(std::move(start_expr)), stop_expr(std::move(stop_expr)), step_expr(std::move(step_expr)) {
         chk_type<expression>(this->start_expr);
         chk_type<expression>(this->stop_expr);
         chk_type<expression>(this->step_expr);
     }
     std::string type() const override { return "SliceExpression"; }
-    [[noreturn]] value execute_impl(context &) override {
+    [[noreturn]] value execute_impl(context&) override {
         throw std::runtime_error("must be handled by MemberExpression");
     }
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"start_expr", {start_expr.get()}},
-            {"stop_expr", {stop_expr.get()}},
-            {"step_expr", {step_expr.get()}}
-        });
+    void visit(context& ctx) override {
+        ctx.visitor(
+            false, this,
+            {{"start_expr", {start_expr.get()}}, {"stop_expr", {stop_expr.get()}}, {"step_expr", {step_expr.get()}}});
     }
 };
 
@@ -624,34 +544,24 @@ struct keyword_argument_expression : public expression {
     statement_ptr key;
     statement_ptr val;
 
-    keyword_argument_expression(statement_ptr && key, statement_ptr && val)
-        : key(std::move(key)), val(std::move(val)) {
+    keyword_argument_expression(statement_ptr&& key, statement_ptr&& val) : key(std::move(key)), val(std::move(val)) {
         chk_type<identifier>(this->key);
         chk_type<expression>(this->val);
     }
     std::string type() const override { return "KeywordArgumentExpression"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"key", {key.get()}},
-            {"val", {val.get()}}
-        });
-    }
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override { ctx.visitor(false, this, {{"key", {key.get()}}, {"val", {val.get()}}}); }
 };
 
 struct spread_expression : public expression {
     statement_ptr argument;
     bool keywords;
-    explicit spread_expression(statement_ptr && argument, bool keywords = false)
+    explicit spread_expression(statement_ptr&& argument, bool keywords = false)
         : argument(std::move(argument)), keywords(keywords) {
         chk_type<expression>(this->argument);
     }
     std::string type() const override { return "SpreadExpression"; }
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"argument", {argument.get()}}
-        });
-    }
+    void visit(context& ctx) override { ctx.visitor(false, this, {{"argument", {argument.get()}}}); }
 };
 
 struct call_statement : public statement {
@@ -659,19 +569,17 @@ struct call_statement : public statement {
     statements caller_args;
     statements body;
 
-    call_statement(statement_ptr && call, statements && caller_args, statements && body)
+    call_statement(statement_ptr&& call, statements&& caller_args, statements&& body)
         : call(std::move(call)), caller_args(std::move(caller_args)), body(std::move(body)) {
         chk_type<call_expression>(this->call);
-        for (const auto & arg : this->caller_args) chk_type<expression>(arg);
+        for (const auto& arg : this->caller_args)
+            chk_type<expression>(arg);
     }
     std::string type() const override { return "CallStatement"; }
-    value execute_impl(context & ctx) override;
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"call", {call.get()}},
-            {"caller_args", stmts_to_ptr(caller_args)},
-            {"body", stmts_to_ptr(body)}
-        });
+    value execute_impl(context& ctx) override;
+    void visit(context& ctx) override {
+        ctx.visitor(false, this,
+                    {{"call", {call.get()}}, {"caller_args", stmts_to_ptr(caller_args)}, {"body", stmts_to_ptr(body)}});
     }
 };
 
@@ -680,14 +588,14 @@ struct ternary_expression : public expression {
     statement_ptr true_expr;
     statement_ptr false_expr;
 
-    ternary_expression(statement_ptr && condition, statement_ptr && true_expr, statement_ptr && false_expr)
+    ternary_expression(statement_ptr&& condition, statement_ptr&& true_expr, statement_ptr&& false_expr)
         : condition(std::move(condition)), true_expr(std::move(true_expr)), false_expr(std::move(false_expr)) {
         chk_type<expression>(this->condition);
         chk_type<expression>(this->true_expr);
         chk_type<expression>(this->false_expr);
     }
     std::string type() const override { return "Ternary"; }
-    value execute_impl(context & ctx) override {
+    value execute_impl(context& ctx) override {
         value cond_val = condition->execute(ctx);
         if (cond_val->as_bool()) {
             return true_expr->execute(ctx);
@@ -695,77 +603,71 @@ struct ternary_expression : public expression {
             return false_expr->execute(ctx);
         }
     }
-    void visit(context & ctx) override {
-        ctx.visitor(false, this, {
-            {"condition", {condition.get()}},
-            {"true_expr", {true_expr.get()}},
-            {"false_expr", {false_expr.get()}}
-        });
+    void visit(context& ctx) override {
+        ctx.visitor(
+            false, this,
+            {{"condition", {condition.get()}}, {"true_expr", {true_expr.get()}}, {"false_expr", {false_expr.get()}}});
     }
 };
 
 struct raised_exception : public std::exception {
     std::string message;
-    raised_exception(const std::string & msg) : message(msg) {}
-    const char* what() const noexcept override {
-        return message.c_str();
-    }
+    raised_exception(const std::string& msg) : message(msg) {}
+    const char* what() const noexcept override { return message.c_str(); }
 };
 
 // Used to rethrow exceptions with modified messages
 struct rethrown_exception : public std::exception {
     std::string message;
-    rethrown_exception(const std::string & msg) : message(msg) {}
-    const char* what() const noexcept override {
-        return message.c_str();
-    }
+    rethrown_exception(const std::string& msg) : message(msg) {}
+    const char* what() const noexcept override { return message.c_str(); }
 };
 
 //////////////////////
 
-static void gather_string_parts_recursive(const value & val, value_string & parts) {
+static void gather_string_parts_recursive(const value& val, value_string& parts) {
     // TODO: probably allow print value_none as "None" string? currently this breaks some templates
     if (is_val<value_string>(val)) {
-        const auto & str_val = cast_val<value_string>(val)->val_str;
+        const auto& str_val = cast_val<value_string>(val)->val_str;
         parts->val_str.append(str_val);
     } else if (is_val<value_int>(val) || is_val<value_float>(val) || is_val<value_bool>(val)) {
         std::string str_val = val->as_string().str();
         parts->val_str.append(str_val);
     } else if (is_val<value_array>(val)) {
         auto items = cast_val<value_array>(val)->as_array();
-        for (const auto & item : items) {
+        for (const auto& item : items) {
             gather_string_parts_recursive(item, parts);
         }
     }
 }
 
-static std::string render_string_parts(const value_string & parts) {
+static std::string render_string_parts(const value_string& parts) {
     std::ostringstream oss;
-    for (const auto & part : parts->val_str.parts) {
+    for (const auto& part : parts->val_str.parts) {
         oss << part.val;
     }
     return oss.str();
 }
 
 struct runtime {
-    context & ctx;
-    explicit runtime(context & ctx) : ctx(ctx) {}
+    context& ctx;
+    explicit runtime(context& ctx) : ctx(ctx) {}
 
-    value_array execute(const program & prog) {
+    value_array execute(const program& prog) {
         value_array results = mk_val<value_array>();
-        for (const auto & stmt : prog.body) {
+        for (const auto& stmt : prog.body) {
             value res = stmt->execute(ctx);
             results->push_back(std::move(res));
         }
         return results;
     }
 
-    static value_string gather_string_parts(const value & val) {
+    static value_string gather_string_parts(const value& val) {
         value_string parts = mk_val<value_string>();
         gather_string_parts_recursive(val, parts);
         // join consecutive parts with the same type
-        auto & p = parts->val_str.parts;
-        for (size_t i = 1; i < p.size(); ) {
+        auto& p = parts->val_str.parts;
+        for (size_t i = 1; i < p.size();) {
             if (p[i].is_input == p[i - 1].is_input) {
                 p[i - 1].val += p[i].val;
                 p.erase(p.begin() + i);
@@ -776,7 +678,7 @@ struct runtime {
         return parts;
     }
 
-    static std::string debug_dump_program(const program & prog, const std::string & src);
+    static std::string debug_dump_program(const program& prog, const std::string& src);
 };
 
 } // namespace jinja

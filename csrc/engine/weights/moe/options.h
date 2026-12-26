@@ -18,7 +18,7 @@ struct CachePolicy {
     bool projection_heat = true;
     std::optional<double> ram_fraction;
 };
-}
+} // namespace tyloi::weights
 
 struct MoeLoadOptions {
     bool nvq2 = false;

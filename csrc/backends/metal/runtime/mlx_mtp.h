@@ -28,19 +28,19 @@ struct MlxMtpHistoryBatch {
 };
 
 class MlxMtpHistoryBuffer {
-public:
-    void append(const mlx::core::array& hidden,
-        std::span<const std::int32_t> token_ids);
+  public:
+    void append(const mlx::core::array& hidden, std::span<const std::int32_t> token_ids);
     bool empty() const noexcept { return token_ids_.empty(); }
     std::size_t size() const noexcept { return token_ids_.size(); }
     std::size_t bytes() const noexcept {
         std::size_t result = token_ids_.size() * sizeof(std::int32_t);
-        for (const auto& hidden : hidden_) result += hidden.nbytes();
+        for (const auto& hidden : hidden_)
+            result += hidden.nbytes();
         return result;
     }
     MlxMtpHistoryBatch drain();
 
-private:
+  private:
     std::vector<mlx::core::array> hidden_;
     std::vector<std::int32_t> token_ids_;
 };
@@ -49,13 +49,9 @@ struct MlxMtpPredictorDescriptor {
     int maximum_depth = 0;
     bool dspark = false;
 
-    static constexpr MlxMtpPredictorDescriptor recurrent(
-        int maximum_depth) noexcept {
-        return {maximum_depth};
-    }
+    static constexpr MlxMtpPredictorDescriptor recurrent(int maximum_depth) noexcept { return {maximum_depth}; }
 
-    static constexpr MlxMtpPredictorDescriptor dspark_block(
-        int maximum_depth) noexcept {
+    static constexpr MlxMtpPredictorDescriptor dspark_block(int maximum_depth) noexcept {
         return {maximum_depth, true};
     }
 };
@@ -85,8 +81,7 @@ struct MlxMtpGenerationStats {
     std::uint64_t reentry_probes = 0;
 };
 
-using MlxGenerationTokenCallback =
-    std::function<bool(std::int64_t)>;
+using MlxGenerationTokenCallback = std::function<bool(std::int64_t)>;
 
 // Information delivered to a predictor adapter before it proposes a chain.
 // On the first call verified_target is null. On later calls it owns the target
@@ -107,40 +102,28 @@ struct MlxMtpDraftContext {
 // by the common engine. Calling this function once per draft position applies
 // the same penalties, RNG stream and speculative distribution policy for all
 // predictor implementations.
-using MlxMtpTokenSelector = std::function<mlx::core::array(
-    const mlx::core::array& logits)>;
+using MlxMtpTokenSelector = std::function<mlx::core::array(const mlx::core::array& logits)>;
 
 // Fold teacher-forced (target_hidden[t], token[t + 1]) pairs into any
 // predictor cache.  Architecture adapters supply only the predictor forward;
 // slicing, alignment, chunking and graph materialization stay common.
-using MlxMtpHistoryFold = std::function<mlx::core::array(
-    const mlx::core::array& hidden_rows,
-    const mlx::core::array& shifted_token_ids,
-    int pair_offset)>;
+using MlxMtpHistoryFold = std::function<mlx::core::array(const mlx::core::array& hidden_rows,
+                                                         const mlx::core::array& shifted_token_ids, int pair_offset)>;
 
-std::size_t mlx_prime_mtp_history(
-    const mlx::core::array& target_hidden,
-    const mlx::core::array& prompt_ids,
-    const MlxMtpHistoryFold& fold,
-    int chunk_size = kMlxMtpHistoryChunkSize);
+std::size_t mlx_prime_mtp_history(const mlx::core::array& target_hidden, const mlx::core::array& prompt_ids,
+                                  const MlxMtpHistoryFold& fold, int chunk_size = kMlxMtpHistoryChunkSize);
 
-void mlx_prime_mtp_chunk(const mlx::core::array& hidden,
-    const mlx::core::array& ids, std::optional<mlx::core::array>& previous_hidden,
-    const MlxMtpHistoryFold& fold, int offset);
+void mlx_prime_mtp_chunk(const mlx::core::array& hidden, const mlx::core::array& ids,
+                         std::optional<mlx::core::array>& previous_hidden, const MlxMtpHistoryFold& fold, int offset);
 
 // Build the teacher-forced target batch shared by every speculative adapter.
 // The result is int32 [1, draft_count + 1] and starts with pending_token.
-mlx::core::array mlx_mtp_verification_ids(
-    std::int32_t pending_token,
-    const mlx::core::array& draft_tokens,
-    int draft_count);
+mlx::core::array mlx_mtp_verification_ids(std::int32_t pending_token, const mlx::core::array& draft_tokens,
+                                          int draft_count);
 
 // Validate and slice the committed target prefix delivered after a verify
 // cycle. The pending token is always committed, followed by accepted drafts.
-mlx::core::array mlx_mtp_committed_hidden(
-    const MlxMtpDraftContext& context,
-    int expected_batch,
-    int expected_width);
+mlx::core::array mlx_mtp_committed_hidden(const MlxMtpDraftContext& context, int expected_batch, int expected_width);
 
 struct MlxMtpTargetBatch {
     // [drafts + 1, vocab], one target row for each draft and the bonus row.
@@ -159,16 +142,12 @@ struct MlxMtpEngineCallbacks {
     // Fold verified history into the predictor and invoke select_token once
     // for every requested draft. Depth zero still calls prepare_draft so a
     // recurrent predictor can commit its shifted history.
-    std::function<void(
-        const MlxMtpDraftContext& context,
-        const MlxMtpTokenSelector& select_token)> prepare_draft;
+    std::function<void(const MlxMtpDraftContext& context, const MlxMtpTokenSelector& select_token)> prepare_draft;
 
     // Verify [pending_token, draft_tokens...] with the target model. The
     // target adapter opens any cache transaction needed by resolve_target.
-    std::function<MlxMtpTargetBatch(
-        std::int32_t pending_token,
-        const mlx::core::array& draft_tokens,
-        int draft_count)> verify_target;
+    std::function<MlxMtpTargetBatch(std::int32_t pending_token, const mlx::core::array& draft_tokens, int draft_count)>
+        verify_target;
 
     // Keep pending_token plus accepted_drafts and discard the rejected draft
     // suffix. This closes the target cache transaction for every verify call.
@@ -184,7 +163,6 @@ struct MlxMtpEngineCallbacks {
     std::function<std::uint64_t()> batch_park_count;
     std::function<void(const MlxMtpDraftContext&)> prepare_draft_history;
     std::function<mlx::core::array()> draft_logits;
-
 };
 
 struct MlxMtpEngineRequest {
@@ -211,45 +189,31 @@ struct MlxMtpTargetRequest {
     Kind kind = Kind::target;
 };
 using MlxMtpGeneration = tyloi::StepSequence<MlxMtpTargetRequest>;
-MlxMtpGeneration mlx_mtp_generation(MlxMtpEngineRequest request,
-    MlxMtpEngineCallbacks callbacks, MlxMtpGenerationStats& stats);
+MlxMtpGeneration mlx_mtp_generation(MlxMtpEngineRequest request, MlxMtpEngineCallbacks callbacks,
+                                    MlxMtpGenerationStats& stats);
 
 // Avoid allocating a vocabulary-sized count vector on the common no-penalty
 // path. The helper is shared by every generation adapter.
-std::optional<mlx::core::array> mlx_generation_token_counts(
-    const MlxSamplingParams& sampling,
-    const mlx::core::array& prompt_ids,
-    int vocab);
+std::optional<mlx::core::array> mlx_generation_token_counts(const MlxSamplingParams& sampling,
+                                                            const mlx::core::array& prompt_ids, int vocab);
 
 // Architecture-independent speculative generation state machine. Adapters
 // provide only predictor math and target-cache mechanics; this function owns
 // sampling, verification, dynamic depth, emission, stopping and statistics.
-std::int32_t run_mlx_mtp_generation(
-    MlxMtpEngineRequest request,
-    const MlxMtpEngineCallbacks& callbacks,
-    MlxMtpGenerationStats& stats);
+std::int32_t run_mlx_mtp_generation(MlxMtpEngineRequest request, const MlxMtpEngineCallbacks& callbacks,
+                                    MlxMtpGenerationStats& stats);
 
 class MlxDsparkDepthController {
-public:
-    explicit MlxDsparkDepthController(
-        int maximum_depth = 3,
-        int initial_depth = 2);
+  public:
+    explicit MlxDsparkDepthController(int maximum_depth = 3, int initial_depth = 2);
 
-    int depth() const noexcept {
-        return current_depth_;
-    }
-    int maximum_depth() const noexcept {
-        return maximum_depth_;
-    }
-    void observe(
-        int used_depth,
-        int accepted_drafts,
-        double cycle_ms,
-        bool time_sample = true);
+    int depth() const noexcept { return current_depth_; }
+    int maximum_depth() const noexcept { return maximum_depth_; }
+    void observe(int used_depth, int accepted_drafts, double cycle_ms, bool time_sample = true);
     double conditional_acceptance(int position) const;
     std::optional<double> measured_cycle_ms(int depth) const;
 
-private:
+  private:
     void update_time(int depth, double cycle_ms);
     double time_estimate(int depth) const;
     double marginal_estimate() const;
@@ -276,47 +240,34 @@ private:
 
 // Architecture-independent greedy speculative verification.  targets must
 // contain one prediction for every draft plus the all-accepted bonus row.
-MlxMtpVerification verify_greedy_mtp(
-    std::span<const std::int32_t> drafts,
-    std::span<const std::int32_t> targets);
+MlxMtpVerification verify_greedy_mtp(std::span<const std::int32_t> drafts, std::span<const std::int32_t> targets);
 
 // Exact one-draft stochastic speculative verification. proposal/target/bonus
 // are already filtered and normalized by the ordinary sampling policy.
-MlxMtpVerification verify_stochastic_mtp(
-    std::int32_t draft,
-    const std::vector<float>& proposal,
-    const std::vector<float>& target,
-    const std::vector<float>& bonus,
-    double acceptance_uniform,
-    double sample_uniform);
+MlxMtpVerification verify_stochastic_mtp(std::int32_t draft, const std::vector<float>& proposal,
+                                         const std::vector<float>& target, const std::vector<float>& bonus,
+                                         double acceptance_uniform, double sample_uniform);
 
 // GPU-resident one-draft stochastic verification over compact top-k
 // distributions. Returns int32 [accepted_drafts, next_token, draft_token].
 // Keeping the result compact lets the caller resolve an entire speculative
 // cycle with one host synchronization.
-mlx::core::array verify_stochastic_mtp_top_k_device(
-    const mlx::core::array& proposal_indices,
-    const mlx::core::array& proposal_probabilities,
-    const mlx::core::array& target_indices,
-    const mlx::core::array& target_probabilities,
-    const mlx::core::array& bonus_indices,
-    const mlx::core::array& bonus_probabilities,
-    const mlx::core::array& draft_token,
-    const mlx::core::array& random,
-    int top_k);
+mlx::core::array
+verify_stochastic_mtp_top_k_device(const mlx::core::array& proposal_indices,
+                                   const mlx::core::array& proposal_probabilities,
+                                   const mlx::core::array& target_indices, const mlx::core::array& target_probabilities,
+                                   const mlx::core::array& bonus_indices, const mlx::core::array& bonus_probabilities,
+                                   const mlx::core::array& draft_token, const mlx::core::array& random, int top_k);
 
 // Multi-draft form. Proposal tensors contain [drafts, top_k], target tensors
 // contain [drafts + 1, top_k], random contains one acceptance roll per draft
 // followed by one final sampling roll. Returns
 // [accepted_drafts, next_token, draft_0, ... draft_n].
-mlx::core::array verify_stochastic_mtp_top_k_chain_device(
-    const mlx::core::array& proposal_indices,
-    const mlx::core::array& proposal_probabilities,
-    const mlx::core::array& target_indices,
-    const mlx::core::array& target_probabilities,
-    const mlx::core::array& draft_tokens,
-    const mlx::core::array& random,
-    int drafts,
-    int top_k);
+mlx::core::array verify_stochastic_mtp_top_k_chain_device(const mlx::core::array& proposal_indices,
+                                                          const mlx::core::array& proposal_probabilities,
+                                                          const mlx::core::array& target_indices,
+                                                          const mlx::core::array& target_probabilities,
+                                                          const mlx::core::array& draft_tokens,
+                                                          const mlx::core::array& random, int drafts, int top_k);
 
 } // namespace tyloi::metal

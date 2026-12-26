@@ -57,13 +57,10 @@ struct MfqRuntimeTransportConfig {
     std::string backend;
 };
 
-MfqRuntimeProfile resolve_mfq_runtime_profile(
-    const std::string & mfq_path,
-    const std::string & model_architecture,
-    const std::string & model_type,
-    const std::string & model_name,
-    const std::string & embedded_profile_json = {},
-    const std::string & model_config_json = {},
-    const std::string & explicit_profile_path = {});
+MfqRuntimeProfile resolve_mfq_runtime_profile(const std::string& mfq_path, const std::string& model_architecture,
+                                              const std::string& model_type, const std::string& model_name,
+                                              const std::string& embedded_profile_json = {},
+                                              const std::string& model_config_json = {},
+                                              const std::string& explicit_profile_path = {});
 
 MfqSamplingParams default_sampling_params(const MfqRuntimeProfile& profile);

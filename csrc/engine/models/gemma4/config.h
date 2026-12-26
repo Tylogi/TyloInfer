@@ -19,7 +19,6 @@ struct Config : ModelConfig {
     double final_logit_softcapping = 0.0;
 
     static Config from_json(std::string_view payload);
-
 };
 
 } // namespace tyloi::models::gemma4

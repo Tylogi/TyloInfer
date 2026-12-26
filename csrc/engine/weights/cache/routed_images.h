@@ -7,7 +7,9 @@
 #include <unordered_set>
 #include <vector>
 
-namespace tyloi::cuda { class Event; }
+namespace tyloi::cuda {
+class Event;
+}
 namespace tyloi::weights {
 class RoutedExpertCache;
 class RoutedUploadSlots;
@@ -48,9 +50,11 @@ struct RoutedImages {
     void wait() const;
     void wait_for_uploads() const;
     void retire();
-protected:
+
+  protected:
     bool retired_ = false;
-private:
+
+  private:
     friend class RoutedExpertCache;
     std::vector<DenseTensor> graph_images_;
     std::vector<std::shared_ptr<const void>> graph_host_images_;

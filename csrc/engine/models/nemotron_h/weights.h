@@ -40,17 +40,12 @@ void load_linear_attention(Block& block, Loader& ops, const Config& config, int 
     block.scan_norm = ops.weights.tensor(linear + "norm.weight");
     block.out_proj = ops.linear(linear + "output.weight");
     const auto shape = [&](const auto& value) { return ops.shape(value); };
-    const std::vector<int64_t> expected_convolution{config.mamba_conv_width(), 1,
-                                                    config.conv_kernel};
-    if (block.in_proj.size(0) != config.mamba_projection_width() ||
-        block.in_proj.size(1) != config.hidden_size ||
+    const std::vector<int64_t> expected_convolution{config.mamba_conv_width(), 1, config.conv_kernel};
+    if (block.in_proj.size(0) != config.mamba_projection_width() || block.in_proj.size(1) != config.hidden_size ||
         shape(block.conv_weight) != expected_convolution ||
-        ops.elements(block.scan_norm) != config.mamba_inner_size() ||
-        block.out_proj.size(0) != config.hidden_size ||
-        block.out_proj.size(1) != config.mamba_inner_size() ||
-        ops.elements(block.mixer_norm) != config.hidden_size ||
-        ops.elements(block.a_log) != config.mamba_heads ||
-        ops.elements(block.d) != config.mamba_heads ||
+        ops.elements(block.scan_norm) != config.mamba_inner_size() || block.out_proj.size(0) != config.hidden_size ||
+        block.out_proj.size(1) != config.mamba_inner_size() || ops.elements(block.mixer_norm) != config.hidden_size ||
+        ops.elements(block.a_log) != config.mamba_heads || ops.elements(block.d) != config.mamba_heads ||
         ops.elements(block.dt_bias) != config.mamba_heads ||
         (config.conv_bias && ops.elements(block.conv_bias) != config.mamba_conv_width())) {
         throw std::runtime_error("Nemotron-H mamba tensor shapes disagree with config at layer " +
@@ -71,8 +66,7 @@ void load_attention(Block& block, Loader& ops, const Config& config, int layer,
 // the shared expert read the residual stream; only the routed experts run in
 // the projected latent space.
 template <class Block, class Loader>
-void load_moe(Block& block, Loader& ops, const Config& config, int layer,
-              std::string_view tensor_root = "model") {
+void load_moe(Block& block, Loader& ops, const Config& config, int layer, std::string_view tensor_root = "model") {
     if (config.num_routed_experts <= 0 || config.moe_latent_size <= 0)
         throw std::runtime_error("Nemotron-H MoE layer has no routed-expert geometry");
     const auto layer_prefix = std::string(tensor_root) + ".block." + std::to_string(layer) + ".";
@@ -87,28 +81,22 @@ void load_moe(Block& block, Loader& ops, const Config& config, int layer,
     ffn.routing.delayed_softmax = false;
     ffn.routing.scale = config.routed_scaling_factor;
     const auto rows = static_cast<int64_t>(config.num_routed_experts);
-    const bool expert_shapes = ffn.gate_up.size() == 1 && ffn.down &&
-        ffn.gate_up[0].dim() == 3 && ffn.down.dim() == 3 &&
+    const bool expert_shapes =
+        ffn.gate_up.size() == 1 && ffn.down && ffn.gate_up[0].dim() == 3 && ffn.down.dim() == 3 &&
         ffn.gate_up[0].size(0) == rows && ffn.down.size(0) == rows &&
-        ffn.gate_up[0].size(1) == config.moe_intermediate_size &&
-        ffn.gate_up[0].size(2) == config.moe_latent_size &&
-        ffn.down.size(1) == config.moe_latent_size &&
-        ffn.down.size(2) == config.moe_intermediate_size;
+        ffn.gate_up[0].size(1) == config.moe_intermediate_size && ffn.gate_up[0].size(2) == config.moe_latent_size &&
+        ffn.down.size(1) == config.moe_latent_size && ffn.down.size(2) == config.moe_intermediate_size;
     const auto router_shape = ops.shape(ffn.router);
     if (!expert_shapes || router_shape.size() != 2 || router_shape[0] != config.num_routed_experts ||
         router_shape[1] != config.hidden_size || !ffn.latent_in || !ffn.latent_out ||
-        ops.elements(ffn.router_bias) != config.num_routed_experts ||
-        ffn.latent_in.size(0) != config.moe_latent_size ||
-        ffn.latent_in.size(1) != config.hidden_size ||
-        ffn.latent_out.size(0) != config.hidden_size ||
-        ffn.latent_out.size(1) != config.moe_latent_size ||
-        ffn.shared.gate_up().size() != 1 ||
+        ops.elements(ffn.router_bias) != config.num_routed_experts || ffn.latent_in.size(0) != config.moe_latent_size ||
+        ffn.latent_in.size(1) != config.hidden_size || ffn.latent_out.size(0) != config.hidden_size ||
+        ffn.latent_out.size(1) != config.moe_latent_size || ffn.shared.gate_up().size() != 1 ||
         ffn.shared.gate_up()[0].size(0) != config.moe_shared_intermediate_size ||
         ffn.shared.down().size(0) != config.hidden_size ||
         ffn.shared.down().size(1) != config.moe_shared_intermediate_size ||
         ops.elements(block.ffn_norm) != config.hidden_size) {
-        throw std::runtime_error("Nemotron-H MoE tensor shapes disagree with config at layer " +
-                                 std::to_string(layer));
+        throw std::runtime_error("Nemotron-H MoE tensor shapes disagree with config at layer " + std::to_string(layer));
     }
     block.ffn = std::move(ffn);
 }
@@ -128,16 +116,13 @@ void load_dense_mlp(Block& block, Loader& ops, const Config& config, int layer,
     ffn.gate_up() = ops.gate_up({mlp + "up.weight"}, ffn.down());
     ffn.activation = tyloi::ops::MlpActivation::relu_squared;
     if (ffn.gate_up().size() != 1 || ffn.gate_up()[0].size(0) != config.intermediate_size ||
-        ffn.down().size(0) != config.hidden_size ||
-        ffn.down().size(1) != config.intermediate_size) {
-        throw std::runtime_error("Nemotron-H dense MLP shapes disagree with config at layer " +
-                                 std::to_string(layer));
+        ffn.down().size(0) != config.hidden_size || ffn.down().size(1) != config.intermediate_size) {
+        throw std::runtime_error("Nemotron-H dense MLP shapes disagree with config at layer " + std::to_string(layer));
     }
     block.ffn = std::move(ffn);
 }
 
-inline void load_config(std::string_view payload, const ModelGraph& graph, Config& config,
-                        CausalLmMetadata& metadata) {
+inline void load_config(std::string_view payload, const ModelGraph& graph, Config& config, CausalLmMetadata& metadata) {
     config = Config::from_json(payload, graph);
     metadata.vocab_size = config.vocab_size;
     metadata.hidden_size = config.hidden_size;

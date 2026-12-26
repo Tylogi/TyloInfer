@@ -43,36 +43,36 @@
 #define GGUF_TABLE16_SPAN_SUMS 16u
 inline constexpr uint64_t table16_sums32_offset(uint32_t width) { return uint64_t(width) / 16 * 8; }
 inline constexpr uint64_t table16_sums_per_tile(uint32_t width) {
-  return table16_sums32_offset(width) + uint64_t(width) / 32 * 8;
+    return table16_sums32_offset(width) + uint64_t(width) / 32 * 8;
 }
 
 // Prefill tiles: the grid covers whole GGUF_PREFILL_ROWS-row tiles of the
 // chunk; the simdgroups of the last tile whose rows start past `rows` skip
 // their matmuls.
 struct GgufPrefillParams {
-  uint32_t input_size;  // K
-  uint32_t rows;        // rows of the chunk
-  uint32_t out_stride;  // columns of a destination row
-  uint32_t out_offset;  // first destination column of this segment
+    uint32_t input_size; // K
+    uint32_t rows;       // rows of the chunk
+    uint32_t out_stride; // columns of a destination row
+    uint32_t out_offset; // first destination column of this segment
 };
 static_assert(sizeof(GgufPrefillParams) == 16, "GGUF prefill parameters are 16 bytes on both sides");
 // The residual prefill kernels over a view of the leading inputs of wider weight rows
 // (gguf_prefill_<format>_r_leading_inputs): each row of the planes holds plane_input_size inputs, of which the
 // projection reads the first prefill.input_size.
 struct GgufPrefillLeadingParams {
-  GgufPrefillParams prefill;
-  uint32_t plane_input_size;
+    GgufPrefillParams prefill;
+    uint32_t plane_input_size;
 };
 static_assert(sizeof(GgufPrefillLeadingParams) == 20,
               "GGUF leading-input prefill parameters are 20 bytes on both sides");
 // The plain prefill kernels (gguf_prefill_<format>_a): up to three column segments of the kernel's format in one
 // dispatch, tiles in segment order, as a fused decode dispatch takes them; a single tensor is one segment.
 struct GgufPrefillSegmentsParams {
-  uint32_t input_size;  // K
-  uint32_t rows;        // rows of the chunk
-  uint32_t out_stride;  // columns of a destination row
-  uint32_t cols[3];     // columns per segment; 0 past the last
-  uint32_t offset[3];   // first destination column per segment
+    uint32_t input_size; // K
+    uint32_t rows;       // rows of the chunk
+    uint32_t out_stride; // columns of a destination row
+    uint32_t cols[3];    // columns per segment; 0 past the last
+    uint32_t offset[3];  // first destination column per segment
 };
 static_assert(sizeof(GgufPrefillSegmentsParams) == 36, "GGUF segmented prefill parameters are 36 bytes on both sides");
 
@@ -81,31 +81,31 @@ static_assert(sizeof(GgufPrefillSegmentsParams) == 36, "GGUF segmented prefill p
 // runs every other decode and prefill chunks of up to 32 rows. One tensor per
 // dispatch, over the dispatch's tiles (grid.x) and K partitions (grid.y).
 struct GgufDecodeParams {
-  uint32_t input_size;  // K
-  uint32_t splits;      // K partitions; 1 = no cross-threadgroup reduction
-  uint32_t out_stride;  // columns of a destination row
-  uint32_t out_offset;  // first destination column of the tensor
-  uint32_t spread;      // staged tile: 1 = each column tile starts its K walk at its own step, 0 = lockstep
+    uint32_t input_size; // K
+    uint32_t splits;     // K partitions; 1 = no cross-threadgroup reduction
+    uint32_t out_stride; // columns of a destination row
+    uint32_t out_offset; // first destination column of the tensor
+    uint32_t spread;     // staged tile: 1 = each column tile starts its K walk at its own step, 0 = lockstep
 };
 static_assert(sizeof(GgufDecodeParams) == 20, "GGUF decode parameters are 20 bytes on both sides");
 
 // Decode of a fused projection: up to three column segments of any formats in
 // one dispatch, tiles in segment order.
 struct GgufDecodeFusedParams {
-  uint32_t input_size;  // K
-  uint32_t splits;      // K partitions of every segment
-  uint32_t out_stride;  // columns of a destination row
-  uint32_t cols[3];     // columns per segment; 0 past the last
-  uint32_t fmt[3];      // GGUF_FMT_* per segment
-  uint32_t offset[3];   // first destination column per segment
-  uint32_t spread;      // as GgufDecodeParams', each segment's tiles from their index in it
+    uint32_t input_size; // K
+    uint32_t splits;     // K partitions of every segment
+    uint32_t out_stride; // columns of a destination row
+    uint32_t cols[3];    // columns per segment; 0 past the last
+    uint32_t fmt[3];     // GGUF_FMT_* per segment
+    uint32_t offset[3];  // first destination column per segment
+    uint32_t spread;     // as GgufDecodeParams', each segment's tiles from their index in it
 };
 static_assert(sizeof(GgufDecodeFusedParams) == 52, "GGUF fused decode parameters are 52 bytes on both sides");
 
 struct GgufEmbedParams {
-  uint32_t rows;
-  uint32_t vocabulary;
-  uint32_t hidden;
+    uint32_t rows;
+    uint32_t vocabulary;
+    uint32_t hidden;
 };
 static_assert(sizeof(GgufEmbedParams) == 12, "GGUF embedding parameters are 12 bytes on both sides");
 // The formats whose native rows the embedding kernels gather, in bf16 as token
@@ -122,7 +122,7 @@ inline constexpr bool gguf_embedding_format(uint32_t format) { return format < G
 #define GGUF_ROTATION_BLOCK 1024u
 #define GGUF_ROTATION_THREADS 256u
 struct GgufRotationParams {
-  uint32_t width; // a multiple of GGUF_ROTATION_BLOCK
+    uint32_t width; // a multiple of GGUF_ROTATION_BLOCK
 };
 static_assert(sizeof(GgufRotationParams) == 4, "GGUF rotation parameters are 4 bytes on both sides");
 
@@ -133,10 +133,10 @@ static_assert(sizeof(GgufRotationParams) == 4, "GGUF rotation parameters are 4 b
 // ([output_size[p]][input_size]).
 #define GGUF_FLOAT_PROJECTIONS 2u
 struct GgufFloatParams {
-  uint32_t rows;
-  uint32_t input_size;                          // K, a multiple of 8
-  uint32_t output_size[GGUF_FLOAT_PROJECTIONS]; // N, a multiple of 8; 0 past the last projection
-  uint32_t out_stride[GGUF_FLOAT_PROJECTIONS];  // columns of a destination row
-  uint32_t out_offset[GGUF_FLOAT_PROJECTIONS];  // first destination column
+    uint32_t rows;
+    uint32_t input_size;                          // K, a multiple of 8
+    uint32_t output_size[GGUF_FLOAT_PROJECTIONS]; // N, a multiple of 8; 0 past the last projection
+    uint32_t out_stride[GGUF_FLOAT_PROJECTIONS];  // columns of a destination row
+    uint32_t out_offset[GGUF_FLOAT_PROJECTIONS];  // first destination column
 };
 static_assert(sizeof(GgufFloatParams) == 32, "GGUF float parameters are 32 bytes on both sides");

@@ -23,9 +23,8 @@ struct BlendBranches {
 
 // Fuse the independent RMS normalization of both inputs with the down
 // projection. Each block shares the normalized input across its rank rows.
-template<bool Vector>
-__global__ void normalized_down(BlendBranches branches, float* low, int tokens,
-    int width, int rank, float epsilon) {
+template <bool Vector>
+__global__ void normalized_down(BlendBranches branches, float* low, int tokens, int width, int rank, float epsilon) {
     constexpr int threads = 128, rank_tile = threads / 32;
     extern __shared__ __align__(16) float joined[];
     const int branch = blockIdx.z, row = blockIdx.y, first = blockIdx.x * rank_tile;
@@ -48,7 +47,7 @@ __global__ void normalized_down(BlendBranches branches, float* low, int tokens,
     }
     __syncthreads();
     float total_left = 0.f, total_right = 0.f;
-    #pragma unroll
+#pragma unroll
     for (int i = 0; i < rank_tile; ++i) {
         total_left += left_sums[i];
         total_right += right_sums[i];
@@ -61,7 +60,8 @@ __global__ void normalized_down(BlendBranches branches, float* low, int tokens,
     }
     __syncthreads();
     const int r = first + local_rank;
-    if (r >= rank) return;
+    if (r >= rank)
+        return;
     const auto* down = weights.down + int64_t(r) * 2 * width;
     float dot = 0.f;
     if constexpr (Vector) {
@@ -81,14 +81,14 @@ __global__ void normalized_down(BlendBranches branches, float* low, int tokens,
             dot = fmaf(joined[i], down[i], dot);
     }
     dot = warp_sum(dot);
-    if (!lane) low[(int64_t(branch) * gridDim.y + row) * rank + r] = dot;
+    if (!lane)
+        low[(int64_t(branch) * gridDim.y + row) * rank + r] = dot;
 }
 
 // Both up projections consume the same rank vector. Apply their gates
 // before writing the blended output to global memory.
-template<bool Vector>
-__global__ void blend_up(BlendBranches branches, const float* low, float* output, int tokens,
-    int width, int rank) {
+template <bool Vector>
+__global__ void blend_up(BlendBranches branches, const float* low, float* output, int tokens, int width, int rank) {
     constexpr int group = 8;
     constexpr unsigned mask = 0xffffffffu;
     const int branch = blockIdx.z, row = blockIdx.y;
@@ -121,30 +121,33 @@ __global__ void blend_up(BlendBranches branches, const float* low, float* output
         gain += __shfl_xor_sync(mask, gain, shift, group);
         forget += __shfl_xor_sync(mask, forget, shift, group);
     }
-    if (lane || col >= width) return;
+    if (lane || col >= width)
+        return;
     const auto* a = weights.current(row / tokens, row % tokens);
     const auto* b = weights.message(row / tokens, row % tokens);
     output[index * width + col] = a[col] * (1.f - tanhf(forget)) + b[col] * tanhf(gain);
 }
 
 DenseTensor grouped_low_rank_blend(std::span<const LowRankBlend> branches, float epsilon) {
-    if (branches.empty() || branches.size() > std::size(BlendBranches{}.data)) return {};
+    if (branches.empty() || branches.size() > std::size(BlendBranches{}.data))
+        return {};
     const auto& first = branches.front();
     const auto& input = first.current;
-    if (input.dim() != 3 || !input.is_cuda() || !first.down.defined() || first.down.dim() != 2) return {};
+    if (input.dim() != 3 || !input.is_cuda() || !first.down.defined() || first.down.dim() != 2)
+        return {};
     const auto batch = input.size(0), tokens = input.size(1), width = input.size(2);
     const auto rank = first.down.size(0);
-    if (batch <= 0 || tokens <= 0 || batch * tokens > 16 ||
-            width <= 0 || width > 6144 || rank <= 0 || rank > 256) return {};
+    if (batch <= 0 || tokens <= 0 || batch * tokens > 16 || width <= 0 || width > 6144 || rank <= 0 || rank > 256)
+        return {};
     const auto valid_input = [&](const DenseTensor& value) {
-        return value.sizes() == input.sizes() && value.scalar_type() == kFloat32 &&
-            value.device() == input.device() && value.stride(2) == 1;
+        return value.sizes() == input.sizes() && value.scalar_type() == kFloat32 && value.device() == input.device() &&
+               value.stride(2) == 1;
     };
     const auto matrix = [&](const Tensor& value, int64_t rows, int64_t cols) -> const float* {
         const auto* dense = value.representation<DenseTensor>();
         if (!dense || dense->device() != input.device() || !dense->is_contiguous() ||
-                dense->scalar_type() != kFloat32 || dense->dim() != 2 ||
-                dense->size(0) != rows || dense->size(1) != cols) return nullptr;
+            dense->scalar_type() != kFloat32 || dense->dim() != 2 || dense->size(0) != rows || dense->size(1) != cols)
+            return nullptr;
         return dense->data_ptr<float>();
     };
     const auto view = [](const DenseTensor& value) {
@@ -154,14 +157,17 @@ DenseTensor grouped_low_rank_blend(std::span<const LowRankBlend> branches, float
     bool vector = width % 4 == 0 && rank % 4 == 0;
     for (std::size_t i = 0; i < branches.size(); ++i) {
         const auto& item = branches[i];
-        if (!valid_input(item.current) || !valid_input(item.message)) return {};
+        if (!valid_input(item.current) || !valid_input(item.message))
+            return {};
         const auto* down = matrix(item.down, rank, 2 * width);
         const auto* gain = matrix(item.gain, width, rank);
         const auto* forget = matrix(item.forget, width, rank);
-        if (!down || !gain || !forget) return {};
+        if (!down || !gain || !forget)
+            return {};
         descriptors.data[i] = {view(item.current), view(item.message), down, gain, forget};
         vector = vector && ((reinterpret_cast<std::uintptr_t>(down) | reinterpret_cast<std::uintptr_t>(gain) |
-            reinterpret_cast<std::uintptr_t>(forget)) % alignof(float4)) == 0;
+                             reinterpret_cast<std::uintptr_t>(forget)) %
+                            alignof(float4)) == 0;
     }
     const MfqCudaGuard guard(input.device());
     auto low = empty({int64_t(branches.size()), batch * tokens, rank}, input.options());
@@ -169,14 +175,16 @@ DenseTensor grouped_low_rank_blend(std::span<const LowRankBlend> branches, float
     const auto rows = unsigned(batch * tokens), count = unsigned(branches.size());
     const auto stream = mfq_current_cuda_stream();
     const auto launch = [&]<bool Vector>() {
-        normalized_down<Vector><<<dim3(unsigned((rank + 3) / 4), rows, count),
-            128, 2 * width * sizeof(float), stream>>>(
-            descriptors, low.data_ptr<float>(), int(tokens), int(width), int(rank), epsilon);
+        normalized_down<Vector>
+            <<<dim3(unsigned((rank + 3) / 4), rows, count), 128, 2 * width * sizeof(float), stream>>>(
+                descriptors, low.data_ptr<float>(), int(tokens), int(width), int(rank), epsilon);
         blend_up<Vector><<<dim3(unsigned((width + 31) / 32), rows, count), 256, 0, stream>>>(
             descriptors, low.data_ptr<float>(), out.data_ptr<float>(), int(tokens), int(width), int(rank));
     };
-    if (vector) launch.template operator()<true>();
-    else launch.template operator()<false>();
+    if (vector)
+        launch.template operator()<true>();
+    else
+        launch.template operator()<false>();
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }

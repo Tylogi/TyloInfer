@@ -15,9 +15,9 @@
 namespace tyloi::metal {
 namespace {
 
+using mlx::core::array;
 using mlx::core::CompileOptions;
 using mlx::core::Shape;
-using mlx::core::array;
 
 constexpr int kConnections = 4;
 constexpr int kMixWidth = 24;
@@ -288,54 +288,34 @@ constexpr const char* kV41HcMetadataLanesSource = R"METAL(
     }
 )METAL";
 
-mlx::core::fast::CustomKernelFunction make_kernel(
-    const char* name,
-    std::vector<std::string> inputs,
-    std::vector<std::string> outputs,
-    std::string source) {
+mlx::core::fast::CustomKernelFunction make_kernel(const char* name, std::vector<std::string> inputs,
+                                                  std::vector<std::string> outputs, std::string source) {
     CompileOptions options;
     options.math_mode = mlx::core::MathMode::Safe;
-    return mlx::core::fast::metal_kernel(
-        name,
-        std::move(inputs),
-        std::move(outputs),
-        std::move(source),
-        "",
-        true,
-        false,
-        options);
+    return mlx::core::fast::metal_kernel(name, std::move(inputs), std::move(outputs), std::move(source), "", true,
+                                         false, options);
 }
 
-const mlx::core::fast::CustomKernelFunction& collapse_norm_kernel(
-    mlx::core::Dtype dtype) {
-    static const auto fp16_kernel = make_kernel(
-        "mfq_cpp_dsv41_hc_collapse_norm_f16_h5120",
-        {"residual", "pre", "norm", "params"},
-        {"output"},
-        std::string("using hc_activation_t = half;\n") +
-            kV41HcCollapseNormSource);
-    static const auto bf16_kernel = make_kernel(
-        "mfq_cpp_dsv41_hc_collapse_norm_bf16_h5120",
-        {"residual", "pre", "norm", "params"},
-        {"output"},
-        std::string("using hc_activation_t = bfloat;\n") +
-            kV41HcCollapseNormSource);
+const mlx::core::fast::CustomKernelFunction& collapse_norm_kernel(mlx::core::Dtype dtype) {
+    static const auto fp16_kernel =
+        make_kernel("mfq_cpp_dsv41_hc_collapse_norm_f16_h5120", {"residual", "pre", "norm", "params"}, {"output"},
+                    std::string("using hc_activation_t = half;\n") + kV41HcCollapseNormSource);
+    static const auto bf16_kernel =
+        make_kernel("mfq_cpp_dsv41_hc_collapse_norm_bf16_h5120", {"residual", "pre", "norm", "params"}, {"output"},
+                    std::string("using hc_activation_t = bfloat;\n") + kV41HcCollapseNormSource);
     return dtype == mlx::core::bfloat16 ? bf16_kernel : fp16_kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& metadata_exact_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_dsv41_hc_metadata_exact_f32",
-        {"logits", "params"},
-        {"combination"},
-        kV41HcMetadataExactSource);
+    static const auto kernel = make_kernel("mfq_cpp_dsv41_hc_metadata_exact_f32", {"logits", "params"}, {"combination"},
+                                           kV41HcMetadataExactSource);
     return kernel;
 }
 
 const mlx::core::fast::CustomKernelFunction& post_collapse_kernel() {
     static const auto kernel = make_kernel("mfq_dsv41_hc_post_collapse_norm",
-        {"residual", "branch", "post", "combination", "pre", "norm", "params"},
-        {"expanded", "normalized"}, R"MSL(
+                                           {"residual", "branch", "post", "combination", "pre", "norm", "params"},
+                                           {"expanded", "normalized"}, R"MSL(
         const uint row = threadgroup_position_in_grid.x;
         const uint tid = thread_index_in_threadgroup;
         const uint lane = thread_index_in_simdgroup;
@@ -386,45 +366,31 @@ const mlx::core::fast::CustomKernelFunction& post_collapse_kernel() {
 }
 
 const mlx::core::fast::CustomKernelFunction& metadata_lanes_kernel() {
-    static const auto kernel = make_kernel(
-        "mfq_cpp_dsv41_hc_metadata_lanes_f32",
-        {"mixes", "scale", "base", "params"},
-        {"post", "combination", "pre"},
-        kV41HcMetadataLanesSource);
+    static const auto kernel = make_kernel("mfq_cpp_dsv41_hc_metadata_lanes_f32", {"mixes", "scale", "base", "params"},
+                                           {"post", "combination", "pre"}, kV41HcMetadataLanesSource);
     return kernel;
 }
 
-const mlx::core::fast::CustomKernelFunction& post_kernel(
-    mlx::core::Dtype dtype) {
-    static const auto fp16_kernel = make_kernel(
-        "mfq_cpp_dsv41_hc_post_f16",
-        {"branch", "branch2", "residual", "post", "combination"},
-        {"output"},
-        std::string("using output_activation_t = half;\n") +
-            kV41HcPostSource);
-    static const auto bf16_kernel = make_kernel(
-        "mfq_cpp_dsv41_hc_post_bf16",
-        {"branch", "branch2", "residual", "post", "combination"},
-        {"output"},
-        std::string("using output_activation_t = bfloat;\n") +
-            kV41HcPostSource);
+const mlx::core::fast::CustomKernelFunction& post_kernel(mlx::core::Dtype dtype) {
+    static const auto fp16_kernel =
+        make_kernel("mfq_cpp_dsv41_hc_post_f16", {"branch", "branch2", "residual", "post", "combination"}, {"output"},
+                    std::string("using output_activation_t = half;\n") + kV41HcPostSource);
+    static const auto bf16_kernel =
+        make_kernel("mfq_cpp_dsv41_hc_post_bf16", {"branch", "branch2", "residual", "post", "combination"}, {"output"},
+                    std::string("using output_activation_t = bfloat;\n") + kV41HcPostSource);
     return dtype == mlx::core::bfloat16 ? bf16_kernel : fp16_kernel;
 }
 
 int checked_int(std::size_t value, const char* name) {
-    if (value > static_cast<std::size_t>(
-            std::numeric_limits<int>::max())) {
-        throw std::invalid_argument(
-            std::string("DeepSeek-V4.1 HC ") + name +
-            " exceeds MLX limits");
+    if (value > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument(std::string("DeepSeek-V4.1 HC ") + name + " exceeds MLX limits");
     }
     return static_cast<int>(value);
 }
 
 array activation16_contiguous(const array& input) {
     auto result = input;
-    if (result.dtype() != mlx::core::float16 &&
-        result.dtype() != mlx::core::bfloat16) {
+    if (result.dtype() != mlx::core::float16 && result.dtype() != mlx::core::bfloat16) {
         result = mlx::core::astype(result, mlx::core::float16);
     }
     return mlx::core::contiguous(result);
@@ -432,8 +398,7 @@ array activation16_contiguous(const array& input) {
 
 array floating_contiguous(const array& input) {
     auto result = input;
-    if (result.dtype() != mlx::core::float16 &&
-        result.dtype() != mlx::core::bfloat16 &&
+    if (result.dtype() != mlx::core::float16 && result.dtype() != mlx::core::bfloat16 &&
         result.dtype() != mlx::core::float32) {
         result = mlx::core::astype(result, mlx::core::float16);
     }
@@ -463,56 +428,32 @@ array softmax_last(const array& input) {
     return exponential / mlx::core::sum(exponential, -1, true);
 }
 
-array generic_collapse_norm(
-    const array& residual,
-    const array& pre,
-    const array& norm,
-    float norm_eps) {
-    auto reduced = mlx::core::sum(
-        mlx::core::expand_dims(pre, -1) *
-            mlx::core::astype(residual, mlx::core::float32),
-        2);
+array generic_collapse_norm(const array& residual, const array& pre, const array& norm, float norm_eps) {
+    auto reduced = mlx::core::sum(mlx::core::expand_dims(pre, -1) * mlx::core::astype(residual, mlx::core::float32), 2);
     reduced = mlx::core::astype(reduced, residual.dtype());
     return MlxRmsNorm(norm, norm_eps)(reduced);
 }
 
-array post_impl(
-    const array& branch,
-    const array& branch2,
-    const array& residual,
-    const array& post,
-    const array& combination,
-    bool add_branch) {
+array post_impl(const array& branch, const array& branch2, const array& residual, const array& post,
+                const array& combination, bool add_branch) {
     auto branch_values = floating_contiguous(branch);
-    auto branch2_values = add_branch
-        ? floating_contiguous(branch2)
-        : branch_values;
+    auto branch2_values = add_branch ? floating_contiguous(branch2) : branch_values;
     auto residual_values = activation16_contiguous(residual);
     auto post_values = float32_contiguous(post);
     auto combination_values = float32_contiguous(combination);
-    if (branch_values.ndim() != 3 ||
-        branch_values.shape(0) <= 0 ||
-        branch_values.shape(1) <= 0 ||
-        branch_values.shape(2) <= 0 ||
-        branch2_values.shape() != branch_values.shape()) {
-        throw std::invalid_argument(
-            "DeepSeek-V4.1 HC branch geometry disagrees");
+    if (branch_values.ndim() != 3 || branch_values.shape(0) <= 0 || branch_values.shape(1) <= 0 ||
+        branch_values.shape(2) <= 0 || branch2_values.shape() != branch_values.shape()) {
+        throw std::invalid_argument("DeepSeek-V4.1 HC branch geometry disagrees");
     }
     const int batch = branch_values.shape(0);
     const int tokens = branch_values.shape(1);
     const int hidden = branch_values.shape(2);
-    if (residual_values.shape() !=
-            Shape{batch, tokens, kConnections, hidden} ||
+    if (residual_values.shape() != Shape{batch, tokens, kConnections, hidden} ||
         post_values.shape() != Shape{batch, tokens, kConnections} ||
-        combination_values.shape() !=
-            Shape{batch, tokens, kConnections, kConnections}) {
-        throw std::invalid_argument(
-            "DeepSeek-V4.1 HC expansion geometry disagrees");
+        combination_values.shape() != Shape{batch, tokens, kConnections, kConnections}) {
+        throw std::invalid_argument("DeepSeek-V4.1 HC expansion geometry disagrees");
     }
-    const int size = checked_int(
-        static_cast<std::size_t>(batch) * tokens *
-            kConnections * hidden,
-        "output size");
+    const int size = checked_int(static_cast<std::size_t>(batch) * tokens * kConnections * hidden, "output size");
     auto outputs = post_kernel(residual_values.dtype())(
         {
             branch_values,
@@ -521,17 +462,13 @@ array post_impl(
             post_values,
             combination_values,
         },
-        {Shape{batch, tokens, kConnections, hidden}},
-        {residual_values.dtype()},
-        {size, 1, 1},
+        {Shape{batch, tokens, kConnections, hidden}}, {residual_values.dtype()}, {size, 1, 1},
         {std::min(kPostThreads, size), 1, 1},
         {
             {"HIDDEN", hidden},
             {"ADD_BRANCH", static_cast<int>(add_branch)},
         },
-        std::nullopt,
-        false,
-        {});
+        std::nullopt, false, {});
     return std::move(outputs.front());
 }
 
@@ -542,62 +479,45 @@ array dense_array(const MfqContainer& model, const std::string& name) {
 
 } // namespace
 
-array deepseek_v41_hc_projection(
-    const array& residual,
-    const array& weight,
-    float eps) {
-    if (residual.ndim() != 4 || residual.shape(0) <= 0 || residual.shape(1) <= 0 ||
-        residual.shape(2) != 4 || residual.shape(3) <= 0 ||
-        residual.shape(3) > std::numeric_limits<int>::max() / 4 ||
-        weight.shape() != Shape{24, 4 * residual.shape(3)} ||
-        weight.dtype() != mlx::core::float32 || !std::isfinite(eps) || eps <= 0) {
+array deepseek_v41_hc_projection(const array& residual, const array& weight, float eps) {
+    if (residual.ndim() != 4 || residual.shape(0) <= 0 || residual.shape(1) <= 0 || residual.shape(2) != 4 ||
+        residual.shape(3) <= 0 || residual.shape(3) > std::numeric_limits<int>::max() / 4 ||
+        weight.shape() != Shape{24, 4 * residual.shape(3)} || weight.dtype() != mlx::core::float32 ||
+        !std::isfinite(eps) || eps <= 0) {
         throw std::invalid_argument("invalid DeepSeek-V4.1 HC projection");
     }
     const int width = 4 * residual.shape(3);
     if (auto projected = mlx_hyper_connection_decode_projection(residual, weight, eps))
         return std::move(*projected);
     auto flattened = mlx::core::reshape(mlx::core::astype(residual, mlx::core::float32),
-        Shape{residual.shape(0), residual.shape(1), width});
+                                        Shape{residual.shape(0), residual.shape(1), width});
     auto inverse = mlx::core::rsqrt(mlx::core::mean(flattened * flattened, -1, true) + eps);
     return mlx::core::matmul(flattened * inverse, mlx::core::transpose(weight));
 }
 
-array deepseek_v41_hc_collapse_norm(
-    const array& residual,
-    const array& pre,
-    const array& norm,
-    float norm_eps) {
+array deepseek_v41_hc_collapse_norm(const array& residual, const array& pre, const array& norm, float norm_eps) {
     auto residual_values = activation16_contiguous(residual);
     auto pre_values = float32_contiguous(pre);
     auto norm_values = float32_contiguous(norm);
-    if (residual_values.ndim() != 4 ||
-        residual_values.shape(0) <= 0 ||
-        residual_values.shape(1) <= 0 ||
-        residual_values.shape(2) != kConnections ||
-        residual_values.shape(3) <= 0 ||
-        pre_values.shape() != Shape{
-            residual_values.shape(0),
-            residual_values.shape(1),
-            kConnections,
-        } ||
-        norm_values.shape() != Shape{residual_values.shape(3)} ||
-        !std::isfinite(norm_eps) || norm_eps <= 0.0f) {
-        throw std::invalid_argument(
-            "invalid DeepSeek-V4.1 HC collapse/RMSNorm input");
+    if (residual_values.ndim() != 4 || residual_values.shape(0) <= 0 || residual_values.shape(1) <= 0 ||
+        residual_values.shape(2) != kConnections || residual_values.shape(3) <= 0 ||
+        pre_values.shape() !=
+            Shape{
+                residual_values.shape(0),
+                residual_values.shape(1),
+                kConnections,
+            } ||
+        norm_values.shape() != Shape{residual_values.shape(3)} || !std::isfinite(norm_eps) || norm_eps <= 0.0f) {
+        throw std::invalid_argument("invalid DeepSeek-V4.1 HC collapse/RMSNorm input");
     }
-    if ((residual_values.dtype() != mlx::core::float16 &&
-         residual_values.dtype() != mlx::core::bfloat16) ||
+    if ((residual_values.dtype() != mlx::core::float16 && residual_values.dtype() != mlx::core::bfloat16) ||
         residual_values.shape(3) != kOfficialHidden) {
-        return generic_collapse_norm(
-            residual_values, pre_values, norm_values, norm_eps);
+        return generic_collapse_norm(residual_values, pre_values, norm_values, norm_eps);
     }
-    const int rows = checked_int(
-        static_cast<std::size_t>(residual_values.shape(0)) *
-            residual_values.shape(1),
-        "collapse row count");
+    const int rows = checked_int(static_cast<std::size_t>(residual_values.shape(0)) * residual_values.shape(1),
+                                 "collapse row count");
     if (rows > std::numeric_limits<int>::max() / kCollapseThreads) {
-        throw std::invalid_argument(
-            "DeepSeek-V4.1 HC collapse grid exceeds Metal limits");
+        throw std::invalid_argument("DeepSeek-V4.1 HC collapse grid exceeds Metal limits");
     }
     const array params({norm_eps}, mlx::core::float32);
     auto outputs = collapse_norm_kernel(residual_values.dtype())(
@@ -607,85 +527,55 @@ array deepseek_v41_hc_collapse_norm(
             residual_values.shape(1),
             kOfficialHidden,
         }},
-        {residual_values.dtype()},
-        {rows * kCollapseThreads, 1, 1},
-        {kCollapseThreads, 1, 1},
+        {residual_values.dtype()}, {rows * kCollapseThreads, 1, 1}, {kCollapseThreads, 1, 1},
         {
             {"HIDDEN", kOfficialHidden},
         },
-        std::nullopt,
-        false,
-        {});
+        std::nullopt, false, {});
     return std::move(outputs.front());
 }
 
-MlxDeepseekV41HcMetadataResult deepseek_v41_hc_metadata_exact(
-    const array& normalized_mixes,
-    const array& scale,
-    const array& base,
-    int sinkhorn_iterations,
-    float eps) {
+MlxDeepseekV41HcMetadataResult deepseek_v41_hc_metadata_exact(const array& normalized_mixes, const array& scale,
+                                                              const array& base, int sinkhorn_iterations, float eps) {
     auto mix_values = float32_contiguous(normalized_mixes);
     auto scale_values = float32_contiguous(scale);
     auto base_values = float32_contiguous(base);
-    if (mix_values.ndim() != 3 ||
-        mix_values.shape(0) <= 0 ||
-        mix_values.shape(1) <= 0 ||
-        mix_values.shape(2) != kMixWidth ||
-        scale_values.size() != 3 ||
-        base_values.size() != kMixWidth ||
-        sinkhorn_iterations != kSinkhornIterations ||
-        !std::isfinite(eps) || eps <= 0.0f) {
-        throw std::invalid_argument(
-            "invalid DeepSeek-V4.1 HC metadata input");
+    if (mix_values.ndim() != 3 || mix_values.shape(0) <= 0 || mix_values.shape(1) <= 0 ||
+        mix_values.shape(2) != kMixWidth || scale_values.size() != 3 || base_values.size() != kMixWidth ||
+        sinkhorn_iterations != kSinkhornIterations || !std::isfinite(eps) || eps <= 0.0f) {
+        throw std::invalid_argument("invalid DeepSeek-V4.1 HC metadata input");
     }
     scale_values = mlx::core::reshape(scale_values, Shape{3});
     base_values = mlx::core::reshape(base_values, Shape{kMixWidth});
     const int batch = mix_values.shape(0);
     const int tokens = mix_values.shape(1);
-    const int rows = checked_int(
-        static_cast<std::size_t>(batch) * tokens,
-        "metadata row count");
+    const int rows = checked_int(static_cast<std::size_t>(batch) * tokens, "metadata row count");
     if (rows <= 512) {
         auto outputs = metadata_lanes_kernel()(
             {mix_values, scale_values, base_values, array({eps}, mlx::core::float32)},
             {Shape{batch, tokens, 4}, Shape{batch, tokens, 4, 4}, Shape{batch, tokens, 4}},
-            {mlx::core::float32, mlx::core::float32, mlx::core::float32},
-            {((rows + 1) / 2) * 32, 1, 1}, {32, 1, 1},
+            {mlx::core::float32, mlx::core::float32, mlx::core::float32}, {((rows + 1) / 2) * 32, 1, 1}, {32, 1, 1},
             {{"SINKHORN_ITERATIONS", sinkhorn_iterations}}, std::nullopt, false, {});
         return {std::move(outputs[0]), std::move(outputs[1]), std::move(outputs[2])};
     }
-    auto pre = mlx::core::sigmoid(
-        slice_last(mix_values, 0, kConnections) *
-            slice_last(scale_values, 0, 1) +
-        slice_last(base_values, 0, kConnections)) + eps;
-    auto post = 2.0f * mlx::core::sigmoid(
-        slice_last(mix_values, kConnections, 2 * kConnections) *
-            slice_last(scale_values, 1, 2) +
-        slice_last(base_values, kConnections, 2 * kConnections));
-    const Shape matrix_shape{
-        batch, tokens, kConnections, kConnections};
+    auto pre = mlx::core::sigmoid(slice_last(mix_values, 0, kConnections) * slice_last(scale_values, 0, 1) +
+                                  slice_last(base_values, 0, kConnections)) +
+               eps;
+    auto post = 2.0f * mlx::core::sigmoid(slice_last(mix_values, kConnections, 2 * kConnections) *
+                                              slice_last(scale_values, 1, 2) +
+                                          slice_last(base_values, kConnections, 2 * kConnections));
+    const Shape matrix_shape{batch, tokens, kConnections, kConnections};
     auto logits = float32_contiguous(
-        mlx::core::reshape(
-            slice_last(mix_values, 2 * kConnections, kMixWidth),
-            matrix_shape) *
+        mlx::core::reshape(slice_last(mix_values, 2 * kConnections, kMixWidth), matrix_shape) *
             slice_last(scale_values, 2, 3) +
-        mlx::core::reshape(
-            slice_last(base_values, 2 * kConnections, kMixWidth),
-            Shape{kConnections, kConnections}));
+        mlx::core::reshape(slice_last(base_values, 2 * kConnections, kMixWidth), Shape{kConnections, kConnections}));
     const array params({eps}, mlx::core::float32);
-    auto outputs = metadata_exact_kernel()(
-        {logits, params},
-        {matrix_shape},
-        {mlx::core::float32},
-        {((rows + 31) / 32) * 32, 1, 1},
-        {32, 1, 1},
-        {
-            {"SINKHORN_ITERATIONS", sinkhorn_iterations},
-        },
-        std::nullopt,
-        false,
-        {});
+    auto outputs = metadata_exact_kernel()({logits, params}, {matrix_shape}, {mlx::core::float32},
+                                           {((rows + 31) / 32) * 32, 1, 1}, {32, 1, 1},
+                                           {
+                                               {"SINKHORN_ITERATIONS", sinkhorn_iterations},
+                                           },
+                                           std::nullopt, false, {});
     array combination = std::move(outputs.front());
     return {
         std::move(post),
@@ -694,91 +584,63 @@ MlxDeepseekV41HcMetadataResult deepseek_v41_hc_metadata_exact(
     };
 }
 
-array deepseek_v41_hc_post(
-    const array& branch,
-    const array& residual,
-    const array& post,
-    const array& combination) {
-    return post_impl(
-        branch, branch, residual, post, combination, false);
+array deepseek_v41_hc_post(const array& branch, const array& residual, const array& post, const array& combination) {
+    return post_impl(branch, branch, residual, post, combination, false);
 }
 
-array deepseek_v41_hc_post_sum(
-    const array& routed,
-    const array& shared,
-    const array& residual,
-    const array& post,
-    const array& combination) {
-    return post_impl(
-        routed, shared, residual, post, combination, true);
+array deepseek_v41_hc_post_sum(const array& routed, const array& shared, const array& residual, const array& post,
+                               const array& combination) {
+    return post_impl(routed, shared, residual, post, combination, true);
 }
 
-MlxDeepseekV41Mhc MlxDeepseekV41Mhc::load(
-    const MfqContainer& model,
-    const DeepseekV41Config& config,
-    const std::string& prefix,
-    const std::string& norm_name) {
-    return MlxDeepseekV41Mhc(
-        config,
-        MlxLinear::load(model, prefix + ".function"),
-        dense_array(model, prefix + ".base"),
-        dense_array(model, prefix + ".scale"),
-        dense_array(model, norm_name));
+MlxDeepseekV41Mhc MlxDeepseekV41Mhc::load(const MfqContainer& model, const DeepseekV41Config& config,
+                                          const std::string& prefix, const std::string& norm_name) {
+    return MlxDeepseekV41Mhc(config, MlxLinear::load(model, prefix + ".function"), dense_array(model, prefix + ".base"),
+                             dense_array(model, prefix + ".scale"), dense_array(model, norm_name));
 }
 
-MlxDeepseekV41Mhc::MlxDeepseekV41Mhc(
-    DeepseekV41Config config,
-    MlxLinear function,
-    array base,
-    array scale,
-    array norm)
-    : config_(std::move(config)),
-      function_(std::move(function)),
-      base_(mlx::core::reshape(
-          mlx::core::astype(base, mlx::core::float32), Shape{24})),
-      scale_(mlx::core::reshape(
-          mlx::core::astype(scale, mlx::core::float32), Shape{3})),
+MlxDeepseekV41Mhc::MlxDeepseekV41Mhc(DeepseekV41Config config, MlxLinear function, array base, array scale, array norm)
+    : config_(std::move(config)), function_(std::move(function)),
+      base_(mlx::core::reshape(mlx::core::astype(base, mlx::core::float32), Shape{24})),
+      scale_(mlx::core::reshape(mlx::core::astype(scale, mlx::core::float32), Shape{3})),
       norm_(std::move(norm), static_cast<float>(config_.rms_eps)) {
-    if (config_.hc_mult != 4 ||
-        function_.input_size() != 4 * config_.hidden ||
-        function_.output_size() != 24) {
-        throw std::runtime_error(
-            "DeepSeek-V4.1 Mega-mHC geometry disagrees");
+    if (config_.hc_mult != 4 || function_.input_size() != 4 * config_.hidden || function_.output_size() != 24) {
+        throw std::runtime_error("DeepSeek-V4.1 Mega-mHC geometry disagrees");
     }
     if (const auto* tq = function_.tq_weight_ref())
-        if (auto* preparation = MlxKernelPreparation::current()) preparation->collect([&] {
-            for (const auto rows : preparation->row_buckets()) if (rows <= 32)
-                for (auto dtype : {mlx::core::float16, mlx::core::float32})
-                    preparation->add(tq->rms_matmul(mlx::core::zeros(Shape{rows, function_.input_size()}, dtype),
-                        static_cast<float>(config_.rms_eps)));
-            for (const int requested : {32, 128, 256, 512, 1024, 2048, 4096}) {
-                const int rows = std::min(preparation->context(), requested);
-                preparation->add(tq->rms_matmul(mlx::core::zeros(Shape{rows, function_.input_size()}, mlx::core::float16),
-                    static_cast<float>(config_.rms_eps)));
-            }
-        });
+        if (auto* preparation = MlxKernelPreparation::current())
+            preparation->collect([&] {
+                for (const auto rows : preparation->row_buckets())
+                    if (rows <= 32)
+                        for (auto dtype : {mlx::core::float16, mlx::core::float32})
+                            preparation->add(
+                                tq->rms_matmul(mlx::core::zeros(Shape{rows, function_.input_size()}, dtype),
+                                               static_cast<float>(config_.rms_eps)));
+                for (const int requested : {32, 128, 256, 512, 1024, 2048, 4096}) {
+                    const int rows = std::min(preparation->context(), requested);
+                    preparation->add(
+                        tq->rms_matmul(mlx::core::zeros(Shape{rows, function_.input_size()}, mlx::core::float16),
+                                       static_cast<float>(config_.rms_eps)));
+                }
+            });
     if (const auto* dense = function_.dense_weight_ref(); dense && dense->dtype() == mlx::core::float32)
-        if (auto* preparation = MlxKernelPreparation::current()) preparation->collect([&] {
-            for (const int rows : {1, 2, 4}) for (const auto dtype : {mlx::core::float16, mlx::core::bfloat16})
-                preparation->add(deepseek_v41_hc_projection(mlx::core::zeros(
-                    Shape{1, rows, 4, static_cast<int>(config_.hidden)}, dtype), *dense, static_cast<float>(config_.rms_eps)));
-        });
+        if (auto* preparation = MlxKernelPreparation::current())
+            preparation->collect([&] {
+                for (const int rows : {1, 2, 4})
+                    for (const auto dtype : {mlx::core::float16, mlx::core::bfloat16})
+                        preparation->add(deepseek_v41_hc_projection(
+                            mlx::core::zeros(Shape{1, rows, 4, static_cast<int>(config_.hidden)}, dtype), *dense,
+                            static_cast<float>(config_.rms_eps)));
+            });
 }
 
-MlxDeepseekV41MhcResult MlxDeepseekV41Mhc::collapse(
-    const array& residual,
-    const array& previous_pre) const {
-    if (residual.ndim() != 4 || residual.shape(0) <= 0 ||
-        residual.shape(1) <= 0 || residual.shape(2) != 4 ||
-        residual.shape(3) != config_.hidden ||
-        previous_pre.shape() !=
-            Shape{residual.shape(0), residual.shape(1), 4}) {
-        throw std::invalid_argument(
-            "DeepSeek-V4.1 Mega-mHC input mismatch");
+MlxDeepseekV41MhcResult MlxDeepseekV41Mhc::collapse(const array& residual, const array& previous_pre) const {
+    if (residual.ndim() != 4 || residual.shape(0) <= 0 || residual.shape(1) <= 0 || residual.shape(2) != 4 ||
+        residual.shape(3) != config_.hidden || previous_pre.shape() != Shape{residual.shape(0), residual.shape(1), 4}) {
+        throw std::invalid_argument("DeepSeek-V4.1 Mega-mHC input mismatch");
     }
     auto expansion = metadata(residual);
-    auto branch = deepseek_v41_hc_collapse_norm(
-        residual, previous_pre, norm_.weight(), norm_.eps());
+    auto branch = deepseek_v41_hc_collapse_norm(residual, previous_pre, norm_.weight(), norm_.eps());
     auto next_pre = expansion.pre;
     return {std::move(branch), std::move(next_pre), std::move(expansion)};
 }
@@ -788,44 +650,32 @@ MlxDeepseekV41HcMetadataResult MlxDeepseekV41Mhc::metadata(const array& residual
     const int tokens = residual.shape(1);
     auto mixes = [&]() {
         if (const auto* tq = function_.tq_weight_ref())
-            return tq->rms_matmul(mlx::core::reshape(residual,
-                Shape{batch, tokens, static_cast<int>(4 * config_.hidden)}), static_cast<float>(config_.rms_eps));
+            return tq->rms_matmul(
+                mlx::core::reshape(residual, Shape{batch, tokens, static_cast<int>(4 * config_.hidden)}),
+                static_cast<float>(config_.rms_eps));
         const auto* dense = function_.dense_weight_ref();
         if (dense && dense->dtype() == mlx::core::float32) {
-            return deepseek_v41_hc_projection(residual, *dense,
-                static_cast<float>(config_.rms_eps));
+            return deepseek_v41_hc_projection(residual, *dense, static_cast<float>(config_.rms_eps));
         }
-        auto flattened = mlx::core::reshape(
-            mlx::core::astype(residual, mlx::core::float32),
-            Shape{batch, tokens, static_cast<int>(4 * config_.hidden)});
-        auto inverse = mlx::core::rsqrt(
-            mlx::core::mean(flattened * flattened, -1, true) +
-            static_cast<float>(config_.rms_eps));
+        auto flattened = mlx::core::reshape(mlx::core::astype(residual, mlx::core::float32),
+                                            Shape{batch, tokens, static_cast<int>(4 * config_.hidden)});
+        auto inverse =
+            mlx::core::rsqrt(mlx::core::mean(flattened * flattened, -1, true) + static_cast<float>(config_.rms_eps));
         return mlx::core::astype(function_(flattened * inverse), mlx::core::float32);
     }();
-    return deepseek_v41_hc_metadata_exact(
-        mixes,
-        scale_,
-        base_,
-        static_cast<int>(config_.hc_sinkhorn_iters),
-        static_cast<float>(config_.hc_eps));
+    return deepseek_v41_hc_metadata_exact(mixes, scale_, base_, static_cast<int>(config_.hc_sinkhorn_iters),
+                                          static_cast<float>(config_.hc_eps));
 }
 
-array MlxDeepseekV41Mhc::expand(
-    const array& branch,
-    const array& residual,
-    const MlxDeepseekV41HcMetadataResult& expansion) const {
-    return deepseek_v41_hc_post(
-        branch,
-        residual,
-        expansion.post,
-        expansion.combination);
+array MlxDeepseekV41Mhc::expand(const array& branch, const array& residual,
+                                const MlxDeepseekV41HcMetadataResult& expansion) const {
+    return deepseek_v41_hc_post(branch, residual, expansion.post, expansion.combination);
 }
 
-MlxDeepseekV41HcPostPreResult deepseek_v41_hc_post_collapse_norm(
-    const array& branch, const array& residual,
-    const MlxDeepseekV41HcMetadataResult& expansion,
-    const array& previous_pre, const array& norm, float eps) {
+MlxDeepseekV41HcPostPreResult deepseek_v41_hc_post_collapse_norm(const array& branch, const array& residual,
+                                                                 const MlxDeepseekV41HcMetadataResult& expansion,
+                                                                 const array& previous_pre, const array& norm,
+                                                                 float eps) {
     if (residual.ndim() != 4)
         throw std::invalid_argument("invalid DeepSeek-V4.1 fused Post/Pre rank");
     if (residual.shape(-1) != kOfficialHidden ||
@@ -840,48 +690,37 @@ MlxDeepseekV41HcPostPreResult deepseek_v41_hc_post_collapse_norm(
         expansion.combination.shape() != Shape{residual.shape(0), residual.shape(1), 4, 4} ||
         norm.size() != kOfficialHidden)
         throw std::invalid_argument("invalid DeepSeek-V4.1 fused Post/Pre boundary");
-    auto output = post_collapse_kernel()({mlx::core::contiguous(residual),
-        floating_contiguous(branch),
-        float32_contiguous(expansion.post), float32_contiguous(expansion.combination),
-        float32_contiguous(previous_pre), float32_contiguous(norm), array({eps})},
-        {residual.shape(), branch.shape()}, {residual.dtype(), residual.dtype()},
-        {residual.shape(0) * residual.shape(1) * 1024, 1, 1}, {1024, 1, 1},
-        {{"T", residual.dtype()}, {"HIDDEN", kOfficialHidden}}, std::nullopt, false, {});
+    auto output =
+        post_collapse_kernel()({mlx::core::contiguous(residual), floating_contiguous(branch),
+                                float32_contiguous(expansion.post), float32_contiguous(expansion.combination),
+                                float32_contiguous(previous_pre), float32_contiguous(norm), array({eps})},
+                               {residual.shape(), branch.shape()}, {residual.dtype(), residual.dtype()},
+                               {residual.shape(0) * residual.shape(1) * 1024, 1, 1}, {1024, 1, 1},
+                               {{"T", residual.dtype()}, {"HIDDEN", kOfficialHidden}}, std::nullopt, false, {});
     return {std::move(output[0]), std::move(output[1])};
 }
 
-MlxDeepseekV41MhcResult MlxDeepseekV41Mhc::collapse_after(
-    const array& branch, const array& residual,
-    const MlxDeepseekV41HcMetadataResult& expansion,
-    const array& previous_pre, array& expanded) const {
-    auto output = deepseek_v41_hc_post_collapse_norm(branch, residual, expansion,
-        previous_pre, norm_.weight(), norm_.eps());
+MlxDeepseekV41MhcResult MlxDeepseekV41Mhc::collapse_after(const array& branch, const array& residual,
+                                                          const MlxDeepseekV41HcMetadataResult& expansion,
+                                                          const array& previous_pre, array& expanded) const {
+    auto output =
+        deepseek_v41_hc_post_collapse_norm(branch, residual, expansion, previous_pre, norm_.weight(), norm_.eps());
     expanded = std::move(output.residual);
     auto next = metadata(expanded);
     auto next_pre = next.pre;
     return {std::move(output.branch), std::move(next_pre), std::move(next)};
 }
 
-array MlxDeepseekV41Mhc::expand_sum(
-    const array& routed,
-    const array& shared,
-    const array& residual,
-    const MlxDeepseekV41HcMetadataResult& expansion) const {
-    return deepseek_v41_hc_post_sum(
-        routed,
-        shared,
-        residual,
-        expansion.post,
-        expansion.combination);
+array MlxDeepseekV41Mhc::expand_sum(const array& routed, const array& shared, const array& residual,
+                                    const MlxDeepseekV41HcMetadataResult& expansion) const {
+    return deepseek_v41_hc_post_sum(routed, shared, residual, expansion.post, expansion.combination);
 }
 
 array MlxDeepseekV41Mhc::identity_pre(int batch, int tokens) {
     if (batch <= 0 || tokens <= 0) {
-        throw std::invalid_argument(
-            "DeepSeek-V4.1 identity pre-mix is empty");
+        throw std::invalid_argument("DeepSeek-V4.1 identity pre-mix is empty");
     }
-    const array first(
-        {1.0f, 0.0f, 0.0f, 0.0f}, Shape{1, 1, 4});
+    const array first({1.0f, 0.0f, 0.0f, 0.0f}, Shape{1, 1, 4});
     return mlx::core::broadcast_to(first, Shape{batch, tokens, 4});
 }
 

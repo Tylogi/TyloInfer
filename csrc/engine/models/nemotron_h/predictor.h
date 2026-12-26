@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <stdexcept>
 #include <cstdint>
 #include <utility>
@@ -30,19 +29,19 @@ enum class PredictorNorm { embedding, hidden, output };
 // stateless. `next_ids` are the tokens after each hidden state, so the
 // predictor history is one row shorter than the target prompt.
 template <class Ops>
-auto mtp_predictor(Ops &ops, typename Ops::DenseTensor hidden, typename Ops::DenseTensor ids,
+auto mtp_predictor(Ops& ops, typename Ops::DenseTensor hidden, typename Ops::DenseTensor ids,
                    typename Ops::DenseTensor positions, int64_t depth, bool cache) {
-    auto &model = ops.model;
-    const auto &config = model.config;
+    auto& model = ops.model;
+    const auto& config = model.config;
     if (!(ops.rank(hidden) == 3 && ops.rank(ids) == 2 && ops.size(hidden, 0) == ops.size(ids, 0) &&
-        ops.size(hidden, 1) == ops.size(ids, 1) && ops.size(hidden, 2) == config.hidden_size &&
-        ops.size(hidden, 1) > 0))
+          ops.size(hidden, 1) == ops.size(ids, 1) && ops.size(hidden, 2) == config.hidden_size &&
+          ops.size(hidden, 1) > 0))
         throw std::runtime_error("Nemotron-H MTP inputs must be matching [B,T] hidden states and [B,T] next-token IDs");
     if (!(config.num_nextn_predict_layers == 1 && !config.mtp_mixers.empty()))
         throw std::runtime_error("Nemotron-H MTP requires one declared predictor stage");
     const auto batch = ops.size(hidden, 0), tokens = ops.size(hidden, 1);
     const auto capacity = model.predictor_capacity();
-    auto &state = ops.state;
+    auto& state = ops.state;
     const auto count = int64_t(state.lengths.size());
     if (!(count > 0 && batch > 0 && tokens > 0))
         throw std::runtime_error("invalid predictor geometry");

@@ -12,7 +12,7 @@
 namespace splash::metal {
 
 class MetalBuffer {
-public:
+  public:
     MetalBuffer() = default;
     MetalBuffer(std::size_t slot, std::uint64_t bytes, std::uint64_t offset = 0)
         : slot_(slot), bytes_(bytes), offset_(offset) {}
@@ -23,13 +23,14 @@ public:
     }
     std::size_t slot() const noexcept { return slot_; }
     std::uint64_t offset() const noexcept { return offset_; }
-private:
+
+  private:
     std::size_t slot_ = 0;
     std::uint64_t bytes_ = 0, offset_ = 0;
 };
 
 class MetalBackend {
-public:
+  public:
     MetalBuffer view(const MetalBuffer& base, std::uint64_t offset, std::uint64_t bytes) const {
         if (offset > base.sizeBytes() || bytes > base.sizeBytes() - offset)
             throw std::invalid_argument("GGUF buffer view exceeds its allocation");
@@ -37,10 +38,22 @@ public:
     }
 };
 
-struct DispatchSize { std::uint64_t x = 1, y = 1, z = 1; };
-struct BufferBinding { std::uint32_t index = 0; MetalBuffer buffer; };
-struct BytesBinding { std::uint32_t index = 0; const void* data = nullptr; std::uint64_t sizeBytes = 0; };
-struct IndirectGrid { MetalBuffer buffer; std::uint64_t offsetBytes = 0; };
+struct DispatchSize {
+    std::uint64_t x = 1, y = 1, z = 1;
+};
+struct BufferBinding {
+    std::uint32_t index = 0;
+    MetalBuffer buffer;
+};
+struct BytesBinding {
+    std::uint32_t index = 0;
+    const void* data = nullptr;
+    std::uint64_t sizeBytes = 0;
+};
+struct IndirectGrid {
+    MetalBuffer buffer;
+    std::uint64_t offsetBytes = 0;
+};
 struct ComputeDispatch {
     std::string pipelineName;
     std::vector<BufferBinding> buffers;
@@ -49,7 +62,9 @@ struct ComputeDispatch {
     IndirectGrid indirectThreadgroups;
 };
 struct SharedEvent {};
-struct HostStepTiming { double pickupSeconds = 0, workSeconds = 0, resumeSeconds = 0; };
+struct HostStepTiming {
+    double pickupSeconds = 0, workSeconds = 0, resumeSeconds = 0;
+};
 enum class HostStepGpu { Idle, Awake };
 struct EventStep {
     enum class Kind { Signal, Wait, Host };
@@ -62,5 +77,8 @@ struct EventStep {
     HostStepGpu gpu = HostStepGpu::Idle;
     std::function<void()> then;
 };
-struct Command { std::span<const ComputeDispatch> dispatches; std::span<const EventStep> events; };
-}
+struct Command {
+    std::span<const ComputeDispatch> dispatches;
+    std::span<const EventStep> events;
+};
+} // namespace splash::metal

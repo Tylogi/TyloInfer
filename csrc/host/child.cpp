@@ -166,8 +166,8 @@ Child::Child(const std::string& executable, const std::vector<std::string>& args
         if (!InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size))
             throw_last_error("InitializeProcThreadAttributeList");
         const auto restore_attr = [&] { DeleteProcThreadAttributeList(attr_list); };
-        if (!UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, client_fds,
-                                       sizeof(client_fds), nullptr, nullptr)) {
+        if (!UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, client_fds, sizeof(client_fds),
+                                       nullptr, nullptr)) {
             restore_attr();
             throw_last_error("UpdateProcThreadAttribute");
         }
@@ -278,9 +278,7 @@ int Child::wait() {
 
 namespace {
 
-void set_cloexec(int fd) {
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-}
+void set_cloexec(int fd) { fcntl(fd, F_SETFD, FD_CLOEXEC); }
 
 // Host environment overlaid with the caller's overrides (deduplicated).
 std::map<std::string, std::string> merged_environment(const std::map<std::string, std::string>& overrides) {
@@ -308,9 +306,7 @@ struct Child::Impl {
 Child::Child(const std::string& executable, const std::vector<std::string>& args,
              const std::map<std::string, std::string>& environment)
     : control(-1), inference(-1), logs(-1), pid(-1), impl_(std::make_unique<Impl>()) {
-    const auto fail = [](int err, const char* what) {
-        throw std::system_error(err, std::generic_category(), what);
-    };
+    const auto fail = [](int err, const char* what) { throw std::system_error(err, std::generic_category(), what); };
 
     int control_fds[2], inference_fds[2], logs_fds[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, control_fds) != 0)
@@ -329,8 +325,7 @@ Child::Child(const std::string& executable, const std::vector<std::string>& args
     }
     // Close-on-exec on everything we own: only the three dup'd child ends
     // survive into the child, via the file actions below.
-    for (int fd :
-         {control_fds[0], control_fds[1], inference_fds[0], inference_fds[1], logs_fds[0], logs_fds[1]})
+    for (int fd : {control_fds[0], control_fds[1], inference_fds[0], inference_fds[1], logs_fds[0], logs_fds[1]})
         set_cloexec(fd);
 
     const auto env = merged_environment(environment);

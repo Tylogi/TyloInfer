@@ -28,11 +28,9 @@ struct GgmlRowCorrection {
 };
 
 class GgmlQuantizedTensor final : public EncodedTensor {
-    std::shared_ptr<EncodedTensor> cloned() const override {
-        return std::make_shared<GgmlQuantizedTensor>(*this);
-    }
+    std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<GgmlQuantizedTensor>(*this); }
 
-public:
+  public:
     DenseTensor packed;
     ggml_type type = GGML_TYPE_COUNT;
     std::int64_t out = 0;
@@ -50,14 +48,17 @@ public:
         if (rotation && rotation->signs_device.defined())
             result.push_back(&rotation->signs_device);
         if (correction) {
-            if (correction->packed.defined()) result.push_back(&correction->packed);
-            if (correction->offsets.defined()) result.push_back(&correction->offsets);
-            if (correction->types.defined()) result.push_back(&correction->types);
+            if (correction->packed.defined())
+                result.push_back(&correction->packed);
+            if (correction->offsets.defined())
+                result.push_back(&correction->offsets);
+            if (correction->types.defined())
+                result.push_back(&correction->types);
         }
         return result;
     }
 
-protected:
+  protected:
     const DenseTensor& primary() const override { return packed; }
     std::int64_t logical_rows() const override { return out; }
     std::int64_t logical_columns() const override { return neuron_len; }

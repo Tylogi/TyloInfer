@@ -16,7 +16,7 @@ struct HostWeight {
     bool quantized = false;
 };
 class Input {
-public:
+  public:
     Input(const std::filesystem::path& assets, const std::filesystem::path& weights);
     ~Input();
     Input(const Input&) = delete;
@@ -26,8 +26,9 @@ public:
     double conversion_ms = 0;
     HostWeight load(const std::string& name, const std::vector<std::int64_t>& shape, bool mapped = false);
     bool has_visual() const noexcept;
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-}
+} // namespace tyloi::models::lfm3::d1

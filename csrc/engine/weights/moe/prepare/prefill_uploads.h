@@ -23,7 +23,7 @@
 namespace tyloi::weights {
 
 class PrefillHostPacket {
-public:
+  public:
     struct Range {
         std::shared_ptr<const void> owner;
         const std::byte* source;
@@ -31,23 +31,32 @@ public:
     };
 
     ~PrefillHostPacket() {
-        if (packing_.valid()) packing_.wait();
+        if (packing_.valid())
+            packing_.wait();
         if (uploaded_) {
-            try { uploaded_->synchronize(); } catch (const cuda::Error&) {}
+            try {
+                uploaded_->synchronize();
+            } catch (const cuda::Error&) {
+            }
         }
     }
 
     bool issue(std::size_t bytes, std::size_t available, std::vector<Range> ranges) {
         const cuda::PinnedReclaimPause optional_ring;
-        if (!bytes || ranges.empty()) return false;
+        if (!bytes || ranges.empty())
+            return false;
         std::size_t end = 0;
         for (const auto& range : ranges) {
             if (!range.source || range.offset < end || range.offset > bytes || range.bytes > bytes - range.offset)
                 throw std::invalid_argument("Invalid prefill host packet range");
             end = range.offset + range.bytes;
         }
-        if (packing_.valid()) packing_.get();
-        if (uploaded_) { uploaded_->synchronize(); uploaded_.reset(); }
+        if (packing_.valid())
+            packing_.get();
+        if (uploaded_) {
+            uploaded_->synchronize();
+            uploaded_.reset();
+        }
         if (bytes > capacity()) {
             if (bytes > available || bytes > std::size_t(std::numeric_limits<std::int64_t>::max()))
                 return false;
@@ -55,8 +64,10 @@ public:
             const auto growth = std::min(std::bit_ceil(bytes), limit);
             try {
                 packet_ = cuda::empty({static_cast<std::int64_t>(growth)},
-                    TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
-            } catch (const ResourceExhausted&) { return false; }
+                                      TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
+            } catch (const ResourceExhausted&) {
+                return false;
+            }
         }
         auto* data = packet_.data_ptr<std::byte>();
         std::packaged_task<void()> task([data, ranges = std::move(ranges)] {
@@ -80,17 +91,18 @@ public:
     std::size_t capacity() const { return packet_.defined() ? packet_.nbytes() : 0; }
     bool idle() const {
         return (!packing_.valid() || packing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) &&
-            (!uploaded_ || uploaded_->ready());
+               (!uploaded_ || uploaded_->ready());
     }
 
     std::shared_ptr<cuda::Event> upload(const DenseTensor& target, std::size_t bytes,
-            const cuda::StreamHandle& stream) {
+                                        const cuda::StreamHandle& stream) {
         packing_.get();
         auto ready = std::make_shared<cuda::Event>();
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaMemcpyAsync(target.data_ptr(), packet_.data_ptr(),
-            bytes, cudaMemcpyHostToDevice, stream.stream()));
-        try { ready->record(stream.stream()); }
-        catch (...) {
+        TYLOINFER_NATIVE_CUDA_CHECK(
+            cudaMemcpyAsync(target.data_ptr(), packet_.data_ptr(), bytes, cudaMemcpyHostToDevice, stream.stream()));
+        try {
+            ready->record(stream.stream());
+        } catch (...) {
             (void)cudaStreamSynchronize(stream.stream());
             throw;
         }
@@ -103,19 +115,21 @@ public:
         return ready;
     }
 
-private:
+  private:
     DenseTensor packet_;
     std::future<void> packing_;
     std::shared_ptr<cuda::Event> uploaded_;
 };
 
 class PrefillHostPackets {
-public:
+  public:
     std::shared_ptr<PrefillHostPacket> acquire() {
         std::lock_guard lock(mutex_);
         for (auto& packet : packets_) {
-            if (!packet) packet = std::make_shared<PrefillHostPacket>();
-            if (packet.use_count() == 1 && packet->idle()) return packet;
+            if (!packet)
+                packet = std::make_shared<PrefillHostPacket>();
+            if (packet.use_count() == 1 && packet->idle())
+                return packet;
         }
         return {};
     }
@@ -123,30 +137,34 @@ public:
     std::size_t reclaim(std::size_t bytes) {
         std::lock_guard lock(mutex_);
         auto registration = cuda::try_host_registration();
-        if (!registration.owns_lock()) return 0;
+        if (!registration.owns_lock())
+            return 0;
         std::size_t released = 0;
         for (auto& packet : packets_) {
-            if (released >= bytes) break;
-            if (!packet || packet.use_count() != 1 || !packet->idle()) continue;
+            if (released >= bytes)
+                break;
+            if (!packet || packet.use_count() != 1 || !packet->idle())
+                continue;
             released += packet->capacity();
             packet.reset();
         }
         return released;
     }
 
-private:
+  private:
     std::mutex mutex_;
     std::array<std::shared_ptr<PrefillHostPacket>, 2> packets_;
 };
 
 class PrefillExpertUploads {
-public:
+  public:
     static constexpr std::size_t max_buffers = 2;
 
     explicit PrefillExpertUploads(cuda::StreamHandle compute) : compute_(std::move(compute)) {}
 
     const cuda::StreamHandle& stream() {
-        if (!copy_) copy_ = cuda::stream_from_pool(false, compute_.device_index());
+        if (!copy_)
+            copy_ = cuda::stream_from_pool(false, compute_.device_index());
         return copy_;
     }
 
@@ -161,11 +179,12 @@ public:
         std::size_t experts = 0;
     };
 
-    Waves reserve_waves(std::size_t remaining, std::size_t preferred, std::size_t expert_bytes,
-            std::size_t available, TensorOptions options) {
-        if (!remaining || !preferred || !expert_bytes) return {};
-        preferred = std::min({remaining, preferred,
-            std::size_t(std::numeric_limits<std::int64_t>::max()) / expert_bytes});
+    Waves reserve_waves(std::size_t remaining, std::size_t preferred, std::size_t expert_bytes, std::size_t available,
+                        TensorOptions options) {
+        if (!remaining || !preferred || !expert_bytes)
+            return {};
+        preferred =
+            std::min({remaining, preferred, std::size_t(std::numeric_limits<std::int64_t>::max()) / expert_bytes});
         if (preferred == remaining && reserve(1, preferred * expert_bytes, available, options))
             return {1, preferred};
         // When the layer needs several waves, try smaller double-buffered
@@ -178,13 +197,16 @@ public:
                 std::size_t smaller = 0, larger = wave;
                 while (larger - smaller > 1) {
                     const auto middle = smaller + (larger - smaller) / 2;
-                    if (fits(count, middle * expert_bytes, available)) smaller = middle;
-                    else larger = middle;
+                    if (fits(count, middle * expert_bytes, available))
+                        smaller = middle;
+                    else
+                        larger = middle;
                 }
                 wave = smaller;
             }
             for (; wave; wave /= 2) {
-                if (reserve(count, wave * expert_bytes, available, options)) return {count, wave};
+                if (reserve(count, wave * expert_bytes, available, options))
+                    return {count, wave};
             }
         }
         return {};
@@ -196,22 +218,24 @@ public:
         const auto stream = compute_.stream();
         cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
-        if (capture != cudaStreamCaptureStatusNone) return;
+        if (capture != cudaStreamCaptureStatusNone)
+            return;
         const auto status = cudaStreamQuery(stream);
-        if (status != cudaErrorNotReady) TYLOINFER_NATIVE_CUDA_CHECK(status);
+        if (status != cudaErrorNotReady)
+            TYLOINFER_NATIVE_CUDA_CHECK(status);
     }
 
-private:
+  private:
     bool fits(std::size_t count, std::size_t bytes, std::size_t ordinary) const {
         const auto context = cuda::default_context(compute_.device_index());
-        return context->workspace_allocations_fit(std::vector<std::size_t>(count, bytes),
-            ordinary, compute_.stream());
+        return context->workspace_allocations_fit(std::vector<std::size_t>(count, bytes), ordinary, compute_.stream());
     }
 
     bool reserve(std::size_t count, std::size_t bytes, std::size_t ordinary, TensorOptions options) {
         if (!count || count > slots_.size() || !bytes || bytes > std::numeric_limits<std::int64_t>::max())
             return false;
-        if (!fits(count, bytes, ordinary)) return false;
+        if (!fits(count, bytes, ordinary))
+            return false;
 
         // Publish both buffers together. A partial allocation releases its
         // backing before the caller retries at the smaller size.
@@ -233,7 +257,7 @@ private:
         return true;
     }
 
-public:
+  public:
     const DenseTensor& begin(std::size_t slot) const {
         const auto& entry = slots_[slot];
         if (entry.consumed)
@@ -243,16 +267,18 @@ public:
 
     // Some clients also reuse host-owned descriptors for the slot.
     void wait_until_consumed(std::size_t slot) const {
-        if (const auto& event = slots_[slot].consumed) event->synchronize();
+        if (const auto& event = slots_[slot].consumed)
+            event->synchronize();
     }
 
     void finish(std::size_t slot) {
         auto& event = slots_[slot].consumed;
-        if (!event) event.emplace();
+        if (!event)
+            event.emplace();
         event->record(compute_.stream());
     }
 
-private:
+  private:
     struct Slot {
         DenseTensor image;
         std::optional<cuda::Event> consumed;

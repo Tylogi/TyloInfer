@@ -18,7 +18,8 @@
 
 namespace tyloi::metal {
 std::vector<DeviceMemoryInfo> device_memory_info() {
-    if (!mlx::core::metal::is_available()) return {};
+    if (!mlx::core::metal::is_available())
+        return {};
     const auto value = memory();
     const auto* device = mlx::core::metal::device(mlx::core::Device::gpu).mtl_device();
     return {{"0", mlx_apple_chip_name(), value.total, value.available, device->hasUnifiedMemory()}};
@@ -32,11 +33,10 @@ std::filesystem::path executable_path() {
         throw std::runtime_error("failed to resolve executable path");
     }
     std::error_code error;
-    const auto resolved =
-        std::filesystem::weakly_canonical(buffer.data(), error);
+    const auto resolved = std::filesystem::weakly_canonical(buffer.data(), error);
     return error ? std::filesystem::path(buffer.data()) : resolved;
 }
-}
+} // namespace
 
 void self_test() {
     initialize();
@@ -66,8 +66,7 @@ void initialize() {
                 candidates.emplace_back(configured);
             }
         }
-        candidates.push_back(
-            executable_path().parent_path() / "lib" / "mlx.metallib");
+        candidates.push_back(executable_path().parent_path() / "lib" / "mlx.metallib");
 #ifdef TYLOINFER_MLX_METALLIB_DEFAULT
         candidates.emplace_back(TYLOINFER_MLX_METALLIB_DEFAULT);
 #endif
@@ -81,58 +80,63 @@ void initialize() {
                 // This is a ceiling, not an allocation or a system-wide change.
                 try {
                     const auto& info = mlx::core::device_info();
-                    const auto limit = std::get<std::size_t>(
-                        info.at("max_recommended_working_set_size"));
+                    const auto limit = std::get<std::size_t>(info.at("max_recommended_working_set_size"));
                     if (limit == 0) {
                         throw std::runtime_error("device returned a zero limit");
                     }
                     tyloi::metal::set_wired_limit(limit);
-                    std::cerr << "Metal wired memory limit: " << limit
-                              << " bytes (device recommendation)\n";
+                    std::cerr << "Metal wired memory limit: " << limit << " bytes (device recommendation)\n";
                 } catch (const std::exception& error) {
                     if (__builtin_available(macOS 15, *)) {
                         throw;
                     }
-                    std::cerr << "Warning: Metal memory residency unavailable: "
-                              << error.what() << "\n";
+                    std::cerr << "Warning: Metal memory residency unavailable: " << error.what() << "\n";
                 }
                 return;
             }
         }
-        throw std::runtime_error(
-            "cannot locate mlx.metallib; set TYLOINFER_MLX_METALLIB or keep "
-            "lib/mlx.metallib beside the runtime executable");
+        throw std::runtime_error("cannot locate mlx.metallib; set TYLOINFER_MLX_METALLIB or keep "
+                                 "lib/mlx.metallib beside the runtime executable");
     });
 }
 
 bool metal_supports_nax() noexcept {
-    static const bool supported=[] {
-        if (!__builtin_available(macOS 26.2, iOS 26.2, tvOS 26.2, visionOS 26.2, *)) return false;
+    static const bool supported = [] {
+        if (!__builtin_available(macOS 26.2, iOS 26.2, tvOS 26.2, visionOS 26.2, *))
+            return false;
         try {
             return mlx::core::metal::device(mlx::core::Device::gpu).mtl_device()->supportsFamily(MTL::GPUFamilyApple10);
-        } catch (...) { return false; }
+        } catch (...) {
+            return false;
+        }
     }();
     return supported;
 }
 
-bool metal_threadgroup_supported(std::size_t threads,std::size_t bytes) noexcept {
-    struct Limits { std::size_t threads=0,bytes=0; };
-    static const auto limits=[] {
+bool metal_threadgroup_supported(std::size_t threads, std::size_t bytes) noexcept {
+    struct Limits {
+        std::size_t threads = 0, bytes = 0;
+    };
+    static const auto limits = [] {
         try {
-            const auto* device=mlx::core::metal::device(mlx::core::Device::gpu).mtl_device();
-            return Limits{device->maxThreadsPerThreadgroup().width,device->maxThreadgroupMemoryLength()};
-        } catch (...) { return Limits{}; }
+            const auto* device = mlx::core::metal::device(mlx::core::Device::gpu).mtl_device();
+            return Limits{device->maxThreadsPerThreadgroup().width, device->maxThreadgroupMemoryLength()};
+        } catch (...) {
+            return Limits{};
+        }
     }();
-    return threads && threads<=limits.threads && bytes<=limits.bytes;
+    return threads && threads <= limits.threads && bytes <= limits.bytes;
 }
 
 int metal_apple_gpu_core_count() noexcept {
     static const int cores = [] {
         const auto service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AGXAccelerator"));
-        if (!service) return 0;
+        if (!service)
+            return 0;
         const auto value = IORegistryEntryCreateCFProperty(service, CFSTR("gpu-core-count"), kCFAllocatorDefault, 0);
         IOObjectRelease(service);
-        if (!value) return 0;
+        if (!value)
+            return 0;
         int count = 0;
         if (CFGetTypeID(value) == CFNumberGetTypeID())
             CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberIntType, &count);
@@ -141,4 +145,4 @@ int metal_apple_gpu_core_count() noexcept {
     }();
     return cores;
 }
-}
+} // namespace tyloi::metal

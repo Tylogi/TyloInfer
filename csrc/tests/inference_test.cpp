@@ -13,7 +13,9 @@ int main() {
     const auto first = metrics.first_token;
     metrics.mark_token();
     assert(metrics.first_token == first && metrics.last_token >= first);
-    InferenceRequest request; request.prompt = {1, 2, 3}; request.sampling.max_tokens = 3;
+    InferenceRequest request;
+    request.prompt = {1, 2, 3};
+    request.sampling.max_tokens = 3;
     auto plan = plan_generation(request.prompt, 32, 8, 20, 2);
     assert(plan.generation_tokens == 5 && plan.stable_prefix_tokens == 2);
     auto chunk = next_prefill_chunk(9, 4, 3);
@@ -32,9 +34,9 @@ int main() {
     assert(output.metrics.last_token == last);
     assert(output.finish().diffs.empty());
     assert(stop_token_ids(R"({"eos_token_id":[0,7,7,-1,32,"8",true,1.5,18446744073709551615]})", 32) ==
-        (std::unordered_set<std::int64_t>{0, 7}));
+           (std::unordered_set<std::int64_t>{0, 7}));
     assert(stop_token_ids(R"({"eos_token_id":3,"text_config":{"eos_token_id":[4,5]}})", 32) ==
-        (std::unordered_set<std::int64_t>{4, 5}));
+           (std::unordered_set<std::int64_t>{4, 5}));
     assert(stop_token_ids(R"({"eos_token_id":0,"text_config":{}})", 32).contains(0));
     assert(stop_token_ids(R"({"eos_token_id":7,"text_config":{"eos_token_id":[]}})", 32).empty());
     assert(stop_token_ids("{}", 32).empty());
@@ -58,8 +60,16 @@ int main() {
     first_eos.finish();
     assert(first_eos.result.finish_reason == "stop");
     std::unique_ptr<gguf_context, decltype(&gguf_free)> metadata(gguf_init_empty(), &gguf_free);
-    const char* pieces[] = {"a", "b", "c", "d", "e", "f", "g", "<eos>",
-        "record[ARGS]{\"body\":\"unfinished", "record[ARGS]{\"body\":\"complete\"}"};
+    const char* pieces[] = {"a",
+                            "b",
+                            "c",
+                            "d",
+                            "e",
+                            "f",
+                            "g",
+                            "<eos>",
+                            "record[ARGS]{\"body\":\"unfinished",
+                            "record[ARGS]{\"body\":\"complete\"}"};
     const int32_t types[] = {1, 1, 1, 1, 1, 1, 1, 3, 1, 1};
     gguf_set_val_str(metadata.get(), "tokenizer.ggml.model", "gpt2");
     gguf_set_val_str(metadata.get(), "tokenizer.ggml.pre", "gpt-2");
@@ -103,12 +113,14 @@ int main() {
         InferenceOutput serial(request, &tokenizer, "serial");
         const auto window = grouped.append({0, 1, 2});
         const auto stop = grouped.append({3, 4, 7});
-        for (const auto token : {0, 1, 2, 3}) serial.append({token});
+        for (const auto token : {0, 1, 2, 3})
+            serial.append({token});
         assert((window.token_ids == std::vector<int64_t>{0, 1, 2}));
         assert((stop.token_ids == std::vector<int64_t>{3}));
         assert(grouped.stopped() && serial.stopped());
         std::string streamed;
-        for (const auto& diff : window.diffs) streamed += diff.content_delta;
+        for (const auto& diff : window.diffs)
+            streamed += diff.content_delta;
         assert(streamed == "ab" && stop.diffs.empty());
         grouped.finish();
         serial.finish();
@@ -116,14 +128,13 @@ int main() {
         assert(grouped.result.finish_reason == "stop" && grouped.result.completion_tokens == 4);
     };
     check_stream(chat);
-    chat.chat_parser.parser = build_chat_peg_parser([](common_chat_peg_builder& parser) {
-        return parser.content(parser.rest()) + parser.end();
-    });
+    chat.chat_parser.parser = build_chat_peg_parser(
+        [](common_chat_peg_builder& parser) { return parser.content(parser.rest()) + parser.end(); });
     check_stream(chat);
     chat.stops.clear();
     chat.chat_parser.parser = build_chat_peg_parser([](common_chat_peg_builder& parser) {
         return parser.tool_open(parser.tool_name(parser.literal("record")) + "[ARGS]") +
-            parser.tool_args(parser.rest()) + parser.end();
+               parser.tool_args(parser.rest()) + parser.end();
     });
     chat.sampling.max_tokens = 1;
     InferenceOutput truncated(chat, &tokenizer, "truncated-tool");

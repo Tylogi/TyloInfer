@@ -36,8 +36,7 @@ struct Arguments {
 
 std::string required(int& index, int argc, char** argv) {
     if (++index >= argc) {
-        throw std::invalid_argument(
-            std::string("missing value after ") + argv[index - 1]);
+        throw std::invalid_argument(std::string("missing value after ") + argv[index - 1]);
     }
     return argv[index];
 }
@@ -45,8 +44,7 @@ std::string required(int& index, int argc, char** argv) {
 int positive(const std::string& value, const char* name) {
     const int parsed = std::stoi(value);
     if (parsed <= 0) {
-        throw std::invalid_argument(
-            std::string("invalid axial vision ") + name);
+        throw std::invalid_argument(std::string("invalid axial vision ") + name);
     }
     return parsed;
 }
@@ -72,26 +70,19 @@ Arguments parse(int argc, char** argv) {
         } else if (argument == "--heads") {
             result.heads = positive(required(index, argc, argv), "heads");
         } else if (argument == "--intermediate") {
-            result.intermediate =
-                positive(required(index, argc, argv), "intermediate");
+            result.intermediate = positive(required(index, argc, argv), "intermediate");
         } else if (argument == "--patch-size") {
-            result.patch_size =
-                positive(required(index, argc, argv), "patch size");
+            result.patch_size = positive(required(index, argc, argv), "patch size");
         } else if (argument == "--downsample-ratio") {
-            result.downsample_ratio =
-                positive(required(index, argc, argv), "downsample ratio");
+            result.downsample_ratio = positive(required(index, argc, argv), "downsample ratio");
         } else if (argument == "--output-hidden") {
-            result.output_hidden =
-                positive(required(index, argc, argv), "output hidden");
+            result.output_hidden = positive(required(index, argc, argv), "output hidden");
         } else {
-            throw std::invalid_argument(
-                "unknown argument: " + argument);
+            throw std::invalid_argument("unknown argument: " + argument);
         }
     }
-    if (result.model.empty() || result.patches.empty() ||
-        result.output.empty()) {
-        throw std::invalid_argument(
-            "--model, --patches and --output are required");
+    if (result.model.empty() || result.patches.empty() || result.output.empty()) {
+        throw std::invalid_argument("--model, --patches and --output are required");
     }
     return result;
 }
@@ -105,59 +96,52 @@ std::vector<float> read_floats(const std::string& path) {
     const auto size = static_cast<std::streamoff>(input.tellg());
     input.seekg(0, std::ios::beg);
     if (size < 0 || size % static_cast<std::streamoff>(sizeof(float))) {
-        throw std::runtime_error(
-            "patch file is not aligned F32 data: " + path);
+        throw std::runtime_error("patch file is not aligned F32 data: " + path);
     }
-    std::vector<float> result(
-        static_cast<std::size_t>(size / sizeof(float)));
-    input.read(
-        reinterpret_cast<char*>(result.data()),
-        static_cast<std::streamsize>(size));
+    std::vector<float> result(static_cast<std::size_t>(size / sizeof(float)));
+    input.read(reinterpret_cast<char*>(result.data()), static_cast<std::streamsize>(size));
     if (!input) {
         throw std::runtime_error("truncated patch file: " + path);
     }
     return result;
 }
 
-void write_floats(
-    const std::string& path,
-    const tyloi::DenseTensor& value) {
+void write_floats(const std::string& path, const tyloi::DenseTensor& value) {
     const auto bytes = static_cast<std::size_t>(value.nbytes());
     std::ofstream output(path, std::ios::binary);
     if (!output) {
         throw std::runtime_error("cannot open output file: " + path);
     }
-    output.write(
-        reinterpret_cast<const char*>(value.data_ptr<float>()),
-        static_cast<std::streamsize>(bytes));
+    output.write(reinterpret_cast<const char*>(value.data_ptr<float>()), static_cast<std::streamsize>(bytes));
     if (!output) {
         throw std::runtime_error("cannot write output file: " + path);
     }
 }
 
-tyloi::DenseTensor encode(
-    const tyloi::cuda::axial_patch_vision::Encoder& encoder,
-    tyloi::weights::Cache& weights,
-    const tyloi::cuda::axial_patch_vision::Config& config,
-    tyloi::Tensor patches,
-    int height, int width) {
-    const auto expected_rows = tyloi::models::axial_patch_vision::aligned_grid(
-        height, width, static_cast<int>(config.downsample_ratio)).count();
+tyloi::DenseTensor encode(const tyloi::cuda::axial_patch_vision::Encoder& encoder, tyloi::weights::Cache& weights,
+                          const tyloi::cuda::axial_patch_vision::Config& config, tyloi::Tensor patches, int height,
+                          int width) {
+    const auto expected_rows =
+        tyloi::models::axial_patch_vision::aligned_grid(height, width, static_cast<int>(config.downsample_ratio))
+            .count();
     auto steps = encoder.encode(std::move(patches), height, width);
     tyloi::weights::Loan loan(weights);
     tyloi::Tensor encoded;
     while (auto step = steps.next()) {
         if (step.workspace) {
             const auto work = *step.workspace;
-            if (work.bytes) loan.begin(work.bytes);
-            else loan.finish(*work.output);
-        } else if (step.value) encoded = std::move(*step.value);
+            if (work.bytes)
+                loan.begin(work.bytes);
+            else
+                loan.finish(*work.output);
+        } else if (step.value)
+            encoded = std::move(*step.value);
     }
-    if (!encoded) throw std::runtime_error("axial vision produced no output");
+    if (!encoded)
+        throw std::runtime_error("axial vision produced no output");
     auto host = encoded.dense().to(tyloi::kFloat32).to(tyloi::Device{tyloi::kCPU}).contiguous();
     if (host.dim() != 2 || host.size(0) != expected_rows || host.size(1) != config.output_hidden) {
-        throw std::runtime_error(
-            "axial vision output geometry mismatch");
+        throw std::runtime_error("axial vision output geometry mismatch");
     }
     return host;
 }
@@ -176,14 +160,14 @@ void test_grids(tyloi::weights::Cache& weights, tyloi::Device device) {
         const auto a = full.data_ptr<float>()[i];
         const auto b = corner.data_ptr<float>()[i];
         const auto* rows = grid.data_ptr<float>();
-        if (!(a > b && std::abs(a - rows[i]) < .003f &&
-              std::abs(b - rows[3 * config.output_hidden + i]) < .003f))
+        if (!(a > b && std::abs(a - rows[i]) < .003f && std::abs(b - rows[3 * config.output_hidden + i]) < .003f))
             throw std::runtime_error("axial vision padding changed between grid sizes");
     }
     try {
         encode(encoder, weights, config, tyloi::ops::zeros({16, 2, 2, 3}, options), 4, 4);
         throw std::logic_error("axial vision accepted channels-last patch data");
-    } catch (const std::invalid_argument&) {}
+    } catch (const std::invalid_argument&) {
+    }
 }
 
 } // namespace
@@ -218,28 +202,20 @@ int main(int argc, char** argv) try {
     auto encoder = tyloi::cuda::axial_patch_vision::Encoder::load(loader, config);
     const auto values = read_floats(arguments.patches);
     const auto expected =
-        static_cast<std::size_t>(arguments.height) * arguments.width *
-        static_cast<std::size_t>(config.patch_width());
+        static_cast<std::size_t>(arguments.height) * arguments.width * static_cast<std::size_t>(config.patch_width());
     if (values.size() != expected) {
-        throw std::invalid_argument(
-            "patch file size disagrees with the requested grid");
+        throw std::invalid_argument("patch file size disagrees with the requested grid");
     }
-    auto patches = tyloi::ops::from_blob(
-                       const_cast<float*>(values.data()),
-                       {static_cast<std::int64_t>(arguments.height) *
-                            arguments.width,
-                        config.patch_width()},
-                       tyloi::TensorOptions()
-                           .dtype(tyloi::kFloat32)
-                           .device(tyloi::kCPU))
-                       .relocated(device);
+    auto patches =
+        tyloi::ops::from_blob(const_cast<float*>(values.data()),
+                              {static_cast<std::int64_t>(arguments.height) * arguments.width, config.patch_width()},
+                              tyloi::TensorOptions().dtype(tyloi::kFloat32).device(tyloi::kCPU))
+            .relocated(device);
     auto host = encode(encoder, weights, config, std::move(patches), arguments.height, arguments.width);
     write_floats(arguments.output, host);
-    std::cout << "axial_vision_rows=" << host.size(0)
-              << " width=" << host.size(1) << '\n';
+    std::cout << "axial_vision_rows=" << host.size(0) << " width=" << host.size(1) << '\n';
     return 0;
 } catch (const std::exception& error) {
-    std::cerr << "DeepSeek-V4.1 axial vision test failed: "
-              << error.what() << '\n';
+    std::cerr << "DeepSeek-V4.1 axial vision test failed: " << error.what() << '\n';
     return 1;
 }

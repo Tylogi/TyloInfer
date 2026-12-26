@@ -22,9 +22,7 @@ struct PackedLayout {
     int rows = 1;
     int columns = 1;
 
-    constexpr bool is_matrix() const noexcept {
-        return rows != 1;
-    }
+    constexpr bool is_matrix() const noexcept { return rows != 1; }
 };
 
 PackedLayout packed_layout(std::size_t elements);
@@ -52,16 +50,14 @@ void clear_cache();
 // depot: freed multi-GiB vector capacities can otherwise remain resident and
 // count against the model footprint. Anonymous mappings are returned to the
 // kernel immediately when a staging vector dies.
-template <typename T>
-class StagingAllocator {
-public:
+template <typename T> class StagingAllocator {
+  public:
     using value_type = T;
     using is_always_equal = std::true_type;
 
     StagingAllocator() noexcept = default;
 
-    template <typename U>
-    StagingAllocator(const StagingAllocator<U>&) noexcept {}
+    template <typename U> StagingAllocator(const StagingAllocator<U>&) noexcept {}
 
     T* allocate(std::size_t count) {
         if (count == 0) {
@@ -78,13 +74,7 @@ public:
                 return static_cast<T*>(::operator new(bytes));
             }
         }
-        void* mapping = ::mmap(
-            nullptr,
-            bytes,
-            PROT_READ | PROT_WRITE,
-            MAP_PRIVATE | MAP_ANONYMOUS,
-            -1,
-            0);
+        void* mapping = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapping == MAP_FAILED) {
             throw std::bad_alloc();
         }
@@ -107,22 +97,16 @@ public:
         }
     }
 
-    constexpr std::size_t max_size() const noexcept {
-        return std::numeric_limits<std::size_t>::max() / sizeof(T);
-    }
+    constexpr std::size_t max_size() const noexcept { return std::numeric_limits<std::size_t>::max() / sizeof(T); }
 
-private:
+  private:
     static constexpr std::size_t mapping_threshold = 64 * 1024;
 };
 
-template <typename T, typename U>
-bool operator==(
-    const StagingAllocator<T>&,
-    const StagingAllocator<U>&) noexcept {
+template <typename T, typename U> bool operator==(const StagingAllocator<T>&, const StagingAllocator<U>&) noexcept {
     return true;
 }
 
-template <typename T>
-using StagingVector = std::vector<T, StagingAllocator<T>>;
+template <typename T> using StagingVector = std::vector<T, StagingAllocator<T>>;
 
-}  // namespace tyloi::metal
+} // namespace tyloi::metal

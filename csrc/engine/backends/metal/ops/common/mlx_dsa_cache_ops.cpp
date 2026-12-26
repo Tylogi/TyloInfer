@@ -19,8 +19,8 @@ const fast::CustomKernelFunction& compress_kernel() {
         CompileOptions options;
         options.math_mode = MathMode::Safe;
         return fast::metal_kernel("mfq_dsa_compress_window",
-            {"kv", "score", "old_kv", "old_score", "norm", "meta", "params"},
-            {"latent", "new_kv", "new_score"}, R"MSL(
+                                  {"kv", "score", "old_kv", "old_score", "norm", "meta", "params"},
+                                  {"latent", "new_kv", "new_score"}, R"MSL(
             const uint D = uint(kv_shape[2]), M = uint(kv_shape[1]);
             const uint R = uint(old_kv_shape[1]);
             const uint P = meta[0], C = (P + M) / R;
@@ -78,7 +78,8 @@ const fast::CustomKernelFunction& compress_kernel() {
             threadgroup_barrier(mem_flags::mem_threadgroup);
             for (uint d = tid; d < D; d += 256u)
                 latent[(b * C + g) * D + d] = T((pooled[d] * inverse) * norm[d]);
-            )MSL", "", true, false, options);
+            )MSL",
+                                  "", true, false, options);
     }();
     return kernel;
 }
@@ -180,21 +181,23 @@ struct PackParams {
 };
 
 class DsaPackStore final : public Primitive, public tyloi::metal::PreparableKernel {
-public:
-    DsaPackStore(Stream stream, int begin, int rotary, int gs, bool e4,
-        float eps, bool normalize, bool emit, Dtype dtype)
-        : Primitive(stream), begin_(begin), rotary_(rotary), gs_(gs), e4_(e4),
-          eps_(eps), normalize_(normalize), emit_(emit), dtype_(dtype) {}
+  public:
+    DsaPackStore(Stream stream, int begin, int rotary, int gs, bool e4, float eps, bool normalize, bool emit,
+                 Dtype dtype)
+        : Primitive(stream), begin_(begin), rotary_(rotary), gs_(gs), e4_(e4), eps_(eps), normalize_(normalize),
+          emit_(emit), dtype_(dtype) {}
     std::string preparation_key() const override { return name_string(); }
     std::string name_string() const {
-        return dtype_ == float16 ? "dsa_pack_store_f16" :
-            dtype_ == bfloat16 ? "dsa_pack_store_bf16" : "dsa_pack_store_f32";
+        return dtype_ == float16    ? "dsa_pack_store_f16"
+               : dtype_ == bfloat16 ? "dsa_pack_store_bf16"
+                                    : "dsa_pack_store_f32";
     }
     MTL::Library* library() {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return tyloi::metal::kernel_device(stream().device).get_library("mfq_dsa_pack_store_v1", options,
-            [] { return std::string(kPackStoreSource); });
+        return tyloi::metal::kernel_device(stream().device).get_library("mfq_dsa_pack_store_v1", options, [] {
+            return std::string(kPackStoreSource);
+        });
     }
     void prepare_gpu() override {
         (void)tyloi::metal::kernel_device(stream().device).get_kernel(name_string(), library());
@@ -205,14 +208,23 @@ public:
     void eval_gpu(const std::vector<array>& in, std::vector<array>& out) override {
         out[0].copy_shared_buffer(in[0]);
         out[1].set_data(allocator::malloc(std::max<std::size_t>(out[1].nbytes(), 4)));
-        PackParams p{std::uint32_t(in[1].shape(0)), std::uint32_t(in[1].shape(1)),
-            std::uint32_t(in[1].shape(2)), std::uint32_t(in[0].shape(1)),
-            std::uint32_t(begin_), std::uint32_t(rotary_), std::uint32_t(gs_),
-            std::uint32_t(e4_), std::uint32_t(normalize_), std::uint32_t(emit_), eps_};
+        PackParams p{std::uint32_t(in[1].shape(0)),
+                     std::uint32_t(in[1].shape(1)),
+                     std::uint32_t(in[1].shape(2)),
+                     std::uint32_t(in[0].shape(1)),
+                     std::uint32_t(begin_),
+                     std::uint32_t(rotary_),
+                     std::uint32_t(gs_),
+                     std::uint32_t(e4_),
+                     std::uint32_t(normalize_),
+                     std::uint32_t(emit_),
+                     eps_};
         auto& encoder = mlx::core::metal::get_command_encoder(stream());
-        encoder.set_compute_pipeline_state(tyloi::metal::kernel_device(stream().device).get_kernel(name_string(), library()));
+        encoder.set_compute_pipeline_state(
+            tyloi::metal::kernel_device(stream().device).get_kernel(name_string(), library()));
         encoder.set_output_array(out[0], 0);
-        for (int i = 1; i < 5; ++i) encoder.set_input_array(in[i], i);
+        for (int i = 1; i < 5; ++i)
+            encoder.set_input_array(in[i], i);
         encoder.set_output_array(out[1], 5);
         encoder.set_bytes(p, 6);
         encoder.dispatch_threadgroups(MTL::Size(p.B * p.M, 1, 1), MTL::Size(256, 1, 1));
@@ -220,56 +232,57 @@ public:
     const char* name() const override { return "DsaPackStore"; }
     bool is_equivalent(const Primitive& other) const override {
         const auto& p = static_cast<const DsaPackStore&>(other);
-        return begin_ == p.begin_ && rotary_ == p.rotary_ && gs_ == p.gs_ && e4_ == p.e4_ &&
-            eps_ == p.eps_ && normalize_ == p.normalize_ && emit_ == p.emit_ && dtype_ == p.dtype_;
+        return begin_ == p.begin_ && rotary_ == p.rotary_ && gs_ == p.gs_ && e4_ == p.e4_ && eps_ == p.eps_ &&
+               normalize_ == p.normalize_ && emit_ == p.emit_ && dtype_ == p.dtype_;
     }
-private:
+
+  private:
     int begin_, rotary_, gs_;
     bool e4_;
     float eps_;
     bool normalize_, emit_;
     Dtype dtype_;
 };
-}
+} // namespace
 
-MlxDsaCompressedWindow mlx_dsa_compress_window(const array& kv, const array& score,
-    const array& partial_kv, const array& partial_score, const array& norm,
-    int partial_length, Dtype dtype, float eps) {
+MlxDsaCompressedWindow mlx_dsa_compress_window(const array& kv, const array& score, const array& partial_kv,
+                                               const array& partial_score, const array& norm, int partial_length,
+                                               Dtype dtype, float eps) {
     if (kv.ndim() != 3 || kv.shape() != score.shape() || partial_kv.ndim() != 3 ||
         partial_kv.shape() != partial_score.shape() || partial_kv.shape(0) != kv.shape(0) ||
-        partial_kv.shape(2) != kv.shape(2) || kv.shape(2) > 512 || kv.shape(2) <= 0 ||
-        kv.shape(1) <= 0 || partial_kv.shape(1) != 2 || partial_length < 0 || partial_length >= 2 ||
-        norm.size() != kv.shape(2) || !(eps > 0) ||
-        (dtype != float16 && dtype != bfloat16 && dtype != float32))
+        partial_kv.shape(2) != kv.shape(2) || kv.shape(2) > 512 || kv.shape(2) <= 0 || kv.shape(1) <= 0 ||
+        partial_kv.shape(1) != 2 || partial_length < 0 || partial_length >= 2 || norm.size() != kv.shape(2) ||
+        !(eps > 0) || (dtype != float16 && dtype != bfloat16 && dtype != float32))
         throw std::invalid_argument("invalid DSA compression window");
     const int count = (partial_length + kv.shape(1)) / 2;
-    auto result = compress_kernel()({contiguous(astype(kv, float32)), contiguous(astype(score, float32)),
-        contiguous(astype(partial_kv, float32)), contiguous(astype(partial_score, float32)),
-        contiguous(astype(norm, float32)), array({partial_length}, int32), array({eps})},
-        {{kv.shape(0), count, kv.shape(2)}, partial_kv.shape(), partial_score.shape()},
-        {dtype, float32, float32}, {(count + 1) * 256, kv.shape(0), 1}, {256, 1, 1},
-        {{"T", dtype}}, std::nullopt, false, {});
+    auto result = compress_kernel()(
+        {contiguous(astype(kv, float32)), contiguous(astype(score, float32)), contiguous(astype(partial_kv, float32)),
+         contiguous(astype(partial_score, float32)), contiguous(astype(norm, float32)), array({partial_length}, int32),
+         array({eps})},
+        {{kv.shape(0), count, kv.shape(2)}, partial_kv.shape(), partial_score.shape()}, {dtype, float32, float32},
+        {(count + 1) * 256, kv.shape(0), 1}, {256, 1, 1}, {{"T", dtype}}, std::nullopt, false, {});
     return {std::move(result[0]), std::move(result[1]), std::move(result[2])};
 }
 
-MlxDsaPackedCacheUpdate mlx_dsa_norm_rope_pack_store(const array& cache, const array& values,
-    const array& norm, const array& cosine, const array& sine, int begin, int rotary,
-    int group_size, bool e4m3_scale, float eps, bool normalize, bool return_normalized) {
-    if (values.ndim() != 3 || cache.ndim() != 3 || cache.dtype() != uint8 ||
-        values.shape(0) <= 0 || values.shape(1) <= 0 || !(eps > 0) ||
-        values.shape(2) <= 0 || values.shape(2) > 512 || values.shape(0) != cache.shape(0) ||
-        (group_size != 16 && group_size != 32) || values.shape(2) % group_size ||
-        cache.shape(2) != values.shape(2) / 2 + values.shape(2) / group_size ||
-        begin < 0 || begin + values.shape(1) > cache.shape(1) || rotary < 0 ||
-        rotary > values.shape(2) || rotary % 2 || norm.size() != values.shape(2) ||
-        cosine.shape() != sine.shape() || cosine.size() != values.shape(1) * rotary / 2 ||
+MlxDsaPackedCacheUpdate mlx_dsa_norm_rope_pack_store(const array& cache, const array& values, const array& norm,
+                                                     const array& cosine, const array& sine, int begin, int rotary,
+                                                     int group_size, bool e4m3_scale, float eps, bool normalize,
+                                                     bool return_normalized) {
+    if (values.ndim() != 3 || cache.ndim() != 3 || cache.dtype() != uint8 || values.shape(0) <= 0 ||
+        values.shape(1) <= 0 || !(eps > 0) || values.shape(2) <= 0 || values.shape(2) > 512 ||
+        values.shape(0) != cache.shape(0) || (group_size != 16 && group_size != 32) || values.shape(2) % group_size ||
+        cache.shape(2) != values.shape(2) / 2 + values.shape(2) / group_size || begin < 0 ||
+        begin + values.shape(1) > cache.shape(1) || rotary < 0 || rotary > values.shape(2) || rotary % 2 ||
+        norm.size() != values.shape(2) || cosine.shape() != sine.shape() ||
+        cosine.size() != values.shape(1) * rotary / 2 ||
         (values.dtype() != float16 && values.dtype() != bfloat16 && values.dtype() != float32))
         throw std::invalid_argument("invalid DSA packed cache transform");
-    auto result = array::make_arrays({cache.shape(), return_normalized ? values.shape() : Shape{0}},
-        {uint8, values.dtype()}, std::make_shared<DsaPackStore>(default_stream(default_device()),
-            begin, rotary, group_size, e4m3_scale, eps, normalize, return_normalized, values.dtype()),
-        {cache, contiguous(values), contiguous(astype(norm, float32)),
-            contiguous(astype(cosine, float32)), contiguous(astype(sine, float32))});
+    auto result = array::make_arrays(
+        {cache.shape(), return_normalized ? values.shape() : Shape{0}}, {uint8, values.dtype()},
+        std::make_shared<DsaPackStore>(default_stream(default_device()), begin, rotary, group_size, e4m3_scale, eps,
+                                       normalize, return_normalized, values.dtype()),
+        {cache, contiguous(values), contiguous(astype(norm, float32)), contiguous(astype(cosine, float32)),
+         contiguous(astype(sine, float32))});
     return {std::move(result[0]), std::move(result[1])};
 }
-}
+} // namespace tyloi::metal

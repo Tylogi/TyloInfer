@@ -7,11 +7,15 @@
 
 namespace {
 void require(bool condition) {
-    if (!condition) throw std::runtime_error("native plan contract failed");
+    if (!condition)
+        throw std::runtime_error("native plan contract failed");
 }
-template<class F> void rejects(F&& call) {
-    try { call(); }
-    catch (const std::invalid_argument&) { return; }
+template <class F> void rejects(F&& call) {
+    try {
+        call();
+    } catch (const std::invalid_argument&) {
+        return;
+    }
     throw std::runtime_error("native plan accepted an invalid row count");
 }
 void check_gate_up_tables(uint32_t gate, uint32_t up, uint32_t shared_gate, uint32_t shared_up, bool mixed) {
@@ -21,24 +25,25 @@ void check_gate_up_tables(uint32_t gate, uint32_t up, uint32_t shared_gate, uint
     const auto segment = [&](uint32_t format, uint32_t n, uint32_t k) {
         const auto& f = kQuantFormats[format];
         const uint64_t groups = uint64_t(n) * k / 32;
-        return QuantizedSegment::planes(format, n, k, buffer(groups * f.plane0_bytes),
-            buffer(groups * f.plane1_bytes), buffer(groups / f.meta_groups * f.meta_bytes));
+        return QuantizedSegment::planes(format, n, k, buffer(groups * f.plane0_bytes), buffer(groups * f.plane1_bytes),
+                                        buffer(groups / f.meta_groups * f.meta_bytes));
     };
     const MoeShape shape{1024, 16, 2, 256, gate, true};
     BlockMoeWeights weights;
     weights.router = QuantizedSegment::floats(shape.experts, shape.hiddenSize,
-        buffer(uint64_t(shape.experts) * shape.hiddenSize * 4));
+                                              buffer(uint64_t(shape.experts) * shape.hiddenSize * 4));
     weights.sharedScalarGate = QuantizedSegment::floats(1, shape.hiddenSize, buffer(shape.hiddenSize * 4));
-    weights.slots = shape.experts; weights.slotTable = buffer(shape.experts * 4);
+    weights.slots = shape.experts;
+    weights.slotTable = buffer(shape.experts * 4);
     weights.gate = {segment(gate, shape.experts * shape.expertIntermediateSize, shape.hiddenSize),
-        segment(shared_gate, shape.expertIntermediateSize, shape.hiddenSize)};
+                    segment(shared_gate, shape.expertIntermediateSize, shape.hiddenSize)};
     weights.up = {segment(up, shape.experts * shape.expertIntermediateSize, shape.hiddenSize),
-        segment(shared_up, shape.expertIntermediateSize, shape.hiddenSize)};
+                  segment(shared_up, shape.expertIntermediateSize, shape.hiddenSize)};
     weights.down = {segment(gate, shape.experts * shape.hiddenSize, shape.expertIntermediateSize),
-        segment(shared_gate, shape.hiddenSize, shape.expertIntermediateSize)};
+                    segment(shared_gate, shape.hiddenSize, shape.expertIntermediateSize)};
     for (const uint32_t rows : {3u, 65u, 4096u}) {
-        const MoeConfig config{rows == 3 ? MoeExpertTile::M8 : MoeExpertTile::M32,
-            MoeGgufTile::Staged, FloatTile::Simdgroup};
+        const MoeConfig config{rows == 3 ? MoeExpertTile::M8 : MoeExpertTile::M32, MoeGgufTile::Staged,
+                               FloatTile::Simdgroup};
         const auto plan = rows == 3 ? MoE::decodeRowsPlan(shape, rows, config) : MoE::prefillPlan(shape, rows, config);
         const uint64_t input_bytes = uint64_t(rows) * shape.hiddenSize * 2;
         MoeBuffers buffers{buffer(input_bytes), buffer(input_bytes), buffer(input_bytes)};
@@ -56,7 +61,7 @@ void check_gate_up_tables(uint32_t gate, uint32_t up, uint32_t shared_gate, uint
         require(gate_up == 1);
     }
 }
-}
+} // namespace
 
 int main() {
     try {
@@ -110,5 +115,8 @@ int main() {
             }
         }
         std::cout << "native 4k prefill and decode plan contracts passed without GPU execution\n";
-    } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
 }

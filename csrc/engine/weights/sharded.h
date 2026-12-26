@@ -6,7 +6,7 @@
 namespace tyloi {
 
 class ShardedTensor final : public TensorImpl {
-public:
+  public:
     struct Shard {
         int device = 0;
         int64_t input_begin = 0;
@@ -16,8 +16,7 @@ public:
         Tensor weight;
     };
 
-    ShardedTensor(int64_t out, int64_t in, ScalarType dtype,
-                  TensorParallelAxis axis, std::vector<Shard> shards)
+    ShardedTensor(int64_t out, int64_t in, ScalarType dtype, TensorParallelAxis axis, std::vector<Shard> shards)
         : axis(axis), shards(std::move(shards)),
           view_(make_contiguous_view(nullptr, std::array<int64_t, 2>{out, in}, dtype,
                                      Device(kCUDA, this->shards.empty() ? 0 : this->shards.front().device))) {
@@ -26,9 +25,9 @@ public:
             throw std::invalid_argument("invalid sharded tensor geometry");
         int64_t end = 0;
         for (const auto& shard : this->shards) {
-            if (!shard.weight || shard.weight.dim() != 2 || shard.device < 0 ||
-                shard.input_begin < 0 || shard.input_end <= shard.input_begin || shard.input_end > in ||
-                shard.output_begin < 0 || shard.output_end <= shard.output_begin || shard.output_end > out ||
+            if (!shard.weight || shard.weight.dim() != 2 || shard.device < 0 || shard.input_begin < 0 ||
+                shard.input_end <= shard.input_begin || shard.input_end > in || shard.output_begin < 0 ||
+                shard.output_end <= shard.output_begin || shard.output_end > out ||
                 shard.weight.size(0) != shard.output_end - shard.output_begin ||
                 shard.weight.size(1) < shard.input_end - shard.input_begin)
                 throw std::invalid_argument("invalid sharded tensor shard");
@@ -48,7 +47,8 @@ public:
 
     bool defined() const noexcept override {
         for (const auto& shard : shards)
-            if (!shard.weight || !shard.weight.defined()) return false;
+            if (!shard.weight || !shard.weight.defined())
+                return false;
         return true;
     }
     int64_t dim() const noexcept override { return 2; }
@@ -63,7 +63,8 @@ public:
     std::vector<const DenseTensor*> buffers() const override {
         std::vector<const DenseTensor*> result;
         for (const auto& shard : shards) {
-            if (!shard.weight) continue;
+            if (!shard.weight)
+                continue;
             auto part = shard.weight.buffers();
             result.insert(result.end(), part.begin(), part.end());
         }
@@ -72,7 +73,8 @@ public:
     std::vector<std::shared_ptr<TensorStorage>> backings() const override {
         std::vector<std::shared_ptr<TensorStorage>> result;
         for (const auto& shard : shards) {
-            if (!shard.weight) continue;
+            if (!shard.weight)
+                continue;
             auto part = shard.weight.backings();
             result.insert(result.end(), part.begin(), part.end());
         }
@@ -82,7 +84,8 @@ public:
         for (const auto& shard : shards)
             if (!shard.weight || shard.device != shards.front().device)
                 throw std::invalid_argument("cannot record one stream for multiple devices");
-        for (const auto& shard : shards) shard.weight.record_stream(stream, lifetime);
+        for (const auto& shard : shards)
+            shard.weight.record_stream(stream, lifetime);
     }
     std::shared_ptr<TensorImpl> relocated(Device target) const override {
         if (!target.is_cuda())
@@ -99,7 +102,7 @@ public:
     TensorParallelAxis axis;
     std::vector<Shard> shards;
 
-private:
+  private:
     TensorView view_;
 };
 

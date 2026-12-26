@@ -9,15 +9,15 @@
 namespace {
 
 void require(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
 
-template <typename Action>
-void rejects(Action action, const char* message) {
-    try { action(); }
-    catch (const std::runtime_error& error) {
-        require(std::string(error.what()).find(message) != std::string::npos,
-                "wrong tokenizer identity failure");
+template <typename Action> void rejects(Action action, const char* message) {
+    try {
+        action();
+    } catch (const std::runtime_error& error) {
+        require(std::string(error.what()).find(message) != std::string::npos, "wrong tokenizer identity failure");
         return;
     }
     throw std::runtime_error("invalid tokenizer identity was accepted");
@@ -25,7 +25,8 @@ void rejects(Action action, const char* message) {
 
 std::vector<std::uint8_t> fixture(const std::vector<std::string>& names) {
     std::vector<const char*> tokens;
-    for (const auto& name : names) tokens.push_back(name.c_str());
+    for (const auto& name : names)
+        tokens.push_back(name.c_str());
     std::vector<std::int32_t> types(names.size(), TYLOINFER_TEXT_TOKEN_TYPE_BYTE);
     types[0] = TYLOINFER_TEXT_TOKEN_TYPE_UNKNOWN;
     types[1] = types[2] = TYLOINFER_TEXT_TOKEN_TYPE_CONTROL;
@@ -51,8 +52,8 @@ int main() try {
     std::vector<std::string> golden_tokens{"<unk>", "\xc4\xa0hello", "\xe4\xbd\xa0\xe5\xa5\xbd", "[PAD3]"};
     const auto golden = tyloi::tokenizer_identity_bytes(4, [&](auto id) { return golden_tokens[id]; });
     const char expected[] = "mfq.tokenizer-vocabulary\0\x04\0\0\0"
-        "\x05\0\0\0<unk>\x07\0\0\0\xc4\xa0hello"
-        "\x06\0\0\0\xe4\xbd\xa0\xe5\xa5\xbd\x06\0\0\0[PAD3]";
+                            "\x05\0\0\0<unk>\x07\0\0\0\xc4\xa0hello"
+                            "\x06\0\0\0\xe4\xbd\xa0\xe5\xa5\xbd\x06\0\0\0[PAD3]";
     require(golden == std::string(expected, sizeof(expected) - 1), "canonical mapping encoding differs");
 
     std::vector<std::string> names{"<unk>", "<s>", "</s>"};
@@ -76,7 +77,8 @@ int main() try {
     rejects([&] { tyloi::validate_tokenizer_identity("", "", digest); }, "regenerate the reference");
     rejects([&] { tyloi::validate_tokenizer_identity("unknown", digest, digest); }, "unsupported");
     rejects([&] { tyloi::validate_tokenizer_identity(tyloi::tokenizer_identity_format, "bad", digest); }, "SHA-256");
-    rejects([&] { tyloi::validate_tokenizer_identity(tyloi::tokenizer_identity_format, digest, std::string(64, 'b')); }, "mapping mismatch");
+    rejects([&] { tyloi::validate_tokenizer_identity(tyloi::tokenizer_identity_format, digest, std::string(64, 'b')); },
+            "mapping mismatch");
     std::cout << "tokenizer identity tests passed\n";
     return 0;
 } catch (const std::exception& error) {

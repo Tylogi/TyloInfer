@@ -10,15 +10,13 @@
 namespace tyloi::models::dflash2 {
 namespace {
 
-ScalarType ring_dtype(const Draft& model) {
-    return model.compact_kv ? kBFloat16 : kFloat32;
-}
+ScalarType ring_dtype(const Draft& model) { return model.compact_kv ? kBFloat16 : kFloat32; }
 
 bool compatible_ring(const DenseTensor& ring, const Draft& model) {
     const auto& c = model.config;
-    return ring.defined() && ring.dim() == 3 && ring.size(0) == c.window &&
-        ring.size(1) == c.kv_heads && ring.size(2) == c.dimension &&
-        ring.scalar_type() == ring_dtype(model) && ring.device() == model.device && ring.is_contiguous();
+    return ring.defined() && ring.dim() == 3 && ring.size(0) == c.window && ring.size(1) == c.kv_heads &&
+           ring.size(2) == c.dimension && ring.scalar_type() == ring_dtype(model) && ring.device() == model.device &&
+           ring.is_contiguous();
 }
 
 std::size_t ring_bytes(const Draft& model) {
@@ -43,9 +41,10 @@ std::int64_t hidden_width(const Draft& model) {
 }
 
 void add_growth(std::vector<std::pair<Device, std::size_t>>& growth, Device device, std::size_t bytes) {
-    auto found = std::find_if(growth.begin(), growth.end(),
-        [device](const auto& item) { return item.first == device; });
-    if (found == growth.end()) growth.emplace_back(device, bytes);
+    auto found =
+        std::find_if(growth.begin(), growth.end(), [device](const auto& item) { return item.first == device; });
+    if (found == growth.end())
+        growth.emplace_back(device, bytes);
     else {
         if (found->second > std::numeric_limits<std::size_t>::max() - bytes)
             throw std::overflow_error("DFlash2 session allocation overflow");
@@ -54,7 +53,7 @@ void add_growth(std::vector<std::pair<Device, std::size_t>>& growth, Device devi
 }
 
 class SessionRestore final : public Restore {
-public:
+  public:
     SessionRestore(State& state, const MtpSessionState& saved) : state_(state), saved_(saved) {
         const auto& model = state.model;
         const auto* payload = std::get_if<std::vector<KvSnapshot>>(&saved_.payload);
@@ -63,14 +62,14 @@ public:
             !hidden.defined() || hidden.is_encoded() || !hidden.representation<DenseTensor>() ||
             !hidden.is_contiguous() || hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) != 1 ||
             hidden.size(2) != hidden_width(model) ||
-            (hidden.scalar_type() != kFloat16 && hidden.scalar_type() != kBFloat16 && hidden.scalar_type() != kFloat32) ||
+            (hidden.scalar_type() != kFloat16 && hidden.scalar_type() != kBFloat16 &&
+             hidden.scalar_type() != kFloat32) ||
             (hidden.device() != model.device && !hidden.device().is_cpu()))
             throw CudaSessionStateError("DFlash2 session state is incompatible");
         for (const auto& block : *payload) {
             validate_kv(block);
             const auto dtype = block.k.scalar_type();
-            const bool compatible_dtype = dtype == ring_dtype(model) ||
-                (model.compact_kv && dtype == kFloat32);
+            const bool compatible_dtype = dtype == ring_dtype(model) || (model.compact_kv && dtype == kFloat32);
             if (!block.ring || block.capacity != model.config.window || block.target_device() != model.device ||
                 block.k.is_encoded() || block.v.is_encoded() || !block.k.is_contiguous() || !block.v.is_contiguous() ||
                 block.k.size(0) != 1 || block.k.size(1) != model.config.kv_heads ||
@@ -83,10 +82,13 @@ public:
     std::vector<std::pair<Device, std::size_t>> growth() const override {
         std::vector<std::pair<Device, std::size_t>> result;
         const auto& payload = std::get<std::vector<KvSnapshot>>(saved_.payload);
-        for (const auto& block : payload) for (const auto* ring : {&block.k, &block.v}) {
-            add_growth(result, state_.model.device, std::size_t(ring->numel()) * scalar_size(ring_dtype(state_.model)));
-            if (ring->device().is_cpu()) add_growth(result, state_.model.device, ring->nbytes());
-        }
+        for (const auto& block : payload)
+            for (const auto* ring : {&block.k, &block.v}) {
+                add_growth(result, state_.model.device,
+                           std::size_t(ring->numel()) * scalar_size(ring_dtype(state_.model)));
+                if (ring->device().is_cpu())
+                    add_growth(result, state_.model.device, ring->nbytes());
+            }
         if (saved_.last_target_hidden.device().is_cpu())
             add_growth(result, state_.model.device, saved_.last_target_hidden.nbytes());
         return result;
@@ -105,16 +107,20 @@ public:
         }
         if (saved_.last_target_hidden.device().is_cpu()) {
             hidden_ = ops::empty(saved_.last_target_hidden.dense().sizes(),
-                TensorOptions().device(device).dtype(saved_.last_target_hidden.scalar_type()));
+                                 TensorOptions().device(device).dtype(saved_.last_target_hidden.scalar_type()));
             ops::copy_into(hidden_, saved_.last_target_hidden);
-        } else hidden_ = saved_.last_target_hidden;
+        } else
+            hidden_ = saved_.last_target_hidden;
     }
 
     std::vector<Tensor> storage() const override {
         std::vector<Tensor> result;
-        for (const auto& ring : keys_) result.emplace_back(ring);
-        for (const auto& ring : values_) result.emplace_back(ring);
-        if (hidden_) result.push_back(hidden_);
+        for (const auto& ring : keys_)
+            result.emplace_back(ring);
+        for (const auto& ring : values_)
+            result.emplace_back(ring);
+        if (hidden_)
+            result.push_back(hidden_);
         result.insert(result.end(), staging_.begin(), staging_.end());
         return result;
     }
@@ -130,7 +136,7 @@ public:
         state_.row = 0;
     }
 
-private:
+  private:
     State& state_;
     MtpSessionState saved_;
     std::vector<DenseTensor> keys_, values_;
@@ -145,11 +151,18 @@ State::~State() = default;
 
 std::vector<Tensor> State::storage() const {
     std::vector<Tensor> result;
-    for (const auto& key : keys) if (key.defined()) result.emplace_back(key);
-    for (const auto& value : values) if (value.defined()) result.emplace_back(value);
-    if (compact.defined()) result.emplace_back(compact);
-    if (selector.defined()) result.emplace_back(selector);
-    if (successor_rows.defined()) result.emplace_back(successor_rows);
+    for (const auto& key : keys)
+        if (key.defined())
+            result.emplace_back(key);
+    for (const auto& value : values)
+        if (value.defined())
+            result.emplace_back(value);
+    if (compact.defined())
+        result.emplace_back(compact);
+    if (selector.defined())
+        result.emplace_back(selector);
+    if (successor_rows.defined())
+        result.emplace_back(successor_rows);
     return result;
 }
 
@@ -161,36 +174,42 @@ std::unique_ptr<MtpState> Draft::make_state() const { return std::make_unique<St
 
 std::vector<std::pair<Device, std::size_t>> Draft::reset_growth(const MtpState& value, std::int64_t batch) const {
     const auto& current = state<State>(value);
-    if (batch != 1) throw std::invalid_argument("DFlash2 requires a single sequence");
+    if (batch != 1)
+        throw std::invalid_argument("DFlash2 requires a single sequence");
     const auto bytes = ring_bytes(*this);
     std::size_t count = 0;
     for (int i = 0; i < config.layers; ++i) {
-        if (std::size_t(i) >= current.keys.size() || !compatible_ring(current.keys[i], *this)) ++count;
-        if (std::size_t(i) >= current.values.size() || !compatible_ring(current.values[i], *this)) ++count;
+        if (std::size_t(i) >= current.keys.size() || !compatible_ring(current.keys[i], *this))
+            ++count;
+        if (std::size_t(i) >= current.values.size() || !compatible_ring(current.values[i], *this))
+            ++count;
     }
     if (count && bytes > std::numeric_limits<std::size_t>::max() / count)
         throw std::overflow_error("DFlash2 ring allocation overflow");
-    return count ? std::vector<std::pair<Device, std::size_t>>{{device, bytes * count}} :
-        std::vector<std::pair<Device, std::size_t>>{};
+    return count ? std::vector<std::pair<Device, std::size_t>>{{device, bytes * count}}
+                 : std::vector<std::pair<Device, std::size_t>>{};
 }
 
 void Draft::reset(MtpState& value, std::int64_t batch) const {
     auto& current = state<State>(value);
-    if (batch != 1) throw std::invalid_argument("DFlash2 requires a single sequence");
+    if (batch != 1)
+        throw std::invalid_argument("DFlash2 requires a single sequence");
     (void)ring_bytes(*this);
     ops::DeviceScope guard(device);
     current.keys.resize(config.layers);
     current.values.resize(config.layers);
-    for (auto* rings : {&current.keys, &current.values}) for (auto& ring : *rings) {
-        if (!compatible_ring(ring, *this)) {
-            current.release_graphs();
-            ring = ops::zeros({config.window, config.kv_heads, config.dimension},
-                TensorOptions().device(device).dtype(ring_dtype(*this))).dense();
-        } else {
-            Tensor view = ring;
-            ops::fill(view, 0);
+    for (auto* rings : {&current.keys, &current.values})
+        for (auto& ring : *rings) {
+            if (!compatible_ring(ring, *this)) {
+                current.release_graphs();
+                ring = ops::zeros({config.window, config.kv_heads, config.dimension},
+                                  TensorOptions().device(device).dtype(ring_dtype(*this)))
+                           .dense();
+            } else {
+                Tensor view = ring;
+                ops::fill(view, 0);
+            }
         }
-    }
     current.pos = 0;
     current.compact = {};
     current.selector = {};
@@ -212,30 +231,29 @@ int Draft::maximum_draft_depth() const noexcept {
 }
 
 MtpSessionState Draft::capture_session_state(const MtpState& value, std::int64_t target_position,
-        const Tensor& hidden) const {
+                                             const Tensor& hidden) const {
     return capture_snapshot(value, target_position, hidden, device);
 }
 
-std::optional<MtpSessionState> Draft::capture_host_session_state(const MtpState& value,
-        std::int64_t target_position, const Tensor& hidden) const {
+std::optional<MtpSessionState> Draft::capture_host_session_state(const MtpState& value, std::int64_t target_position,
+                                                                 const Tensor& hidden) const {
     return capture_snapshot(value, target_position, hidden, Device{kCPU});
 }
 
-MtpSessionState Draft::capture_snapshot(const MtpState& value, std::int64_t target_position,
-        const Tensor& hidden, Device placement) const {
+MtpSessionState Draft::capture_snapshot(const MtpState& value, std::int64_t target_position, const Tensor& hidden,
+                                        Device placement) const {
     const auto& current = state<State>(value);
     if (!session_boundary(target_position, current.pos) || !hidden.defined() || hidden.is_encoded() ||
-        !hidden.representation<DenseTensor>() || hidden.dim() != 3 || hidden.size(0) != 1 ||
-        hidden.size(1) != 1 || hidden.size(2) != hidden_width(*this) ||
-        !hidden.device().is_cuda() || (hidden.scalar_type() != kFloat16 &&
-            hidden.scalar_type() != kBFloat16 && hidden.scalar_type() != kFloat32) ||
+        !hidden.representation<DenseTensor>() || hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) != 1 ||
+        hidden.size(2) != hidden_width(*this) || !hidden.device().is_cuda() ||
+        (hidden.scalar_type() != kFloat16 && hidden.scalar_type() != kBFloat16 && hidden.scalar_type() != kFloat32) ||
         current.keys.size() != std::size_t(config.layers) || current.values.size() != std::size_t(config.layers))
         throw std::invalid_argument("DFlash2 session is outside the committed context boundary");
     MtpSessionState saved;
     saved.cache_pos = current.pos;
-    saved.last_target_hidden = placement.is_cpu() ? ops::copy(ops::contiguous(hidden), placement)
-                                                 : ops::clone(hidden);
-    if (placement.is_cpu()) saved.last_target_hidden_destination = device;
+    saved.last_target_hidden = placement.is_cpu() ? ops::copy(ops::contiguous(hidden), placement) : ops::clone(hidden);
+    if (placement.is_cpu())
+        saved.last_target_hidden_destination = device;
     saved.bytes = saved.last_target_hidden.nbytes();
     auto& payload = std::get<std::vector<KvSnapshot>>(saved.payload);
     ops::DeviceScope guard(device);
@@ -243,7 +261,8 @@ MtpSessionState Draft::capture_snapshot(const MtpState& value, std::int64_t targ
         if (!compatible_ring(current.keys[i], *this) || !compatible_ring(current.values[i], *this))
             throw std::runtime_error("DFlash2 session ring is unavailable");
         KvSnapshot block{capture_token_major_kv(current.keys[i], config.window, placement),
-            capture_token_major_kv(current.values[i], config.window, placement), config.window, true, device};
+                         capture_token_major_kv(current.values[i], config.window, placement), config.window, true,
+                         device};
         for (const auto* ring : {&block.k, &block.v}) {
             if (saved.bytes > std::numeric_limits<std::size_t>::max() - ring->nbytes())
                 throw std::overflow_error("DFlash2 session size overflow");

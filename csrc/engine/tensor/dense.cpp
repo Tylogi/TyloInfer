@@ -10,11 +10,12 @@ namespace tyloi {
 namespace {
 
 DenseTensor dense_result(const Tensor& result) {
-    if (!result.defined()) throw std::invalid_argument("operation returned an undefined tensor");
+    if (!result.defined())
+        throw std::invalid_argument("operation returned an undefined tensor");
     return result.dense();
 }
 
-}  // namespace
+} // namespace
 
 DenseTensor DenseTensor::index_select(std::int64_t dimension, const DenseTensor& indices) const {
     return dense_result(ops::index_select(*this, dimension, indices));
@@ -53,15 +54,9 @@ DenseTensor DenseTensor::sqrt() const { return dense_result(ops::sqrt(*this)); }
 DenseTensor DenseTensor::clamp(double minimum, double maximum) const {
     return dense_result(ops::clamp(*this, minimum, maximum));
 }
-DenseTensor DenseTensor::clamp_min(double minimum) const {
-    return dense_result(ops::clamp_min(*this, minimum));
-}
-DenseTensor DenseTensor::clamp_max(double maximum) const {
-    return dense_result(ops::clamp_max(*this, maximum));
-}
-DenseTensor DenseTensor::remainder(double divisor) const {
-    return dense_result(ops::remainder(*this, divisor));
-}
+DenseTensor DenseTensor::clamp_min(double minimum) const { return dense_result(ops::clamp_min(*this, minimum)); }
+DenseTensor DenseTensor::clamp_max(double maximum) const { return dense_result(ops::clamp_max(*this, maximum)); }
+DenseTensor DenseTensor::remainder(double divisor) const { return dense_result(ops::remainder(*this, divisor)); }
 DenseTensor DenseTensor::argmax(std::int64_t dimension, bool keep_dimension) const {
     return dense_result(ops::argmax(*this, dimension, keep_dimension));
 }
@@ -78,7 +73,9 @@ DenseTensor DenseTensor::any(std::int64_t dimension, bool keep_dimension) const 
 }
 DenseTensor DenseTensor::logical_not() const { return dense_result(ops::logical_not(*this)); }
 bool DenseTensor::equal(const DenseTensor& other) const { return ops::equal(*this, other); }
-DenseTensor DenseTensor::masked_select(const DenseTensor& mask) const { return dense_result(ops::masked_select(*this, mask)); }
+DenseTensor DenseTensor::masked_select(const DenseTensor& mask) const {
+    return dense_result(ops::masked_select(*this, mask));
+}
 DenseTensor DenseTensor::tril(std::int64_t diagonal) const { return dense_result(ops::tril(*this, diagonal)); }
 DenseTensor DenseTensor::masked_fill(const DenseTensor& mask, double value) const {
     return dense_result(ops::masked_fill(*this, mask, value));
@@ -89,21 +86,13 @@ DenseTensor& DenseTensor::masked_fill_(const DenseTensor& mask, double value) {
     return *this;
 }
 
-DenseTensor DenseTensor::contiguous() const {
-    return dense_result(ops::contiguous(*this));
-}
+DenseTensor DenseTensor::contiguous() const { return dense_result(ops::contiguous(*this)); }
 
-DenseTensor DenseTensor::clone() const {
-    return dense_result(ops::clone(*this));
-}
+DenseTensor DenseTensor::clone() const { return dense_result(ops::clone(*this)); }
 
-DenseTensor DenseTensor::to(ScalarType type) const {
-    return dense_result(ops::cast(*this, type));
-}
+DenseTensor DenseTensor::to(ScalarType type) const { return dense_result(ops::cast(*this, type)); }
 
-DenseTensor DenseTensor::to(Device target_device) const {
-    return dense_result(ops::copy(*this, target_device));
-}
+DenseTensor DenseTensor::to(Device target_device) const { return dense_result(ops::copy(*this, target_device)); }
 
 DenseTensor& DenseTensor::copy_(const DenseTensor& source, bool) {
     Tensor self{*this};
@@ -111,9 +100,7 @@ DenseTensor& DenseTensor::copy_(const DenseTensor& source, bool) {
     return *this;
 }
 
-DenseTensor& DenseTensor::zero_() {
-    return fill_(0.0);
-}
+DenseTensor& DenseTensor::zero_() { return fill_(0.0); }
 
 DenseTensor& DenseTensor::fill_(double value) {
     Tensor self{*this};
@@ -128,46 +115,40 @@ DenseTensor& DenseTensor::add_(const DenseTensor& value) {
     return *this;
 }
 
-DenseTensor& DenseTensor::scatter_add_(
-    std::int64_t dimension, const DenseTensor& index, const DenseTensor& source) {
+DenseTensor& DenseTensor::scatter_add_(std::int64_t dimension, const DenseTensor& index, const DenseTensor& source) {
     Tensor self{*this};
     ops::scatter_add(self, dimension, index, source);
     return *this;
 }
 
-DenseTensor& DenseTensor::scatter_(
-    std::int64_t dimension, const DenseTensor& index, const DenseTensor& source) {
+DenseTensor& DenseTensor::scatter_(std::int64_t dimension, const DenseTensor& index, const DenseTensor& source) {
     Tensor self{*this};
     ops::scatter(self, dimension, index, source);
     return *this;
 }
 
-DenseTensor& DenseTensor::index_copy_(
-    std::int64_t dimension, const DenseTensor& index, const DenseTensor& source) {
+DenseTensor& DenseTensor::index_copy_(std::int64_t dimension, const DenseTensor& index, const DenseTensor& source) {
     Tensor self{*this};
     ops::index_copy(self, dimension, index, source);
     return *this;
 }
 
-DenseTensor& DenseTensor::index_fill_(
-    std::int64_t dimension, const DenseTensor& index, double value) {
+DenseTensor& DenseTensor::index_fill_(std::int64_t dimension, const DenseTensor& index, double value) {
     Tensor self{*this};
     ops::index_fill(self, dimension, index, value);
     return *this;
 }
 
-DenseTensor& DenseTensor::index_put_(
-    std::initializer_list<TensorIndex> indices, const DenseTensor& value) {
+DenseTensor& DenseTensor::index_put_(std::initializer_list<TensorIndex> indices, const DenseTensor& value) {
     value.require_dense();
     Tensor view{index(indices)};
     ops::copy_into(view, value);
     return *this;
 }
 
-DenseTensor& DenseTensor::index_put_(
-    std::initializer_list<TensorIndex> indices, double value) {
+DenseTensor& DenseTensor::index_put_(std::initializer_list<TensorIndex> indices, double value) {
     index(indices).fill_(value);
     return *this;
 }
 
-}  // namespace tyloi
+} // namespace tyloi

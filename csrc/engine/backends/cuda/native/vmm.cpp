@@ -29,14 +29,14 @@ template <class F> bool resolve(const char* name, F& f) {
     void* p = nullptr;
 #if CUDART_VERSION >= 12050
     const cudaError_t e = cudaGetDriverEntryPointByVersion(name, &p, 12000, cudaEnableDefault, &q);
-#else   // the versioned query arrived in CUDA 12.5
+#else // the versioned query arrived in CUDA 12.5
     const cudaError_t e = cudaGetDriverEntryPoint(name, &p, cudaEnableDefault, &q);
 #endif
     if (e != cudaSuccess || q != cudaDriverEntryPointSuccess || p == nullptr) {
-        (void) cudaGetLastError();
+        (void)cudaGetLastError();
         return false;
     }
-    f = (F) p;
+    f = (F)p;
     return true;
 }
 
@@ -55,14 +55,16 @@ const Api& api() {
     return a;
 }
 
-}  // namespace
+} // namespace
 
 namespace {
 uint64_t device_granularity(int device) {
     const Api& a = api();
-    if (!a.ok) return 0;
+    if (!a.ok)
+        return 0;
     int supported = 0;
-    if (a.attr(&supported, CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED, (CUdevice) device) != CUDA_SUCCESS || !supported)
+    if (a.attr(&supported, CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED, (CUdevice)device) != CUDA_SUCCESS ||
+        !supported)
         return 0;
     CUmemAllocationProp prop{};
     prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
@@ -73,16 +75,18 @@ uint64_t device_granularity(int device) {
 }
 VmmChunk allocate_chunk(int device, uint64_t gran) {
     const Api& a = api();
-    if (!a.ok || !gran) return 0;
+    if (!a.ok || !gran)
+        return 0;
     CUmemAllocationProp prop{};
     prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
     prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
     prop.location.id = device;
     CUmemGenericAllocationHandle h = 0;
-    if (a.create(&h, (size_t) gran, &prop, 0) != CUDA_SUCCESS) return 0;
-    return (VmmChunk) h;
+    if (a.create(&h, (size_t)gran, &prop, 0) != CUDA_SUCCESS)
+        return 0;
+    return (VmmChunk)h;
 }
-}
+} // namespace
 
 bool vmm_available() { return vmm_granularity() != 0; }
 uint64_t vmm_granularity() {
@@ -91,31 +95,38 @@ uint64_t vmm_granularity() {
 }
 VmmChunk vmm_chunk_new() {
     int device = -1;
-    if (cudaGetDevice(&device) != cudaSuccess) return 0;
+    if (cudaGetDevice(&device) != cudaSuccess)
+        return 0;
     return allocate_chunk(device, device_granularity(device));
 }
 VmmChunk VmmRange::new_chunk() const { return allocate_chunk(device_, gran_); }
 
 void vmm_chunk_free(VmmChunk h) {
-    if (h != 0 && api().ok) api().release((CUmemGenericAllocationHandle) h);
+    if (h != 0 && api().ok)
+        api().release((CUmemGenericAllocationHandle)h);
 }
 
 bool VmmRange::reserve(uint64_t bytes, uint64_t segment_bytes) {
     release();
     const Api& a = api();
     int device = -1;
-    if (!a.ok || !bytes || cudaGetDevice(&device) != cudaSuccess) return false;
+    if (!a.ok || !bytes || cudaGetDevice(&device) != cudaSuccess)
+        return false;
     const auto minimum = device_granularity(device);
-    if (!minimum) return false;
+    if (!minimum)
+        return false;
     const auto units = segment_bytes ? (segment_bytes - 1) / minimum + 1 : 1;
     constexpr auto maximum = std::numeric_limits<std::size_t>::max();
-    if (units > maximum / minimum) return false;
+    if (units > maximum / minimum)
+        return false;
     const auto segment = units * minimum;
     const auto count = (bytes - 1) / segment + 1;
-    if (count > maximum / segment || count > std::uint64_t(INT64_MAX)) return false;
+    if (count > maximum / segment || count > std::uint64_t(INT64_MAX))
+        return false;
     std::vector<VmmChunk> handles(static_cast<std::size_t>(count));
     CUdeviceptr p = 0;
-    if (a.reserve(&p, static_cast<std::size_t>(count * segment), 0, 0, 0) != CUDA_SUCCESS) return false;
+    if (a.reserve(&p, static_cast<std::size_t>(count * segment), 0, 0, 0) != CUDA_SUCCESS)
+        return false;
     base_ = p;
     device_ = device;
     gran_ = segment;
@@ -124,31 +135,38 @@ bool VmmRange::reserve(uint64_t bytes, uint64_t segment_bytes) {
 }
 
 bool VmmRange::alias(std::span<const VmmRange* const> sources) {
-    if (sources.empty() || !sources.front()) return false;
+    if (sources.empty() || !sources.front())
+        return false;
     const auto gran = sources.front()->gran_;
     int device = -1;
     if (!gran || sources.size() > std::numeric_limits<std::size_t>::max() / gran ||
-            cudaGetDevice(&device) != cudaSuccess) return false;
+        cudaGetDevice(&device) != cudaSuccess)
+        return false;
     for (const auto* source : sources)
-        if (!source || source == this || !source->owns_chunks_ || source->device_ != device ||
-                source->gran_ != gran || source->chunks() != 1 || !source->mapped(0)) return false;
-    if (!reserve(sources.size() * gran, gran)) return false;
+        if (!source || source == this || !source->owns_chunks_ || source->device_ != device || source->gran_ != gran ||
+            source->chunks() != 1 || !source->mapped(0))
+            return false;
+    if (!reserve(sources.size() * gran, gran))
+        return false;
     owns_chunks_ = false;
     for (std::size_t i = 0; i < sources.size(); ++i)
         if (!map_one(static_cast<int64_t>(i), sources[i]->h_[0])) {
             release();
             return false;
         }
-    if (set_access(0, chunks())) return true;
+    if (set_access(0, chunks()))
+        return true;
     release();
     return false;
 }
 
 void VmmRange::release() {
-    if (base_ == 0) return;
+    if (base_ == 0)
+        return;
     const Api& a = api();
-    for (int64_t i = 0; i < chunks(); ++i) vmm_chunk_free(unmap(i));
-    a.free_va((CUdeviceptr) base_, (size_t) ((uint64_t) h_.size() * gran_));
+    for (int64_t i = 0; i < chunks(); ++i)
+        vmm_chunk_free(unmap(i));
+    a.free_va((CUdeviceptr)base_, (size_t)((uint64_t)h_.size() * gran_));
     base_ = 0;
     gran_ = 0;
     device_ = -1;
@@ -158,48 +176,54 @@ void VmmRange::release() {
 
 int64_t VmmRange::mapped_count() const {
     int64_t n = 0;
-    for (const VmmChunk h : h_) n += h != 0;
+    for (const VmmChunk h : h_)
+        n += h != 0;
     return n;
 }
 
 bool VmmRange::map_one(int64_t i, VmmChunk h) {
     const Api& a = api();
-    if (a.map((CUdeviceptr) (base_ + (uint64_t) i * gran_), (size_t) gran_, 0, (CUmemGenericAllocationHandle) h, 0) !=
+    if (a.map((CUdeviceptr)(base_ + (uint64_t)i * gran_), (size_t)gran_, 0, (CUmemGenericAllocationHandle)h, 0) !=
         CUDA_SUCCESS)
         return false;
-    h_[(size_t) i] = h;
+    h_[(size_t)i] = h;
     return true;
 }
 
 bool VmmRange::set_access(int64_t lo, int64_t hi) {
-    if (hi <= lo) return true;
+    if (hi <= lo)
+        return true;
     const Api& a = api();
     CUmemAccessDesc d{};
     d.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
     d.location.id = device_;
     d.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
-    return a.access((CUdeviceptr) (base_ + (uint64_t) lo * gran_), (size_t) ((uint64_t) (hi - lo) * gran_), &d, 1) ==
+    return a.access((CUdeviceptr)(base_ + (uint64_t)lo * gran_), (size_t)((uint64_t)(hi - lo) * gran_), &d, 1) ==
            CUDA_SUCCESS;
 }
 
 bool VmmRange::commit_run(int64_t lo, int64_t hi) {
-    if (set_access(lo, hi)) return true;
-    for (int64_t c = lo; c < hi; ++c) vmm_chunk_free(unmap(c));
+    if (set_access(lo, hi))
+        return true;
+    for (int64_t c = lo; c < hi; ++c)
+        vmm_chunk_free(unmap(c));
     return false;
 }
 
 VmmChunk VmmRange::unmap(int64_t i) {
-    if (!mapped(i)) return 0;
+    if (!mapped(i))
+        return 0;
     const Api& a = api();
-    const VmmChunk h = h_[(size_t) i];
-    if (a.unmap((CUdeviceptr) (base_ + (uint64_t) i * gran_), (size_t) gran_) != CUDA_SUCCESS) return 0;
-    h_[(size_t) i] = 0;
+    const VmmChunk h = h_[(size_t)i];
+    if (a.unmap((CUdeviceptr)(base_ + (uint64_t)i * gran_), (size_t)gran_) != CUDA_SUCCESS)
+        return 0;
+    h_[(size_t)i] = 0;
     return owns_chunks_ ? h : 0;
 }
 
-}  // namespace tyloi::cuda::vmm
+} // namespace tyloi::cuda::vmm
 
-#else  // HIP: no virtual memory here; the elastic K/V stays off
+#else // HIP: no virtual memory here; the elastic K/V stays off
 
 namespace tyloi::cuda::vmm {
 bool vmm_available() { return false; }
@@ -215,6 +239,6 @@ bool VmmRange::map_one(int64_t, VmmChunk) { return false; }
 bool VmmRange::set_access(int64_t, int64_t) { return false; }
 bool VmmRange::commit_run(int64_t, int64_t) { return false; }
 VmmChunk VmmRange::unmap(int64_t) { return 0; }
-}  // namespace tyloi::cuda::vmm
+} // namespace tyloi::cuda::vmm
 
 #endif

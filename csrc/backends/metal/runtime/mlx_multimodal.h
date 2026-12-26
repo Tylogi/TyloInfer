@@ -25,8 +25,7 @@ struct MlxPreparedPrompt {
     int decode_position_delta = 0;
 
     bool transformed() const noexcept {
-        return embeddings.has_value() || positions.has_value() ||
-            decode_position_delta != 0;
+        return embeddings.has_value() || positions.has_value() || decode_position_delta != 0;
     }
 };
 
@@ -53,30 +52,22 @@ struct MlxGridMropePositions {
 // Shared embedding-injection primitive used by every native multimodal
 // architecture.  Keeping span validation here prevents each vision/audio
 // frontend from growing a subtly different scatter contract.
-mlx::core::array replace_multimodal_embedding_span(
-    const mlx::core::array& embeddings,
-    const mlx::core::array& replacement,
-    int batch,
-    int begin,
-    int end);
+mlx::core::array replace_multimodal_embedding_span(const mlx::core::array& embeddings,
+                                                   const mlx::core::array& replacement, int batch, int begin, int end);
 
 // Replace every image/video placeholder in flattened prompt order. This is
 // shared by grid-ViT model families; an adapter supplies only its special IDs.
-mlx::core::array replace_multimodal_token_embeddings(
-    const mlx::core::array& embeddings,
-    const mlx::core::array& replacement,
-    const std::vector<std::int64_t>& token_ids,
-    const std::vector<std::int64_t>& placeholder_ids);
+mlx::core::array replace_multimodal_token_embeddings(const mlx::core::array& embeddings,
+                                                     const mlx::core::array& replacement,
+                                                     const std::vector<std::int64_t>& token_ids,
+                                                     const std::vector<std::int64_t>& placeholder_ids);
 
 // Shared Qwen-style three-axis grid-position policy. It is a component
 // strategy, not an architecture dispatch: every model declaring this policy
 // uses the same implementation.
-MlxGridMropePositions build_grid_mrope_positions(
-    const std::vector<std::int64_t>& token_ids,
-    std::int64_t image_token_id,
-    std::int64_t video_token_id,
-    int spatial_merge_size,
-    const std::vector<MlxGridShape>& image_grids,
-    const std::vector<MlxGridShape>& video_grids);
+MlxGridMropePositions build_grid_mrope_positions(const std::vector<std::int64_t>& token_ids,
+                                                 std::int64_t image_token_id, std::int64_t video_token_id,
+                                                 int spatial_merge_size, const std::vector<MlxGridShape>& image_grids,
+                                                 const std::vector<MlxGridShape>& video_grids);
 
 } // namespace tyloi::metal

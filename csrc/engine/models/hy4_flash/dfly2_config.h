@@ -4,7 +4,9 @@
 #include <string>
 #include <vector>
 
-namespace tyloi { class ModelSource; }
+namespace tyloi {
+class ModelSource;
+}
 
 namespace tyloi::models::hy4_flash {
 

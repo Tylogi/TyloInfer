@@ -34,20 +34,19 @@ void check_glu(std::int64_t elements, ScalarType dtype, bool gelu) {
     auto output = empty({elements}, TensorOptions{}.dtype(dtype).device(gpu));
     const auto context = default_context(0);
     auto fn = gelu ? kernels::gelu_mul : kernels::silu_mul;
-    fn(gate.view_descriptor(), up.view_descriptor(), output.view_descriptor(),
-       context->stream().get());
+    fn(gate.view_descriptor(), up.view_descriptor(), output.view_descriptor(), context->stream().get());
     context->stream().synchronize();
     auto got = output.to(kFloat32).cpu();
     auto rounded = input.to(kFloat32).cpu();
     for (std::int64_t i = 0; i < elements; ++i) {
         const double g = rounded.data_ptr<float>()[i];
         const double u = rounded.data_ptr<float>()[elements + i];
-        float expected = static_cast<float>(gelu
-            ? u * 0.5 * g * (1.0 + std::tanh(0.7978845608028654 * g * (1.0 + 0.044715 * g * g)))
-            : u * g / (1.0 + std::exp(-g)));
-        if (dtype == kFloat16) expected = __half2float(__float2half_rn(expected));
-        close(got.data_ptr<float>()[i], expected,
-              dtype == kFloat16 ? 1.e-3f : 2.e-6f,
+        float expected =
+            static_cast<float>(gelu ? u * 0.5 * g * (1.0 + std::tanh(0.7978845608028654 * g * (1.0 + 0.044715 * g * g)))
+                                    : u * g / (1.0 + std::exp(-g)));
+        if (dtype == kFloat16)
+            expected = __half2float(__float2half_rn(expected));
+        close(got.data_ptr<float>()[i], expected, dtype == kFloat16 ? 1.e-3f : 2.e-6f,
               dtype == kFloat16 ? 1.e-3f : 2.e-6f);
     }
 }
@@ -76,9 +75,9 @@ void check_gate_beta(std::int64_t tokens, ScalarType dtype, bool stable_softplus
     auto gates = empty({batch, width, tokens}, TensorOptions{}.dtype(kFloat32).device(gpu));
     auto betas = empty({batch, width, tokens}, TensorOptions{}.dtype(kFloat32).device(gpu));
     const auto context = default_context(0);
-    kernels::linear_gate_beta(alpha.view_descriptor(), beta.view_descriptor(),
-        dt.view_descriptor(), log_a.view_descriptor(), gates.view_descriptor(),
-        betas.view_descriptor(), context->stream().get(), stable_softplus);
+    kernels::linear_gate_beta(alpha.view_descriptor(), beta.view_descriptor(), dt.view_descriptor(),
+                              log_a.view_descriptor(), gates.view_descriptor(), betas.view_descriptor(),
+                              context->stream().get(), stable_softplus);
     context->stream().synchronize();
     auto a_ref = alpha.contiguous().to(kFloat32).cpu();
     auto b_ref = beta.contiguous().to(kFloat32).cpu();
@@ -93,7 +92,8 @@ void check_gate_beta(std::int64_t tokens, ScalarType dtype, bool stable_softplus
                 const double sp = stable_softplus ? std::max(a, 0.0) + std::log1p(std::exp(-std::abs(a)))
                                                   : (a > 20.0 ? a : std::log1p(std::exp(a)));
                 const float expected_gate = static_cast<float>(-sp * std::exp(log_host.data_ptr<float>()[v]));
-                const float expected_beta = static_cast<float>(1. / (1. + std::exp(-double(b_ref.data_ptr<float>()[src]))));
+                const float expected_beta =
+                    static_cast<float>(1. / (1. + std::exp(-double(b_ref.data_ptr<float>()[src]))));
                 close(g_got.data_ptr<float>()[dst], expected_gate, 2.e-6f, 2.e-6f);
                 close(b_got.data_ptr<float>()[dst], expected_beta, 2.e-6f, 2.e-6f);
             }
@@ -110,14 +110,14 @@ void check_half_saturation() {
     auto output = empty({3}, TensorOptions{}.dtype(kFloat16).device(gpu));
     const auto context = default_context(0);
     kernels::gelu_mul(input.select(0, 0).view_descriptor(), input.select(0, 1).view_descriptor(),
-        output.view_descriptor(), context->stream().get());
+                      output.view_descriptor(), context->stream().get());
     context->stream().synchronize();
     const auto got = output.to(kFloat32).cpu();
     close(got.data_ptr<float>()[0], 65504.f, 0.f, 0.f);
     close(got.data_ptr<float>()[1], -65504.f, 0.f, 0.f);
     close(got.data_ptr<float>()[2], 0.f, 0.f, 0.f);
 }
-}  // namespace
+} // namespace
 
 int main() {
     int devices = 0;

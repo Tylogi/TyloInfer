@@ -30,53 +30,33 @@ constexpr int kIndexerDim = 128;
 constexpr int kIndexerKeysPerTile = 64;
 constexpr int kIndexerTopK = 512;
 
-template<typename T>
-struct Dsv4TypeTag {
+template <typename T> struct Dsv4TypeTag {
     using type = T;
 };
 
-template<typename scalar_t>
-__device__ __forceinline__ float dsv4_to_float(scalar_t value);
+template <typename scalar_t> __device__ __forceinline__ float dsv4_to_float(scalar_t value);
 
-template<>
-__device__ __forceinline__ float dsv4_to_float<half>(half value) {
-    return __half2float(value);
-}
+template <> __device__ __forceinline__ float dsv4_to_float<half>(half value) { return __half2float(value); }
 
-template<>
-__device__ __forceinline__ float dsv4_to_float<float>(float value) {
-    return value;
-}
+template <> __device__ __forceinline__ float dsv4_to_float<float>(float value) { return value; }
 
-__device__ __forceinline__ float dsv4_fp8_e4m3_dequant(
-    float value,
-    float scale)
-{
-    const float normalized =
-        fminf(448.0f, fmaxf(-448.0f, value / scale));
+__device__ __forceinline__ float dsv4_fp8_e4m3_dequant(float value, float scale) {
+    const float normalized = fminf(448.0f, fmaxf(-448.0f, value / scale));
     const __nv_fp8_e4m3 quantized(normalized);
     return static_cast<float>(quantized) * scale;
 }
 
-__device__ __forceinline__ float dsv4_bf16_round(float value) {
-    return __bfloat162float(__float2bfloat16_rn(value));
-}
+__device__ __forceinline__ float dsv4_bf16_round(float value) { return __bfloat162float(__float2bfloat16_rn(value)); }
 
 __device__ __forceinline__ float dsv4_pow2_ceil(float value) {
     const uint32_t bits = __float_as_uint(value);
     const int exponent = static_cast<int>((bits >> 23) & 0xffu);
     const bool has_mantissa = (bits & 0x7fffffu) != 0;
-    return __uint_as_float(
-        static_cast<uint32_t>(
-            exponent + static_cast<int>(has_mantissa)) << 23);
+    return __uint_as_float(static_cast<uint32_t>(exponent + static_cast<int>(has_mantissa)) << 23);
 }
 
-__device__ __forceinline__ float dsv4_fp4_e2m1_dequant(
-    float value,
-    float scale)
-{
-    const float normalized =
-        fminf(6.0f, fmaxf(-6.0f, value / scale));
+__device__ __forceinline__ float dsv4_fp4_e2m1_dequant(float value, float scale) {
+    const float normalized = fminf(6.0f, fmaxf(-6.0f, value / scale));
 #if CUDART_VERSION >= 12080
     const __nv_fp4_e2m1 quantized(normalized);
     return static_cast<float>(quantized) * scale;
@@ -115,29 +95,14 @@ __device__ __forceinline__ float dsv4_warp_sum(float value) {
 // The compressor equations and overlap layout match llama.cpp DeepSeek4 and
 // mlx-lm PR 1192: ratio-4 pools previous-A with current-B, while ratio-128
 // pools one ordinary window.
-template<typename scalar_t, int HEAD_DIM>
-__global__ void dsv4_compress_kernel(
-    const scalar_t * __restrict__ kv,
-    const scalar_t * __restrict__ gate,
-    const float * __restrict__ ape,
-    const float * __restrict__ norm,
-    const scalar_t * __restrict__ prev_kv,
-    const scalar_t * __restrict__ prev_gate,
-    const int64_t * __restrict__ positions,
-    const float * __restrict__ cos,
-    const float * __restrict__ sin,
-    half * __restrict__ out,
-    int B,
-    int W,
-    int ratio,
-    int out_dim,
-    int overlap,
-    int has_prev,
-    int rope_dim,
-    int table_stride,
-    int quant_mode,
-    float eps)
-{
+template <typename scalar_t, int HEAD_DIM>
+__global__ void dsv4_compress_kernel(const scalar_t* __restrict__ kv, const scalar_t* __restrict__ gate,
+                                     const float* __restrict__ ape, const float* __restrict__ norm,
+                                     const scalar_t* __restrict__ prev_kv, const scalar_t* __restrict__ prev_gate,
+                                     const int64_t* __restrict__ positions, const float* __restrict__ cos,
+                                     const float* __restrict__ sin, half* __restrict__ out, int B, int W, int ratio,
+                                     int out_dim, int overlap, int has_prev, int rope_dim, int table_stride,
+                                     int quant_mode, float eps) {
     __shared__ float compressed[HEAD_DIM];
     __shared__ float quant_scales[HEAD_DIM / 32];
     constexpr int kWarps = HEAD_DIM / 32;
@@ -148,36 +113,28 @@ __global__ void dsv4_compress_kernel(
     const int b = row / W;
     const int w = row - b * W;
     const int d = threadIdx.x;
-    if (b >= B || d >= HEAD_DIM) return;
+    if (b >= B || d >= HEAD_DIM)
+        return;
 
     float max_score = -CUDART_INF_F;
     const int candidates = overlap ? 2 * ratio : ratio;
     for (int i = 0; i < candidates; ++i) {
         float score = -CUDART_INF_F;
         if (!overlap) {
-            const int64_t idx =
-                (((static_cast<int64_t>(b) * W + w) * ratio + i) * out_dim + d);
-            score = dsv4_to_float(gate[idx]) +
-                ape[static_cast<int64_t>(i) * out_dim + d];
+            const int64_t idx = (((static_cast<int64_t>(b) * W + w) * ratio + i) * out_dim + d);
+            score = dsv4_to_float(gate[idx]) + ape[static_cast<int64_t>(i) * out_dim + d];
         } else if (i < ratio) {
             if (w > 0) {
-                const int64_t idx =
-                    (((static_cast<int64_t>(b) * W + w - 1) * ratio + i) * out_dim + d);
-                score = dsv4_to_float(gate[idx]) +
-                    ape[static_cast<int64_t>(i) * out_dim + d];
+                const int64_t idx = (((static_cast<int64_t>(b) * W + w - 1) * ratio + i) * out_dim + d);
+                score = dsv4_to_float(gate[idx]) + ape[static_cast<int64_t>(i) * out_dim + d];
             } else if (has_prev) {
-                const int64_t idx =
-                    (static_cast<int64_t>(b) * ratio + i) * HEAD_DIM + d;
-                score = dsv4_to_float(prev_gate[idx]) +
-                    ape[static_cast<int64_t>(i) * out_dim + d];
+                const int64_t idx = (static_cast<int64_t>(b) * ratio + i) * HEAD_DIM + d;
+                score = dsv4_to_float(prev_gate[idx]) + ape[static_cast<int64_t>(i) * out_dim + d];
             }
         } else {
             const int r = i - ratio;
-            const int64_t idx =
-                (((static_cast<int64_t>(b) * W + w) * ratio + r) * out_dim +
-                 HEAD_DIM + d);
-            score = dsv4_to_float(gate[idx]) +
-                ape[static_cast<int64_t>(r) * out_dim + HEAD_DIM + d];
+            const int64_t idx = (((static_cast<int64_t>(b) * W + w) * ratio + r) * out_dim + HEAD_DIM + d);
+            score = dsv4_to_float(gate[idx]) + ape[static_cast<int64_t>(r) * out_dim + HEAD_DIM + d];
         }
         max_score = fmaxf(max_score, score);
     }
@@ -188,33 +145,24 @@ __global__ void dsv4_compress_kernel(
         float value = 0.0f;
         float score = -CUDART_INF_F;
         if (!overlap) {
-            const int64_t idx =
-                (((static_cast<int64_t>(b) * W + w) * ratio + i) * out_dim + d);
+            const int64_t idx = (((static_cast<int64_t>(b) * W + w) * ratio + i) * out_dim + d);
             value = dsv4_to_float(kv[idx]);
-            score = dsv4_to_float(gate[idx]) +
-                ape[static_cast<int64_t>(i) * out_dim + d];
+            score = dsv4_to_float(gate[idx]) + ape[static_cast<int64_t>(i) * out_dim + d];
         } else if (i < ratio) {
             if (w > 0) {
-                const int64_t idx =
-                    (((static_cast<int64_t>(b) * W + w - 1) * ratio + i) * out_dim + d);
+                const int64_t idx = (((static_cast<int64_t>(b) * W + w - 1) * ratio + i) * out_dim + d);
                 value = dsv4_to_float(kv[idx]);
-                score = dsv4_to_float(gate[idx]) +
-                    ape[static_cast<int64_t>(i) * out_dim + d];
+                score = dsv4_to_float(gate[idx]) + ape[static_cast<int64_t>(i) * out_dim + d];
             } else if (has_prev) {
-                const int64_t idx =
-                    (static_cast<int64_t>(b) * ratio + i) * HEAD_DIM + d;
+                const int64_t idx = (static_cast<int64_t>(b) * ratio + i) * HEAD_DIM + d;
                 value = dsv4_to_float(prev_kv[idx]);
-                score = dsv4_to_float(prev_gate[idx]) +
-                    ape[static_cast<int64_t>(i) * out_dim + d];
+                score = dsv4_to_float(prev_gate[idx]) + ape[static_cast<int64_t>(i) * out_dim + d];
             }
         } else {
             const int r = i - ratio;
-            const int64_t idx =
-                (((static_cast<int64_t>(b) * W + w) * ratio + r) * out_dim +
-                 HEAD_DIM + d);
+            const int64_t idx = (((static_cast<int64_t>(b) * W + w) * ratio + r) * out_dim + HEAD_DIM + d);
             value = dsv4_to_float(kv[idx]);
-            score = dsv4_to_float(gate[idx]) +
-                ape[static_cast<int64_t>(r) * out_dim + HEAD_DIM + d];
+            score = dsv4_to_float(gate[idx]) + ape[static_cast<int64_t>(r) * out_dim + HEAD_DIM + d];
         }
         if (isfinite(score)) {
             const float weight = expf(score - max_score);
@@ -228,7 +176,8 @@ __global__ void dsv4_compress_kernel(
     float square_sum = dsv4_warp_sum(value * value);
     const int lane = d & 31;
     const int warp = d >> 5;
-    if (lane == 0) warp_sums[warp] = square_sum;
+    if (lane == 0)
+        warp_sums[warp] = square_sum;
     __syncthreads();
     if (warp == 0) {
         square_sum = lane < kWarps ? warp_sums[lane] : 0.0f;
@@ -239,8 +188,7 @@ __global__ void dsv4_compress_kernel(
     }
     __syncthreads();
 
-    compressed[d] = dsv4_bf16_round(
-        value * inv_rms * norm[d]);
+    compressed[d] = dsv4_bf16_round(value * inv_rms * norm[d]);
     __syncthreads();
 
     const int nope_dim = HEAD_DIM - rope_dim;
@@ -258,9 +206,7 @@ __global__ void dsv4_compress_kernel(
 
     if (quant_mode == 2) {
 #pragma unroll
-        for (int half_width = 1;
-             half_width < HEAD_DIM;
-             half_width <<= 1) {
+        for (int half_width = 1; half_width < HEAD_DIM; half_width <<= 1) {
             const int butterfly = d;
             if (butterfly < HEAD_DIM / 2) {
                 const int group = butterfly / half_width;
@@ -274,8 +220,7 @@ __global__ void dsv4_compress_kernel(
             }
             __syncthreads();
         }
-        compressed[d] = dsv4_bf16_round(
-            compressed[d] * rsqrtf(static_cast<float>(HEAD_DIM)));
+        compressed[d] = dsv4_bf16_round(compressed[d] * rsqrtf(static_cast<float>(HEAD_DIM)));
         __syncthreads();
         if ((d & 31) == 0) {
             float amax = 6.0f * 0x1p-126f;
@@ -283,8 +228,7 @@ __global__ void dsv4_compress_kernel(
             for (int i = 0; i < 32; ++i) {
                 amax = fmaxf(amax, fabsf(compressed[d + i]));
             }
-            quant_scales[d / 32] =
-                dsv4_pow2_ceil(amax / 6.0f);
+            quant_scales[d / 32] = dsv4_pow2_ceil(amax / 6.0f);
         }
     }
     if (quant_mode == 1 && d < nope_dim && (d & 63) == 0) {
@@ -299,43 +243,22 @@ __global__ void dsv4_compress_kernel(
     const int64_t out_base = static_cast<int64_t>(row) * HEAD_DIM;
     {
         const float result = quant_mode == 1 && d < nope_dim
-            ? dsv4_fp8_e4m3_dequant(
-                compressed[d], quant_scales[d / 64])
-            : quant_mode == 2
-                ? dsv4_fp4_e2m1_dequant(
-                    compressed[d], quant_scales[d / 32])
-                : compressed[d];
-        out[out_base + d] = __float2half_rn(
-            dsv4_bf16_round(result));
+                                 ? dsv4_fp8_e4m3_dequant(compressed[d], quant_scales[d / 64])
+                             : quant_mode == 2 ? dsv4_fp4_e2m1_dequant(compressed[d], quant_scales[d / 32])
+                                               : compressed[d];
+        out[out_base + d] = __float2half_rn(dsv4_bf16_round(result));
     }
 }
 
 // CUDA-Graph-safe decode update. seq_len stays on the GPU; every invocation
 // stores one projected token, and only ratio boundaries emit a pooled row.
-template<typename scalar_t, int HEAD_DIM>
+template <typename scalar_t, int HEAD_DIM>
 __global__ void dsv4_decode_pool_update_kernel(
-    const scalar_t * __restrict__ kv_token,
-    const scalar_t * __restrict__ gate_token,
-    const float * __restrict__ ape,
-    const float * __restrict__ norm,
-    scalar_t * __restrict__ state_kv,
-    scalar_t * __restrict__ state_gate,
-    scalar_t * __restrict__ prev_kv,
-    scalar_t * __restrict__ prev_gate,
-    half * __restrict__ pool,
-    const int64_t * __restrict__ seq_len,
-    const float * __restrict__ cos,
-    const float * __restrict__ sin,
-    int B,
-    int ratio,
-    int out_dim,
-    int overlap,
-    int pool_capacity,
-    int rope_dim,
-    int table_stride,
-    int quant_mode,
-    float eps)
-{
+    const scalar_t* __restrict__ kv_token, const scalar_t* __restrict__ gate_token, const float* __restrict__ ape,
+    const float* __restrict__ norm, scalar_t* __restrict__ state_kv, scalar_t* __restrict__ state_gate,
+    scalar_t* __restrict__ prev_kv, scalar_t* __restrict__ prev_gate, half* __restrict__ pool,
+    const int64_t* __restrict__ seq_len, const float* __restrict__ cos, const float* __restrict__ sin, int B, int ratio,
+    int out_dim, int overlap, int pool_capacity, int rope_dim, int table_stride, int quant_mode, float eps) {
     __shared__ float compressed[HEAD_DIM];
     __shared__ float quant_scales[HEAD_DIM / 32];
     constexpr int kWarps = HEAD_DIM / 32;
@@ -344,48 +267,44 @@ __global__ void dsv4_decode_pool_update_kernel(
 
     const int b = blockIdx.x;
     const int d = threadIdx.x;
-    if (b >= B || d >= HEAD_DIM) return;
+    if (b >= B || d >= HEAD_DIM)
+        return;
     const int64_t length = seq_len[b];
-    if (length <= 0) return;
+    if (length <= 0)
+        return;
     const int64_t position = length - 1;
     const int slot = static_cast<int>(position % ratio);
 
     for (int feature = d; feature < out_dim; feature += HEAD_DIM) {
         const int64_t token_idx = static_cast<int64_t>(b) * out_dim + feature;
-        const int64_t state_idx =
-            (static_cast<int64_t>(b) * ratio + slot) * out_dim + feature;
+        const int64_t state_idx = (static_cast<int64_t>(b) * ratio + slot) * out_dim + feature;
         state_kv[state_idx] = kv_token[token_idx];
         state_gate[state_idx] = gate_token[token_idx];
     }
     __syncthreads();
-    if (slot != ratio - 1) return;
+    if (slot != ratio - 1)
+        return;
 
     const int pool_index = static_cast<int>(position / ratio);
-    if (pool_index >= pool_capacity) return;
+    if (pool_index >= pool_capacity)
+        return;
     const bool have_previous = pool_index > 0;
     const int candidates = overlap ? 2 * ratio : ratio;
     float max_score = -CUDART_INF_F;
     for (int i = 0; i < candidates; ++i) {
         float score = -CUDART_INF_F;
         if (!overlap) {
-            const int64_t idx =
-                (static_cast<int64_t>(b) * ratio + i) * out_dim + d;
-            score = dsv4_to_float(state_gate[idx]) +
-                ape[static_cast<int64_t>(i) * out_dim + d];
+            const int64_t idx = (static_cast<int64_t>(b) * ratio + i) * out_dim + d;
+            score = dsv4_to_float(state_gate[idx]) + ape[static_cast<int64_t>(i) * out_dim + d];
         } else if (i < ratio) {
             if (have_previous) {
-                const int64_t idx =
-                    (static_cast<int64_t>(b) * ratio + i) * HEAD_DIM + d;
-                score = dsv4_to_float(prev_gate[idx]) +
-                    ape[static_cast<int64_t>(i) * out_dim + d];
+                const int64_t idx = (static_cast<int64_t>(b) * ratio + i) * HEAD_DIM + d;
+                score = dsv4_to_float(prev_gate[idx]) + ape[static_cast<int64_t>(i) * out_dim + d];
             }
         } else {
             const int r = i - ratio;
-            const int64_t idx =
-                (static_cast<int64_t>(b) * ratio + r) * out_dim +
-                    HEAD_DIM + d;
-            score = dsv4_to_float(state_gate[idx]) +
-                ape[static_cast<int64_t>(r) * out_dim + HEAD_DIM + d];
+            const int64_t idx = (static_cast<int64_t>(b) * ratio + r) * out_dim + HEAD_DIM + d;
+            score = dsv4_to_float(state_gate[idx]) + ape[static_cast<int64_t>(r) * out_dim + HEAD_DIM + d];
         }
         max_score = fmaxf(max_score, score);
     }
@@ -396,27 +315,20 @@ __global__ void dsv4_decode_pool_update_kernel(
         float value = 0.0f;
         float score = -CUDART_INF_F;
         if (!overlap) {
-            const int64_t idx =
-                (static_cast<int64_t>(b) * ratio + i) * out_dim + d;
+            const int64_t idx = (static_cast<int64_t>(b) * ratio + i) * out_dim + d;
             value = dsv4_to_float(state_kv[idx]);
-            score = dsv4_to_float(state_gate[idx]) +
-                ape[static_cast<int64_t>(i) * out_dim + d];
+            score = dsv4_to_float(state_gate[idx]) + ape[static_cast<int64_t>(i) * out_dim + d];
         } else if (i < ratio) {
             if (have_previous) {
-                const int64_t idx =
-                    (static_cast<int64_t>(b) * ratio + i) * HEAD_DIM + d;
+                const int64_t idx = (static_cast<int64_t>(b) * ratio + i) * HEAD_DIM + d;
                 value = dsv4_to_float(prev_kv[idx]);
-                score = dsv4_to_float(prev_gate[idx]) +
-                    ape[static_cast<int64_t>(i) * out_dim + d];
+                score = dsv4_to_float(prev_gate[idx]) + ape[static_cast<int64_t>(i) * out_dim + d];
             }
         } else {
             const int r = i - ratio;
-            const int64_t idx =
-                (static_cast<int64_t>(b) * ratio + r) * out_dim +
-                    HEAD_DIM + d;
+            const int64_t idx = (static_cast<int64_t>(b) * ratio + r) * out_dim + HEAD_DIM + d;
             value = dsv4_to_float(state_kv[idx]);
-            score = dsv4_to_float(state_gate[idx]) +
-                ape[static_cast<int64_t>(r) * out_dim + HEAD_DIM + d];
+            score = dsv4_to_float(state_gate[idx]) + ape[static_cast<int64_t>(r) * out_dim + HEAD_DIM + d];
         }
         if (isfinite(score)) {
             const float weight = expf(score - max_score);
@@ -430,28 +342,25 @@ __global__ void dsv4_decode_pool_update_kernel(
     float square_sum = dsv4_warp_sum(value * value);
     const int lane = d & 31;
     const int warp = d >> 5;
-    if (lane == 0) warp_sums[warp] = square_sum;
+    if (lane == 0)
+        warp_sums[warp] = square_sum;
     __syncthreads();
     if (warp == 0) {
         square_sum = lane < kWarps ? warp_sums[lane] : 0.0f;
         square_sum = dsv4_warp_sum(square_sum);
         if (lane == 0) {
-            inv_rms = rsqrtf(
-                square_sum / static_cast<float>(HEAD_DIM) + eps);
+            inv_rms = rsqrtf(square_sum / static_cast<float>(HEAD_DIM) + eps);
         }
     }
     __syncthreads();
-    compressed[d] = dsv4_bf16_round(
-        value * inv_rms * norm[d]);
+    compressed[d] = dsv4_bf16_round(value * inv_rms * norm[d]);
     __syncthreads();
 
     const int nope_dim = HEAD_DIM - rope_dim;
     if (d >= nope_dim && ((d - nope_dim) & 1) == 0) {
         const int pair = (d - nope_dim) / 2;
-        const float c = cos[
-            static_cast<int64_t>(pool_index) * table_stride + pair];
-        const float s = sin[
-            static_cast<int64_t>(pool_index) * table_stride + pair];
+        const float c = cos[static_cast<int64_t>(pool_index) * table_stride + pair];
+        const float s = sin[static_cast<int64_t>(pool_index) * table_stride + pair];
         const float x0 = compressed[d];
         const float x1 = compressed[d + 1];
         compressed[d] = dsv4_bf16_round(x0 * c - x1 * s);
@@ -461,9 +370,7 @@ __global__ void dsv4_decode_pool_update_kernel(
 
     if (quant_mode == 2) {
 #pragma unroll
-        for (int half_width = 1;
-             half_width < HEAD_DIM;
-             half_width <<= 1) {
+        for (int half_width = 1; half_width < HEAD_DIM; half_width <<= 1) {
             const int butterfly = d;
             if (butterfly < HEAD_DIM / 2) {
                 const int group = butterfly / half_width;
@@ -477,8 +384,7 @@ __global__ void dsv4_decode_pool_update_kernel(
             }
             __syncthreads();
         }
-        compressed[d] = dsv4_bf16_round(
-            compressed[d] * rsqrtf(static_cast<float>(HEAD_DIM)));
+        compressed[d] = dsv4_bf16_round(compressed[d] * rsqrtf(static_cast<float>(HEAD_DIM)));
         __syncthreads();
         if ((d & 31) == 0) {
             float amax = 6.0f * 0x1p-126f;
@@ -486,8 +392,7 @@ __global__ void dsv4_decode_pool_update_kernel(
             for (int i = 0; i < 32; ++i) {
                 amax = fmaxf(amax, fabsf(compressed[d + i]));
             }
-            quant_scales[d / 32] =
-                dsv4_pow2_ceil(amax / 6.0f);
+            quant_scales[d / 32] = dsv4_pow2_ceil(amax / 6.0f);
         }
     }
     if (quant_mode == 1 && d < nope_dim && (d & 63) == 0) {
@@ -499,80 +404,56 @@ __global__ void dsv4_decode_pool_update_kernel(
         quant_scales[d / 64] = amax / 448.0f;
     }
     __syncthreads();
-    const int64_t pool_base =
-        (static_cast<int64_t>(b) * pool_capacity + pool_index) * HEAD_DIM;
+    const int64_t pool_base = (static_cast<int64_t>(b) * pool_capacity + pool_index) * HEAD_DIM;
     {
         const float result = quant_mode == 1 && d < nope_dim
-            ? dsv4_fp8_e4m3_dequant(
-                compressed[d], quant_scales[d / 64])
-            : quant_mode == 2
-                ? dsv4_fp4_e2m1_dequant(
-                    compressed[d], quant_scales[d / 32])
-                : compressed[d];
-        pool[pool_base + d] = __float2half_rn(
-            dsv4_bf16_round(result));
+                                 ? dsv4_fp8_e4m3_dequant(compressed[d], quant_scales[d / 64])
+                             : quant_mode == 2 ? dsv4_fp4_e2m1_dequant(compressed[d], quant_scales[d / 32])
+                                               : compressed[d];
+        pool[pool_base + d] = __float2half_rn(dsv4_bf16_round(result));
     }
     __syncthreads();
 
     if (overlap) {
         for (int r = 0; r < ratio; ++r) {
-            const int64_t state_idx =
-                (static_cast<int64_t>(b) * ratio + r) * out_dim + d;
-            const int64_t prev_idx =
-                (static_cast<int64_t>(b) * ratio + r) * HEAD_DIM + d;
+            const int64_t state_idx = (static_cast<int64_t>(b) * ratio + r) * out_dim + d;
+            const int64_t prev_idx = (static_cast<int64_t>(b) * ratio + r) * HEAD_DIM + d;
             prev_kv[prev_idx] = state_kv[state_idx];
             prev_gate[prev_idx] = state_gate[state_idx];
         }
     }
 }
 
-__global__ void dsv4_fp4_sim_kernel(
-    const half * __restrict__ input,
-    half * __restrict__ output)
-{
+__global__ void dsv4_fp4_sim_kernel(const half* __restrict__ input, half* __restrict__ output) {
     __shared__ float reduction[32];
     __shared__ float scale;
     const int lane = threadIdx.x;
-    const int64_t offset =
-        static_cast<int64_t>(blockIdx.x) * 32 + lane;
+    const int64_t offset = static_cast<int64_t>(blockIdx.x) * 32 + lane;
     const float value = __half2float(input[offset]);
     reduction[lane] = fabsf(value);
     __syncthreads();
 #pragma unroll
     for (int stride = 16; stride > 0; stride >>= 1) {
         if (lane < stride) {
-            reduction[lane] = fmaxf(
-                reduction[lane], reduction[lane + stride]);
+            reduction[lane] = fmaxf(reduction[lane], reduction[lane + stride]);
         }
         __syncthreads();
     }
     if (lane == 0) {
-        const float amax =
-            fmaxf(reduction[0], 6.0f * 0x1p-126f);
+        const float amax = fmaxf(reduction[0], 6.0f * 0x1p-126f);
         scale = dsv4_pow2_ceil(amax / 6.0f);
     }
     __syncthreads();
-    output[offset] = __float2half_rn(
-        dsv4_fp4_e2m1_dequant(value, scale));
+    output[offset] = __float2half_rn(dsv4_fp4_e2m1_dequant(value, scale));
 }
 
 // One block covers 32 or 64 index heads by 64 pooled keys. Warps map the
 // 16x16 WMMA tiles and the head-weighted ReLU reduction remains on chip.
-template<int INDEXER_HEADS, bool Indexed = false>
-__global__ void dsv4_indexer_scores_kernel(
-    const half * __restrict__ q,
-    const half * __restrict__ k,
-    const half * __restrict__ weights,
-    half * __restrict__ out,
-    const int64_t * __restrict__ candidates,
-    int output_keys,
-    int B,
-    int M,
-    int K,
-    int query_offset,
-    int ratio,
-    float score_scale)
-{
+template <int INDEXER_HEADS, bool Indexed = false>
+__global__ void dsv4_indexer_scores_kernel(const half* __restrict__ q, const half* __restrict__ k,
+                                           const half* __restrict__ weights, half* __restrict__ out,
+                                           const int64_t* __restrict__ candidates, int output_keys, int B, int M, int K,
+                                           int query_offset, int ratio, float score_scale) {
 #if __CUDA_ARCH__ >= 700
     using namespace nvcuda;
     __shared__ half q_tile[INDEXER_HEADS][kIndexerDim];
@@ -584,12 +465,10 @@ __global__ void dsv4_indexer_scores_kernel(
     const int key_base = blockIdx.x * kIndexerKeysPerTile;
     const int tid = threadIdx.y * 32 + threadIdx.x;
 
-    const half * q_row = q +
-        (static_cast<int64_t>(batch) * M + query) *
-            INDEXER_HEADS * kIndexerDim;
+    const half* q_row = q + (static_cast<int64_t>(batch) * M + query) * INDEXER_HEADS * kIndexerDim;
     const int threads = 32 * blockDim.y;
     for (int i = tid; i < INDEXER_HEADS * kIndexerDim; i += threads) {
-        reinterpret_cast<half *>(q_tile)[i] = q_row[i];
+        reinterpret_cast<half*>(q_tile)[i] = q_row[i];
     }
     for (int i = tid; i < kIndexerKeysPerTile * kIndexerDim; i += threads) {
         const int key_local = i / kIndexerDim;
@@ -597,10 +476,12 @@ __global__ void dsv4_indexer_scores_kernel(
         const int selected = key_base + key_local;
         int64_t key = selected;
         if constexpr (Indexed)
-            key = selected < output_keys ? candidates[(static_cast<int64_t>(batch) * M + query) * output_keys + selected] : -1;
-        reinterpret_cast<half *>(k_tile)[i] = selected < output_keys && key >= 0 && key < K
-            ? k[(static_cast<int64_t>(batch) * K + key) * kIndexerDim + dim]
-            : __float2half(0.0f);
+            key = selected < output_keys
+                      ? candidates[(static_cast<int64_t>(batch) * M + query) * output_keys + selected]
+                      : -1;
+        reinterpret_cast<half*>(k_tile)[i] = selected < output_keys && key >= 0 && key < K
+                                                 ? k[(static_cast<int64_t>(batch) * K + key) * kIndexerDim + dim]
+                                                 : __float2half(0.0f);
     }
     __syncthreads();
 
@@ -617,32 +498,28 @@ __global__ void dsv4_indexer_scores_kernel(
         wmma::load_matrix_sync(b, &k_tile[key_local_base][d], kIndexerDim);
         wmma::mma_sync(acc, a, b, acc);
     }
-    wmma::store_matrix_sync(
-        &score_tile[head_base][key_local_base], acc,
-        kIndexerKeysPerTile, wmma::mem_row_major);
+    wmma::store_matrix_sync(&score_tile[head_base][key_local_base], acc, kIndexerKeysPerTile, wmma::mem_row_major);
     __syncthreads();
 
     if (tid < kIndexerKeysPerTile) {
         const int selected = key_base + tid;
         int64_t key = selected;
         if constexpr (Indexed)
-            key = selected < output_keys ? candidates[(static_cast<int64_t>(batch) * M + query) * output_keys + selected] : -1;
+            key = selected < output_keys
+                      ? candidates[(static_cast<int64_t>(batch) * M + query) * output_keys + selected]
+                      : -1;
         if (selected < output_keys) {
             float sum = 0.0f;
 #pragma unroll
             for (int head = 0; head < INDEXER_HEADS; ++head) {
                 const float dot = score_tile[head][tid];
-                const float weight = __half2float(
-                    weights[(static_cast<int64_t>(batch) * M + query) *
-                        INDEXER_HEADS + head]);
+                const float weight =
+                    __half2float(weights[(static_cast<int64_t>(batch) * M + query) * INDEXER_HEADS + head]);
                 sum += fmaxf(dot, 0.0f) * weight;
             }
-            const int visible = min(
-                K, (query_offset + query + 1) / ratio);
+            const int visible = min(K, (query_offset + query + 1) / ratio);
             out[(static_cast<int64_t>(batch) * M + query) * output_keys + selected] =
-                key >= 0 && key < visible
-                    ? __float2half_rn(sum * score_scale)
-                    : __float2half(-CUDART_INF_F);
+                key >= 0 && key < visible ? __float2half_rn(sum * score_scale) : __float2half(-CUDART_INF_F);
         }
     }
 #else
@@ -664,19 +541,15 @@ __device__ __forceinline__ unsigned int dsv4_ordered_half(half value) {
     return (bits & 0x8000u) ? ((~bits) & 0xffffu) : (bits | 0x8000u);
 }
 
-template<int TOPK>
-__global__ void dsv4_topk_indices_kernel(
-    const half * __restrict__ scores,
-    int * __restrict__ out,
-    int rows,
-    int K)
-{
+template <int TOPK>
+__global__ void dsv4_topk_indices_kernel(const half* __restrict__ scores, int* __restrict__ out, int rows, int K) {
     const int row = blockIdx.x;
     const int tid = threadIdx.x;
-    if (row >= rows) return;
+    if (row >= rows)
+        return;
 
-    const half * row_scores = scores + static_cast<int64_t>(row) * K;
-    int * row_out = out + static_cast<int64_t>(row) * TOPK;
+    const half* row_scores = scores + static_cast<int64_t>(row) * K;
+    int* row_out = out + static_cast<int64_t>(row) * TOPK;
     if (K <= TOPK) {
         for (int i = tid; i < TOPK; i += blockDim.x) {
             row_out[i] = i < K ? i : 0;
@@ -688,7 +561,8 @@ __global__ void dsv4_topk_indices_kernel(
     __shared__ unsigned int counters[2];
     __shared__ unsigned int state[4];
     hist[tid] = 0;
-    if (tid < 2) counters[tid] = 0;
+    if (tid < 2)
+        counters[tid] = 0;
     __syncthreads();
 
     for (int i = tid; i < K; i += blockDim.x) {
@@ -748,33 +622,23 @@ __global__ void dsv4_topk_indices_kernel(
             const unsigned int key = dsv4_ordered_half(row_scores[i]);
             if (key > threshold_key) {
                 const unsigned int pos = atomicAdd(&counters[0], 1u);
-                if (pos < TOPK) row_out[pos] = i;
+                if (pos < TOPK)
+                    row_out[pos] = i;
             } else if (key == threshold_key) {
                 const unsigned int pos = atomicAdd(&counters[1], 1u);
-                if (pos < TOPK) row_out[pos] = i;
+                if (pos < TOPK)
+                    row_out[pos] = i;
             }
         }
         __syncthreads();
     }
 }
 
-__global__ void dsv4_prefill_plan_kernel(
-    const int * __restrict__ topk,
-    int * __restrict__ indices,
-    half * __restrict__ mask,
-    int B,
-    int M,
-    int topk_count,
-    int selected,
-    int query_offset,
-    int local_history,
-    int pool_len,
-    int ratio,
-    int window)
-{
+__global__ void dsv4_prefill_plan_kernel(const int* __restrict__ topk, int* __restrict__ indices,
+                                         half* __restrict__ mask, int B, int M, int topk_count, int selected,
+                                         int query_offset, int local_history, int pool_len, int ratio, int window) {
     const int64_t total = static_cast<int64_t>(B) * M * selected;
-    for (int64_t linear = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         linear < total;
+    for (int64_t linear = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < total;
          linear += static_cast<int64_t>(gridDim.x) * blockDim.x) {
         const int slot = linear % selected;
         const int row = linear / selected;
@@ -790,10 +654,8 @@ __global__ void dsv4_prefill_plan_kernel(
                 valid = true;
             }
         } else if (slot < window + topk_count) {
-            const int pooled = topk[
-                static_cast<int64_t>(row) * topk_count + slot - window];
-            const int visible = min(
-                pool_len, (query_offset + query + 1) / ratio);
+            const int pooled = topk[static_cast<int64_t>(row) * topk_count + slot - window];
+            const int visible = min(pool_len, (query_offset + query + 1) / ratio);
             if (pooled >= 0 && pooled < visible) {
                 index = raw_len + pooled;
                 valid = true;
@@ -804,21 +666,11 @@ __global__ void dsv4_prefill_plan_kernel(
     }
 }
 
-__global__ void dsv4_decode_plan_kernel(
-    const int * __restrict__ topk,
-    const int64_t * __restrict__ seq_len,
-    int * __restrict__ indices,
-    half * __restrict__ mask,
-    int B,
-    int topk_count,
-    int selected,
-    int pool_len,
-    int ratio,
-    int window)
-{
+__global__ void dsv4_decode_plan_kernel(const int* __restrict__ topk, const int64_t* __restrict__ seq_len,
+                                        int* __restrict__ indices, half* __restrict__ mask, int B, int topk_count,
+                                        int selected, int pool_len, int ratio, int window) {
     const int64_t total = static_cast<int64_t>(B) * selected;
-    for (int64_t linear = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-         linear < total;
+    for (int64_t linear = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < total;
          linear += static_cast<int64_t>(gridDim.x) * blockDim.x) {
         const int slot = linear % selected;
         const int batch = linear / selected;
@@ -826,19 +678,16 @@ __global__ void dsv4_decode_plan_kernel(
         int index = 0;
         bool valid = false;
         if (slot < window) {
-            const int local_count = static_cast<int>(
-                length < window ? length : window);
+            const int local_count = static_cast<int>(length < window ? length : window);
             if (slot < local_count) {
                 const int64_t absolute = length - local_count + slot;
                 index = static_cast<int>(absolute % window);
                 valid = true;
             }
         } else if (slot < window + topk_count) {
-            const int pooled = topk[
-                static_cast<int64_t>(batch) * topk_count + slot - window];
+            const int pooled = topk[static_cast<int64_t>(batch) * topk_count + slot - window];
             const int64_t pooled_visible = length / ratio;
-            const int visible = static_cast<int>(
-                pooled_visible < pool_len ? pooled_visible : pool_len);
+            const int visible = static_cast<int>(pooled_visible < pool_len ? pooled_visible : pool_len);
             if (pooled >= 0 && pooled < visible) {
                 index = window + pooled;
                 valid = true;
@@ -849,130 +698,80 @@ __global__ void dsv4_decode_plan_kernel(
     }
 }
 
-
 } // namespace
 
 ::tyloi::DenseTensor dsv4_fp4_sim_cuda(::tyloi::DenseTensor input) {
-    if (!(input.is_cuda() && input.is_contiguous() &&
-            input.scalar_type() == ::tyloi::kFloat16 &&
-            input.dim() >= 1 && input.size(-1) % 32 == 0))
+    if (!(input.is_cuda() && input.is_contiguous() && input.scalar_type() == ::tyloi::kFloat16 && input.dim() >= 1 &&
+          input.size(-1) % 32 == 0))
         throw std::runtime_error("dsv4_fp4_sim: expected contiguous CUDA f16 with last dimension divisible by 32");
     auto output = ::tyloi::cuda::empty_like(input);
     const int64_t groups = input.numel() / 32;
     if (!(groups > 0 && groups <= std::numeric_limits<int>::max()))
         throw std::runtime_error("dsv4_fp4_sim: invalid group count");
-    dsv4_fp4_sim_kernel<<<
-        static_cast<int>(groups), 32, 0,
-        mfq_current_cuda_stream()>>>(
-        reinterpret_cast<const half *>(input.data_ptr<mfq_half>()),
-        reinterpret_cast<half *>(output.data_ptr<mfq_half>()));
+    dsv4_fp4_sim_kernel<<<static_cast<int>(groups), 32, 0, mfq_current_cuda_stream()>>>(
+        reinterpret_cast<const half*>(input.data_ptr<mfq_half>()),
+        reinterpret_cast<half*>(output.data_ptr<mfq_half>()));
     const cudaError_t status = cudaGetLastError();
     if (!(status == cudaSuccess))
         throw std::runtime_error(std::string("dsv4_fp4_sim launch failed: ") + cudaGetErrorString(status));
     return output;
 }
 
-::tyloi::DenseTensor dsv4_compress_cuda(
-    ::tyloi::DenseTensor kv,
-    ::tyloi::DenseTensor gate,
-    ::tyloi::DenseTensor ape,
-    ::tyloi::DenseTensor norm,
-    ::tyloi::DenseTensor prev_kv,
-    ::tyloi::DenseTensor prev_gate,
-    ::tyloi::DenseTensor positions,
-    ::tyloi::DenseTensor cos,
-    ::tyloi::DenseTensor sin,
-    int64_t ratio,
-    bool overlap,
-    int64_t quant_mode,
-    double eps)
-{
+::tyloi::DenseTensor dsv4_compress_cuda(::tyloi::DenseTensor kv, ::tyloi::DenseTensor gate, ::tyloi::DenseTensor ape,
+                                        ::tyloi::DenseTensor norm, ::tyloi::DenseTensor prev_kv,
+                                        ::tyloi::DenseTensor prev_gate, ::tyloi::DenseTensor positions,
+                                        ::tyloi::DenseTensor cos, ::tyloi::DenseTensor sin, int64_t ratio, bool overlap,
+                                        int64_t quant_mode, double eps) {
     const auto scalar_type = kv.scalar_type();
     if (!(kv.is_cuda() && kv.is_contiguous() &&
-            (scalar_type == ::tyloi::kFloat16 ||
-             scalar_type == ::tyloi::kFloat32) &&
-            gate.is_cuda() && gate.is_contiguous() &&
-            gate.scalar_type() == scalar_type &&
-            kv.sizes() == gate.sizes()))
+          (scalar_type == ::tyloi::kFloat16 || scalar_type == ::tyloi::kFloat32) && gate.is_cuda() &&
+          gate.is_contiguous() && gate.scalar_type() == scalar_type && kv.sizes() == gate.sizes()))
         throw std::runtime_error("dsv4_compress: kv/gate must be matching contiguous CUDA f16/f32");
     const int64_t head_dim = norm.numel();
-    if (!((head_dim == kHeadDim || head_dim == kIndexerDim) &&
-            kv.dim() == 4 && kv.size(2) == ratio &&
-            ratio > 0 && ratio <= 128 &&
-            kv.size(3) == (overlap ? 2 * head_dim : head_dim)))
+    if (!((head_dim == kHeadDim || head_dim == kIndexerDim) && kv.dim() == 4 && kv.size(2) == ratio && ratio > 0 &&
+          ratio <= 128 && kv.size(3) == (overlap ? 2 * head_dim : head_dim)))
         throw std::runtime_error("dsv4_compress: expected [B,W,ratio,D or 2D], D=128 or 512");
-    if (!(ape.is_cuda() && ape.is_contiguous() &&
-            ape.scalar_type() == ::tyloi::kFloat32 &&
-            ape.dim() == 2 && ape.size(0) == ratio &&
-            ape.size(1) == kv.size(3) &&
-            norm.is_cuda() && norm.is_contiguous() &&
-            norm.scalar_type() == ::tyloi::kFloat32 &&
-            norm.numel() == head_dim))
+    if (!(ape.is_cuda() && ape.is_contiguous() && ape.scalar_type() == ::tyloi::kFloat32 && ape.dim() == 2 &&
+          ape.size(0) == ratio && ape.size(1) == kv.size(3) && norm.is_cuda() && norm.is_contiguous() &&
+          norm.scalar_type() == ::tyloi::kFloat32 && norm.numel() == head_dim))
         throw std::runtime_error("dsv4_compress: invalid APE or norm");
-    if (!(positions.is_cuda() && positions.is_contiguous() &&
-            positions.scalar_type() == ::tyloi::kInt64 &&
-            positions.numel() == kv.size(0) * kv.size(1) &&
-            cos.is_cuda() && cos.is_contiguous() &&
-            cos.scalar_type() == ::tyloi::kFloat32 &&
-            sin.is_cuda() && sin.is_contiguous() &&
-            sin.scalar_type() == ::tyloi::kFloat32 &&
-            cos.dim() == 2 && sin.sizes() == cos.sizes() &&
-            cos.size(1) >= 32))
+    if (!(positions.is_cuda() && positions.is_contiguous() && positions.scalar_type() == ::tyloi::kInt64 &&
+          positions.numel() == kv.size(0) * kv.size(1) && cos.is_cuda() && cos.is_contiguous() &&
+          cos.scalar_type() == ::tyloi::kFloat32 && sin.is_cuda() && sin.is_contiguous() &&
+          sin.scalar_type() == ::tyloi::kFloat32 && cos.dim() == 2 && sin.sizes() == cos.sizes() && cos.size(1) >= 32))
         throw std::runtime_error("dsv4_compress: invalid positions or RoPE table");
     const bool has_prev = prev_kv.numel() != 0;
     if (!(!has_prev ||
-            (overlap && prev_kv.is_cuda() && prev_kv.is_contiguous() &&
-             prev_kv.scalar_type() == scalar_type &&
-             prev_gate.is_cuda() && prev_gate.is_contiguous() &&
-             prev_gate.scalar_type() == scalar_type &&
-             prev_kv.sizes() == prev_gate.sizes() &&
-             prev_kv.dim() == 3 && prev_kv.size(0) == kv.size(0) &&
-             prev_kv.size(1) == ratio && prev_kv.size(2) == head_dim)))
+          (overlap && prev_kv.is_cuda() && prev_kv.is_contiguous() && prev_kv.scalar_type() == scalar_type &&
+           prev_gate.is_cuda() && prev_gate.is_contiguous() && prev_gate.scalar_type() == scalar_type &&
+           prev_kv.sizes() == prev_gate.sizes() && prev_kv.dim() == 3 && prev_kv.size(0) == kv.size(0) &&
+           prev_kv.size(1) == ratio && prev_kv.size(2) == head_dim)))
         throw std::runtime_error("dsv4_compress: invalid overlap state");
-    if (!(quant_mode == 0 ||
-            (quant_mode == 1 && head_dim == kHeadDim) ||
-            (quant_mode == 2 && head_dim == kIndexerDim)))
+    if (!(quant_mode == 0 || (quant_mode == 1 && head_dim == kHeadDim) || (quant_mode == 2 && head_dim == kIndexerDim)))
         throw std::runtime_error("dsv4_compress: quant_mode must match D=512 FP8 or D=128 FP4 cache");
-    auto out = ::tyloi::cuda::empty(
-        {kv.size(0), kv.size(1), head_dim},
-        kv.options().dtype(::tyloi::kFloat16));
-    const int blocks =
-        static_cast<int>(kv.size(0) * kv.size(1));
+    auto out = ::tyloi::cuda::empty({kv.size(0), kv.size(1), head_dim}, kv.options().dtype(::tyloi::kFloat16));
+    const int blocks = static_cast<int>(kv.size(0) * kv.size(1));
     auto launch = [&](auto scalar_tag, auto head_tag) {
         using scalar_t = typename decltype(scalar_tag)::type;
         constexpr int D = decltype(head_tag)::value;
-        dsv4_compress_kernel<scalar_t, D><<<
-            blocks, D, 0, mfq_current_cuda_stream()>>>(
-            reinterpret_cast<const scalar_t *>(kv.data_ptr()),
-            reinterpret_cast<const scalar_t *>(gate.data_ptr()),
+        dsv4_compress_kernel<scalar_t, D><<<blocks, D, 0, mfq_current_cuda_stream()>>>(
+            reinterpret_cast<const scalar_t*>(kv.data_ptr()), reinterpret_cast<const scalar_t*>(gate.data_ptr()),
             ape.data_ptr<float>(), norm.data_ptr<float>(),
-            has_prev
-                ? reinterpret_cast<const scalar_t *>(prev_kv.data_ptr())
-                : nullptr,
-            has_prev
-                ? reinterpret_cast<const scalar_t *>(prev_gate.data_ptr())
-                : nullptr,
-            positions.data_ptr<int64_t>(), cos.data_ptr<float>(),
-            sin.data_ptr<float>(),
-            reinterpret_cast<half *>(out.data_ptr<mfq_half>()),
-            static_cast<int>(kv.size(0)), static_cast<int>(kv.size(1)),
-            static_cast<int>(ratio), static_cast<int>(kv.size(3)),
-            overlap ? 1 : 0, has_prev ? 1 : 0, 64,
-            static_cast<int>(cos.size(1)), static_cast<int>(quant_mode),
-            static_cast<float>(eps));
+            has_prev ? reinterpret_cast<const scalar_t*>(prev_kv.data_ptr()) : nullptr,
+            has_prev ? reinterpret_cast<const scalar_t*>(prev_gate.data_ptr()) : nullptr, positions.data_ptr<int64_t>(),
+            cos.data_ptr<float>(), sin.data_ptr<float>(), reinterpret_cast<half*>(out.data_ptr<mfq_half>()),
+            static_cast<int>(kv.size(0)), static_cast<int>(kv.size(1)), static_cast<int>(ratio),
+            static_cast<int>(kv.size(3)), overlap ? 1 : 0, has_prev ? 1 : 0, 64, static_cast<int>(cos.size(1)),
+            static_cast<int>(quant_mode), static_cast<float>(eps));
     };
     if (scalar_type == ::tyloi::kFloat32 && head_dim == kHeadDim) {
-        launch(Dsv4TypeTag<float>{},
-               std::integral_constant<int, kHeadDim>{});
+        launch(Dsv4TypeTag<float>{}, std::integral_constant<int, kHeadDim>{});
     } else if (scalar_type == ::tyloi::kFloat32) {
-        launch(Dsv4TypeTag<float>{},
-               std::integral_constant<int, kIndexerDim>{});
+        launch(Dsv4TypeTag<float>{}, std::integral_constant<int, kIndexerDim>{});
     } else if (head_dim == kHeadDim) {
-        launch(Dsv4TypeTag<half>{},
-               std::integral_constant<int, kHeadDim>{});
+        launch(Dsv4TypeTag<half>{}, std::integral_constant<int, kHeadDim>{});
     } else {
-        launch(Dsv4TypeTag<half>{},
-               std::integral_constant<int, kIndexerDim>{});
+        launch(Dsv4TypeTag<half>{}, std::integral_constant<int, kIndexerDim>{});
     }
     const cudaError_t status = cudaGetLastError();
     if (!(status == cudaSuccess))
@@ -980,122 +779,70 @@ __global__ void dsv4_decode_plan_kernel(
     return out;
 }
 
-::tyloi::DenseTensor dsv4_decode_pool_update_cuda(
-    ::tyloi::DenseTensor kv_token,
-    ::tyloi::DenseTensor gate_token,
-    ::tyloi::DenseTensor ape,
-    ::tyloi::DenseTensor norm,
-    ::tyloi::DenseTensor state_kv,
-    ::tyloi::DenseTensor state_gate,
-    ::tyloi::DenseTensor prev_kv,
-    ::tyloi::DenseTensor prev_gate,
-    ::tyloi::DenseTensor pool,
-    ::tyloi::DenseTensor seq_len,
-    ::tyloi::DenseTensor cos,
-    ::tyloi::DenseTensor sin,
-    int64_t ratio,
-    bool overlap,
-    int64_t quant_mode,
-    double eps)
-{
+::tyloi::DenseTensor dsv4_decode_pool_update_cuda(::tyloi::DenseTensor kv_token, ::tyloi::DenseTensor gate_token,
+                                                  ::tyloi::DenseTensor ape, ::tyloi::DenseTensor norm,
+                                                  ::tyloi::DenseTensor state_kv, ::tyloi::DenseTensor state_gate,
+                                                  ::tyloi::DenseTensor prev_kv, ::tyloi::DenseTensor prev_gate,
+                                                  ::tyloi::DenseTensor pool, ::tyloi::DenseTensor seq_len,
+                                                  ::tyloi::DenseTensor cos, ::tyloi::DenseTensor sin, int64_t ratio,
+                                                  bool overlap, int64_t quant_mode, double eps) {
     const int64_t head_dim = norm.numel();
     const auto scalar_type = kv_token.scalar_type();
     if (!(head_dim == kHeadDim || head_dim == kIndexerDim))
         throw std::runtime_error("dsv4_decode_pool_update: D must be 128 or 512");
     const int64_t out_dim = overlap ? 2 * head_dim : head_dim;
     if (!(kv_token.is_cuda() && kv_token.is_contiguous() &&
-            (scalar_type == ::tyloi::kFloat16 ||
-             scalar_type == ::tyloi::kFloat32) &&
-            gate_token.is_cuda() && gate_token.is_contiguous() &&
-            gate_token.scalar_type() == scalar_type &&
-            kv_token.sizes() == gate_token.sizes() &&
-            kv_token.dim() == 3 && kv_token.size(1) == 1 &&
-            kv_token.size(2) == out_dim))
+          (scalar_type == ::tyloi::kFloat16 || scalar_type == ::tyloi::kFloat32) && gate_token.is_cuda() &&
+          gate_token.is_contiguous() && gate_token.scalar_type() == scalar_type &&
+          kv_token.sizes() == gate_token.sizes() && kv_token.dim() == 3 && kv_token.size(1) == 1 &&
+          kv_token.size(2) == out_dim))
         throw std::runtime_error("dsv4_decode_pool_update: invalid projected token");
     const int64_t B = kv_token.size(0);
-    if (!(state_kv.is_cuda() && state_kv.is_contiguous() &&
-            state_kv.scalar_type() == scalar_type &&
-            state_gate.is_cuda() && state_gate.is_contiguous() &&
-            state_gate.scalar_type() == scalar_type &&
-            state_kv.sizes() == state_gate.sizes() &&
-            state_kv.dim() == 3 && state_kv.size(0) == B &&
-            state_kv.size(1) == ratio && state_kv.size(2) == out_dim &&
-            ratio > 0 && ratio <= 128))
+    if (!(state_kv.is_cuda() && state_kv.is_contiguous() && state_kv.scalar_type() == scalar_type &&
+          state_gate.is_cuda() && state_gate.is_contiguous() && state_gate.scalar_type() == scalar_type &&
+          state_kv.sizes() == state_gate.sizes() && state_kv.dim() == 3 && state_kv.size(0) == B &&
+          state_kv.size(1) == ratio && state_kv.size(2) == out_dim && ratio > 0 && ratio <= 128))
         throw std::runtime_error("dsv4_decode_pool_update: invalid remainder state");
-    if (!(!overlap ||
-            (prev_kv.is_cuda() && prev_kv.is_contiguous() &&
-             prev_kv.scalar_type() == scalar_type &&
-             prev_gate.is_cuda() && prev_gate.is_contiguous() &&
-             prev_gate.scalar_type() == scalar_type &&
-             prev_kv.sizes() == prev_gate.sizes() &&
-             prev_kv.dim() == 3 && prev_kv.size(0) == B &&
-             prev_kv.size(1) == ratio && prev_kv.size(2) == head_dim)))
+    if (!(!overlap || (prev_kv.is_cuda() && prev_kv.is_contiguous() && prev_kv.scalar_type() == scalar_type &&
+                       prev_gate.is_cuda() && prev_gate.is_contiguous() && prev_gate.scalar_type() == scalar_type &&
+                       prev_kv.sizes() == prev_gate.sizes() && prev_kv.dim() == 3 && prev_kv.size(0) == B &&
+                       prev_kv.size(1) == ratio && prev_kv.size(2) == head_dim)))
         throw std::runtime_error("dsv4_decode_pool_update: invalid overlap history");
-    if (!(pool.is_cuda() && pool.is_contiguous() &&
-            pool.scalar_type() == ::tyloi::kFloat16 &&
-            pool.dim() == 3 && pool.size(0) == B &&
-            pool.size(1) > 0 && pool.size(2) == head_dim &&
-            seq_len.is_cuda() && seq_len.is_contiguous() &&
-            seq_len.scalar_type() == ::tyloi::kInt64 &&
-            seq_len.numel() == B))
+    if (!(pool.is_cuda() && pool.is_contiguous() && pool.scalar_type() == ::tyloi::kFloat16 && pool.dim() == 3 &&
+          pool.size(0) == B && pool.size(1) > 0 && pool.size(2) == head_dim && seq_len.is_cuda() &&
+          seq_len.is_contiguous() && seq_len.scalar_type() == ::tyloi::kInt64 && seq_len.numel() == B))
         throw std::runtime_error("dsv4_decode_pool_update: invalid pool or sequence length");
-    if (!(ape.is_cuda() && ape.is_contiguous() &&
-            ape.scalar_type() == ::tyloi::kFloat32 &&
-            ape.dim() == 2 && ape.size(0) == ratio &&
-            ape.size(1) == out_dim &&
-            norm.is_cuda() && norm.is_contiguous() &&
-            norm.scalar_type() == ::tyloi::kFloat32 &&
-            norm.numel() == head_dim &&
-            cos.is_cuda() && cos.is_contiguous() &&
-            cos.scalar_type() == ::tyloi::kFloat32 &&
-            sin.is_cuda() && sin.is_contiguous() &&
-            sin.scalar_type() == ::tyloi::kFloat32 &&
-            cos.dim() == 2 && sin.sizes() == cos.sizes() &&
-            cos.size(1) >= 32))
+    if (!(ape.is_cuda() && ape.is_contiguous() && ape.scalar_type() == ::tyloi::kFloat32 && ape.dim() == 2 &&
+          ape.size(0) == ratio && ape.size(1) == out_dim && norm.is_cuda() && norm.is_contiguous() &&
+          norm.scalar_type() == ::tyloi::kFloat32 && norm.numel() == head_dim && cos.is_cuda() && cos.is_contiguous() &&
+          cos.scalar_type() == ::tyloi::kFloat32 && sin.is_cuda() && sin.is_contiguous() &&
+          sin.scalar_type() == ::tyloi::kFloat32 && cos.dim() == 2 && sin.sizes() == cos.sizes() && cos.size(1) >= 32))
         throw std::runtime_error("dsv4_decode_pool_update: invalid compressor parameters");
-    if (!(quant_mode == 0 ||
-            (quant_mode == 1 && head_dim == kHeadDim) ||
-            (quant_mode == 2 && head_dim == kIndexerDim)))
+    if (!(quant_mode == 0 || (quant_mode == 1 && head_dim == kHeadDim) || (quant_mode == 2 && head_dim == kIndexerDim)))
         throw std::runtime_error("dsv4_decode_pool_update: quant_mode must match D=512 FP8 or D=128 FP4 cache");
     auto launch = [&](auto scalar_tag, auto head_tag) {
         using scalar_t = typename decltype(scalar_tag)::type;
         constexpr int D = decltype(head_tag)::value;
-        auto empty_state =
-            reinterpret_cast<scalar_t *>(state_kv.data_ptr());
-        dsv4_decode_pool_update_kernel<scalar_t, D><<<
-            static_cast<int>(B), D, 0,
-            mfq_current_cuda_stream()>>>(
-            reinterpret_cast<const scalar_t *>(kv_token.data_ptr()),
-            reinterpret_cast<const scalar_t *>(gate_token.data_ptr()),
-            ape.data_ptr<float>(), norm.data_ptr<float>(),
-            empty_state,
-            reinterpret_cast<scalar_t *>(state_gate.data_ptr()),
-            overlap
-                ? reinterpret_cast<scalar_t *>(prev_kv.data_ptr())
-                : empty_state,
-            overlap
-                ? reinterpret_cast<scalar_t *>(prev_gate.data_ptr())
-                : empty_state,
-            reinterpret_cast<half *>(pool.data_ptr<mfq_half>()),
-            seq_len.data_ptr<int64_t>(), cos.data_ptr<float>(),
-            sin.data_ptr<float>(), static_cast<int>(B),
-            static_cast<int>(ratio), static_cast<int>(out_dim),
-            overlap ? 1 : 0, static_cast<int>(pool.size(1)), 64,
-            static_cast<int>(cos.size(1)), static_cast<int>(quant_mode),
-            static_cast<float>(eps));
+        auto empty_state = reinterpret_cast<scalar_t*>(state_kv.data_ptr());
+        dsv4_decode_pool_update_kernel<scalar_t, D><<<static_cast<int>(B), D, 0, mfq_current_cuda_stream()>>>(
+            reinterpret_cast<const scalar_t*>(kv_token.data_ptr()),
+            reinterpret_cast<const scalar_t*>(gate_token.data_ptr()), ape.data_ptr<float>(), norm.data_ptr<float>(),
+            empty_state, reinterpret_cast<scalar_t*>(state_gate.data_ptr()),
+            overlap ? reinterpret_cast<scalar_t*>(prev_kv.data_ptr()) : empty_state,
+            overlap ? reinterpret_cast<scalar_t*>(prev_gate.data_ptr()) : empty_state,
+            reinterpret_cast<half*>(pool.data_ptr<mfq_half>()), seq_len.data_ptr<int64_t>(), cos.data_ptr<float>(),
+            sin.data_ptr<float>(), static_cast<int>(B), static_cast<int>(ratio), static_cast<int>(out_dim),
+            overlap ? 1 : 0, static_cast<int>(pool.size(1)), 64, static_cast<int>(cos.size(1)),
+            static_cast<int>(quant_mode), static_cast<float>(eps));
     };
     if (scalar_type == ::tyloi::kFloat32 && head_dim == kHeadDim) {
-        launch(Dsv4TypeTag<float>{},
-               std::integral_constant<int, kHeadDim>{});
+        launch(Dsv4TypeTag<float>{}, std::integral_constant<int, kHeadDim>{});
     } else if (scalar_type == ::tyloi::kFloat32) {
-        launch(Dsv4TypeTag<float>{},
-               std::integral_constant<int, kIndexerDim>{});
+        launch(Dsv4TypeTag<float>{}, std::integral_constant<int, kIndexerDim>{});
     } else if (head_dim == kHeadDim) {
-        launch(Dsv4TypeTag<half>{},
-               std::integral_constant<int, kHeadDim>{});
+        launch(Dsv4TypeTag<half>{}, std::integral_constant<int, kHeadDim>{});
     } else {
-        launch(Dsv4TypeTag<half>{},
-               std::integral_constant<int, kIndexerDim>{});
+        launch(Dsv4TypeTag<half>{}, std::integral_constant<int, kIndexerDim>{});
     }
     const cudaError_t status = cudaGetLastError();
     if (!(status == cudaSuccess))
@@ -1103,36 +850,22 @@ __global__ void dsv4_decode_plan_kernel(
     return pool;
 }
 
-static ::tyloi::DenseTensor dsv4_indexer_scores_impl(
-    ::tyloi::DenseTensor q,
-    ::tyloi::DenseTensor k,
-    ::tyloi::DenseTensor weights,
-    int64_t query_offset,
-    int64_t ratio,
-    ::tyloi::DenseTensor candidates)
-{
-    if (!(q.is_cuda() && q.is_contiguous() &&
-            q.scalar_type() == ::tyloi::kFloat16 &&
-            k.is_cuda() && k.is_contiguous() &&
-            k.scalar_type() == ::tyloi::kFloat16 &&
-            weights.is_cuda() && weights.is_contiguous() &&
-            weights.scalar_type() == ::tyloi::kFloat16))
+static ::tyloi::DenseTensor dsv4_indexer_scores_impl(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
+                                                     ::tyloi::DenseTensor weights, int64_t query_offset, int64_t ratio,
+                                                     ::tyloi::DenseTensor candidates) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat16 && k.is_cuda() &&
+          k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16 && weights.is_cuda() && weights.is_contiguous() &&
+          weights.scalar_type() == ::tyloi::kFloat16))
         throw std::runtime_error("dsv4_indexer_scores: tensors must be contiguous CUDA f16");
-    if (!(q.dim() == 4 &&
-            (q.size(2) == 32 || q.size(2) == 64) &&
-            q.size(3) == kIndexerDim &&
-            k.dim() == 3 && k.size(0) == q.size(0) &&
-            k.size(2) == kIndexerDim &&
-            weights.dim() == 3 && weights.size(0) == q.size(0) &&
-            weights.size(1) == q.size(1) &&
-            weights.size(2) == q.size(2) &&
-            query_offset >= 0 && ratio > 0))
+    if (!(q.dim() == 4 && (q.size(2) == 32 || q.size(2) == 64) && q.size(3) == kIndexerDim && k.dim() == 3 &&
+          k.size(0) == q.size(0) && k.size(2) == kIndexerDim && weights.dim() == 3 && weights.size(0) == q.size(0) &&
+          weights.size(1) == q.size(1) && weights.size(2) == q.size(2) && query_offset >= 0 && ratio > 0))
         throw std::runtime_error("dsv4_indexer_scores: shape mismatch");
     const bool indexed = candidates.defined();
     if (indexed) {
-        if (!(candidates.is_cuda() && candidates.is_contiguous() &&
-        candidates.device() == q.device() && candidates.scalar_type() == ::tyloi::kInt64 &&
-        candidates.dim() == 3 && candidates.size(0) == q.size(0) && candidates.size(1) == q.size(1)))
+        if (!(candidates.is_cuda() && candidates.is_contiguous() && candidates.device() == q.device() &&
+              candidates.scalar_type() == ::tyloi::kInt64 && candidates.dim() == 3 && candidates.size(0) == q.size(0) &&
+              candidates.size(1) == q.size(1)))
             throw std::runtime_error("dsv4_indexer_scores: invalid candidate positions");
     }
     const int B = static_cast<int>(q.size(0));
@@ -1140,156 +873,112 @@ static ::tyloi::DenseTensor dsv4_indexer_scores_impl(
     const int K = static_cast<int>(k.size(1));
     const int N = indexed ? static_cast<int>(candidates.size(2)) : K;
     auto out = ::tyloi::cuda::empty({B, M, N}, q.options());
-    if (!N) return out;
-    const dim3 grid(
-        (N + kIndexerKeysPerTile - 1) / kIndexerKeysPerTile, M, B);
+    if (!N)
+        return out;
+    const dim3 grid((N + kIndexerKeysPerTile - 1) / kIndexerKeysPerTile, M, B);
     const int indexer_heads = static_cast<int>(q.size(2));
     const auto launch = [&](auto heads_tag, auto indexed_tag) {
         constexpr int indexer_heads_static = decltype(heads_tag)::value;
-        dsv4_indexer_scores_kernel<indexer_heads_static, decltype(indexed_tag)::value><<<
-            grid, dim3(32, indexer_heads_static / 4, 1), 0,
-            mfq_current_cuda_stream()>>>(
-            reinterpret_cast<const half *>(q.data_ptr<mfq_half>()),
-            reinterpret_cast<const half *>(k.data_ptr<mfq_half>()),
-            reinterpret_cast<const half *>(weights.data_ptr<mfq_half>()),
-            reinterpret_cast<half *>(out.data_ptr<mfq_half>()),
-            indexed ? candidates.data_ptr<int64_t>() : nullptr, N,
-            B, M, K, static_cast<int>(query_offset),
-            static_cast<int>(ratio),
-            1.0f / std::sqrt(
-                static_cast<float>(
-                    kIndexerDim * indexer_heads_static)));
+        dsv4_indexer_scores_kernel<indexer_heads_static, decltype(indexed_tag)::value>
+            <<<grid, dim3(32, indexer_heads_static / 4, 1), 0, mfq_current_cuda_stream()>>>(
+                reinterpret_cast<const half*>(q.data_ptr<mfq_half>()),
+                reinterpret_cast<const half*>(k.data_ptr<mfq_half>()),
+                reinterpret_cast<const half*>(weights.data_ptr<mfq_half>()),
+                reinterpret_cast<half*>(out.data_ptr<mfq_half>()), indexed ? candidates.data_ptr<int64_t>() : nullptr,
+                N, B, M, K, static_cast<int>(query_offset), static_cast<int>(ratio),
+                1.0f / std::sqrt(static_cast<float>(kIndexerDim * indexer_heads_static)));
     };
     const auto select_heads = [&](auto indexed_tag) {
-        if (indexer_heads == 32) launch(std::integral_constant<int, 32>{}, indexed_tag);
-        else launch(std::integral_constant<int, 64>{}, indexed_tag);
+        if (indexer_heads == 32)
+            launch(std::integral_constant<int, 32>{}, indexed_tag);
+        else
+            launch(std::integral_constant<int, 64>{}, indexed_tag);
     };
-    if (indexed) select_heads(std::true_type{});
-    else select_heads(std::false_type{});
+    if (indexed)
+        select_heads(std::true_type{});
+    else
+        select_heads(std::false_type{});
     const cudaError_t status = cudaGetLastError();
     if (!(status == cudaSuccess))
         throw std::runtime_error(std::string("dsv4_indexer_scores launch failed: ") + cudaGetErrorString(status));
     return out;
 }
 
-::tyloi::DenseTensor dsv4_indexer_scores_cuda(
-    ::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-    ::tyloi::DenseTensor weights, int64_t query_offset, int64_t ratio) {
+::tyloi::DenseTensor dsv4_indexer_scores_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
+                                              ::tyloi::DenseTensor weights, int64_t query_offset, int64_t ratio) {
     return dsv4_indexer_scores_impl(q, k, weights, query_offset, ratio, {});
 }
 
-::tyloi::DenseTensor dsv4_indexer_candidate_scores_cuda(
-    ::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-    ::tyloi::DenseTensor weights, ::tyloi::DenseTensor candidates,
-    int64_t query_offset, int64_t ratio) {
+::tyloi::DenseTensor dsv4_indexer_candidate_scores_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
+                                                        ::tyloi::DenseTensor weights, ::tyloi::DenseTensor candidates,
+                                                        int64_t query_offset, int64_t ratio) {
     return dsv4_indexer_scores_impl(q, k, weights, query_offset, ratio, candidates);
 }
 
-
 ::tyloi::DenseTensor dsv4_topk512_cuda(::tyloi::DenseTensor scores) {
-    if (!(scores.is_cuda() && scores.is_contiguous() &&
-            scores.scalar_type() == ::tyloi::kFloat16 &&
-            scores.dim() == 3 && scores.size(2) > 0 &&
-            scores.size(0) * scores.size(1) <= INT_MAX &&
-            scores.size(2) <= INT_MAX))
+    if (!(scores.is_cuda() && scores.is_contiguous() && scores.scalar_type() == ::tyloi::kFloat16 &&
+          scores.dim() == 3 && scores.size(2) > 0 && scores.size(0) * scores.size(1) <= INT_MAX &&
+          scores.size(2) <= INT_MAX))
         throw std::runtime_error("dsv4_topk512: expected contiguous CUDA f16 [B,M,K]");
-    const int rows =
-        static_cast<int>(scores.size(0) * scores.size(1));
+    const int rows = static_cast<int>(scores.size(0) * scores.size(1));
     const int K = static_cast<int>(scores.size(2));
     if (K <= kIndexerTopK) {
-        return ::tyloi::cuda::arange(
-            K, scores.options().dtype(::tyloi::kInt32))
+        return ::tyloi::cuda::arange(K, scores.options().dtype(::tyloi::kInt32))
             .reshape({1, 1, K})
             .expand({scores.size(0), scores.size(1), K})
             .contiguous();
     }
-    auto out = ::tyloi::cuda::empty(
-        {scores.size(0), scores.size(1), kIndexerTopK},
-        scores.options().dtype(::tyloi::kInt32));
-    dsv4_topk_indices_kernel<kIndexerTopK><<<
-        rows, 256, 0, mfq_current_cuda_stream()>>>(
-        reinterpret_cast<const half *>(scores.data_ptr<mfq_half>()),
-        out.data_ptr<int>(), rows, K);
+    auto out =
+        ::tyloi::cuda::empty({scores.size(0), scores.size(1), kIndexerTopK}, scores.options().dtype(::tyloi::kInt32));
+    dsv4_topk_indices_kernel<kIndexerTopK><<<rows, 256, 0, mfq_current_cuda_stream()>>>(
+        reinterpret_cast<const half*>(scores.data_ptr<mfq_half>()), out.data_ptr<int>(), rows, K);
     const cudaError_t status = cudaGetLastError();
     if (!(status == cudaSuccess))
         throw std::runtime_error(std::string("dsv4_topk512 launch failed: ") + cudaGetErrorString(status));
     return out;
 }
 
-std::vector<::tyloi::DenseTensor> dsv4_build_prefill_plan_cuda(
-    ::tyloi::DenseTensor topk,
-    int64_t query_offset,
-    int64_t local_history,
-    int64_t pool_len,
-    int64_t ratio,
-    int64_t window)
-{
-    if (!(topk.is_cuda() && topk.is_contiguous() &&
-            topk.scalar_type() == ::tyloi::kInt32 &&
-            topk.dim() == 3 && topk.size(1) > 0 &&
-            query_offset >= 0 && local_history >= 0 &&
-            pool_len >= 0 && ratio > 0 && window > 0))
+std::vector<::tyloi::DenseTensor> dsv4_build_prefill_plan_cuda(::tyloi::DenseTensor topk, int64_t query_offset,
+                                                               int64_t local_history, int64_t pool_len, int64_t ratio,
+                                                               int64_t window) {
+    if (!(topk.is_cuda() && topk.is_contiguous() && topk.scalar_type() == ::tyloi::kInt32 && topk.dim() == 3 &&
+          topk.size(1) > 0 && query_offset >= 0 && local_history >= 0 && pool_len >= 0 && ratio > 0 && window > 0))
         throw std::runtime_error("dsv4_prefill_plan: invalid input");
     const int B = static_cast<int>(topk.size(0));
     const int M = static_cast<int>(topk.size(1));
     const int topk_count = static_cast<int>(topk.size(2));
-    const int selected =
-        ((static_cast<int>(window) + topk_count + 31) / 32) * 32;
-    auto indices = ::tyloi::cuda::empty(
-        {B, M, selected}, topk.options());
-    auto mask = ::tyloi::cuda::empty(
-        {B, M, selected},
-        topk.options().dtype(::tyloi::kFloat16));
-    const int64_t total =
-        static_cast<int64_t>(B) * M * selected;
-    const int blocks = std::min<int64_t>(
-        65535, std::max<int64_t>(1, (total + 255) / 256));
-    dsv4_prefill_plan_kernel<<<
-        blocks, 256, 0, mfq_current_cuda_stream()>>>(
-        topk.data_ptr<int>(), indices.data_ptr<int>(),
-        reinterpret_cast<half *>(mask.data_ptr<mfq_half>()),
-        B, M, topk_count, selected, static_cast<int>(query_offset),
-        static_cast<int>(local_history), static_cast<int>(pool_len),
-        static_cast<int>(ratio), static_cast<int>(window));
+    const int selected = ((static_cast<int>(window) + topk_count + 31) / 32) * 32;
+    auto indices = ::tyloi::cuda::empty({B, M, selected}, topk.options());
+    auto mask = ::tyloi::cuda::empty({B, M, selected}, topk.options().dtype(::tyloi::kFloat16));
+    const int64_t total = static_cast<int64_t>(B) * M * selected;
+    const int blocks = std::min<int64_t>(65535, std::max<int64_t>(1, (total + 255) / 256));
+    dsv4_prefill_plan_kernel<<<blocks, 256, 0, mfq_current_cuda_stream()>>>(
+        topk.data_ptr<int>(), indices.data_ptr<int>(), reinterpret_cast<half*>(mask.data_ptr<mfq_half>()), B, M,
+        topk_count, selected, static_cast<int>(query_offset), static_cast<int>(local_history),
+        static_cast<int>(pool_len), static_cast<int>(ratio), static_cast<int>(window));
     const cudaError_t status = cudaGetLastError();
     if (!(status == cudaSuccess))
         throw std::runtime_error(std::string("dsv4_prefill_plan launch failed: ") + cudaGetErrorString(status));
     return {indices, mask};
 }
 
-std::vector<::tyloi::DenseTensor> dsv4_build_decode_plan_cuda(
-    ::tyloi::DenseTensor topk,
-    ::tyloi::DenseTensor seq_len,
-    int64_t pool_len,
-    int64_t ratio,
-    int64_t window)
-{
-    if (!(topk.is_cuda() && topk.is_contiguous() &&
-            topk.scalar_type() == ::tyloi::kInt32 &&
-            topk.dim() == 3 && topk.size(1) == 1 &&
-            seq_len.is_cuda() && seq_len.is_contiguous() &&
-            seq_len.scalar_type() == ::tyloi::kInt64 &&
-            seq_len.numel() == topk.size(0) &&
-            pool_len >= 0 && ratio > 0 && window > 0))
+std::vector<::tyloi::DenseTensor> dsv4_build_decode_plan_cuda(::tyloi::DenseTensor topk, ::tyloi::DenseTensor seq_len,
+                                                              int64_t pool_len, int64_t ratio, int64_t window) {
+    if (!(topk.is_cuda() && topk.is_contiguous() && topk.scalar_type() == ::tyloi::kInt32 && topk.dim() == 3 &&
+          topk.size(1) == 1 && seq_len.is_cuda() && seq_len.is_contiguous() &&
+          seq_len.scalar_type() == ::tyloi::kInt64 && seq_len.numel() == topk.size(0) && pool_len >= 0 && ratio > 0 &&
+          window > 0))
         throw std::runtime_error("dsv4_decode_plan: invalid input");
     const int B = static_cast<int>(topk.size(0));
     const int topk_count = static_cast<int>(topk.size(2));
-    const int selected =
-        ((static_cast<int>(window) + topk_count + 31) / 32) * 32;
-    auto indices = ::tyloi::cuda::empty(
-        {B, 1, selected}, topk.options());
-    auto mask = ::tyloi::cuda::empty(
-        {B, 1, selected},
-        topk.options().dtype(::tyloi::kFloat16));
+    const int selected = ((static_cast<int>(window) + topk_count + 31) / 32) * 32;
+    auto indices = ::tyloi::cuda::empty({B, 1, selected}, topk.options());
+    auto mask = ::tyloi::cuda::empty({B, 1, selected}, topk.options().dtype(::tyloi::kFloat16));
     const int64_t total = static_cast<int64_t>(B) * selected;
-    const int blocks = std::min<int64_t>(
-        65535, std::max<int64_t>(1, (total + 255) / 256));
-    dsv4_decode_plan_kernel<<<
-        blocks, 256, 0, mfq_current_cuda_stream()>>>(
-        topk.data_ptr<int>(), seq_len.data_ptr<int64_t>(),
-        indices.data_ptr<int>(),
-        reinterpret_cast<half *>(mask.data_ptr<mfq_half>()),
-        B, topk_count, selected, static_cast<int>(pool_len),
+    const int blocks = std::min<int64_t>(65535, std::max<int64_t>(1, (total + 255) / 256));
+    dsv4_decode_plan_kernel<<<blocks, 256, 0, mfq_current_cuda_stream()>>>(
+        topk.data_ptr<int>(), seq_len.data_ptr<int64_t>(), indices.data_ptr<int>(),
+        reinterpret_cast<half*>(mask.data_ptr<mfq_half>()), B, topk_count, selected, static_cast<int>(pool_len),
         static_cast<int>(ratio), static_cast<int>(window));
     const cudaError_t status = cudaGetLastError();
     if (!(status == cudaSuccess))
@@ -1297,59 +986,39 @@ std::vector<::tyloi::DenseTensor> dsv4_build_decode_plan_cuda(
     return {indices, mask};
 }
 
-::tyloi::DenseTensor attention_dsv4_sparse_cuda(
-    ::tyloi::DenseTensor q,
-    ::tyloi::DenseTensor kv,
-    ::tyloi::DenseTensor indices,
-    ::tyloi::DenseTensor mask,
-    ::tyloi::DenseTensor sinks,
-    ::tyloi::DenseTensor meta,
-    double scale)
-{
-    if (!(q.is_cuda() && q.is_contiguous() &&
-            q.scalar_type() == ::tyloi::kFloat32 &&
-            kv.is_cuda() && kv.is_contiguous() &&
-            kv.scalar_type() == ::tyloi::kFloat16 &&
-            indices.is_cuda() && indices.is_contiguous() &&
-            indices.scalar_type() == ::tyloi::kInt32 &&
-            mask.is_cuda() && mask.is_contiguous() &&
-            mask.scalar_type() == ::tyloi::kFloat16 &&
-            sinks.is_cuda() && sinks.is_contiguous() &&
-            sinks.scalar_type() == ::tyloi::kFloat32 &&
-            meta.is_cuda() && meta.is_contiguous() &&
-            meta.scalar_type() == ::tyloi::kFloat32))
+::tyloi::DenseTensor attention_dsv4_sparse_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor kv,
+                                                ::tyloi::DenseTensor indices, ::tyloi::DenseTensor mask,
+                                                ::tyloi::DenseTensor sinks, ::tyloi::DenseTensor meta, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32 && kv.is_cuda() &&
+          kv.is_contiguous() && kv.scalar_type() == ::tyloi::kFloat16 && indices.is_cuda() && indices.is_contiguous() &&
+          indices.scalar_type() == ::tyloi::kInt32 && mask.is_cuda() && mask.is_contiguous() &&
+          mask.scalar_type() == ::tyloi::kFloat16 && sinks.is_cuda() && sinks.is_contiguous() &&
+          sinks.scalar_type() == ::tyloi::kFloat32 && meta.is_cuda() && meta.is_contiguous() &&
+          meta.scalar_type() == ::tyloi::kFloat32))
         throw std::runtime_error("dsv4_sparse_attention: unsupported dtype or placement");
-    if (!(q.dim() == 4 && q.size(1) == kHeads &&
-            q.size(3) == kHeadDim &&
-            kv.dim() == 3 && kv.size(0) == q.size(0) &&
-            kv.size(2) == kHeadDim &&
-            indices.dim() == 3 && indices.size(0) == q.size(0) &&
-            indices.size(1) == q.size(2) &&
-            indices.size(2) > 0 && indices.size(2) % 32 == 0 &&
-            mask.sizes() == indices.sizes() &&
-            sinks.numel() == kHeads))
+    if (!(q.dim() == 4 && q.size(1) == kHeads && q.size(3) == kHeadDim && kv.dim() == 3 && kv.size(0) == q.size(0) &&
+          kv.size(2) == kHeadDim && indices.dim() == 3 && indices.size(0) == q.size(0) &&
+          indices.size(1) == q.size(2) && indices.size(2) > 0 && indices.size(2) % 32 == 0 &&
+          mask.sizes() == indices.sizes() && sinks.numel() == kHeads))
         throw std::runtime_error("dsv4_sparse_attention: shape mismatch");
-    if (!(q.size(0) <= INT_MAX && q.size(2) <= INT_MAX &&
-            kv.size(1) <= INT_MAX && indices.size(2) <= INT_MAX))
+    if (!(q.size(0) <= INT_MAX && q.size(2) <= INT_MAX && kv.size(1) <= INT_MAX && indices.size(2) <= INT_MAX))
         throw std::runtime_error("dsv4_sparse_attention: attention dimensions exceed 32-bit indexing");
-    if (!(kv.device() == q.device() && indices.device() == q.device() &&
-            mask.device() == q.device() && sinks.device() == q.device() &&
-            meta.device() == q.device()))
+    if (!(kv.device() == q.device() && indices.device() == q.device() && mask.device() == q.device() &&
+          sinks.device() == q.device() && meta.device() == q.device()))
         throw std::runtime_error("dsv4_sparse_attention: tensors must share one CUDA device");
     const MfqCudaGuard guard(q.device());
     namespace mma = tyloi::cuda::sparse_mma_raw;
     const int batch = static_cast<int>(q.size(0));
     const int tokens = static_cast<int>(q.size(2));
-    const auto plan = mma::plan(batch, tokens, kHeads, 1,
-        static_cast<int>(kv.size(1)), static_cast<int>(indices.size(2)), kHeadDim, kHeadDim, false);
+    const auto plan = mma::plan(batch, tokens, kHeads, 1, static_cast<int>(kv.size(1)),
+                                static_cast<int>(indices.size(2)), kHeadDim, kHeadDim, false);
     if (!(static_cast<size_t>(meta.numel()) >= plan.workspace_bytes / sizeof(float)))
         throw std::runtime_error("dsv4_sparse_attention: meta workspace too small");
-    auto output = ::tyloi::cuda::empty(
-        {batch, tokens, kHeads, kHeadDim}, q.options().dtype(::tyloi::kFloat32));
+    auto output = ::tyloi::cuda::empty({batch, tokens, kHeads, kHeadDim}, q.options().dtype(::tyloi::kFloat32));
     const int64_t strides[] = {q.stride(0), q.stride(1), q.stride(2), q.stride(3)};
-    mma::launch(plan, q.data_ptr(), kv.data_ptr(), kv.data_ptr(), indices.data_ptr<int32_t>(),
-        mask.data_ptr(), sinks.data_ptr<float>(), nullptr, strides, false, true, false, 0, {},
-        static_cast<float>(scale), output.data_ptr<float>(), meta.data_ptr(),
-        static_cast<size_t>(meta.numel()) * sizeof(float), false, mfq_current_cuda_stream());
+    mma::launch(plan, q.data_ptr(), kv.data_ptr(), kv.data_ptr(), indices.data_ptr<int32_t>(), mask.data_ptr(),
+                sinks.data_ptr<float>(), nullptr, strides, false, true, false, 0, {}, static_cast<float>(scale),
+                output.data_ptr<float>(), meta.data_ptr(), static_cast<size_t>(meta.numel()) * sizeof(float), false,
+                mfq_current_cuda_stream());
     return output;
 }

@@ -13,9 +13,8 @@ enum class LoopLayerNumbering {
 
 // A visit owns its cache slot even when it reads another visit's weights.
 class LoopLayerPlan {
-public:
-    LoopLayerPlan(int64_t blocks, int64_t first, int64_t end, int64_t passes,
-                  LoopLayerNumbering numbering)
+  public:
+    LoopLayerPlan(int64_t blocks, int64_t first, int64_t end, int64_t passes, LoopLayerNumbering numbering)
         : first_(first), end_(end), numbering_(numbering) {
         if (first < 0 || end <= first || end > blocks || passes <= 0)
             throw std::invalid_argument("invalid loop layer range or pass count");
@@ -48,8 +47,10 @@ public:
     int64_t physical_layer(int64_t visit) const {
         if (visit < 0 || visit >= execution_layers_)
             throw std::out_of_range("loop layer visit is out of range");
-        if (visit < end_) return visit;
-        if (visit < end_ + extra_) return first_ + (visit - first_) % (end_ - first_);
+        if (visit < end_)
+            return visit;
+        if (visit < end_ + extra_)
+            return first_ + (visit - first_) % (end_ - first_);
         return visit - extra_;
     }
 
@@ -58,7 +59,7 @@ public:
         return numbering_ == LoopLayerNumbering::execution && visit >= end_ + extra_ ? visit : physical;
     }
 
-private:
+  private:
     int64_t first_, end_, extra_, execution_layers_, weight_layers_;
     LoopLayerNumbering numbering_;
 };

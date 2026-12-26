@@ -16,20 +16,20 @@ namespace tyloi::cuda {
 // outside captures and replays that wait for CPU expert loading.
 class HostRegistrationBlock {
     std::shared_ptr<void> state_;
-public:
+
+  public:
     HostRegistrationBlock();
 };
 std::unique_lock<std::mutex> try_host_registration();
 struct GraphRetirement {
-    void* owner=nullptr;
-    void (*dispose)(void*) noexcept=nullptr;
-    GraphRetirement* next=nullptr;
+    void* owner = nullptr;
+    void (*dispose)(void*) noexcept = nullptr;
+    GraphRetirement* next = nullptr;
 };
 // Retire without allocating when a replay evicts cached resources.
-void retire_graph_resource(GraphRetirement*)noexcept;
+void retire_graph_resource(GraphRetirement*) noexcept;
 
-template<class T, class... Args>
-std::shared_ptr<T> make_graph_resource(Args&&... args) {
+template <class T, class... Args> std::shared_ptr<T> make_graph_resource(Args&&... args) {
     struct Owner {
         T value;
         GraphRetirement retirement;
@@ -42,7 +42,7 @@ std::shared_ptr<T> make_graph_resource(Args&&... args) {
 }
 
 class CapturedGraph {
-public:
+  public:
     ~CapturedGraph();
     CapturedGraph(CapturedGraph&&) noexcept;
     CapturedGraph& operator=(CapturedGraph&&) noexcept;
@@ -52,9 +52,10 @@ public:
     bool wait_ms(int timeout_ms) const;
     std::size_t nodes() const;
     bool valid() const;
-    void set_kernel_rows(cudaGraphNode_t node,unsigned rows)const;
+    void set_kernel_rows(cudaGraphNode_t node, unsigned rows) const;
     void set_wait_event(cudaGraphNode_t node, const Event& event) const;
-private:
+
+  private:
     friend class GraphRegistry;
     CapturedGraph(void* stream, const std::vector<StreamHandle>& participants);
     void finish();
@@ -64,7 +65,7 @@ private:
 };
 
 class GraphRegistry {
-public:
+  public:
     explicit GraphRegistry(void* stream) : stream_(stream) {}
     /** Retain the streams participating in each shared-pool capture. */
     void participants(std::vector<StreamHandle> streams) { participants_ = std::move(streams); }
@@ -80,10 +81,11 @@ public:
     void end(std::uint64_t identity, int tokens);
     // Host barriers may delimit an empty device segment.
     void end_segment(std::uint64_t identity, int tokens);
-private:
+
+  private:
     void* stream_;
     std::vector<StreamHandle> participants_;
     std::map<std::pair<std::uint64_t, int>, CapturedGraph> graphs_;
     std::size_t captures_ = 0;
 };
-}
+} // namespace tyloi::cuda

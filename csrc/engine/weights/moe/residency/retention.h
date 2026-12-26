@@ -16,16 +16,15 @@ namespace tyloi::weights {
 // A prefill miss can fill space already available to experts. Any eviction
 // needed for prefill is decided by the shared workspace budget beforehand.
 class PrefillExpertResidency {
-public:
-    explicit PrefillExpertResidency(bool enabled = true) noexcept
-        : previous_(active_) { active_ = enabled; }
+  public:
+    explicit PrefillExpertResidency(bool enabled = true) noexcept : previous_(active_) { active_ = enabled; }
     ~PrefillExpertResidency() { active_ = previous_; }
     PrefillExpertResidency(const PrefillExpertResidency&) = delete;
     PrefillExpertResidency& operator=(const PrefillExpertResidency&) = delete;
 
     static bool active() noexcept { return active_; }
 
-private:
+  private:
     bool previous_;
     inline static thread_local bool active_ = false;
 };
@@ -41,16 +40,17 @@ struct ExpertRetention {
 // Source IDs are assigned by the cache. Each projection of a routed expert
 // refers to the same retention decision.
 class ExpertRetentionIndex {
-public:
-    struct ImageLocation { std::size_t expert, role; };
-    template<class Sources>
-    void reserve(const Sources& sources) {
+  public:
+    struct ImageLocation {
+        std::size_t expert, role;
+    };
+    template <class Sources> void reserve(const Sources& sources) {
         const auto last = *std::ranges::max_element(sources);
-        if (last >= ranges_.size()) ranges_.resize(static_cast<std::size_t>(last) + 1);
+        if (last >= ranges_.size())
+            ranges_.resize(static_cast<std::size_t>(last) + 1);
     }
 
-    template<class Sources>
-    void bind(const Sources& sources, std::size_t first, std::size_t count) noexcept {
+    template <class Sources> void bind(const Sources& sources, std::size_t first, std::size_t count) noexcept {
         std::size_t role = 0;
         for (auto it = sources.begin(); it != sources.end(); ++it)
             if (*it && std::find(sources.begin(), it, *it) == it) {
@@ -61,7 +61,8 @@ public:
 
     std::optional<ImageLocation> find(std::uint64_t image) const noexcept {
         const auto source = image >> 32;
-        if (source >= ranges_.size()) return std::nullopt;
+        if (source >= ranges_.size())
+            return std::nullopt;
         const auto& range = ranges_[source];
         const auto expert = std::uint32_t(image);
         return expert < range.count ? std::optional{ImageLocation{range.first + expert, range.role}} : std::nullopt;
@@ -72,53 +73,66 @@ public:
         return index && experts[index->expert].retained;
     }
 
-private:
-    struct Range { std::size_t first = 0, count = 0, role = 0; };
+  private:
+    struct Range {
+        std::size_t first = 0, count = 0, role = 0;
+    };
     std::vector<Range> ranges_;
 };
 
 // Items belong to one budget and have finite heat. Only retained flags change.
 inline void select_expert_retention(std::span<ExpertRetention> items, std::size_t budget, bool rebuild) {
     const auto hotter = [](const ExpertRetention* a, const ExpertRetention* b) {
-        return a->heat != b->heat ? a->heat > b->heat :
-            std::tie(a->key, a->device) < std::tie(b->key, b->device);
+        return a->heat != b->heat ? a->heat > b->heat : std::tie(a->key, a->device) < std::tie(b->key, b->device);
     };
     std::size_t used = 0, candidate_count = 0, victim_count = 0, minimum_bytes = SIZE_MAX;
     const ExpertRetention* hottest = nullptr;
     const ExpertRetention* coldest = nullptr;
     for (auto& item : items) {
         // A route may be observed while every role is fixed outside VRAM.
-        if (!item.bytes) { item.retained = false; continue; }
+        if (!item.bytes) {
+            item.retained = false;
+            continue;
+        }
         if (item.retained) {
-            if (item.bytes > budget - used) rebuild = true;
-            else used += item.bytes;
+            if (item.bytes > budget - used)
+                rebuild = true;
+            else
+                used += item.bytes;
             ++victim_count;
-            if (!coldest || item.heat < coldest->heat) coldest = &item;
+            if (!coldest || item.heat < coldest->heat)
+                coldest = &item;
         } else if (item.heat >= engine::expert_min_admission_heat) {
             ++candidate_count;
             minimum_bytes = std::min(minimum_bytes, item.bytes);
-            if (!hottest || item.heat > hottest->heat) hottest = &item;
+            if (!hottest || item.heat > hottest->heat)
+                hottest = &item;
         }
     }
 
     // A stable placement needs no sorted candidate or victim storage. With
     // nonnegative heat, every larger eviction costs at least the coldest one.
-    if (!rebuild && (!hottest || (budget - used < minimum_bytes &&
-            (!coldest || (coldest->heat >= 0 &&
-                hottest->heat < coldest->heat + engine::expert_replacement_margin))))) return;
+    if (!rebuild &&
+        (!hottest ||
+         (budget - used < minimum_bytes &&
+          (!coldest || (coldest->heat >= 0 && hottest->heat < coldest->heat + engine::expert_replacement_margin)))))
+        return;
 
     std::vector<ExpertRetention*> candidates, victims;
     if (rebuild) {
         candidates.reserve(items.size());
         for (auto& item : items) {
-            if (item.bytes && item.heat >= engine::expert_replacement_margin) candidates.push_back(&item);
-            else item.retained = false;
+            if (item.bytes && item.heat >= engine::expert_replacement_margin)
+                candidates.push_back(&item);
+            else
+                item.retained = false;
         }
         std::stable_sort(candidates.begin(), candidates.end(), hotter);
         used = 0;
         for (auto* item : candidates) {
             item->retained = item->bytes <= budget - used;
-            if (item->retained) used += item->bytes;
+            if (item->retained)
+                used += item->bytes;
         }
         return;
     }
@@ -126,21 +140,28 @@ inline void select_expert_retention(std::span<ExpertRetention> items, std::size_
     candidates.reserve(candidate_count);
     victims.reserve(victim_count);
     for (auto& item : items) {
-        if (!item.bytes) continue;
-        if (item.retained) victims.push_back(&item);
-        else if (item.heat >= engine::expert_min_admission_heat) candidates.push_back(&item);
+        if (!item.bytes)
+            continue;
+        if (item.retained)
+            victims.push_back(&item);
+        else if (item.heat >= engine::expert_min_admission_heat)
+            candidates.push_back(&item);
     }
 
     // Extract candidates only as needed. Index order preserves stable ties.
     const auto cooler = [&](const auto* a, const auto* b) {
-        if (hotter(a, b)) return false;
-        if (hotter(b, a)) return true;
+        if (hotter(a, b))
+            return false;
+        if (hotter(b, a))
+            return true;
         return a > b;
     };
     std::make_heap(candidates.begin(), candidates.end(), cooler);
     const auto warmer = [&](const auto* a, const auto* b) {
-        if (hotter(a, b)) return true;
-        if (hotter(b, a)) return false;
+        if (hotter(a, b))
+            return true;
+        if (hotter(b, a))
+            return false;
         return a > b;
     };
     std::make_heap(victims.begin(), victims.end(), warmer);
@@ -152,8 +173,10 @@ inline void select_expert_retention(std::span<ExpertRetention> items, std::size_
         const auto* coldest = first < ordered.size() ? ordered[first] : victims.empty() ? nullptr : victims.front();
         // If every remaining candidate needs a victim and cannot pay even
         // the coldest nonnegative heat, later candidates cannot be admitted.
-        if (budget - used < minimum_bytes && (!coldest || (coldest->heat >= 0 &&
-                candidates.front()->heat < coldest->heat + engine::expert_replacement_margin))) break;
+        if (budget - used < minimum_bytes &&
+            (!coldest ||
+             (coldest->heat >= 0 && candidates.front()->heat < coldest->heat + engine::expert_replacement_margin)))
+            break;
         std::pop_heap(candidates.begin(), candidates.end(), cooler);
         auto* candidate = candidates.back();
         candidates.pop_back();
@@ -161,7 +184,8 @@ inline void select_expert_retention(std::span<ExpertRetention> items, std::size_
         float heat = 0;
         while (available < candidate->bytes) {
             if (end == ordered.size()) {
-                if (victims.empty()) break;
+                if (victims.empty())
+                    break;
                 std::pop_heap(victims.begin(), victims.end(), warmer);
                 ordered.push_back(victims.back());
                 victims.pop_back();
@@ -170,7 +194,8 @@ inline void select_expert_retention(std::span<ExpertRetention> items, std::size_
             heat += victim->heat;
             available += victim->bytes;
         }
-        if (available < candidate->bytes || candidate->heat < heat + engine::expert_replacement_margin) continue;
+        if (available < candidate->bytes || candidate->heat < heat + engine::expert_replacement_margin)
+            continue;
         while (first < end) {
             ordered[first]->retained = false;
             used -= ordered[first++]->bytes;

@@ -12,7 +12,7 @@
 namespace tyloi::cuda {
 
 class Collectives {
-public:
+  public:
     using Stream = decltype(mfq_get_stream_from_pool(false));
     Collectives() = default;
     ~Collectives();
@@ -26,12 +26,11 @@ public:
     bool enabled() const noexcept { return collectives_enabled_; }
     const std::vector<Stream>& streams() const noexcept { return streams_; }
 
-    ::tyloi::DenseTensor copy(::tyloi::DenseTensor value, int device,
-                                    ::tyloi::DenseTensor reusable = {});
-    ::tyloi::DenseTensor sum(std::vector<::tyloi::DenseTensor> outputs,
-                                  int primary, bool reduce_to_primary, bool allow_fp16);
+    ::tyloi::DenseTensor copy(::tyloi::DenseTensor value, int device, ::tyloi::DenseTensor reusable = {});
+    ::tyloi::DenseTensor sum(std::vector<::tyloi::DenseTensor> outputs, int primary, bool reduce_to_primary,
+                             bool allow_fp16);
 
-private:
+  private:
     std::vector<int> devices_;
     std::vector<Stream> streams_;
     std::vector<cudaEvent_t> ready_, completed_;

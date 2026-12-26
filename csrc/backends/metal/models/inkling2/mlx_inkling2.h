@@ -38,26 +38,24 @@ struct MlxInkling2TextSessionState {
 };
 
 class MlxInkling2Model {
-public:
+  public:
     using Cache = MlxInkling2Cache;
     using TextSessionState = MlxInkling2TextSessionState;
     static MlxInkling2Model load(const MfqContainer& model, int context);
 
     mlx::core::array forward(const mlx::core::array& tokens, MlxInkling2Cache& cache,
-        bool last_logit_only = false) const;
-    TextSessionState capture(const Cache& state, const std::vector<std::int64_t>& tokens,
-        bool detached) const;
+                             bool last_logit_only = false) const;
+    TextSessionState capture(const Cache& state, const std::vector<std::int64_t>& tokens, bool detached) const;
     Cache restore(const TextSessionState& state) const;
     int context() const noexcept;
     int vocabulary() const noexcept;
 
-private:
+  private:
     struct Weights;
-    explicit MlxInkling2Model(std::shared_ptr<const Weights> weights)
-        : weights_(std::move(weights)) {}
+    explicit MlxInkling2Model(std::shared_ptr<const Weights> weights) : weights_(std::move(weights)) {}
     std::shared_ptr<const Weights> weights_;
 };
 
 using MlxInkling2Runtime = MlxTextBackboneRuntime<MlxInkling2Model>;
 
-}  // namespace tyloi::metal
+} // namespace tyloi::metal

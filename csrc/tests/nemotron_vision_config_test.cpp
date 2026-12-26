@@ -41,7 +41,8 @@ std::string released_config() {
 }
 
 void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
 // Replace one substring, so every rejection case only changes one fact.
@@ -71,44 +72,32 @@ int main() {
         require(config.intermediate_size == 5120, "MLP ratio was not applied");
         require(config.patch_size == 16 && config.patch_width() == 768, "patch geometry mismatch");
         require(config.position_side() == 128, "cropped-position side mismatch");
-        require(config.num_cls_tokens == 3 && config.num_registers == 7 &&
-                    config.summary_tokens() == 10,
+        require(config.num_cls_tokens == 3 && config.num_registers == 7 && config.summary_tokens() == 10,
                 "cls/register geometry mismatch");
-        require(config.downsample_factor == 2 && config.shuffle_width() == 5120,
-                "pixel shuffle geometry mismatch");
+        require(config.downsample_factor == 2 && config.shuffle_width() == 5120, "pixel shuffle geometry mismatch");
         require(config.projector_intermediate_size == 20480 && config.text_hidden_size == 4096,
                 "projector geometry mismatch");
         require(config.image_token_id == 18, "image placeholder id mismatch");
-        require(config.layer_norm_eps == 1e-6 && config.projector_norm_eps == 1e-5,
-                "normalization epsilon mismatch");
+        require(config.layer_norm_eps == 1e-6 && config.projector_norm_eps == 1e-5, "normalization epsilon mismatch");
 
         // Every variant that would silently change the numbers is refused.
-        require_rejected(with(released_config(), "\"ps_version\": \"v2\"",
-                              "\"ps_version\": \"v1\""),
+        require_rejected(with(released_config(), "\"ps_version\": \"v2\"", "\"ps_version\": \"v1\""),
                          "ps_version v1 was accepted");
-        require_rejected(with(released_config(), "\"hidden_act\": \"gelu\"",
-                              "\"hidden_act\": \"gelu_pytorch_tanh\""),
+        require_rejected(with(released_config(), "\"hidden_act\": \"gelu\"", "\"hidden_act\": \"gelu_pytorch_tanh\""),
                          "a tanh GELU tower was accepted");
-        require_rejected(with(released_config(), "\"qkv_bias\": true",
-                              "\"qkv_bias\": false"),
+        require_rejected(with(released_config(), "\"qkv_bias\": true", "\"qkv_bias\": false"),
                          "an unbiased qkv tower was accepted");
-        require_rejected(with(released_config(), "\"use_swiglu_ffn\": false",
-                              "\"use_swiglu_ffn\": true"),
+        require_rejected(with(released_config(), "\"use_swiglu_ffn\": false", "\"use_swiglu_ffn\": true"),
                          "a SwiGLU tower was accepted");
-        require_rejected(with(released_config(), "\"layerscale_value\": 1.0",
-                              "\"layerscale_value\": 0.1"),
+        require_rejected(with(released_config(), "\"layerscale_value\": 1.0", "\"layerscale_value\": 0.1"),
                          "a LayerScale tower was accepted without its weights");
-        require_rejected(with(released_config(), "\"downsample_ratio\": 0.5",
-                              "\"downsample_ratio\": 0.25"),
+        require_rejected(with(released_config(), "\"downsample_ratio\": 0.5", "\"downsample_ratio\": 0.25"),
                          "a non-2x pixel shuffle was accepted");
-        require_rejected(with(released_config(), "\"vit_hidden_size\": 1280",
-                              "\"vit_hidden_size\": 1152"),
+        require_rejected(with(released_config(), "\"vit_hidden_size\": 1280", "\"vit_hidden_size\": 1152"),
                          "a disagreeing vit_hidden_size was accepted");
-        require_rejected(with(released_config(), "\"model_type\": \"radio\"",
-                              "\"model_type\": \"vit\""),
+        require_rejected(with(released_config(), "\"model_type\": \"radio\"", "\"model_type\": \"vit\""),
                          "a non-RADIO tower was accepted");
-        require_rejected(with(released_config(), "\"max_img_size\": 2048",
-                              "\"max_img_size\": 2050"),
+        require_rejected(with(released_config(), "\"max_img_size\": 2048", "\"max_img_size\": 2050"),
                          "a partial cropped-position row was accepted");
         require_rejected("{not json", "malformed config was accepted");
 

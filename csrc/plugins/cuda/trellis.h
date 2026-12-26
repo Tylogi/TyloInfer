@@ -12,10 +12,10 @@ struct TrellisProjectionView {
     const void* relative;
     const float* bias;
     int rows;
-    int stored_columns;  // Encoded width; RTRELL06 retains a short final ring.
-    int input_columns;   // Logical input width; padding is masked in the kernel.
+    int stored_columns; // Encoded width; RTRELL06 retains a short final ring.
+    int input_columns;  // Logical input width; padding is masked in the kernel.
     int gslog;
-    int columns;         // 0: subgroup selectors; 1: FP16 input-column scales.
+    int columns;           // 0: subgroup selectors; 1: FP16 input-column scales.
     int column_offset = 0; // Sparse embedding phase in an intact encoded ring.
 };
 
@@ -24,7 +24,7 @@ struct TrellisProjectionView {
 // output_offset and strides count elements. Views may have different row
 // precisions, scale modes, subgroup sizes and output lengths. Callers validate
 // the plan and keep its weights alive; no per-matrix precision is involved.
-inline constexpr int TRELLIS_GROUP_ROWS=4;
+inline constexpr int TRELLIS_GROUP_ROWS = 4;
 struct TrellisProjectionJob {
     TrellisProjectionView weight;
     int64_t output_offset;
@@ -40,8 +40,8 @@ struct TrellisProjectionJob {
 // SwiGLU views have identical dimensions. All referenced storage stays alive
 // until execution completes. This plan never changes weight storage/layout.
 struct TrellisIndexedProjectionJob {
-    TrellisProjectionView weight,second;
-    int64_t input_offsets[4],output_offsets[4];
+    TrellisProjectionView weight, second;
+    int64_t input_offsets[4], output_offsets[4];
     int count;
 };
 
@@ -49,24 +49,24 @@ struct TrellisIndexedProjectionJob {
 // the unused SwiGLU view keeps this plan as small as the four-row pair plan.
 struct TrellisIndexedWideProjectionJob {
     TrellisProjectionView weight;
-    int64_t input_offsets[8],output_offsets[8];
+    int64_t input_offsets[8], output_offsets[8];
     int count;
 };
 
-static_assert(sizeof(TrellisProjectionView)==64 && alignof(TrellisProjectionView)==8);
-static_assert(offsetof(TrellisProjectionView,words)==0 && offsetof(TrellisProjectionView,descriptors)==8 &&
-    offsetof(TrellisProjectionView,scales)==16 && offsetof(TrellisProjectionView,relative)==24 &&
-    offsetof(TrellisProjectionView,bias)==32 && offsetof(TrellisProjectionView,rows)==40 &&
-    offsetof(TrellisProjectionView,stored_columns)==44 && offsetof(TrellisProjectionView,input_columns)==48 &&
-    offsetof(TrellisProjectionView,gslog)==52 && offsetof(TrellisProjectionView,columns)==56 &&
-    offsetof(TrellisProjectionView,column_offset)==60);
-static_assert(sizeof(TrellisIndexedWideProjectionJob)==200 && alignof(TrellisIndexedWideProjectionJob)==8);
-static_assert(offsetof(TrellisIndexedWideProjectionJob,weight)==0 &&
-    offsetof(TrellisIndexedWideProjectionJob,input_offsets)==64 &&
-    offsetof(TrellisIndexedWideProjectionJob,output_offsets)==128 &&
-    offsetof(TrellisIndexedWideProjectionJob,count)==192);
-static_assert(sizeof(TrellisIndexedProjectionJob)==200 && alignof(TrellisIndexedProjectionJob)==8);
-static_assert(offsetof(TrellisIndexedProjectionJob,second)==64 &&
-    offsetof(TrellisIndexedProjectionJob,input_offsets)==128 &&
-    offsetof(TrellisIndexedProjectionJob,output_offsets)==160 &&
-    offsetof(TrellisIndexedProjectionJob,count)==192);
+static_assert(sizeof(TrellisProjectionView) == 64 && alignof(TrellisProjectionView) == 8);
+static_assert(offsetof(TrellisProjectionView, words) == 0 && offsetof(TrellisProjectionView, descriptors) == 8 &&
+              offsetof(TrellisProjectionView, scales) == 16 && offsetof(TrellisProjectionView, relative) == 24 &&
+              offsetof(TrellisProjectionView, bias) == 32 && offsetof(TrellisProjectionView, rows) == 40 &&
+              offsetof(TrellisProjectionView, stored_columns) == 44 &&
+              offsetof(TrellisProjectionView, input_columns) == 48 && offsetof(TrellisProjectionView, gslog) == 52 &&
+              offsetof(TrellisProjectionView, columns) == 56 && offsetof(TrellisProjectionView, column_offset) == 60);
+static_assert(sizeof(TrellisIndexedWideProjectionJob) == 200 && alignof(TrellisIndexedWideProjectionJob) == 8);
+static_assert(offsetof(TrellisIndexedWideProjectionJob, weight) == 0 &&
+              offsetof(TrellisIndexedWideProjectionJob, input_offsets) == 64 &&
+              offsetof(TrellisIndexedWideProjectionJob, output_offsets) == 128 &&
+              offsetof(TrellisIndexedWideProjectionJob, count) == 192);
+static_assert(sizeof(TrellisIndexedProjectionJob) == 200 && alignof(TrellisIndexedProjectionJob) == 8);
+static_assert(offsetof(TrellisIndexedProjectionJob, second) == 64 &&
+              offsetof(TrellisIndexedProjectionJob, input_offsets) == 128 &&
+              offsetof(TrellisIndexedProjectionJob, output_offsets) == 160 &&
+              offsetof(TrellisIndexedProjectionJob, count) == 192);

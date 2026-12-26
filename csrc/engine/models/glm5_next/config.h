@@ -36,19 +36,19 @@ struct Config {
     }
     static Config from_json(std::string_view payload);
 
-    static Config parse(const nlohmann::json &outer) {
-        const auto &text = outer.contains("text_config") ? outer.at("text_config") : outer;
+    static Config parse(const nlohmann::json& outer) {
+        const auto& text = outer.contains("text_config") ? outer.at("text_config") : outer;
         const auto outer_type = outer.value("model_type", std::string{});
         if ((outer_type != "glm5_next" && outer_type != "glm5_next_text") ||
             text.value("model_type", outer_type) != "glm5_next_text")
             throw std::runtime_error("expected glm5_next/glm5_next_text config");
-        const auto positive = [](const nlohmann::json &j, const char *key) {
-            const auto &v = j.at(key);
+        const auto positive = [](const nlohmann::json& j, const char* key) {
+            const auto& v = j.at(key);
             if (!v.is_number_integer() || v.get<int64_t>() <= 0)
                 throw std::runtime_error(std::string("invalid GLM positive integer: ") + key);
             return v.get<int64_t>();
         };
-        const auto finite = [](const nlohmann::json &j, const char *key, double def) {
+        const auto finite = [](const nlohmann::json& j, const char* key, double def) {
             const double value = j.value(key, def);
             if (!std::isfinite(value))
                 throw std::runtime_error(std::string("nonfinite GLM config: ") + key);
@@ -81,16 +81,14 @@ struct Config {
                 (indexers[i] != "full" && indexers[i] != "shared"))
                 throw std::runtime_error("unknown GLM MLP/indexer layer type");
         }
-        const auto &linear = text.at("linear_attn_config");
+        const auto& linear = text.at("linear_attn_config");
         if (linear.at("kda_layers").get<std::set<int64_t>>() != kda ||
             linear.at("full_attn_layers").get<std::set<int64_t>>() != full)
             throw std::runtime_error("GLM KDA/sparse layer schedules disagree");
-        if (!text.value("mhc", false) || !text.value("mla_use_nope", false) ||
-            text.value("qk_rope_head_dim", 0) != 0 ||
-            text.value("hidden_act", std::string("silu")) != "silu" ||
-            text.value("attention_bias", false) ||
-            text.value("scoring_func", std::string("sigmoid")) != "sigmoid" ||
-            text.value("n_group", 1) != 1 || text.value("topk_group", 1) != 1)
+        if (!text.value("mhc", false) || !text.value("mla_use_nope", false) || text.value("qk_rope_head_dim", 0) != 0 ||
+            text.value("hidden_act", std::string("silu")) != "silu" || text.value("attention_bias", false) ||
+            text.value("scoring_func", std::string("sigmoid")) != "sigmoid" || text.value("n_group", 1) != 1 ||
+            text.value("topk_group", 1) != 1)
             throw std::runtime_error("unsupported GLM mHC/NoPE/activation/router semantics");
         c.streams = positive(text, "hc_mult");
         c.sinkhorn = positive(text, "hc_sinkhorn_iters");
@@ -116,8 +114,7 @@ struct Config {
         c.shared_experts = positive(text, "n_shared_experts");
         c.predictor_layers = text.value("num_nextn_predict_layers", int64_t(0));
         if (c.topk > std::min<int64_t>(16, c.experts) || c.experts > 4096 || c.predictor_layers < 0)
-            throw std::runtime_error(
-                "GLM expert/predictor counts exceed published routing contract");
+            throw std::runtime_error("GLM expert/predictor counts exceed published routing contract");
         c.eps = finite(text, "rms_norm_eps", 1e-5);
         c.hc_eps = finite(text, "hc_eps", 1e-6);
         c.lower_bound = finite(linear, "gate_lower_bound", -5.0);

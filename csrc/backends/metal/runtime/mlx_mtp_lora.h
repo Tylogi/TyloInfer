@@ -14,36 +14,36 @@ struct MlxMtpLoraProjection {
 };
 
 class MlxMtpLoraParameters {
-public:
-    MlxMtpLoraParameters(const std::vector<MlxMtpLoraProjection>& layout,
-        mlx::core::array a, mlx::core::array b, std::shared_ptr<MlxAneMatmul> engine);
+  public:
+    MlxMtpLoraParameters(const std::vector<MlxMtpLoraProjection>& layout, mlx::core::array a, mlx::core::array b,
+                         std::shared_ptr<MlxAneMatmul> engine);
     mlx::core::array linear(const mlx::core::array&, const mlx::core::array&) const;
     mlx::core::array delta(const std::string&, const mlx::core::array&) const;
     mlx::core::Stream cpu() const;
-private:
+
+  private:
     const std::vector<MlxMtpLoraProjection>& layout_;
     mlx::core::array a_, b_;
     std::shared_ptr<MlxAneMatmul> engine_;
 };
 
-using MlxMtpLoraGraph = std::function<mlx::core::array(
-    const MlxMtpLoraParameters&, const std::vector<mlx::core::array>&)>;
+using MlxMtpLoraGraph =
+    std::function<mlx::core::array(const MlxMtpLoraParameters&, const std::vector<mlx::core::array>&)>;
 
 class MlxMtpLora {
-public:
-    MlxMtpLora(std::vector<MlxMtpLoraProjection> layout, mlx::core::array frozen_head,
-        std::string fingerprint, std::filesystem::path directory,
-        std::size_t hot_bytes, std::size_t disk_bytes, int rank = 16, int routes = 10);
+  public:
+    MlxMtpLora(std::vector<MlxMtpLoraProjection> layout, mlx::core::array frozen_head, std::string fingerprint,
+               std::filesystem::path directory, std::size_t hot_bytes, std::size_t disk_bytes, int rank = 16,
+               int routes = 10);
     static MlxMtpLora* current() noexcept;
     void begin(const std::string& session);
     void end();
     void begin_round();
     bool collecting() const noexcept { return collect_; }
-    mlx::core::array apply(const std::string& projection, const mlx::core::array& input,
-        const mlx::core::array& base);
+    mlx::core::array apply(const std::string& projection, const mlx::core::array& input, const mlx::core::array& base);
     bool active() const noexcept { return state_ && state_->version > 0; }
-    mlx::core::array routed_apply(const std::string& role, const mlx::core::array& input,
-        const mlx::core::array& base, const mlx::core::array& ids);
+    mlx::core::array routed_apply(const std::string& role, const mlx::core::array& input, const mlx::core::array& base,
+                                  const mlx::core::array& ids);
     void prepare_linear(const mlx::core::array& weight);
     void prepare_attention(int dimension, int keys);
     void capture(std::vector<mlx::core::array> constants, MlxMtpLoraGraph);
@@ -55,7 +55,8 @@ public:
     std::size_t trim(std::size_t bytes);
     std::size_t bytes() const;
     std::vector<std::pair<std::string, double>> metrics() const;
-private:
+
+  private:
     friend class MlxMtpLoraScope;
     struct Example;
     MtpLoraUpdate train(const MtpLoraState&, const MtpLoraBatch&);
@@ -76,10 +77,11 @@ private:
 };
 
 class MlxMtpLoraScope {
-public:
+  public:
     explicit MlxMtpLoraScope(MlxMtpLora*);
     ~MlxMtpLoraScope();
-private:
+
+  private:
     MlxMtpLora* previous_;
 };
 

@@ -13,7 +13,7 @@
 namespace tyloi::metal {
 
 class MlxKernelPreparation {
-public:
+  public:
     MlxKernelPreparation(int context, int chunk_size);
     ~MlxKernelPreparation();
     MlxKernelPreparation(const MlxKernelPreparation&) = delete;
@@ -39,7 +39,7 @@ public:
     std::size_t size() const noexcept { return jobs_.size() + compiled_jobs_.size(); }
     const std::unordered_set<std::string>& unsupported() const noexcept { return unsupported_; }
 
-private:
+  private:
     static thread_local MlxKernelPreparation* active_;
     MlxKernelPreparation* previous_;
     bool collecting_ = false;

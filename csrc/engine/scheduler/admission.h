@@ -5,11 +5,10 @@
 namespace tyloi::engine {
 
 class AdmissionError final : public ResourceExhausted {
-public:
+  public:
     enum class Reason { busy, too_large };
 
-    AdmissionError(Reason reason, const char* message)
-        : ResourceExhausted(message), reason(reason) {}
+    AdmissionError(Reason reason, const char* message) : ResourceExhausted(message), reason(reason) {}
 
     const Reason reason;
 };

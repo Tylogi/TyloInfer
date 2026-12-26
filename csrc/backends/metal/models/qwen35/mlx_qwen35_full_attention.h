@@ -14,42 +14,24 @@ namespace tyloi::metal {
 // Dense or packed Qwen-style SwiGLU feed-forward network:
 // down(silu(gate(x)) * up(x)).
 class MlxQwen35DenseSwiGlu {
-public:
-    static MlxQwen35DenseSwiGlu load(
-        const MfqContainer& model,
-        const Qwen35ResolvedLayerNames& names,
-        MlxLinear::GgufAccess gguf_access = MlxLinear::GgufAccess::general);
+  public:
+    static MlxQwen35DenseSwiGlu load(const MfqContainer& model, const Qwen35ResolvedLayerNames& names,
+                                     MlxLinear::GgufAccess gguf_access = MlxLinear::GgufAccess::general);
 
-    MlxQwen35DenseSwiGlu(
-        MlxLinear gate,
-        MlxLinear up,
-        MlxLinear down,
-        std::shared_ptr<MlxQwen35DenseSwiGlu>
-            important_neurons = nullptr);
+    MlxQwen35DenseSwiGlu(MlxLinear gate, MlxLinear up, MlxLinear down,
+                         std::shared_ptr<MlxQwen35DenseSwiGlu> important_neurons = nullptr);
 
-    mlx::core::array operator()(
-        const mlx::core::array& input) const;
+    mlx::core::array operator()(const mlx::core::array& input) const;
 
-    mlx::core::array forward_normalized(
-        const mlx::core::array& input,
-        const MlxRmsNorm& norm) const;
+    mlx::core::array forward_normalized(const mlx::core::array& input, const MlxRmsNorm& norm) const;
 
-    int input_size() const noexcept {
-        return input_size_;
-    }
-    int intermediate_size() const noexcept {
-        return intermediate_size_;
-    }
-    int output_size() const noexcept {
-        return output_size_;
-    }
-    bool uses_grouped_gate_up() const noexcept {
-        return gate_up_.grouped_projection_count() == 2;
-    }
+    int input_size() const noexcept { return input_size_; }
+    int intermediate_size() const noexcept { return intermediate_size_; }
+    int output_size() const noexcept { return output_size_; }
+    bool uses_grouped_gate_up() const noexcept { return gate_up_.grouped_projection_count() == 2; }
 
-private:
-    mlx::core::array forward_branch(
-        const mlx::core::array& input) const;
+  private:
+    mlx::core::array forward_branch(const mlx::core::array& input) const;
 
     MlxLinear gate_;
     MlxLinear up_;
@@ -68,71 +50,43 @@ private:
 // RoPE coordinates. Ordinary text prefill/decode uses the contiguous-offset
 // overload; three-axis Qwen mRoPE uses the explicit-position overload.
 class MlxQwen35FullAttentionBlock {
-public:
-    static MlxQwen35FullAttentionBlock load(
-        const MfqContainer& model,
-        const Config& config,
-        const Qwen35TensorNames& names,
-        std::size_t layer_index,
-        MlxLinear::GgufAccess gguf_access = MlxLinear::GgufAccess::general);
+  public:
+    static MlxQwen35FullAttentionBlock load(const MfqContainer& model, const Config& config,
+                                            const Qwen35TensorNames& names, std::size_t layer_index,
+                                            MlxLinear::GgufAccess gguf_access = MlxLinear::GgufAccess::general);
 
-    MlxQwen35FullAttentionBlock(
-        Config config,
-        MlxRmsNorm attention_norm,
-        MlxLinear query,
-        MlxLinear key,
-        MlxLinear value,
-        MlxLinear output,
-        std::optional<MlxRmsNorm> query_norm,
-        std::optional<MlxRmsNorm> key_norm,
-        MlxRmsNorm ffn_norm,
-        MlxQwen35DenseSwiGlu ffn);
+    MlxQwen35FullAttentionBlock(Config config, MlxRmsNorm attention_norm, MlxLinear query, MlxLinear key,
+                                MlxLinear value, MlxLinear output, std::optional<MlxRmsNorm> query_norm,
+                                std::optional<MlxRmsNorm> key_norm, MlxRmsNorm ffn_norm, MlxQwen35DenseSwiGlu ffn);
 
     // Uses offset zero without a cache, or the current append position with
     // a cache. Call reset_cache() explicitly when the batch size changes.
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, bool use_cache);
 
     // Explicit contiguous position range [position_offset,
     // position_offset + tokens). Cached calls must append exactly at the
     // current cache position.
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        int position_offset,
-        bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, int position_offset, bool use_cache);
 
     // Explicit [tokens], [1,tokens], or [3,tokens] RoPE coordinates. The
     // cache remains append-only and uses its current token position.
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        const mlx::core::array& positions,
-        bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, const mlx::core::array& positions, bool use_cache);
 
     // Explicit RoPE coordinates plus the expected append-only cache
     // position. Cached calls must append exactly at position_offset.
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        const mlx::core::array& positions,
-        int position_offset,
-        bool use_cache);
+    mlx::core::array forward(const mlx::core::array& input, const mlx::core::array& positions, int position_offset,
+                             bool use_cache);
     mlx::core::array forward_decision(const mlx::core::array& input, int state_tokens);
 
-    mlx::core::array operator()(
-        const mlx::core::array& input,
-        bool use_cache) {
-        return forward(input, use_cache);
-    }
+    mlx::core::array operator()(const mlx::core::array& input, bool use_cache) { return forward(input, use_cache); }
 
-    mlx::core::array forward_attention(const mlx::core::array& input,
-        const mlx::core::array* positions, int position_offset, bool use_cache, int state_tokens = 0);
+    mlx::core::array forward_attention(const mlx::core::array& input, const mlx::core::array* positions,
+                                       int position_offset, bool use_cache, int state_tokens = 0);
     mlx::core::array forward_feed_forward(const mlx::core::array& input) const {
         return ffn_.forward_normalized(input, ffn_norm_);
     }
 
-    void reset_cache(
-        int batch,
-        int initial_capacity = 16);
+    void reset_cache(int batch, int initial_capacity = 16);
     void materialize_cache();
     void clear_cache() noexcept;
     MlxKvCacheSnapshot snapshot_cache(bool detached = true) const;
@@ -140,29 +94,16 @@ public:
     void trim_cache(int tokens);
 
     int cache_position() const noexcept;
-    int cache_batch() const noexcept {
-        return cache_batch_;
-    }
+    int cache_batch() const noexcept { return cache_batch_; }
 
-    const Config& config() const noexcept {
-        return config_;
-    }
-    bool uses_grouped_qkv() const noexcept {
-        return qkv_.has_value() &&
-            qkv_->grouped_projection_count() >= 2;
-    }
-    bool uses_grouped_ffn() const noexcept {
-        return ffn_.uses_grouped_gate_up();
-    }
+    const Config& config() const noexcept { return config_; }
+    bool uses_grouped_qkv() const noexcept { return qkv_.has_value() && qkv_->grouped_projection_count() >= 2; }
+    bool uses_grouped_ffn() const noexcept { return ffn_.uses_grouped_gate_up(); }
 
-private:
+  private:
     void validate_components() const;
-    mlx::core::array forward_impl(
-        const mlx::core::array& input,
-        const mlx::core::array* positions,
-        int position_offset,
-        bool use_cache,
-        int state_tokens = 0);
+    mlx::core::array forward_impl(const mlx::core::array& input, const mlx::core::array* positions, int position_offset,
+                                  bool use_cache, int state_tokens = 0);
 
     Config config_;
     MlxYarnScaling yarn_;

@@ -23,18 +23,16 @@ namespace mfq::cuda::qwen35 {
 using Config = mfq::models::qwen35::Config;
 class MtpTargetGraphs;
 
-std::unique_ptr<::Block> load_block(CudaExecutionContext &execution, const mfq::ModelSource &source,
-                                    const Config &config, int layer, const std::string &type,
+std::unique_ptr<::Block> load_block(CudaExecutionContext& execution, const mfq::ModelSource& source,
+                                    const Config& config, int layer, const std::string& type,
                                     std::string_view tensor_root = "model");
 
-bool supports_text_session_state(const std::vector<std::unique_ptr<::Block>> &blocks);
+bool supports_text_session_state(const std::vector<std::unique_ptr<::Block>>& blocks);
 
-TextSessionState capture_text_session_state(const std::vector<std::unique_ptr<::Block>> &blocks,
-                                            const std::vector<std::int64_t> &tokens,
-                                            std::int64_t cache_position);
+TextSessionState capture_text_session_state(const std::vector<std::unique_ptr<::Block>>& blocks,
+                                            const std::vector<std::int64_t>& tokens, std::int64_t cache_position);
 
-void restore_text_session_state(std::vector<std::unique_ptr<::Block>> &blocks,
-                                const TextSessionState &state);
+void restore_text_session_state(std::vector<std::unique_ptr<::Block>>& blocks, const TextSessionState& state);
 
 } // namespace mfq::cuda::qwen35
 
@@ -54,20 +52,19 @@ struct Qwen35Model : CausalResources {
     template <class Backend> using CausalModel = mfq::models::qwen35::CausalLm<Backend>;
     mfq::models::qwen35::Config config;
     std::shared_ptr<Qwen35HiddenCapture> hidden_capture;
-    std::map<std::pair<int,int>, const Block*> loop_weight_sources;
+    std::map<std::pair<int, int>, const Block*> loop_weight_sources;
 
     void adapter_begin_forward(bool capture_raw_hidden);
     void adapter_capture_hidden(const mfq_tensor_backend::Tensor& hidden);
-    mfq_tensor_backend::Tensor adapter_raw_hidden(
-        const mfq_tensor_backend::Tensor& hidden,
-        const mfq_tensor_backend::Tensor& finalized) const;
+    mfq_tensor_backend::Tensor adapter_raw_hidden(const mfq_tensor_backend::Tensor& hidden,
+                                                  const mfq_tensor_backend::Tensor& finalized) const;
 
-    void adapter_validate_components(const mfq::ModelGraph &graph) const;
-    void adapter_configure_rope(RopeCache &rope, mfq_tensor_backend::Device device) const;
+    void adapter_validate_components(const mfq::ModelGraph& graph) const;
+    void adapter_configure_rope(RopeCache& rope, mfq_tensor_backend::Device device) const;
     bool adapter_uses_common_rope() const noexcept;
     bool adapter_supports_dense_cpu_offload() const noexcept;
-    std::unique_ptr<Block> adapter_load_block(const mfq::ModelSource &source, int layer, int device,
-                                              const std::string &type);
+    std::unique_ptr<Block> adapter_load_block(const mfq::ModelSource& source, int layer, int device,
+                                              const std::string& type);
 
     mfq_tensor_backend::Tensor adapter_embed(mfq_tensor_backend::Tensor output) const;
 
@@ -76,10 +73,10 @@ struct Qwen35Model : CausalResources {
 
 template <> struct CudaSessionCodec<Qwen35Model> {
     using Model = CausalLm<Qwen35Model>;
-    static TextSessionStateKind kind(const Model &model);
-    static bool supports_paged(const Model &model);
-    static TextSessionState capture(const Model &model, const std::vector<int64_t> &tokens);
-    static void restore(Model &model, const TextSessionState &state);
+    static TextSessionStateKind kind(const Model& model);
+    static bool supports_paged(const Model& model);
+    static TextSessionState capture(const Model& model, const std::vector<int64_t>& tokens);
+    static void restore(Model& model, const TextSessionState& state);
 };
 
 extern template struct FullAttentionSessionCodec<Qwen35Model>;

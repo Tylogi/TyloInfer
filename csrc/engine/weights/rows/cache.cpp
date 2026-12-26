@@ -26,7 +26,10 @@ struct Image {
     }
     ~Image() {
         const auto size = bytes.capacity();
-        { std::vector<std::byte> released; bytes.swap(released); }
+        {
+            std::vector<std::byte> released;
+            bytes.swap(released);
+        }
 #if TYLOINFER_HAS_CUDA
         cuda::tensor_host_bytes.fetch_sub(size);
 #endif
@@ -58,14 +61,14 @@ struct RowCache::Impl {
 
     std::shared_ptr<const Image> find(std::uint64_t key) {
         const auto found = entries.find(key);
-        if (found == entries.end()) return {};
+        if (found == entries.end())
+            return {};
         lru.splice(lru.begin(), lru, found->second);
         return found->second->second;
     }
 };
 
-RowCache::RowCache(std::optional<std::size_t> maximum_rows)
-    : impl_(std::make_unique<Impl>(maximum_rows)) {}
+RowCache::RowCache(std::optional<std::size_t> maximum_rows) : impl_(std::make_unique<Impl>(maximum_rows)) {}
 RowCache::~RowCache() = default;
 
 std::size_t RowCache::copy(std::uint64_t key, std::byte* out, std::size_t capacity) {
@@ -74,24 +77,30 @@ std::size_t RowCache::copy(std::uint64_t key, std::byte* out, std::size_t capaci
         std::lock_guard lock(impl_->mutex);
         image = impl_->find(key);
     }
-    if (!image) return 0;
+    if (!image)
+        return 0;
     const auto size = image->bytes.size();
-    if (capacity < size || (size && !out)) throw std::invalid_argument("row cache output is too small");
+    if (capacity < size || (size && !out))
+        throw std::invalid_argument("row cache output is too small");
     std::memcpy(out, image->bytes.data(), size);
     return size;
 }
 
 void RowCache::insert(std::uint64_t key, const std::byte* source, std::size_t bytes) {
-    if (!bytes || !impl_->maximum_rows || bytes > impl_->maximum_bytes - 128) return;
+    if (!bytes || !impl_->maximum_rows || bytes > impl_->maximum_bytes - 128)
+        return;
     {
         std::lock_guard lock(impl_->mutex);
-        if (impl_->find(key)) return;
+        if (impl_->find(key))
+            return;
     }
     auto data = std::make_shared<Image>(source, bytes);
     std::lock_guard lock(impl_->mutex);
-    if (impl_->find(key)) return;
+    if (impl_->find(key))
+        return;
     const auto backing = data->bytes.capacity();
-    if (backing > impl_->maximum_bytes - 128) return;
+    if (backing > impl_->maximum_bytes - 128)
+        return;
     const auto cost = backing + 128;
     while (impl_->used > impl_->maximum_bytes - cost || impl_->lru.size() >= impl_->maximum_rows)
         impl_->evict();
@@ -108,7 +117,8 @@ void RowCache::insert(std::uint64_t key, const std::byte* source, std::size_t by
 std::size_t RowCache::reclaim(std::size_t bytes) {
     std::lock_guard lock(impl_->mutex);
     std::size_t released = 0;
-    while (released < bytes && !impl_->lru.empty()) released += impl_->evict();
+    while (released < bytes && !impl_->lru.empty())
+        released += impl_->evict();
     return released;
 }
 

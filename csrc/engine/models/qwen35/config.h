@@ -67,30 +67,29 @@ struct Config : ModelConfig {
         // Full softmax -> top-k -> renormalize equals softmax on selected logits.
         return {tyloi::ops::RouterActivation::softmax, false, true, 1.0};
     }
-    static bool valid_positions(int64_t rank, int64_t rows, int64_t columns, int64_t batch,
-                                int64_t tokens, bool mrope) {
+    static bool valid_positions(int64_t rank, int64_t rows, int64_t columns, int64_t batch, int64_t tokens,
+                                bool mrope) {
         return (rank == 1 && columns == tokens) ||
                (rank == 2 && columns == tokens && (rows == batch || (mrope && rows == 3)));
     }
 
-    std::int64_t linear_k_size() const noexcept {
-        return linear_key_heads() * linear_key_head_dim;
-    }
-    std::int64_t linear_v_size() const noexcept {
-        return linear_value_heads() * linear_value_head_dim;
-    }
+    std::int64_t linear_k_size() const noexcept { return linear_key_heads() * linear_key_head_dim; }
+    std::int64_t linear_v_size() const noexcept { return linear_value_heads() * linear_value_head_dim; }
 
     std::int64_t attention_size() const noexcept { return num_attention_heads * head_dim; }
     std::int64_t kv_size() const noexcept { return num_key_value_heads * head_dim; }
     std::int64_t query_projection_size() const noexcept { return attention_size() * (attention_output_gate ? 2 : 1); }
-    std::int64_t linear_key_heads() const noexcept { return linear_num_key_heads > 0 ? linear_num_key_heads : num_key_value_heads; }
-    std::int64_t linear_value_heads() const noexcept { return linear_num_value_heads > 0 ? linear_num_value_heads : num_attention_heads; }
+    std::int64_t linear_key_heads() const noexcept {
+        return linear_num_key_heads > 0 ? linear_num_key_heads : num_key_value_heads;
+    }
+    std::int64_t linear_value_heads() const noexcept {
+        return linear_num_value_heads > 0 ? linear_num_value_heads : num_attention_heads;
+    }
     std::int64_t linear_qkv_size() const noexcept { return 2 * linear_k_size() + linear_v_size(); }
     bool has_vision() const noexcept { return grid_vision.has_value(); }
 
     Config context(std::int64_t requested) const;
-    static Config from_json(std::string_view payload, const ModelGraph &graph);
-
+    static Config from_json(std::string_view payload, const ModelGraph& graph);
 };
 
 } // namespace tyloi::models::qwen35

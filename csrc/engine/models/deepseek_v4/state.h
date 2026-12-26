@@ -16,10 +16,13 @@ struct PoolState {
     void reset(int64_t batch, int64_t max_positions);
 };
 
-struct LayerState { DenseTensor local_cache; PoolState compressor, indexer_compressor; };
+struct LayerState {
+    DenseTensor local_cache;
+    PoolState compressor, indexer_compressor;
+};
 
 class State : public tyloi::models::State {
-public:
+  public:
     explicit State(const Model&);
     State(const State&) = delete;
     State& operator=(const State&) = delete;
@@ -27,8 +30,8 @@ public:
     State& operator=(State&&) noexcept = default;
     void reset(int64_t batch);
     std::vector<std::pair<tyloi::Device, std::size_t>> reset_growth(int64_t batch) const override;
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth(
-        const tyloi::models::Input&, const tyloi::models::ForwardOptions&) const override;
+    std::vector<std::pair<tyloi::Device, std::size_t>> growth(const tyloi::models::Input&,
+                                                              const tyloi::models::ForwardOptions&) const override;
     int64_t position() const noexcept { return cache_pos; }
     void advance(int64_t tokens) noexcept { cache_pos += tokens; }
     void set_position_delta(int64_t delta) noexcept { decode_position_delta = delta; }
@@ -42,16 +45,19 @@ public:
     bool supports_paged_text_session_state() const { return false; }
     TextSessionState capture_text_session_state(const std::vector<int64_t>&) const;
     void restore_text_session_state(const TextSessionState&);
-    std::unique_ptr<tyloi::models::Restore> prepare_restore(
-        const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;
+    std::unique_ptr<tyloi::models::Restore>
+    prepare_restore(const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;
 
     std::vector<LayerState> layers;
     int64_t cache_pos = 0, decode_position_delta = 0, batch = 0;
 
-private:
+  private:
     class SessionRestore;
     const Model* model_;
-    struct Layout { int device; int64_t head_dim, max_positions; };
+    struct Layout {
+        int device;
+        int64_t head_dim, max_positions;
+    };
     std::vector<Layout> layout_;
 };
 } // namespace tyloi::cuda::deepseek_v4

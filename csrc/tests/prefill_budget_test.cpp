@@ -11,9 +11,7 @@
 
 namespace {
 
-std::vector<std::pair<tyloi::Device, std::size_t>> graph_growth() {
-    return {{tyloi::Device{tyloi::kCPU}, 4096}};
-}
+std::vector<std::pair<tyloi::Device, std::size_t>> graph_growth() { return {{tyloi::Device{tyloi::kCPU}, 4096}}; }
 
 tyloi::StepSequence<int> graph_step() {
     co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, graph_growth()};
@@ -25,8 +23,8 @@ void check_startup_prefill_admission() {
     constexpr std::array<std::size_t, 5> required{0, 0, 0, 19, 61};
     std::array<std::size_t, 5> reclaimable{99, 22, 38, 0, 0};
     const auto select = [&](std::size_t available) {
-        return tyloi::weights::plan_startup_prefill(required.size(), order, available,
-            [&](std::int64_t expert) { return required[expert] == 0; },
+        return tyloi::weights::plan_startup_prefill(
+            required.size(), order, available, [&](std::int64_t expert) { return required[expert] == 0; },
             [&](std::int64_t expert) { return required[expert]; },
             [&](std::int64_t expert) { return reclaimable[expert]; });
     };
@@ -57,21 +55,21 @@ int main() {
     const auto result = steps.next();
     assert(result.value == 7 && !steps.next());
 
-    constexpr std::size_t row=327680, fixed=std::size_t(2)<<30;
-    const auto memory=[&](int tokens) {return fixed+std::size_t(tokens)*row;};
-    assert(select_prefill_chunk(131072,8192,memory(8192),fixed,row)==8192);
-    assert(select_prefill_chunk(4096,8192,memory(8192),fixed,row)==4096);
-    assert(select_prefill_chunk(8192,2048,memory(8192),fixed,row)==2048);
-    assert(select_prefill_chunk(8192,8192,memory(4100),fixed,row)==4096);
-    assert(select_prefill_chunk(8192,8192,memory(256)-1,fixed,row)==0);
-    assert(select_prefill_chunk(8192,8192,fixed-1,fixed,row)==0);
-    assert(select_prefill_chunk(17,8192,memory(17),fixed,row)==17);
-    assert(select_prefill_chunk(17,8192,memory(16),fixed,row)==0);
-    assert(select_prefill_chunk(8192,999999,memory(16384),fixed,row)==8192);
+    constexpr std::size_t row = 327680, fixed = std::size_t(2) << 30;
+    const auto memory = [&](int tokens) { return fixed + std::size_t(tokens) * row; };
+    assert(select_prefill_chunk(131072, 8192, memory(8192), fixed, row) == 8192);
+    assert(select_prefill_chunk(4096, 8192, memory(8192), fixed, row) == 4096);
+    assert(select_prefill_chunk(8192, 2048, memory(8192), fixed, row) == 2048);
+    assert(select_prefill_chunk(8192, 8192, memory(4100), fixed, row) == 4096);
+    assert(select_prefill_chunk(8192, 8192, memory(256) - 1, fixed, row) == 0);
+    assert(select_prefill_chunk(8192, 8192, fixed - 1, fixed, row) == 0);
+    assert(select_prefill_chunk(17, 8192, memory(17), fixed, row) == 17);
+    assert(select_prefill_chunk(17, 8192, memory(16), fixed, row) == 0);
+    assert(select_prefill_chunk(8192, 999999, memory(16384), fixed, row) == 8192);
     // More transfer storage must reduce the compute tile. A later request can
     // grow back to 8192; the policy never latches an earlier low-memory result.
-    assert(select_prefill_chunk(8192,8192,memory(8192),fixed+4096*row,row)==4096);
-    assert(select_prefill_chunk(8192,8192,memory(8192),fixed,row)==8192);
+    assert(select_prefill_chunk(8192, 8192, memory(8192), fixed + 4096 * row, row) == 4096);
+    assert(select_prefill_chunk(8192, 8192, memory(8192), fixed, row) == 8192);
     // The largest state can require a new, discontinuously larger backing allocation.
     const auto stepped_fit = [&](std::int64_t rows) {
         const auto growth = rows > 4096 ? 2048 * row : 0;
@@ -81,18 +79,18 @@ int main() {
     assert(select_prefill_chunk(8192, [](std::int64_t rows) { return rows <= 8192; }) == 8192);
     assert(select_prefill_chunk(17, [](std::int64_t rows) { return rows <= 17; }) == 17);
     assert(select_prefill_chunk(17, [](std::int64_t rows) { return rows <= 16; }) == 0);
-    const auto maximum=std::numeric_limits<std::size_t>::max();
-    assert(prefill_budget_add(maximum-100,101)==maximum);
-    assert(select_prefill_chunk(8192,8192,maximum,maximum,row)==0);
-    const auto attention=[&](int64_t rows) {
+    const auto maximum = std::numeric_limits<std::size_t>::max();
+    assert(prefill_budget_add(maximum - 100, 101) == maximum);
+    assert(select_prefill_chunk(8192, 8192, maximum, maximum, row) == 0);
+    const auto attention = [&](int64_t rows) {
         return prefill_budget_add(memory(int(rows)),
-            prefill_budget_mul(std::size_t(std::min<int64_t>(rows,512)),row));
+                                  prefill_budget_mul(std::size_t(std::min<int64_t>(rows, 512)), row));
     };
-    assert(select_prefill_chunk(8192,[&](int64_t rows) { return attention(rows)<=memory(4608); })==4096);
-    assert(select_prefill_chunk(8192,[&](int64_t rows) { return attention(rows)<=memory(256); })==0);
-    for(int rows=0;rows<10000;++rows) {
-        const auto result=select_prefill_chunk(8192,8192,memory(rows),fixed,row);
-        assert(result>=0 && result<=8192 && result<=rows);
-        assert(result==0 || result%256==0);
+    assert(select_prefill_chunk(8192, [&](int64_t rows) { return attention(rows) <= memory(4608); }) == 4096);
+    assert(select_prefill_chunk(8192, [&](int64_t rows) { return attention(rows) <= memory(256); }) == 0);
+    for (int rows = 0; rows < 10000; ++rows) {
+        const auto result = select_prefill_chunk(8192, 8192, memory(rows), fixed, row);
+        assert(result >= 0 && result <= 8192 && result <= rows);
+        assert(result == 0 || result % 256 == 0);
     }
 }

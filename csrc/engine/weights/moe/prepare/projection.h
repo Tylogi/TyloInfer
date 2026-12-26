@@ -13,8 +13,13 @@
 
 class MoeCachedSource;
 struct MoeRoutePlan;
-namespace tyloi { class GgmlExpertBank; class MfeTensor; }
-namespace tyloi::cuda { class Event; }
+namespace tyloi {
+class GgmlExpertBank;
+class MfeTensor;
+} // namespace tyloi
+namespace tyloi::cuda {
+class Event;
+}
 
 namespace tyloi::weights {
 
@@ -24,8 +29,12 @@ struct RoutedLayerUpload;
 enum class ExpertProjection { project, prequantized, glu, clamp };
 
 struct ExpertRows {
-    struct Group { std::int64_t expert, begin, count; };
-    struct Indices { DenseTensor inputs, slots; };
+    struct Group {
+        std::int64_t expert, begin, count;
+    };
+    struct Indices {
+        DenseTensor inputs, slots;
+    };
     std::int64_t tokens, routes, experts;
     mutable Indices grouped;
     std::vector<Group> groups;
@@ -36,10 +45,12 @@ struct ExpertRows {
     // The owning batch builds the gather/scatter map only for projections
     // that consume it. Packed kernels already construct their own row order.
     const Indices& indices() const {
-        if (!grouped.slots.defined()) build_indices();
+        if (!grouped.slots.defined())
+            build_indices();
         return grouped;
     }
-private:
+
+  private:
     void build_indices() const;
 };
 
@@ -47,10 +58,7 @@ struct ExpertRouteStage {
     DenseTensor host_ids, host_indices;
 };
 
-
-inline std::int64_t ggml_upload_stride(std::int64_t bytes) {
-    return (bytes + 255) / 256 * 256;
-}
+inline std::int64_t ggml_upload_stride(std::int64_t bytes) { return (bytes + 255) / 256 * 256; }
 
 struct PreparedExperts : RoutedImages {
     enum class Mode { gpu, cpu, hybrid, staged } mode = Mode::gpu;
@@ -75,15 +83,14 @@ struct PreparedExperts : RoutedImages {
     void record_cpu(std::size_t projections);
     void record_hybrid();
 
-private:
-    friend PreparedExperts prepare_cached_projection(const MfeTensor&, const MoeRoutePlan&,
-        Device, ExpertProjection, bool);
+  private:
+    friend PreparedExperts prepare_cached_projection(const MfeTensor&, const MoeRoutePlan&, Device, ExpertProjection,
+                                                     bool);
     std::shared_ptr<MoeCachedSource> source_;
-
 };
 
-PreparedExperts prepare_cached_projection(const MfeTensor& weight, const MoeRoutePlan& route,
-    Device input_device, ExpertProjection projection, bool heterogeneous);
+PreparedExperts prepare_cached_projection(const MfeTensor& weight, const MoeRoutePlan& route, Device input_device,
+                                          ExpertProjection projection, bool heterogeneous);
 struct ExpertAddressSnapshot {
     const std::uint64_t* mapped;
     std::uint64_t* device;
@@ -96,14 +103,13 @@ struct ExpertAddressSnapshot {
 };
 
 ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool device_resident = false,
-    const ExpertRouteStage* stage = nullptr, const ExpertAddressSnapshot* snapshot = nullptr);
+                             const ExpertRouteStage* stage = nullptr, const ExpertAddressSnapshot* snapshot = nullptr);
 void attach_ggml_views(PreparedExperts&, const GgmlExpertBank&, std::span<const std::int64_t>);
-PreparedExperts prepare_cached_projection(const GgmlExpertBank& bank,
-    std::span<const ExpertRows::Group> selected);
-PreparedExperts prepare_indexed_projection(const GgmlExpertBank& bank,
-    std::span<const std::int64_t> selected, const RoutedUpload* upload = nullptr);
+PreparedExperts prepare_cached_projection(const GgmlExpertBank& bank, std::span<const ExpertRows::Group> selected);
+PreparedExperts prepare_indexed_projection(const GgmlExpertBank& bank, std::span<const std::int64_t> selected,
+                                           const RoutedUpload* upload = nullptr);
 void observe_expert_routes(std::span<const Tensor> gate_up, const Tensor& down, Device device,
-    const DenseTensor& host_ids, int row_offset, int row_total, bool prefill,
-    std::int64_t visit = 0, std::int64_t visits = 1);
+                           const DenseTensor& host_ids, int row_offset, int row_total, bool prefill,
+                           std::int64_t visit = 0, std::int64_t visits = 1);
 
 } // namespace tyloi::weights

@@ -25,20 +25,22 @@ constexpr float eps = 1e-6f;
 
 array sample(const Shape& shape, Dtype dtype, float phase = 0.0f) {
     std::size_t count = 1;
-    for (int d : shape) count *= d;
+    for (int d : shape)
+        count *= d;
     auto x = arange(static_cast<int>(count), float32);
-    return reshape(astype(sin(x * 0.071f + phase) * 0.7f +
-        cos(x * 0.013f - phase) * 0.2f, dtype), shape);
+    return reshape(astype(sin(x * 0.071f + phase) * 0.7f + cos(x * 0.013f - phase) * 0.2f, dtype), shape);
 }
 
 array part(const array& x, int axis, int begin, int end) {
     auto start = Shape(x.ndim(), 0), stop = x.shape();
-    start[axis] = begin; stop[axis] = end;
+    start[axis] = begin;
+    stop[axis] = end;
     return slice(x, start, stop);
 }
 
 void close(array actual, array expected, float tolerance, const std::string& label) {
-    if (actual.shape() != expected.shape()) throw std::runtime_error(label + " shape");
+    if (actual.shape() != expected.shape())
+        throw std::runtime_error(label + " shape");
     actual = contiguous(astype(actual, float32));
     expected = contiguous(astype(expected, float32));
     eval(actual, expected);
@@ -46,14 +48,20 @@ void close(array actual, array expected, float tolerance, const std::string& lab
     std::size_t failures = 0, first = 0;
     for (std::size_t i = 0; i < actual.size(); ++i) {
         const float error = std::abs(actual.data<float>()[i] - expected.data<float>()[i]);
-        if (!std::isfinite(error)) throw std::runtime_error(label + " non-finite");
+        if (!std::isfinite(error))
+            throw std::runtime_error(label + " non-finite");
         worst = std::max(worst, error);
-        if (error > tolerance) { if (!failures) first = i; ++failures; }
+        if (error > tolerance) {
+            if (!failures)
+                first = i;
+            ++failures;
+        }
     }
-    if (worst > tolerance) throw std::runtime_error(label + " max error=" + std::to_string(worst) +
-        " count=" + std::to_string(failures) + " first=" + std::to_string(first) +
-        " actual=" + std::to_string(actual.data<float>()[first]) +
-        " expected=" + std::to_string(expected.data<float>()[first]));
+    if (worst > tolerance)
+        throw std::runtime_error(label + " max error=" + std::to_string(worst) + " count=" + std::to_string(failures) +
+                                 " first=" + std::to_string(first) +
+                                 " actual=" + std::to_string(actual.data<float>()[first]) +
+                                 " expected=" + std::to_string(expected.data<float>()[first]));
 }
 
 array rms(const array& x, const array& norm) {
@@ -67,40 +75,44 @@ array rotate(const array& x, const array& cosine, const array& sine, int rotary)
 }
 
 void test_mhc_projection() {
-    for (const int width : {4096, 8192, 20480}) for (Dtype dtype : {float16, bfloat16}) {
-        auto weight = contiguous(sample({24, width}, float32, 1.9f) * .001f);
-        weight.eval();
-        MlxKernelPreparation preparation(16, 16);
-        preparation.collect([&] {
-            for (const int rows : {1, 2, 4}) preparation.add(deepseek_v41_hc_projection(
-                zeros({1, rows, 4, width / 4}, dtype), weight, eps));
-        });
-        preparation.finish();
-        for (const int rows : {1, 2, 3, 4, 5, 6}) {
-            auto input = sample({1, rows, 4, width / 4}, dtype, .4f);
-            auto source = contiguous(astype(input, float32));
-            auto actual = deepseek_v41_hc_projection(input, weight, eps);
-            preparation.collect([&] { preparation.add(actual); });
-            if (preparation.size()) throw std::runtime_error("mHC projection misses a load-time compilation bucket");
-            eval(source, actual);
-            const auto* xs = source.data<float>();
-            const auto* ws = weight.data<float>();
-            const auto* values = actual.data<float>();
-            for (int row = 0; row < rows; ++row) {
-                double square = 0.;
-                for (int k = 0; k < width; ++k) square += double(xs[row * width + k]) * xs[row * width + k];
-                const double inverse = 1. / std::sqrt(square / width + eps);
-                for (int p = 0; p < 24; ++p) {
-                    double product = 0.;
-                    for (int k = 0; k < width; ++k) product += double(xs[row * width + k]) * ws[p * width + k];
-                    const double expected = product * inverse, value = values[row * 24 + p];
-                    if (!std::isfinite(value) || std::abs(value - expected) > 1e-5 + 2e-6 * std::abs(expected))
-                        throw std::runtime_error("mHC projection differs from FP64 CPU oracle: M=" + std::to_string(rows)
-                            + ", K=" + std::to_string(width));
+    for (const int width : {4096, 8192, 20480})
+        for (Dtype dtype : {float16, bfloat16}) {
+            auto weight = contiguous(sample({24, width}, float32, 1.9f) * .001f);
+            weight.eval();
+            MlxKernelPreparation preparation(16, 16);
+            preparation.collect([&] {
+                for (const int rows : {1, 2, 4})
+                    preparation.add(deepseek_v41_hc_projection(zeros({1, rows, 4, width / 4}, dtype), weight, eps));
+            });
+            preparation.finish();
+            for (const int rows : {1, 2, 3, 4, 5, 6}) {
+                auto input = sample({1, rows, 4, width / 4}, dtype, .4f);
+                auto source = contiguous(astype(input, float32));
+                auto actual = deepseek_v41_hc_projection(input, weight, eps);
+                preparation.collect([&] { preparation.add(actual); });
+                if (preparation.size())
+                    throw std::runtime_error("mHC projection misses a load-time compilation bucket");
+                eval(source, actual);
+                const auto* xs = source.data<float>();
+                const auto* ws = weight.data<float>();
+                const auto* values = actual.data<float>();
+                for (int row = 0; row < rows; ++row) {
+                    double square = 0.;
+                    for (int k = 0; k < width; ++k)
+                        square += double(xs[row * width + k]) * xs[row * width + k];
+                    const double inverse = 1. / std::sqrt(square / width + eps);
+                    for (int p = 0; p < 24; ++p) {
+                        double product = 0.;
+                        for (int k = 0; k < width; ++k)
+                            product += double(xs[row * width + k]) * ws[p * width + k];
+                        const double expected = product * inverse, value = values[row * 24 + p];
+                        if (!std::isfinite(value) || std::abs(value - expected) > 1e-5 + 2e-6 * std::abs(expected))
+                            throw std::runtime_error("mHC projection differs from FP64 CPU oracle: M=" +
+                                                     std::to_string(rows) + ", K=" + std::to_string(width));
+                    }
                 }
             }
         }
-    }
     std::cout << "mHC projection FP64-oracle and compilation bucket tests passed\n";
 }
 
@@ -124,15 +136,17 @@ void test_compress() {
                     auto weights = softmax(logits, 2, true);
                     auto pooled = astype(sum(values * weights, 2), dtype);
                     close(result.latent, rms(pooled, norm), dtype == float32 ? 2e-6f : 0.016f, "C2 latent");
-                } else result.latent.eval();
+                } else
+                    result.latent.eval();
                 for (int slot = 0; slot < 2; ++slot) {
                     const int last = tokens - 1 - ((pending + tokens - 1 + 2 - slot) % 2);
                     close(part(result.partial_kv, 1, slot, slot + 1),
-                        part(last >= 0 ? kv : old, 1, last >= 0 ? last : slot,
-                            (last >= 0 ? last : slot) + 1), 0.0f, "C2 tail");
-                    close(part(result.partial_score, 1, slot, slot + 1),
-                        part(last >= 0 ? score : old_score, 1, last >= 0 ? last : slot,
-                            (last >= 0 ? last : slot) + 1), 0.0f, "C2 score tail");
+                          part(last >= 0 ? kv : old, 1, last >= 0 ? last : slot, (last >= 0 ? last : slot) + 1), 0.0f,
+                          "C2 tail");
+                    close(
+                        part(result.partial_score, 1, slot, slot + 1),
+                        part(last >= 0 ? score : old_score, 1, last >= 0 ? last : slot, (last >= 0 ? last : slot) + 1),
+                        0.0f, "C2 score tail");
                 }
             }
         }
@@ -155,18 +169,18 @@ void test_pack_store() {
                         auto normalized = normalize ? rms(x, norm) : x;
                         auto packed = mlx_csa2_pack(rotate(normalized, cosine, sine, rotary), 4, gs, e4);
                         auto cache = full({batch, capacity, width / 2 + width / gs}, 137, uint8);
-                        auto update = mlx_dsa_norm_rope_pack_store(cache, x, norm, cosine, sine,
-                            begin, rotary, gs, e4, eps, normalize, true);
-                        close(update.normalized, normalized,
-                            dtype == float32 ? 2e-6f : 0.016f, "cache pre-RoPE output");
+                        auto update = mlx_dsa_norm_rope_pack_store(cache, x, norm, cosine, sine, begin, rotary, gs, e4,
+                                                                   eps, normalize, true);
+                        close(update.normalized, normalized, dtype == float32 ? 2e-6f : 0.016f,
+                              "cache pre-RoPE output");
                         close(part(update.cache, 1, begin, begin + tokens), packed, 0.0f,
-                            "packed KV bytes dtype=" + std::to_string(static_cast<int>(dtype.val())) +
-                            " D=" + std::to_string(width) + " M=" + std::to_string(tokens) +
-                            " norm=" + std::to_string(normalize) + " e4=" + std::to_string(e4));
-                        close(part(update.cache, 1, 0, begin),
-                            full({batch, begin, cache.shape(2)}, 137, uint8), 0.0f, "cache prefix");
+                              "packed KV bytes dtype=" + std::to_string(static_cast<int>(dtype.val())) +
+                                  " D=" + std::to_string(width) + " M=" + std::to_string(tokens) +
+                                  " norm=" + std::to_string(normalize) + " e4=" + std::to_string(e4));
+                        close(part(update.cache, 1, 0, begin), full({batch, begin, cache.shape(2)}, 137, uint8), 0.0f,
+                              "cache prefix");
                         close(part(update.cache, 1, begin + tokens, capacity),
-                            full({batch, 2, cache.shape(2)}, 137, uint8), 0.0f, "cache suffix");
+                              full({batch, 2, cache.shape(2)}, 137, uint8), 0.0f, "cache suffix");
                     }
                 }
             }
@@ -184,8 +198,9 @@ void test_engram() {
             auto weight = sample({streams, hidden}, float32, 0.3f);
             auto source = astype(x, float32);
             auto key = astype(reshape(part(kv, 2, 0, streams * hidden), source.shape()), float32);
-            auto value = astype(reshape(part(kv, 2, streams * hidden, (streams + 1) * hidden),
-                Shape{batch, tokens, 1, hidden}), float32);
+            auto value =
+                astype(reshape(part(kv, 2, streams * hidden, (streams + 1) * hidden), Shape{batch, tokens, 1, hidden}),
+                       float32);
             auto inverse = rsqrt(mean(source * source, -1) + eps) * rsqrt(mean(key * key, -1) + eps);
             auto score = sum(source * key * weight, -1) * inverse / std::sqrt(float(hidden));
             auto gate = sigmoid(sign(score) * sqrt(maximum(abs(score), array(1e-6f))));
@@ -193,8 +208,8 @@ void test_engram() {
                 auto mask = reshape(equal(remainder(arange(batch * tokens), array(2)), array(0)), Shape{batch, tokens});
                 auto g = masked ? gate * expand_dims(astype(mask, float32), -1) : gate;
                 auto expected = astype(source + expand_dims(g, -1) * value, dtype);
-                auto actual = deepseek_v41_engram_gate(x, kv, weight,
-                    masked ? std::optional<array>(mask) : std::nullopt, eps);
+                auto actual =
+                    deepseek_v41_engram_gate(x, kv, weight, masked ? std::optional<array>(mask) : std::nullopt, eps);
                 close(actual, expected, dtype == float32 ? 3e-6f : (dtype == float16 ? 0.002f : 0.016f), "Engram gate");
             }
         }
@@ -214,10 +229,10 @@ void test_mhc() {
             auto norm = sample({hidden}, float32, 0.9f) + 1.0f;
             auto expanded = deepseek_v41_hc_post(branch, residual, post, combination);
             auto expected = deepseek_v41_hc_collapse_norm(expanded, pre, norm, eps);
-            auto actual = deepseek_v41_hc_post_collapse_norm(branch, residual,
-                {post, combination, pre}, pre, norm, eps);
-            const auto label = " dtype=" + std::to_string(static_cast<int>(dtype.val())) +
-                " M=" + std::to_string(tokens);
+            auto actual =
+                deepseek_v41_hc_post_collapse_norm(branch, residual, {post, combination, pre}, pre, norm, eps);
+            const auto label =
+                " dtype=" + std::to_string(static_cast<int>(dtype.val())) + " M=" + std::to_string(tokens);
             close(actual.residual, expanded, 0.0f, "mHC expanded bits" + label);
             close(actual.branch, expected, 0.0f, "mHC collapsed bits" + label);
         }
@@ -226,7 +241,7 @@ void test_mhc() {
 }
 
 void benchmark(const std::string& name, const std::function<std::vector<array>()>& reference,
-    const std::function<std::vector<array>()>& fused) {
+               const std::function<std::vector<array>()>& fused) {
     const auto measure = [](const auto& build) {
         const auto bundle = [&] {
             std::vector<array> outputs;
@@ -238,7 +253,8 @@ void benchmark(const std::string& name, const std::function<std::vector<array>()
         };
         bundle();
         const auto start = std::chrono::steady_clock::now();
-        for (int i = 0; i < 10; ++i) bundle();
+        for (int i = 0; i < 10; ++i)
+            bundle();
         return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 160;
     };
     const double old_us = measure(reference), new_us = measure(fused);
@@ -256,26 +272,32 @@ void run_benchmarks() {
         auto pre = post * 0.3f;
         auto norm = sample({5120}, float32) + 1.0f;
         eval(residual, branch, post, comb, pre, norm);
-        benchmark("mHC" + suffix, [&] {
-            auto expanded = deepseek_v41_hc_post(branch, residual, post, comb);
-            return std::vector<array>{expanded, deepseek_v41_hc_collapse_norm(expanded, pre, norm, eps)};
-        }, [&] {
-            auto result = deepseek_v41_hc_post_collapse_norm(branch, residual, {post, comb, pre}, pre, norm, eps);
-            return std::vector<array>{result.residual, result.branch};
-        });
+        benchmark(
+            "mHC" + suffix,
+            [&] {
+                auto expanded = deepseek_v41_hc_post(branch, residual, post, comb);
+                return std::vector<array>{expanded, deepseek_v41_hc_collapse_norm(expanded, pre, norm, eps)};
+            },
+            [&] {
+                auto result = deepseek_v41_hc_post_collapse_norm(branch, residual, {post, comb, pre}, pre, norm, eps);
+                return std::vector<array>{result.residual, result.branch};
+            });
 
         auto kv = sample({1, tokens, 5 * 5120}, float16, 0.3f);
         auto weight = sample({4, 5120}, float32, 0.2f);
         eval(kv, weight);
-        benchmark("Engram" + suffix, [&] {
-            auto source = astype(residual, float32);
-            auto key = astype(reshape(part(kv, 2, 0, 4 * 5120), source.shape()), float32);
-            auto value = astype(reshape(part(kv, 2, 4 * 5120, 5 * 5120), Shape{1, tokens, 1, 5120}), float32);
-            auto inv = rsqrt(mean(source * source, -1) + eps) * rsqrt(mean(key * key, -1) + eps);
-            auto score = sum(source * key * weight, -1) * inv / std::sqrt(5120.0f);
-            auto gate = sigmoid(sign(score) * sqrt(maximum(abs(score), array(1e-6f))));
-            return std::vector<array>{astype(source + expand_dims(gate, -1) * value, float16)};
-        }, [&] { return std::vector<array>{deepseek_v41_engram_gate(residual, kv, weight, std::nullopt, eps)}; });
+        benchmark(
+            "Engram" + suffix,
+            [&] {
+                auto source = astype(residual, float32);
+                auto key = astype(reshape(part(kv, 2, 0, 4 * 5120), source.shape()), float32);
+                auto value = astype(reshape(part(kv, 2, 4 * 5120, 5 * 5120), Shape{1, tokens, 1, 5120}), float32);
+                auto inv = rsqrt(mean(source * source, -1) + eps) * rsqrt(mean(key * key, -1) + eps);
+                auto score = sum(source * key * weight, -1) * inv / std::sqrt(5120.0f);
+                auto gate = sigmoid(sign(score) * sqrt(maximum(abs(score), array(1e-6f))));
+                return std::vector<array>{astype(source + expand_dims(gate, -1) * value, float16)};
+            },
+            [&] { return std::vector<array>{deepseek_v41_engram_gate(residual, kv, weight, std::nullopt, eps)}; });
 
         auto values = sample({1, tokens, 512}, float16);
         auto small_norm = sample({512}, float32) + 1.0f;
@@ -284,42 +306,53 @@ void run_benchmarks() {
         auto cache = zeros({1, tokens + 4, 288}, uint8);
         auto rows = reshape(arange(2, 2 + tokens), Shape{1, tokens});
         eval(values, small_norm, cosine, sine, cache, rows);
-        benchmark("KV-store" + suffix, [&] {
-            auto normalized = rms(values, small_norm);
-            auto packed = mlx_csa2_pack(rotate(normalized, cosine, sine, 64), 4, 16, true);
-            return std::vector<array>{mlx_cache_write_inplace(cache, packed, rows), normalized};
-        }, [&] {
-            auto result = mlx_dsa_norm_rope_pack_store(cache, values, small_norm, cosine, sine,
-                2, 64, 16, true, eps, true, true);
-            return std::vector<array>{result.cache, result.normalized};
-        });
+        benchmark(
+            "KV-store" + suffix,
+            [&] {
+                auto normalized = rms(values, small_norm);
+                auto packed = mlx_csa2_pack(rotate(normalized, cosine, sine, 64), 4, 16, true);
+                return std::vector<array>{mlx_cache_write_inplace(cache, packed, rows), normalized};
+            },
+            [&] {
+                auto result = mlx_dsa_norm_rope_pack_store(cache, values, small_norm, cosine, sine, 2, 64, 16, true,
+                                                           eps, true, true);
+                return std::vector<array>{result.cache, result.normalized};
+            });
 
         auto projected = astype(values, float32);
         auto scores = sample(projected.shape(), float32, 1.5f);
         auto old = sample({1, 2, 512}, float32, 0.3f);
         auto old_score = sample(old.shape(), float32, 1.1f);
         eval(projected, scores, old, old_score);
-        benchmark("C2-pending" + suffix, [&] {
-            auto state = old, state_score = old_score;
-            std::vector<array> pooled;
-            for (int i = 0; i < tokens; ++i) {
-                auto row = full({1, 1}, (i + 1) % 2, int32);
-                state = mlx_cache_write_inplace(state, part(projected, 1, i, i + 1), row);
-                state_score = mlx_cache_write_inplace(state_score, part(scores, 1, i, i + 1), row);
-                if (i % 2 == 0) pooled.push_back(rms(astype(sum(state * softmax(state_score, 1, true), 1, true), float16), small_norm));
-            }
-            return std::vector<array>{concatenate(pooled, 1), state, state_score};
-        }, [&] {
-            auto result = mlx_dsa_compress_window(projected, scores, old, old_score, small_norm, 1, float16, eps);
-            return std::vector<array>{result.latent, result.partial_kv, result.partial_score};
-        });
+        benchmark(
+            "C2-pending" + suffix,
+            [&] {
+                auto state = old, state_score = old_score;
+                std::vector<array> pooled;
+                for (int i = 0; i < tokens; ++i) {
+                    auto row = full({1, 1}, (i + 1) % 2, int32);
+                    state = mlx_cache_write_inplace(state, part(projected, 1, i, i + 1), row);
+                    state_score = mlx_cache_write_inplace(state_score, part(scores, 1, i, i + 1), row);
+                    if (i % 2 == 0)
+                        pooled.push_back(
+                            rms(astype(sum(state * softmax(state_score, 1, true), 1, true), float16), small_norm));
+                }
+                return std::vector<array>{concatenate(pooled, 1), state, state_score};
+            },
+            [&] {
+                auto result = mlx_dsa_compress_window(projected, scores, old, old_score, small_norm, 1, float16, eps);
+                return std::vector<array>{result.latent, result.partial_kv, result.partial_score};
+            });
     }
 }
-}
+} // namespace
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 2 && std::string(argv[1]) == "--bench") { run_benchmarks(); return 0; }
+        if (argc == 2 && std::string(argv[1]) == "--bench") {
+            run_benchmarks();
+            return 0;
+        }
         test_compress();
         test_pack_store();
         test_engram();

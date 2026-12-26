@@ -21,7 +21,8 @@ __device__ __forceinline__ void dependent_release() {
 #endif
 }
 inline void dependent_check(cudaError_t error) {
-    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+    if (error != cudaSuccess)
+        throw std::runtime_error(cudaGetErrorString(error));
 }
 inline bool dependent_kernel_supported(const void* kernel) {
 #if CUDART_VERSION >= 12030
@@ -30,7 +31,8 @@ inline bool dependent_kernel_supported(const void* kernel) {
     // Device identity matters when a process loads more than one GPU target.
     thread_local std::map<std::pair<const void*, int>, bool> supported;
     const auto key = std::make_pair(kernel, device);
-    if (const auto it = supported.find(key); it != supported.end()) return it->second;
+    if (const auto it = supported.find(key); it != supported.end())
+        return it->second;
     int major = 0;
     cudaFuncAttributes attributes{};
     dependent_check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
@@ -43,9 +45,9 @@ inline bool dependent_kernel_supported(const void* kernel) {
 
 // Opt-in only: ordinary Core kernels never acquire programmatic dependencies.
 // Errors propagate; a launch that may have submitted work is never retried.
-template<class... Parameters, class... Arguments>
-void launch_dependent(bool enabled, void (*kernel)(Parameters...), dim3 grid, dim3 block,
-        std::size_t shared, cudaStream_t stream, Arguments... arguments) {
+template <class... Parameters, class... Arguments>
+void launch_dependent(bool enabled, void (*kernel)(Parameters...), dim3 grid, dim3 block, std::size_t shared,
+                      cudaStream_t stream, Arguments... arguments) {
 #if CUDART_VERSION >= 12030
     if (enabled && dependent_kernel_supported(reinterpret_cast<const void*>(kernel))) {
         cudaLaunchAttribute attribute{};

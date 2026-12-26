@@ -20,19 +20,16 @@ namespace mfq::cuda::nemotron_h {
 
 using Config = mfq::models::nemotron_h::Config;
 
-std::unique_ptr<::Block> load_block(CudaExecutionContext& execution,
-                                    const mfq::ModelSource& source, const Config& config, int layer,
-                                    const std::string& type,
+std::unique_ptr<::Block> load_block(CudaExecutionContext& execution, const mfq::ModelSource& source,
+                                    const Config& config, int layer, const std::string& type,
                                     std::string_view tensor_root = "model");
 
 bool supports_text_session_state(const std::vector<std::unique_ptr<::Block>>& blocks);
 
 TextSessionState capture_text_session_state(const std::vector<std::unique_ptr<::Block>>& blocks,
-                                            const std::vector<std::int64_t>& tokens,
-                                            std::int64_t cache_position);
+                                            const std::vector<std::int64_t>& tokens, std::int64_t cache_position);
 
-void restore_text_session_state(std::vector<std::unique_ptr<::Block>>& blocks,
-                                const TextSessionState& state);
+void restore_text_session_state(std::vector<std::unique_ptr<::Block>>& blocks, const TextSessionState& state);
 
 } // namespace mfq::cuda::nemotron_h
 
@@ -47,9 +44,8 @@ struct NemotronHModel : CausalResources {
                                               const std::string& type);
     // Nemotron-H's MTP head consumes the backbone hidden state *after*
     // output_norm (unlike DeepSeek-V3); see the implementation for sources.
-    mfq_tensor_backend::Tensor
-    adapter_raw_hidden(const mfq_tensor_backend::Tensor& hidden,
-                       const mfq_tensor_backend::Tensor& finalized) const;
+    mfq_tensor_backend::Tensor adapter_raw_hidden(const mfq_tensor_backend::Tensor& hidden,
+                                                  const mfq_tensor_backend::Tensor& finalized) const;
 };
 
 template <> struct CudaSessionCodec<NemotronHModel> {

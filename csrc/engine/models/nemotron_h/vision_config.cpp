@@ -15,8 +15,7 @@ using json = nlohmann::json;
 const json& object(const json& parent, const char* name) {
     const auto found = parent.find(name);
     if (found == parent.end() || !found->is_object())
-        throw std::runtime_error(std::string("Nemotron-H vision config requires an object ") +
-                                 name);
+        throw std::runtime_error(std::string("Nemotron-H vision config requires an object ") + name);
     return *found;
 }
 
@@ -25,8 +24,7 @@ std::int64_t integer(const json& parent, const char* name, std::int64_t fallback
     if (found == parent.end() || found->is_null())
         return fallback;
     if (!found->is_number_integer())
-        throw std::runtime_error(std::string("Nemotron-H vision config ") + name +
-                                 " must be an integer");
+        throw std::runtime_error(std::string("Nemotron-H vision config ") + name + " must be an integer");
     return found->get<std::int64_t>();
 }
 
@@ -35,8 +33,7 @@ double number(const json& parent, const char* name, double fallback) {
     if (found == parent.end() || found->is_null())
         return fallback;
     if (!found->is_number())
-        throw std::runtime_error(std::string("Nemotron-H vision config ") + name +
-                                 " must be a number");
+        throw std::runtime_error(std::string("Nemotron-H vision config ") + name + " must be a number");
     return found->get<double>();
 }
 
@@ -45,16 +42,14 @@ bool flag(const json& parent, const char* name, bool fallback) {
     if (found == parent.end() || found->is_null())
         return fallback;
     if (!found->is_boolean())
-        throw std::runtime_error(std::string("Nemotron-H vision config ") + name +
-                                 " must be a boolean");
+        throw std::runtime_error(std::string("Nemotron-H vision config ") + name + " must be a boolean");
     return found->get<bool>();
 }
 
 std::string text(const json& parent, const char* name) {
     const auto found = parent.find(name);
     if (found == parent.end() || !found->is_string())
-        throw std::runtime_error(std::string("Nemotron-H vision config ") + name +
-                                 " must be a string");
+        throw std::runtime_error(std::string("Nemotron-H vision config ") + name + " must be a string");
     return found->get<std::string>();
 }
 
@@ -84,8 +79,7 @@ std::vector<AxisTap> axis_taps(std::int32_t input_size, std::int32_t output_size
     for (std::int32_t index = 0; index < output_size; ++index) {
         // ATen clamps a negative source coordinate to zero and the high tap to
         // the last row, which is how the reference handles its border pixels.
-        const double source =
-            std::max(0.0, (index + 0.5) * scale - 0.5);
+        const double source = std::max(0.0, (index + 0.5) * scale - 0.5);
         const auto low = static_cast<std::int32_t>(std::floor(source));
         const auto fraction = static_cast<float>(source - std::floor(source));
         taps[static_cast<std::size_t>(index)] = AxisTap{
@@ -106,8 +100,7 @@ void RadioVisionConfig::validate() const {
     if (intermediate_size <= 0 || num_channels <= 0 || patch_size <= 0)
         throw std::runtime_error("Nemotron-H RADIO MLP or patch geometry is invalid");
     if (max_img_size < patch_size || max_img_size % patch_size)
-        throw std::runtime_error(
-            "Nemotron-H RADIO max_img_size must be a whole number of patches");
+        throw std::runtime_error("Nemotron-H RADIO max_img_size must be a whole number of patches");
     if (num_cls_tokens <= 0 || num_registers < 0)
         throw std::runtime_error("Nemotron-H RADIO cls/register geometry is invalid");
     if (downsample_factor != 2)
@@ -129,21 +122,18 @@ RadioVisionConfig RadioVisionConfig::from_json(std::string_view payload) {
     // no SwiGLU variant: both would change the math this encoder implements.
     if (text(vision, "hidden_act") != "gelu" || !flag(vision, "qkv_bias", false) ||
         flag(vision, "use_swiglu_ffn", false) || number(vision, "layerscale_value", 1.0) != 1.0)
-        throw std::runtime_error(
-            "Nemotron-H RADIO expects gelu, biased qkv, no SwiGLU and layerscale 1");
+        throw std::runtime_error("Nemotron-H RADIO expects gelu, biased qkv, no SwiGLU and layerscale 1");
     const double ratio = number(vision, "mlp_ratio", 4.0);
     const auto hidden = integer(vision, "hidden_size", 0);
     const auto intermediate = static_cast<std::int64_t>(static_cast<double>(hidden) * ratio);
     if (hidden <= 0 || static_cast<double>(intermediate) != static_cast<double>(hidden) * ratio)
-        throw std::runtime_error(
-            "Nemotron-H RADIO mlp_ratio must describe a whole intermediate width");
+        throw std::runtime_error("Nemotron-H RADIO mlp_ratio must describe a whole intermediate width");
     // The reference `pixel_shuffle` regroups 2x2 patch blocks (its view calls
     // hardcode 0.5), so only the released 2x2 shuffle is executable.
     const double downsample = number(document, "downsample_ratio", 0.0);
     const auto factor = static_cast<std::int64_t>(std::lround(1.0 / downsample));
     if (downsample != 0.5 || factor != 2)
-        throw std::runtime_error(
-            "Nemotron-H RADIO requires downsample_ratio 0.5 (2x2 pixel shuffle)");
+        throw std::runtime_error("Nemotron-H RADIO requires downsample_ratio 0.5 (2x2 pixel shuffle)");
     if (text(document, "ps_version") != "v2")
         throw std::runtime_error("Nemotron-H RADIO requires ps_version v2");
     if (integer(vision, "hidden_size", 0) != integer(document, "vit_hidden_size", hidden))
@@ -167,12 +157,11 @@ RadioVisionConfig RadioVisionConfig::from_json(std::string_view payload) {
     return config;
 }
 
-RadioPositionInterpolation make_radio_position_interpolation(
-        std::int32_t rows, std::int32_t columns, std::int32_t position_side) {
+RadioPositionInterpolation make_radio_position_interpolation(std::int32_t rows, std::int32_t columns,
+                                                             std::int32_t position_side) {
     if (rows <= 0 || columns <= 0 || position_side <= 0)
         throw std::runtime_error("Nemotron-H RADIO position grid is invalid");
-    const auto square =
-        std::max(rows, columns);
+    const auto square = std::max(rows, columns);
     // The reference upsamples the square table to max(rows, columns) before
     // cropping, so both axes share one scale.
     const auto row_taps = axis_taps(position_side, square);
@@ -190,13 +179,10 @@ RadioPositionInterpolation make_radio_position_interpolation(
             const std::int32_t columns_of_taps[2] = {horizontal.first, horizontal.second};
             for (int vertical_index = 0; vertical_index < 2; ++vertical_index) {
                 for (int horizontal_index = 0; horizontal_index < 2; ++horizontal_index) {
-                    const auto weight =
-                        (vertical_index == 0 ? vertical.first_weight : vertical.second_weight) *
-                        (horizontal_index == 0 ? horizontal.first_weight
-                                               : horizontal.second_weight);
+                    const auto weight = (vertical_index == 0 ? vertical.first_weight : vertical.second_weight) *
+                                        (horizontal_index == 0 ? horizontal.first_weight : horizontal.second_weight);
                     result.indices[offset] =
-                        rows_of_taps[vertical_index] * position_side +
-                        columns_of_taps[horizontal_index];
+                        rows_of_taps[vertical_index] * position_side + columns_of_taps[horizontal_index];
                     result.weights[offset] = weight;
                     ++offset;
                 }

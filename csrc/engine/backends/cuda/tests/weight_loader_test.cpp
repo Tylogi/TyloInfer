@@ -26,14 +26,14 @@
 void check_gguf_row_correction(int argc, char** argv);
 
 static void check(bool ok, const char* message) {
-    if (!ok) throw std::runtime_error(message);
+    if (!ok)
+        throw std::runtime_error(message);
 }
 
 struct StreamedWeight {
     tyloi::Tensor weight;
 
-    template<class Visit>
-    void visit_tensors(const Visit& visit) { visit(weight); }
+    template <class Visit> void visit_tensors(const Visit& visit) { visit(weight); }
 };
 
 static void check_dense_loading() {
@@ -51,7 +51,7 @@ static void check_dense_loading() {
         return value.scalar_type() == expected.scalar_type() && value.sizes() == expected.sizes() &&
                std::memcmp(value.data_ptr(), expected.data_ptr(), expected.nbytes()) == 0;
     };
-    for (const auto &[name, dtype] : std::vector<std::pair<std::string, ScalarType>>{
+    for (const auto& [name, dtype] : std::vector<std::pair<std::string, ScalarType>>{
              {"BF16", kBFloat16}, {"F16", kFloat16}, {"F32", kFloat32}, {"I64", kInt64}, {"I32", kInt32}}) {
         const auto expected = tensor(std::vector<float>{-3.25, 0, 1.125, 7}).reshape({2, 2}).to(dtype);
         source.records[0].dtype = name;
@@ -87,15 +87,19 @@ static void check_dense_loading() {
         for (const auto& loader : {gpu, cpu}) {
             const auto value = loader.tensor("weight");
             check(value.device() == loader.placement.target && value.scalar_type() == promoted &&
-                      same(value, expected.to(promoted)), "dense load placement/promotion changed");
+                      same(value, expected.to(promoted)),
+                  "dense load placement/promotion changed");
         }
     }
     const auto valid = source.bytes;
     auto rejects = [&] {
         source.records[0].nbytes = source.bytes.size();
         bool rejected = false;
-        try { (void)cpu.host("weight"); }
-        catch (const std::exception&) { rejected = true; }
+        try {
+            (void)cpu.host("weight");
+        } catch (const std::exception&) {
+            rejected = true;
+        }
         check(rejected, "malformed dense tensor accepted");
     };
     for (size_t size : {size_t(0), size_t(3), header - 1, valid.size() - 1}) {
@@ -116,10 +120,10 @@ static void check_floating_expert_sources() {
     const std::vector<std::int64_t> shape{3, 2, 7};
     const auto header = dense::prefix(shape);
     constexpr auto name = "predictor.block.0.mlp.experts.gate.weight";
-    for (const auto& [tag, dtype] : std::array{
-            std::pair{"BF16", kBFloat16}, std::pair{"F16", kFloat16}, std::pair{"F32", kFloat32}}) {
-        const auto expected = cuda::arange(42, TensorOptions{}.dtype(kFloat32))
-            .reshape({3, 2, 7}).to(dtype).contiguous();
+    for (const auto& [tag, dtype] :
+         std::array{std::pair{"BF16", kBFloat16}, std::pair{"F16", kFloat16}, std::pair{"F32", kFloat32}}) {
+        const auto expected =
+            cuda::arange(42, TensorOptions{}.dtype(kFloat32)).reshape({3, 2, 7}).to(dtype).contiguous();
         MemoryTensorSource source;
         source.records[0] = {name, tag, tag, shape, header.size() + expected.nbytes()};
         source.bytes.resize(header.size() + expected.nbytes());
@@ -127,34 +131,36 @@ static void check_floating_expert_sources() {
         std::memcpy(source.bytes.data() + header.size(), expected.data_ptr(), expected.nbytes());
         std::size_t header_reads = 0;
         source.before_read = [&](std::uint64_t offset, const std::byte*, std::size_t bytes) {
-            if (!offset && bytes == header.size()) ++header_reads;
+            if (!offset && bytes == header.size())
+                ++header_reads;
         };
         auto& weights = execution.weights;
         weights.begin_load();
         const auto cuda_loader = weights.loader(source, {}, {.target = execution.device});
         const auto cpu_loader = cuda_loader.for_layer(Device(kCPU));
         check(cpu_loader.routed_resident_bytes(name) == source.bytes.size() &&
-                cuda_loader.routed_resident_bytes(name) == 0,
-            "floating routed residency estimate disagrees with source capability");
+                  cuda_loader.routed_resident_bytes(name) == 0,
+              "floating routed residency estimate disagrees with source capability");
         const auto host = cpu_loader.routed(name, 0, 3, 2, 7).dense();
-        check(host.scalar_type() == dtype &&
-                std::memcmp(host.data_ptr(), expected.data_ptr(), expected.nbytes()) == 0,
-            "CPU floating experts changed storage or values");
+        check(host.scalar_type() == dtype && std::memcmp(host.data_ptr(), expected.data_ptr(), expected.nbytes()) == 0,
+              "CPU floating experts changed storage or values");
         const auto before_route = header_reads;
         const auto weight = cuda_loader.routed(name, 0, 3, 2, 7);
         const auto* bank = weight.representation<FloatingExpertBank>();
         check(bank && bank->scalar_type() == dtype && bank->backing_nbytes() == 0 &&
-                bank->total_bytes() == expected.nbytes() && header_reads == before_route + 1,
-            "floating expert bank eagerly materialized or did not read its header exactly once");
+                  bank->total_bytes() == expected.nbytes() && header_reads == before_route + 1,
+              "floating expert bank eagerly materialized or did not read its header exactly once");
         const auto via_experts = cuda_loader.experts(name, true, 0);
         check(via_experts.representation<FloatingExpertBank>() != nullptr,
-            "generic floating expert Loader did not use the routed source");
+              "generic floating expert Loader did not use the routed source");
         const auto demand = bank->cache->cache_demand();
         bool rejected = false;
-        try { (void)cuda_loader.routed(name, 0, 3, 7, 2); }
-        catch (const std::invalid_argument&) { rejected = true; }
-        check(rejected && bank->cache->cache_demand() == demand,
-            "a mismatched floating source published a bank");
+        try {
+            (void)cuda_loader.routed(name, 0, 3, 7, 2);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        check(rejected && bank->cache->cache_demand() == demand, "a mismatched floating source published a bank");
 
         source.bytes.clear();
         weights.resize(2 * tyloi::weights::routed_upload_stride(bank->bytes(0)));
@@ -167,9 +173,9 @@ static void check_floating_expert_sources() {
             const auto result = view.cpu().contiguous();
             const auto wanted = expected.select(0, selection[i]);
             check(view.storage() == images.images[i].storage() && view.data_ptr() == images.images[i].data_ptr() &&
-                    result.sizes() == wanted.sizes() && result.scalar_type() == wanted.scalar_type() &&
-                    std::memcmp(result.data_ptr(), wanted.data_ptr(), wanted.nbytes()) == 0,
-                "floating expert alias or retained byte range changed");
+                      result.sizes() == wanted.sizes() && result.scalar_type() == wanted.scalar_type() &&
+                      std::memcmp(result.data_ptr(), wanted.data_ptr(), wanted.nbytes()) == 0,
+                  "floating expert alias or retained byte range changed");
         }
         images.retire();
     }
@@ -185,8 +191,7 @@ static void check_floating_expert_prefill() {
     std::vector<float> values(experts * width * width);
     for (std::size_t i = 0; i < values.size(); ++i)
         values[i] = (static_cast<float>((17 * i + i / 7) % 15) - 7) / 16;
-    const auto payload = cuda::tensor(values, TensorOptions{}.dtype(kFloat32))
-        .to(kBFloat16).contiguous();
+    const auto payload = cuda::tensor(values, TensorOptions{}.dtype(kFloat32)).to(kBFloat16).contiguous();
 
     MemoryTensorSource source;
     source.bytes.resize(header.size() + payload.nbytes());
@@ -199,8 +204,8 @@ static void check_floating_expert_prefill() {
 
     execution.weights.begin_load();
     const auto loader = execution.weights.loader(source, {}, {.target = execution.device});
-    const std::array routed_gate_up{
-        loader.routed(names[0], 0, experts, width, width), loader.routed(names[1], 0, experts, width, width)};
+    const std::array routed_gate_up{loader.routed(names[0], 0, experts, width, width),
+                                    loader.routed(names[1], 0, experts, width, width)};
     const auto routed_down = loader.routed(names[2], 0, experts, width, width);
     const std::array dense_gate_up{loader.native(names[0]), loader.native(names[1])};
     const auto dense_down = loader.native(names[2]);
@@ -224,18 +229,17 @@ static void check_floating_expert_prefill() {
     mode.batch_serial = false;
     const auto scope = execution.executor.enter(mode);
     const auto run = [&](std::span<const Tensor> gate_up, const Tensor& down) {
-        tyloi::weights::ExpertBatch batch(gate_up, down, selections, 0, rows,
-            ops::MlpActivation::silu_gated, true);
+        tyloi::weights::ExpertBatch batch(gate_up, down, selections, 0, rows, ops::MlpActivation::silu_gated, true);
         auto result = ops::Ffn::routed(input, weights, batch, {});
         check(result.reduced && result.values.scalar_type() == kBFloat16,
-            "floating expert prefill changed BF16 output or route reduction");
+              "floating expert prefill changed BF16 output or route reduction");
         return result.values.dense().cpu().contiguous();
     };
     const auto expected = run(dense_gate_up, dense_down);
     const auto actual = run(routed_gate_up, routed_down);
     check(actual.sizes() == expected.sizes() &&
-            std::memcmp(actual.data_ptr(), expected.data_ptr(), expected.nbytes()) == 0,
-        "BF16 expert prefill with F16 input differs from the native BF16 FFN");
+              std::memcmp(actual.data_ptr(), expected.data_ptr(), expected.nbytes()) == 0,
+          "BF16 expert prefill with F16 input differs from the native BF16 FFN");
     std::cout << "48-row routed BF16 prefill with F16 input PASS\n";
 }
 
@@ -263,24 +267,28 @@ static void check_bounded_native_loading() {
         InjectedReadFailure() : std::runtime_error("injected bounded native tensor read failure") {}
     };
     source.before_read = [&](std::uint64_t offset, const std::byte* destination, std::size_t bytes) {
-        if (offset < header.size()) return;
+        if (offset < header.size())
+            return;
         reads.push_back(bytes);
         slots.push_back(destination);
-        if (fail && offset == header.size() + chunk) throw InjectedReadFailure{};
+        if (fail && offset == header.size() + chunk)
+            throw InjectedReadFailure{};
     };
     const auto host_before = cuda::tensor_host_bytes.load();
     const auto context = cuda::default_context(execution.device.index);
     const auto device_before = context->memory_stats().allocated;
     bool rejected = false;
-    try { (void)gpu.native("weight"); }
-    catch (const InjectedReadFailure&) { rejected = true; }
+    try {
+        (void)gpu.native("weight");
+    } catch (const InjectedReadFailure&) {
+        rejected = true;
+    }
     execution.executor.drain();
     context->reclaim_idle_memory();
     check(rejected && reads == std::vector<std::size_t>{chunk, chunk},
-        "bounded upload did not propagate a read failure after the first submission");
-    check(cuda::tensor_host_bytes.load() == host_before &&
-            context->memory_stats().allocated == device_before,
-        "failed bounded upload retained host or device allocation");
+          "bounded upload did not propagate a read failure after the first submission");
+    check(cuda::tensor_host_bytes.load() == host_before && context->memory_stats().allocated == device_before,
+          "failed bounded upload retained host or device allocation");
 
     fail = false;
     reads.clear();
@@ -288,10 +296,10 @@ static void check_bounded_native_loading() {
     {
         const auto result = gpu.native("weight").dense().cpu();
         check(result.scalar_type() == kBFloat16 && result.sizes().vec() == shape &&
-                std::memcmp(result.data_ptr(), payload, payload_bytes) == 0,
-            "bounded native weight changed dtype, shape or bits after retry");
+                  std::memcmp(result.data_ptr(), payload, payload_bytes) == 0,
+              "bounded native weight changed dtype, shape or bits after retry");
         check(reads == std::vector<std::size_t>{chunk, chunk, tail} && slots[0] == slots[2],
-            "bounded native upload did not reuse staging for the short tail");
+              "bounded native upload did not reuse staging for the short tail");
     }
 
     source.records[0].shape.reset();
@@ -299,15 +307,18 @@ static void check_bounded_native_loading() {
     slots.clear();
     const auto host = cpu.native("weight").dense();
     check(host.scalar_type() == kBFloat16 && host.sizes().vec() == shape &&
-            reads == std::vector<std::size_t>{payload_bytes} && slots[0] == host.data_ptr<std::byte>() &&
-            std::memcmp(host.data_ptr(), payload, payload_bytes) == 0,
-        "native CPU weight did not read directly into its final storage");
+              reads == std::vector<std::size_t>{payload_bytes} && slots[0] == host.data_ptr<std::byte>() &&
+              std::memcmp(host.data_ptr(), payload, payload_bytes) == 0,
+          "native CPU weight did not read directly into its final storage");
 
     source.records[0].shape = std::vector<std::int64_t>{1, 2, payload_bytes / sizeof(std::uint16_t)};
     reads.clear();
     rejected = false;
-    try { (void)gpu.native("weight"); }
-    catch (const std::runtime_error&) { rejected = true; }
+    try {
+        (void)gpu.native("weight");
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
     check(rejected && reads.empty(), "bounded loader read payload before validating the shape header");
 }
 
@@ -315,17 +326,22 @@ static void check_mapped_fp8_loading(bool transient = false) {
     using namespace tyloi;
     namespace fp = channel_fp8;
     TestExecution execution;
-    const auto path = std::filesystem::temp_directory_path() /
+    const auto path =
+        std::filesystem::temp_directory_path() /
         ("tyloi-weight-fp8-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     struct Cleanup {
         const std::filesystem::path& path;
-        ~Cleanup() { std::error_code error; std::filesystem::remove(path, error); }
+        ~Cleanup() {
+            std::error_code error;
+            std::filesystem::remove(path, error);
+        }
     } cleanup{path};
     ChannelFp8Tensor mapped, copied;
     {
         MemoryTensorSource source;
         const auto layout = fp::layout(2, 3, fp::ScaleKind::Bf16, true);
-        source.records[0] = {"weight", std::string(fp::dtype), "F8_E4M3", std::vector<std::int64_t>{2, 3}, layout.bytes};
+        source.records[0] = {"weight", std::string(fp::dtype), "F8_E4M3", std::vector<std::int64_t>{2, 3},
+                             layout.bytes};
         const auto header = fp::prefix(layout);
         source.bytes.resize(layout.bytes);
         std::memcpy(source.bytes.data(), header.data(), header.size());
@@ -343,9 +359,9 @@ static void check_mapped_fp8_loading(bool transient = false) {
         copied = weights::load_channel_fp8(source.bytes, Device(kCPU));
     }
     check(mapped.dynamic_activations && mapped.values.sizes() == copied.values.sizes() &&
-            std::memcmp(mapped.values.data_ptr(), copied.values.data_ptr(), copied.values.nbytes()) == 0 &&
-            std::memcmp(mapped.scales.data_ptr(), copied.scales.data_ptr(), copied.scales.nbytes()) == 0,
-        "mapped FP8 changed shape, values or scales after provider destruction");
+              std::memcmp(mapped.values.data_ptr(), copied.values.data_ptr(), copied.values.nbytes()) == 0 &&
+              std::memcmp(mapped.scales.data_ptr(), copied.scales.data_ptr(), copied.scales.nbytes()) == 0,
+          "mapped FP8 changed shape, values or scales after provider destruction");
 
     auto second = copied;
     second.values = copied.values.clone();
@@ -353,14 +369,13 @@ static void check_mapped_fp8_loading(bool transient = false) {
     auto third = copied;
     third.values = copied.values.clone();
     third.values.data_ptr<std::uint8_t>()[0] = 0x54;
-    std::array<StreamedWeight, 3> layers{{
-        {Tensor{std::make_shared<ChannelFp8Tensor>(mapped)}},
-        {Tensor{std::make_shared<ChannelFp8Tensor>(second)}},
-        {Tensor{std::make_shared<ChannelFp8Tensor>(third)}}}};
+    std::array<StreamedWeight, 3> layers{{{Tensor{std::make_shared<ChannelFp8Tensor>(mapped)}},
+                                          {Tensor{std::make_shared<ChannelFp8Tensor>(second)}},
+                                          {Tensor{std::make_shared<ChannelFp8Tensor>(third)}}}};
     const weights::LayerFileRanges files{{mapped.values.data_ptr(), {path, 1, mapped.values.nbytes()}}};
     const auto stream = weights::LayerStream::prepare(execution.device, true, layers, files, transient);
     check(stream->transient() == transient && (stream->device_bytes() == 0) == transient,
-        "streamed buffers did not honor deferred allocation");
+          "streamed buffers did not honor deferred allocation");
     check(stream->file_bytes() == copied.values.nbytes(), "streaming did not retain the FP8 file interval");
     mapped = {};
 
@@ -370,26 +385,27 @@ static void check_mapped_fp8_loading(bool transient = false) {
         const auto values = fp8->values.cpu();
         const auto scales = fp8->scales.cpu();
         check(std::memcmp(values.data_ptr(), expected.values.data_ptr(), expected.values.nbytes()) == 0 &&
-                std::memcmp(scales.data_ptr(), expected.scales.data_ptr(), expected.scales.nbytes()) == 0,
-            "streamed FP8 changed values or scales");
+                  std::memcmp(scales.data_ptr(), expected.scales.data_ptr(), expected.scales.nbytes()) == 0,
+              "streamed FP8 changed values or scales");
     };
     check_layer(0, copied);
     check_layer(1, second);
     check_layer(2, third);
     check_layer(0, copied);
-    if (transient) for (int round = 0; round < 3; ++round) {
-        const auto backing = layers[0].weight.buffers().front()->weak_storage_owner();
-        check(stream->device_bytes() == stream->required_device_bytes(), "stream buffers were not materialized");
-        stream->release();
-        check(stream->device_bytes() == 0 && backing.expired(), "idle stream retained device backing");
-        check(layers[0].weight.buffers().front()->data_ptr() == nullptr, "idle layer kept an old device address");
-        trim_host_cache();
-        check(stream->file_bytes() == copied.values.nbytes(), "idle RAM images were not reclaimable");
-        stream->release();
-        check_layer(2, third);
-        check_layer(0, copied);
-        check_layer(1, second);
-    }
+    if (transient)
+        for (int round = 0; round < 3; ++round) {
+            const auto backing = layers[0].weight.buffers().front()->weak_storage_owner();
+            check(stream->device_bytes() == stream->required_device_bytes(), "stream buffers were not materialized");
+            stream->release();
+            check(stream->device_bytes() == 0 && backing.expired(), "idle stream retained device backing");
+            check(layers[0].weight.buffers().front()->data_ptr() == nullptr, "idle layer kept an old device address");
+            trim_host_cache();
+            check(stream->file_bytes() == copied.values.nbytes(), "idle RAM images were not reclaimable");
+            stream->release();
+            check_layer(2, third);
+            check_layer(0, copied);
+            check_layer(1, second);
+        }
 }
 
 static void check_native_block_fp8_loading() {
@@ -404,27 +420,29 @@ static void check_native_block_fp8_loading() {
     const std::uint16_t scales[]{0x3f80, 0x4000, 0x4040, 0x4080};
     std::memcpy(source.bytes.data() + source.bytes.size() - 8, scales, 8);
     source.records[0] = {"weight", std::string(fp8sq::kNativeBlock128Dtype), "F8_E4M3",
-        std::vector<std::int64_t>{outputs, width}, source.bytes.size()};
+                         std::vector<std::int64_t>{outputs, width}, source.bytes.size()};
     const auto loader = execution.weights.loader(source, {}, {.target = execution.device});
     const auto weight = loader.weight("weight");
     for (const auto tokens : {1, 4, 65}) {
         for (const auto type : {kFloat16, kFloat32, kBFloat16}) {
-            const Tensor input = cuda::ones({1, tokens, width},
-                TensorOptions{}.device(execution.device).dtype(type));
+            const Tensor input = cuda::ones({1, tokens, width}, TensorOptions{}.device(execution.device).dtype(type));
             const auto result = ops::project(input, weight).dense().to(kFloat32).cpu().contiguous();
             check(result.sizes() == IntArrayRef{1, tokens, outputs},
-                "native block FP8 projection changed the leading dimensions");
+                  "native block FP8 projection changed the leading dimensions");
             for (std::int64_t row = 0; row < tokens; ++row)
                 for (std::int64_t column = 0; column < outputs; ++column)
                     check(std::abs(result.data_ptr<float>()[row * outputs + column] -
-                        (column < 128 ? 384.0f : 896.0f)) < 0.01f,
-                        "native block FP8 projection changed scales or output values");
+                                   (column < 128 ? 384.0f : 896.0f)) < 0.01f,
+                          "native block FP8 projection changed scales or output values");
         }
     }
     source.bytes[fp8sq::kHeaderBytes] &= 0xf8;
     bool rejected = false;
-    try { static_cast<void>(loader.weight("weight")); }
-    catch (const std::exception&) { rejected = true; }
+    try {
+        static_cast<void>(loader.weight("weight"));
+    } catch (const std::exception&) {
+        rejected = true;
+    }
     check(rejected, "native block FP8 accepted a quantized legacy row");
 }
 
@@ -447,12 +465,15 @@ static void check_payload_streaming() {
             if (size == 257) {
                 auto encoded = std::make_shared<std::vector<std::byte>>(size);
                 std::memcpy(encoded->data(), part.data_ptr(), size);
-                sources.emplace(part.data_ptr(), TensorFileRange{{}, 0, std::size_t(size),
-                    [encoded](std::uint64_t offset, std::byte* target, std::size_t bytes) {
-                        if (offset > encoded->size() || bytes > encoded->size() - offset)
-                            throw std::out_of_range("encoded source read exceeds fixture");
-                        std::memcpy(target, encoded->data() + offset, bytes);
-                    }});
+                sources.emplace(part.data_ptr(),
+                                TensorFileRange{{},
+                                                0,
+                                                std::size_t(size),
+                                                [encoded](std::uint64_t offset, std::byte* target, std::size_t bytes) {
+                                                    if (offset > encoded->size() || bytes > encoded->size() - offset)
+                                                        throw std::out_of_range("encoded source read exceeds fixture");
+                                                    std::memcpy(target, encoded->data() + offset, bytes);
+                                                }});
                 std::memset(part.data_ptr(), 0, size);
             }
             parts.push_back(std::move(part));
@@ -467,8 +488,8 @@ static void check_payload_streaming() {
             execution.executor.stage_layer(layer);
             const auto actual = targets[layer].dense().cpu();
             check(actual.nbytes() == reference[layer].size() &&
-                std::memcmp(actual.data_ptr(), reference[layer].data(), actual.nbytes()) == 0,
-                "payload streaming inserted padding between source fragments");
+                      std::memcmp(actual.data_ptr(), reference[layer].data(), actual.nbytes()) == 0,
+                  "payload streaming inserted padding between source fragments");
         }
         execution.executor.drain();
         execution.executor.release_transient_storage();
@@ -481,30 +502,33 @@ static void check_paused_dense_spill() {
     TestExecution execution;
     const auto context = cuda::default_context(execution.device.index);
     const auto original_limit = context->memory_stats().limit;
-    const auto directory = std::filesystem::current_path() / ("dense-loan-check-" +
-        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto directory =
+        std::filesystem::current_path() /
+        ("dense-loan-check-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     check(std::filesystem::create_directory(directory), "cannot create isolated dense loan fixture");
     try {
         constexpr std::size_t bytes = (std::size_t(9) << 20) + 17;
         auto host = cuda::empty({std::int64_t(bytes)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
-        for (std::size_t i = 0; i < bytes; ++i) host.data_ptr<std::uint8_t>()[i] = std::uint8_t(i % 251);
+        for (std::size_t i = 0; i < bytes; ++i)
+            host.data_ptr<std::uint8_t>()[i] = std::uint8_t(i % 251);
         auto slot = std::make_shared<weights::DenseProjections>();
         slot->down = Tensor(host.to(execution.device));
         execution.weights.register_dense(slot);
         context->reclaim_idle_memory();
         context->set_memory_limit(context->resident_memory_usage() + (std::size_t(1) << 20));
-        execution.weights.borrow_dense(execution.device, context->available_memory() + (std::size_t(2) << 20),
+        execution.weights.borrow_dense(
+            execution.device, context->available_memory() + (std::size_t(2) << 20),
             std::numeric_limits<std::size_t>::max() / 2,
             [](std::size_t) { throw std::runtime_error("paused disk loan requested an entire RAM image"); }, directory);
         check(execution.weights.borrowed_dense_bytes(execution.device) == bytes,
-            "paused owner did not release its dense weight storage");
+              "paused owner did not release its dense weight storage");
         check(!std::filesystem::is_empty(directory), "disk loan did not retain its byte source");
         context->set_memory_limit(original_limit);
         execution.weights.restore_dense(execution.device, 0);
         check(!execution.weights.has_borrowed_dense(), "disk loan did not return dense weights");
         const auto actual = slot->down.dense().cpu();
         check(actual.nbytes() == bytes && std::memcmp(actual.data_ptr(), host.data_ptr(), bytes) == 0,
-            "disk loan changed weight bytes across staging boundaries");
+              "disk loan changed weight bytes across staging boundaries");
         check(std::filesystem::is_empty(directory), "returned disk loan retained a temporary file");
         std::filesystem::remove(directory);
     } catch (...) {
@@ -515,7 +539,8 @@ static void check_paused_dense_spill() {
 
 int main(int argc, char** argv) {
     int count = 0;
-    if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0) return 77;
+    if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0)
+        return 77;
     try {
         if (argc > 1) {
             if (std::string_view(argv[1]) == "--paused-dense-spill-check") {

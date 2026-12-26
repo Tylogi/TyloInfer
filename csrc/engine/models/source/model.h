@@ -16,17 +16,18 @@ struct CheckpointMetadata {
 
 // Canonical model names, layout and graph interpretation over retained input bytes.
 class ModelSource : public source::Source {
-public:
+  public:
     virtual std::string_view architecture() const noexcept = 0;
     virtual const CheckpointMetadata* checkpoint_metadata() const noexcept { return nullptr; }
     virtual TensorLayout tensor_layout() const noexcept { return {}; }
     virtual std::optional<ModelGraph> model_graph() const = 0;
 };
 
-namespace models { void validate_model_source(const ModelSource& source); }
+namespace models {
+void validate_model_source(const ModelSource& source);
+}
 
-std::shared_ptr<const ModelSource> open_model_source(
-    const std::filesystem::path& path,
-    std::vector<std::filesystem::path> gguf_companions = {});
+std::shared_ptr<const ModelSource> open_model_source(const std::filesystem::path& path,
+                                                     std::vector<std::filesystem::path> gguf_companions = {});
 
 } // namespace tyloi

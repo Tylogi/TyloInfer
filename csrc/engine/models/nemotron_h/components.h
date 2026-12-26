@@ -7,7 +7,9 @@
 #include <optional>
 #include <vector>
 
-namespace tyloi::weights { struct Loader; }
+namespace tyloi::weights {
+struct Loader;
+}
 
 namespace tyloi::cuda::nemotron_h {
 
@@ -16,8 +18,7 @@ struct Components {
     std::unique_ptr<tyloi::models::Mtp> mtp;
 };
 
-Components load_components(Model& model, const tyloi::weights::Loader& weights,
-    bool load_optional_components, bool native_predictor = true
-    );
+Components load_components(Model& model, const tyloi::weights::Loader& weights, bool load_optional_components,
+                           bool native_predictor = true);
 
 } // namespace tyloi::cuda::nemotron_h

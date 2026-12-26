@@ -4,7 +4,9 @@
 #include <string>
 #include <vector>
 
-namespace mfq { class ModelSource; }
+namespace mfq {
+class ModelSource;
+}
 
 namespace mfq::models::hy4_flash {
 

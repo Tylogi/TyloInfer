@@ -25,7 +25,7 @@ struct Input;
 struct Mtp;
 
 class Restore {
-public:
+  public:
     virtual ~Restore() = default;
     // Backing allocated by stage, grouped by device.
     virtual std::vector<std::pair<Device, std::size_t>> growth() const { return {}; }
@@ -38,7 +38,7 @@ public:
 };
 
 class MtpState {
-public:
+  public:
     explicit MtpState(const Mtp& model) : model_(&model) {}
     virtual ~MtpState() = default;
     MtpState(const MtpState&) = delete;
@@ -49,12 +49,13 @@ public:
     virtual std::vector<Tensor> storage() const { return {}; }
     virtual void release_graphs() noexcept {}
     virtual std::unique_ptr<Restore> prepare_restore(const ::MtpSessionState& snapshot);
-private:
+
+  private:
     const Mtp* model_;
 };
 
 class State {
-public:
+  public:
     State() = default;
     State(State&&) noexcept = default;
     State& operator=(State&&) noexcept = default;
@@ -82,8 +83,7 @@ public:
     virtual void set_position_delta(std::int64_t delta) noexcept = 0;
     // Additional backing for this input after reset(batch), including replacements and verification checkpoints.
     // Suffix setup, Graph preparation and session copies plan at their own allocation boundaries.
-    virtual std::vector<std::pair<tyloi::Device, std::size_t>> growth(
-        const Input&, const ForwardOptions&) const {
+    virtual std::vector<std::pair<tyloi::Device, std::size_t>> growth(const Input&, const ForwardOptions&) const {
         throw std::logic_error("state allocation planning is not implemented");
     }
     virtual engine::PrefillWorkspaceBytes prefill_workspace_bytes(std::int64_t) const { return {}; }
@@ -94,9 +94,7 @@ public:
     virtual bool tree_pending() const noexcept { return false; }
     virtual void resolve_tree(int) { throw std::logic_error("tree verification is unsupported"); }
     virtual std::int64_t confirmed_prefix() const noexcept { return 0; }
-    virtual void commit_speculative() {
-        throw std::logic_error("speculative transactions are not supported");
-    }
+    virtual void commit_speculative() { throw std::logic_error("speculative transactions are not supported"); }
     virtual void rollback_speculative(std::int64_t) {
         throw std::logic_error("speculative transactions are not supported");
     }
@@ -115,14 +113,12 @@ public:
     virtual std::string session_cache_key() const { return {}; }
     // The complete checkpoint can be retained on the host and restored in place.
     virtual bool supports_host_text_session_state() const noexcept { return false; }
-    virtual ::TextSessionState capture_host_text_session_state(
-        const std::vector<std::int64_t>& tokens) const;
-    virtual ::TextSessionState capture_text_session_state(
-        const std::vector<std::int64_t>& tokens) const;
+    virtual ::TextSessionState capture_host_text_session_state(const std::vector<std::int64_t>& tokens) const;
+    virtual ::TextSessionState capture_text_session_state(const std::vector<std::int64_t>& tokens) const;
     // Preparation validates without submitting copies; the candidate owns staged backing.
     // This State outlives the transaction.
-    virtual std::unique_ptr<Restore> prepare_restore(
-        const ::TextSessionState& snapshot, const Mtp* predictor_model = nullptr);
+    virtual std::unique_ptr<Restore> prepare_restore(const ::TextSessionState& snapshot,
+                                                     const Mtp* predictor_model = nullptr);
 };
 
 } // namespace tyloi::models

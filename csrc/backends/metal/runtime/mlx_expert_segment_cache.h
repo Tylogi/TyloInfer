@@ -10,17 +10,23 @@
 #include <string>
 #include <vector>
 
-namespace tyloi { struct TensorStorage; }
-namespace tyloi::metal { class ResidentAllocations; }
-namespace tyloi::source { class Source; }
+namespace tyloi {
+struct TensorStorage;
+}
+namespace tyloi::metal {
+class ResidentAllocations;
+}
+namespace tyloi::source {
+class Source;
+}
 
 namespace tyloi::metal {
 class MfqContainer;
 
 class MlxExpertSegmentCache {
-public:
+  public:
     class Plan {
-    public:
+      public:
         struct Impl;
         Plan(Plan&&) noexcept;
         Plan& operator=(Plan&&) noexcept;
@@ -29,7 +35,8 @@ public:
         Plan& operator=(const Plan&) = delete;
         std::size_t minimum() const noexcept;
         std::size_t capacity() const noexcept;
-    private:
+
+      private:
         explicit Plan(std::unique_ptr<Impl>);
         std::unique_ptr<Impl> impl_;
         void reserve_metadata(std::size_t bytes);
@@ -39,14 +46,14 @@ public:
     };
     static Plan plan(const tyloi::source::Source& source, std::vector<tyloi::weights::Segments> layers);
     MlxExpertSegmentCache(Plan plan, std::size_t budget, int workers = 8, bool prefill_read_ahead = false);
-    MlxExpertSegmentCache(const MfqContainer& model, std::vector<tyloi::weights::Segments> layers,
-        std::size_t budget, int workers = 8, bool prefill_read_ahead = false);
+    MlxExpertSegmentCache(const MfqContainer& model, std::vector<tyloi::weights::Segments> layers, std::size_t budget,
+                          int workers = 8, bool prefill_read_ahead = false);
     MlxExpertSegmentCache(const tyloi::source::Source& source, std::vector<tyloi::weights::Segments> layers,
-        std::size_t budget, int workers = 8, bool prefill_read_ahead = false);
-    mlx::core::array apply(std::size_t layer, const mlx::core::array& ids,
-        std::size_t first_stage_fields, const std::function<mlx::core::array()>& first_stage,
-        const std::function<mlx::core::array(const mlx::core::array&, bool)>& second_stage,
-        const mlx::core::array* parallel = nullptr);
+                          std::size_t budget, int workers = 8, bool prefill_read_ahead = false);
+    mlx::core::array apply(std::size_t layer, const mlx::core::array& ids, std::size_t first_stage_fields,
+                           const std::function<mlx::core::array()>& first_stage,
+                           const std::function<mlx::core::array(const mlx::core::array&, bool)>& second_stage,
+                           const mlx::core::array* parallel = nullptr);
     // Called while apply owns the cache lock, before publishing lazy weight metadata.
     void record_metadata(const std::vector<std::shared_ptr<tyloi::TensorStorage>>& storage);
     const std::vector<mlx::core::array>& address_tables(std::size_t layer) const;
@@ -61,14 +68,15 @@ public:
     weights::ExpertActivitySnapshot expert_activity() const;
     MlxSsdExpertCacheStats stats() const;
     void clear();
-private:
+
+  private:
     static Plan plan_legacy(const MfqContainer& model, std::vector<tyloi::weights::Segments> layers);
     friend class MlxGgufExpertCache;
     friend class MlxAffineExpertCache;
     void preload(bool keep_routes);
     bool preloaded() const noexcept;
     std::optional<mlx::core::array> apply_preloaded(std::size_t layer, const mlx::core::array& ids,
-        const std::function<mlx::core::array()>& project);
+                                                    const std::function<mlx::core::array()>& project);
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };

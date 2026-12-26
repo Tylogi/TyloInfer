@@ -10,9 +10,8 @@ struct DecodedF16 {
 };
 } // namespace
 
-void packed_tq_avx2_rows(const PackedTqView& w, const float* input,
-        std::int64_t batch, std::int64_t input_stride, float* output,
-        std::int64_t output_stride, std::int64_t begin, std::int64_t end) {
+void packed_tq_avx2_rows(const PackedTqView& w, const float* input, std::int64_t batch, std::int64_t input_stride,
+                         float* output, std::int64_t output_stride, std::int64_t begin, std::int64_t end) {
     tq_simd::rows<DecodedF16>(w, input, batch, input_stride, output, output_stride, begin, end);
 }
 } // namespace tyloi::cpu::detail

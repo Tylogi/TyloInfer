@@ -23,7 +23,7 @@ class SideBranch {
     Event ready_, done_;
     std::weak_ptr<void> pool_;
 
-public:
+  public:
     explicit SideBranch(int device)
         : owner_(std::make_shared<Stream>(device)), stream_(device, owner_->get(), owner_) {}
 
@@ -41,15 +41,16 @@ public:
         inline static thread_local Scope* active_ = nullptr;
 
         void wait_for_branch() {
-            if (joined_) return;
-            if (!recorded_) throw std::logic_error("cannot join a CUDA branch while work is being submitted");
+            if (joined_)
+                return;
+            if (!recorded_)
+                throw std::logic_error("cannot join a CUDA branch while work is being submitted");
             TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(parent_.stream(), branch_.done_.get(), 0));
             joined_ = true;
         }
 
-    public:
-        Scope(SideBranch& branch, const StreamHandle& parent)
-            : branch_(branch), parent_(parent) {
+      public:
+        Scope(SideBranch& branch, const StreamHandle& parent) : branch_(branch), parent_(parent) {
             branch_.ready_.record(parent_.stream());
             TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(branch_.stream_.stream(), branch_.ready_.get(), 0));
             previous_ = active_;
@@ -59,14 +60,17 @@ public:
         Scope& operator=(const Scope&) = delete;
         ~Scope() noexcept {
             active_ = previous_;
-            if (joined_) return;
+            if (joined_)
+                return;
             try {
-                if (!recorded_) branch_.done_.record(branch_.stream_.stream());
+                if (!recorded_)
+                    branch_.done_.record(branch_.stream_.stream());
                 (void)cudaStreamWaitEvent(parent_.stream(), branch_.done_.get(), 0);
-            } catch (...) {}
+            } catch (...) {
+            }
         }
 
-        template<class Fn> DenseTensor submit(Fn&& fn) {
+        template <class Fn> DenseTensor submit(Fn&& fn) {
             const StreamGuard guard(branch_.stream_);
             auto result = fn(branch_.stream_);
             branch_.done_.record(branch_.stream_.stream());
@@ -87,7 +91,8 @@ public:
 
         static void join_for_segment(cudaStream_t parent) {
             for (auto* branch = active_; branch; branch = branch->previous_)
-                if (branch->parent_.stream() == parent) branch->wait_for_branch();
+                if (branch->parent_.stream() == parent)
+                    branch->wait_for_branch();
         }
 
         void join(const DenseTensor& result) {
@@ -108,11 +113,14 @@ class Branches {
         std::vector<Branch> branches;
 
         bool prepare(std::size_t count, const MfqCudaStream& parent) {
-            if (branches.size() >= count) return true;
+            if (branches.size() >= count)
+                return true;
             cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
             TYLOINFER_CUDA_CHECK(cudaStreamIsCapturing(parent.stream(), &capture));
-            if (capture != cudaStreamCaptureStatusNone) return false;
-            if (!ready) ready.emplace();
+            if (capture != cudaStreamCaptureStatusNone)
+                return false;
+            if (!ready)
+                ready.emplace();
             while (branches.size() < count)
                 branches.push_back({mfq_get_stream_from_pool(false, parent.device_index()), Event{}});
             return true;
@@ -122,7 +130,7 @@ class Branches {
     std::map<int, std::unique_ptr<SideBranch>> sides_;
     std::size_t depth_ = 0;
 
-public:
+  public:
     Branches() = default;
     Branches(const Branches&) = delete;
     Branches& operator=(const Branches&) = delete;
@@ -147,21 +155,25 @@ public:
                         const MfqCudaGuard guard(device);
                         TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(branch.stream.stream()));
                     } catch (...) {
-                        if (!failure) failure = std::current_exception();
+                        if (!failure)
+                            failure = std::current_exception();
                     }
                 }
             }
         }
         for (const auto& [device, branch] : sides_) {
-            if (!branch) continue;
+            if (!branch)
+                continue;
             try {
                 const DeviceGuard guard(device);
                 TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(branch->stream().stream()));
             } catch (...) {
-                if (!failure) failure = std::current_exception();
+                if (!failure)
+                    failure = std::current_exception();
             }
         }
-        if (failure) std::rethrow_exception(failure);
+        if (failure)
+            std::rethrow_exception(failure);
     }
 
     // The execution owner drains before clearing or destroying these resources.
@@ -172,14 +184,16 @@ public:
         sides_.clear();
     }
 
-    template<class Fn>
-    bool run(std::size_t count, Fn&& fn, std::vector<::tyloi::DenseTensor>& outputs) {
-        if (count < 2) return false;
+    template <class Fn> bool run(std::size_t count, Fn&& fn, std::vector<::tyloi::DenseTensor>& outputs) {
+        if (count < 2)
+            return false;
         const auto parent = mfq_get_current_cuda_stream();
         auto& sets = devices_[parent.device_index()];
-        while (sets.size() <= depth_) sets.push_back(std::make_unique<Set>());
+        while (sets.size() <= depth_)
+            sets.push_back(std::make_unique<Set>());
         auto& set = *sets[depth_];
-        if (!set.prepare(count, parent)) return false;
+        if (!set.prepare(count, parent))
+            return false;
         struct Scope {
             std::size_t& depth;
             explicit Scope(std::size_t& value) : depth(value) { ++depth; }
@@ -208,12 +222,15 @@ public:
             try {
                 branch.done.record(branch.stream.stream());
                 TYLOINFER_CUDA_CHECK(cudaStreamWaitEvent(parent.stream(), branch.done.get(), 0));
-                if (outputs[i].defined()) mfq_cuda_record_stream(outputs[i], parent);
+                if (outputs[i].defined())
+                    mfq_cuda_record_stream(outputs[i], parent);
             } catch (...) {
-                if (!failure) failure = std::current_exception();
+                if (!failure)
+                    failure = std::current_exception();
             }
         }
-        if (failure) std::rethrow_exception(failure);
+        if (failure)
+            std::rethrow_exception(failure);
         return true;
     }
 };

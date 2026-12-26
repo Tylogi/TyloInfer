@@ -8,10 +8,9 @@
 #include <string>
 
 namespace tyloi::models {
-inline void load_important_branch(const tyloi::weights::Loader& weights,
-    int64_t hidden_size, int64_t intermediate_size, Mlp& f,
-    const std::string& down_name,
-    const std::string& gate_name, const std::string& up_name) {
+inline void load_important_branch(const tyloi::weights::Loader& weights, int64_t hidden_size, int64_t intermediate_size,
+                                  Mlp& f, const std::string& down_name, const std::string& gate_name,
+                                  const std::string& up_name) {
     const std::string down_high = down_name + ".in_high";
     const std::string gate_high = gate_name + ".in_high";
     const std::string up_high = up_name + ".in_high";
@@ -22,8 +21,7 @@ inline void load_important_branch(const tyloi::weights::Loader& weights,
         return;
     }
     if (!has_down || !has_gate || !has_up) {
-        throw std::runtime_error(
-            "important-neuron FFN requires matching gate/up/down .in_high records");
+        throw std::runtime_error("important-neuron FFN requires matching gate/up/down .in_high records");
     }
     auto high = std::make_unique<Mlp>();
     high->down() = weights.weight(down_high, TensorParallelAxis::Input);
@@ -31,10 +29,9 @@ inline void load_important_branch(const tyloi::weights::Loader& weights,
     high->swiglu_limit = f.swiglu_limit;
     high->activation = f.activation;
 
-    if (f.gate_up().size() != 2 || high->gate_up().size() != 2 ||
-        f.gate_up()[0].size(0) != f.gate_up()[1].size(0) || high->gate_up()[0].size(0) != high->gate_up()[1].size(0) ||
-        f.down().size(0) != hidden_size || high->down().size(0) != hidden_size ||
-        f.down().size(1) != f.gate_up()[0].size(0) ||
+    if (f.gate_up().size() != 2 || high->gate_up().size() != 2 || f.gate_up()[0].size(0) != f.gate_up()[1].size(0) ||
+        high->gate_up()[0].size(0) != high->gate_up()[1].size(0) || f.down().size(0) != hidden_size ||
+        high->down().size(0) != hidden_size || f.down().size(1) != f.gate_up()[0].size(0) ||
         high->down().size(1) != high->gate_up()[0].size(0) ||
         f.down().size(1) + high->down().size(1) != intermediate_size) {
         throw std::runtime_error("important-neuron FFN tensor shapes disagree with model config");

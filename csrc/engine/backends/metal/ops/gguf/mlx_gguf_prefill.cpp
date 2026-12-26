@@ -153,8 +153,9 @@ void fill_right(thread Right& right, device const uchar* matrix, uint first_n, u
 }
 
 const fast::CustomKernelFunction& mapping_kernel() {
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_gguf_prefill_positions",
-        {"ids", "order", "bounds", "offsets", "params"}, {"positions", "slots"}, R"METAL(
+    static const auto kernel =
+        tyloi::metal::custom_kernel("tinfer_gguf_prefill_positions", {"ids", "order", "bounds", "offsets", "params"},
+                                    {"positions", "slots"}, R"METAL(
 uint at = thread_position_in_grid.x;
 if (at >= params[0]) return;
 uint original = uint(order[at]);
@@ -168,8 +169,8 @@ slots[position] = int(original);
 }
 
 const fast::CustomKernelFunction& dense_kernel() {
-    static const auto kernel = fast::metal_kernel("tinfer_gguf_prefill_dense_gemm",
-        {"x", "weight", "params"}, {"y"}, R"METAL(
+    static const auto kernel = fast::metal_kernel(
+        "tinfer_gguf_prefill_dense_gemm", {"x", "weight", "params"}, {"y"}, R"METAL(
 uint k = params[0], n = params[1], m = params[2];
 tensor<device half, dextents<int, 2>, tensor_inline> a(
     const_cast<device half*>(x), dextents<int, 2>(k, m));
@@ -182,13 +183,14 @@ auto left = a.slice(0, int(threadgroup_position_in_grid.y) * 64);
 auto right = b.slice(0, int(threadgroup_position_in_grid.x) * 64);
 auto destination = c.slice(int(threadgroup_position_in_grid.x) * 64, int(threadgroup_position_in_grid.y) * 64);
 operation.run(left, right, destination);
-)METAL", "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace mpp::tensor_ops;\n");
+)METAL",
+        "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace mpp::tensor_ops;\n");
     return kernel;
 }
 
 const fast::CustomKernelFunction& gather_kernel() {
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_gguf_prefill_gather",
-        {"x", "slots", "offsets", "params", "descriptors"}, {"y"}, R"METAL(
+    static const auto kernel = tyloi::metal::custom_kernel(
+        "tinfer_gguf_prefill_gather", {"x", "slots", "offsets", "params", "descriptors"}, {"y"}, R"METAL(
 uint tile = threadgroup_position_in_grid.x;
 uint k = params[0], routes = params[1], tile_rows = params[3];
 if (tile >= uint(offsets[params[2]])) return;
@@ -213,7 +215,8 @@ for (uint local = thread_index_in_threadgroup / 32u; local < capacity; local += 
 }
 
 const fast::CustomKernelFunction& rotated_gather_kernel() {
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_gguf_rotated_gate_up_gather",
+    static const auto kernel = tyloi::metal::custom_kernel(
+        "tinfer_gguf_rotated_gate_up_gather",
         {"x", "slots", "offsets", "params", "gate_signs", "up_signs", "descriptors"}, {"g", "u"}, R"METAL(
 uint tile = threadgroup_position_in_grid.x;
 if (tile >= uint(offsets[params[2]])) return;
@@ -241,7 +244,8 @@ for (uint local = simdgroup_index_in_threadgroup; local < capacity; local += 8u)
     *reinterpret_cast<device half4*>(g + at) = half4(half(S(gate.x)), half(S(gate.y)), half(S(gate.z)), half(S(gate.w)));
     *reinterpret_cast<device half4*>(u + at) = half4(half(S(up.x)), half(S(up.y)), half(S(up.z)), half(S(up.w)));
 }
-)METAL", R"METAL(
+)METAL",
+        R"METAL(
 float4 gguf_gather_rotate(float4 value, uint lane) {
     value = float4(value.x + value.y, value.x - value.y, value.z + value.w, value.z - value.w);
     value = float4(value.x + value.z, value.y + value.w, value.x - value.z, value.y - value.w);
@@ -257,8 +261,8 @@ float4 gguf_gather_rotate(float4 value, uint lane) {
 }
 
 const fast::CustomKernelFunction& restore_kernel() {
-    static const auto kernel = tyloi::metal::custom_kernel("tinfer_gguf_grouped_restore",
-        {"x", "positions", "params"}, {"y"}, R"METAL(
+    static const auto kernel =
+        tyloi::metal::custom_kernel("tinfer_gguf_grouped_restore", {"x", "positions", "params"}, {"y"}, R"METAL(
 uint at = thread_position_in_grid.x;
 uint n = params[0];
 if (at >= params[1] * (n / V)) return;
@@ -275,8 +279,9 @@ if constexpr (V == 4) {
 }
 
 const fast::CustomKernelFunction& gate_up_kernel() {
-    static const auto kernel = indirect_weight_metal_kernel("tinfer_gguf_prefill_register_gate_up",
-        {"gate", "up", "x", "bounds", "offsets", "params", "x_up"}, {"y"}, R"METAL(
+    static const auto kernel =
+        indirect_weight_metal_kernel("tinfer_gguf_prefill_register_gate_up",
+                                     {"gate", "up", "x", "bounds", "offsets", "params", "x_up"}, {"y"}, R"METAL(
 uint tile = threadgroup_position_in_grid.y, experts = params[3] & 0x7fffffffu;
 if (tile >= uint(offsets[experts])) return;
 uint e = 0u, high = experts;
@@ -343,13 +348,14 @@ for (ushort i = 0; i < sum_g.get_capacity(); ++i) if (sum_g.is_valid_element(i))
         y[ulong(row) * n + column] = T((a / (1.f + exp(-a))) * b);
     }
 }
-)METAL", header(), true, false);
+)METAL",
+                                     header(), true, false);
     return kernel;
 }
 
 const fast::CustomKernelFunction& down_kernel() {
     static const auto kernel = indirect_weight_metal_kernel("tinfer_gguf_prefill_register_down",
-        {"packed", "x", "offsets", "params"}, {"y"}, R"METAL(
+                                                            {"packed", "x", "offsets", "params"}, {"y"}, R"METAL(
 uint tile = threadgroup_position_in_grid.y, experts = params[3];
 if (tile >= uint(offsets[experts])) return;
 uint e = 0u, high = experts;
@@ -405,13 +411,14 @@ for (ushort i = 0; i < sum.get_capacity(); ++i) if (sum.is_valid_element(i)) {
     uint column = n0 + index[0];
     if (column < n) y[ulong(row0 + index[1]) * n + column] = T(sum[i]);
 }
-)METAL", header(), true, false);
+)METAL",
+                                                            header(), true, false);
     return kernel;
 }
 
 const fast::CustomKernelFunction& reduce_kernel() {
     static const auto kernel = tyloi::metal::custom_kernel("tinfer_gguf_prefill_reduce",
-        {"x", "positions", "weights", "params"}, {"y"}, R"METAL(
+                                                           {"x", "positions", "weights", "params"}, {"y"}, R"METAL(
 uint index = thread_position_in_grid.x;
 uint n = params[0], tokens = params[1], count = params[2];
 if (index >= tokens * n) return;
@@ -435,50 +442,53 @@ array gguf_dense_prefill(const array& input, const array& weight) {
         throw std::invalid_argument("invalid GGUF dense prefill geometry");
     auto shape = input.shape();
     shape.back() = n;
-    auto output = dense_kernel()({contiguous(astype(input, float16)), weight,
-        array({uint32_t(k), uint32_t(n), uint32_t(m)})}, {shape}, {float32},
-        {((n + 63) / 64) * 128, int((m + 63) / 64), 1}, {128, 1, 1},
-        {}, std::nullopt, false, {}).front();
+    auto output =
+        dense_kernel()({contiguous(astype(input, float16)), weight, array({uint32_t(k), uint32_t(n), uint32_t(m)})},
+                       {shape}, {float32}, {((n + 63) / 64) * 128, int((m + 63) / 64), 1}, {128, 1, 1}, {},
+                       std::nullopt, false, {})
+            .front();
     return astype(output, input.dtype());
 }
 
 bool gguf_expert_prefill_available(const array& input) {
     return input.ndim() >= 2 && input.shape(-1) > 0 && input.size() / input.shape(-1) > 6 &&
-        !mlx_metal_nax_disabled() && metal_supports_nax();
+           !mlx_metal_nax_disabled() && metal_supports_nax();
 }
 
 bool gguf_short_sparse_routes(const array& ids, int experts) {
     return ids.ndim() == 2 && ids.shape(0) > 0 && ids.shape(0) <= 8 && ids.size() <= std::size_t(experts);
 }
 
-int gguf_prefill_tile_rows(const MlxGgufWeight& gate, const MlxGgufWeight& up,
-    const MlxGgufWeight& down, const array& ids) {
+int gguf_prefill_tile_rows(const MlxGgufWeight& gate, const MlxGgufWeight& up, const MlxGgufWeight& down,
+                           const array& ids) {
     if (gate.expert_count() > 512 || !MlxGgufStagedPrefill::supports_grouped(gate) ||
-        !MlxGgufStagedPrefill::supports_grouped(up) || !MlxGgufStagedPrefill::supports_grouped(down)) return 16;
-    if (ids.shape(0) <= 6 || ids.size() <= std::size_t(gate.expert_count())) return 8;
+        !MlxGgufStagedPrefill::supports_grouped(up) || !MlxGgufStagedPrefill::supports_grouped(down))
+        return 16;
+    if (ids.shape(0) <= 6 || ids.size() <= std::size_t(gate.expert_count()))
+        return 8;
     const auto gyro = [](const MlxGgufWeight& weight) {
         return weight.format() >= 144 && weight.format() <= 151 && weight.has_staged_planes();
     };
-    return (gyro(gate) || gyro(up) || gyro(down)) &&
-        ids.size() >= std::size_t(gate.expert_count()) * 48 ? 48 : 32;
+    return (gyro(gate) || gyro(up) || gyro(down)) && ids.size() >= std::size_t(gate.expert_count()) * 48 ? 48 : 32;
 }
 
-bool gguf_compact_ffn_available(const MlxGgufWeight& gate, const MlxGgufWeight& up,
-    const MlxGgufWeight& down, const array& ids) {
+bool gguf_compact_ffn_available(const MlxGgufWeight& gate, const MlxGgufWeight& up, const MlxGgufWeight& down,
+                                const array& ids) {
     const auto raw_k = [](const MlxGgufWeight& weight) { return weight.format() == 10 || weight.format() == 11; };
-    const auto raw_iq2 = [](const MlxGgufWeight& weight) { return weight.format() == 16 || weight.format() == 17 || weight.format() == 22; };
+    const auto raw_iq2 = [](const MlxGgufWeight& weight) {
+        return weight.format() == 16 || weight.format() == 17 || weight.format() == 22;
+    };
     const auto q8 = [](const MlxGgufWeight& weight) { return weight.format() == 8 || weight.format() == 15; };
-    return ids.ndim() == 2 && ids.size() && ids.shape(0) > 0 && ids.shape(0) <= 6 &&
-        !mlx_metal_nax_disabled() && metal_supports_nax() &&
-        !gate.has_mixed_formats() && !up.has_mixed_formats() && !down.has_mixed_formats() &&
-        (gate.has_staged_planes() || up.has_staged_planes() || (raw_k(gate) && raw_k(up)) ||
-         (ids.shape(0) > 1 && ((raw_k(gate) && raw_iq2(up)) || (raw_k(up) && raw_iq2(gate)) ||
-                             (q8(gate) && q8(up))))) &&
-        gguf_prefill_tile_rows(gate, up, down, ids) == 8;
+    return ids.ndim() == 2 && ids.size() && ids.shape(0) > 0 && ids.shape(0) <= 6 && !mlx_metal_nax_disabled() &&
+           metal_supports_nax() && !gate.has_mixed_formats() && !up.has_mixed_formats() && !down.has_mixed_formats() &&
+           (gate.has_staged_planes() || up.has_staged_planes() || (raw_k(gate) && raw_k(up)) ||
+            (ids.shape(0) > 1 &&
+             ((raw_k(gate) && raw_iq2(up)) || (raw_k(up) && raw_iq2(gate)) || (q8(gate) && q8(up))))) &&
+           gguf_prefill_tile_rows(gate, up, down, ids) == 8;
 }
 
-array gguf_routed_ffn(const std::array<MlxGgufWeight, 3>& w, const array& input,
-    const array& ids, const array& probabilities, float limit, bool unique_per_token) {
+array gguf_routed_ffn(const std::array<MlxGgufWeight, 3>& w, const array& input, const array& ids,
+                      const array& probabilities, float limit, bool unique_per_token) {
     if (ids.ndim() != 2 || w[0].input_size() != w[1].input_size() || w[0].output_size() != w[1].output_size() ||
         w[0].expert_count() != w[1].expert_count() || w[0].expert_count() != w[2].expert_count() ||
         w[2].input_size() != w[0].output_size() || w[2].output_size() != w[0].input_size())
@@ -488,37 +498,38 @@ array gguf_routed_ffn(const std::array<MlxGgufWeight, 3>& w, const array& input,
             return std::move(*paired);
     }
     const bool compact_decode = gguf_compact_ffn_available(w[0], w[1], w[2], ids);
-    if ((gguf_expert_prefill_available(input) || compact_decode) &&
-        !w[0].has_mixed_formats() && !w[1].has_mixed_formats() && !w[2].has_mixed_formats()) {
+    if ((gguf_expert_prefill_available(input) || compact_decode) && !w[0].has_mixed_formats() &&
+        !w[1].has_mixed_formats() && !w[2].has_mixed_formats()) {
         const int tile = gguf_prefill_tile_rows(w[0], w[1], w[2], ids);
         if (tile != 16 || (!w[0].has_staged_planes() && !w[1].has_staged_planes() && !w[2].has_staged_planes())) {
             const auto plan = unique_per_token ? MlxGgufPrefillPlan::from_topk(input, ids, w[0].expert_count(), tile)
-                : MlxGgufPrefillPlan(input, ids, w[0].expert_count(), tile);
+                                               : MlxGgufPrefillPlan(input, ids, w[0].expert_count(), tile);
             return plan.down(w[2], plan.gate_up(w[0], w[1], nullptr, nullptr, limit), probabilities);
         }
     }
     std::optional<MlxGgufRoutePlan> plan;
-    if (ids.shape(0) > 6) plan = gguf_route_plan(ids, w[0].expert_count(),
-        w[0].has_mixed_formats() && w[1].has_mixed_formats() && w[2].has_mixed_formats());
+    if (ids.shape(0) > 6)
+        plan = gguf_route_plan(ids, w[0].expert_count(),
+                               w[0].has_mixed_formats() && w[1].has_mixed_formats() && w[2].has_mixed_formats());
     const auto* routes = plan ? &*plan : nullptr;
     return w[2].routed_weighted_matmul(w[0].routed_swiglu(w[1], input, ids, routes, limit), ids, probabilities, routes);
 }
 
 MlxGgufPrefillPlan::MlxGgufPrefillPlan(const array& input, const array& ids, int experts, int tile_rows,
-    bool shared_input, bool include_shared)
+                                       bool shared_input, bool include_shared)
     : MlxGgufPrefillPlan(input, ids, experts, tile_rows, shared_input, include_shared, false) {}
 
-MlxGgufPrefillPlan MlxGgufPrefillPlan::from_topk(const array& input, const array& ids,
-    int experts, int tile_rows, bool include_shared) {
+MlxGgufPrefillPlan MlxGgufPrefillPlan::from_topk(const array& input, const array& ids, int experts, int tile_rows,
+                                                 bool include_shared) {
     return MlxGgufPrefillPlan(input, ids, experts, tile_rows, true, include_shared, true);
 }
 
 MlxGgufPrefillPlan::MlxGgufPrefillPlan(const array& input, const array& ids, int experts, int tile_rows,
-    bool shared_input, bool include_shared, bool unique_per_token)
+                                       bool shared_input, bool include_shared, bool unique_per_token)
     : source_(input), ids_(ids), positions_(ids), input_(input), dtype_(input.dtype()),
       tokens_(ids.ndim() == 2 ? ids.shape(0) : 0), selected_(ids.ndim() == 2 ? ids.shape(1) : 0), padded_rows_(0) {
-    if (input.ndim() < 2 || input.shape(-1) <= 0 || mlx_metal_nax_disabled() ||
-        !metal_supports_nax() || ids.ndim() != 2 || !ids.size() ||
+    if (input.ndim() < 2 || input.shape(-1) <= 0 || mlx_metal_nax_disabled() || !metal_supports_nax() ||
+        ids.ndim() != 2 || !ids.size() ||
         input.size() / input.shape(-1) != std::size_t(tokens_) * (shared_input ? 1 : selected_) ||
         (include_shared && (!shared_input || tile_rows == 16)) ||
         (tile_rows != 8 && tile_rows != 16 && tile_rows != 32 && tile_rows != 48))
@@ -528,20 +539,21 @@ MlxGgufPrefillPlan::MlxGgufPrefillPlan(const array& input, const array& ids, int
         if (experts < 1 || experts > 512 || (ids.dtype() != int32 && ids.dtype() != uint32))
             throw std::invalid_argument("invalid GGUF single-token route geometry");
         std::vector<int> positions(selected_);
-        for (int i = 0; i < selected_; ++i) positions[i] = i;
+        for (int i = 0; i < selected_; ++i)
+            positions[i] = i;
         positions_ = array(positions.begin(), Shape{selected_}, int32);
-        grouped_.emplace(MlxGgufGroupedRoutes{contiguous(reshape(astype(ids, int32), {-1})),
-            array({selected_}, int32), ids, ids, positions_, selected_, 1});
+        grouped_.emplace(MlxGgufGroupedRoutes{contiguous(reshape(astype(ids, int32), {-1})), array({selected_}, int32),
+                                              ids, ids, positions_, selected_, 1});
         padded_rows_ = selected_;
-        input_ = reshape(contiguous(astype(input, float16)),
-            {int(input.size() / input.shape(-1)), input.shape(-1)});
+        input_ = reshape(contiguous(astype(input, float16)), {int(input.size() / input.shape(-1)), input.shape(-1)});
         return;
     }
     array slots = ids, offsets = ids;
     int tiles;
     if (tile_rows != 16) {
         grouped_.emplace(gguf_group_routes(ids, experts, tile_rows, include_shared, true));
-        if (unique_per_token) grouped_->maximum_live_rows = std::min(tile_rows, tokens_);
+        if (unique_per_token)
+            grouped_->maximum_live_rows = std::min(tile_rows, tokens_);
         tiles = grouped_->tiles;
         padded_rows_ = grouped_->row_capacity;
         positions_ = grouped_->route_rows;
@@ -549,37 +561,44 @@ MlxGgufPrefillPlan::MlxGgufPrefillPlan(const array& input, const array& ids, int
         offsets = grouped_->tile_offsets;
     } else {
         routes_.emplace(mlx_expert_route_tiles(ids, experts, tile_rows));
-        if (routes_->tiles > INT_MAX / tile_rows) throw std::overflow_error("GGUF prefill routes are too large");
+        if (routes_->tiles > INT_MAX / tile_rows)
+            throw std::overflow_error("GGUF prefill routes are too large");
         tiles = routes_->tiles;
         padded_rows_ = tiles * tile_rows;
-        auto maps = mapping_kernel()({contiguous(reshape(astype(ids, int32), {-1})), routes_->order,
-            routes_->bounds, routes_->tile_offsets, array({uint32_t(ids.size()), uint32_t(experts), uint32_t(tile_rows)})},
-            {{int(ids.size())}, {padded_rows_}}, {int32, int32}, {int((ids.size() + 127) / 128 * 128), 1, 1},
-            {128, 1, 1}, {}, -1.f, false, {});
+        auto maps = mapping_kernel()({contiguous(reshape(astype(ids, int32), {-1})), routes_->order, routes_->bounds,
+                                      routes_->tile_offsets,
+                                      array({uint32_t(ids.size()), uint32_t(experts), uint32_t(tile_rows)})},
+                                     {{int(ids.size())}, {padded_rows_}}, {int32, int32},
+                                     {int((ids.size() + 127) / 128 * 128), 1, 1}, {128, 1, 1}, {}, -1.f, false, {});
         positions_ = std::move(maps[0]);
         slots = std::move(maps[1]);
         offsets = routes_->tile_offsets;
     }
     const auto width = input.shape(-1);
     const auto elements = std::size_t(padded_rows_) * width;
-    if (elements > INT_MAX - 127) throw std::overflow_error("GGUF prefill activation extent is too large");
+    if (elements > INT_MAX - 127)
+        throw std::overflow_error("GGUF prefill activation extent is too large");
     gather_.emplace(Gather{slots, offsets,
-        array({uint32_t(width), uint32_t(shared_input ? selected_ : 1), uint32_t(experts + int(include_shared)), uint32_t(tile_rows)}),
-        grouped_ ? grouped_->descriptors : offsets, tiles, bool(grouped_)});
+                           array({uint32_t(width), uint32_t(shared_input ? selected_ : 1),
+                                  uint32_t(experts + int(include_shared)), uint32_t(tile_rows)}),
+                           grouped_ ? grouped_->descriptors : offsets, tiles, bool(grouped_)});
     input_.reset();
 }
 
 const array& MlxGgufPrefillPlan::grouped_input() const {
-    if (!input_) input_.emplace(gather_input(source_));
+    if (!input_)
+        input_.emplace(gather_input(source_));
     return *input_;
 }
 
 array MlxGgufPrefillPlan::gather_input(const array& input) const {
     const int width = input.shape(-1);
-    if (!gather_) return reshape(contiguous(astype(input, float16)), {int(input.size() / width), width});
+    if (!gather_)
+        return reshape(contiguous(astype(input, float16)), {int(input.size() / width), width});
     return gather_kernel()({contiguous(input), gather_->slots, gather_->offsets, gather_->params, gather_->descriptors},
-        {{padded_rows_, width}}, {float16}, {gather_->tiles * 256, (width + 255) / 256, 1}, {256, 1, 1},
-        {{"COMPACT", gather_->compact}}, std::nullopt, false, {}).front();
+                           {{padded_rows_, width}}, {float16}, {gather_->tiles * 256, (width + 255) / 256, 1},
+                           {256, 1, 1}, {{"COMPACT", gather_->compact}}, std::nullopt, false, {})
+        .front();
 }
 
 array MlxGgufPrefillPlan::restore(const array& grouped) const {
@@ -588,12 +607,15 @@ array MlxGgufPrefillPlan::restore(const array& grouped) const {
     if (tokens_ == 1 && grouped_ && grouped_->tile_rows == 1)
         return reshape(grouped, {tokens_, selected_, grouped.shape(1)});
     const auto elements = std::size_t(tokens_) * selected_ * grouped.shape(1);
-    if (elements > INT_MAX - 127) throw std::overflow_error("GGUF restored projection extent is too large");
-    const int vector = grouped.shape(1) % 4 == 0 && grouped.dtype() == dtype_ &&
-        (dtype_ == float16 || dtype_ == float32) ? 4 : 1;
+    if (elements > INT_MAX - 127)
+        throw std::overflow_error("GGUF restored projection extent is too large");
+    const int vector =
+        grouped.shape(1) % 4 == 0 && grouped.dtype() == dtype_ && (dtype_ == float16 || dtype_ == float32) ? 4 : 1;
     return restore_kernel()({grouped, positions_, array({uint32_t(grouped.shape(1)), uint32_t(tokens_ * selected_)})},
-        {{tokens_, selected_, grouped.shape(1)}}, {dtype_}, {int((elements / vector + 127) / 128 * 128), 1, 1},
-        {128, 1, 1}, {{"T", dtype_}, {"V", vector}}, std::nullopt, false, {}).front();
+                            {{tokens_, selected_, grouped.shape(1)}}, {dtype_},
+                            {int((elements / vector + 127) / 128 * 128), 1, 1}, {128, 1, 1},
+                            {{"T", dtype_}, {"V", vector}}, std::nullopt, false, {})
+        .front();
 }
 
 array MlxGgufPrefillPlan::project(const MlxGgufWeight& weight) const {
@@ -609,13 +631,13 @@ array MlxGgufPrefillPlan::project(const MlxGgufWeight& weight) const {
     return restore(MlxGgufStagedPrefill::down(weight, grouped_input(), *grouped_, dtype_));
 }
 
-array MlxGgufPrefillPlan::gate_up(const MlxGgufWeight& gate, const MlxGgufWeight& up,
-    const MlxGgufWeight* shared_gate, const MlxGgufWeight* shared_up, float limit) const {
-    if (!std::isfinite(limit) || limit < 0.f) throw std::invalid_argument("invalid GGUF SwiGLU limit");
+array MlxGgufPrefillPlan::gate_up(const MlxGgufWeight& gate, const MlxGgufWeight& up, const MlxGgufWeight* shared_gate,
+                                  const MlxGgufWeight* shared_up, float limit) const {
+    if (!std::isfinite(limit) || limit < 0.f)
+        throw std::invalid_argument("invalid GGUF SwiGLU limit");
     if (grouped_ && grouped_->tile_rows == 8 && tokens_ > 1 && tokens_ <= 8 && source_.dtype() == float16 &&
-        source_.size() / source_.shape(-1) == std::size_t(tokens_) &&
-        MlxGgufStagedPrefill::supports_grouped(gate) && MlxGgufStagedPrefill::supports_grouped(up) &&
-        !shared_gate && !shared_up) {
+        source_.size() / source_.shape(-1) == std::size_t(tokens_) && MlxGgufStagedPrefill::supports_grouped(gate) &&
+        MlxGgufStagedPrefill::supports_grouped(up) && !shared_gate && !shared_up) {
         if (gate.shape_.size() != 3 || gate.shape_ != up.shape_ || gate.input_size() != source_.shape(-1))
             throw std::invalid_argument("GGUF source Gate/Up weights disagree");
         const auto source = reshape(contiguous(source_), {tokens_, source_.shape(-1)});
@@ -623,16 +645,20 @@ array MlxGgufPrefillPlan::gate_up(const MlxGgufWeight& gate, const MlxGgufWeight
         const bool same = gate.same_rotation(up);
         const auto second = same ? first : up.has_hadamard() ? up.rotate_input(source) : source;
         auto gate_plain = gate, up_plain = up;
-        gate_plain.rotation_.reset(); up_plain.rotation_.reset();
-        return MlxGgufStagedPrefill::gate_up(gate_plain, up_plain, first, *grouped_, dtype_,
-            shared_gate, shared_up, same ? nullptr : &second, limit, selected_);
+        gate_plain.rotation_.reset();
+        up_plain.rotation_.reset();
+        return MlxGgufStagedPrefill::gate_up(gate_plain, up_plain, first, *grouped_, dtype_, shared_gate, shared_up,
+                                             same ? nullptr : &second, limit, selected_);
     }
-    if (dtype_ == float32 && bool(gate.planes_) != bool(up.planes_) && !shared_gate && !shared_up && ids_.shape(1) == selected_) {
+    if (dtype_ == float32 && bool(gate.planes_) != bool(up.planes_) && !shared_gate && !shared_up &&
+        ids_.shape(1) == selected_) {
         const auto g = gate.routed_matmul(source_, ids_, true), u = up.routed_matmul(source_, ids_, true);
         const auto values = limit > 0.f ? moe_limited_swiglu_pair(g, u, limit) : moe_swiglu_pair(g, u);
         const auto flat = reshape(values, {tokens_ * selected_, gate.output_size()});
-        if (!gather_) return flat;
-        const auto valid = logical_and(gather_->slots >= array(0, int32), gather_->slots < array(tokens_ * selected_, int32));
+        if (!gather_)
+            return flat;
+        const auto valid =
+            logical_and(gather_->slots >= array(0, int32), gather_->slots < array(tokens_ * selected_, int32));
         const auto rows = minimum(maximum(gather_->slots, array(0, int32)), array(tokens_ * selected_ - 1, int32));
         return where(expand_dims(valid, -1), take(flat, rows, 0), array(0.f));
     }
@@ -640,19 +666,26 @@ array MlxGgufPrefillPlan::gate_up(const MlxGgufWeight& gate, const MlxGgufWeight
         if (shared_gate || shared_up)
             throw std::invalid_argument("GGUF rotated prefill cannot merge an untransformed shared expert");
         auto gate_plain = gate, up_plain = up;
-        gate_plain.rotation_.reset(); up_plain.rotation_.reset();
+        gate_plain.rotation_.reset();
+        up_plain.rotation_.reset();
         if (!gate.same_rotation(up)) {
             auto transformed = *this;
             const int width = source_.shape(-1);
-            if (gather_ && width % 128 == 0 &&
-                (!gate.rotation_ || gate.rotation_->block == 128) && (!up.rotation_ || up.rotation_->block == 128)) {
+            if (gather_ && width % 128 == 0 && (!gate.rotation_ || gate.rotation_->block == 128) &&
+                (!up.rotation_ || up.rotation_->block == 128)) {
                 static const auto one = array({1.f}, float32);
-                auto gathered = rotated_gather_kernel()({contiguous(source_), gather_->slots, gather_->offsets, gather_->params,
-                    gate.rotation_ && !gate.rotation_->pattern.empty() ? gate.rotation_->signs : one,
-                    up.rotation_ && !up.rotation_->pattern.empty() ? up.rotation_->signs : one, gather_->descriptors},
-                    {{padded_rows_, width}, {padded_rows_, width}}, {float16, float16}, {gather_->tiles * 256, width / 128, 1}, {256, 1, 1},
-                    {{"S", source_.dtype()}, {"COMPACT", gather_->compact}, {"GR", bool(gate.rotation_)}, {"UR", bool(up.rotation_)},
-                        {"GS", gate.rotation_ && !gate.rotation_->pattern.empty()}, {"US", up.rotation_ && !up.rotation_->pattern.empty()}},
+                auto gathered = rotated_gather_kernel()(
+                    {contiguous(source_), gather_->slots, gather_->offsets, gather_->params,
+                     gate.rotation_ && !gate.rotation_->pattern.empty() ? gate.rotation_->signs : one,
+                     up.rotation_ && !up.rotation_->pattern.empty() ? up.rotation_->signs : one, gather_->descriptors},
+                    {{padded_rows_, width}, {padded_rows_, width}}, {float16, float16},
+                    {gather_->tiles * 256, width / 128, 1}, {256, 1, 1},
+                    {{"S", source_.dtype()},
+                     {"COMPACT", gather_->compact},
+                     {"GR", bool(gate.rotation_)},
+                     {"UR", bool(up.rotation_)},
+                     {"GS", gate.rotation_ && !gate.rotation_->pattern.empty()},
+                     {"US", up.rotation_ && !up.rotation_->pattern.empty()}},
                     std::nullopt, false, {});
                 transformed.input_ = std::move(gathered[0]);
                 return transformed.gate_up_inputs(gate_plain, up_plain, &gathered[1], nullptr, nullptr, limit);
@@ -668,8 +701,9 @@ array MlxGgufPrefillPlan::gate_up(const MlxGgufWeight& gate, const MlxGgufWeight
     return gate_up_inputs(gate, up, nullptr, shared_gate, shared_up, limit);
 }
 
-array MlxGgufPrefillPlan::gate_up_inputs(const MlxGgufWeight& gate, const MlxGgufWeight& up,
-    const array* up_input, const MlxGgufWeight* shared_gate, const MlxGgufWeight* shared_up, float limit) const {
+array MlxGgufPrefillPlan::gate_up_inputs(const MlxGgufWeight& gate, const MlxGgufWeight& up, const array* up_input,
+                                         const MlxGgufWeight* shared_gate, const MlxGgufWeight* shared_up,
+                                         float limit) const {
     if (gate.shape_.size() != 3 || gate.shape_ != up.shape_ || gate.input_size() != source_.shape(-1))
         throw std::invalid_argument("GGUF prefill Gate/Up weights disagree");
     if (!grouped_ && (gate.planes_ || up.planes_))
@@ -682,62 +716,85 @@ array MlxGgufPrefillPlan::gate_up_inputs(const MlxGgufWeight& gate, const MlxGgu
             const auto g = MlxGgufStagedPrefill::down(gate, input, *grouped_, dtype_);
             return MlxGgufStagedPrefill::down(up, up_input ? *up_input : input, *grouped_, dtype_, nullptr, &g, limit);
         }
-        return MlxGgufStagedPrefill::gate_up(gate, up, input, *grouped_, dtype_, shared_gate, shared_up, up_input, limit);
+        return MlxGgufStagedPrefill::gate_up(gate, up, input, *grouped_, dtype_, shared_gate, shared_up, up_input,
+                                             limit);
     }
     const int n = gate.output_size();
     const bool reverse = gguf_gate_up_reversed(gate.format_, up.format_);
     const auto& first = reverse ? up : gate;
     const auto& second = reverse ? gate : up;
     const auto& second_input = up_input ? *up_input : input;
-    return gate_up_kernel()({tyloi::metal::as_array(first.bytes_), tyloi::metal::as_array(second.bytes_), reverse ? second_input : input, routes_->bounds, routes_->tile_offsets,
-        array({uint32_t(gate.input_size()), uint32_t(n), uint32_t(padded_rows_), uint32_t(gate.expert_count()) | (uint32_t(reverse) << 31u),
-            uint32_t(first.row_bytes_), uint32_t(second.row_bytes_), std::bit_cast<uint32_t>(limit)}), reverse ? input : second_input}, {{padded_rows_, n}}, {dtype_},
-        {((n + 127) / 128) * 128, routes_->tiles, 1}, {128, 1, 1},
-        {{"FG", first.format_}, {"FU", second.format_}, {"T", dtype_}, {"IG", first.indirect_}, {"IU", second.indirect_},
-            {"SEPARATE_INPUT", up_input != nullptr}, {"CLIPPED", limit > 0.f},
-            {"PIPELINED", n % 32 == 0 && MlxGgufStagedPrefill::supports_grouped_format(gate.format_) &&
-                MlxGgufStagedPrefill::supports_grouped_format(up.format_) &&
-                ((gate.format_ >= 144 && gate.format_ <= 151) || (up.format_ >= 144 && up.format_ <= 151))}},
-        0.f, false, {}).front();
+    return gate_up_kernel()(
+               {tyloi::metal::as_array(first.bytes_), tyloi::metal::as_array(second.bytes_),
+                reverse ? second_input : input, routes_->bounds, routes_->tile_offsets,
+                array({uint32_t(gate.input_size()), uint32_t(n), uint32_t(padded_rows_),
+                       uint32_t(gate.expert_count()) | (uint32_t(reverse) << 31u), uint32_t(first.row_bytes_),
+                       uint32_t(second.row_bytes_), std::bit_cast<uint32_t>(limit)}),
+                reverse ? input : second_input},
+               {{padded_rows_, n}}, {dtype_}, {((n + 127) / 128) * 128, routes_->tiles, 1}, {128, 1, 1},
+               {{"FG", first.format_},
+                {"FU", second.format_},
+                {"T", dtype_},
+                {"IG", first.indirect_},
+                {"IU", second.indirect_},
+                {"SEPARATE_INPUT", up_input != nullptr},
+                {"CLIPPED", limit > 0.f},
+                {"PIPELINED",
+                 n % 32 == 0 && MlxGgufStagedPrefill::supports_grouped_format(gate.format_) &&
+                     MlxGgufStagedPrefill::supports_grouped_format(up.format_) &&
+                     ((gate.format_ >= 144 && gate.format_ <= 151) || (up.format_ >= 144 && up.format_ <= 151))}},
+               0.f, false, {})
+        .front();
 }
 
-array MlxGgufPrefillPlan::down(const MlxGgufWeight& weight, const array& hidden,
-    const array& probabilities, bool float_accumulation, const MlxGgufWeight* shared) const {
+array MlxGgufPrefillPlan::down(const MlxGgufWeight& weight, const array& hidden, const array& probabilities,
+                               bool float_accumulation, const MlxGgufWeight* shared) const {
     if (dtype_ == float32 && !weight.planes_ && !shared && !float_accumulation && ids_.shape(1) == selected_)
         return weight.routed_weighted_matmul(restore(hidden), ids_, probabilities);
     if (weight.has_hadamard()) {
-        if (shared) throw std::invalid_argument("GGUF rotated prefill cannot merge an untransformed shared expert");
+        if (shared)
+            throw std::invalid_argument("GGUF rotated prefill cannot merge an untransformed shared expert");
         auto plain = weight;
         plain.rotation_.reset();
         return down(plain, weight.rotate_input(hidden), probabilities, float_accumulation);
     }
     const int n = weight.output_size();
     if (weight.shape_.size() != 3 || hidden.shape() != Shape{padded_rows_, weight.input_size()} ||
-        probabilities.shape() != Shape{tokens_, selected_}) throw std::invalid_argument("GGUF prefill Down inputs disagree");
+        probabilities.shape() != Shape{tokens_, selected_})
+        throw std::invalid_argument("GGUF prefill Down inputs disagree");
     if (!grouped_ && weight.planes_)
         throw std::invalid_argument("GGUF compressed planes require a grouped route plan");
     if (grouped_ && grouped_->tile_rows == 1 && !weight.planes_ && !shared && !float_accumulation &&
         grouped_->descriptors.size() == std::size_t(selected_))
         return weight.routed_weighted_matmul(reshape(hidden, {1, selected_, weight.input_size()}),
-            reshape(grouped_->descriptors, {1, selected_}), probabilities);
+                                             reshape(grouped_->descriptors, {1, selected_}), probabilities);
     if (grouped_ && grouped_->tile_rows == 1 && !shared && !float_accumulation &&
         MlxGgufStagedPrefill::prefers_weighted_down(weight) && grouped_->descriptors.size() == std::size_t(selected_))
-        return MlxGgufStagedPrefill::weighted_down(weight, hidden,
-            reshape(grouped_->descriptors, {1, selected_}), probabilities, dtype_);
-    const auto regular_down = [&] { return down_kernel()({tyloi::metal::as_array(weight.bytes_), astype(hidden, float16), routes_->tile_offsets,
-        array({uint32_t(weight.input_size()), uint32_t(n), uint32_t(padded_rows_), uint32_t(weight.expert_count()),
-            uint32_t(weight.row_bytes_)})}, {{padded_rows_, n}}, {dtype_},
-        {((n + 127) / 128) * 64, routes_->tiles, 1}, {64, 1, 1},
-        {{"F", weight.format_}, {"T", dtype_}, {"INDIRECT", weight.indirect_},
-            {"PIPELINED", n % 32 == 0 && weight.format_ >= 144 && weight.format_ <= 151}}, 0.f, false, {}).front(); };
+        return MlxGgufStagedPrefill::weighted_down(weight, hidden, reshape(grouped_->descriptors, {1, selected_}),
+                                                   probabilities, dtype_);
+    const auto regular_down = [&] {
+        return down_kernel()({tyloi::metal::as_array(weight.bytes_), astype(hidden, float16), routes_->tile_offsets,
+                              array({uint32_t(weight.input_size()), uint32_t(n), uint32_t(padded_rows_),
+                                     uint32_t(weight.expert_count()), uint32_t(weight.row_bytes_)})},
+                             {{padded_rows_, n}}, {dtype_}, {((n + 127) / 128) * 64, routes_->tiles, 1}, {64, 1, 1},
+                             {{"F", weight.format_},
+                              {"T", dtype_},
+                              {"INDIRECT", weight.indirect_},
+                              {"PIPELINED", n % 32 == 0 && weight.format_ >= 144 && weight.format_ <= 151}},
+                             0.f, false, {})
+            .front();
+    };
     if (grouped_ && !MlxGgufStagedPrefill::supports_grouped(weight))
         throw std::invalid_argument("GGUF staged Down format is unsupported");
     auto pairs = grouped_ ? MlxGgufStagedPrefill::down(weight, hidden, *grouped_, dtype_, shared) : regular_down();
     const auto elements = std::size_t(tokens_) * n;
-    if (elements > INT_MAX - 127) throw std::overflow_error("GGUF prefill reduction extent is too large");
+    if (elements > INT_MAX - 127)
+        throw std::overflow_error("GGUF prefill reduction extent is too large");
     return reduce_kernel()({pairs, positions_, contiguous(probabilities),
-        array({uint32_t(n), uint32_t(tokens_), uint32_t(selected_)})}, {{tokens_, n}},
-        {float_accumulation ? float32 : dtype_}, {int((elements + 127) / 128 * 128), 1, 1}, {128, 1, 1},
-        {{"T", float_accumulation ? float32 : dtype_}}, std::nullopt, false, {}).front();
+                            array({uint32_t(n), uint32_t(tokens_), uint32_t(selected_)})},
+                           {{tokens_, n}}, {float_accumulation ? float32 : dtype_},
+                           {int((elements + 127) / 128 * 128), 1, 1}, {128, 1, 1},
+                           {{"T", float_accumulation ? float32 : dtype_}}, std::nullopt, false, {})
+        .front();
 }
 } // namespace tyloi::metal

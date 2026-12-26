@@ -9,6 +9,10 @@ struct DeviceMemoryInfo {
     std::uint64_t total = 0, available = 0;
     bool unified = false;
 };
-namespace cuda { std::vector<DeviceMemoryInfo> device_memory_info(); }
-namespace metal { std::vector<DeviceMemoryInfo> device_memory_info(); }
+namespace cuda {
+std::vector<DeviceMemoryInfo> device_memory_info();
 }
+namespace metal {
+std::vector<DeviceMemoryInfo> device_memory_info();
+}
+} // namespace tyloi

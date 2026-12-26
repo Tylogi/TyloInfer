@@ -14,12 +14,18 @@ Tensor convolve(const Tensor& input, const Tensor& weight, const std::vector<Gri
     std::vector<Tensor> outputs;
     int64_t offset = 0;
     for (const auto& [t, h, w] : grids) {
-        auto frames = input.dense().narrow(0, offset, t * h * w)
-            .reshape({t, h / merge, w / merge, merge, merge, channels})
-            .permute({0, 5, 1, 3, 2, 4}).contiguous().reshape({t, channels, h, w});
+        auto frames = input.dense()
+                          .narrow(0, offset, t * h * w)
+                          .reshape({t, h / merge, w / merge, merge, merge, channels})
+                          .permute({0, 5, 1, 3, 2, 4})
+                          .contiguous()
+                          .reshape({t, channels, h, w});
         auto result = ops::depthwise_conv2d(frames, weight);
-        outputs.emplace_back(result.dense().reshape({t, channels, h / merge, merge, w / merge, merge})
-            .permute({0, 2, 4, 3, 5, 1}).contiguous().reshape({t * h * w, channels}));
+        outputs.emplace_back(result.dense()
+                                 .reshape({t, channels, h / merge, merge, w / merge, merge})
+                                 .permute({0, 2, 4, 3, 5, 1})
+                                 .contiguous()
+                                 .reshape({t * h * w, channels}));
         offset += t * h * w;
     }
     return outputs.size() == 1 ? outputs.front() : ops::cat(outputs, 0);
@@ -38,7 +44,8 @@ Vision::Vision(Input& input, Device device) : config_(input.config), device_(dev
         bytes_ += weight.nbytes();
         weights_.emplace(key, std::move(weight));
     };
-    load("vision_tower.patchifier.weight", {c.vision.hidden, c.vision.patch * c.vision.patch * 3 * c.vision.temporal_patch});
+    load("vision_tower.patchifier.weight",
+         {c.vision.hidden, c.vision.patch * c.vision.patch * 3 * c.vision.temporal_patch});
     load("vision_tower.embedding_norm.weight", {c.vision.hidden});
     for (std::size_t i = 0; i < c.vision.layers.size(); ++i) {
         const auto p = "vision_tower.layers." + std::to_string(i) + ".";
@@ -63,7 +70,8 @@ Vision::Vision(Input& input, Device device) : config_(input.config), device_(dev
     }
     load("multi_modal_projector.layer_norm.weight", {c.vision.hidden});
     load("multi_modal_projector.layer_norm.bias", {c.vision.hidden});
-    load("multi_modal_projector.linear_1.weight", {c.projector_hidden, c.vision.hidden * c.projector_merge * c.projector_merge});
+    load("multi_modal_projector.linear_1.weight",
+         {c.projector_hidden, c.vision.hidden * c.projector_merge * c.projector_merge});
     load("multi_modal_projector.linear_1.bias", {c.projector_hidden});
     load("multi_modal_projector.linear_2.weight", {c.hidden, c.projector_hidden});
     load("multi_modal_projector.linear_2.bias", {c.hidden});
@@ -82,16 +90,15 @@ VisualInput Vision::prepare(const MfqMultimodalInput& input, std::span<const int
     const auto frames = media.positions(tokens, config_.image_token, config_.video_token, merge).frames;
     VisualInput result;
     for (const auto [begin, end] : frames)
-        for (auto index = begin; index < end; ++index) result.indices.push_back(index);
+        for (auto index = begin; index < end; ++index)
+            result.indices.push_back(index);
     const auto layout = make_grid_vision_layout(grids, merge);
 
     const auto weight = [&](const std::string& name) -> const Tensor& { return weights_.at(name + ".weight"); };
     const auto norm = [&](const Tensor& x, const std::string& name) {
         return ops::rms_norm(x, weight(name), v.epsilon, 0, kBFloat16);
     };
-    const auto linear = [&](const Tensor& x, const std::string& name) {
-        return ops::linear(x, weight(name));
-    };
+    const auto linear = [&](const Tensor& x, const std::string& name) { return ops::linear(x, weight(name)); };
     auto patches = ops::cast(ops::reshape(ops::tensor(input.pixel_values, device_), {rows, width}), kBFloat16);
     auto hidden = norm(linear(patches, "vision_tower.patchifier"), "vision_tower.embedding_norm");
     for (size_t i = 0; i < v.layers.size(); ++i) {
@@ -111,13 +118,12 @@ VisualInput Vision::prepare(const MfqMultimodalInput& input, std::span<const int
             const auto heads = [&](const std::string& name, int count) {
                 return ops::reshape(linear(x, attn + name + "_proj"), {rows, count, v.head_dim});
             };
-            const auto expand = [&](const Tensor& z) {
-                return ops::repeat_interleave(z, v.heads / v.kv_heads, 1);
-            };
+            const auto expand = [&](const Tensor& z) { return ops::repeat_interleave(z, v.heads / v.kv_heads, 1); };
             auto q = norm(heads("q", v.heads), attn + "q_layernorm");
             auto k = norm(heads("k", v.kv_heads), attn + "k_layernorm");
             auto attended = ops::segmented_attention(ops::axial_rope(q, layout.positions, v.theta),
-                expand(ops::axial_rope(k, layout.positions, v.theta)), expand(heads("v", v.kv_heads)), layout.segment_lengths);
+                                                     expand(ops::axial_rope(k, layout.positions, v.theta)),
+                                                     expand(heads("v", v.kv_heads)), layout.segment_lengths);
             mixed = linear(ops::cast(ops::reshape(attended, {rows, v.hidden}), kBFloat16), attn + "out_proj");
         }
         hidden = ops::add(hidden, mixed);
@@ -131,7 +137,7 @@ VisualInput Vision::prepare(const MfqMultimodalInput& input, std::span<const int
         return ops::linear(x, weight(projector + name), weights_.at(projector + name + ".bias"));
     };
     auto normalized = ops::layer_norm(hidden, weight(projector + "layer_norm"),
-        weights_.at(projector + "layer_norm.bias"), config_.projector_epsilon);
+                                      weights_.at(projector + "layer_norm.bias"), config_.projector_epsilon);
     auto merged = ops::reshape(normalized, {rows / (merge * merge), v.hidden * merge * merge});
     result.features = ops::cast(affine(ops::gelu(affine(merged, "linear_1")), "linear_2"), kBFloat16);
     return result;

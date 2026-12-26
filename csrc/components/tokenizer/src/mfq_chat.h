@@ -65,11 +65,9 @@ enum mfq_text_chat_template {
 
 struct mfq_text_chat_message;
 
-mfq_text_chat_template mfq_text_chat_template_from_str(const std::string & name);
+mfq_text_chat_template mfq_text_chat_template_from_str(const std::string& name);
 
-mfq_text_chat_template mfq_text_chat_detect_template(const std::string & tmpl);
+mfq_text_chat_template mfq_text_chat_detect_template(const std::string& tmpl);
 
-int32_t mfq_text_chat_apply_template(
-    mfq_text_chat_template tmpl,
-    const std::vector<const mfq_text_chat_message *> & chat,
-    std::string & dest, bool add_ass);
+int32_t mfq_text_chat_apply_template(mfq_text_chat_template tmpl, const std::vector<const mfq_text_chat_message*>& chat,
+                                     std::string& dest, bool add_ass);

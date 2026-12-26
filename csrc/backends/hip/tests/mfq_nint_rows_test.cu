@@ -7,7 +7,8 @@
 namespace {
 using namespace mfq::cuda;
 void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 void check_batch(const mfq::NintRowBatch& batch, int& cases, bool capture) {
     batch.validate();
@@ -40,7 +41,9 @@ void check_batch(const mfq::NintRowBatch& batch, int& cases, bool capture) {
         result = nint_selected_rows_cuda(packed, descriptors, batch.width());
         graph.capture_end();
         for (int i = 0; i < 3; ++i) {
-            graph.replay(); TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream.stream())); verify(result);
+            graph.replay();
+            TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
+            verify(result);
         }
     }
 }
@@ -54,38 +57,48 @@ void check(int width, int gs, int k, bool adaptive, int& cases) {
     }
     mfq::NintRows table(f.blob.data(), f.blob.size());
     mfq::NintRowBatch batch;
-    for (int row : {528, 257, 255, 256, 0, 3, 528}) table.append_row(row, batch);
-    for (int row = 0; row < 32; ++row) table.append_row(row, batch);
+    for (int row : {528, 257, 255, 256, 0, 3, 528})
+        table.append_row(row, batch);
+    for (int row = 0; row < 32; ++row)
+        table.append_row(row, batch);
     check_batch(batch, cases, true);
     const std::int64_t ids[]{528, 257, 255, 256, 0, 3, 528};
     mfq::NintRowBatch parallel;
     table.append_rows(ids, sizeof(ids) / sizeof(ids[0]), parallel, 12);
     check_batch(parallel, cases, false);
 }
-}
+} // namespace
 int main() {
     try {
         int devices = 0;
         const auto status = cudaGetDeviceCount(&devices);
         if (status == cudaErrorNoDevice || status == cudaErrorInsufficientDriver ||
-            (status == cudaSuccess && devices == 0)) return 77;
+            (status == cudaSuccess && devices == 0))
+            return 77;
         TYLOINFER_CUDA_CHECK(status);
         int cases = 0;
         for (const auto width : {53, 160})
             for (const auto gs : {5, 24})
                 for (const auto k : {2, 6})
-                    for (const auto adaptive : {false, true}) check(width, gs, k, adaptive, cases);
+                    for (const auto adaptive : {false, true})
+                        check(width, gs, k, adaptive, cases);
         const auto a = mfq::test::fixture(513, 160, 24, 2);
         const auto b = mfq::test::fixture(513, 160, 7, 6);
         mfq::NintRows first(a.blob.data(), a.blob.size()), second(b.blob.data(), b.blob.size());
         mfq::NintRowBatch cross;
-        first.append_row(512, cross); second.append_row(257, cross); first.append_row(0, cross);
+        first.append_row(512, cross);
+        second.append_row(257, cross);
+        first.append_row(0, cross);
         check_batch(cross, cases, false);
         const Device gpu{kCUDA, 0};
         auto empty = nint_selected_rows_cuda(tensor(std::vector<std::uint8_t>{}).to(gpu),
-            tensor(std::vector<std::int32_t>{}).reshape({0,6}).to(gpu), 160);
-        require(empty.sizes().vec() == std::vector<int64_t>({0,160}), "empty row batch shape");
-        std::cout << "NINT packed selected-row CUDA cases=" << cases << " (including fractional/subnormal anchors) passed\n";
+                                             tensor(std::vector<std::int32_t>{}).reshape({0, 6}).to(gpu), 160);
+        require(empty.sizes().vec() == std::vector<int64_t>({0, 160}), "empty row batch shape");
+        std::cout << "NINT packed selected-row CUDA cases=" << cases
+                  << " (including fractional/subnormal anchors) passed\n";
         return 0;
-    } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
 }

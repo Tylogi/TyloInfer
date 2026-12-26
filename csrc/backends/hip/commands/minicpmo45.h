@@ -9,7 +9,9 @@ struct CudaExecutionContext;
 
 namespace mfq::cuda {
 struct CudaLoadOptions;
-namespace commands { class ArgCursor; }
+namespace commands {
+class ArgCursor;
+}
 
 namespace minicpmo45 {
 
@@ -23,26 +25,13 @@ struct CommandOptions {
     bool duplex_greedy = false;
 };
 
-bool parse_command_option(
-    std::string_view option,
-    commands::ArgCursor& args,
-    CommandOptions& result);
+bool parse_command_option(std::string_view option, commands::ArgCursor& args, CommandOptions& result);
 void validate_command_options(const CommandOptions& options);
 
-int run_composite(
-    CudaExecutionContext& execution,
-    const CudaLoadOptions& load,
-    const CommandOptions& options);
-int run_duplex(
-    CudaExecutionContext& execution,
-    const CudaLoadOptions& load,
-    const CommandOptions& options);
-int run_eval_batch(
-    CudaExecutionContext& execution,
-    const std::string& model_path,
-    const std::string& config_path,
-    std::int64_t context_size,
-    std::int64_t vision_batch_size);
+int run_composite(CudaExecutionContext& execution, const CudaLoadOptions& load, const CommandOptions& options);
+int run_duplex(CudaExecutionContext& execution, const CudaLoadOptions& load, const CommandOptions& options);
+int run_eval_batch(CudaExecutionContext& execution, const std::string& model_path, const std::string& config_path,
+                   std::int64_t context_size, std::int64_t vision_batch_size);
 
 } // namespace minicpmo45
 } // namespace mfq::cuda

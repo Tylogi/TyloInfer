@@ -10,14 +10,17 @@
 namespace tyloi::state {
 
 namespace {
-::tyloi::Tensor storage(const ::tyloi::Tensor& target,
-                        const ::tyloi::Tensor& source) {
-    if (target.defined() && target.dim() == source.dim() &&
-        target.scalar_type() == source.scalar_type() && target.device() == source.device()) {
+::tyloi::Tensor storage(const ::tyloi::Tensor& target, const ::tyloi::Tensor& source) {
+    if (target.defined() && target.dim() == source.dim() && target.scalar_type() == source.scalar_type() &&
+        target.device() == source.device()) {
         bool reuse = true;
         for (std::int64_t axis = 0; axis < source.dim(); ++axis)
-            if (target.size(axis) != source.size(axis)) { reuse = false; break; }
-        if (reuse) return target;
+            if (target.size(axis) != source.size(axis)) {
+                reuse = false;
+                break;
+            }
+        if (reuse)
+            return target;
     }
     std::vector<std::int64_t> shape;
     shape.reserve(source.dim());
@@ -32,7 +35,8 @@ void Recurrent::reset(int64_t batch) {
     if (defined() && state_.convolution.size(0) == batch && state_.recurrent.size(0) == batch) {
         ::tyloi::ops::fill(state_.convolution, 0);
         ::tyloi::ops::fill(state_.recurrent, 0);
-        if (decode_workspace_) ::tyloi::ops::fill(decode_workspace_, 0);
+        if (decode_workspace_)
+            ::tyloi::ops::fill(decode_workspace_, 0);
     } else {
         state_ = {};
         decode_workspace_ = {};
@@ -40,7 +44,8 @@ void Recurrent::reset(int64_t batch) {
 }
 
 Recurrent::State Recurrent::clone(const State& source) {
-    if (!source.defined()) throw std::runtime_error("recurrent snapshot is unavailable");
+    if (!source.defined())
+        throw std::runtime_error("recurrent snapshot is unavailable");
     return {::tyloi::ops::clone(source.convolution), ::tyloi::ops::clone(source.recurrent), source.transposed};
 }
 
@@ -51,7 +56,8 @@ Recurrent::State Recurrent::snapshot() const {
 }
 
 void Recurrent::copy(const State& source) {
-    if (!source.defined()) throw std::runtime_error("recurrent snapshot is unavailable");
+    if (!source.defined())
+        throw std::runtime_error("recurrent snapshot is unavailable");
     // Prepare both allocations before changing either live tensor.
     auto convolution = storage(state_.convolution, source.convolution);
     auto recurrent = storage(state_.recurrent, source.recurrent);
@@ -85,11 +91,11 @@ void Recurrent::begin(int64_t start, int64_t confirmed, int64_t tokens, State ch
             live.dim() != saved.dim() || live.scalar_type() != saved.scalar_type() || live.device() != saved.device())
             return false;
         for (int64_t axis = 0; axis < live.dim(); ++axis)
-            if (live.size(axis) != saved.size(axis)) return false;
+            if (live.size(axis) != saved.size(axis))
+                return false;
         return true;
     };
-    if (state_.transposed != checkpoint.transposed ||
-        !matches(state_.convolution, checkpoint.convolution) ||
+    if (state_.transposed != checkpoint.transposed || !matches(state_.convolution, checkpoint.convolution) ||
         !matches(state_.recurrent, checkpoint.recurrent))
         throw std::invalid_argument("recurrent checkpoint topology mismatch");
     saved_ = std::move(checkpoint);
@@ -99,21 +105,24 @@ void Recurrent::begin(int64_t start, int64_t confirmed, int64_t tokens, State ch
 }
 
 Recurrent::Checkpoint Recurrent::checkpoint() const {
-    if (!pending()) throw std::runtime_error("recurrent checkpoint is unavailable");
+    if (!pending())
+        throw std::runtime_error("recurrent checkpoint is unavailable");
     return {saved_, start_, confirmed_, tokens_};
 }
 
 int64_t Recurrent::rewind(int64_t position, bool recurrence_unchanged) {
-    if (!(pending() && position >= start_ &&
-        position - start_ >= confirmed_ && position - start_ < tokens_))
+    if (!(pending() && position >= start_ && position - start_ >= confirmed_ && position - start_ < tokens_))
         throw std::runtime_error("invalid recurrent rollback position");
-    if (recurrence_unchanged) ::tyloi::ops::copy_state_into(state_.convolution, saved_.convolution);
-    else copy(saved_);
+    if (recurrence_unchanged)
+        ::tyloi::ops::copy_state_into(state_.convolution, saved_.convolution);
+    else
+        copy(saved_);
     return position - start_;
 }
 
 void Recurrent::abort() {
-    if (!pending()) return;
+    if (!pending())
+        return;
     copy(saved_);
     commit();
 }

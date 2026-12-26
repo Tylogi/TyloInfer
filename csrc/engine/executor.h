@@ -17,11 +17,15 @@
 namespace tyloi {
 
 struct LayerEvent;
-namespace engine { class Budget; }
-namespace weights { class Cache; }
+namespace engine {
+class Budget;
+}
+namespace weights {
+class Cache;
+}
 
 class Executor {
-public:
+  public:
     struct Memory {
         Device device;
         // Allocator accounting, followed by device physical free and total bytes.
@@ -36,12 +40,12 @@ public:
     };
 
     class Scope {
-    public:
+      public:
         virtual ~Scope() = default;
     };
 
     class MemoryLoan {
-    public:
+      public:
         virtual ~MemoryLoan() = default;
         virtual void use(Executor& borrower) = 0;
         virtual void finish() = 0;
@@ -49,7 +53,7 @@ public:
 
     // The executor outlives this working set; enter only while resuming its job.
     class Work {
-    public:
+      public:
         virtual ~Work() = default;
         virtual std::unique_ptr<Scope> enter() { return std::make_unique<Scope>(); }
         virtual void step(const LayerEvent&) {}
@@ -58,7 +62,7 @@ public:
 
     // Starts on creation; stop records completion and elapsed_ms waits for it.
     class Timer {
-    public:
+      public:
         virtual ~Timer() = default;
         virtual void stop() = 0;
         // Lazy backends evaluate these results at the timing boundary.
@@ -68,7 +72,7 @@ public:
 
     // Call finish once on success; destruction restores profiling after an exception.
     class Profile {
-    public:
+      public:
         virtual ~Profile() = default;
         virtual void finish() = 0;
         virtual void finish(std::initializer_list<Tensor>) { finish(); }
@@ -80,7 +84,7 @@ public:
     // invalidate waits for all consumers before releasing owners; failure retains them.
     // A backend must not release unproven in-flight owners during destruction.
     class Graph {
-    public:
+      public:
         virtual ~Graph() = default;
         virtual std::unique_ptr<Scope> enter() = 0;
         virtual bool matches(std::span<const Tensor> owners) const = 0;
@@ -108,9 +112,7 @@ public:
     // Query within this executor's scope; one snapshot per requested device, in the same order.
     virtual std::vector<Memory> memory(std::span<const Device> devices) const = 0;
     // Detailed ownership is for reporting, not allocation admission on the execution path.
-    virtual std::vector<Memory> resource_memory(std::span<const Device> devices) const {
-        return memory(devices);
-    }
+    virtual std::vector<Memory> resource_memory(std::span<const Device> devices) const { return memory(devices); }
     // Call within this executor's scope; stop submissions before changing a limit.
     virtual void reclaim(Device device) = 0;
     virtual void set_memory_limit(Device device, std::size_t bytes) = 0;
@@ -128,8 +130,9 @@ public:
     // Drain and release request state before returning this storage to its lender.
     virtual void release_transient_storage() {}
     // The lender stays quiescent and alive until finish returns its storage.
-    virtual std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t,
-        std::size_t contiguous_bytes = 0) { return {}; }
+    virtual std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t, std::size_t contiguous_bytes = 0) {
+        return {};
+    }
 };
 
 } // namespace tyloi
@@ -142,42 +145,42 @@ struct Timing {
 };
 
 class Components {
-public:
+  public:
     void record(std::string_view component, double elapsed_ms);
     const std::map<std::string, Timing>& timings() const noexcept;
     double evaluated_ms() const noexcept;
 
-private:
+  private:
     std::map<std::string, Timing> timings_;
 };
 
 // Scopes must be destroyed in reverse order on the thread that created them.
 class ProfileScope {
-public:
+  public:
     explicit ProfileScope(Components* profile) noexcept;
     ProfileScope(const ProfileScope&) = delete;
     ProfileScope& operator=(const ProfileScope&) = delete;
     ~ProfileScope();
 
-private:
+  private:
     static thread_local Components* active_;
     Components* previous_ = nullptr;
     friend bool active() noexcept;
     friend void mark(std::string_view);
-    template<class Function> friend void component(std::string_view, Function&&);
+    template <class Function> friend void component(std::string_view, Function&&);
 };
 
 class EvaluationScope {
-public:
+  public:
     explicit EvaluationScope(double* elapsed_ms) noexcept;
     EvaluationScope(const EvaluationScope&) = delete;
     EvaluationScope& operator=(const EvaluationScope&) = delete;
     ~EvaluationScope();
 
-private:
+  private:
     static thread_local double* active_;
     double* previous_ = nullptr;
-    template<class Function> friend void measure(Function&&);
+    template <class Function> friend void measure(Function&&);
     friend double evaluation_ms() noexcept;
 };
 
@@ -186,27 +189,25 @@ double evaluation_ms() noexcept;
 void mark(std::string_view component);
 
 // Lazy graph construction is excluded; only explicit evaluation is timed.
-template<class Function>
-void measure(Function&& function) {
+template <class Function> void measure(Function&& function) {
     if (EvaluationScope::active_ == nullptr) {
         std::forward<Function>(function)();
         return;
     }
     const auto started = std::chrono::steady_clock::now();
     std::forward<Function>(function)();
-    *EvaluationScope::active_ += std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - started).count();
+    *EvaluationScope::active_ +=
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 }
 
-template<class Function>
-void component(std::string_view name, Function&& function) {
+template <class Function> void component(std::string_view name, Function&& function) {
     if (ProfileScope::active_ == nullptr) {
         return;
     }
     const auto started = std::chrono::steady_clock::now();
     std::forward<Function>(function)();
-    ProfileScope::active_->record(name, std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - started).count());
+    ProfileScope::active_->record(
+        name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 }
 
 } // namespace tyloi::profiling

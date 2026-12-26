@@ -14,9 +14,16 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi::weights { class Cache; }
-namespace tyloi::engine { struct LoadOptions; }
-namespace tyloi::models { struct Info; struct LoadOptions; }
+namespace tyloi::weights {
+class Cache;
+}
+namespace tyloi::engine {
+struct LoadOptions;
+}
+namespace tyloi::models {
+struct Info;
+struct LoadOptions;
+} // namespace tyloi::models
 
 namespace tyloi::cuda {
 
@@ -57,11 +64,10 @@ struct CudaLoadConfig {
 std::string session_layout_key(const CudaLoadConfig& config, bool transposed);
 void configure_placement(CudaLoadConfig& config, Collectives& collectives, int primary = 0);
 void configure_load(CudaLoadConfig& config, const tyloi::engine::LoadOptions& options);
-tyloi::models::LoadOptions model_options(const CudaLoadConfig& config, std::int64_t context,
-                                        bool components, bool transposed);
-void configure_generation(tyloi::engine::Config& runtime, const CudaLoadConfig& config,
-                          Executor& executor, const tyloi::weights::Cache& weights,
-                          const tyloi::models::Info& info);
+tyloi::models::LoadOptions model_options(const CudaLoadConfig& config, std::int64_t context, bool components,
+                                         bool transposed);
+void configure_generation(tyloi::engine::Config& runtime, const CudaLoadConfig& config, Executor& executor,
+                          const tyloi::weights::Cache& weights, const tyloi::models::Info& info);
 
 std::pair<CudaLoadConfig, Executor::Options> load_cuda_execution_config();
 std::vector<tyloi::Device> cuda_devices(const CudaLoadConfig& config);

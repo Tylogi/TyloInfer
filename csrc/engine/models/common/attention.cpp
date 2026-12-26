@@ -10,19 +10,18 @@
 
 namespace tyloi::models {
 
-
 namespace {
 struct Profile {
     Device device;
     ops::Trace* trace;
     std::int64_t batch, tokens;
 
-    template<class Operation>
-    decltype(auto) measure(const char* name, Operation&& operation) const {
+    template <class Operation> decltype(auto) measure(const char* name, Operation&& operation) const {
         return ops::measure(name, device, std::forward<Operation>(operation));
     }
     void stage(const char* name, const Tensor& value, int token_axis = 1) const {
-        if (!trace || !value) return;
+        if (!trace || !value)
+            return;
         auto ordered = token_axis == 1 ? value : ops::contiguous(ops::transpose(value, 1, token_axis));
         auto shaped = ops::reshape(ordered, {batch, tokens, -1});
         trace->emplace_back(name, ops::clone(ops::contiguous(ops::cast(shaped, kFloat32))));
@@ -36,31 +35,33 @@ bool batch_attention_projections(const ops::Trace* trace) {
 
 bool valid_cache_positions(const Tensor& positions, std::int64_t batch, std::int64_t tokens) {
     return (positions.dim() == 1 && positions.size(0) == tokens) ||
-        (positions.dim() == 2 && positions.size(0) == batch && positions.size(1) == tokens);
+           (positions.dim() == 2 && positions.size(0) == batch && positions.size(1) == tokens);
 }
 } // namespace
 
-std::optional<AttentionRow> AttentionRowBatch::join_paged_decode_rows(
-        std::span<const AttentionRow> rows, std::int64_t tokens) {
-    if (rows.empty() || tokens <= 0) return std::nullopt;
+std::optional<AttentionRow> AttentionRowBatch::join_paged_decode_rows(std::span<const AttentionRow> rows,
+                                                                      std::int64_t tokens) {
+    if (rows.empty() || tokens <= 0)
+        return std::nullopt;
     const auto& first = rows.front().cache;
-    if (!first.paged() || first.ring || first.dtype != kFloat16 ||
-            !state::kv_bits_valid(first.quantization.bits) ||
-            !first.defined() || (!first.page_table.is_cuda() && !first.page_table.is_metal()) ||
-            first.pages_per_chunk <= 0 || first.heads <= 0 || first.head_dim <= 0 ||
-            (first.quantization.enabled() && first.head_dim > 1024))
+    if (!first.paged() || first.ring || first.dtype != kFloat16 || !state::kv_bits_valid(first.quantization.bits) ||
+        !first.defined() || (!first.page_table.is_cuda() && !first.page_table.is_metal()) ||
+        first.pages_per_chunk <= 0 || first.heads <= 0 || first.head_dim <= 0 ||
+        (first.quantization.enabled() && first.head_dim > 1024))
         return std::nullopt;
     const auto device = first.page_table.device();
     const auto pointer_table = [&](const Tensor& table) {
-        return table && table.device() == device && table.scalar_type() == kInt64 &&
-            table.is_contiguous() && table.numel() > 0;
+        return table && table.device() == device && table.scalar_type() == kInt64 && table.is_contiguous() &&
+               table.numel() > 0;
     };
     if (device.is_cuda() && (!pointer_table(first.key_chunk_ptrs) || !pointer_table(first.value_chunk_ptrs) ||
-            first.key_chunk_ptrs.numel() != first.value_chunk_ptrs.numel())) return std::nullopt;
+                             first.key_chunk_ptrs.numel() != first.value_chunk_ptrs.numel()))
+        return std::nullopt;
     const auto same_pool = [&](const state::KvView& cache) {
-        return device.is_metal()
-            ? cache.physical_key.same_view(first.physical_key) && cache.physical_value.same_view(first.physical_value)
-            : cache.key_chunk_ptrs.same_view(first.key_chunk_ptrs) && cache.value_chunk_ptrs.same_view(first.value_chunk_ptrs);
+        return device.is_metal() ? cache.physical_key.same_view(first.physical_key) &&
+                                       cache.physical_value.same_view(first.physical_value)
+                                 : cache.key_chunk_ptrs.same_view(first.key_chunk_ptrs) &&
+                                       cache.value_chunk_ptrs.same_view(first.value_chunk_ptrs);
     };
     const auto on_device = [&](const Tensor& input, std::int64_t count) {
         return input && input.device() == device && valid_cache_positions(input, 1, count);
@@ -69,18 +70,15 @@ std::optional<AttentionRow> AttentionRowBatch::join_paged_decode_rows(
     for (const auto& row : rows) {
         const auto& [lane, cache] = row;
         if (!cache.paged() || cache.ring || cache.batch != 1 || cache.dtype != first.dtype ||
-                cache.quantization != first.quantization ||
-                cache.page_size != first.page_size || cache.pages_per_chunk != first.pages_per_chunk ||
-                cache.heads != first.heads || cache.head_dim != first.head_dim ||
-                !same_pool(cache) ||
-                !cache.page_table || cache.page_table.device() != device ||
-                cache.page_table.scalar_type() != kInt32 ||
-                cache.page_table.dim() != 2 || cache.page_table.size(0) != 1 ||
-                cache.page_table.size(1) != first.page_table.size(1) ||
-                lane.cache_position <= 0 || lane.attention_mask || lane.bidirectional_prefix ||
-                !on_device(lane.positions, tokens) || !on_device(lane.sequence_lengths, 1) ||
-                lane.sequence_lengths.scalar_type() != kInt64 ||
-                (lane.cache_positions && !on_device(lane.cache_positions, tokens)))
+            cache.quantization != first.quantization || cache.page_size != first.page_size ||
+            cache.pages_per_chunk != first.pages_per_chunk || cache.heads != first.heads ||
+            cache.head_dim != first.head_dim || !same_pool(cache) || !cache.page_table ||
+            cache.page_table.device() != device || cache.page_table.scalar_type() != kInt32 ||
+            cache.page_table.dim() != 2 || cache.page_table.size(0) != 1 ||
+            cache.page_table.size(1) != first.page_table.size(1) || lane.cache_position <= 0 || lane.attention_mask ||
+            lane.bidirectional_prefix || !on_device(lane.positions, tokens) || !on_device(lane.sequence_lengths, 1) ||
+            lane.sequence_lengths.scalar_type() != kInt64 ||
+            (lane.cache_positions && !on_device(lane.cache_positions, tokens)))
             return std::nullopt;
         step.cache_position = std::max(step.cache_position, lane.cache_position);
         step.planned_kv_length = std::max(step.planned_kv_length, lane.planned_kv_length);
@@ -92,12 +90,13 @@ std::optional<AttentionRow> AttentionRowBatch::join_paged_decode_rows(
                           step.sequence_lengths, row.cache.page_table};
     };
     auto entry = std::find_if(metadata_.begin(), metadata_.end(),
-        [&](const auto& metadata) { return metadata.device == device; });
+                              [&](const auto& metadata) { return metadata.device == device; });
     if (entry == metadata_.end()) {
         metadata_.push_back({device, {}, {}});
         entry = std::prev(metadata_.end());
     }
-    const bool matches = entry->sources.size() == rows.size() &&
+    const bool matches =
+        entry->sources.size() == rows.size() &&
         std::equal(rows.begin(), rows.end(), entry->sources.begin(), [&](const auto& row, const auto& cached) {
             const auto current = sources(row);
             return std::equal(current.begin(), current.end(), cached.begin(),
@@ -119,10 +118,11 @@ std::optional<AttentionRow> AttentionRowBatch::join_paged_decode_rows(
             page_tables.push_back(source[3]);
             source_views.push_back(std::move(source));
         }
-        entry->joined = {ops::cat(positions, 0), ops::cat(write_positions, 0),
-                         ops::cat(lengths, 0), ops::cat(page_tables, 0)};
+        entry->joined = {ops::cat(positions, 0), ops::cat(write_positions, 0), ops::cat(lengths, 0),
+                         ops::cat(page_tables, 0)};
         entry->sources = std::move(source_views);
-    } else if (const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
+    } else if (const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH");
+               trace && trace[0] == '1') {
         static thread_local bool reported = false;
         if (!reported) {
             reported = true;
@@ -161,31 +161,37 @@ FullAttention::Heads FullAttention::project_heads(const Tensor& input, ops::Trac
             separate = {q_projection, k_projection, v_projection};
             projections = std::span<const Tensor>(separate).first(value_equals_key ? 2 : 3);
         }
-        if (selection == Projection::query) projections = projections.first(1);
-        else if (selection == Projection::kv) projections = projections.subspan(1);
+        if (selection == Projection::query)
+            projections = projections.first(1);
+        else if (selection == Projection::kv)
+            projections = projections.subspan(1);
         if (!official_bf16 && trace == nullptr) {
             tyloi::Tensor normalized;
-            auto fused = tyloi::ops::project_group_rms(
-                x, attn_norm, projections, rms_norm_eps, norm_weight_offset, normalized);
-            if (!fused.empty()) return fused;
+            auto fused =
+                tyloi::ops::project_group_rms(x, attn_norm, projections, rms_norm_eps, norm_weight_offset, normalized);
+            if (!fused.empty())
+                return fused;
         }
         auto xn = measure("full.attn_norm", [&]() {
             return tyloi::ops::rms_norm(x, attn_norm, rms_norm_eps, norm_weight_offset,
-                official_bf16 ? tyloi::ScalarType::bfloat16 : tyloi::ScalarType::float32);
+                                        official_bf16 ? tyloi::ScalarType::bfloat16 : tyloi::ScalarType::float32);
         });
         profile.stage("qwen.attn_norm", xn);
-        if (!split_q_kv_projections) return tyloi::ops::project_group(xn, projections);
+        if (!split_q_kv_projections)
+            return tyloi::ops::project_group(xn, projections);
         std::vector<::tyloi::Tensor> result;
         result.reserve(projections.size());
-        for (const auto& projection : projections) result.push_back(tyloi::ops::project(xn, projection));
+        for (const auto& projection : projections)
+            result.push_back(tyloi::ops::project(xn, projection));
         return result;
     });
-    const auto expected = selection == Projection::query ? 1u :
-        (value_equals_key ? 2u : 3u) - (selection == Projection::kv ? 1u : 0u);
+    const auto expected =
+        selection == Projection::query ? 1u : (value_equals_key ? 2u : 3u) - (selection == Projection::kv ? 1u : 0u);
     if (parts.size() != expected)
         throw std::runtime_error("attention projection group has the wrong output count");
     Tensor q_full, k_full, v_full;
-    if (selection != Projection::kv) q_full = parts[0];
+    if (selection != Projection::kv)
+        q_full = parts[0];
     if (selection != Projection::query) {
         const auto first = selection == Projection::kv ? 0 : 1;
         k_full = parts[first];
@@ -196,11 +202,13 @@ FullAttention::Heads FullAttention::project_heads(const Tensor& input, ops::Trac
     profile.stage("qwen.v_projection", v_full);
     if (official_bf16) {
         for (auto* tensor : {&q_full, &k_full, &v_full})
-            if (*tensor) *tensor = ops::contiguous(ops::cast(*tensor, kBFloat16));
+            if (*tensor)
+                *tensor = ops::contiguous(ops::cast(*tensor, kBFloat16));
     }
     ::tyloi::Tensor q_raw, q_gate;
     measure("full.qkv_view", [&]() {
-        if (!q_full) return Tensor{};
+        if (!q_full)
+            return Tensor{};
         if (attention_output_gate) {
             auto qp = tyloi::ops::reshape(q_full, std::array{B, T, nh, hd * 2});
             auto chunks = tyloi::ops::chunk(qp, 2, -1);
@@ -212,16 +220,19 @@ FullAttention::Heads FullAttention::project_heads(const Tensor& input, ops::Trac
         return q_raw;
     });
     auto q = measure("full.q_view", [&]() {
-        if (!q_raw) return Tensor{};
+        if (!q_raw)
+            return Tensor{};
         return tyloi::ops::transpose(q_raw, 1, 2);
     });
     auto k = measure("full.k_view", [&]() {
-        if (!k_full) return Tensor{};
+        if (!k_full)
+            return Tensor{};
         auto shaped = tyloi::ops::reshape(k_full, std::array{B, T, nkh, hd});
         return tyloi::ops::transpose(shaped, 1, 2);
     });
     auto v = measure("full.v_view", [&]() {
-        if (!v_full) return Tensor{};
+        if (!v_full)
+            return Tensor{};
         auto shaped = tyloi::ops::reshape(v_full, std::array{B, T, nkh, hd});
         return tyloi::ops::transpose(shaped, 1, 2);
     });
@@ -229,8 +240,9 @@ FullAttention::Heads FullAttention::project_heads(const Tensor& input, ops::Trac
 }
 
 Tensor FullAttention::attend(const Heads& heads, const AttentionStep& step, state::KvView cache,
-        const ops::RopeTable& rope, ops::Trace* trace, bool history_only) const {
-    if (!step.positions) throw std::runtime_error("attention positions are missing");
+                             const ops::RopeTable& rope, ops::Trace* trace, bool history_only) const {
+    if (!step.positions)
+        throw std::runtime_error("attention positions are missing");
     const auto& pos = step.positions;
     const auto cache_pos = step.cache_position;
     const auto& active = heads.query ? heads.query : heads.key;
@@ -245,8 +257,8 @@ Tensor FullAttention::attend(const Heads& heads, const AttentionStep& step, stat
     const std::int64_t attn_width = nh * hd;
     const auto& active_rope = attention_rope.cos && attention_rope.cos.defined() ? attention_rope : rope;
     const bool apply_rotary = !no_rope;
-    auto positions_cast = tyloi::ops::cast(step.cache_positions ? step.cache_positions : pos,
-                                           tyloi::ScalarType::int64, active.device());
+    auto positions_cast =
+        tyloi::ops::cast(step.cache_positions ? step.cache_positions : pos, tyloi::ScalarType::int64, active.device());
     auto write_positions = tyloi::ops::contiguous(positions_cast);
     if (!valid_cache_positions(write_positions, B, T)) {
         throw std::runtime_error("KV cache positions must have shape [tokens] or [batch,tokens]");
@@ -257,17 +269,21 @@ Tensor FullAttention::attend(const Heads& heads, const AttentionStep& step, stat
     bool prepared = false;
     if (history_only || step.complete_kv_length > 0) {
         const auto normalize = [&](Tensor value, const Tensor& weight) {
-            if (!value) return Tensor{};
+            if (!value)
+                return Tensor{};
             value = ops::contiguous(value);
             return weight ? ops::rms_norm(value, weight, rms_norm_eps, norm_weight_offset,
-                official_bf16 ? kBFloat16 : kFloat32) : value;
+                                          official_bf16 ? kBFloat16 : kFloat32)
+                          : value;
         };
         q = normalize(q, q_norm);
         k = normalize(k, k_norm);
         v = normalize(v, v_norm);
         if (apply_rotary) {
-            if (q) q = ops::rope(q, pos, active_rope, official_bf16, grid_mrope_positions);
-            if (k) k = ops::rope(k, pos, active_rope, official_bf16, grid_mrope_positions);
+            if (q)
+                q = ops::rope(q, pos, active_rope, official_bf16, grid_mrope_positions);
+            if (k)
+                k = ops::rope(k, pos, active_rope, official_bf16, grid_mrope_positions);
         }
         if (history_only) {
             ops::append_kv(cache, k, v, write_positions, cache_pos, !step.sequence_lengths);
@@ -284,25 +300,25 @@ Tensor FullAttention::attend(const Heads& heads, const AttentionStep& step, stat
         if (apply_rotary && (official_bf16 || (trace == nullptr && !grid_mrope_positions)) &&
             (!v_norm || !v_norm.defined()) && q_norm && q_norm.defined() && k_norm && k_norm.defined()) {
             auto result = tyloi::ops::norm_rope_kv(
-                tyloi::ops::AttentionInput{q, k, v, pos, write_positions,
-                    step.sequence_lengths, step.attention_mask, cache_pos}, cache,
-                active_rope, q_norm, k_norm, rms_norm_eps, norm_weight_offset);
+                tyloi::ops::AttentionInput{q, k, v, pos, write_positions, step.sequence_lengths, step.attention_mask,
+                                           cache_pos},
+                cache, active_rope, q_norm, k_norm, rms_norm_eps, norm_weight_offset);
             if (result) {
                 q = std::move(result);
                 prepared = true;
             }
         }
         if (!prepared) {
-            auto normalized = tyloi::ops::qkv_norm({tyloi::ops::contiguous(q), tyloi::ops::contiguous(k),
-                                                    tyloi::ops::contiguous(v)},
-                {q_norm, k_norm, v_norm}, rms_norm_eps, norm_weight_offset,
-                official_bf16 ? tyloi::ScalarType::bfloat16 : tyloi::ScalarType::float32);
+            auto normalized =
+                tyloi::ops::qkv_norm({tyloi::ops::contiguous(q), tyloi::ops::contiguous(k), tyloi::ops::contiguous(v)},
+                                     {q_norm, k_norm, v_norm}, rms_norm_eps, norm_weight_offset,
+                                     official_bf16 ? tyloi::ScalarType::bfloat16 : tyloi::ScalarType::float32);
             q = normalized[0];
             k = normalized[1];
             v = normalized[2];
             if (apply_rotary && official_bf16) {
-                auto result = tyloi::ops::rope_kv(
-                    tyloi::ops::AttentionInput{q, k, v, pos, write_positions}, cache, active_rope);
+                auto result =
+                    tyloi::ops::rope_kv(tyloi::ops::AttentionInput{q, k, v, pos, write_positions}, cache, active_rope);
                 if (result) {
                     q = std::move(result);
                     prepared = true;
@@ -318,8 +334,7 @@ Tensor FullAttention::attend(const Heads& heads, const AttentionStep& step, stat
                     });
                 }
                 kv = measure("full.kv_write", [&]() {
-                    return tyloi::ops::append_kv(cache, k, v, write_positions, cache_pos,
-                                                 !step.sequence_lengths);
+                    return tyloi::ops::append_kv(cache, k, v, write_positions, cache_pos, !step.sequence_lengths);
                 });
             }
         }
@@ -334,11 +349,10 @@ Tensor FullAttention::attend(const Heads& heads, const AttentionStep& step, stat
     cache.visible_key = kv.first;
     cache.visible_value = kv.second;
     auto result = tyloi::ops::attention(
-        tyloi::ops::AttentionInput{q, k, v, pos, write_positions,
-            step.sequence_lengths, step.attention_mask, cache_pos,
-            step.planned_kv_length, step.decode_attention_parts, step.contiguous_tail,
-            step.bidirectional_prefix, step.sequential_kv, step.complete_kv_length, step.window}, cache,
-        tyloi::ops::AttentionConfig{official_bf16, sliding, attention_window, attention_scale});
+        tyloi::ops::AttentionInput{q, k, v, pos, write_positions, step.sequence_lengths, step.attention_mask, cache_pos,
+                                   step.planned_kv_length, step.decode_attention_parts, step.contiguous_tail,
+                                   step.bidirectional_prefix, step.sequential_kv, step.complete_kv_length, step.window},
+        cache, tyloi::ops::AttentionConfig{official_bf16, sliding, attention_window, attention_scale});
     auto a = result.value;
     profile.stage("qwen.attention", a, result.token_major ? 1 : 2);
     auto af = measure("full.attn_out_view", [&]() {
@@ -364,7 +378,8 @@ Tensor FullAttention::project_output(const Tensor& values, const Tensor& gate, o
     } else {
         oo = measure("full.o_proj", [&]() {
             auto output = tyloi::ops::project(values, o);
-            if (!official_bf16) return output;
+            if (!official_bf16)
+                return output;
             auto converted = tyloi::ops::cast(output, tyloi::ScalarType::bfloat16);
             return tyloi::ops::contiguous(converted);
         });
@@ -378,25 +393,27 @@ Tensor FullAttention::project_output(const Tensor& values, const Tensor& gate, o
 }
 
 std::array<Tensor, 2> FullAttention::forward(const Tensor& input, const AttentionStep& step, state::KvView cache,
-        const ops::RopeTable& rope, ops::Trace* trace, bool history_only) const {
-    if (!step.positions) throw std::runtime_error("attention positions are missing");
-    const auto selection = history_only ? Projection::kv :
-        step.complete_kv_length > 0 ? Projection::query : Projection::all;
+                                             const ops::RopeTable& rope, ops::Trace* trace, bool history_only) const {
+    if (!step.positions)
+        throw std::runtime_error("attention positions are missing");
+    const auto selection = history_only                  ? Projection::kv
+                           : step.complete_kv_length > 0 ? Projection::query
+                                                         : Projection::all;
     auto heads = project_heads(input, trace, selection);
     auto values = attend(heads, step, std::move(cache), rope, trace, history_only);
-    if (history_only) return {};
+    if (history_only)
+        return {};
     return {std::move(heads.residual), project_output(values, heads.gate, trace)};
 }
 
 std::array<Tensor, 2> FullAttention::forward_rows(const Tensor& input, std::span<const AttentionRow> rows,
-        const ops::RopeTable& rope, AttentionRowBatch& batch, ops::Trace* trace) const {
+                                                  const ops::RopeTable& rope, AttentionRowBatch& batch,
+                                                  ops::Trace* trace) const {
     if (rows.empty() || input.dim() != 3 || input.size(0) != static_cast<std::int64_t>(rows.size()))
         throw std::invalid_argument("attention inputs must match the independent rows");
     if (rows.size() == 1)
         return forward(input, rows.front().step, rows.front().cache, rope, trace);
-    const auto view = [](const Tensor& value, std::int64_t i) {
-        return ops::slice(value, 0, i, i + 1);
-    };
+    const auto view = [](const Tensor& value, std::int64_t i) { return ops::slice(value, 0, i, i + 1); };
     if (!batch_attention_projections(trace)) {
         std::vector<Tensor> residuals, outputs;
         residuals.reserve(rows.size());
@@ -412,12 +429,13 @@ std::array<Tensor, 2> FullAttention::forward_rows(const Tensor& input, std::span
     auto heads = project_heads(input, nullptr);
     if (!official_bf16 && !sliding) {
         if (auto joined = batch.join_paged_decode_rows(rows, input.size(1))) {
-            if (const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
+            if (const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH");
+                trace && trace[0] == '1') {
                 static thread_local bool reported = false;
                 if (!reported) {
                     reported = true;
                     std::fprintf(stderr, "native_paged_attention_batch joined=1 rows=%zu tokens=%lld kv_bits=%.1f\n",
-                        rows.size(), static_cast<long long>(input.size(1)), joined->cache.quantization.bits);
+                                 rows.size(), static_cast<long long>(input.size(1)), joined->cache.quantization.bits);
                 }
             }
             auto values = attend(heads, joined->step, std::move(joined->cache), rope, nullptr, false);
@@ -434,10 +452,10 @@ std::array<Tensor, 2> FullAttention::forward_rows(const Tensor& input, std::span
 }
 
 std::array<Tensor, 2> FullAttention::forward_packed(const Tensor& input, std::span<const AttentionRow> rows,
-        std::span<const std::int64_t> offsets, const ops::RopeTable& rope,
-        AttentionRowBatch& batch, ops::Trace* trace) const {
+                                                    std::span<const std::int64_t> offsets, const ops::RopeTable& rope,
+                                                    AttentionRowBatch& batch, ops::Trace* trace) const {
     if (rows.empty() || input.dim() != 3 || input.size(0) != 1 || offsets.size() != rows.size() + 1 ||
-            offsets.front() != 0 || offsets.back() != input.size(1))
+        offsets.front() != 0 || offsets.back() != input.size(1))
         throw std::invalid_argument("packed attention input does not match its row offsets");
     const auto width = offsets[1];
     bool equal_width = true;
@@ -457,8 +475,8 @@ std::array<Tensor, 2> FullAttention::forward_packed(const Tensor& input, std::sp
         return forward(input, rows.front().step, rows.front().cache, rope, trace);
     if (equal_width) {
         const auto count = static_cast<std::int64_t>(rows.size());
-        auto result = forward_rows(ops::reshape(ops::contiguous(input), {count, width, input.size(2)}),
-                                   rows, rope, batch, trace);
+        auto result =
+            forward_rows(ops::reshape(ops::contiguous(input), {count, width, input.size(2)}), rows, rope, batch, trace);
         for (auto& value : result)
             value = ops::reshape(ops::contiguous(value), {1, input.size(1), value.size(2)});
         return result;

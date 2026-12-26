@@ -5,8 +5,8 @@
 #include <cstdint>
 
 namespace tyloi::optimizations::qwen4 {
-bool gate_up_cuda(ggml_type type,const std::uint64_t* gate,const std::uint64_t* up,
-    std::uint64_t gate_stride,std::uint64_t up_stride,int experts,int rows,int columns,
-    const std::int64_t* ids,const cuda::RouteGroup* groups,int tokens,int routes,const void* input,
-    float* gate_output,float* up_output,void* hidden,cudaStream_t stream);
+bool gate_up_cuda(ggml_type type, const std::uint64_t* gate, const std::uint64_t* up, std::uint64_t gate_stride,
+                  std::uint64_t up_stride, int experts, int rows, int columns, const std::int64_t* ids,
+                  const cuda::RouteGroup* groups, int tokens, int routes, const void* input, float* gate_output,
+                  float* up_output, void* hidden, cudaStream_t stream);
 }

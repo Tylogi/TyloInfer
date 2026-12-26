@@ -8,15 +8,13 @@
 
 namespace tyloi::state {
 
-RecurrentLayout recurrent_layout(std::int64_t batch, std::int64_t channels,
-        std::int64_t kernel, std::int64_t heads, std::int64_t key_dim,
-        std::int64_t value_dim, bool transposed) {
-    if (batch <= 0 || channels <= 0 || kernel <= 0 || heads <= 0 ||
-        key_dim <= 0 || value_dim <= 0)
+RecurrentLayout recurrent_layout(std::int64_t batch, std::int64_t channels, std::int64_t kernel, std::int64_t heads,
+                                 std::int64_t key_dim, std::int64_t value_dim, bool transposed) {
+    if (batch <= 0 || channels <= 0 || kernel <= 0 || heads <= 0 || key_dim <= 0 || value_dim <= 0)
         throw std::invalid_argument("invalid recurrent state layout");
     RecurrentLayout layout{{batch, kernel - 1, channels},
-        {batch, heads, transposed ? value_dim : key_dim,
-                       transposed ? key_dim : value_dim}, 0};
+                           {batch, heads, transposed ? value_dim : key_dim, transposed ? key_dim : value_dim},
+                           0};
     const auto bytes = [](const auto& shape) {
         TensorView view;
         view.rank = static_cast<std::uint8_t>(shape.size());

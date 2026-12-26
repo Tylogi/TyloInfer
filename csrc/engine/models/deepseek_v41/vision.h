@@ -12,20 +12,20 @@
 namespace tyloi::cuda::deepseek_v41_runtime {
 
 class Vision {
-public:
+  public:
     /** Load the streamed vision adapter from its model source. */
     static Vision load(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights,
-        const CommonConfig& config);
+                       const CommonConfig& config);
     /** Prepare vision embeddings and participation masks using the model state's media cache. */
-    tyloi::StepSequence<tyloi::models::Prepared> prepare(
-        const deepseek_v41::Model& language,
-        tyloi::cache::Media& images,
-        const std::vector<int64_t>& tokens, const MfqMultimodalInput& media) const;
-private:
-    Vision(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights,
-        CommonConfig config);
-    tyloi::StepSequence<::tyloi::Tensor> encode(
-        std::span<const float> pixels, int height, int width, Device device) const;
+    tyloi::StepSequence<tyloi::models::Prepared> prepare(const deepseek_v41::Model& language,
+                                                         tyloi::cache::Media& images,
+                                                         const std::vector<int64_t>& tokens,
+                                                         const MfqMultimodalInput& media) const;
+
+  private:
+    Vision(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights, CommonConfig config);
+    tyloi::StepSequence<::tyloi::Tensor> encode(std::span<const float> pixels, int height, int width,
+                                                Device device) const;
     std::shared_ptr<const tyloi::ModelSource> source_;
     tyloi::weights::Loader weights_;
     CommonConfig config_;

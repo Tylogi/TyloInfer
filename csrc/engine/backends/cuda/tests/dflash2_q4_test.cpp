@@ -9,10 +9,9 @@
 #include <string_view>
 #include <vector>
 
-
 namespace df = tyloi::cuda::dflash2;
 namespace {
-void require(bool condition, const char *message) {
+void require(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
 }
@@ -20,8 +19,7 @@ void require(bool condition, const char *message) {
     auto result =
         ::tyloi::cuda::empty({rows, columns}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
     for (int64_t i = 0; i < result.numel(); ++i)
-        result.data_ptr<float>()[i] =
-            i / columns % 7 == 0 ? 0.f : .3f * std::sin(float(i) * .017f + phase);
+        result.data_ptr<float>()[i] = i / columns % 7 == 0 ? 0.f : .3f * std::sin(float(i) * .017f + phase);
     return result;
 }
 void check_cpu() {
@@ -33,24 +31,20 @@ void check_cpu() {
                 auto input = values(rows, columns).to(dtype);
                 auto reference = input.to(::tyloi::kFloat32);
                 for (auto format : {GGML_TYPE_Q4_0, GGML_TYPE_Q8_0}) {
-                    auto expected =
-                        ::tyloi::cuda::empty({rows * int64_t(tyloi::gguf::row_bytes(format, columns))},
-                                  input.options().dtype(::tyloi::kUInt8));
+                    auto expected = ::tyloi::cuda::empty({rows * int64_t(tyloi::gguf::row_bytes(format, columns))},
+                                                         input.options().dtype(::tyloi::kUInt8));
                     if (format == GGML_TYPE_Q4_0)
                         quantize_row_q4_0_ref(reference.data_ptr<float>(),
-                                              static_cast<block_q4_0 *>(expected.data_ptr()),
-                                              int64_t(rows) * columns);
+                                              static_cast<block_q4_0*>(expected.data_ptr()), int64_t(rows) * columns);
                     else
                         quantize_row_q8_0_ref(reference.data_ptr<float>(),
-                                              static_cast<block_q8_0 *>(expected.data_ptr()),
-                                              int64_t(rows) * columns);
+                                              static_cast<block_q8_0*>(expected.data_ptr()), int64_t(rows) * columns);
                     for (int count : {1, threads}) {
                         mfq_set_num_threads(count);
-                        auto actual = format == GGML_TYPE_Q4_0 ? df::pack_q4_weight_cpu(input)
-                                                               : df::pack_q8_weight_cpu(input);
+                        auto actual =
+                            format == GGML_TYPE_Q4_0 ? df::pack_q4_weight_cpu(input) : df::pack_q8_weight_cpu(input);
                         require(actual.nbytes() == expected.nbytes() &&
-                                    !std::memcmp(actual.data_ptr(), expected.data_ptr(),
-                                                 expected.nbytes()),
+                                    !std::memcmp(actual.data_ptr(), expected.data_ptr(), expected.nbytes()),
                                 "Draft weight packing differs from GGML reference");
                         ++cases;
                     }
@@ -74,8 +68,8 @@ void check_gpu() {
             auto packed = df::pack_q4_weight_cpu(values(n, columns, float(segment)));
             auto expanded =
                 ::tyloi::cuda::empty({int64_t(n) * (columns / 32) * int64_t(sizeof(block_q8_0))}, packed.options());
-            const auto *q4 = static_cast<const block_q4_0 *>(packed.data_ptr());
-            auto *q8 = static_cast<block_q8_0 *>(expanded.data_ptr());
+            const auto* q4 = static_cast<const block_q4_0*>(packed.data_ptr());
+            auto* q8 = static_cast<block_q8_0*>(expanded.data_ptr());
             // An exact Q4 expansion shares the original FP16 scales and codes.
             // The existing Q8 GPU dot is an independent numerical reference.
             for (int64_t b = 0; b < int64_t(n) * (columns / 32); ++b) {
@@ -112,23 +106,23 @@ void check_gpu() {
                         outputs[mode].push_back(
                             ::tyloi::cuda::full({int64_t(tokens) * rows[i] + 2}, -12345.f, input.options()));
                         descriptors[mode].push_back({weights[mode][i].data_ptr(),
-                                                     outputs[mode].back().data_ptr<float>() + 1,
-                                                     rows[i], (rows[i] + 31) / 32 * 32});
+                                                     outputs[mode].back().data_ptr<float>() + 1, rows[i],
+                                                     (rows[i] + 31) / 32 * 32});
                     }
                 const auto run = [&] {
-                    df::q8_quantize(input.data_ptr<float>(), codes.data_ptr(),
-                                    scales.data_ptr<float>(), tokens, columns, stream);
-                    df::q8_gemm(descriptors[0].data(), count, codes.data_ptr(),
-                                scales.data_ptr<float>(), tokens, columns, stream);
-                    df::q4_gemm(descriptors[1].data(), count, codes.data_ptr(),
-                                scales.data_ptr<float>(), tokens, columns, stream);
+                    df::q8_quantize(input.data_ptr<float>(), codes.data_ptr(), scales.data_ptr<float>(), tokens,
+                                    columns, stream);
+                    df::q8_gemm(descriptors[0].data(), count, codes.data_ptr(), scales.data_ptr<float>(), tokens,
+                                columns, stream);
+                    df::q4_gemm(descriptors[1].data(), count, codes.data_ptr(), scales.data_ptr<float>(), tokens,
+                                columns, stream);
                 };
                 const auto compare = [&] {
                     for (int i = 0; i < count; ++i) {
                         const auto ref = outputs[0][i].cpu(), actual = outputs[1][i].cpu();
                         require(!std::memcmp(ref.data_ptr(), actual.data_ptr(), ref.nbytes()),
                                 "Q4 projection differs from exact expanded Q8 reference");
-                        const auto *y = actual.data_ptr<float>();
+                        const auto* y = actual.data_ptr<float>();
                         require(y[0] == -12345.f && y[actual.numel() - 1] == -12345.f,
                                 "Q4 projection overwrote an output guard");
                         for (int64_t j = 1; j + 1 < actual.numel(); ++j)
@@ -157,7 +151,7 @@ void check_gpu() {
               << ", changing graph replays: " << replays << " PASS\n";
 }
 } // namespace
-int main(int argc, char **argv) try {
+int main(int argc, char** argv) try {
     ::tyloi::cuda::NoGradGuard guard;
     check_cpu();
     if (argc == 2 && std::string_view(argv[1]) == "--cpu")
@@ -169,7 +163,7 @@ int main(int argc, char **argv) try {
     }
     check_gpu();
     return 0;
-} catch (const std::exception &error) {
+} catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
 }

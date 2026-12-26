@@ -8,36 +8,29 @@ static std::atomic<uint64_t> g_moe_route_generation{1};
 #include <cstring>
 #include <limits>
 
-mfq_tensor_backend::Tensor moe_tensor_to_device(
-        ModelParallelCollectiveRuntime& collectives,
-        mfq_tensor_backend::Tensor value, int device) {
-    return value.defined()
-        ? tensor_to_cuda_device(collectives, std::move(value), device)
-        : value;
+mfq_tensor_backend::Tensor moe_tensor_to_device(ModelParallelCollectiveRuntime& collectives,
+                                                mfq_tensor_backend::Tensor value, int device) {
+    return value.defined() ? tensor_to_cuda_device(collectives, std::move(value), device) : value;
 }
 
-static void copy_route_tensor(
-        ModelParallelCollectiveRuntime& collectives,
-        mfq_tensor_backend::Tensor& destination,
-        const mfq_tensor_backend::Tensor& source,
-        int device) {
+static void copy_route_tensor(ModelParallelCollectiveRuntime& collectives, mfq_tensor_backend::Tensor& destination,
+                              const mfq_tensor_backend::Tensor& source, int device) {
     if (!source.defined()) {
         destination = mfq_tensor_backend::Tensor();
     } else if (source.is_cuda() && source.get_device() == device) {
         destination = source.contiguous();
     } else {
-        destination = tensor_to_cuda_device(
-            collectives, source, device, std::move(destination));
+        destination = tensor_to_cuda_device(collectives, source, device, std::move(destination));
     }
 }
 
-const MoeRoutePlan& moe_route_to_device(
-        ModelParallelCollectiveRuntime& collectives,
-        const MoeRoutePlan& source,
-        int device) {
+const MoeRoutePlan& moe_route_to_device(ModelParallelCollectiveRuntime& collectives, const MoeRoutePlan& source,
+                                        int device) {
     auto& replica = (*source.device_replicas)[device];
-    if (!replica) replica = std::make_shared<MoeRoutePlan>();
-    if (replica->generation == source.generation) return *replica;
+    if (!replica)
+        replica = std::make_shared<MoeRoutePlan>();
+    if (replica->generation == source.generation)
+        return *replica;
     copy_route_tensor(collectives, replica->ids, source.ids, device);
     copy_route_tensor(collectives, replica->ids_dst, source.ids_dst, device);
     copy_route_tensor(collectives, replica->expert_bounds, source.expert_bounds, device);
@@ -76,8 +69,7 @@ MoeRoutePlan build_moe_route_plan(mfq_tensor_backend::Tensor ids, int n_experts)
         throw std::runtime_error("MoE ids must be CUDA int32 [tokens, routes]");
     }
     MoeRoutePlan result;
-    result.generation = g_moe_route_generation.fetch_add(
-        1, std::memory_order_relaxed);
+    result.generation = g_moe_route_generation.fetch_add(1, std::memory_order_relaxed);
     result.ids = ids.contiguous();
     result.n_experts = n_experts;
     auto empty = mfq_tensor_backend::empty({0}, result.ids.options());
@@ -92,18 +84,13 @@ MoeRoutePlan build_moe_route_plan(mfq_tensor_backend::Tensor ids, int n_experts)
     result.counts = empty;
     result.cursors = empty;
     if (result.ids.size(0) > 8) {
-        const int64_t rows_per_expert = std::max<int64_t>(
-            1, (result.ids.numel() + n_experts - 1) / n_experts);
+        const int64_t rows_per_expert = std::max<int64_t>(1, (result.ids.numel() + n_experts - 1) / n_experts);
         const bool use_coarse_mma = rows_per_expert >= 4;
-        const int mma_tile_m = rows_per_expert <= 16
-            ? 16 : (rows_per_expert <= 32 ? 32 : 64);
-        auto mapped = !use_coarse_mma
-            ? moe_build_expert_map_cuda(result.ids, n_experts, 8)
-            : (rows_per_expert > 64
-                ? moe_build_expert_maps_cuda(
-                    result.ids, n_experts, 8, mma_tile_m, 128)
-                : moe_build_expert_maps_cuda(
-                    result.ids, n_experts, 8, mma_tile_m, 0));
+        const int mma_tile_m = rows_per_expert <= 16 ? 16 : (rows_per_expert <= 32 ? 32 : 64);
+        auto mapped = !use_coarse_mma ? moe_build_expert_map_cuda(result.ids, n_experts, 8)
+                                      : (rows_per_expert > 64
+                                             ? moe_build_expert_maps_cuda(result.ids, n_experts, 8, mma_tile_m, 128)
+                                             : moe_build_expert_maps_cuda(result.ids, n_experts, 8, mma_tile_m, 0));
         result.ids_dst = mapped.at(0);
         result.expert_bounds = mapped.at(1);
         result.tile_bounds = mapped.at(2);
@@ -131,16 +118,13 @@ MoeRoutePlan build_moe_route_plan(mfq_tensor_backend::Tensor ids, int n_experts)
             result.wide_tile_m = 8;
         }
     }
-    result.map_ready = result.ids.size(0) <= 8 ||
-        result.ids_dst.numel() == result.ids.numel();
+    result.map_ready = result.ids.size(0) <= 8 || result.ids_dst.numel() == result.ids.numel();
     return result;
 }
 
-mfq_tensor_backend::Tensor copy_cpu_weight_to_cuda(
-        const mfq_tensor_backend::Tensor & source) {
+mfq_tensor_backend::Tensor copy_cpu_weight_to_cuda(const mfq_tensor_backend::Tensor& source) {
     return source.defined()
-        ? source.to(mfq_tensor_backend::Device(
-            mfq_tensor_backend::kCUDA,
-            mfq_current_cuda_device())).contiguous()
-        : mfq_tensor_backend::Tensor();
+               ? source.to(mfq_tensor_backend::Device(mfq_tensor_backend::kCUDA, mfq_current_cuda_device()))
+                     .contiguous()
+               : mfq_tensor_backend::Tensor();
 }

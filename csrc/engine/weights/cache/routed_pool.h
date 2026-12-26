@@ -27,7 +27,7 @@ using WorkspaceRegions = std::span<const std::pair<void*, std::size_t>>;
 // Physical expert storage serves the common budget. Each pool describes its
 // backing and implements the requested allocation or eviction.
 class RoutedWeightPool : public HostCache {
-public:
+  public:
     virtual std::size_t budget() const = 0;
     virtual std::size_t resident_bytes() const = 0;
     virtual std::size_t cache_demand() const = 0;
@@ -39,7 +39,7 @@ public:
     virtual std::vector<std::shared_ptr<TensorStorage>> take_workspace(Device device, std::size_t bytes) = 0;
     // A missing write set means the loan retired after an interrupted request.
     virtual void return_workspace(std::optional<WorkspaceRegions> writes,
-        const PrefillRouteJournal* hint = nullptr) = 0;
+                                  const PrefillRouteJournal* hint = nullptr) = 0;
     virtual void reclaim_device(Device device, std::size_t free_bytes, bool remember_displaced) = 0;
     virtual void prime_sources(Device device, std::size_t workspace, const ExpertStartupProfile&) = 0;
     virtual void restore_decode(Device device, std::size_t workspace, bool restore_displaced) = 0;
@@ -61,7 +61,7 @@ public:
     virtual ExpertActivitySnapshot expert_activity() const { return {}; }
     virtual std::vector<std::pair<std::string, double>> metrics() const = 0;
 
-protected:
+  protected:
     bool can_refine_startup_prefill(bool active_prompt, bool learning, bool borrowed) const noexcept {
         return active_prompt && learning && !borrowed && !observed_prefill_;
     }

@@ -22,10 +22,8 @@ struct MambaState {
 
 using LayerState = std::variant<std::monostate, MambaState, tyloi::state::KvView>;
 
-class State
-    : public tyloi::models::State
-{
-public:
+class State : public tyloi::models::State {
+  public:
     explicit State(const Model&);
     bool belongs_to(const Model& model) const noexcept { return model_ == &model; }
     State(const State&) = delete;
@@ -42,8 +40,8 @@ public:
     void commit_speculative();
     bool speculating() const noexcept override { return speculative_start >= 0; }
     std::int64_t confirmed_prefix() const noexcept override { return speculative_confirmed; }
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth(
-        const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const override;
+    std::vector<std::pair<tyloi::Device, std::size_t>>
+    growth(const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const override;
     void rollback_speculative(std::int64_t accepted) override;
     std::vector<::tyloi::Tensor> storage() const;
     std::vector<::tyloi::Tensor*> graph_state();
@@ -52,8 +50,8 @@ public:
     bool supports_paged_text_session_state() const;
     TextSessionState capture_text_session_state(const std::vector<std::int64_t>&) const;
     void restore_text_session_state(const TextSessionState&);
-    std::unique_ptr<tyloi::models::Restore> prepare_restore(
-        const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;
+    std::unique_ptr<tyloi::models::Restore>
+    prepare_restore(const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;
 
     struct MambaLayout {
         std::int64_t heads, head_dim, state_size, groups, conv_kernel;
@@ -76,7 +74,7 @@ public:
     std::int64_t cache_pos = 0, decode_position_delta = 0, batch = 0;
     std::int64_t speculative_start = -1, speculative_confirmed = 0;
 
-private:
+  private:
     class SessionRestore;
     const Model* model_;
     std::vector<Layout> layout_;

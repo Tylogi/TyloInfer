@@ -18,18 +18,20 @@
 namespace {
 
 void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
 struct TokenizerFixture {
-    std::filesystem::path path = std::filesystem::current_path() /
+    std::filesystem::path path =
+        std::filesystem::current_path() /
         ("mfq-text-prefix-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gguf");
     int vocabulary = 0;
 
     explicit TokenizerFixture(const char* chat_template = nullptr) {
         std::vector<std::string> names{"<unk>", "<s>", "</s>"};
-        std::vector<std::int32_t> types{TYLOINFER_TEXT_TOKEN_TYPE_UNKNOWN,
-            TYLOINFER_TEXT_TOKEN_TYPE_CONTROL, TYLOINFER_TEXT_TOKEN_TYPE_CONTROL};
+        std::vector<std::int32_t> types{TYLOINFER_TEXT_TOKEN_TYPE_UNKNOWN, TYLOINFER_TEXT_TOKEN_TYPE_CONTROL,
+                                        TYLOINFER_TEXT_TOKEN_TYPE_CONTROL};
         for (int value = 0; value < 256; ++value) {
             char name[7];
             std::snprintf(name, sizeof(name), "<0x%02X>", value);
@@ -42,7 +44,8 @@ struct TokenizerFixture {
         }
         vocabulary = static_cast<int>(names.size());
         std::vector<const char*> tokens;
-        for (const auto& name : names) tokens.push_back(name.c_str());
+        for (const auto& name : names)
+            tokens.push_back(name.c_str());
         std::vector<float> scores(names.size());
         auto* metadata = gguf_init_empty();
         require(metadata != nullptr, "cannot create tokenizer fixture");
@@ -54,9 +57,12 @@ struct TokenizerFixture {
         gguf_set_val_u32(metadata, "tokenizer.ggml.bos_token_id", 1);
         gguf_set_val_u32(metadata, "tokenizer.ggml.eos_token_id", 2);
         gguf_set_val_bool(metadata, "tokenizer.ggml.add_space_prefix", false);
-        gguf_set_val_str(metadata, "tokenizer.chat_template", chat_template ? chat_template :
-            "{% for message in messages %}{{ message['role'] + ': ' + message['content'] + '\\n' }}{% endfor %}"
-            "{% if add_generation_prompt %}{{ 'assistant: ' }}{% endif %}");
+        gguf_set_val_str(
+            metadata, "tokenizer.chat_template",
+            chat_template
+                ? chat_template
+                : "{% for message in messages %}{{ message['role'] + ': ' + message['content'] + '\\n' }}{% endfor %}"
+                  "{% if add_generation_prompt %}{{ 'assistant: ' }}{% endif %}");
         const bool written = gguf_write_to_file(metadata, path.string().c_str(), true);
         gguf_free(metadata);
         require(written, "cannot write tokenizer fixture");
@@ -68,12 +74,13 @@ struct TokenizerFixture {
 };
 
 class EmbeddedTokenizerFixture final : public tyloi::ModelSource {
-public:
+  public:
     std::unordered_map<std::string, std::string> blobs{
         {"__mfq_asset__/model_config.json", R"({"model_type":"qwen3_8","text_config":{"vocab_size":8}})"},
         {"__mfq_asset__/hf/tokenizer.json",
-            R"({"model":{"type":"BPE","vocab":{"h":0,"i":1,"hi":2,"\u010a":5},"merges":[["h","i"]]},"added_tokens":[{"id":3,"content":"<eos>","special":true},{"id":4,"content":"<end>","special":true}]})"},
-        {"__mfq_asset__/hf/tokenizer_config.json", R"({"bos_token":"<end>","eos_token":"<eos>","pad_token":"<end>","add_bos_token":false})"},
+         R"({"model":{"type":"BPE","vocab":{"h":0,"i":1,"hi":2,"\u010a":5},"merges":[["h","i"]]},"added_tokens":[{"id":3,"content":"<eos>","special":true},{"id":4,"content":"<end>","special":true}]})"},
+        {"__mfq_asset__/hf/tokenizer_config.json",
+         R"({"bos_token":"<end>","eos_token":"<eos>","pad_token":"<end>","add_bos_token":false})"},
         {"__mfq_asset__/hf/generation_config.json", R"({"eos_token_id":[3,4]})"},
         {"__mfq_asset__/hf/chat_template.jinja", "{{ messages[0]['content'] }}"},
     };
@@ -96,7 +103,8 @@ public:
     }
     std::string_view architecture() const noexcept override { return "qwen3_8"; }
     std::optional<tyloi::ModelGraph> model_graph() const override { return std::nullopt; }
-private:
+
+  private:
     const std::vector<std::filesystem::path> paths_;
     const std::unordered_map<std::string, std::string> metadata_;
     const std::vector<tyloi::TensorMetadata> tensors_;
@@ -109,7 +117,7 @@ void test_embedded_hf_tokenizer() {
     const auto processor = TextProcessor::load(source, "", 8, "qwen3_8");
     const auto& tokenizer = processor->tokenizer();
     require(tokenizer.vocab_size() == 8 && tokenizer.eos_token() == 3 && !tokenizer.add_bos(),
-        "embedded generation settings changed");
+            "embedded generation settings changed");
     require(tokenizer.is_eog(3) && tokenizer.is_eog(4), "an embedded stopping ID was lost");
     require(tokenizer.tokenize("hi", true) == std::vector<std::int64_t>{2}, "embedded BPE merge was lost");
     require(tokenizer.chat_template() == "{{ messages[0]['content'] }}", "embedded chat template was lost");
@@ -119,21 +127,26 @@ void test_embedded_hf_tokenizer() {
             nlohmann::json{{"model_type", family}, {"text_config", {{"vocab_size", 8}}}}.dump();
         const auto compatible = TextProcessor::load(source, "", 8, family);
         require(compatible->tokenizer().tokenize("hi", true) == std::vector<std::int64_t>{2},
-            "Qwen tokenizer compatibility lost the embedded BPE merge");
+                "Qwen tokenizer compatibility lost the embedded BPE merge");
     }
 
     source.blobs["__mfq_asset__/hf/generation_config.json"] = R"({"eos_token_id":[8]})";
     bool rejected = false;
-    try { (void)TextProcessor::load(source, "", 8, "qwen3_8"); }
-    catch (const std::invalid_argument&) { rejected = true; }
+    try {
+        (void)TextProcessor::load(source, "", 8, "qwen3_8");
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
     require(rejected, "out-of-vocabulary embedded EOS was accepted");
 }
 
 void test_decision_temperature() {
     EmbeddedTokenizerFixture source;
-    nlohmann::json config{{"format_version", 1}, {"format_id", "d3-code-readout-v1"},
-        {"prompt_layout", "header-v1"}, {"temperature", 1.3},
-        {"temperature_by_questions", {{"max_questions", {1, 4}}, {"temperature", {1.05, 1.1, 1.2}}}}};
+    nlohmann::json config{{"format_version", 1},
+                          {"format_id", "d3-code-readout-v1"},
+                          {"prompt_layout", "header-v1"},
+                          {"temperature", 1.3},
+                          {"temperature_by_questions", {{"max_questions", {1, 4}}, {"temperature", {1.05, 1.1, 1.2}}}}};
     for (int i = 0; i < 255; ++i) {
         config["codes"].push_back("code" + std::to_string(i));
         config["token_ids"].push_back(i);
@@ -142,22 +155,24 @@ void test_decision_temperature() {
     asset = config.dump();
     const auto model = tyloi::models::decision_spec(source);
     require(model && model->question_header && model->temperature_for("choice", 1) == 1.05 &&
-        model->temperature_for("noul", 4) == 1.1 && model->temperature_for("score", 5) == 1.2,
-        "decision calibration ignored the request's question count");
+                model->temperature_for("noul", 4) == 1.1 && model->temperature_for("score", 5) == 1.2,
+            "decision calibration ignored the request's question count");
     config["validated_length"] = 32768;
     config["max_length"] = nullptr;
     asset = config.dump();
-    require(!tyloi::models::decision_spec(source)->max_tokens,
-        "validated length became a hard input limit");
+    require(!tyloi::models::decision_spec(source)->max_tokens, "validated length became a hard input limit");
     config["max_length"] = 262144;
     asset = config.dump();
     require(tyloi::models::decision_spec(source)->max_tokens == 262144,
-        "explicit decision input limit was not preserved");
+            "explicit decision input limit was not preserved");
     config["temperature_by_questions"]["max_questions"] = {4, 1};
     asset = config.dump();
     bool rejected = false;
-    try { (void)tyloi::models::decision_spec(source); }
-    catch (const std::invalid_argument&) { rejected = true; }
+    try {
+        (void)tyloi::models::decision_spec(source);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
     require(rejected, "decision calibration accepted unsorted question limits");
 }
 
@@ -174,7 +189,8 @@ int main() try {
         auto& inputs = request.chat_input.emplace().template_inputs;
         inputs.messages = {common_chat_msg{"user", "question"}};
         inputs.enable_thinking = enabled;
-        if (explicit_effort) inputs.chat_template_kwargs["reasoning_effort"] = explicit_effort;
+        if (explicit_effort)
+            inputs.chat_template_kwargs["reasoning_effort"] = explicit_effort;
         std::string prompt;
         processor.prepare(std::move(request), 1024, &prompt);
         return prompt;
@@ -185,11 +201,13 @@ int main() try {
             "{% if reasoning_effort in ['no_think','low','high','max'] %}{{ reasoning_effort }}{% endif %}"
             "{% for message in messages %}{{ message['content'] }}{% endfor %}");
         TextProcessor processor(effort_only.path.string(), effort_only.vocabulary, "fixture");
-        require(render_effort(processor, false).starts_with("no_think"), "disabled thinking was lost in effort-only template");
+        require(render_effort(processor, false).starts_with("no_think"),
+                "disabled thinking was lost in effort-only template");
         require(render_effort(processor, true).starts_with("high"), "default effort was overridden");
         require(render_effort(processor, false, R"("low")").starts_with("low"), "explicit effort was overridden");
         const auto caps = processor.chat_template_capabilities();
-        require(caps.thinking && caps.reasoning_effort_values == std::vector<std::string>{"low", "high", "max"}, "effort-only controls are missing");
+        require(caps.thinking && caps.reasoning_effort_values == std::vector<std::string>{"low", "high", "max"},
+                "effort-only controls are missing");
     }
     {
         TokenizerFixture effort_scale(
@@ -199,11 +217,14 @@ int main() try {
         TextProcessor processor(effort_scale.path.string(), effort_scale.vocabulary, "fixture");
         const auto caps = processor.chat_template_capabilities();
         require(!caps.thinking && caps.reasoning_effort_values ==
-            std::vector<std::string>{"none", "minimal", "low", "medium", "high", "xhigh"},
-            "effort scale should not require an independent thinking switch");
-        require(render_effort(processor, false) == render_effort(processor, true, R"("none")"), "disabled thinking used the default effort");
-        require(render_effort(processor, false) != render_effort(processor, true), "an effort-only template ignored the off switch");
-        require(render_effort(processor, false, R"("low")") == render_effort(processor, true, R"("low")"), "explicit map effort was overridden");
+                                      std::vector<std::string>{"none", "minimal", "low", "medium", "high", "xhigh"},
+                "effort scale should not require an independent thinking switch");
+        require(render_effort(processor, false) == render_effort(processor, true, R"("none")"),
+                "disabled thinking used the default effort");
+        require(render_effort(processor, false) != render_effort(processor, true),
+                "an effort-only template ignored the off switch");
+        require(render_effort(processor, false, R"("low")") == render_effort(processor, true, R"("low")"),
+                "explicit map effort was overridden");
     }
     TokenizerFixture fixture;
     TextProcessor recurrent(fixture.path.string(), fixture.vocabulary, "qwen4_exp");
@@ -214,12 +235,15 @@ int main() try {
         chat.preformatted_prompt = "hello";
         chat.template_inputs.json_schema = R"({"type":"string","minLength":1,"maxLength":2001})";
         bool rejected = false;
-        try { (void)recurrent.prepare(input, 1024); }
-        catch (const std::invalid_argument&) { rejected = true; }
+        try {
+            (void)recurrent.prepare(input, 1024);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
         require(rejected, "oversized grammar was not rejected as invalid input");
         chat.template_inputs.json_schema = R"({"type":"string","minLength":1,"maxLength":2000})";
         require(recurrent.prepare(input, 1024).token_constraint != nullptr,
-            "grammar at the repetition limit did not produce a constraint");
+                "grammar at the repetition limit did not produce a constraint");
     }
     {
         InferenceInput input;
@@ -231,18 +255,24 @@ int main() try {
         require(normal.sampling.max_tokens == 65536, "default output limit was reduced without context pressure");
         const auto compact = recurrent.prepare(input, 32);
         require(compact.prompt.size() + compact.sampling.max_tokens == 32,
-            "default output limit did not use the remaining context");
+                "default output limit did not use the remaining context");
         input.default_output_limit = false;
         bool rejected = false;
-        try { (void)recurrent.prepare(input, 32); }
-        catch (const InferenceInputError& error) { rejected = error.code == InferenceInputErrorCode::ContextLength; }
+        try {
+            (void)recurrent.prepare(input, 32);
+        } catch (const InferenceInputError& error) {
+            rejected = error.code == InferenceInputErrorCode::ContextLength;
+        }
         require(rejected, "explicit output limit silently changed");
         input.sampling.max_tokens = 7;
         require(recurrent.prepare(input, 32).sampling.max_tokens == 7, "explicit output limit was lost");
         input.default_output_limit = true;
         rejected = false;
-        try { (void)recurrent.prepare(input, normal.prompt.size()); }
-        catch (const InferenceInputError& error) { rejected = error.code == InferenceInputErrorCode::ContextLength; }
+        try {
+            (void)recurrent.prepare(input, normal.prompt.size());
+        } catch (const InferenceInputError& error) {
+            rejected = error.code == InferenceInputErrorCode::ContextLength;
+        }
         require(rejected, "a full context accepted generation");
     }
     const auto prepare = [&](const std::string& user, bool cache = true) {
@@ -262,20 +292,21 @@ int main() try {
     const auto shared = first.cache_plan.system_prefix_tokens;
     const auto expected = recurrent.tokenizer().tokenize("system: Keep this context across requests.\n", true);
     require(shared == expected.size() && shared == second.cache_plan.system_prefix_tokens,
-        "different user suffixes changed the system prefix boundary");
+            "different user suffixes changed the system prefix boundary");
     require(std::equal(expected.begin(), expected.end(), first.prompt.begin()) &&
-            std::equal(expected.begin(), expected.end(), second.prompt.begin()) &&
-            shared < first.cache_plan.stable_prefix_tokens && first.prompt != second.prompt,
-        "system checkpoint does not match the exact tokens of both requests");
+                std::equal(expected.begin(), expected.end(), second.prompt.begin()) &&
+                shared < first.cache_plan.stable_prefix_tokens && first.prompt != second.prompt,
+            "system checkpoint does not match the exact tokens of both requests");
     require(prepare("No cache.", false).cache_plan.system_prefix_tokens == 0,
-        "disabled prefix cache retained a system checkpoint");
+            "disabled prefix cache retained a system checkpoint");
     require_cached_prefix(0, 0);
     require_cached_prefix(shared, shared);
     require_cached_prefix(shared, shared + 1);
     for (const auto restored : {std::size_t{0}, shared - 1}) {
         bool rejected = false;
-        try { require_cached_prefix(shared, restored); }
-        catch (const InferenceInputError& error) {
+        try {
+            require_cached_prefix(shared, restored);
+        } catch (const InferenceInputError& error) {
             rejected = error.code == InferenceInputErrorCode::PrefixCacheMiss;
         }
         require(rejected, "required prefix accepted insufficient restored tokens");
@@ -284,47 +315,53 @@ int main() try {
     TextProcessor processor(fixture.path.string(), fixture.vocabulary, "deepseek_v41");
     for (const auto& prompt : std::vector<std::string>{"abc", "<s>abc</s>", std::string(4096, 'a')})
         require(processor.count_tokens(prompt) == processor.tokenizer().tokenize(prompt, false, false).size(),
-            "token count differs from raw scoring tokenization");
+                "token count differs from raw scoring tokenization");
     require(processor.count_tokens("<s>") > 1, "token count parsed a special token");
     for (const std::string prompt : {std::string(), std::string(262145, 'a')}) {
         bool rejected = false;
-        try { (void)processor.count_tokens(prompt); }
-        catch (const std::invalid_argument&) { rejected = true; }
+        try {
+            (void)processor.count_tokens(prompt);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
         require(rejected, "token count accepted an unbounded prompt");
     }
-    for (int images : {0, 1, 2}) for (bool enabled : {false, true}) {
-        InferenceInput input;
-        input.chat = true;
-        input.sampling.max_tokens = 1;
-        input.sampling.enable_thinking = false;
-        input.prefix_cache_enabled = enabled;
-        input.chat_input.emplace();
-        std::string prompt = "a";
-        for (int i = 0; i < images; ++i) prompt += "<｜deepseek_image｜>b";
-        prompt += "</think>";
-        input.chat_input->preformatted_prompt = prompt;
-        input.chat_input->template_inputs.add_generation_prompt = true;
-        if (images) {
-            input.media.emplace();
-            input.media->processor = MfqMultimodalProcessor::deepseek_v41;
-            input.media->processor_name = "deepseek_v41";
-            input.media->pixel_shape = {images, 18, 588};
-            input.media->pixel_values.resize(images * 18 * 588);
-            input.media->vision_grid_shape = {images, 4};
+    for (int images : {0, 1, 2})
+        for (bool enabled : {false, true}) {
+            InferenceInput input;
+            input.chat = true;
+            input.sampling.max_tokens = 1;
+            input.sampling.enable_thinking = false;
+            input.prefix_cache_enabled = enabled;
+            input.chat_input.emplace();
+            std::string prompt = "a";
             for (int i = 0; i < images; ++i)
-                input.media->vision_grid.insert(input.media->vision_grid.end(), {3, 6, 1, 2});
+                prompt += "<｜deepseek_image｜>b";
+            prompt += "</think>";
+            input.chat_input->preformatted_prompt = prompt;
+            input.chat_input->template_inputs.add_generation_prompt = true;
+            if (images) {
+                input.media.emplace();
+                input.media->processor = MfqMultimodalProcessor::deepseek_v41;
+                input.media->processor_name = "deepseek_v41";
+                input.media->pixel_shape = {images, 18, 588};
+                input.media->pixel_values.resize(images * 18 * 588);
+                input.media->vision_grid_shape = {images, 4};
+                for (int i = 0; i < images; ++i)
+                    input.media->vision_grid.insert(input.media->vision_grid.end(), {3, 6, 1, 2});
+            }
+            const auto result = processor.prepare(std::move(input), 1024);
+            require(result.cache_plan.stable_prefix_tokens == (enabled ? result.prompt.size() - 1 : 0),
+                    "image expansion moved the stable prefix away from its token boundary");
+            if (images) {
+                require(result.vision && result.vision->image_bounds.size() == static_cast<std::size_t>(images * 4),
+                        "image expansion lost image bounds");
+                require(result.cache_plan.stable_prefix_tokens == 0 ||
+                            result.cache_plan.stable_prefix_tokens >=
+                                static_cast<std::size_t>(result.vision->image_bounds.back()),
+                        "stable prefix does not include expanded image spans");
+            }
         }
-        const auto result = processor.prepare(std::move(input), 1024);
-        require(result.cache_plan.stable_prefix_tokens == (enabled ? result.prompt.size() - 1 : 0),
-            "image expansion moved the stable prefix away from its token boundary");
-        if (images) {
-            require(result.vision && result.vision->image_bounds.size() == static_cast<std::size_t>(images * 4),
-                "image expansion lost image bounds");
-            require(result.cache_plan.stable_prefix_tokens == 0 ||
-                    result.cache_plan.stable_prefix_tokens >= static_cast<std::size_t>(result.vision->image_bounds.back()),
-                "stable prefix does not include expanded image spans");
-        }
-    }
     std::cout << "MFQ text processor media-prefix boundaries passed\n";
     return 0;
 } catch (const std::exception& error) {

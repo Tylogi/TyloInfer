@@ -5,8 +5,13 @@
 
 #include <memory>
 
-namespace tyloi { class Executor; }
-namespace tyloi::weights { class Cache; class Loan; }
+namespace tyloi {
+class Executor;
+}
+namespace tyloi::weights {
+class Cache;
+class Loan;
+} // namespace tyloi::weights
 
 namespace tyloi::engine {
 
@@ -14,7 +19,7 @@ class InferenceOutput;
 
 /** Own a media preparation job and its synchronous workspace loans. */
 class Preparation {
-public:
+  public:
     /** Take the job while borrowing the execution and weight owners through destruction. */
     Preparation(StepSequence<models::Prepared> job, Executor& executor, weights::Cache& weights);
     /** Drain pending work before retiring the job and any workspace loan. */
@@ -27,7 +32,7 @@ public:
     /** Return pending work until the timed prompt is ready or the request stops. */
     std::optional<StepState> advance(InferenceOutput& output, std::optional<models::Prepared>& prompt);
 
-private:
+  private:
     void close() noexcept;
     Executor& executor_;
     weights::Cache& weights_;

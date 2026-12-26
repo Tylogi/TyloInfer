@@ -14,25 +14,18 @@ namespace tyloi::engine {
 
 // Logical session ownership for a backend-provided paged cache codec.
 class PagedSessionBindings {
-public:
-    PagedSessionBindings(
-        std::shared_ptr<tyloi::cache::PagedPrefixCache> cache,
-        std::size_t max_sessions);
+  public:
+    PagedSessionBindings(std::shared_ptr<tyloi::cache::PagedPrefixCache> cache, std::size_t max_sessions);
 
-    void bind(
-        const std::string& session_id,
-        std::vector<tyloi::cache::BlockHash> blocks,
-        std::size_t tokens);
-    std::size_t fork(
-        const std::string& source_session,
-        const std::string& target_session);
+    void bind(const std::string& session_id, std::vector<tyloi::cache::BlockHash> blocks, std::size_t tokens);
+    std::size_t fork(const std::string& source_session, const std::string& target_session);
     std::size_t close(const std::string& session_id);
     std::size_t clear() noexcept;
 
     std::size_t sessions() const noexcept { return sessions_.load(); }
     std::size_t tokens() const noexcept { return tokens_.load(); }
 
-private:
+  private:
     struct Binding {
         std::vector<tyloi::cache::BlockHash> blocks;
         std::size_t tokens = 0;

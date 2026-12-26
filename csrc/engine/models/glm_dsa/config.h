@@ -39,7 +39,6 @@ struct Config : ModelConfig {
     bool indexer_rope_interleave = true;
 
     static Config from_json(std::string_view payload);
-
 };
 
 } // namespace tyloi::models::glm_dsa

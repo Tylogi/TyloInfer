@@ -20,10 +20,12 @@ inline DenseTensor reference_mmq_activation(DenseTensor input) {
         for (std::int64_t first = 0; first < width; first += 32) {
             auto* block = values + row * width + first;
             float absolute = 0;
-            for (int i = 0; i < 32; ++i) absolute = std::max(absolute, std::abs(block[i]));
+            for (int i = 0; i < 32; ++i)
+                absolute = std::max(absolute, std::abs(block[i]));
             const float inverse = absolute > 0 ? 127.f / absolute : 0.f;
             const float scale = inverse > 0 ? 1.f / inverse : 0.f;
-            for (int i = 0; i < 32; ++i) block[i] = std::round(block[i] * inverse) * scale;
+            for (int i = 0; i < 32; ++i)
+                block[i] = std::round(block[i] * inverse) * scale;
         }
     }
     return host.to(input.device());
@@ -36,7 +38,8 @@ inline bool verify_mmq_schedule(int device_index) {
     constexpr std::array joined{GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0};
     constexpr std::array mixed{GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_S, GGML_TYPE_Q2_0};
     for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ3_S, GGML_TYPE_Q2_0})
-        if (!gguf::mmq::fits(type, width, device_index)) return false;
+        if (!gguf::mmq::fits(type, width, device_index))
+            return false;
 
     const Device device(kCUDA, device_index);
     const auto host = TensorOptions{}.device(kCPU);
@@ -56,7 +59,7 @@ inline bool verify_mmq_schedule(int device_index) {
         const auto ids = host_ids.to(device);
         const auto rows = weights::group_expert_rows(ids, experts);
         require(rows.groups.size() == static_cast<std::size_t>(experts),
-            "MMQ schedule fixture did not visit every expert");
+                "MMQ schedule fixture did not visit every expert");
         const auto scores = cuda::full({tokens, routes}, .13, input.options().dtype(kFloat32));
         const auto quantized = reference_mmq_activation(input);
 
@@ -82,24 +85,30 @@ inline bool verify_mmq_schedule(int device_index) {
                 auto dense = cuda::empty({experts, width, width}, host.dtype(kFloat32));
                 for (int row = 0; row < experts * width; ++row)
                     tyloi::gguf::decode_row(type, packed->data() + row * bank->image.row_bytes,
-                        dense.data_ptr<float>() + row * width, width);
+                                            dense.data_ptr<float>() + row * width, width);
                 decoded[role] = dense.to(device);
-                bank->source_id = cache->register_source(bank,
-                    [packed](std::uint64_t offset, std::byte* output, std::size_t count) {
-                        if (offset > packed->size() || count > packed->size() - offset)
-                            throw std::out_of_range("MMQ schedule fixture read");
-                        std::memcpy(output, packed->data() + offset, count);
-                    }, {});
+                bank->source_id =
+                    cache->register_source(bank,
+                                           [packed](std::uint64_t offset, std::byte* output, std::size_t count) {
+                                               if (offset > packed->size() || count > packed->size() - offset)
+                                                   throw std::out_of_range("MMQ schedule fixture read");
+                                               std::memcpy(output, packed->data() + offset, count);
+                                           },
+                                           {});
                 banks[role] = std::move(bank);
             }
 
             auto expected = cuda::zeros({tokens, width}, scores.options());
             for (int expert = 0; expert < experts; ++expert) {
-                const auto gate = cuda::clamp_max(cuda::matmul(quantized, decoded[0].select(0, expert).transpose(0, 1)), .2);
-                const auto up = cuda::clamp(cuda::matmul(quantized, decoded[1].select(0, expert).transpose(0, 1)), -.2, .2);
+                const auto gate =
+                    cuda::clamp_max(cuda::matmul(quantized, decoded[0].select(0, expert).transpose(0, 1)), .2);
+                const auto up =
+                    cuda::clamp(cuda::matmul(quantized, decoded[1].select(0, expert).transpose(0, 1)), -.2, .2);
                 const auto hidden = gate * cuda::sigmoid(gate) * up;
-                const auto down = cuda::matmul(reference_mmq_activation(hidden),
-                    decoded[2].select(0, expert).transpose(0, 1)).to(kFloat16).to(kFloat32);
+                const auto down =
+                    cuda::matmul(reference_mmq_activation(hidden), decoded[2].select(0, expert).transpose(0, 1))
+                        .to(kFloat16)
+                        .to(kFloat32);
                 auto routing = (ids == expert).to(kFloat32) * scores;
                 expected = expected + down * routing.sum(1, true);
             }
@@ -112,18 +121,22 @@ inline bool verify_mmq_schedule(int device_index) {
                 const auto maximum = expected.abs().max().item<float>();
                 if (!std::isfinite(error) || error > maximum * .001f + 2e-5f)
                     std::cerr << "MMQ schedule tokens=" << tokens << " experts=" << experts
-                        << " joined=" << (types == joined) << " direct=" << addressing
-                        << " error=" << error << " reference=" << maximum << '\n';
+                              << " joined=" << (types == joined) << " direct=" << addressing << " error=" << error
+                              << " reference=" << maximum << '\n';
                 require(std::isfinite(error) && error <= maximum * .001f + 2e-5f,
-                    "MMQ schedule changed clamping, quantized activation or route reduction");
+                        "MMQ schedule changed clamping, quantized activation or route reduction");
             }
             require(cache->resident_bytes() == 0, "MMQ upload promoted temporary images");
         }
     }
-    if (old_mmq) cuda::env_set(mmq, old_mmq->c_str());
-    else cuda::env_clear(mmq);
-    if (old_direct) cuda::env_set(direct, old_direct->c_str());
-    else cuda::env_clear(direct);
+    if (old_mmq)
+        cuda::env_set(mmq, old_mmq->c_str());
+    else
+        cuda::env_clear(mmq);
+    if (old_direct)
+        cuda::env_set(direct, old_direct->c_str());
+    else
+        cuda::env_clear(direct);
     return true;
 }
 } // namespace tyloi::cuda::test::gguf_mmq_schedule_contract

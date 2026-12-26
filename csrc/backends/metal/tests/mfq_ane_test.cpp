@@ -9,17 +9,22 @@ int main(int argc, char**) {
     try {
         tyloi::metal::AneMatmul multiply(32, 64, 32);
         std::vector<float> a(32 * 64), b(64 * 32);
-        for (std::size_t i = 0; i < a.size(); ++i) a[i] = std::sin(float(i)) * 0.1f;
-        for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::cos(float(i)) * 0.1f;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            a[i] = std::sin(float(i)) * 0.1f;
+        for (std::size_t i = 0; i < b.size(); ++i)
+            b[i] = std::cos(float(i)) * 0.1f;
         for (int iteration = 0; iteration < 2; ++iteration) {
             const auto result = multiply(a, b);
-            for (int m = 0; m < 32; ++m) for (int n = 0; n < 32; ++n) {
-                float expected = 0;
-                for (int k = 0; k < 64; ++k) expected += a[m * 64 + k] * b[k * 32 + n];
-                if (!std::isfinite(result[m * 32 + n]) || std::abs(result[m * 32 + n] - expected) > 0.002f)
-                    throw std::runtime_error("ANE dynamic matmul differs from reference");
-            }
-            for (auto& value : b) value *= -0.5f;
+            for (int m = 0; m < 32; ++m)
+                for (int n = 0; n < 32; ++n) {
+                    float expected = 0;
+                    for (int k = 0; k < 64; ++k)
+                        expected += a[m * 64 + k] * b[k * 32 + n];
+                    if (!std::isfinite(result[m * 32 + n]) || std::abs(result[m * 32 + n] - expected) > 0.002f)
+                        throw std::runtime_error("ANE dynamic matmul differs from reference");
+                }
+            for (auto& value : b)
+                value *= -0.5f;
         }
         std::cout << "ANE dynamic weights: two evaluations passed\n";
         auto state = tyloi::metal::MtpLoraState::create(64, 65, 16);

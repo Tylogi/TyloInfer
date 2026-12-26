@@ -13,4 +13,4 @@ struct ExpertActivity {
     std::vector<std::uint8_t> resident;
 };
 using ExpertActivitySnapshot = std::vector<ExpertActivity>;
-}
+} // namespace tyloi::weights

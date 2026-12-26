@@ -11,10 +11,8 @@ namespace tyloi::cuda::minicpmo45 {
 
 struct Model;
 
-class State
-    : public tyloi::models::State
-{
-public:
+class State : public tyloi::models::State {
+  public:
     struct Restore {
         std::vector<tyloi::state::KvView> layers;
         int64_t cache_pos = 0;
@@ -33,10 +31,10 @@ public:
     void advance(int64_t tokens) noexcept { cache_pos += tokens; }
     void set_position_delta(int64_t delta) noexcept { decode_position_delta = delta; }
     std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override;
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth(
-        const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const override;
-    std::unique_ptr<tyloi::models::Restore> prepare_restore(
-        const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;
+    std::vector<std::pair<tyloi::Device, std::size_t>>
+    growth(const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const override;
+    std::unique_ptr<tyloi::models::Restore>
+    prepare_restore(const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;
     std::vector<::tyloi::Tensor> storage() const;
     std::vector<::tyloi::Tensor*> graph_state() { return {}; }
 
@@ -53,7 +51,7 @@ public:
     int64_t decode_position_delta = 0;
     int64_t batch = 0;
 
-private:
+  private:
     struct Layout {
         int device;
         bool cpu;

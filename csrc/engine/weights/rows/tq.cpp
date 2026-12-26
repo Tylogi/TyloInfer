@@ -30,12 +30,13 @@ namespace {
 struct Packet {
     std::vector<std::uint8_t> bytes;
     TqSelection selection;
-    explicit Packet(std::size_t size) : bytes(size) {
-        cuda::charge_tensor_host_bytes(bytes.capacity());
-    }
+    explicit Packet(std::size_t size) : bytes(size) { cuda::charge_tensor_host_bytes(bytes.capacity()); }
     ~Packet() {
         const auto capacity = bytes.capacity();
-        { std::vector<std::uint8_t> released; bytes.swap(released); }
+        {
+            std::vector<std::uint8_t> released;
+            bytes.swap(released);
+        }
         cuda::tensor_host_bytes.fetch_sub(capacity);
     }
 };
@@ -65,8 +66,7 @@ std::size_t packet_bytes(const TqRead::Source& source, std::size_t count) {
     return count * source.stride;
 }
 
-TqSelection read(const TqRead::Source& source, TqRowSelection selected,
-                 std::uint8_t* target, std::size_t capacity) {
+TqSelection read(const TqRead::Source& source, TqRowSelection selected, std::uint8_t* target, std::size_t capacity) {
     const auto bytes = packet_bytes(source, selected.selected.size());
     if (bytes > capacity || (bytes && !target))
         throw std::overflow_error("TQ row packet exceeds capacity");
@@ -81,15 +81,18 @@ TqSelection read(const TqRead::Source& source, TqRowSelection selected,
         std::size_t first = 0, last = table.segment_count();
         while (first < last) {
             const auto mid = first + (last - first) / 2;
-            if (row < table.segment_end(mid)) last = mid;
-            else first = mid + 1;
+            if (row < table.segment_end(mid))
+                last = mid;
+            else
+                first = mid + 1;
         }
         const auto start = first ? table.segment_end(first - 1) : 0;
         const auto& segment = table.segment(first);
         const auto& metadata = segment.layout();
         auto* image = target + static_cast<std::size_t>(i) * source.stride;
         const auto cached = source.caches[shard]->copy(row, reinterpret_cast<std::byte*>(image), source.stride);
-        if (cache_only && !cached) return false;
+        if (cache_only && !cached)
+            return false;
         TqRowImageLayout layout;
         if (cached) {
             const auto scales = metadata.columns ? metadata.scale_bytes : (metadata.groups + 1) / 2;
@@ -100,11 +103,13 @@ TqSelection read(const TqRead::Source& source, TqRowSelection selected,
             layout = segment.stage_row_image(table.physical_row(row - start), image, source.stride);
             source.caches[shard]->insert(row, reinterpret_cast<const std::byte*>(image), layout.bytes);
         }
-        result.rows[static_cast<std::size_t>(i)] = {layout, metadata.width, metadata.gs, metadata.columns, table.column_offset(row - start)};
+        result.rows[static_cast<std::size_t>(i)] = {layout, metadata.width, metadata.gs, metadata.columns,
+                                                    table.column_offset(row - start)};
         return true;
     };
     const auto prepare = [&](std::int64_t begin, std::int64_t end) {
-        for (auto i = begin; i < end; ++i) (void)prepare_row(i, false);
+        for (auto i = begin; i < end; ++i)
+            (void)prepare_row(i, false);
     };
     const bool parallel = std::all_of(selected.selected.begin(), selected.selected.end(), [&](auto id) {
         return source.tables[static_cast<std::size_t>(id / source.rows_per_shard)]->parallel_reads();
@@ -116,21 +121,25 @@ TqSelection read(const TqRead::Source& source, TqRowSelection selected,
         std::array<std::int64_t, 16> missing{};
         std::int64_t missing_count = 0;
         for (std::size_t i = 0; i < selected.selected.size(); ++i)
-            if (!prepare_row(static_cast<std::int64_t>(i), true)) missing[missing_count++] = i;
+            if (!prepare_row(static_cast<std::int64_t>(i), true))
+                missing[missing_count++] = i;
         const auto prepare_missing = [&](std::int64_t begin, std::int64_t end) {
-            for (auto i = begin; i < end; ++i) (void)prepare_row(missing[i], false);
+            for (auto i = begin; i < end; ++i)
+                (void)prepare_row(missing[i], false);
         };
         if (parallel && missing_count > 1)
-            host_parallel_for(0, missing_count, 1,
-                static_cast<int>(std::min<std::int64_t>(missing_count, 8)), prepare_missing);
-        else prepare_missing(0, missing_count);
+            host_parallel_for(0, missing_count, 1, static_cast<int>(std::min<std::int64_t>(missing_count, 8)),
+                              prepare_missing);
+        else
+            prepare_missing(0, missing_count);
     } else if (parallel && selected.selected.size() > 1)
         host_parallel_for(0, static_cast<std::int64_t>(selected.selected.size()), 1,
-            static_cast<int>(std::min<std::size_t>(selected.selected.size(), 8)), prepare);
-    else prepare(0, static_cast<std::int64_t>(selected.selected.size()));
+                          static_cast<int>(std::min<std::size_t>(selected.selected.size(), 8)), prepare);
+    else
+        prepare(0, static_cast<std::int64_t>(selected.selected.size()));
     return result;
 }
-}
+} // namespace
 
 struct TqRead::Impl {
     std::shared_ptr<const Source> source;
@@ -139,8 +148,8 @@ struct TqRead::Impl {
     std::future<void> pending;
 };
 
-std::shared_ptr<const TqRead::Source> TqRead::source(
-        std::vector<std::shared_ptr<TqTable>> tables, std::int64_t rows_per_shard) {
+std::shared_ptr<const TqRead::Source> TqRead::source(std::vector<std::shared_ptr<TqTable>> tables,
+                                                     std::int64_t rows_per_shard) {
     if (tables.empty() || !tables.front() || rows_per_shard < 1)
         throw std::invalid_argument("invalid TQ row shards");
     auto result = std::make_shared<Source>();
@@ -158,23 +167,29 @@ std::shared_ptr<const TqRead::Source> TqRead::source(
 }
 
 TqRead::TqRead(std::shared_ptr<const Source> source) : impl_(std::make_unique<Impl>()) {
-    if (!source) throw std::invalid_argument("missing TQ row source");
+    if (!source)
+        throw std::invalid_argument("missing TQ row source");
     impl_->source = std::move(source);
 }
 TqRead::~TqRead() { clear(); }
 
 bool TqRead::issue(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
-        RowPrefetchGroup* group) {
-    if (matches(ids, shape)) return true;
-    if (group) group->require_new_reader(this);
+                   RowPrefetchGroup* group) {
+    if (matches(ids, shape))
+        return true;
+    if (group)
+        group->require_new_reader(this);
     clear();
-    if (ids.empty() || !impl_->source->parallel) return false;
+    if (ids.empty() || !impl_->source->parallel)
+        return false;
     // shortcut: cap speculative stage images, revisit if large prompt prefetch is needed.
-    if (ids.size() > row_prefetch_limit / impl_->source->stride) return false;
+    if (ids.size() > row_prefetch_limit / impl_->source->stride)
+        return false;
     auto selected = select(*impl_->source, ids, shape);
     const auto bytes = packet_bytes(*impl_->source, selected.selected.size());
     try {
-        if (sample_host_memory().headroom() < bytes) return false;
+        if (sample_host_memory().headroom() < bytes)
+            return false;
     } catch (const std::exception&) {
         return false;
     }
@@ -207,7 +222,8 @@ TqSelection TqRead::collect(const std::vector<std::int64_t>& ids, const std::vec
         impl_->ids.clear();
         impl_->shape.clear();
         pending.get();
-        if (bytes) std::memcpy(target, packet->bytes.data(), bytes);
+        if (bytes)
+            std::memcpy(target, packet->bytes.data(), bytes);
         return std::move(packet->selection);
     }
     clear();
@@ -216,7 +232,8 @@ TqSelection TqRead::collect(const std::vector<std::int64_t>& ids, const std::vec
 
 std::size_t TqRead::stride() const { return impl_->source->stride; }
 void TqRead::clear() {
-    if (impl_->pending.valid()) impl_->pending.wait();
+    if (impl_->pending.valid())
+        impl_->pending.wait();
     impl_->pending = {};
     impl_->packet.reset();
     impl_->ids.clear();

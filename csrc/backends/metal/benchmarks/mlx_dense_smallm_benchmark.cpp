@@ -20,10 +20,10 @@
 namespace {
 
 using Clock = std::chrono::steady_clock;
+using mlx::core::array;
 using mlx::core::CompileOptions;
 using mlx::core::MathMode;
 using mlx::core::Shape;
-using mlx::core::array;
 using tyloi::metal::MfqContainer;
 using tyloi::metal::MlxLinear;
 
@@ -82,68 +82,50 @@ constexpr const char* kDenseSmallM = R"METAL(
 )METAL";
 
 void require(bool condition, const std::string& message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
 
 const mlx::core::fast::CustomKernelFunction& dense_small_m_kernel() {
     static const auto kernel = [] {
         CompileOptions options;
         options.math_mode = MathMode::Fast;
-        return mlx::core::fast::metal_kernel(
-            "mfq_dense_small_m_benchmark",
-            {"weight", "x"},
-            {"y"},
-            kDenseSmallM,
-            "",
-            true,
-            false,
-            options);
+        return mlx::core::fast::metal_kernel("mfq_dense_small_m_benchmark", {"weight", "x"}, {"y"}, kDenseSmallM, "",
+                                             true, false, options);
     }();
     return kernel;
 }
 
 array make_input(int rows, int width, mlx::core::Dtype dtype) {
-    std::vector<float> values(
-        static_cast<std::size_t>(rows) * static_cast<std::size_t>(width));
+    std::vector<float> values(static_cast<std::size_t>(rows) * static_cast<std::size_t>(width));
     for (std::size_t index = 0; index < values.size(); ++index) {
         const int residue = static_cast<int>((index * 17 + 11) % 127);
         values[index] = static_cast<float>(residue - 63) / 256.0f;
     }
-    return mlx::core::astype(
-        array(values.begin(), Shape{rows, width}), dtype);
+    return mlx::core::astype(array(values.begin(), Shape{rows, width}), dtype);
 }
 
-array candidate(
-    const array& weight,
-    const array& input,
-    int k_lanes,
-    int simd_groups) {
+array candidate(const array& weight, const array& input, int k_lanes, int simd_groups) {
     const int rows = input.shape(0);
     const int input_size = input.shape(1);
     const int output_size = weight.shape(0);
     const int outputs_per_threadgroup = simd_groups * 32 / k_lanes;
-    auto outputs = dense_small_m_kernel()(
-        {weight, input},
-        {Shape{rows, output_size}},
-        {weight.dtype()},
-        {
-            simd_groups * 32,
-            (output_size + outputs_per_threadgroup - 1) /
-                outputs_per_threadgroup,
-            1,
-        },
-        {simd_groups * 32, 1, 1},
-        {
-            {"T", weight.dtype()},
-            {"M", rows},
-            {"K", input_size},
-            {"OUT", output_size},
-            {"K_LANES", k_lanes},
-            {"SIMD_GROUPS", simd_groups},
-        },
-        std::nullopt,
-        false,
-        {});
+    auto outputs = dense_small_m_kernel()({weight, input}, {Shape{rows, output_size}}, {weight.dtype()},
+                                          {
+                                              simd_groups * 32,
+                                              (output_size + outputs_per_threadgroup - 1) / outputs_per_threadgroup,
+                                              1,
+                                          },
+                                          {simd_groups * 32, 1, 1},
+                                          {
+                                              {"T", weight.dtype()},
+                                              {"M", rows},
+                                              {"K", input_size},
+                                              {"OUT", output_size},
+                                              {"K_LANES", k_lanes},
+                                              {"SIMD_GROUPS", simd_groups},
+                                          },
+                                          std::nullopt, false, {});
     return std::move(outputs.front());
 }
 
@@ -152,12 +134,10 @@ float max_difference(const array& left, const array& right) {
     auto left32 = mlx::core::astype(left, mlx::core::float32);
     auto right32 = mlx::core::astype(right, mlx::core::float32);
     mlx::core::eval(left32, right32);
-    return tyloi::bench::max_absolute_difference(
-        left32.data<float>(), right32.data<float>(), left32.size());
+    return tyloi::bench::max_absolute_difference(left32.data<float>(), right32.data<float>(), left32.size());
 }
 
-template <typename Projection>
-double measure(const Projection& projection, int repetitions) {
+template <typename Projection> double measure(const Projection& projection, int repetitions) {
     auto result = projection();
     mlx::core::eval(result);
     for (int index = 0; index < 4; ++index) {
@@ -171,29 +151,23 @@ double measure(const Projection& projection, int repetitions) {
         mlx::core::eval(result);
     }
     mlx::core::synchronize();
-    return std::chrono::duration<double, std::milli>(Clock::now() - started)
-        .count() / static_cast<double>(repetitions);
+    return std::chrono::duration<double, std::milli>(Clock::now() - started).count() / static_cast<double>(repetitions);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        require(
-            argc == 4 || argc == 5,
-            "usage: mfq-metal-dense-smallm-benchmark MODEL.mfq TENSOR REPETITIONS [F16]");
-        require(
-            argc != 5 || std::string(argv[4]) == "F16",
-            "optional dtype override must be F16");
+        require(argc == 4 || argc == 5, "usage: mfq-metal-dense-smallm-benchmark MODEL.mfq TENSOR REPETITIONS [F16]");
+        require(argc != 5 || std::string(argv[4]) == "F16", "optional dtype override must be F16");
         const int repetitions = std::stoi(argv[3]);
         require(repetitions > 0, "repetitions must be positive");
         const MfqContainer model(argv[1]);
         const auto loaded = MlxLinear::load(model, argv[2]);
         const auto* loaded_weight = loaded.dense_weight_ref();
         require(loaded_weight != nullptr, "selected tensor is not dense");
-        auto dense = argc == 5 && std::string(argv[4]) == "F16"
-            ? mlx::core::astype(*loaded_weight, mlx::core::float16)
-            : *loaded_weight;
+        auto dense = argc == 5 && std::string(argv[4]) == "F16" ? mlx::core::astype(*loaded_weight, mlx::core::float16)
+                                                                : *loaded_weight;
         dense.eval();
         const MlxLinear linear(dense);
         const auto* weight = linear.dense_weight_ref();
@@ -202,22 +176,14 @@ int main(int argc, char** argv) {
         std::cout << "dtype\tM\tmethod\tms\tGB/s\tmax_abs\n";
         for (int rows = 2; rows <= 6; ++rows) {
             const auto input = make_input(rows, linear.input_size(), weight->dtype());
-            const auto stock = [&] {
-                return mlx::core::matmul(input, mlx::core::transpose(*weight));
-            };
+            const auto stock = [&] { return mlx::core::matmul(input, mlx::core::transpose(*weight)); };
             auto reference = stock();
             auto runtime = linear(input);
             auto candidate_8x2 = candidate(*weight, input, 8, 2);
             auto candidate_16x4 = candidate(*weight, input, 16, 4);
             auto candidate_32x4 = candidate(*weight, input, 32, 4);
             auto candidate_32x8 = candidate(*weight, input, 32, 8);
-            mlx::core::eval(
-                reference,
-                runtime,
-                candidate_8x2,
-                candidate_16x4,
-                candidate_32x4,
-                candidate_32x8);
+            mlx::core::eval(reference, runtime, candidate_8x2, candidate_16x4, candidate_32x4, candidate_32x8);
             const float runtime_difference = max_difference(reference, runtime);
             const float difference_8x2 = max_difference(reference, candidate_8x2);
             const float difference_16x4 = max_difference(reference, candidate_16x4);
@@ -225,22 +191,16 @@ int main(int argc, char** argv) {
             const float difference_32x8 = max_difference(reference, candidate_32x8);
             for (int trial = 0; trial < 3; ++trial) {
                 const double stock_ms = measure(stock, repetitions);
-                const double runtime_ms = measure(
-                    [&] { return linear(input); }, repetitions);
-                const double custom_8x2_ms = measure(
-                    [&] { return candidate(*weight, input, 8, 2); }, repetitions);
-                const double custom_16x4_ms = measure(
-                    [&] { return candidate(*weight, input, 16, 4); }, repetitions);
-                const double custom_32x4_ms = measure(
-                    [&] { return candidate(*weight, input, 32, 4); }, repetitions);
-                const double custom_32x8_ms = measure(
-                    [&] { return candidate(*weight, input, 32, 8); }, repetitions);
+                const double runtime_ms = measure([&] { return linear(input); }, repetitions);
+                const double custom_8x2_ms = measure([&] { return candidate(*weight, input, 8, 2); }, repetitions);
+                const double custom_16x4_ms = measure([&] { return candidate(*weight, input, 16, 4); }, repetitions);
+                const double custom_32x4_ms = measure([&] { return candidate(*weight, input, 32, 4); }, repetitions);
+                const double custom_32x8_ms = measure([&] { return candidate(*weight, input, 32, 8); }, repetitions);
                 const auto print = [&](const char* method, double ms, float difference) {
-                    std::cout << weight->dtype() << '\t' << rows << '\t' << method << '\t'
-                              << std::fixed << std::setprecision(4) << ms << '\t'
-                              << std::setprecision(1)
-                              << static_cast<double>(weight->nbytes()) / (ms * 1.0e6)
-                              << '\t' << std::setprecision(6) << difference << '\n';
+                    std::cout << weight->dtype() << '\t' << rows << '\t' << method << '\t' << std::fixed
+                              << std::setprecision(4) << ms << '\t' << std::setprecision(1)
+                              << static_cast<double>(weight->nbytes()) / (ms * 1.0e6) << '\t' << std::setprecision(6)
+                              << difference << '\n';
                 };
                 print("mlx", stock_ms, 0.0f);
                 print("runtime", runtime_ms, runtime_difference);

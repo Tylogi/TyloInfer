@@ -30,25 +30,22 @@ struct Gemma4Block final : ::FullBlock {
     mfq_tensor_backend::Tensor gemma_expert_scale;
     int gemma_top_k = 0;
 
-    mfq_tensor_backend::Tensor forward_ffn(CudaExecutionContext &execution,
-                                           mfq_tensor_backend::Tensor residual,
-                                           mfq_tensor_backend::Tensor attention_output,
-                                           int64_t batch, int64_t tokens, int64_t hidden) override;
+    mfq_tensor_backend::Tensor forward_ffn(CudaExecutionContext& execution, mfq_tensor_backend::Tensor residual,
+                                           mfq_tensor_backend::Tensor attention_output, int64_t batch, int64_t tokens,
+                                           int64_t hidden) override;
 };
 
-static mfq_tensor_backend::Tensor gemma_rms_norm_f16(mfq_tensor_backend::Tensor x,
-                                                     mfq_tensor_backend::Tensor weight, double eps,
-                                                     double weight_offset) {
+static mfq_tensor_backend::Tensor gemma_rms_norm_f16(mfq_tensor_backend::Tensor x, mfq_tensor_backend::Tensor weight,
+                                                     double eps, double weight_offset) {
     TYLOINFER_RUNTIME_CHECK(x.scalar_type() == mfq_tensor_backend::kFloat16,
-                      "gemma_rms_norm_f16: activation must remain f16");
+                            "gemma_rms_norm_f16: activation must remain f16");
     return rms_norm_f16_cuda(x.contiguous(), weight, eps, weight_offset);
 }
 
-mfq_tensor_backend::Tensor Gemma4Block::forward_ffn(CudaExecutionContext &execution,
-                                                    mfq_tensor_backend::Tensor residual,
-                                                    mfq_tensor_backend::Tensor oo, int64_t B,
-                                                    int64_t T, int64_t H) {
-    auto &profiler = execution.profiler;
+mfq_tensor_backend::Tensor Gemma4Block::forward_ffn(CudaExecutionContext& execution,
+                                                    mfq_tensor_backend::Tensor residual, mfq_tensor_backend::Tensor oo,
+                                                    int64_t B, int64_t T, int64_t H) {
+    auto& profiler = execution.profiler;
     trace_gemma_stage(execution, layer, "attention_output", oo);
     const bool fused_norms = gemma4_moe && execution.config.gemma4_fused_norms &&
                              execution.gemma_stage_trace == nullptr && layer_scale.defined();
@@ -60,16 +57,15 @@ mfq_tensor_backend::Tensor Gemma4Block::forward_ffn(CudaExecutionContext &execut
             if (!fused_norms)
                 return {};
             auto prepared = profiler.measure("gemma.attn_residual_pre_norms", [&]() {
-                return gemma4_attn_residual_pre_norms_f16_cuda(
-                    residual.reshape({B * T, H}), oo.reshape({B * T, H}), attn_post_norm, ffn_norm,
-                    gemma_router_norm_scale, ffn_pre_norm_2, rms_norm_eps);
+                return gemma4_attn_residual_pre_norms_f16_cuda(residual.reshape({B * T, H}), oo.reshape({B * T, H}),
+                                                               attn_post_norm, ffn_norm, gemma_router_norm_scale,
+                                                               ffn_pre_norm_2, rms_norm_eps);
             });
             return Inputs{prepared[0].reshape({B, T, H}), prepared[1], prepared[2], prepared[3]};
         },
         [&](Tensor oo) {
             return profiler.measure("gemma.attn_post_norm", [&]() {
-                return gemma_rms_norm_f16(oo.reshape({B * T, H}), attn_post_norm, rms_norm_eps,
-                                          norm_weight_offset);
+                return gemma_rms_norm_f16(oo.reshape({B * T, H}), attn_post_norm, rms_norm_eps, norm_weight_offset);
             });
         },
         [&](Tensor residual, Tensor attn_post) {
@@ -81,20 +77,18 @@ mfq_tensor_backend::Tensor Gemma4Block::forward_ffn(CudaExecutionContext &execut
         },
         [&](Tensor x) {
             return profiler.measure("gemma.ffn_pre_norm", [&] {
-                return gemma_rms_norm_f16(x.reshape({B * T, H}), ffn_norm, rms_norm_eps,
-                                          norm_weight_offset);
+                return gemma_rms_norm_f16(x.reshape({B * T, H}), ffn_norm, rms_norm_eps, norm_weight_offset);
             });
         },
         [&](Tensor x) {
             return profiler.measure("gemma.router_norm", [&]() {
-                return qwen_rms_norm(x.reshape({B * T, H}).to(mfq_tensor_backend::kFloat32),
-                                     gemma_router_norm_scale, rms_norm_eps, norm_weight_offset);
+                return qwen_rms_norm(x.reshape({B * T, H}).to(mfq_tensor_backend::kFloat32), gemma_router_norm_scale,
+                                     rms_norm_eps, norm_weight_offset);
             });
         },
         [&](Tensor x) {
             return profiler.measure("gemma.ffn_pre_norm_2", [&]() {
-                return gemma_rms_norm_f16(x.reshape({B * T, H}), ffn_pre_norm_2, rms_norm_eps,
-                                          norm_weight_offset);
+                return gemma_rms_norm_f16(x.reshape({B * T, H}), ffn_pre_norm_2, rms_norm_eps, norm_weight_offset);
             });
         });
     residual = inputs.residual;
@@ -102,9 +96,8 @@ mfq_tensor_backend::Tensor Gemma4Block::forward_ffn(CudaExecutionContext &execut
     auto result = mfq::models::gemma4::feed_forward(
         gemma4_moe, layer_scale.defined(), fused_norms, residual,
         [&] {
-            return profiler.measure("gemma.ffn_dense", [&] {
-                return ffn.forward(execution, dense_input).reshape({B * T, H});
-            });
+            return profiler.measure("gemma.ffn_dense",
+                                    [&] { return ffn.forward(execution, dense_input).reshape({B * T, H}); });
         },
         [&] {
             throw std::runtime_error("Legacy Gemma MoE weights require a compatibility build");
@@ -112,17 +105,17 @@ mfq_tensor_backend::Tensor Gemma4Block::forward_ffn(CudaExecutionContext &execut
         },
         [&](Tensor value, mfq::models::gemma4::FfnNorm role) {
             using Norm = mfq::models::gemma4::FfnNorm;
-            const auto &weight = role == Norm::dense     ? ffn_post_norm_1
+            const auto& weight = role == Norm::dense     ? ffn_post_norm_1
                                  : role == Norm::experts ? ffn_post_norm_2
                                                          : ffn_post_norm;
-            const char *name = role == Norm::dense     ? "gemma.ffn_post_norm_1"
+            const char* name = role == Norm::dense     ? "gemma.ffn_post_norm_1"
                                : role == Norm::experts ? "gemma.ffn_post_norm_2"
                                                        : "gemma.ffn_post_norm";
             auto normalized = profiler.measure(name, [&] {
                 return value.scalar_type() == mfq_tensor_backend::kFloat16
                            ? gemma_rms_norm_f16(value, weight, rms_norm_eps, norm_weight_offset)
-                           : qwen_rms_norm(value.to(mfq_tensor_backend::kFloat32), weight,
-                                           rms_norm_eps, norm_weight_offset)
+                           : qwen_rms_norm(value.to(mfq_tensor_backend::kFloat32), weight, rms_norm_eps,
+                                           norm_weight_offset)
                                  .to(mfq_tensor_backend::kFloat16)
                                  .contiguous();
             });
@@ -134,18 +127,14 @@ mfq_tensor_backend::Tensor Gemma4Block::forward_ffn(CudaExecutionContext &execut
             return profiler.measure("gemma.ffn_combine", [&] { return dense + routed; });
         },
         [&](Tensor skip, Tensor value) {
-            return profiler.measure("gemma.ffn_residual", [&] {
-                return acc_cuda(skip.reshape({B * T, H}), value).reshape({B, T, H});
-            });
+            return profiler.measure("gemma.ffn_residual",
+                                    [&] { return acc_cuda(skip.reshape({B * T, H}), value).reshape({B, T, H}); });
         },
-        [&](Tensor value) {
-            return profiler.measure("gemma.layer_scale", [&] { return value * layer_scale; });
-        },
+        [&](Tensor value) { return profiler.measure("gemma.layer_scale", [&] { return value * layer_scale; }); },
         [&](Tensor dense, Tensor routed, Tensor skip) {
             return profiler.measure("gemma.ffn_merge", [&] {
-                return gemma4_ffn_merge_f16_cuda(dense, routed, skip.reshape({B * T, H}),
-                                                 ffn_post_norm_1, ffn_post_norm_2, ffn_post_norm,
-                                                 layer_scale, rms_norm_eps)
+                return gemma4_ffn_merge_f16_cuda(dense, routed, skip.reshape({B * T, H}), ffn_post_norm_1,
+                                                 ffn_post_norm_2, ffn_post_norm, layer_scale, rms_norm_eps)
                     .reshape({B, T, H});
             });
         });
@@ -154,46 +143,40 @@ mfq_tensor_backend::Tensor Gemma4Block::forward_ffn(CudaExecutionContext &execut
 }
 
 struct BlockLoader {
-    CudaExecutionContext &execution;
-    const mfq::ModelSource &source;
-    auto dense(const std::string &name) { return load_dense_gpu(execution, source, name); }
-    auto linear(const std::string &name) { return load_quant_linear(execution, source, name); }
-    auto projections(const std::vector<std::string> &names) {
-        return load_quant_group(execution, source, names, 2);
-    }
-    auto rope(int64_t capacity, const mfq::models::gemma4::LayerSpec &spec) {
+    CudaExecutionContext& execution;
+    const mfq::ModelSource& source;
+    auto dense(const std::string& name) { return load_dense_gpu(execution, source, name); }
+    auto linear(const std::string& name) { return load_quant_linear(execution, source, name); }
+    auto projections(const std::vector<std::string>& names) { return load_quant_group(execution, source, names, 2); }
+    auto rope(int64_t capacity, const mfq::models::gemma4::LayerSpec& spec) {
         return RopeCache(capacity, spec.head_dim, spec.rope_base, spec.head_dim, spec.rotary_pairs);
     }
     auto ones(int64_t width) {
-        return mfq_tensor_backend::ones({width}, mfq_tensor_backend::TensorOptions()
-                                                     .device(mfq_tensor_backend::kCUDA)
-                                                     .dtype(mfq_tensor_backend::kFloat32));
+        return mfq_tensor_backend::ones(
+            {width},
+            mfq_tensor_backend::TensorOptions().device(mfq_tensor_backend::kCUDA).dtype(mfq_tensor_backend::kFloat32));
     }
-    auto layer_scale(const std::string &name) {
-        return dense(name).to(mfq_tensor_backend::kFloat16).contiguous();
-    }
-    auto router_parameter(const std::string &name) {
-        return dense(name).to(mfq_tensor_backend::kFloat32).contiguous();
-    }
-    auto normalized_router_parameter(const std::string &name, double divisor) {
+    auto layer_scale(const std::string& name) { return dense(name).to(mfq_tensor_backend::kFloat16).contiguous(); }
+    auto router_parameter(const std::string& name) { return dense(name).to(mfq_tensor_backend::kFloat32).contiguous(); }
+    auto normalized_router_parameter(const std::string& name, double divisor) {
         return (router_parameter(name) / divisor).contiguous();
     }
-    auto gate_up(const std::vector<std::string> &names, const QuantLinear &down) {
+    auto gate_up(const std::vector<std::string>& names, const QuantLinear& down) {
         return load_paired_gate_up(execution, source, names, down);
     }
-    void workspace(FFN &ffn) { prepare_ffn_workspaces(execution, ffn); }
-    auto experts(const std::string &name, int layer, const char *projection) {
+    void workspace(FFN& ffn) { prepare_ffn_workspaces(execution, ffn); }
+    auto experts(const std::string& name, int layer, const char* projection) {
         return load_mfe_gpu(execution, source, name, true, layer, projection);
     }
-    static auto expert_shape(const MfeWeight &weight) {
+    static auto expert_shape(const MfeWeight& weight) {
         return std::array<int64_t, 3>{weight.n_experts, weight.out_per_expert, weight.neuron_len};
     }
-    static auto shape(const mfq_tensor_backend::Tensor &t) { return t.sizes().vec(); }
-    static auto elements(const mfq_tensor_backend::Tensor &t) { return t.numel(); }
+    static auto shape(const mfq_tensor_backend::Tensor& t) { return t.sizes().vec(); }
+    static auto elements(const mfq_tensor_backend::Tensor& t) { return t.numel(); }
 };
 
-std::unique_ptr<::Block> load_block(CudaExecutionContext &execution, const mfq::ModelSource &source,
-                                    const Config &config, int layer, const std::string &type) {
+std::unique_ptr<::Block> load_block(CudaExecutionContext& execution, const mfq::ModelSource& source,
+                                    const Config& config, int layer, const std::string& type) {
     auto block = std::make_unique<Gemma4Block>();
     BlockLoader loader{execution, source};
     mfq::models::gemma4::load_block(*block, loader, config, layer, type);
@@ -204,8 +187,8 @@ std::unique_ptr<::Block> load_block(CudaExecutionContext &execution, const mfq::
 
 namespace mfq::cuda {
 
-std::unique_ptr<Block> Gemma4Model::adapter_load_block(const mfq::ModelSource &source, int layer,
-                                                       int, const std::string &type) {
+std::unique_ptr<Block> Gemma4Model::adapter_load_block(const mfq::ModelSource& source, int layer, int,
+                                                       const std::string& type) {
     return gemma4::load_block(*execution, source, config, layer, type);
 }
 

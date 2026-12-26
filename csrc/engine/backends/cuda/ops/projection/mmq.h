@@ -17,8 +17,7 @@ struct KlMmqState {
     int64_t moe_calls = 0;
     int64_t fallback_calls = 0;
 
-    ::tyloi::DenseTensor prepare_activation(
-        ::tyloi::DenseTensor input);
+    ::tyloi::DenseTensor prepare_activation(::tyloi::DenseTensor input);
     void reset() noexcept;
 };
 

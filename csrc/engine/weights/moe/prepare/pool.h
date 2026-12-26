@@ -12,11 +12,12 @@ struct MfePoolWeight {
     ::tyloi::DenseTensor expert_local;
     int local_experts = 0;
 
-    template <class Visitor>
-    void visit_tensors(Visitor visit) const {
+    template <class Visitor> void visit_tensors(Visitor visit) const {
         for (const auto* buffer : weight.buffers())
-            if (buffer && buffer->defined()) visit(*buffer);
-        if (expert_local.defined()) visit(expert_local);
+            if (buffer && buffer->defined())
+                visit(*buffer);
+        if (expert_local.defined())
+            visit(expert_local);
     }
 };
 
@@ -26,10 +27,9 @@ struct MoeActivationGeometry {
     int transform_block = 0;
     uint64_t transform_seed = 0;
 
-    bool operator==(const MoeActivationGeometry & other) const {
-        return groups == other.groups && gs == other.gs &&
-            transform_block == other.transform_block &&
-            transform_seed == other.transform_seed;
+    bool operator==(const MoeActivationGeometry& other) const {
+        return groups == other.groups && gs == other.gs && transform_block == other.transform_block &&
+               transform_seed == other.transform_seed;
     }
 };
 
@@ -59,25 +59,35 @@ struct MixedMoePool {
     // so it has no Tensor payload and reports its buffers separately.
     const ::tyloi::TensorImpl* payload() const {
         switch (family) {
-            case MixedMoeFamily::Nint: return &nint;
-            case MixedMoeFamily::Nint8Zero: return &q8_zero;
-            case MixedMoeFamily::Mxfp4: return &mxfp4;
-            case MixedMoeFamily::Mxfp4Sq: return &mxfp4_sq;
-            case MixedMoeFamily::Fp8Sq: return &fp8_sq;
-            case MixedMoeFamily::Nvq: return &nvq;
-            case MixedMoeFamily::Nepq: return nullptr;
+        case MixedMoeFamily::Nint:
+            return &nint;
+        case MixedMoeFamily::Nint8Zero:
+            return &q8_zero;
+        case MixedMoeFamily::Mxfp4:
+            return &mxfp4;
+        case MixedMoeFamily::Mxfp4Sq:
+            return &mxfp4_sq;
+        case MixedMoeFamily::Fp8Sq:
+            return &fp8_sq;
+        case MixedMoeFamily::Nvq:
+            return &nvq;
+        case MixedMoeFamily::Nepq:
+            return nullptr;
         }
         return nullptr;
     }
 
     // Every buffer the pool requires: payload buffers plus the expert map.
-    template <class Visitor>
-    void visit_tensors(Visitor visit) const {
+    template <class Visitor> void visit_tensors(Visitor visit) const {
         if (const auto* weight = payload())
             for (const auto* buffer : weight->buffers())
-                if (buffer && buffer->defined()) visit(*buffer);
-        else for (const auto* buffer : nepq_buffers(nepq))
-            if (buffer && buffer->defined()) visit(*buffer);
-        if (expert_local.defined()) visit(expert_local);
+                if (buffer && buffer->defined())
+                    visit(*buffer);
+                else
+                    for (const auto* buffer : nepq_buffers(nepq))
+                        if (buffer && buffer->defined())
+                            visit(*buffer);
+        if (expert_local.defined())
+            visit(expert_local);
     }
 };

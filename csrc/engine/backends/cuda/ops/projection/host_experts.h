@@ -26,16 +26,19 @@ struct HostProjectionInput {
         const auto bytes = rows * row_bytes;
         // Touch newly acquired pages before the measured CPU lane. Reused
         // capacity, including a previously shortened logical view, stays put.
-        if (packed.capacity() < bytes) packed.resize(bytes);
-        if (offsets.capacity() < selected) offsets.resize(selected);
+        if (packed.capacity() < bytes)
+            packed.resize(bytes);
+        if (offsets.capacity() < selected)
+            offsets.resize(selected);
     }
 };
 
 struct HostProjectionRows {
     // Outputs retain their original column indices within each output row.
     // The caller owns parallelism and all buffers until every row job joins.
-    std::function<void(const HostProjectionInput&, int offset, int count,
-        float* output, int stride, int begin, int end)> run;
+    std::function<void(const HostProjectionInput&, int offset, int count, float* output, int stride, int begin,
+                       int end)>
+        run;
 };
 
 struct HostExpertProjection {
@@ -62,6 +65,6 @@ struct HostExpertProjection {
 // Binding consumes a borrowed immutable byte image, never a source reader.
 enum class HostExpertProjectionMath { native, factored_f16 };
 HostExpertProjection host_expert_projection(const Tensor& weight, bool down,
-    HostExpertProjectionMath math = HostExpertProjectionMath::native);
+                                            HostExpertProjectionMath math = HostExpertProjectionMath::native);
 
 } // namespace tyloi::cuda

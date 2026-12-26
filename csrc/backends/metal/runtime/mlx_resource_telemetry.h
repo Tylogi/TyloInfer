@@ -35,14 +35,15 @@ class MlxResourceTelemetry {
     }
 
     void ensure_entry() {
-        if (entry_) return;
+        if (entry_)
+            return;
         entry_ = std::make_shared<Entry>();
         auto& state = registry();
         std::lock_guard lock(state.mutex);
         state.entries.push_back(entry_);
     }
 
-public:
+  public:
     static std::atomic<std::size_t>& ple_read_counter() {
         static std::atomic<std::size_t> value{0};
         return value;
@@ -55,8 +56,9 @@ public:
     MlxResourceTelemetry& operator=(const MlxResourceTelemetry&) = default;
 
     void set(MlxResourceUsage value) noexcept {
-        if (!entry_ && value.cache_bytes == 0 && value.dynamic_weight_bytes == 0 &&
-            value.expert_payload_bytes == 0 && value.ple_payload_bytes == 0) return;
+        if (!entry_ && value.cache_bytes == 0 && value.dynamic_weight_bytes == 0 && value.expert_payload_bytes == 0 &&
+            value.ple_payload_bytes == 0)
+            return;
         ensure_entry();
         std::lock_guard lock(entry_->mutex);
         entry_->value = value;
@@ -74,9 +76,12 @@ public:
         {
             std::lock_guard lock(state.mutex);
             auto& entries = state.entries;
-            entries.erase(std::remove_if(entries.begin(), entries.end(),
-                [](const auto& entry) { return entry.expired(); }), entries.end());
-            for (const auto& weak : entries) if (auto entry = weak.lock()) active.push_back(std::move(entry));
+            entries.erase(
+                std::remove_if(entries.begin(), entries.end(), [](const auto& entry) { return entry.expired(); }),
+                entries.end());
+            for (const auto& weak : entries)
+                if (auto entry = weak.lock())
+                    active.push_back(std::move(entry));
         }
         for (const auto& entry : active) {
             std::lock_guard lock(entry->mutex);
@@ -90,8 +95,8 @@ public:
         return result;
     }
 
-private:
+  private:
     std::shared_ptr<Entry> entry_;
 };
 
-}
+} // namespace tyloi::metal

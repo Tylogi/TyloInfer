@@ -8,35 +8,37 @@
 #include <utility>
 #include <vector>
 
-size_t session_tensor_bytes(const ::tyloi::Tensor &tensor) {
+size_t session_tensor_bytes(const ::tyloi::Tensor& tensor) {
     if (!tensor.defined())
         return 0;
     return static_cast<size_t>(tensor.numel()) * tensor.element_size();
 }
 
-bool session_tensor_layout_matches(const ::tyloi::Tensor &target,
-                                   const ::tyloi::Tensor &source) {
+bool session_tensor_layout_matches(const ::tyloi::Tensor& target, const ::tyloi::Tensor& source) {
     if (!target.defined() || !source.defined() || target.dim() != source.dim() ||
-        target.scalar_type() != source.scalar_type() || target.device() != source.device()) return false;
+        target.scalar_type() != source.scalar_type() || target.device() != source.device())
+        return false;
     for (int64_t i = 0; i < target.dim(); ++i)
-        if (target.size(i) != source.size(i)) return false;
+        if (target.size(i) != source.size(i))
+            return false;
     return true;
 }
 
 std::size_t restore_tensor_bytes(const ::tyloi::Tensor& target, const ::tyloi::Tensor& source) {
-    if (!source.defined()) return 0;
-    if (!source.device().is_metal() && session_tensor_layout_matches(target, source)) return 0;
+    if (!source.defined())
+        return 0;
+    if (!source.device().is_metal() && session_tensor_layout_matches(target, source))
+        return 0;
     return session_tensor_bytes(source);
 }
 
-std::size_t restore_prefix_bytes(const ::tyloi::Tensor& target, const ::tyloi::Tensor& source,
-        std::int64_t dimension, std::int64_t capacity) {
-    if (!source.defined() || source.is_encoded() || dimension < 0 || dimension >= source.dim() ||
-        capacity <= 0 || source.size(dimension) > capacity)
+std::size_t restore_prefix_bytes(const ::tyloi::Tensor& target, const ::tyloi::Tensor& source, std::int64_t dimension,
+                                 std::int64_t capacity) {
+    if (!source.defined() || source.is_encoded() || dimension < 0 || dimension >= source.dim() || capacity <= 0 ||
+        source.size(dimension) > capacity)
         throw CudaSessionStateError("session prefix tensor layout is invalid");
-    bool compatible = target.defined() && !source.device().is_metal() &&
-        target.scalar_type() == source.scalar_type() && target.device() == source.device() &&
-        target.dim() == source.dim();
+    bool compatible = target.defined() && !source.device().is_metal() && target.scalar_type() == source.scalar_type() &&
+                      target.device() == source.device() && target.dim() == source.dim();
     std::size_t elements = 1;
     for (std::int64_t i = 0; i < source.dim(); ++i) {
         const auto size = i == dimension ? capacity : source.size(i);
@@ -45,19 +47,19 @@ std::size_t restore_prefix_bytes(const ::tyloi::Tensor& target, const ::tyloi::T
         elements *= std::size_t(size);
         compatible = compatible && target.size(i) == size;
     }
-    if (compatible) return 0;
+    if (compatible)
+        return 0;
     if (source.element_size() && elements > std::numeric_limits<std::size_t>::max() / source.element_size())
         throw std::overflow_error("session prefix allocation overflow");
     return elements * source.element_size();
 }
 
-void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>& growth,
-                           const KvSnapshot& state) {
+void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>& growth, const KvSnapshot& state) {
     const auto add = [&](::tyloi::Device device, std::size_t bytes) {
-        auto it = std::find_if(growth.begin(), growth.end(), [device](const auto& entry) {
-            return entry.first == device;
-        });
-        if (it == growth.end()) growth.emplace_back(device, bytes);
+        auto it =
+            std::find_if(growth.begin(), growth.end(), [device](const auto& entry) { return entry.first == device; });
+        if (it == growth.end())
+            growth.emplace_back(device, bytes);
         else {
             if (it->second > std::numeric_limits<std::size_t>::max() - bytes)
                 throw std::overflow_error("session KV allocation overflow");
@@ -76,17 +78,18 @@ void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>&
     }
 }
 
-::tyloi::Tensor restore_session_tensor(::tyloi::Tensor target,
-                                       const ::tyloi::Tensor &source) {
+::tyloi::Tensor restore_session_tensor(::tyloi::Tensor target, const ::tyloi::Tensor& source) {
     if (!source.defined()) {
         return {};
     }
     if (source.device().is_metal()) {
-        if (source.is_encoded()) throw CudaSessionStateError("session tensor is not dense");
+        if (source.is_encoded())
+            throw CudaSessionStateError("session tensor is not dense");
         return tyloi::ops::clone(source);
     }
     const auto* dense = source.representation<::tyloi::DenseTensor>();
-    if (!dense) throw CudaSessionStateError("session tensor is not dense");
+    if (!dense)
+        throw CudaSessionStateError("session tensor is not dense");
     const auto* current = target.representation<::tyloi::DenseTensor>();
     if (!current || !session_tensor_layout_matches(target, source)) {
         target = tyloi::ops::empty(dense->sizes(), source.options());
@@ -95,16 +98,16 @@ void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>&
     return target;
 }
 
-::tyloi::Tensor restore_session_prefix_tensor(::tyloi::Tensor target,
-                                               const ::tyloi::Tensor &tensor, int64_t dimension,
-                                               int64_t capacity) {
+::tyloi::Tensor restore_session_prefix_tensor(::tyloi::Tensor target, const ::tyloi::Tensor& tensor, int64_t dimension,
+                                              int64_t capacity) {
     if (tensor.device().is_metal()) {
-        if (!tensor.defined() || tensor.is_encoded() || dimension < 0 || dimension >= tensor.dim() ||
-            capacity <= 0 || tensor.size(dimension) > capacity)
+        if (!tensor.defined() || tensor.is_encoded() || dimension < 0 || dimension >= tensor.dim() || capacity <= 0 ||
+            tensor.size(dimension) > capacity)
             throw CudaSessionStateError("session prefix tensor layout is invalid");
         std::vector<int64_t> shape;
         shape.reserve(static_cast<size_t>(tensor.dim()));
-        for (int64_t i = 0; i < tensor.dim(); ++i) shape.push_back(tensor.size(i));
+        for (int64_t i = 0; i < tensor.dim(); ++i)
+            shape.push_back(tensor.size(i));
         shape[static_cast<size_t>(dimension)] = capacity;
         auto result = tyloi::ops::zeros(shape, tensor.options());
         if (tensor.size(dimension) > 0)
@@ -112,7 +115,8 @@ void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>&
         return result;
     }
     const auto* dense = tensor.representation<::tyloi::DenseTensor>();
-    if (!dense) throw CudaSessionStateError("session prefix tensor is not dense");
+    if (!dense)
+        throw CudaSessionStateError("session prefix tensor is not dense");
     const auto& source = tensor;
     if (!source.defined() || dimension < 0 || dimension >= source.dim() || capacity <= 0 ||
         source.size(dimension) > capacity) {
@@ -121,9 +125,8 @@ void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>&
     auto target_shape = dense->sizes().vec();
     target_shape.at(static_cast<size_t>(dimension)) = capacity;
     const auto* current = target.representation<::tyloi::DenseTensor>();
-    const bool compatible =
-        current && current->defined() && current->sizes() == ::tyloi::IntArrayRef(target_shape) &&
-        current->scalar_type() == source.scalar_type() && current->device() == source.device();
+    const bool compatible = current && current->defined() && current->sizes() == ::tyloi::IntArrayRef(target_shape) &&
+                            current->scalar_type() == source.scalar_type() && current->device() == source.device();
     if (!compatible) {
         target = tyloi::ops::empty(target_shape, source.options());
     }
@@ -142,10 +145,9 @@ namespace {
     namespace ops = tyloi::ops;
     std::vector<std::int64_t> order(source.dim()), inverse(source.dim());
     std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
-        return source.stride(a) > source.stride(b);
-    });
-    for (std::size_t i = 0; i < order.size(); ++i) inverse[order[i]] = i;
+    std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) { return source.stride(a) > source.stride(b); });
+    for (std::size_t i = 0; i < order.size(); ++i)
+        inverse[order[i]] = i;
     const auto physical = source.permute(order);
     auto host = ops::empty(physical.sizes(), physical.options().device(tyloi::kCPU).pinned_memory(false));
     const auto copy = [&](const auto& self, const tyloi::Tensor& target, const tyloi::Tensor& input) -> void {
@@ -159,12 +161,12 @@ namespace {
     copy(copy, host, physical);
     return ops::contiguous(host.dense().permute(inverse));
 }
-}
+} // namespace
 
 ::tyloi::Tensor capture_session_tensor(const ::tyloi::Tensor& tensor, bool host,
-        std::optional<::tyloi::Device>* destination) {
-    if (destination) *destination = host && !tensor.device().is_cpu()
-        ? std::optional(tensor.device()) : std::nullopt;
+                                       std::optional<::tyloi::Device>* destination) {
+    if (destination)
+        *destination = host && !tensor.device().is_cpu() ? std::optional(tensor.device()) : std::nullopt;
     const auto* dense = tensor.representation<::tyloi::DenseTensor>();
     if (host && !tensor.device().is_cpu()) {
         if (dense && tensor.device().is_cuda() && !dense->is_contiguous())
@@ -179,21 +181,21 @@ namespace {
     return tyloi::ops::clone(tensor);
 }
 
-tyloi::Tensor capture_token_major_kv(const tyloi::DenseTensor& tensor, std::int64_t rows,
-        tyloi::Device placement) {
+tyloi::Tensor capture_token_major_kv(const tyloi::DenseTensor& tensor, std::int64_t rows, tyloi::Device placement) {
     namespace ops = tyloi::ops;
     const auto prefix = ops::copy(tensor.narrow(0, 0, rows), placement);
     return ops::clone(ops::transpose(ops::reshape(prefix, {1, rows, tensor.size(1), tensor.size(2)}), 1, 2));
 }
 
-tyloi::DenseTensor stage_token_major_kv(const tyloi::Tensor& source, std::int64_t capacity,
-        tyloi::Device device, tyloi::ScalarType dtype, std::vector<tyloi::Tensor>& staging) {
+tyloi::DenseTensor stage_token_major_kv(const tyloi::Tensor& source, std::int64_t capacity, tyloi::Device device,
+                                        tyloi::ScalarType dtype, std::vector<tyloi::Tensor>& staging) {
     namespace ops = tyloi::ops;
     const auto rows = source.size(2), heads = source.size(1), width = source.size(3);
     const auto options = tyloi::TensorOptions().device(device);
     auto backing = ops::empty({capacity, heads, width}, options.dtype(dtype)).dense();
     auto target = ops::transpose(ops::reshape(backing.narrow(0, 0, rows), {1, rows, heads, width}), 1, 2);
-    if (source.device() == device) ops::copy_into(target, source);
+    if (source.device() == device)
+        ops::copy_into(target, source);
     else {
         auto& temporary = staging.emplace_back(ops::empty(source.dense().sizes(), options.dtype(source.scalar_type())));
         ops::copy_into(temporary, source);
@@ -202,7 +204,7 @@ tyloi::DenseTensor stage_token_major_kv(const tyloi::Tensor& source, std::int64_
     return backing;
 }
 
-KvSnapshot capture_kv(const tyloi::state::KvView &cache, int64_t cache_pos, size_t &bytes, bool host) {
+KvSnapshot capture_kv(const tyloi::state::KvView& cache, int64_t cache_pos, size_t& bytes, bool host) {
     if (cache.physical_key.device().is_metal() || cache.physical_value.device().is_metal()) {
         const auto& key = cache.physical_key;
         const auto& value = cache.physical_value;
@@ -210,42 +212,42 @@ KvSnapshot capture_kv(const tyloi::state::KvView &cache, int64_t cache_pos, size
         if (cache.paged() || !key.defined() || !value.defined() || key.is_encoded() || value.is_encoded() ||
             key.device() != device || value.device() != device || key.dim() != 4 || value.dim() != 4 ||
             key.size(0) != cache.batch || value.size(0) != cache.batch || cache.batch <= 0 ||
-            key.size(1) != cache.heads || value.size(1) != cache.heads ||
-            key.size(2) != value.size(2) || key.size(2) <= 0 || cache_pos <= 0 ||
-            (!cache.ring && cache_pos > key.size(2)))
+            key.size(1) != cache.heads || value.size(1) != cache.heads || key.size(2) != value.size(2) ||
+            key.size(2) <= 0 || cache_pos <= 0 || (!cache.ring && cache_pos > key.size(2)))
             throw std::runtime_error("full-attention KV cache is unavailable");
         const auto capacity = key.size(2);
         if (cache.dtype != tyloi::kFloat16 && cache.dtype != tyloi::kBFloat16 && cache.dtype != tyloi::kFloat32)
             throw std::runtime_error("full-attention KV cache is unavailable");
-        const auto layout = tyloi::state::kv_layout(cache.batch, cache.heads, capacity, cache.head_dim,
-                                                    cache.ring, cache.dtype, cache.quantization);
+        const auto layout = tyloi::state::kv_layout(cache.batch, cache.heads, capacity, cache.head_dim, cache.ring,
+                                                    cache.dtype, cache.quantization);
         const auto physical_dtype = cache.quantization.enabled() ? tyloi::ScalarType::uint32 : layout.storage_dtype;
         if (key.scalar_type() != physical_dtype || value.scalar_type() != physical_dtype ||
             key.size(3) != layout.key_width || value.size(3) != layout.value_width)
             throw std::runtime_error("full-attention KV cache is unavailable");
         const auto saved_tokens = cache.ring ? capacity : std::min(cache_pos, capacity);
         KvSnapshot state{capture_session_tensor(tyloi::ops::slice(key, 2, 0, saved_tokens), host),
-                         capture_session_tensor(tyloi::ops::slice(value, 2, 0, saved_tokens), host),
-                         capacity, cache.ring};
-        if (state.k.device() != key.device()) state.destination = key.device();
+                         capture_session_tensor(tyloi::ops::slice(value, 2, 0, saved_tokens), host), capacity,
+                         cache.ring};
+        if (state.k.device() != key.device())
+            state.destination = key.device();
         bytes += session_tensor_bytes(state.k);
         bytes += session_tensor_bytes(state.v);
         return state;
     }
     if (!cache.physical_key.representation<::tyloi::DenseTensor>() ||
-        !cache.physical_value.representation<::tyloi::DenseTensor>() ||
-        !cache.physical_key.defined() || !cache.physical_value.defined() || cache.physical_key.dim() != 4 ||
-        !session_kv_geometry_matches(cache.physical_key,cache.physical_value) || cache.physical_key.size(0) != 1) {
+        !cache.physical_value.representation<::tyloi::DenseTensor>() || !cache.physical_key.defined() ||
+        !cache.physical_value.defined() || cache.physical_key.dim() != 4 ||
+        !session_kv_geometry_matches(cache.physical_key, cache.physical_value) || cache.physical_key.size(0) != 1) {
         throw std::runtime_error("full-attention KV cache is unavailable");
     }
     KvSnapshot state;
     state.capacity = cache.physical_key.size(2);
     state.ring = cache.ring;
-    const int64_t saved_tokens =
-        state.ring ? state.capacity : std::min<int64_t>(cache_pos, state.capacity);
+    const int64_t saved_tokens = state.ring ? state.capacity : std::min<int64_t>(cache_pos, state.capacity);
     state.k = capture_session_tensor(tyloi::ops::slice(cache.physical_key, 2, 0, saved_tokens), host);
     state.v = capture_session_tensor(tyloi::ops::slice(cache.physical_value, 2, 0, saved_tokens), host);
-    if (state.k.device() != cache.physical_key.device()) state.destination = cache.physical_key.device();
+    if (state.k.device() != cache.physical_key.device())
+        state.destination = cache.physical_key.device();
     bytes += session_tensor_bytes(state.k);
     bytes += session_tensor_bytes(state.v);
     return state;
@@ -259,31 +261,29 @@ void validate_kv(const KvSnapshot& state) {
         const tyloi::Device device{tyloi::DeviceType::metal, 0};
         const auto dtype = state.k.scalar_type();
         if (!state.k.defined() || !state.v.defined() || state.k.is_encoded() || state.v.is_encoded() ||
-            state.target_device() != device ||
-            !session_kv_geometry_matches(state.k, state.v) || state.k.size(0) <= 0 ||
-            state.k.size(1) <= 0 || state.k.size(3) <= 0 || state.v.size(3) <= 0 ||
-            state.capacity <= 0 || state.k.size(2) <= 0 || state.k.size(2) > state.capacity ||
+            state.target_device() != device || !session_kv_geometry_matches(state.k, state.v) || state.k.size(0) <= 0 ||
+            state.k.size(1) <= 0 || state.k.size(3) <= 0 || state.v.size(3) <= 0 || state.capacity <= 0 ||
+            state.k.size(2) <= 0 || state.k.size(2) > state.capacity ||
             (state.ring && state.k.size(2) != state.capacity) ||
             (dtype != tyloi::kFloat16 && dtype != tyloi::kBFloat16 && dtype != tyloi::kFloat32 &&
-             dtype != tyloi::ScalarType::uint32) || (state.ring && dtype == tyloi::ScalarType::uint32))
+             dtype != tyloi::ScalarType::uint32) ||
+            (state.ring && dtype == tyloi::ScalarType::uint32))
             throw CudaSessionStateError("full-attention session KV layout is invalid");
         return;
     }
-    if (!state.k.representation<::tyloi::DenseTensor>() ||
-        !state.v.representation<::tyloi::DenseTensor>() ||
-        state.capacity <= 0 || state.k.dim() != 4 ||
-        !session_kv_geometry_matches(state.k,state.v) || state.k.size(0) != 1 ||
-        state.k.size(2) > state.capacity) {
+    if (!state.k.representation<::tyloi::DenseTensor>() || !state.v.representation<::tyloi::DenseTensor>() ||
+        state.capacity <= 0 || state.k.dim() != 4 || !session_kv_geometry_matches(state.k, state.v) ||
+        state.k.size(0) != 1 || state.k.size(2) > state.capacity) {
         throw CudaSessionStateError("full-attention session KV layout is invalid");
     }
 }
 
-void restore_kv(tyloi::state::KvView &cache, const KvSnapshot &state, int64_t head_dim,
-                ::tyloi::ScalarType dtype, tyloi::state::KvQuantization quantization) {
+void restore_kv(tyloi::state::KvView& cache, const KvSnapshot& state, int64_t head_dim, ::tyloi::ScalarType dtype,
+                tyloi::state::KvQuantization quantization) {
     validate_kv(state);
     if (state.target_device().is_metal()) {
-        const auto layout = tyloi::state::kv_layout(state.k.size(0), state.k.size(1), state.capacity,
-                                                    head_dim, state.ring, dtype, quantization);
+        const auto layout = tyloi::state::kv_layout(state.k.size(0), state.k.size(1), state.capacity, head_dim,
+                                                    state.ring, dtype, quantization);
         const auto physical_dtype = quantization.enabled() ? tyloi::ScalarType::uint32 : layout.storage_dtype;
         if ((dtype != tyloi::kFloat16 && dtype != tyloi::kBFloat16 && dtype != tyloi::kFloat32) ||
             state.k.scalar_type() != physical_dtype || state.v.scalar_type() != physical_dtype ||
@@ -316,19 +316,21 @@ void restore_kv(tyloi::state::KvView &cache, const KvSnapshot &state, int64_t he
         for (std::int64_t i = 0; i < source.dim(); ++i)
             shape.push_back(i == 2 ? state.capacity : source.size(i));
         bool compatible = target.defined() && target.device() == state.target_device() &&
-            target.scalar_type() == source.scalar_type() && target.dim() == source.dim();
+                          target.scalar_type() == source.scalar_type() && target.dim() == source.dim();
         for (std::int64_t i = 0; compatible && i < source.dim(); ++i)
             compatible = target.size(i) == shape[static_cast<std::size_t>(i)];
         if (!compatible)
-            target = tyloi::ops::empty(shape, ::tyloi::TensorOptions().dtype(source.scalar_type()).device(state.target_device()));
+            target = tyloi::ops::empty(
+                shape, ::tyloi::TensorOptions().dtype(source.scalar_type()).device(state.target_device()));
         const auto live = tyloi::ops::slice(target, 2, 0, source.size(2));
-        if (live.is_contiguous()) tyloi::ops::copy_into(live, source);
+        if (live.is_contiguous())
+            tyloi::ops::copy_into(live, source);
         else {
             // Each head is a contiguous range even when its reserved capacity
             // exceeds the committed host prefix.
             for (std::int64_t head = 0; head < source.size(1); ++head)
                 tyloi::ops::copy_into(tyloi::ops::slice(live, 1, head, head + 1),
-                    tyloi::ops::slice(source, 1, head, head + 1));
+                                      tyloi::ops::slice(source, 1, head, head + 1));
         }
         return target;
     };
@@ -349,18 +351,20 @@ void restore_kv(tyloi::state::KvView &cache, const KvSnapshot &state, int64_t he
     cache.pages_per_chunk = 0;
 }
 
-void stage_kv(tyloi::state::KvView& cache, const KvSnapshot& state, int64_t head_dim,
-        ::tyloi::ScalarType dtype, tyloi::state::KvQuantization quantization, bool pinned) {
+void stage_kv(tyloi::state::KvView& cache, const KvSnapshot& state, int64_t head_dim, ::tyloi::ScalarType dtype,
+              tyloi::state::KvQuantization quantization, bool pinned) {
     validate_kv(state);
     if (!state.target_device().is_metal()) {
         const auto prepare = [&](::tyloi::Tensor& target, const ::tyloi::Tensor& source) {
-            if (source.device() == state.target_device() &&
-                !restore_prefix_bytes(target, source, 2, state.capacity) &&
-                (!pinned || target.dense().options().pinned())) return;
+            if (source.device() == state.target_device() && !restore_prefix_bytes(target, source, 2, state.capacity) &&
+                (!pinned || target.dense().options().pinned()))
+                return;
             auto shape = source.dense().sizes().vec();
             shape[2] = state.capacity;
-            const auto options = ::tyloi::TensorOptions().dtype(source.scalar_type())
-                .device(state.target_device()).pinned_memory(pinned);
+            const auto options = ::tyloi::TensorOptions()
+                                     .dtype(source.scalar_type())
+                                     .device(state.target_device())
+                                     .pinned_memory(pinned);
             target = tyloi::ops::empty(shape, options);
         };
         prepare(cache.physical_key, state.k);

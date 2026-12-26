@@ -5,8 +5,7 @@
 
 #include <stdexcept>
 
-KlMmqScope::KlMmqScope(KlMmqMode mode, KlMmqState& current)
-    : state(current), previous(current) {
+KlMmqScope::KlMmqScope(KlMmqMode mode, KlMmqState& current) : state(current), previous(current) {
     state.mode = mode;
     state.activation_quantize_calls = 0;
     state.dense_calls = 0;
@@ -14,25 +13,24 @@ KlMmqScope::KlMmqScope(KlMmqMode mode, KlMmqState& current)
     state.fallback_calls = 0;
 }
 
-KlMmqScope::~KlMmqScope() {
-    state = previous;
-}
+KlMmqScope::~KlMmqScope() { state = previous; }
 
-const char * kl_mmq_mode_name(KlMmqMode mode) {
+const char* kl_mmq_mode_name(KlMmqMode mode) {
     switch (mode) {
-        case KlMmqMode::Default: return "default";
-        case KlMmqMode::Nint8One: return "nint8_1";
-        case KlMmqMode::Fp16: return "fp16";
+    case KlMmqMode::Default:
+        return "default";
+    case KlMmqMode::Nint8One:
+        return "nint8_1";
+    case KlMmqMode::Fp16:
+        return "fp16";
     }
     return "invalid";
 }
 
-::tyloi::DenseTensor KlMmqState::prepare_activation(
-        ::tyloi::DenseTensor input) {
-    if (mode != KlMmqMode::Nint8One) return input;
+::tyloi::DenseTensor KlMmqState::prepare_activation(::tyloi::DenseTensor input) {
+    if (mode != KlMmqMode::Nint8One)
+        return input;
     throw std::runtime_error("NINT activation diagnostics require a compatibility build");
 }
 
-void KlMmqState::reset() noexcept {
-    *this = {};
-}
+void KlMmqState::reset() noexcept { *this = {}; }

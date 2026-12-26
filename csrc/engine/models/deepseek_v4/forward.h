@@ -11,5 +11,5 @@ extern bool g_dsv4_compare_hc_ops;
 
 namespace tyloi::cuda::deepseek_v4 {
 DenseTensor forward_layer(const Layer&, LayerState&, Executor&, DenseTensor input, DenseTensor token_ids,
-                     const ::tyloi::models::AttentionStep&, const Executor::Mode&);
+                          const ::tyloi::models::AttentionStep&, const Executor::Mode&);
 } // namespace tyloi::cuda::deepseek_v4

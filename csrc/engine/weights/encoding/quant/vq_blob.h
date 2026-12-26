@@ -25,18 +25,18 @@ struct Data {
     std::vector<int8_t> codebook;
 };
 
-constexpr int vector_size(int format) {
-    return (format == 3 || format == 10 || format == 12 || format == 15) ? 4 : 8;
-}
+constexpr int vector_size(int format) { return (format == 3 || format == 10 || format == 12 || format == 15) ? 4 : 8; }
 
 constexpr int index_bits(int format) {
-    return format == 1 ? 11 :
-        (format == 8 ? 9 :
-         (format == 7 ? 7 :
-          (format == 9 ? 6 :
-           (format == 12 ? 9 :
-            ((format == 13 || format == 15) ? 10 :
-             (format == 14 ? 12 : 8))))));
+    return format == 1
+               ? 11
+               : (format == 8 ? 9
+                              : (format == 7 ? 7
+                                             : (format == 9 ? 6
+                                                            : (format == 12 ? 9
+                                                                            : ((format == 13 || format == 15)
+                                                                                   ? 10
+                                                                                   : (format == 14 ? 12 : 8))))));
 }
 
 Data unpack(const std::vector<uint8_t>& blob, const std::string& dtype);
@@ -81,9 +81,6 @@ struct Data {
     std::vector<int16_t> residual_second_dense;
 };
 
-Data unpack(
-    const std::vector<uint8_t>& blob,
-    const std::string& dtype,
-    const std::vector<uint8_t>& runtime_payload);
+Data unpack(const std::vector<uint8_t>& blob, const std::string& dtype, const std::vector<uint8_t>& runtime_payload);
 
 } // namespace tyloi::nepq

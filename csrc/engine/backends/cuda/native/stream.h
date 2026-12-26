@@ -11,7 +11,7 @@ namespace tyloi::cuda {
 bool event_ready(cudaEvent_t event);
 
 class Event final {
-public:
+  public:
     explicit Event(unsigned flags = cudaEventDisableTiming);
     ~Event() noexcept;
 
@@ -25,13 +25,13 @@ public:
     bool ready() const;
     void synchronize() const;
 
-private:
+  private:
     int device_ = 0;
     cudaEvent_t event_ = nullptr;
 };
 
 class Stream final {
-public:
+  public:
     explicit Stream(int device, unsigned flags = cudaStreamNonBlocking);
     Stream(int device, unsigned flags, int priority);
     ~Stream() noexcept;
@@ -46,14 +46,14 @@ public:
     void synchronize() const;
     void wait(const Event& event) const;
 
-private:
+  private:
     int device_ = 0;
     cudaStream_t stream_ = nullptr;
 };
 
 // Owning handles retain a Stream or alias a Context-owned Stream.
 class StreamHandle final {
-public:
+  public:
     StreamHandle() = default;
     StreamHandle(int device, cudaStream_t stream, std::shared_ptr<Stream> owner = {})
         : device_(device), stream_(stream), owner_(std::move(owner)) {}
@@ -63,15 +63,16 @@ public:
     cudaStream_t stream() const noexcept { return stream_; }
     std::weak_ptr<Stream> weak_owner() const noexcept { return owner_; }
     std::shared_ptr<void> lifetime() const noexcept {
-        return owner_.use_count() ? std::shared_ptr<void>(owner_, reinterpret_cast<void*>(stream_)) : std::shared_ptr<void>{};
+        return owner_.use_count() ? std::shared_ptr<void>(owner_, reinterpret_cast<void*>(stream_))
+                                  : std::shared_ptr<void>{};
     }
     operator cudaStream_t() const noexcept { return stream_; }
     explicit operator bool() const noexcept { return stream_ != nullptr; }
 
-private:
+  private:
     int device_ = 0;
     cudaStream_t stream_ = nullptr;
     std::shared_ptr<Stream> owner_;
 };
 
-}  // namespace tyloi::cuda
+} // namespace tyloi::cuda

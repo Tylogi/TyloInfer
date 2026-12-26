@@ -3,8 +3,9 @@
 #include "components/ggml/src/ggml-cuda/mmq.cuh"
 
 template <ggml_type type, int J, bool fallback>
-static __device__ __forceinline__ void native_q2_fold_load(const char *__restrict__ x, const char* x_gate, int *__restrict__ x_tile, const int kbx0,
-                                                           const int i_max, const int stride) {
+static __device__ __forceinline__ void native_q2_fold_load(const char* __restrict__ x, const char* x_gate,
+                                                           int* __restrict__ x_tile, const int kbx0, const int i_max,
+                                                           const int stride) {
 #if defined(TURING_MMA_AVAILABLE)
 
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
@@ -13,12 +14,12 @@ static __device__ __forceinline__ void native_q2_fold_load(const char *__restric
     constexpr int sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
 
 #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-    int *x_qs = (int *)x_tile;
-    half2 *x_dm = (half2 *)(x_qs + 2 * MMQ_TILE_NE_K);
+    int* x_qs = (int*)x_tile;
+    half2* x_dm = (half2*)(x_qs + 2 * MMQ_TILE_NE_K);
 #else
     constexpr tile_x_sizes txs = mmq_get_dp4a_tile_x_sizes(GGML_TYPE_Q2_K, I);
-    int *x_qs = (int *)x_tile;
-    half2 *x_dm = (half2 *)(x_qs + txs.qs);
+    int* x_qs = (int*)x_tile;
+    half2* x_dm = (half2*)(x_qs + txs.qs);
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
 
     constexpr int threads_per_row = MMQ_ITER_K / (4 * QR2_K);
@@ -33,7 +34,7 @@ static __device__ __forceinline__ void native_q2_fold_load(const char *__restric
             i = min(i, i_max);
         }
 
-        const block_q2_K *bxi = (const block_q2_K *)x + kbx0 + i * stride;
+        const block_q2_K* bxi = (const block_q2_K*)x + kbx0 + i * stride;
 
         const int x_ql_0 = get_int_b2(bxi->qs, kqsx);
 
@@ -74,8 +75,8 @@ static __device__ __forceinline__ void native_q2_fold_load(const char *__restric
 // exact. Wider MMA accumulation then applies the common block scale once.
 // The offset path retains the imported Q8 partial-sum semantics.
 template <ggml_type type, int J, bool fallback>
-static __device__ __forceinline__ void
-native_q2_fold_dot(const int *__restrict__ x, const int *__restrict__ y, float *__restrict__ sum, int k00) {
+static __device__ __forceinline__ void native_q2_fold_dot(const int* __restrict__ x, const int* __restrict__ y,
+                                                          float* __restrict__ sum, int k00) {
 #if defined(TURING_MMA_AVAILABLE)
     using A32 = tile<16, 8, int>;
     using B32 = tile<8, 8, int>;
@@ -85,9 +86,9 @@ native_q2_fold_dot(const int *__restrict__ x, const int *__restrict__ y, float *
     constexpr int stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
     constexpr int rows = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, GGML_PREC_Q8), ntx = rows / C::I;
     y += (threadIdx.y % ntx) * (C::J * MMQ_TILE_Y_K);
-    const auto *xdm = reinterpret_cast<const half2 *>(x + 2 * MMQ_TILE_NE_K);
-    const auto *yds = reinterpret_cast<const half2 *>(y);
-    const auto *yq = y + 4;
+    const auto* xdm = reinterpret_cast<const half2*>(x + 2 * MMQ_TILE_NE_K);
+    const auto* yds = reinterpret_cast<const half2*>(y);
+    const auto* yq = y + 4;
     const int i0 = (threadIdx.y / ntx) * rows;
 #pragma unroll
     for (int chunk = 0; chunk < MMQ_TILE_NE_K; chunk += 16) {
@@ -149,7 +150,7 @@ native_q2_fold_dot(const int *__restrict__ x, const int *__restrict__ y, float *
                 A16 one;
                 for (int l = 0; l < A16::ne; ++l)
                     one.x[l] = 0x01010101;
-                const auto *last = reinterpret_cast<const B16 *>(&b[1]);
+                const auto* last = reinterpret_cast<const B16*>(&b[1]);
 #pragma unroll
                 for (int sub = 0; sub < 2; ++sub) {
                     C offset;
@@ -160,8 +161,8 @@ native_q2_fold_dot(const int *__restrict__ x, const int *__restrict__ y, float *
                         for (int l = 0; l < C::ne; ++l) {
                             const int i = i0 + n * A32::I + C::get_i(l);
                             sum[(j0 / C::J + n) * C::ne + l] -=
-                                float(offset.x[l]) *
-                                __high2float(xdm[i * stride + (k00 + chunk + 8 + 4 * sub) / 4]) * db[l % 2];
+                                float(offset.x[l]) * __high2float(xdm[i * stride + (k00 + chunk + 8 + 4 * sub) / 4]) *
+                                db[l % 2];
                         }
                     }
                 }
@@ -177,21 +178,30 @@ native_q2_fold_dot(const int *__restrict__ x, const int *__restrict__ y, float *
 // traversal, guards and fixup; the upstream files and fingerprint are intact.
 // m16n8k32 INT8 MMA is native starting at SM80.
 #if defined(TURING_MMA_AVAILABLE) && __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
-#define NATIVE_Q2_FOLD_TILE(J, F)                                                                            \
-    template <>                                                                                              \
-    constexpr __device__ ggml_cuda_mmq_util_funcs ggml_cuda_mmq_get_util_funcs<GGML_TYPE_Q2_K, J, F, GGML_PREC_Q8, false>() {     \
-        if constexpr (ggml_cuda_mmq_get_config(GGML_TYPE_Q2_K, J, F, GGML_PREC_Q8).type == GGML_TYPE_COUNT)                \
-            return {0, nullptr, nullptr, nullptr};                                                           \
-        else                                                                                                 \
-            return {-1, native_q2_fold_load<GGML_TYPE_Q2_K, J, F>, native_q2_fold_dot<GGML_TYPE_Q2_K, J, F>, \
-                    ggml_cuda_mmq_write_back_mma<GGML_TYPE_Q2_K, J, F, GGML_PREC_Q8, false>};                                     \
+#define NATIVE_Q2_FOLD_TILE(J, F)                                                                                      \
+    template <>                                                                                                        \
+    constexpr __device__ ggml_cuda_mmq_util_funcs                                                                      \
+    ggml_cuda_mmq_get_util_funcs<GGML_TYPE_Q2_K, J, F, GGML_PREC_Q8, false>() {                                        \
+        if constexpr (ggml_cuda_mmq_get_config(GGML_TYPE_Q2_K, J, F, GGML_PREC_Q8).type == GGML_TYPE_COUNT)            \
+            return {0, nullptr, nullptr, nullptr};                                                                     \
+        else                                                                                                           \
+            return {-1, native_q2_fold_load<GGML_TYPE_Q2_K, J, F>, native_q2_fold_dot<GGML_TYPE_Q2_K, J, F>,           \
+                    ggml_cuda_mmq_write_back_mma<GGML_TYPE_Q2_K, J, F, GGML_PREC_Q8, false>};                          \
     }
 #define NATIVE_Q2_FOLD_BOTH(J) NATIVE_Q2_FOLD_TILE(J, false) NATIVE_Q2_FOLD_TILE(J, true)
 NATIVE_Q2_FOLD_BOTH(8)
-NATIVE_Q2_FOLD_BOTH(16) NATIVE_Q2_FOLD_BOTH(24) NATIVE_Q2_FOLD_BOTH(32) NATIVE_Q2_FOLD_BOTH(40)
-    NATIVE_Q2_FOLD_BOTH(48) NATIVE_Q2_FOLD_BOTH(56) NATIVE_Q2_FOLD_BOTH(64) NATIVE_Q2_FOLD_BOTH(72)
-        NATIVE_Q2_FOLD_BOTH(80) NATIVE_Q2_FOLD_BOTH(88) NATIVE_Q2_FOLD_BOTH(96) NATIVE_Q2_FOLD_BOTH(104)
-            NATIVE_Q2_FOLD_BOTH(112) NATIVE_Q2_FOLD_BOTH(120) NATIVE_Q2_FOLD_BOTH(128)
+NATIVE_Q2_FOLD_BOTH(16)
+NATIVE_Q2_FOLD_BOTH(24)
+NATIVE_Q2_FOLD_BOTH(32)
+NATIVE_Q2_FOLD_BOTH(40)
+NATIVE_Q2_FOLD_BOTH(48)
+NATIVE_Q2_FOLD_BOTH(56)
+NATIVE_Q2_FOLD_BOTH(64)
+NATIVE_Q2_FOLD_BOTH(72)
+NATIVE_Q2_FOLD_BOTH(80)
+NATIVE_Q2_FOLD_BOTH(88)
+NATIVE_Q2_FOLD_BOTH(96)
+NATIVE_Q2_FOLD_BOTH(104) NATIVE_Q2_FOLD_BOTH(112) NATIVE_Q2_FOLD_BOTH(120) NATIVE_Q2_FOLD_BOTH(128)
 #undef NATIVE_Q2_FOLD_BOTH
 #undef NATIVE_Q2_FOLD_TILE
 #endif

@@ -5,13 +5,13 @@
 #include <string_view>
 #include <vector>
 
-namespace tyloi { class ModelSource; }
+namespace tyloi {
+class ModelSource;
+}
 
 namespace tyloi::models {
 
-std::string config_json(
-    const ModelSource& source,
-    const std::string& external_path = {});
+std::string config_json(const ModelSource& source, const std::string& external_path = {});
 
 struct ContextDefaults {
     bool sparse_attention = false;

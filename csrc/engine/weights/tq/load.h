@@ -10,5 +10,5 @@
 #include <vector>
 
 /** Load a TQ projection into the requested device representation. */
-::tyloi::encoding::TqTensor load_tq_weight(
-    const tyloi::source::Source&, const std::string&, int device, bool cuda = true);
+::tyloi::encoding::TqTensor load_tq_weight(const tyloi::source::Source&, const std::string&, int device,
+                                           bool cuda = true);

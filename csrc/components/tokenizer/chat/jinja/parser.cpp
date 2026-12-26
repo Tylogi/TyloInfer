@@ -13,19 +13,18 @@
 namespace jinja {
 
 // Helper to check type without asserting (useful for logic)
-template<typename T>
-static bool is_type(const statement_ptr & ptr) {
+template <typename T> static bool is_type(const statement_ptr& ptr) {
     return dynamic_cast<const T*>(ptr.get()) != nullptr;
 }
 
 class parser {
-    const std::vector<token> & tokens;
+    const std::vector<token>& tokens;
     size_t current = 0;
 
     std::string source; // for error reporting
 
-public:
-    parser(const std::vector<token> & t, const std::string & src) : tokens(t), source(src) {}
+  public:
+    parser(const std::vector<token>& t, const std::string& src) : tokens(t), source(src) {}
 
     program parse() {
         statements body;
@@ -36,16 +35,15 @@ public:
     }
 
     // NOTE: start_pos is the token index, used for error reporting
-    template<typename T, typename... Args>
-    std::unique_ptr<T> mk_stmt(size_t start_pos, Args&&... args) {
+    template <typename T, typename... Args> std::unique_ptr<T> mk_stmt(size_t start_pos, Args&&... args) {
         auto ptr = std::make_unique<T>(std::forward<Args>(args)...);
         assert(start_pos < tokens.size());
         ptr->pos = tokens[start_pos].pos;
         return ptr;
     }
 
-private:
-    const token & peek(size_t offset = 0) const {
+  private:
+    const token& peek(size_t offset = 0) const {
         if (current + offset >= tokens.size()) {
             static const token end_token{token::eof, "", 0};
             return end_token;
@@ -53,15 +51,15 @@ private:
         return tokens[current + offset];
     }
 
-    const token & next() {
+    const token& next() {
         if (current >= tokens.size()) {
             throw parser_exception("Parser Error: Unexpected EOF", source, tokens.empty() ? 0 : tokens.back().pos);
         }
         return tokens[current++];
     }
 
-    token expect(token::type type, const std::string&  error) {
-        const auto & t = peek();
+    token expect(token::type type, const std::string& error) {
+        const auto& t = peek();
         if (t.t != type) {
             throw parser_exception("Parser Error: " + error + " (Got " + t.value + ")", source, t.pos);
         }
@@ -69,23 +67,19 @@ private:
         return t;
     }
 
-    void expect_identifier(const std::string & name) {
-        const auto & t = peek();
+    void expect_identifier(const std::string& name) {
+        const auto& t = peek();
         if (t.t != token::identifier || t.value != name) {
             throw parser_exception("Expected identifier: " + name, source, t.pos);
         }
         current++;
     }
 
-    bool is(token::type type) const {
-        return peek().t == type;
-    }
+    bool is(token::type type) const { return peek().t == type; }
 
-    bool is_identifier(const std::string & name) const {
-        return peek().t == token::identifier && peek().value == name;
-    }
+    bool is_identifier(const std::string& name) const { return peek().t == token::identifier && peek().value == name; }
 
-    bool is_statement(const std::vector<std::string> & names) const {
+    bool is_statement(const std::vector<std::string>& names) const {
         if (peek(0).t != token::open_statement || peek(1).t != token::identifier) {
             return false;
         }
@@ -96,16 +90,16 @@ private:
     statement_ptr parse_any() {
         size_t start_pos = current;
         switch (peek().t) {
-            case token::comment:
-                return mk_stmt<comment_statement>(start_pos, next().value);
-            case token::text:
-                return mk_stmt<string_literal>(start_pos, next().value);
-            case token::open_statement:
-                return parse_jinja_statement();
-            case token::open_expression:
-                return parse_jinja_expression();
-            default:
-                throw std::runtime_error("Unexpected token type");
+        case token::comment:
+            return mk_stmt<comment_statement>(start_pos, next().value);
+        case token::text:
+            return mk_stmt<string_literal>(start_pos, next().value);
+        case token::open_statement:
+            return parse_jinja_statement();
+        case token::open_expression:
+            return parse_jinja_expression();
+        default:
+            throw std::runtime_error("Unexpected token type");
         }
     }
 
@@ -170,7 +164,8 @@ private:
                 // has_caller_args = true;
             }
             auto callee = parse_primary_expression();
-            if (!is_type<identifier>(callee)) throw std::runtime_error("Expected identifier");
+            if (!is_type<identifier>(callee))
+                throw std::runtime_error("Expected identifier");
 
             auto call_args = parse_args();
             expect(token::close_statement, "Expected %}");
@@ -252,8 +247,8 @@ private:
 
         if (is_statement({"elif"})) {
             size_t pos0 = current;
-            ++current; // consume {%
-            ++current; // consume 'elif'
+            ++current;                                     // consume {%
+            ++current;                                     // consume 'elif'
             alternate.push_back(parse_if_statement(pos0)); // nested If
         } else if (is_statement({"else"})) {
             ++current; // consume {%
@@ -295,7 +290,8 @@ private:
     statement_ptr parse_for_statement(size_t start_pos) {
         // e.g., `message` in `for message in messages`
         auto loop_var = parse_expression_sequence(true); // should be an identifier/tuple
-        if (!is_identifier("in")) throw std::runtime_error("Expected 'in'");
+        if (!is_identifier("in"))
+            throw std::runtime_error("Expected 'in'");
         ++current; // consume 'in'
 
         // `messages` in `for message in messages`
@@ -318,10 +314,8 @@ private:
                 alternate.push_back(parse_any());
             }
         }
-        return mk_stmt<for_statement>(
-            start_pos,
-            std::move(loop_var), std::move(iterable),
-            std::move(body), std::move(alternate));
+        return mk_stmt<for_statement>(start_pos, std::move(loop_var), std::move(iterable), std::move(body),
+                                      std::move(alternate));
     }
 
     statement_ptr parse_expression() {
@@ -339,7 +333,7 @@ private:
             if (is_identifier("else")) {
                 // Ternary expression with else
                 size_t pos0 = current;
-                ++current; // consume 'else'
+                ++current;                               // consume 'else'
                 auto false_expr = parse_if_expression(); // recurse to support chained ternaries
                 return mk_stmt<ternary_expression>(pos0, std::move(test), std::move(a), std::move(false_expr));
             } else {
@@ -395,7 +389,8 @@ private:
                 op = next();
             } else if (is(token::comparison_binary_operator)) {
                 op = next();
-            } else break;
+            } else
+                break;
             left = mk_stmt<binary_expression>(start_pos, op, std::move(left), parse_additive_expression());
         }
         return left;
@@ -427,10 +422,14 @@ private:
             size_t start_pos = current;
             ++current; // consume 'is'
             bool negate = false;
-            if (is_identifier("not")) { ++current; negate = true; }
+            if (is_identifier("not")) {
+                ++current;
+                negate = true;
+            }
             auto test_id = parse_primary_expression();
             // FIXME: tests can also be expressed like this: if x is eq 3
-            if (is(token::open_paren)) test_id = parse_call_expression(std::move(test_id));
+            if (is(token::open_paren))
+                test_id = parse_call_expression(std::move(test_id));
             operand = mk_stmt<test_expression>(start_pos, std::move(operand), negate, std::move(test_id));
         }
         return operand;
@@ -442,7 +441,8 @@ private:
             size_t start_pos = current;
             ++current; // consume pipe
             auto filter = parse_primary_expression();
-            if (is(token::open_paren)) filter = parse_call_expression(std::move(filter));
+            if (is(token::open_paren))
+                filter = parse_call_expression(std::move(filter));
             operand = mk_stmt<filter_expression>(start_pos, std::move(operand), std::move(filter));
         }
         return operand;
@@ -451,18 +451,16 @@ private:
     statement_ptr parse_call_member_expression() {
         // Handle member expressions recursively
         auto member = parse_member_expression(parse_primary_expression());
-        return is(token::open_paren)
-            ? parse_call_expression(std::move(member)) // foo.x()
-            : std::move(member);
+        return is(token::open_paren) ? parse_call_expression(std::move(member)) // foo.x()
+                                     : std::move(member);
     }
 
     statement_ptr parse_call_expression(statement_ptr callee) {
         size_t start_pos = current;
         auto expr = mk_stmt<call_expression>(start_pos, std::move(callee), parse_args());
-        auto member = parse_member_expression(std::move(expr)); // foo.x().y
-        return is(token::open_paren)
-            ? parse_call_expression(std::move(member)) // foo.x()()
-            : std::move(member);
+        auto member = parse_member_expression(std::move(expr));                 // foo.x().y
+        return is(token::open_paren) ? parse_call_expression(std::move(member)) // foo.x()()
+                                     : std::move(member);
     }
 
     statements parse_args() {
@@ -476,7 +474,8 @@ private:
                 size_t start_pos = current;
                 ++current; // consume *
                 const bool keywords = is(token::multiplicative_binary_operator) && peek().value == "*";
-                if (keywords) ++current;
+                if (keywords)
+                    ++current;
                 arg = mk_stmt<spread_expression>(start_pos, parse_expression(), keywords);
             } else {
                 arg = parse_expression();
@@ -551,54 +550,54 @@ private:
         size_t start_pos = current;
         auto t = next();
         switch (t.t) {
-            case token::numeric_literal:
-                if (t.value.find('.') != std::string::npos) {
-                    return mk_stmt<float_literal>(start_pos, std::stod(t.value));
-                } else {
-                    return mk_stmt<integer_literal>(start_pos, std::stoll(t.value));
-                }
-            case token::string_literal: {
-                std::string val = t.value;
-                while (is(token::string_literal)) {
-                    val += next().value;
-                }
-                return mk_stmt<string_literal>(start_pos, val);
+        case token::numeric_literal:
+            if (t.value.find('.') != std::string::npos) {
+                return mk_stmt<float_literal>(start_pos, std::stod(t.value));
+            } else {
+                return mk_stmt<integer_literal>(start_pos, std::stoll(t.value));
             }
-            case token::identifier:
-                return mk_stmt<identifier>(start_pos, t.value);
-            case token::open_paren: {
-                auto expr = parse_expression_sequence();
-                expect(token::close_paren, "Expected )");
-                return expr;
+        case token::string_literal: {
+            std::string val = t.value;
+            while (is(token::string_literal)) {
+                val += next().value;
             }
-            case token::open_square_bracket: {
-                statements vals;
-                while (!is(token::close_square_bracket)) {
-                    vals.push_back(parse_expression());
-                    if (is(token::comma)) ++current;
-                }
-                ++current;
-                return mk_stmt<array_literal>(start_pos, std::move(vals));
+            return mk_stmt<string_literal>(start_pos, val);
+        }
+        case token::identifier:
+            return mk_stmt<identifier>(start_pos, t.value);
+        case token::open_paren: {
+            auto expr = parse_expression_sequence();
+            expect(token::close_paren, "Expected )");
+            return expr;
+        }
+        case token::open_square_bracket: {
+            statements vals;
+            while (!is(token::close_square_bracket)) {
+                vals.push_back(parse_expression());
+                if (is(token::comma))
+                    ++current;
             }
-            case token::open_curly_bracket: {
-                std::vector<std::pair<statement_ptr, statement_ptr>> pairs;
-                while (!is(token::close_curly_bracket)) {
-                    auto key = parse_expression();
-                    expect(token::colon, "Expected :");
-                    pairs.push_back({std::move(key), parse_expression()});
-                    if (is(token::comma)) ++current;
-                }
-                ++current;
-                return mk_stmt<object_literal>(start_pos, std::move(pairs));
+            ++current;
+            return mk_stmt<array_literal>(start_pos, std::move(vals));
+        }
+        case token::open_curly_bracket: {
+            std::vector<std::pair<statement_ptr, statement_ptr>> pairs;
+            while (!is(token::close_curly_bracket)) {
+                auto key = parse_expression();
+                expect(token::colon, "Expected :");
+                pairs.push_back({std::move(key), parse_expression()});
+                if (is(token::comma))
+                    ++current;
             }
-            default:
-                throw std::runtime_error("Unexpected token: " + t.value + " of type " + std::to_string(t.t));
+            ++current;
+            return mk_stmt<object_literal>(start_pos, std::move(pairs));
+        }
+        default:
+            throw std::runtime_error("Unexpected token: " + t.value + " of type " + std::to_string(t.t));
         }
     }
 };
 
-program parse_from_tokens(const lexer_result & lexer_res) {
-    return parser(lexer_res.tokens, lexer_res.source).parse();
-}
+program parse_from_tokens(const lexer_result& lexer_res) { return parser(lexer_res.tokens, lexer_res.source).parse(); }
 
 } // namespace jinja

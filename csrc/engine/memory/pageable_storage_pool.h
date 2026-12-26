@@ -15,11 +15,14 @@ namespace tyloi {
 // Reuses idle pageable allocations and bounds physical retirement independently
 // of any tensor backend. The deleter updates physical accounting after free.
 class PageableStoragePool final : public HostCache {
-public:
+  public:
     static constexpr std::size_t default_budget = 64u << 20;
     static constexpr std::size_t min_pool_block = 256u << 10, max_pool_block = 8u << 20;
     static constexpr std::size_t idle_limit = default_budget / min_pool_block, pending_limit = 16;
-    struct Block { void* data = nullptr; std::size_t bytes = 0; };
+    struct Block {
+        void* data = nullptr;
+        std::size_t bytes = 0;
+    };
     using Destroy = void (*)(void*, Block) noexcept;
     using StartWorker = std::thread (*)(void (*)(void*), void*);
     struct Snapshot {
@@ -27,8 +30,8 @@ public:
         bool closed, background;
     };
 
-    explicit PageableStoragePool(Destroy destroy, void* context = nullptr,
-        std::size_t budget = default_budget, StartWorker start = nullptr);
+    explicit PageableStoragePool(Destroy destroy, void* context = nullptr, std::size_t budget = default_budget,
+                                 StartWorker start = nullptr);
     ~PageableStoragePool() override;
     PageableStoragePool(const PageableStoragePool&) = delete;
     PageableStoragePool& operator=(const PageableStoragePool&) = delete;
@@ -52,8 +55,11 @@ public:
     void close() noexcept;
     Snapshot snapshot() const;
 
-private:
-    struct Idle { Block block; std::uint64_t order = 0; };
+  private:
+    struct Idle {
+        Block block;
+        std::uint64_t order = 0;
+    };
     bool queue_idle_locked(std::size_t bytes, const Idle* keep) noexcept;
     static void entry(void* self) noexcept;
     void work() noexcept;
@@ -84,16 +90,26 @@ struct PageableStorageDeleter {
     void operator()(void* data) const noexcept;
 };
 std::shared_ptr<void> make_pageable_storage_owner(const std::shared_ptr<PageableStoragePool>& pool,
-    PageableStoragePool::Block block);
+                                                  PageableStoragePool::Block block);
 
 class PageableReturnBatch {
-    struct Source { const void* storage; std::weak_ptr<void> owner; };
-    struct Pool { std::shared_ptr<PageableStoragePool> pool; std::size_t bytes; };
+    struct Source {
+        const void* storage;
+        std::weak_ptr<void> owner;
+    };
+    struct Pool {
+        std::shared_ptr<PageableStoragePool> pool;
+        std::size_t bytes;
+    };
     std::vector<Source> sources_;
     std::vector<Pool> pools_;
     std::size_t bytes_ = 0;
-public:
-    explicit PageableReturnBatch(std::size_t count = 0) { sources_.reserve(count); pools_.reserve(count); }
+
+  public:
+    explicit PageableReturnBatch(std::size_t count = 0) {
+        sources_.reserve(count);
+        pools_.reserve(count);
+    }
     bool add(const void* storage, const std::shared_ptr<void>& owner);
     std::size_t bytes() const noexcept { return bytes_; }
     void prepare() const noexcept;

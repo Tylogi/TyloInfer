@@ -7,27 +7,23 @@
 #include <utility>
 #include <vector>
 
-namespace {
-
-
-} // namespace
+namespace {} // namespace
 
 namespace tyloi::weights {
 
-
-std::vector<::tyloi::Tensor> pack_projections(
-        std::vector<::tyloi::Tensor> weights,
-        bool group_nint,
-        bool cpu_layer) {
-    if (weights.empty() || cpu_layer) return weights;
+std::vector<::tyloi::Tensor> pack_projections(std::vector<::tyloi::Tensor> weights, bool group_nint, bool cpu_layer) {
+    if (weights.empty() || cpu_layer)
+        return weights;
     const ::tyloi::encoding::TqTensor* first = nullptr;
     std::vector<::tyloi::encoding::TqTensor> tq_weights;
     for (const auto& weight : weights) {
         const auto* tq = weight.representation<::tyloi::encoding::TqTensor>();
-        if (!tq || !tq->is_cuda()) continue;
+        if (!tq || !tq->is_cuda())
+            continue;
         if (first && (weight.size(1) != first->size(1) || tq->device() != first->device()))
             return weights;
-        if (!first) first = tq;
+        if (!first)
+            first = tq;
         tq_weights.push_back(*tq);
     }
     if (tq_weights.size() >= 2) {

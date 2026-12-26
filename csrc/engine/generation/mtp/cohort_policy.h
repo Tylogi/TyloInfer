@@ -10,11 +10,12 @@ namespace tyloi::engine::mtp {
 // Keep backend cost models behind the same scheduler contract. Resident Metal
 // execution must not amortize CUDA graph installation or expert exchange.
 class CohortPolicy {
-public:
+  public:
     using Clock = BatchDepthPolicy::Clock;
     CohortPolicy(std::vector<std::string> requests, int maximum, std::size_t ordinary, bool resident)
         : policy_(resident ? Policy(std::in_place_type<BatchDepthPolicy>, std::move(requests), maximum, ordinary)
-                           : Policy(std::in_place_type<v1::BatchDepthPolicy>, std::move(requests), maximum, ordinary)) {}
+                           : Policy(std::in_place_type<v1::BatchDepthPolicy>, std::move(requests), maximum, ordinary)) {
+    }
     const std::vector<std::string>& requests() const {
         return std::visit([](const auto& policy) -> const auto& { return policy.requests(); }, policy_);
     }
@@ -30,9 +31,10 @@ public:
         return std::get<v1::BatchDepthPolicy>(policy_).depth(limit);
     }
     void begin_graph_calibration(std::uint64_t transferred) {
-        if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_)) policy->begin_graph_calibration(transferred);
+        if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_))
+            policy->begin_graph_calibration(transferred);
     }
-    template<class Counter> void check_transfers(Counter transferred) {
+    template <class Counter> void check_transfers(Counter transferred) {
         if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_); policy && policy->tracking_transfers())
             policy->check_transfers(transferred());
     }
@@ -40,7 +42,9 @@ public:
         if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_))
             policy->set_probe_horizon(tokens, first, resident_block, estimate_cost);
     }
-    void interrupt() { std::visit([](auto& policy) { policy.interrupt(); }, policy_); }
+    void interrupt() {
+        std::visit([](auto& policy) { policy.interrupt(); }, policy_);
+    }
     std::optional<double> cost(int depth) const {
         return std::visit([&](const auto& policy) { return policy.cost(depth); }, policy_);
     }
@@ -55,20 +59,23 @@ public:
         return policy && policy->can_release_verification_workspace();
     }
     void verification_workspace_checked(bool released) {
-        if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_)) policy->verification_workspace_checked(released);
+        if (auto* policy = std::get_if<v1::BatchDepthPolicy>(&policy_))
+            policy->verification_workspace_checked(released);
     }
     void observe(int depth, std::span<const BatchAcceptance> samples, Clock::time_point started,
-            Clock::time_point finished, bool stable, bool interrupted) {
+                 Clock::time_point finished, bool stable, bool interrupted) {
         if (auto* policy = std::get_if<BatchDepthPolicy>(&policy_)) {
             policy->observe(samples, started, finished, stable, interrupted, depth);
         } else {
             std::vector<int> accepted;
-            if (depth) for (const auto& sample : samples) accepted.push_back(sample.accepted);
+            if (depth)
+                for (const auto& sample : samples)
+                    accepted.push_back(sample.accepted);
             std::get<v1::BatchDepthPolicy>(policy_).observe(depth, accepted, started, finished, stable, interrupted);
         }
     }
 
-private:
+  private:
     using Policy = std::variant<BatchDepthPolicy, v1::BatchDepthPolicy>;
     Policy policy_;
 };

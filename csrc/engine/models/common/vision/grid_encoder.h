@@ -15,9 +15,16 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi { class ModelSource; struct ModelGraphComponent; }
-namespace tyloi::models { class CausalModel; }
-namespace tyloi::weights { struct Loader; }
+namespace tyloi {
+class ModelSource;
+struct ModelGraphComponent;
+} // namespace tyloi
+namespace tyloi::models {
+class CausalModel;
+}
+namespace tyloi::weights {
+struct Loader;
+}
 
 namespace tyloi::models::grid {
 
@@ -25,14 +32,17 @@ struct Norm {
     ::tyloi::Tensor weight, bias;
     double epsilon = 1e-6;
 
-    template <class Visitor>
-    void visit_tensors(Visitor visit) const {
-        if (weight && weight.defined()) ::tyloi::weights::fields::tensors(weight, visit);
-        if (bias && bias.defined()) ::tyloi::weights::fields::tensors(bias, visit);
+    template <class Visitor> void visit_tensors(Visitor visit) const {
+        if (weight && weight.defined())
+            ::tyloi::weights::fields::tensors(weight, visit);
+        if (bias && bias.defined())
+            ::tyloi::weights::fields::tensors(bias, visit);
     }
     void to_device(::tyloi::Device device) {
-        if (weight && weight.defined()) ::tyloi::weights::fields::to_device(weight, device);
-        if (bias && bias.defined()) ::tyloi::weights::fields::to_device(bias, device);
+        if (weight && weight.defined())
+            ::tyloi::weights::fields::to_device(weight, device);
+        if (bias && bias.defined())
+            ::tyloi::weights::fields::to_device(bias, device);
     }
     ::tyloi::Tensor operator()(const ::tyloi::Tensor& input) const {
         if (input.dim() == 0 || !weight || !weight.defined() || input.size(-1) != weight.size(0))
@@ -48,10 +58,8 @@ class Encoder {
     static Encoder load(const weights::Loader& weights, const GridVisionConfig& config);
     StepSequence<Tensor> encode(Tensor pixels, std::vector<GridShape> grids) const;
 
-    const GridVisionConfig &config() const noexcept { return config_; }
-    bool host_weights() const noexcept {
-        return patch_weight_.device().is_cpu();
-    }
+    const GridVisionConfig& config() const noexcept { return config_; }
+    bool host_weights() const noexcept { return patch_weight_.device().is_cpu(); }
 
   private:
     struct Attention {
@@ -62,11 +70,11 @@ class Encoder {
         std::int64_t head_dim = 0;
         double theta = 10'000.0;
 
-        ::tyloi::Tensor operator()(const tyloi::Tensor& input,
-            const std::vector<std::int32_t>& positions,
-            const std::vector<std::int32_t>& segment_lengths) const {
+        ::tyloi::Tensor operator()(const tyloi::Tensor& input, const std::vector<std::int32_t>& positions,
+                                   const std::vector<std::int32_t>& segment_lengths) const {
             const std::int64_t tokens = input.size(0);
-            auto projected = tyloi::ops::reshape(tyloi::ops::affine(input, qkv.weight, qkv.bias), {tokens, 3, heads, head_dim});
+            auto projected =
+                tyloi::ops::reshape(tyloi::ops::affine(input, qkv.weight, qkv.bias), {tokens, 3, heads, head_dim});
             auto query = tyloi::ops::axial_rope(tyloi::ops::select(projected, 1, 0), positions, theta);
             auto key = tyloi::ops::axial_rope(tyloi::ops::select(projected, 1, 1), positions, theta);
             auto value = tyloi::ops::select(projected, 1, 2);
@@ -81,8 +89,7 @@ class Encoder {
         Norm norm2;
         weights::BiasWeight mlp_up, mlp_down;
 
-        template <class Visitor>
-        void visit_tensors(Visitor visit) const {
+        template <class Visitor> void visit_tensors(Visitor visit) const {
             ::tyloi::weights::fields::tensors(norm1, visit);
             ::tyloi::weights::fields::tensors(norm2, visit);
             ::tyloi::weights::fields::tensors(attention.qkv, visit);
@@ -100,21 +107,19 @@ class Encoder {
             ::tyloi::weights::fields::to_device(mlp_down, device);
         }
 
-        ::tyloi::Tensor operator()(::tyloi::Tensor input,
-                          const std::vector<std::int32_t>& positions,
-                          const std::vector<std::int32_t>& segment_lengths) const {
+        ::tyloi::Tensor operator()(::tyloi::Tensor input, const std::vector<std::int32_t>& positions,
+                                   const std::vector<std::int32_t>& segment_lengths) const {
             auto branch = attention(norm1(input), positions, segment_lengths);
             input = tyloi::ops::add(input, tyloi::ops::cast(branch, input.scalar_type()));
-            branch = tyloi::ops::affine(tyloi::ops::gelu(
-                tyloi::ops::affine(norm2(input), mlp_up.weight, mlp_up.bias), true),
-                mlp_down.weight, mlp_down.bias);
+            branch =
+                tyloi::ops::affine(tyloi::ops::gelu(tyloi::ops::affine(norm2(input), mlp_up.weight, mlp_up.bias), true),
+                                   mlp_down.weight, mlp_down.bias);
             return tyloi::ops::add(input, tyloi::ops::cast(branch, input.scalar_type()));
         }
     };
 
-    Encoder(::tyloi::weights::Cache& weights, GridVisionConfig config,
-                          ::tyloi::Tensor patch_weight, ::tyloi::Tensor patch_bias,
-                          ::tyloi::Tensor position_weight, std::vector<Layer> blocks);
+    Encoder(::tyloi::weights::Cache& weights, GridVisionConfig config, ::tyloi::Tensor patch_weight,
+            ::tyloi::Tensor patch_bias, ::tyloi::Tensor position_weight, std::vector<Layer> blocks);
 
     ::tyloi::weights::Cache& weights_;
     GridVisionConfig config_;
@@ -125,25 +130,25 @@ class Encoder {
 class Vision {
   public:
     static Vision load(const weights::Loader& weights, const ModelGraphComponent& component,
-        const GridVisionConfig& vision, int64_t image_token_id, int64_t video_token_id, bool resident);
+                       const GridVisionConfig& vision, int64_t image_token_id, int64_t video_token_id, bool resident);
 
     bool supports_video(::tyloi::Device device) const noexcept {
         const auto& c = encoder_.config();
-        return device.is_cuda() && c.in_channels == 3 && c.patch_size == 16 &&
-               c.temporal_patch_size == 2 && c.spatial_merge_size == 2;
+        return device.is_cuda() && c.in_channels == 3 && c.patch_size == 16 && c.temporal_patch_size == 2 &&
+               c.spatial_merge_size == 2;
     }
 
     static Vision load_qwen4(const weights::Loader& weights, const ModelSource& source,
-        const ModelGraphComponent& component, int64_t hidden, int64_t vocab, bool resident);
+                             const ModelGraphComponent& component, int64_t hidden, int64_t vocab, bool resident);
 
     StepSequence<Prepared> prepare(const CausalModel& language, cache::Media& images, Device target,
-        const std::vector<int64_t>& token_ids, const MfqMultimodalInput& media) const;
+                                   const std::vector<int64_t>& token_ids, const MfqMultimodalInput& media) const;
 
   private:
     StepSequence<Tensor> encode(std::span<const float> pixels, GridShape grid, Device target) const;
     Tensor project(const Tensor& patches, Device target) const;
     Vision(weights::Cache& weights, Encoder encoder, Norm merger_norm, weights::BiasWeight merger_up,
-        weights::BiasWeight merger_down, int64_t image_token_id, int64_t video_token_id);
+           weights::BiasWeight merger_down, int64_t image_token_id, int64_t video_token_id);
 
     ::tyloi::weights::Cache& weights_;
     Encoder encoder_;

@@ -26,23 +26,15 @@ class MoeCachedSource;
 struct MixedMoeRuntime;
 struct MoeRoutePlan;
 
-mfq_tensor_backend::Tensor moe_tensor_to_device(
-    ModelParallelCollectiveRuntime& collectives,
-    mfq_tensor_backend::Tensor value,
-    int device);
-const MoeRoutePlan& moe_route_to_device(
-    ModelParallelCollectiveRuntime& collectives,
-    const MoeRoutePlan& route,
-    int device);
-mfq_tensor_backend::Tensor reduce_model_parallel_outputs(
-    CudaExecutionContext& execution,
-    std::vector<mfq_tensor_backend::Tensor> outputs);
-int select_nint_prefill_route_tile(
-    const MoeRoutePlan& route, int tokens, int routes, int experts);
-const mfq_tensor_backend::Tensor& nint_route_tile_bounds(
-    const MoeRoutePlan& route, int tile_m);
-const mfq_tensor_backend::Tensor& nint_route_tile_experts(
-    const MoeRoutePlan& route, int tile_m);
+mfq_tensor_backend::Tensor moe_tensor_to_device(ModelParallelCollectiveRuntime& collectives,
+                                                mfq_tensor_backend::Tensor value, int device);
+const MoeRoutePlan& moe_route_to_device(ModelParallelCollectiveRuntime& collectives, const MoeRoutePlan& route,
+                                        int device);
+mfq_tensor_backend::Tensor reduce_model_parallel_outputs(CudaExecutionContext& execution,
+                                                         std::vector<mfq_tensor_backend::Tensor> outputs);
+int select_nint_prefill_route_tile(const MoeRoutePlan& route, int tokens, int routes, int experts);
+const mfq_tensor_backend::Tensor& nint_route_tile_bounds(const MoeRoutePlan& route, int tile_m);
+const mfq_tensor_backend::Tensor& nint_route_tile_experts(const MoeRoutePlan& route, int tile_m);
 
 struct MfePoolWeight {
     NintWeight weight;
@@ -56,14 +48,13 @@ struct MoeActivationKey {
     int gs = 0;
     int device = 0;
 
-    bool operator==(const MoeActivationKey & other) const {
-        return input_rows == other.input_rows && groups == other.groups &&
-               gs == other.gs && device == other.device;
+    bool operator==(const MoeActivationKey& other) const {
+        return input_rows == other.input_rows && groups == other.groups && gs == other.gs && device == other.device;
     }
 };
 
 struct MoeActivationKeyHash {
-    size_t operator()(const MoeActivationKey & key) const {
+    size_t operator()(const MoeActivationKey& key) const {
         size_t value = (size_t)key.input_rows;
         value = value * 1315423911u + (size_t)key.groups;
         value = value * 1315423911u + (size_t)key.gs;
@@ -74,9 +65,11 @@ struct MoeActivationKeyHash {
 struct MoeActivationWorkspace {
     static constexpr int stable_row_limit = 2048;
     static int capacity_rows(int rows, bool stable) {
-        if (!stable) return ((rows + 255) / 256) * 256;
+        if (!stable)
+            return ((rows + 255) / 256) * 256;
         int capacity = 1;
-        while (capacity < rows) capacity *= 2;
+        while (capacity < rows)
+            capacity *= 2;
         return capacity;
     }
     mfq_tensor_backend::Tensor qx;
@@ -89,10 +82,9 @@ struct MoeActivationGeometry {
     int transform_block = 0;
     uint64_t transform_seed = 0;
 
-    bool operator==(const MoeActivationGeometry & other) const {
-        return groups == other.groups && gs == other.gs &&
-            transform_block == other.transform_block &&
-            transform_seed == other.transform_seed;
+    bool operator==(const MoeActivationGeometry& other) const {
+        return groups == other.groups && gs == other.gs && transform_block == other.transform_block &&
+               transform_seed == other.transform_seed;
     }
 };
 
@@ -113,10 +105,7 @@ struct MoeRoutePlan {
     int wide_tile_m = 8;
     bool map_ready = false;
     uint64_t generation = 0;
-    mutable std::shared_ptr<std::vector<int32_t>>
-        host_unique_experts;
-    mutable std::shared_ptr<std::unordered_map<
-        int, std::shared_ptr<MoeRoutePlan>>> device_replicas =
-            std::make_shared<std::unordered_map<
-                int, std::shared_ptr<MoeRoutePlan>>>();
+    mutable std::shared_ptr<std::vector<int32_t>> host_unique_experts;
+    mutable std::shared_ptr<std::unordered_map<int, std::shared_ptr<MoeRoutePlan>>> device_replicas =
+        std::make_shared<std::unordered_map<int, std::shared_ptr<MoeRoutePlan>>>();
 };

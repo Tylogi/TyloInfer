@@ -9,7 +9,8 @@ struct DecodeRate {
     double seconds = 0, current = 0, peak = 0;
     void sample(std::size_t next_tokens, double next_seconds) {
         const auto elapsed = next_seconds - seconds;
-        if (elapsed < 0.25 || next_tokens < tokens) return;
+        if (elapsed < 0.25 || next_tokens < tokens)
+            return;
         current = double(next_tokens - tokens) / elapsed;
         peak = std::max(peak, current);
         tokens = next_tokens;
@@ -25,9 +26,9 @@ struct RequestActivity {
 };
 
 // Read only at scheduler snapshot boundaries, never from a device or transport callback.
-inline RequestActivity request_activity(const std::string& id, std::size_t prompt,
-        const InferenceResult& result, const InferenceMetrics& metrics, DecodeRate& rate,
-        bool finished, Clock::time_point now = Clock::now()) {
+inline RequestActivity request_activity(const std::string& id, std::size_t prompt, const InferenceResult& result,
+                                        const InferenceMetrics& metrics, DecodeRate& rate, bool finished,
+                                        Clock::time_point now = Clock::now()) {
     RequestActivity value;
     value.id = id;
     value.phase = finished ? "completed" : metrics.saw_token ? "generating" : "prefilling";
@@ -50,4 +51,4 @@ inline RequestActivity request_activity(const std::string& id, std::size_t promp
     }
     return value;
 }
-}
+} // namespace tyloi::engine

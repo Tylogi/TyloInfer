@@ -43,4 +43,4 @@ void qkv_gate_decode(const Args&, cudaStream_t);
 void qkv_prefill(const Args&, cudaStream_t);
 /** Run short packed QKV and gate prefill and write a new state. */
 void qkv_gate_short(const Args&, cudaStream_t);
-}
+} // namespace tyloi::cuda::ssm_conv_raw

@@ -11,15 +11,12 @@
 #include <memory>
 #include <vector>
 
-std::vector<MfqCudaStream> make_cuda_graph_compute_streams(
-    const MfqCudaStream& primary_stream,
-    const ParallelConfig& parallel);
-std::vector<MfqCudaStream> cuda_graph_participant_streams(
-    const std::vector<MfqCudaStream>& compute_streams,
-    const ModelParallelCollectiveRuntime& collectives);
+std::vector<MfqCudaStream> make_cuda_graph_compute_streams(const MfqCudaStream& primary_stream,
+                                                           const ParallelConfig& parallel);
+std::vector<MfqCudaStream> cuda_graph_participant_streams(const std::vector<MfqCudaStream>& compute_streams,
+                                                          const ModelParallelCollectiveRuntime& collectives);
 std::vector<std::unique_ptr<MfqCudaStreamGuard>>
-activate_cuda_graph_compute_streams(
-    const std::vector<MfqCudaStream>& compute_streams);
+activate_cuda_graph_compute_streams(const std::vector<MfqCudaStream>& compute_streams);
 
 struct DecodeGraphCache {
     decltype(mfq_get_stream_from_pool(false)) stream;
@@ -48,29 +45,20 @@ struct DecodeGraphCache {
 
     explicit DecodeGraphCache(int64_t context_capacity);
     void ensure_compute_streams(const ParallelConfig& parallel);
-    std::vector<MfqCudaStream> graph_participant_streams(
-        const ModelParallelCollectiveRuntime& collectives) const;
-    bool matches(int64_t candidate_len, const MfqSamplingParams& sampling,
-                 bool candidate_greedy) const;
+    std::vector<MfqCudaStream> graph_participant_streams(const ModelParallelCollectiveRuntime& collectives) const;
+    bool matches(int64_t candidate_len, const MfqSamplingParams& sampling, bool candidate_greedy) const;
     void ensure_storage(int64_t vocab_size);
     void invalidate();
-    void set_key(int64_t candidate_len, const MfqSamplingParams& sampling,
-                 bool candidate_greedy);
+    void set_key(int64_t candidate_len, const MfqSamplingParams& sampling, bool candidate_greedy);
 
     template <typename Model, typename Sample, typename Commit>
-    bool ensure_captured(
-        Model& model,
-        int64_t candidate_len,
-        const MfqSamplingParams& sampling,
-        bool candidate_greedy,
-        Sample&& sample,
-        Commit&& commit);
+    bool ensure_captured(Model& model, int64_t candidate_len, const MfqSamplingParams& sampling, bool candidate_greedy,
+                         Sample&& sample, Commit&& commit);
 };
 
 template <typename Model, typename Warmup>
-void prepare_decode_graph_memory(Model& model, MfqCudaGraph& graph,
-        Warmup&& warmup,
-        const std::vector<MfqCudaStream>& participant_streams = {}) {
+void prepare_decode_graph_memory(Model& model, MfqCudaGraph& graph, Warmup&& warmup,
+                                 const std::vector<MfqCudaStream>& participant_streams = {}) {
     using Tensor = mfq_tensor_backend::Tensor;
     struct SavedRecurrentState {
         Tensor* target;
@@ -89,19 +77,17 @@ void prepare_decode_graph_memory(Model& model, MfqCudaGraph& graph,
     auto restore = [&]() {
         for (const auto& state : saved) {
             TYLOINFER_RUNTIME_CHECK(state.target->data_ptr() == state.address,
-                "decode warmup changed recurrent storage addresses");
+                                    "decode warmup changed recurrent storage addresses");
             state.target->copy_(state.value);
         }
         TYLOINFER_RUNTIME_CHECK(model.cache_pos == saved_position, "static decode warmup changed cache position");
         if (participant_streams.empty()) {
-            TYLOINFER_CUDA_CHECK(hipStreamSynchronize(
-                mfq_get_current_cuda_stream().stream()));
+            TYLOINFER_CUDA_CHECK(hipStreamSynchronize(mfq_get_current_cuda_stream().stream()));
             return;
         }
         for (const auto& participant : participant_streams) {
             MfqCudaGuard guard(participant.device_index());
-            TYLOINFER_CUDA_CHECK(hipStreamSynchronize(
-                participant.stream()));
+            TYLOINFER_CUDA_CHECK(hipStreamSynchronize(participant.stream()));
         }
     };
     mfq_prepare_cuda_graph_memory(graph, participant_streams);
@@ -123,26 +109,19 @@ void prepare_decode_graph_memory(Model& model, MfqCudaGraph& graph,
 }
 
 template <typename Model, typename Sample, typename Commit>
-bool DecodeGraphCache::ensure_captured(
-        Model& model,
-        int64_t candidate_len,
-        const MfqSamplingParams& sampling,
-        bool candidate_greedy,
-        Sample&& sample,
-        Commit&& commit) {
+bool DecodeGraphCache::ensure_captured(Model& model, int64_t candidate_len, const MfqSamplingParams& sampling,
+                                       bool candidate_greedy, Sample&& sample, Commit&& commit) {
     if (matches(candidate_len, sampling, candidate_greedy)) {
         ++reuses;
         return true;
     }
 
     invalidate();
-    DecodeGraphBranchScope branch_scope(
-        model.execution->decode_graph_serial_branches);
+    DecodeGraphBranchScope branch_scope(model.execution->decode_graph_serial_branches);
     graph = std::make_unique<MfqCudaGraph>();
     try {
-        prepare_decode_graph_memory(
-            model, *graph, sample, graph_participant_streams(
-                model.execution->model_parallel_collectives));
+        prepare_decode_graph_memory(model, *graph, sample,
+                                    graph_participant_streams(model.execution->model_parallel_collectives));
         graph->capture_begin();
         static_next = sample();
         commit(static_next);

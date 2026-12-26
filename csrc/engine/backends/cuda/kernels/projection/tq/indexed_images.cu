@@ -14,15 +14,23 @@ __device__ TrellisProjectionView image_view(const std::uint8_t* base, int column
     const auto scale_bytes = column_scaled ? std::uint64_t(stored) * 2 : (std::uint64_t(rows) * groups + 1) / 2;
     const auto words = (scales + scale_bytes + 3) & ~std::uint64_t{3};
     return {reinterpret_cast<const std::uint32_t*>(base + words),
-        reinterpret_cast<const std::uint64_t*>(base + 64), base + scales, base + words + packed_bytes,
-        nullptr, int(rows), int(stored), columns, column_scaled ? 0 : __ffs(gs) - 1, int(column_scaled)};
+            reinterpret_cast<const std::uint64_t*>(base + 64),
+            base + scales,
+            base + words + packed_bytes,
+            nullptr,
+            int(rows),
+            int(stored),
+            columns,
+            column_scaled ? 0 : __ffs(gs) - 1,
+            int(column_scaled)};
 }
 
 __global__ void prepare_image_jobs(const std::uint64_t* addresses, const std::int64_t* ids,
-        const tyloi::cuda::RouteGroup* groups, TrellisIndexedProjectionJob* jobs,
-        int slots, int routes, int experts, int input, int output, bool routed_input) {
+                                   const tyloi::cuda::RouteGroup* groups, TrellisIndexedProjectionJob* jobs, int slots,
+                                   int routes, int experts, int input, int output, bool routed_input) {
     const auto index = std::uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (index >= std::uint64_t(slots)) return;
+    if (index >= std::uint64_t(slots))
+        return;
     TrellisIndexedProjectionJob job{};
     const bool active = !groups || index < std::uint64_t(groups[0].count);
     if (active) {
@@ -42,13 +50,15 @@ __global__ void prepare_image_jobs(const std::uint64_t* addresses, const std::in
     }
     jobs[index] = job;
 }
-}
+} // namespace
 
 extern "C" int mfq_tq_prepare_image_indexed(const std::uint64_t* addresses, const std::int64_t* ids,
-        const tyloi::cuda::RouteGroup* groups, TrellisIndexedProjectionJob* jobs,
-        int slots, int routes, int experts, int input, int output, bool routed_input, cudaStream_t stream) {
-    if (!addresses || !ids || !jobs || slots < 1 || routes < 1 || slots % routes ||
-            experts < 1 || input < 1 || output < 1) return -1;
+                                            const tyloi::cuda::RouteGroup* groups, TrellisIndexedProjectionJob* jobs,
+                                            int slots, int routes, int experts, int input, int output,
+                                            bool routed_input, cudaStream_t stream) {
+    if (!addresses || !ids || !jobs || slots < 1 || routes < 1 || slots % routes || experts < 1 || input < 1 ||
+        output < 1)
+        return -1;
     prepare_image_jobs<<<(std::uint64_t(slots) + 127) / 128, 128, 0, stream>>>(
         addresses, ids, groups, jobs, slots, routes, experts, input, output, routed_input);
     return int(cudaGetLastError());

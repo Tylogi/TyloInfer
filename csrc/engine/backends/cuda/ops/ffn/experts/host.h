@@ -10,7 +10,9 @@
 #include <optional>
 #include <span>
 
-namespace tyloi::ops { enum class MlpActivation; }
+namespace tyloi::ops {
+enum class MlpActivation;
+}
 
 namespace tyloi::cuda {
 enum class SwiGluExpression;
@@ -32,7 +34,7 @@ struct HostExpertActivation {
 // remain with RoutedExpertCache and RoutedGraphStage; this owner only holds
 // selected leases, arithmetic scratch and joined ExpertPool work.
 class HostExpertMath : public RoutedHostWork {
-public:
+  public:
     struct Plan {
         std::array<Tensor, 3> weights;
         std::array<HostExpertProjection, 3> projections;
@@ -44,14 +46,14 @@ public:
         std::size_t workspace_bytes(std::size_t rows, std::size_t routes) const;
     };
 
-    static std::optional<Plan> plan(std::span<const Tensor> projections,
-        ScalarType input, HostExpertActivation activation);
-    static void graph_requirements(std::span<const Tensor> projections, Device device,
-        std::int64_t rows, std::int64_t routes, std::size_t tiles, bool overlap,
-        HostExpertActivation activation, RoutedGraphRequirements& result);
+    static std::optional<Plan> plan(std::span<const Tensor> projections, ScalarType input,
+                                    HostExpertActivation activation);
+    static void graph_requirements(std::span<const Tensor> projections, Device device, std::int64_t rows,
+                                   std::int64_t routes, std::size_t tiles, bool overlap,
+                                   HostExpertActivation activation, RoutedGraphRequirements& result);
     static void attach(RoutedGraphStage&, DecodeWindow&, const DenseTensor&, HostExpertActivation);
     static void publish_routes(RoutedGraphStage&, const DenseTensor& ids, const DenseTensor* input,
-        const std::function<void()>& publish_indexed = {});
+                               const std::function<void()>& publish_indexed = {});
     static const RoutedHostBuffers* join(const RoutedGraphStage&, cudaStream_t);
     static void merge(const RoutedGraphStage&, DenseTensor& pairs);
 
@@ -60,15 +62,14 @@ public:
     HostExpertMath(const HostExpertMath&) = delete;
     HostExpertMath& operator=(const HostExpertMath&) = delete;
 
-    std::size_t select(std::span<const std::int64_t> ids,
-        std::vector<std::int64_t>& missing, std::size_t quota,
-        std::vector<std::vector<std::int64_t>>* slots = nullptr) override;
+    std::size_t select(std::span<const std::int64_t> ids, std::vector<std::int64_t>& missing, std::size_t quota,
+                       std::vector<std::vector<std::int64_t>>* slots = nullptr) override;
     void prepare_workspace() override;
     void run() override;
     DenseTensor prepare_input_export(const DenseTensor&) const override;
     void merge_pairs(DenseTensor&) const override;
 
-private:
+  private:
     struct Impl;
     std::unique_ptr<Impl> data_;
 };

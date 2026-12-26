@@ -15,12 +15,10 @@
 
 namespace tyloi::models::common {
 
-template<class Config>
-struct Qwen4Config {
+template <class Config> struct Qwen4Config {
     int64_t vocab, hidden, layers, maximum, heads, kv_heads, width, rotary, interval, streams, rank;
     int64_t key_heads, value_heads, linear_width, kernel, experts, topk, moe_width, shared_width;
-    int64_t index_heads, index_width, pool, budget, ple_kernel, ngram, ngram_heads, shards,
-        predictor_layers, eos;
+    int64_t index_heads, index_width, pool, budget, ple_kernel, ngram, ngram_heads, shards, predictor_layers, eos;
     double eps, rope_base;
     double norm_weight_offset = 1.0;
     bool interleaved, normalize_routes, silu_gate, tied_embeddings, dedicated_predictor_embeddings;
@@ -31,16 +29,17 @@ struct Qwen4Config {
         return !predictor && layer_types.at(layer) == "linear_attention";
     }
     bool position_embedding_layer(int64_t layer, bool predictor = false) const {
-        return !predictor &&
-               std::find(ple_layers.begin(), ple_layers.end(), layer + 1) != ple_layers.end();
+        return !predictor && std::find(ple_layers.begin(), ple_layers.end(), layer + 1) != ple_layers.end();
     }
-    tyloi::ops::MoeRouting routing() const { return {tyloi::ops::RouterActivation::softmax, normalize_routes, false, 1.0}; }
+    tyloi::ops::MoeRouting routing() const {
+        return {tyloi::ops::RouterActivation::softmax, normalize_routes, false, 1.0};
+    }
 
     static Config parse(const nlohmann::json& outer) {
         const auto& text = outer.contains("text_config") ? outer.at("text_config") : outer;
         const bool dense = Config::validate_family(outer.value("model_type", std::string{}), text);
-        const auto positive = [&](const char *key) {
-            const auto &v = text.at(key);
+        const auto positive = [&](const char* key) {
+            const auto& v = text.at(key);
             if (!v.is_number_integer() || v.get<int64_t>() <= 0)
                 throw std::runtime_error(std::string("invalid Qwen4 positive integer: ") + key);
             return v.get<int64_t>();
@@ -60,21 +59,19 @@ struct Qwen4Config {
             throw std::runtime_error("Qwen4 residual stream width overflows");
         c.layer_types = text.at("layer_types").get<std::vector<std::string>>();
         for (auto& type : c.layer_types)
-            if (type == "indexed_attention") type = "full_attention";
+            if (type == "indexed_attention")
+                type = "full_attention";
         if (c.layer_types.size() != static_cast<std::size_t>(c.layers))
             throw std::runtime_error("Qwen4 layer schedule must describe every layer");
         for (int64_t i = 0; i < c.layers; ++i)
-            if (c.layer_types[i] !=
-                ((i + 1) % c.interval == 0 ? "full_attention" : "linear_attention"))
+            if (c.layer_types[i] != ((i + 1) % c.interval == 0 ? "full_attention" : "linear_attention"))
                 throw std::runtime_error("Qwen4 attention schedule disagrees with interval");
         auto rope = text.value("rope_parameters", nlohmann::json::object());
-        auto partial =
-            text.value("partial_rotary_factor", rope.value("partial_rotary_factor", 1.0));
+        auto partial = text.value("partial_rotary_factor", rope.value("partial_rotary_factor", 1.0));
         if (!std::isfinite(partial) || partial <= 0 || partial > 1)
             throw std::runtime_error("invalid Qwen4 rotary fraction");
         auto rotation = c.width * partial, lower = std::floor(rotation);
-        c.rotary = int64_t(lower) +
-                   (rotation - lower > .5 || (rotation - lower == .5 && int64_t(lower) % 2));
+        c.rotary = int64_t(lower) + (rotation - lower > .5 || (rotation - lower == .5 && int64_t(lower) % 2));
         c.sections = rope.value("mrope_section", std::vector<int64_t>{});
         c.rope_base = rope.value("rope_theta", 1e7);
         c.interleaved = rope.value("mrope_interleaved", false);
@@ -86,8 +83,7 @@ struct Qwen4Config {
         }
         if (c.rotary <= 0 || c.rotary % 2 ||
             (!c.sections.empty() && (c.sections.size() != 3 || section_sum * 2 != c.rotary)) ||
-            (c.interleaved && c.sections.empty()) || !std::isfinite(c.rope_base) ||
-            c.rope_base <= 0)
+            (c.interleaved && c.sections.empty()) || !std::isfinite(c.rope_base) || c.rope_base <= 0)
             throw std::runtime_error("Qwen4 rotary geometry mismatch");
         c.key_heads = positive("linear_num_key_heads");
         c.linear_tiled_heads = text.value("linear_tiled_heads", false);
@@ -116,10 +112,9 @@ struct Qwen4Config {
         positive("ngram_vocab_size_base");
         if (c.heads % c.kv_heads || c.value_heads % c.key_heads ||
             c.linear_width != positive("linear_value_head_dim") || c.kernel < 2 || (!dense && c.streams < 2) ||
-            positive("ple_embed_dim") != c.hidden || c.ngram < 2 ||
-            c.hidden % ((c.ngram - 1) * c.ngram_heads) || positive("indexer_kv_heads") != 1 ||
-            c.budget % c.pool || c.topk > std::min<int64_t>(16, c.experts) || c.experts > 4096 ||
-            c.index_width < c.rotary)
+            positive("ple_embed_dim") != c.hidden || c.ngram < 2 || c.hidden % ((c.ngram - 1) * c.ngram_heads) ||
+            positive("indexer_kv_heads") != 1 || c.budget % c.pool || c.topk > std::min<int64_t>(16, c.experts) ||
+            c.experts > 4096 || c.index_width < c.rotary)
             throw std::runtime_error("Qwen4 attention/GR/PLE/routing geometry mismatch");
         c.ple_layers = text.value("ple_layer_ids", std::vector<int64_t>{});
         for (auto i : c.ple_layers)
@@ -128,8 +123,7 @@ struct Qwen4Config {
         auto gate = text.value("output_gate_type", std::string{});
         if (gate.empty())
             gate = text.value("hidden_act", std::string("silu"));
-        if ((gate != "silu" && gate != "sigmoid") ||
-            text.value("hidden_act", std::string("silu")) != "silu" ||
+        if ((gate != "silu" && gate != "sigmoid") || text.value("hidden_act", std::string("silu")) != "silu" ||
             text.value("attention_bias", false))
             throw std::runtime_error("unsupported Qwen4 activation/attention semantics");
         c.silu_gate = gate == "silu";
@@ -149,9 +143,7 @@ struct Qwen4Config {
         auto eos = text.value("eos_token_id", outer.value("eos_token_id", nlohmann::json(nullptr)));
         if (!c.ple_layers.empty() && (eos.is_null() || (eos.is_array() && eos.empty())))
             throw std::runtime_error("Qwen4 PLE requires the configured EOS token ID");
-        c.eos = eos.is_array()  ? (eos.empty() ? 0 : eos.at(0).get<int64_t>())
-                : eos.is_null() ? 0
-                                : eos.get<int64_t>();
+        c.eos = eos.is_array() ? (eos.empty() ? 0 : eos.at(0).get<int64_t>()) : eos.is_null() ? 0 : eos.get<int64_t>();
         return c;
     }
 };

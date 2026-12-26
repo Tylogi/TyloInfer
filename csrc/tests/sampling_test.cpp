@@ -7,7 +7,8 @@
 namespace {
 
 void require(bool ok, const char* message) {
-    if (!ok) throw std::runtime_error(message);
+    if (!ok)
+        throw std::runtime_error(message);
 }
 
 } // namespace
@@ -19,8 +20,8 @@ int main() {
     stochastic.seed = 42;
     Sampler first(stochastic, cpu), second(stochastic, cpu);
     require(!first.greedy() && !first.has_penalties(), "ordinary sampler selected an unexpected policy");
-    require(first.next_uniform_float() == second.next_uniform_float() &&
-            first.next_uniform() == second.next_uniform(), "equal seeds produced different draws");
+    require(first.next_uniform_float() == second.next_uniform_float() && first.next_uniform() == second.next_uniform(),
+            "equal seeds produced different draws");
     first.reset_seed(42);
     second.reset_seed(42);
     first.discard_random(1);

@@ -13,20 +13,26 @@
 #include <unordered_map>
 #include <utility>
 
-namespace tyloi { struct Workspace; }
-namespace tyloi::state { class Sessions; }
-namespace tyloi::weights { class Loan; class Memory; }
+namespace tyloi {
+struct Workspace;
+}
+namespace tyloi::state {
+class Sessions;
+}
+namespace tyloi::weights {
+class Loan;
+class Memory;
+} // namespace tyloi::weights
 namespace tyloi::engine {
 struct SessionCommand;
 struct SessionResult;
 
 class Budget {
-public:
-    static KvPlacement place_kv(const KvOptions& options, const KvDemand& demand,
-                                std::size_t available, ::tyloi::weights::Cache& cache);
-    Budget(::tyloi::Executor& executor,
-        ::tyloi::weights::Memory& weight_memory, ::tyloi::weights::Cache& weights,
-        state::Sessions& cache, Device primary);
+  public:
+    static KvPlacement place_kv(const KvOptions& options, const KvDemand& demand, std::size_t available,
+                                ::tyloi::weights::Cache& cache);
+    Budget(::tyloi::Executor& executor, ::tyloi::weights::Memory& weight_memory, ::tyloi::weights::Cache& weights,
+           state::Sessions& cache, Device primary);
     ~Budget();
     Budget(const Budget&) = delete;
     Budget& operator=(const Budget&) = delete;
@@ -42,12 +48,12 @@ public:
     void restore_dense(Device device, std::span<const std::pair<Device, std::size_t>> growth);
 
     class Change {
-    public:
+      public:
         Change(const Change&) = delete;
         Change& operator=(const Change&) = delete;
         engine::SessionResult apply();
 
-    private:
+      private:
         friend class Budget;
         Change(Budget&, const engine::SessionCommand&);
         Budget& budget_;
@@ -75,13 +81,13 @@ public:
     void share_ram(const void* worker, std::size_t bytes);
     void reserve(std::span<const std::pair<Device, std::size_t>> growth, bool prefill = false);
     void reserve_graph(std::span<const std::pair<Device, std::size_t>> growth, bool measured = false,
-        std::span<const std::pair<Device, std::size_t>> pinned_growth = {});
+                       std::span<const std::pair<Device, std::size_t>> pinned_growth = {});
     bool place_graph_snapshots(std::span<const std::pair<Device, std::size_t>> growth);
     void workspace(Device device, std::size_t bytes);
     void borrow_dense_workspace(Device device, std::size_t bytes,
-        const std::filesystem::path& paused_spill_directory = {});
+                                const std::filesystem::path& paused_spill_directory = {});
     std::int64_t tiled_workspace(Device device, weights::Loan& loan, const Workspace& request,
-        bool allow_dense_loan = true);
+                                 bool allow_dense_loan = true);
     struct BatchWorkspace {
         std::size_t bytes = 0;
         std::size_t ordinary_bytes = 0;
@@ -89,18 +95,18 @@ public:
     };
     std::size_t batch_prefill_floor(std::size_t state_growth, bool allow_borrow) const;
     PrefillChunk batch(Device device, std::size_t row_bytes, PrefillChunk chunk,
-        const std::function<PrefillWorkspaceBytes(std::int64_t)>& demand, bool allow_borrow,
-        BatchWorkspace* admitted_workspace = nullptr);
+                       const std::function<PrefillWorkspaceBytes(std::int64_t)>& demand, bool allow_borrow,
+                       BatchWorkspace* admitted_workspace = nullptr);
     void open_batch_workspace(Device device, const BatchWorkspace&, weights::Loan&);
     void request(Device device, bool retire_decode);
     bool retained_prefill(std::size_t tokens, bool resumed) const;
-    std::int64_t prefill(std::size_t tokens, std::int64_t limit,
-        std::size_t row_bytes, bool resumed, bool automatic, bool allow_borrow = false);
-    std::int64_t chunk(Device device, std::size_t tokens, std::int64_t limit,
-        std::size_t row_bytes, bool resumed, bool automatic, bool allow_borrow = false);
+    std::int64_t prefill(std::size_t tokens, std::int64_t limit, std::size_t row_bytes, bool resumed, bool automatic,
+                         bool allow_borrow = false);
+    std::int64_t chunk(Device device, std::size_t tokens, std::int64_t limit, std::size_t row_bytes, bool resumed,
+                       bool automatic, bool allow_borrow = false);
     bool snapshot(Device device, std::size_t bytes, std::size_t peak);
 
-private:
+  private:
     void reserve_growth(std::span<const std::pair<Device, std::size_t>> growth, bool prefill, bool measured);
     ::tyloi::Executor::Memory memory(Device device) const;
     std::size_t trim_prefix(std::size_t bytes, Device device);

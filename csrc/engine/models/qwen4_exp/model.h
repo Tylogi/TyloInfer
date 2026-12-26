@@ -6,7 +6,7 @@
 namespace tyloi::models::qwen4_exp {
 
 using common::NgramEmbedding;
-using common::PleWeights;
 using common::Ple;
+using common::PleWeights;
 
 } // namespace tyloi::models::qwen4_exp

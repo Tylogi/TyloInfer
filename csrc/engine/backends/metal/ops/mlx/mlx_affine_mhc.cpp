@@ -46,9 +46,10 @@ inline float affine_dot(W weight, S scales, B biases, X input, uint row, uint la
 
 const fast::CustomKernelFunction& down_kernel() {
     static const CompileOptions options(static_cast<int>(MathMode::Fast));
-    static const auto kernel = fast::metal_kernel("tinfer_affine_hc_down_gate",
-        {"input", "down", "down_scales", "down_biases", "injection", "inject_scales", "inject_biases"},
-        {"parts"}, R"METAL(
+    static const auto kernel = fast::metal_kernel(
+        "tinfer_affine_hc_down_gate",
+        {"input", "down", "down_scales", "down_biases", "injection", "inject_scales", "inject_biases"}, {"parts"},
+        R"METAL(
         const uint lane = thread_index_in_simdgroup;
         const uint row = threadgroup_position_in_grid.x * 4u + simdgroup_index_in_threadgroup;
         const uint split = threadgroup_position_in_grid.y, token = threadgroup_position_in_grid.z;
@@ -63,14 +64,15 @@ const fast::CustomKernelFunction& down_kernel() {
                 input + token * WIDTH, index, lane, begin, end);
             if (lane == 0u) parts[(token * SPLITS + split) * (LOW + HC) + row] = value;
         }
-        )METAL", kDot, true, false, options);
+        )METAL",
+        kDot, true, false, options);
     return kernel;
 }
 
 const fast::CustomKernelFunction& mix_kernel() {
     static const CompileOptions options(static_cast<int>(MathMode::Fast));
-    static const auto kernel = fast::metal_kernel("tinfer_affine_hc_up_mix",
-        {"parts", "up", "scales", "biases", "normalized"}, {"output", "injection"}, R"METAL(
+    static const auto kernel = fast::metal_kernel(
+        "tinfer_affine_hc_up_mix", {"parts", "up", "scales", "biases", "normalized"}, {"output", "injection"}, R"METAL(
         const uint lane = thread_index_in_simdgroup;
         const uint row = threadgroup_position_in_grid.x * 16u
             + simdgroup_index_in_threadgroup * 4u + lane / 8u;
@@ -108,41 +110,64 @@ const fast::CustomKernelFunction& mix_kernel() {
             }
         }
         if ((lane & 7u) == 0u) output[token * HIDDEN + row] = T(sum / float(HC));
-        )METAL", kDot, true, false, options);
+        )METAL",
+        kDot, true, false, options);
     return kernel;
 }
-}
+} // namespace
 
-std::optional<std::vector<array>> MlxAffineWeight::gated_residual(const array& normalized,
-    const MlxAffineWeight& up, const MlxAffineWeight* injection, int streams) const {
+std::optional<std::vector<array>> MlxAffineWeight::gated_residual(const array& normalized, const MlxAffineWeight& up,
+                                                                  const MlxAffineWeight* injection, int streams) const {
     const auto dtype = normalized.dtype();
     if (values_.dim() != 2 || up.values_.dim() != 2 || normalized.ndim() < 2 ||
         (dtype != float16 && dtype != bfloat16) || dtype != activation_dtype() || dtype != up.activation_dtype() ||
         streams < 2 || streams > 8 || width_ % streams || normalized.shape(-1) != width_ ||
         up.input_size() != output_size() || up.output_size() != width_ || output_size() > 1024 ||
         (injection && (injection->values_.dim() != 2 || injection->width_ != width_ ||
-            injection->output_size() != streams || injection->activation_dtype() != dtype))) return std::nullopt;
+                       injection->output_size() != streams || injection->activation_dtype() != dtype)))
+        return std::nullopt;
     const int rows = int(normalized.size() / width_);
-    if (rows < 1 || rows > 6) return std::nullopt;
+    if (rows < 1 || rows > 6)
+        return std::nullopt;
     const auto& inject = injection ? *injection : *this;
-    const int splits = rows == 1 && width_ >= 4096 &&
-        width_ / streams % group_size_ == 0 && width_ / streams % inject.group_size_ == 0 ? streams : 1;
+    const int splits =
+        rows == 1 && width_ >= 4096 && width_ / streams % group_size_ == 0 && width_ / streams % inject.group_size_ == 0
+            ? streams
+            : 1;
     auto source = reshape(normalized, {rows, width_});
-    auto first = down_kernel()({source, tyloi::metal::as_array(values_), tyloi::metal::as_array(scales_), tyloi::metal::as_array(biases_),
-        tyloi::metal::as_array(inject.values_), tyloi::metal::as_array(inject.scales_), tyloi::metal::as_array(inject.biases_)},
-        {{rows, splits, output_size() + streams}}, {float32},
-        {((output_size() + (injection ? streams : 0) + 3) / 4) * 128, splits, rows}, {128, 1, 1},
-        {{"T", dtype}, {"WIDTH", width_}, {"LOW", output_size()}, {"HC", streams},
-         {"DQ", bits_}, {"DGS", group_size_}, {"IQ", inject.bits_}, {"IGS", inject.group_size_},
-         {"HAS_INJECT", int(injection != nullptr)}, {"SPLITS", splits}}, std::nullopt, false, {});
-    auto shape = normalized.shape(); shape.back() /= streams;
-    auto gate_shape = normalized.shape(); gate_shape.back() = streams;
-    auto mixed = mix_kernel()({first[0], tyloi::metal::as_array(up.values_), tyloi::metal::as_array(up.scales_),
-        tyloi::metal::as_array(up.biases_), source}, {shape, gate_shape}, {dtype, dtype},
-        {((width_ / streams + 15) / 16) * 128, rows, 1}, {128, 1, 1},
-        {{"T", dtype}, {"Q", up.bits_}, {"GS", up.group_size_}, {"LOW", output_size()},
-         {"HIDDEN", width_ / streams}, {"HC", streams}, {"SPLITS", splits},
-         {"HAS_INJECT", int(injection != nullptr)}}, std::nullopt, false, {});
+    auto first = down_kernel()({source, tyloi::metal::as_array(values_), tyloi::metal::as_array(scales_),
+                                tyloi::metal::as_array(biases_), tyloi::metal::as_array(inject.values_),
+                                tyloi::metal::as_array(inject.scales_), tyloi::metal::as_array(inject.biases_)},
+                               {{rows, splits, output_size() + streams}}, {float32},
+                               {((output_size() + (injection ? streams : 0) + 3) / 4) * 128, splits, rows}, {128, 1, 1},
+                               {{"T", dtype},
+                                {"WIDTH", width_},
+                                {"LOW", output_size()},
+                                {"HC", streams},
+                                {"DQ", bits_},
+                                {"DGS", group_size_},
+                                {"IQ", inject.bits_},
+                                {"IGS", inject.group_size_},
+                                {"HAS_INJECT", int(injection != nullptr)},
+                                {"SPLITS", splits}},
+                               std::nullopt, false, {});
+    auto shape = normalized.shape();
+    shape.back() /= streams;
+    auto gate_shape = normalized.shape();
+    gate_shape.back() = streams;
+    auto mixed =
+        mix_kernel()({first[0], tyloi::metal::as_array(up.values_), tyloi::metal::as_array(up.scales_),
+                      tyloi::metal::as_array(up.biases_), source},
+                     {shape, gate_shape}, {dtype, dtype}, {((width_ / streams + 15) / 16) * 128, rows, 1}, {128, 1, 1},
+                     {{"T", dtype},
+                      {"Q", up.bits_},
+                      {"GS", up.group_size_},
+                      {"LOW", output_size()},
+                      {"HIDDEN", width_ / streams},
+                      {"HC", streams},
+                      {"SPLITS", splits},
+                      {"HAS_INJECT", int(injection != nullptr)}},
+                     std::nullopt, false, {});
     std::vector<array> result{std::move(mixed[0])};
     if (injection) {
         result.push_back(std::move(mixed[1]));

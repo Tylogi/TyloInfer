@@ -5,13 +5,15 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::source { class Source; }
+namespace tyloi::source {
+class Source;
+}
 namespace tyloi::metal {
 class MfqContainer;
 class MlxAffineExpertCache final : public MlxPackedExpertCache {
-public:
+  public:
     class Plan {
-    public:
+      public:
         struct Impl;
         Plan(Plan&&) noexcept;
         Plan& operator=(Plan&&) noexcept;
@@ -20,22 +22,23 @@ public:
         Plan& operator=(const Plan&) = delete;
         std::size_t minimum() const noexcept;
         std::size_t capacity() const noexcept;
-    private:
+
+      private:
         explicit Plan(std::unique_ptr<Impl>);
         std::unique_ptr<Impl> impl_;
         friend class MlxAffineExpertCache;
     };
     static Plan plan(const tyloi::source::Source& source, const std::vector<std::string>& prefixes);
     MlxAffineExpertCache(Plan plan, std::size_t budget, int workers = 8);
-    MlxAffineExpertCache(const MfqContainer& model, const std::vector<std::string>& prefixes,
-        std::size_t budget, int workers = 8);
+    MlxAffineExpertCache(const MfqContainer& model, const std::vector<std::string>& prefixes, std::size_t budget,
+                         int workers = 8);
     MlxAffineExpertCache(const tyloi::source::Source& source, const std::vector<std::string>& prefixes,
-        std::size_t budget, int workers = 8);
-    mlx::core::array apply_ffn(std::size_t layer, const mlx::core::array& input,
-        const mlx::core::array& ids, const mlx::core::array& weights,
-        const mlx::core::array* parallel = nullptr, float swiglu_limit = 0.f) override;
-    mlx::core::array apply_unique_ffn(std::size_t layer, const mlx::core::array& input,
-        const mlx::core::array& ids, const mlx::core::array& weights, float swiglu_limit = 0.f) override;
+                         std::size_t budget, int workers = 8);
+    mlx::core::array apply_ffn(std::size_t layer, const mlx::core::array& input, const mlx::core::array& ids,
+                               const mlx::core::array& weights, const mlx::core::array* parallel = nullptr,
+                               float swiglu_limit = 0.f) override;
+    mlx::core::array apply_unique_ffn(std::size_t layer, const mlx::core::array& input, const mlx::core::array& ids,
+                                      const mlx::core::array& weights, float swiglu_limit = 0.f) override;
     bool requires_row_admission() const noexcept override;
     void validate_layer(std::size_t layer, int experts, int input, int intermediate) const override;
     void prepare_layer(std::size_t layer, int top_k, float limit = 0.f) const override;
@@ -49,10 +52,11 @@ public:
     weights::ExpertActivitySnapshot expert_activity() const override;
     MlxSsdExpertCacheStats stats() const override;
     void clear() override;
-private:
-    mlx::core::array apply_ffn_impl(std::size_t layer, const mlx::core::array& input,
-        const mlx::core::array& ids, const mlx::core::array& weights, const mlx::core::array* parallel,
-        float swiglu_limit, bool unique_per_token);
+
+  private:
+    mlx::core::array apply_ffn_impl(std::size_t layer, const mlx::core::array& input, const mlx::core::array& ids,
+                                    const mlx::core::array& weights, const mlx::core::array* parallel,
+                                    float swiglu_limit, bool unique_per_token);
     static Plan plan_legacy(const MfqContainer& model, const std::vector<std::string>& prefixes);
     struct Impl;
     std::shared_ptr<Impl> impl_;

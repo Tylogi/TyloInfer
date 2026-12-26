@@ -5,4 +5,4 @@
 namespace tyloi::metal::test {
 using tyloi::test::grammar_constraint;
 using tyloi::test::tokenizer_bytes;
-}
+} // namespace tyloi::metal::test

@@ -24,56 +24,39 @@ struct MlxSamplingParams {
     std::uint64_t seed = 0;
     bool warmup = false;
 
-    bool greedy() const noexcept {
-        return temperature <= 0.0 || top_k == 1;
-    }
+    bool greedy() const noexcept { return temperature <= 0.0 || top_k == 1; }
 
     bool has_penalties() const noexcept {
-        return presence_penalty != 0.0 ||
-            frequency_penalty != 0.0 ||
-            repetition_penalty != 1.0;
+        return presence_penalty != 0.0 || frequency_penalty != 0.0 || repetition_penalty != 1.0;
     }
 };
 
 // Select the final time step from [batch,tokens,vocab] logits and return
 // [batch,vocab]. Generation adapters must not carry private copies of this
 // shape policy.
-mlx::core::array mlx_last_token_logits(
-    const mlx::core::array& logits,
-    int vocab);
+mlx::core::array mlx_last_token_logits(const mlx::core::array& logits, int vocab);
 
-void mlx_validate_token_set(
-    std::span<const std::int64_t> token_ids,
-    int vocab);
+void mlx_validate_token_set(std::span<const std::int64_t> token_ids, int vocab);
 
-bool mlx_token_in_set(
-    std::span<const std::int64_t> token_ids,
-    std::int64_t token) noexcept;
+bool mlx_token_in_set(std::span<const std::int64_t> token_ids, std::int64_t token) noexcept;
 
 // Stateless policy; an omitted random input starts a fresh stream at params.seed.
-mlx::core::array sample(const mlx::core::array& logits,
-    const MlxSamplingParams& params = {},
-    const std::optional<mlx::core::array>& random = std::nullopt);
+mlx::core::array sample(const mlx::core::array& logits, const MlxSamplingParams& params = {},
+                        const std::optional<mlx::core::array>& random = std::nullopt);
 
 // Exact host-visible distribution used by stochastic speculative decoding.
 // It applies the same temperature/top-k/top-p policy as ordinary sampling.
 // The expensive path is confined to MTP verification, where proposal and
 // target probabilities are required by the acceptance rule.
-std::vector<float> host_sampling_distribution(
-    const mlx::core::array& logits,
-    const MlxSamplingParams& params);
+std::vector<float> host_sampling_distribution(const mlx::core::array& logits, const MlxSamplingParams& params);
 
-std::int32_t sample_host_distribution(
-    const std::vector<float>& probabilities,
-    double uniform);
+std::int32_t sample_host_distribution(const std::vector<float>& probabilities, double uniform);
 
 class MlxSampler {
-public:
+  public:
     explicit MlxSampler(MlxSamplingParams params = {});
 
-    const MlxSamplingParams& params() const noexcept {
-        return params_;
-    }
+    const MlxSamplingParams& params() const noexcept { return params_; }
 
     void reset_seed(std::uint64_t seed);
 
@@ -85,17 +68,13 @@ public:
     mlx::core::array sample(const mlx::core::array& logits);
 
     // Apply configured penalties using counts, then sample the adjusted logits.
-    mlx::core::array sample(
-        const mlx::core::array& logits,
-        const mlx::core::array& counts);
+    mlx::core::array sample(const mlx::core::array& logits, const mlx::core::array& counts);
 
-    mlx::core::array apply_penalties(
-        const mlx::core::array& logits,
-        const mlx::core::array& counts) const;
+    mlx::core::array apply_penalties(const mlx::core::array& logits, const mlx::core::array& counts) const;
 
     double next_uniform();
 
-private:
+  private:
     mlx::core::array next_random(const mlx::core::array& logits);
 
     MlxSamplingParams params_;

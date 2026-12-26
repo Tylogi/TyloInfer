@@ -8,10 +8,11 @@
 namespace tyloi::cuda {
 
 // Any participating request retires the shared graph before destroying its state.
-template<class Resource>
-class SharedGraphOwner {
-public:
-    struct Binding { std::unique_ptr<Resource> resource; };
+template <class Resource> class SharedGraphOwner {
+  public:
+    struct Binding {
+        std::unique_ptr<Resource> resource;
+    };
     SharedGraphOwner() = default;
     SharedGraphOwner(const SharedGraphOwner&) = delete;
     SharedGraphOwner& operator=(const SharedGraphOwner&) = delete;
@@ -19,8 +20,7 @@ public:
 
     // Variants replay serially on the owner's stream. Retain the shared
     // upload packet across admission even if an older binding is retired.
-    template<class... Args>
-    std::shared_ptr<Binding> make_serial_variant(Args&&... args) const {
+    template <class... Args> std::shared_ptr<Binding> make_serial_variant(Args&&... args) const {
         auto fresh = std::make_shared<Binding>();
         fresh->resource = std::make_unique<Resource>(std::forward<Args>(args)...);
         for (const auto& value : bindings_) {
@@ -38,10 +38,12 @@ public:
     }
     void clear() noexcept {
         for (auto& value : bindings_)
-            if (auto binding = value.lock()) binding->resource.reset();
+            if (auto binding = value.lock())
+                binding->resource.reset();
         bindings_.clear();
     }
-private:
+
+  private:
     std::vector<std::weak_ptr<Binding>> bindings_;
 };
 

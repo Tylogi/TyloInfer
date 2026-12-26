@@ -34,15 +34,14 @@ constexpr const char* SYSTEM_SP = "<｜System｜>";
 constexpr const char* LATEST_REMINDER_SP = "<｜latest_reminder｜>";
 constexpr const char* IMAGE_SP = "<｜deepseek_image｜>";
 
-constexpr const char* REASONING_EFFORT_MAX =
-    "Reasoning Effort: Absolute maximum with no shortcuts permitted.\n"
-    "You MUST be very thorough in your thinking and comprehensively "
-    "decompose the problem to resolve the root cause, rigorously "
-    "stress-testing your logic against all potential paths, edge cases, "
-    "and adversarial scenarios.\n"
-    "Explicitly write out your entire deliberation process, documenting "
-    "every intermediate step, considered alternative, and rejected "
-    "hypothesis to ensure absolutely no assumption is left unchecked.\n\n";
+constexpr const char* REASONING_EFFORT_MAX = "Reasoning Effort: Absolute maximum with no shortcuts permitted.\n"
+                                             "You MUST be very thorough in your thinking and comprehensively "
+                                             "decompose the problem to resolve the root cause, rigorously "
+                                             "stress-testing your logic against all potential paths, edge cases, "
+                                             "and adversarial scenarios.\n"
+                                             "Explicitly write out your entire deliberation process, documenting "
+                                             "every intermediate step, considered alternative, and rejected "
+                                             "hypothesis to ensure absolutely no assumption is left unchecked.\n\n";
 
 constexpr const char* REQUIRED_TOOL_INSTRUCTION =
     "You MUST call at least one available tool before giving your response.";
@@ -383,7 +382,8 @@ SelectedTools select_tools(const json& options, const std::string& label) {
         } else if (choice.is_object()) {
             kind = Kind::Named;
             const auto& name = field(field(choice, "function"), "name");
-            if (!name.is_string()) throw std::invalid_argument("tool choice requires a function name");
+            if (!name.is_string())
+                throw std::invalid_argument("tool choice requires a function name");
             named = name.get<std::string>();
         } else {
             throw std::invalid_argument("unsupported " + label + " tool choice");
@@ -398,8 +398,7 @@ SelectedTools select_tools(const json& options, const std::string& label) {
         if (filtered.empty())
             throw std::invalid_argument("unknown " + label + " tool '" + named + "'");
         selected.tools = std::move(filtered);
-        selected.instructions.push_back("You MUST call the function \"" + named +
-                                        "\" before giving your response.");
+        selected.instructions.push_back("You MUST call the function \"" + named + "\" before giving your response.");
     } else if (kind == Kind::Required) {
         if (selected.tools.empty())
             throw std::invalid_argument("tool_choice='required' requires at least one tool");
@@ -416,8 +415,7 @@ bool response_schema(const json& options, json& schema) {
     const auto& format = options["responseFormat"];
     if (format.is_null())
         return false;
-    const auto type =
-        field(format, "type").is_string() ? field(format, "type").get<std::string>() : std::string();
+    const auto type = field(format, "type").is_string() ? field(format, "type").get<std::string>() : std::string();
     if (type == "text")
         return false;
     if (type == "json_object") {
@@ -427,7 +425,8 @@ bool response_schema(const json& options, json& schema) {
     }
     if (type == "json_schema") {
         schema = field(field(format, "json_schema"), "schema");
-        if (!schema.is_object()) throw std::invalid_argument("json_schema requires a schema object");
+        if (!schema.is_object())
+            throw std::invalid_argument("json_schema requires a schema object");
         return true;
     }
     throw std::invalid_argument("unsupported response format: " + type);
@@ -516,8 +515,7 @@ std::string encode_arguments_dsml(const json& raw_arguments) {
     std::vector<std::string> params;
     for (const auto& [key, value] : arguments.items()) {
         const bool is_string = value.is_string();
-        params.push_back("<｜DSML｜parameter name=\"" + key + "\" string=\"" +
-                         (is_string ? "true" : "false") + "\">" +
+        params.push_back("<｜DSML｜parameter name=\"" + key + "\" string=\"" + (is_string ? "true" : "false") + "\">" +
                          (is_string ? value.get<std::string>() : py_dumps(value)) + "</｜DSML｜parameter>");
     }
     return join(params, "\n");
@@ -533,8 +531,7 @@ std::vector<json> merge_tool_messages(const std::vector<json>& messages) {
             block["type"] = "tool_result";
             block["tool_use_id"] = field(message, "tool_call_id");
             block["content"] = field(message, "content");
-            if (!merged.empty() && role_of(merged.back()) == "user" &&
-                merged.back().contains("content_blocks")) {
+            if (!merged.empty() && role_of(merged.back()) == "user" && merged.back().contains("content_blocks")) {
                 merged.back()["content_blocks"].push_back(std::move(block));
             } else {
                 json user = json::object();
@@ -547,8 +544,7 @@ std::vector<json> merge_tool_messages(const std::vector<json>& messages) {
             text_block["type"] = "text";
             text_block["text"] = field(message, "content");
             const bool mergeable = !merged.empty() && role_of(merged.back()) == "user" &&
-                                   merged.back().contains("content_blocks") &&
-                                   field(merged.back(), "task").is_null();
+                                   merged.back().contains("content_blocks") && field(merged.back(), "task").is_null();
             if (mergeable) {
                 merged.back()["content_blocks"].push_back(std::move(text_block));
             } else {
@@ -573,8 +569,7 @@ void sort_tool_results(std::vector<json>& messages) {
     std::map<std::string, int> call_order;
     for (auto& message : messages) {
         const auto role = role_of(message);
-        if (role == "assistant" && message.contains("tool_calls") &&
-            py_truthy(field(message, "tool_calls"))) {
+        if (role == "assistant" && message.contains("tool_calls") && py_truthy(field(message, "tool_calls"))) {
             call_order.clear();
             const auto& calls = message["tool_calls"];
             for (std::size_t i = 0; i < calls.size(); ++i) {
@@ -593,17 +588,16 @@ void sort_tool_results(std::vector<json>& messages) {
                 if (block_type(block) == "tool_result")
                     tool_blocks.push_back(block);
             if (tool_blocks.size() > 1 && !call_order.empty()) {
-                std::stable_sort(tool_blocks.begin(), tool_blocks.end(),
-                                 [&call_order](const json& a, const json& b) {
-                                     auto rank = [&call_order](const json& block) {
-                                         const auto id = field(block, "tool_use_id");
-                                         if (!id.is_string())
-                                             return 0;
-                                         const auto it = call_order.find(id.get<std::string>());
-                                         return it == call_order.end() ? 0 : it->second;
-                                     };
-                                     return rank(a) < rank(b);
-                                 });
+                std::stable_sort(tool_blocks.begin(), tool_blocks.end(), [&call_order](const json& a, const json& b) {
+                    auto rank = [&call_order](const json& block) {
+                        const auto id = field(block, "tool_use_id");
+                        if (!id.is_string())
+                            return 0;
+                        const auto it = call_order.find(id.get<std::string>());
+                        return it == call_order.end() ? 0 : it->second;
+                    };
+                    return rank(a) < rank(b);
+                });
                 std::size_t next = 0;
                 for (auto& block : message["content_blocks"])
                     if (block_type(block) == "tool_result")
@@ -620,8 +614,8 @@ std::vector<json> drop_thinking_messages(const std::vector<json>& messages) {
     for (std::size_t i = 0; i < messages.size(); ++i) {
         const auto& message = messages[i];
         const auto role = role_of(message);
-        const bool keep_role = role == "user" || role == "system" || role == "tool" ||
-                               role == "latest_reminder" || role == "direct_search_results";
+        const bool keep_role = role == "user" || role == "system" || role == "tool" || role == "latest_reminder" ||
+                               role == "direct_search_results";
         if (keep_role || static_cast<int>(i) >= last_user) {
             result.push_back(message);
         } else if (role == "assistant") {
@@ -645,7 +639,8 @@ std::string render_message_v4(std::size_t index, const std::vector<json>& messag
     if (message.contains("tools") && py_truthy(field(message, "tools")))
         for (const auto& tool : message["tools"]) {
             const auto& function = field(tool, "function");
-            if (!field(function, "name").is_string()) throw std::invalid_argument("tool requires a function name");
+            if (!field(function, "name").is_string())
+                throw std::invalid_argument("tool requires a function name");
             tool_functions.push_back(function);
         }
     std::vector<const json*> tool_calls;
@@ -728,8 +723,7 @@ std::string render_message_v4(std::size_t index, const std::vector<json>& messag
             thinking_part = py_truthy_str(field(message, "reasoning_content")) + THINKING_END;
         }
         const bool wo_eos = py_truthy(field(message, "wo_eos"));
-        prompt += thinking_part + py_truthy_str(field(message, "content")) + tool_call_text +
-                  (wo_eos ? "" : EOS_TOKEN);
+        prompt += thinking_part + py_truthy_str(field(message, "content")) + tool_call_text + (wo_eos ? "" : EOS_TOKEN);
     } else {
         throw std::invalid_argument("Unknown role: " + role);
     }
@@ -882,9 +876,8 @@ std::string render_arguments_v41(const json& raw_arguments) {
     std::vector<std::string> values;
     for (const auto& [name, value] : arguments.items()) {
         const bool is_string = value.is_string();
-        values.push_back("<｜DSML｜ parameter name=\"" + name + "\" string=\"" +
-                         (is_string ? "true" : "false") + "\">" +
-                         (is_string ? value.get<std::string>() : py_dumps(value)) + "</｜DSML｜ parameter>");
+        values.push_back("<｜DSML｜ parameter name=\"" + name + "\" string=\"" + (is_string ? "true" : "false") +
+                         "\">" + (is_string ? value.get<std::string>() : py_dumps(value)) + "</｜DSML｜ parameter>");
     }
     return join(values, "\n");
 }
@@ -949,8 +942,7 @@ std::string render_deepseek_v41(std::vector<json> messages, const json& options)
             source["role"] = role;
         }
         if (role == "tool") {
-            const std::string content =
-                "<tool_result>" + v41_text_content(field(source, "content")) + "</tool_result>";
+            const std::string content = "<tool_result>" + v41_text_content(field(source, "content")) + "</tool_result>";
             if (!prepared.empty() && role_of(prepared.back()) == "user") {
                 prepared.back()["content"] =
                     join_nonempty({v41_text_content(field(prepared.back(), "content")), content}, "\n\n");
@@ -962,9 +954,8 @@ std::string render_deepseek_v41(std::vector<json> messages, const json& options)
         if (source.contains("content"))
             source["content"] = v41_text_content(source["content"]);
         if (role == "user" && !prepared.empty() && role_of(prepared.back()) == "user") {
-            prepared.back()["content"] = join_nonempty({v41_text_content(field(prepared.back(), "content")),
-                                                        py_truthy_str(field(source, "content"))},
-                                                       "\n\n");
+            prepared.back()["content"] = join_nonempty(
+                {v41_text_content(field(prepared.back(), "content")), py_truthy_str(field(source, "content"))}, "\n\n");
             continue;
         }
         prepared.push_back(std::move(source));
@@ -1018,8 +1009,7 @@ std::string render_deepseek_v41(std::vector<json> messages, const json& options)
                 (keep_thinking || static_cast<int>(i) > last_user))
                 prompt += reasoning.get<std::string>() + THINKING_END;
             prompt += content;
-            if (message.contains("tool_calls") && message["tool_calls"].is_array() &&
-                !message["tool_calls"].empty())
+            if (message.contains("tool_calls") && message["tool_calls"].is_array() && !message["tool_calls"].empty())
                 prompt += render_tool_calls_v41(message["tool_calls"]);
             const bool wo_eos =
                 message.contains("wo_eos") && message["wo_eos"].is_boolean() && message["wo_eos"].get<bool>();
@@ -1068,7 +1058,8 @@ std::string render_dsml(const std::string& architecture, const nlohmann::ordered
         throw std::invalid_argument("messages must be a JSON array");
     std::vector<json> message_list;
     for (const auto& message : messages) {
-        if (!field(message, "role").is_string()) throw std::invalid_argument("message requires a role");
+        if (!field(message, "role").is_string())
+            throw std::invalid_argument("message requires a role");
         for (const auto key : {"tool_calls", "tools"})
             if (!field(message, key).is_null() && !message.at(key).is_array())
                 throw std::invalid_argument(std::string(key) + " must be an array");

@@ -11,11 +11,9 @@ namespace tyloi {
 
 // FP8 SQ: one packed blob with per-row quantization and symbol offsets.
 class Fp8SqTensor final : public EncodedTensor {
-    std::shared_ptr<EncodedTensor> cloned() const override {
-        return std::make_shared<Fp8SqTensor>(*this);
-    }
+    std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<Fp8SqTensor>(*this); }
 
-public:
+  public:
     std::string dtype;
     DenseTensor blob;
     DenseTensor row_q;
@@ -36,11 +34,9 @@ public:
     double aggregate_bpw = 0.0;
     double distribution_entropy = 0.0;
 
-    std::vector<const DenseTensor*> buffers() const override {
-        return {&blob, &row_q, &row_symbol_byte_offsets};
-    }
+    std::vector<const DenseTensor*> buffers() const override { return {&blob, &row_q, &row_symbol_byte_offsets}; }
 
-protected:
+  protected:
     const DenseTensor& primary() const override { return blob; }
     std::int64_t logical_rows() const override { return out; }
     std::int64_t logical_columns() const override { return neuron_len; }
@@ -48,11 +44,9 @@ protected:
 
 // MXFP4 SQ: packed 4-bit payload plus per-row quantization and auxiliary codes.
 class Mxfp4SqTensor final : public EncodedTensor {
-    std::shared_ptr<EncodedTensor> cloned() const override {
-        return std::make_shared<Mxfp4SqTensor>(*this);
-    }
+    std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<Mxfp4SqTensor>(*this); }
 
-public:
+  public:
     DenseTensor blob;
     DenseTensor row_q;
     DenseTensor row_symbol_byte_offsets;
@@ -71,7 +65,7 @@ public:
         return {&blob, &row_q, &row_symbol_byte_offsets, &row_auxiliary};
     }
 
-protected:
+  protected:
     const DenseTensor& primary() const override { return blob; }
     std::int64_t logical_rows() const override { return out; }
     std::int64_t logical_columns() const override { return neuron_len; }

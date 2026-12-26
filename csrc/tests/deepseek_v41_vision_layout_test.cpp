@@ -14,20 +14,18 @@ using tyloi::models::axial_patch_vision::span_token_types;
 using tyloi::models::axial_patch_vision::validate_span;
 
 void require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 
 } // namespace
 
 int main() {
     try {
-        Config config{
-            1024, 24, 16, 2816, 14, 3, 5120, 10'000.0, 1e-6};
+        Config config{1024, 24, 16, 2816, 14, 3, 5120, 10'000.0, 1e-6};
         config.validate();
-        require(
-            config.patch_width() == 3 * 14 * 14 &&
-                config.head_dim() == 64,
-            "axial patch vision derived geometry mismatch");
+        require(config.patch_width() == 3 * 14 * 14 && config.head_dim() == 64,
+                "axial patch vision derived geometry mismatch");
 
         bool rejected = false;
         try {
@@ -41,39 +39,40 @@ int main() {
 
         constexpr int maximum = std::numeric_limits<int>::max();
         const auto reject = [](auto check) {
-            try { check(); }
-            catch (const std::invalid_argument&) { return; }
+            try {
+                check();
+            } catch (const std::invalid_argument&) {
+                return;
+            }
             throw std::runtime_error("oversized vision geometry was accepted");
         };
         require(aligned_grid(maximum, 1, 2).height == maximum / 2 + 1, "aligner rounding overflow");
-        reject([&] { auto bad = config; bad.patch_size = maximum; bad.validate(); });
-        reject([&] { auto bad = config; bad.downsample_ratio = maximum; bad.validate(); });
+        reject([&] {
+            auto bad = config;
+            bad.patch_size = maximum;
+            bad.validate();
+        });
+        reject([&] {
+            auto bad = config;
+            bad.downsample_ratio = maximum;
+            bad.validate();
+        });
         reject([&] { gather_indices(maximum, 2, 2); });
         reject([&] { gather_indices(1, 1, maximum); });
         reject([&] { span_token_types(maximum, 1); });
         reject([&] { validate_span(0, 2, 20000, 20000, 20000, 20000, 2, 1, {0, 3}); });
 
         const auto non_square = aligned_grid(7, 5, 3);
-        require(
-            non_square.height == 3 && non_square.width == 2 &&
-                non_square.count() == 6,
-            "aligner ceil geometry mismatch");
+        require(non_square.height == 3 && non_square.width == 2 && non_square.count() == 6,
+                "aligner ceil geometry mismatch");
         const auto indices = gather_indices(7, 5, 3);
-        require(
-            indices.size() == 54 && indices.front() == 0 &&
-                indices.at(1) == 1 && indices.at(2) == 2 &&
-                indices.at(3) == 5 && indices.back() == 35,
-            "aligner gather geometry mismatch");
+        require(indices.size() == 54 && indices.front() == 0 && indices.at(1) == 1 && indices.at(2) == 2 &&
+                    indices.at(3) == 5 && indices.back() == 35,
+                "aligner gather geometry mismatch");
 
         const auto types = span_token_types(2, 3);
-        require(
-            types == std::vector<std::int64_t>{
-                0, 1, 1, 1, 2, 1, 1, 1, 2, 3},
-            "V4.1 row-major image span mismatch");
-        require(
-            types.size() ==
-                static_cast<std::size_t>(2 * (3 + 1) + 2),
-            "V4.1 image span token count mismatch");
+        require(types == std::vector<std::int64_t>{0, 1, 1, 1, 2, 1, 1, 1, 2, 3}, "V4.1 row-major image span mismatch");
+        require(types.size() == static_cast<std::size_t>(2 * (3 + 1) + 2), "V4.1 image span token count mismatch");
 
         validate_span(2, 13, 7, 5, 3, 2, 13, 3, span_token_types(3, 2));
         rejected = false;
@@ -108,8 +107,7 @@ int main() {
         std::cout << "DeepSeek-V4.1 vision layout tests passed\n";
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "DeepSeek-V4.1 vision layout test failed: "
-                  << error.what() << '\n';
+        std::cerr << "DeepSeek-V4.1 vision layout test failed: " << error.what() << '\n';
         return 1;
     }
 }

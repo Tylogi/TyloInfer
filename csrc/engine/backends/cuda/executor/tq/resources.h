@@ -41,13 +41,14 @@ struct TqParallelPrefill {
     std::array<void*, 8> handles{};
     std::array<cudaEvent_t, 8> done{};
     cudaEvent_t ready = nullptr;
-private:
+
+  private:
     int device_;
     void release() noexcept;
 };
 
 class TqGemmResources {
-public:
+  public:
     explicit TqGemmResources(int device);
     ~TqGemmResources() noexcept;
 
@@ -65,7 +66,7 @@ public:
     TqProjectionGroup group(std::vector<::tyloi::encoding::TqTensor> weights);
     tyloi::cuda::BlasResources& blas() noexcept { return blas_; }
 
-private:
+  private:
     int device_;
     bool indexed_mma_ = false;
     bool prefill_mma_ = false;
@@ -78,7 +79,7 @@ private:
 };
 
 class TqExec {
-public:
+  public:
     TqExec() = default;
     ~TqExec() noexcept;
 
@@ -91,7 +92,7 @@ public:
     // The caller drains before clearing resources.
     void clear();
 
-private:
+  private:
     mutable std::mutex mutex_;
     std::unordered_map<int, std::shared_ptr<TqGemmResources>> resources_;
 };

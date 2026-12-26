@@ -13,8 +13,8 @@ using namespace mlx::core;
 const fast::CustomKernelFunction& independent_rows() {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    static const auto kernel = fast::metal_kernel("tinfer_sparse_prefill_independent_rows",
-        {"q", "k", "v", "sel", "counts", "params", "scale"}, {"out"},
+    static const auto kernel = fast::metal_kernel(
+        "tinfer_sparse_prefill_independent_rows", {"q", "k", "v", "sel", "counts", "params", "scale"}, {"out"},
         std::string("if (counts[uint(threadgroup_position_in_grid.x) / 8u] <= uint(params[3])) return;\n") +
             kSparseBlockNaxSource,
         "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n"
@@ -24,8 +24,8 @@ const fast::CustomKernelFunction& independent_rows() {
 }
 
 const fast::CustomKernelFunction& pack_queries() {
-    static const auto kernel = fast::metal_kernel("tinfer_sparse_prefill_pack_queries",
-        {"q", "params"}, {"packed"}, R"METAL(
+    static const auto kernel =
+        fast::metal_kernel("tinfer_sparse_prefill_pack_queries", {"q", "params"}, {"packed"}, R"METAL(
 uint chunk = thread_position_in_grid.x;
 uint rows = params[0], tiles = (rows + 7u) / 8u;
 if (chunk >= 2u * tiles * 96u * 32u) return;
@@ -39,8 +39,8 @@ for (uint i = 0u; i < 8u; ++i)
 }
 
 const fast::CustomKernelFunction& mark_blocks() {
-    static const auto kernel = fast::metal_kernel("tinfer_sparse_prefill_mark_blocks",
-        {"selected", "params"}, {"mask"}, R"METAL(
+    static const auto kernel =
+        fast::metal_kernel("tinfer_sparse_prefill_mark_blocks", {"selected", "params"}, {"mask"}, R"METAL(
 uint tile = threadgroup_position_in_grid.x, tid = thread_index_in_threadgroup;
 uint rows = params[0], offset = params[2], blocks = params[3];
 for (uint at = tid; at < 8u * 513u; at += 256u) {
@@ -59,8 +59,8 @@ for (uint at = tid; at < 8u * 513u; at += 256u) {
 }
 
 const fast::CustomKernelFunction& list_blocks() {
-    static const auto kernel = fast::metal_kernel("tinfer_sparse_prefill_list_blocks",
-        {"mask", "params"}, {"lists", "counts"}, R"METAL(
+    static const auto kernel =
+        fast::metal_kernel("tinfer_sparse_prefill_list_blocks", {"mask", "params"}, {"lists", "counts"}, R"METAL(
 uint tile = threadgroup_position_in_grid.x, tid = thread_index_in_threadgroup;
 uint lane = thread_index_in_simdgroup, sg = simdgroup_index_in_threadgroup;
 uint blocks = params[0], stride = params[1], per = (blocks + 255u) / 256u;
@@ -82,8 +82,8 @@ if (tid == 255u) counts[tile] = before;
 }
 
 const fast::CustomKernelFunction& dense_blocks() {
-    static const auto kernel = fast::metal_kernel("tinfer_sparse_prefill_dense_blocks",
-        {"params"}, {"lists", "counts"}, R"METAL(
+    static const auto kernel =
+        fast::metal_kernel("tinfer_sparse_prefill_dense_blocks", {"params"}, {"lists", "counts"}, R"METAL(
 uint tile = threadgroup_position_in_grid.x, tid = thread_index_in_threadgroup;
 uint rows = params[0], offset = params[1], stride = params[2];
 uint count = (offset + min(rows, tile * 8u + 8u) + 3u) / 4u;
@@ -97,8 +97,9 @@ if (tid == 0u) counts[tile] = count;
 const fast::CustomKernelFunction& attend_tiles() {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    static const auto kernel = fast::metal_kernel("tinfer_sparse_prefill_attention_tiles",
-        {"queries", "k", "v", "lists", "counts", "params", "scale"}, {"partials", "statistics"}, R"METAL(
+    static const auto kernel = fast::metal_kernel(
+        "tinfer_sparse_prefill_attention_tiles", {"queries", "k", "v", "lists", "counts", "params", "scale"},
+        {"partials", "statistics"}, R"METAL(
 using namespace mpp::tensor_ops;
 constexpr ushort M = 96, N = 16, D = 256;
 uint kv = threadgroup_position_in_grid.x, tile = threadgroup_position_in_grid.y;
@@ -208,15 +209,17 @@ if (tid < M) {
     statistics[(base + tid) * 2u] = maxima[tid];
     statistics[(base + tid) * 2u + 1u] = denominators[tid];
 }
-)METAL", "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n", false, false, options);
+)METAL",
+        "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n", false, false, options);
     return kernel;
 }
 
 const fast::CustomKernelFunction& normalize_tiles() {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    static const auto kernel = fast::metal_kernel("tinfer_sparse_prefill_normalize_tiles",
-        {"partials", "statistics", "params", "counts", "fallback"}, {"out"}, R"METAL(
+    static const auto kernel =
+        fast::metal_kernel("tinfer_sparse_prefill_normalize_tiles",
+                           {"partials", "statistics", "params", "counts", "fallback"}, {"out"}, R"METAL(
 uint chunk = thread_position_in_grid.x, rows = params[0], tiles = (rows + 7u) / 8u;
 if (chunk >= rows * 24u * 32u) return;
 uint row = chunk / (24u * 32u), head = (chunk / 32u) % 24u, column = (chunk % 32u) * 8u;
@@ -229,24 +232,26 @@ float denominator = statistics[fused * 2u + 1u];
 float inverse = denominator > 0.f ? 1.f / denominator : 0.f;
 for (uint i = 0u; i < 8u; ++i)
     out[ulong(chunk) * 8u + i] = T(partials[fused * 256u + column + i] * inverse);
-)METAL", "", true, false, options);
+)METAL",
+                           "", true, false, options);
     return kernel;
 }
 } // namespace
 
 array mlx_sparse_block_gqa_prefill_tiles(const array& query, const array& key, const array& value,
-    const std::optional<array>& selected, int query_offset, float scale, Dtype output_dtype) {
-    if (query.ndim() != 4 || key.ndim() != 4 || value.shape() != key.shape() ||
-        query.shape(0) != 1 || key.shape(0) != 1 || query.shape(1) != 24 || key.shape(1) != 2 ||
-        query.shape(3) != 256 || key.shape(3) != 256 || query.shape(2) < 1 ||
+                                         const std::optional<array>& selected, int query_offset, float scale,
+                                         Dtype output_dtype) {
+    if (query.ndim() != 4 || key.ndim() != 4 || value.shape() != key.shape() || query.shape(0) != 1 ||
+        key.shape(0) != 1 || query.shape(1) != 24 || key.shape(1) != 2 || query.shape(3) != 256 ||
+        key.shape(3) != 256 || query.shape(2) < 1 ||
         (output_dtype != float16 && output_dtype != bfloat16 && output_dtype != float32) ||
         (query.dtype() != float16 && query.dtype() != bfloat16) || key.dtype() != query.dtype() ||
-        value.dtype() != query.dtype() || key.strides(3) != 1 || value.strides(3) != 1 ||
-        key.offset() % 16 || value.offset() % 16 || key.strides(1) % 8 || key.strides(2) % 8 ||
-        value.strides(1) % 8 || value.strides(2) % 8 || !std::isfinite(scale) ||
+        value.dtype() != query.dtype() || key.strides(3) != 1 || value.strides(3) != 1 || key.offset() % 16 ||
+        value.offset() % 16 || key.strides(1) % 8 || key.strides(2) % 8 || value.strides(1) % 8 ||
+        value.strides(2) % 8 || !std::isfinite(scale) ||
         (selected && (selected->shape() != Shape{1, query.shape(2), 512} || selected->dtype() != int32)) ||
-        (!selected && std::int64_t(query_offset) + query.shape(2) > 2048) ||
-        query_offset < 0 || query_offset > key.shape(2) - query.shape(2))
+        (!selected && std::int64_t(query_offset) + query.shape(2) > 2048) || query_offset < 0 ||
+        query_offset > key.shape(2) - query.shape(2))
         throw std::invalid_argument("unsupported tiled sparse GQA prefill geometry");
     const int rows = query.shape(2), keys = key.shape(2), tiles = (rows - 1) / 8 + 1;
     const int blocks = (keys - 1) / 4 + 1, stride = std::min(blocks, 8 * 513);
@@ -254,30 +259,40 @@ array mlx_sparse_block_gqa_prefill_tiles(const array& query, const array& key, c
     const bool fallback_enabled = selected && blocks > maximum_shared_blocks;
     if (std::size_t(tiles) * blocks > INT_MAX || std::size_t(tiles) * 2 * 96 * 256 > INT_MAX)
         throw std::overflow_error("tiled sparse GQA prefill workspace is too large");
-    const auto params = array({uint32_t(rows), uint32_t(keys), uint32_t(query_offset), uint32_t(blocks),
-        uint32_t(maximum_shared_blocks)});
-    auto packed = pack_queries()({query, params}, {{2, tiles * 96, 256}}, {query.dtype()},
-        {2 * tiles * 96 * 32, 1, 1}, {256, 1, 1}, {{"T", query.dtype()}}, std::nullopt, false, {}).front();
+    const auto params = array(
+        {uint32_t(rows), uint32_t(keys), uint32_t(query_offset), uint32_t(blocks), uint32_t(maximum_shared_blocks)});
+    auto packed = pack_queries()({query, params}, {{2, tiles * 96, 256}}, {query.dtype()}, {2 * tiles * 96 * 32, 1, 1},
+                                 {256, 1, 1}, {{"T", query.dtype()}}, std::nullopt, false, {})
+                      .front();
     auto listed = [&] {
-        if (!selected) return dense_blocks()({array({uint32_t(rows), uint32_t(query_offset), uint32_t(stride)})},
-            {{tiles, stride}, {tiles}}, {uint32, uint32}, {tiles * 256, 1, 1}, {256, 1, 1}, {}, std::nullopt, false, {});
-        auto mask = mark_blocks()({contiguous(*selected), params}, {{tiles, blocks}}, {uint32},
-            {tiles * 256, 1, 1}, {256, 1, 1}, {}, 0.f, false, {}).front();
-        return list_blocks()({mask, array({uint32_t(blocks), uint32_t(stride)})},
-            {{tiles, stride}, {tiles}}, {uint32, uint32}, {tiles * 256, 1, 1}, {256, 1, 1}, {}, std::nullopt, false, {});
+        if (!selected)
+            return dense_blocks()({array({uint32_t(rows), uint32_t(query_offset), uint32_t(stride)})},
+                                  {{tiles, stride}, {tiles}}, {uint32, uint32}, {tiles * 256, 1, 1}, {256, 1, 1}, {},
+                                  std::nullopt, false, {});
+        auto mask = mark_blocks()({contiguous(*selected), params}, {{tiles, blocks}}, {uint32}, {tiles * 256, 1, 1},
+                                  {256, 1, 1}, {}, 0.f, false, {})
+                        .front();
+        return list_blocks()({mask, array({uint32_t(blocks), uint32_t(stride)})}, {{tiles, stride}, {tiles}},
+                             {uint32, uint32}, {tiles * 256, 1, 1}, {256, 1, 1}, {}, std::nullopt, false, {});
     }();
-    auto fallback = fallback_enabled ? independent_rows()({query, key, value, contiguous(*selected), listed[1],
-        array({query_offset, keys, rows, maximum_shared_blocks}), array({scale})},
-        {{1, rows, 24, 256}}, {query.dtype()}, {rows * 64, 2, 1}, {64, 1, 1},
-        {{"T", query.dtype()}, {"GQA", 12}, {"TOPK", 512}}, std::nullopt, false, {}).front()
-        : zeros({1}, query.dtype());
-    auto attended = attend_tiles()({packed, key, value, listed[0], listed[1],
-        array({uint32_t(rows), uint32_t(keys), uint32_t(query_offset), uint32_t(stride),
-            uint32_t(maximum_shared_blocks)}), array({scale})},
-        {{2, tiles, 96, 256}, {2, tiles, 96, 2}}, {float32, float32}, {2 * 256, tiles, 1}, {256, 1, 1},
-        {{"T", query.dtype()}, {"FALLBACK", fallback_enabled}}, std::nullopt, false, {});
-    return normalize_tiles()({attended[0], attended[1], params, listed[1], fallback},
-        {{1, rows, 24, 256}}, {output_dtype}, {rows * 24 * 32, 1, 1}, {256, 1, 1},
-        {{"T", output_dtype}, {"FALLBACK", fallback_enabled}}, std::nullopt, false, {}).front();
+    auto fallback =
+        fallback_enabled
+            ? independent_rows()({query, key, value, contiguous(*selected), listed[1],
+                                  array({query_offset, keys, rows, maximum_shared_blocks}), array({scale})},
+                                 {{1, rows, 24, 256}}, {query.dtype()}, {rows * 64, 2, 1}, {64, 1, 1},
+                                 {{"T", query.dtype()}, {"GQA", 12}, {"TOPK", 512}}, std::nullopt, false, {})
+                  .front()
+            : zeros({1}, query.dtype());
+    auto attended =
+        attend_tiles()({packed, key, value, listed[0], listed[1],
+                        array({uint32_t(rows), uint32_t(keys), uint32_t(query_offset), uint32_t(stride),
+                               uint32_t(maximum_shared_blocks)}),
+                        array({scale})},
+                       {{2, tiles, 96, 256}, {2, tiles, 96, 2}}, {float32, float32}, {2 * 256, tiles, 1}, {256, 1, 1},
+                       {{"T", query.dtype()}, {"FALLBACK", fallback_enabled}}, std::nullopt, false, {});
+    return normalize_tiles()({attended[0], attended[1], params, listed[1], fallback}, {{1, rows, 24, 256}},
+                             {output_dtype}, {rows * 24 * 32, 1, 1}, {256, 1, 1},
+                             {{"T", output_dtype}, {"FALLBACK", fallback_enabled}}, std::nullopt, false, {})
+        .front();
 }
 } // namespace tyloi::metal

@@ -11,16 +11,15 @@
 namespace tyloi::metal {
 
 std::vector<std::uint8_t> encode_mtp_lora(const MtpLoraState&, const std::string& fingerprint);
-MtpLoraState decode_mtp_lora(std::span<const std::uint8_t>, const std::string& fingerprint,
-    int inputs, int outputs, int rank);
+MtpLoraState decode_mtp_lora(std::span<const std::uint8_t>, const std::string& fingerprint, int inputs, int outputs,
+                             int rank);
 
 class MtpLoraSessions {
-public:
+  public:
     using Train = std::function<MtpLoraUpdate(const MtpLoraState&, const MtpLoraBatch&)>;
-    MtpLoraSessions(int inputs, int outputs, int rank, std::string fingerprint,
-        std::filesystem::path directory, std::size_t hot_bytes, std::size_t disk_bytes,
-        Train train, std::size_t trainer_bytes = 0,
-        std::function<void(MtpLoraState&)> initialize = {});
+    MtpLoraSessions(int inputs, int outputs, int rank, std::string fingerprint, std::filesystem::path directory,
+                    std::size_t hot_bytes, std::size_t disk_bytes, Train train, std::size_t trainer_bytes = 0,
+                    std::function<void(MtpLoraState&)> initialize = {});
     void set_trainer_bytes(std::size_t bytes);
     ~MtpLoraSessions();
     MtpLoraSessions(const MtpLoraSessions&) = delete;
@@ -39,7 +38,7 @@ public:
     std::size_t bytes() const;
     std::vector<std::pair<std::string, double>> metrics() const;
 
-private:
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

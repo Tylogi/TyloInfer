@@ -14,9 +14,7 @@ namespace tyloi::metal {
 // erf form; SigLIP-style towers use the tanh approximation.
 enum class MlxVisionActivation { gelu_erf, gelu_tanh };
 
-mlx::core::array mlx_vision_gelu(
-    const mlx::core::array& input,
-    MlxVisionActivation activation);
+mlx::core::array mlx_vision_gelu(const mlx::core::array& input, MlxVisionActivation activation);
 
 struct MlxBiasedLinear {
     MlxLinear weight;
@@ -26,19 +24,14 @@ struct MlxBiasedLinear {
 };
 
 class MlxVisionLayerNorm {
-public:
-    MlxVisionLayerNorm(
-        mlx::core::array weight,
-        mlx::core::array bias,
-        float eps);
+  public:
+    MlxVisionLayerNorm(mlx::core::array weight, mlx::core::array bias, float eps);
 
     mlx::core::array operator()(const mlx::core::array& input) const;
 
-    int width() const noexcept {
-        return width_;
-    }
+    int width() const noexcept { return width_; }
 
-private:
+  private:
     mlx::core::array weight_;
     mlx::core::array bias_;
     float eps_;
@@ -49,35 +42,21 @@ private:
 // The attention runs over the full token axis (no causal mask) and uses a
 // biased, optionally fused q/k/v projection.
 class MlxPreLnVisionBlock {
-public:
+  public:
     // Loads canonical `norm1`/`norm2`, `attention.{qkv|query/key/value}` and
     // `attention.output`, and `mlp.up`/`mlp.down` tensors under `prefix`.
-    static MlxPreLnVisionBlock load(
-        const MfqContainer& model,
-        const std::string& prefix,
-        int heads,
-        float layer_norm_eps,
-        MlxVisionActivation activation);
+    static MlxPreLnVisionBlock load(const MfqContainer& model, const std::string& prefix, int heads,
+                                    float layer_norm_eps, MlxVisionActivation activation);
 
-    MlxPreLnVisionBlock(
-        MlxVisionLayerNorm norm1,
-        MlxBiasedLinear qkv,
-        MlxBiasedLinear output,
-        MlxVisionLayerNorm norm2,
-        MlxBiasedLinear up,
-        MlxBiasedLinear down,
-        int heads,
-        MlxVisionActivation activation);
+    MlxPreLnVisionBlock(MlxVisionLayerNorm norm1, MlxBiasedLinear qkv, MlxBiasedLinear output, MlxVisionLayerNorm norm2,
+                        MlxBiasedLinear up, MlxBiasedLinear down, int heads, MlxVisionActivation activation);
 
-    mlx::core::array forward(
-        const mlx::core::array& input,
-        const std::optional<mlx::core::array>& mask = std::nullopt) const;
+    mlx::core::array forward(const mlx::core::array& input,
+                             const std::optional<mlx::core::array>& mask = std::nullopt) const;
 
-    int heads() const noexcept {
-        return heads_;
-    }
+    int heads() const noexcept { return heads_; }
 
-private:
+  private:
     void validate_components() const;
 
     MlxVisionLayerNorm norm1_;

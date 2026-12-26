@@ -22,12 +22,16 @@ inline void verify_routed_ssd_policy(Device device, const source::Source& source
         const char* key;
         std::optional<std::string> previous;
         Setting(const char* name, const char* value) : key(name), previous(env_value(name)) {
-            if (value) env_set(key, value);
-            else env_clear(key);
+            if (value)
+                env_set(key, value);
+            else
+                env_clear(key);
         }
         ~Setting() {
-            if (previous) env_set(key, previous->c_str());
-            else env_clear(key);
+            if (previous)
+                env_set(key, previous->c_str());
+            else
+                env_clear(key);
         }
     };
     const Setting workspace("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB", "0");
@@ -49,25 +53,29 @@ inline void verify_routed_ssd_policy(Device device, const source::Source& source
         const auto reads = [&] {
             const auto metrics = pool->metrics();
             for (const auto& [name, value] : metrics)
-                if (name == "ssd_expert_read_count") return value;
+                if (name == "ssd_expert_read_count")
+                    return value;
             throw std::runtime_error("routed source read counter is missing");
         };
         cache.resize(0);
         cache.finalize(0);
         bool rejected = false;
-        try { cache.prepare(weights::Cache::Stage::loaded, device, nullptr); }
-        catch (const ResourceExhausted& error) {
+        try {
+            cache.prepare(weights::Cache::Stage::loaded, device, nullptr);
+        } catch (const ResourceExhausted& error) {
             if (std::string_view(error.what()).find("routed expert residency required") == std::string_view::npos)
                 throw;
             rejected = true;
         }
         if (rejected != (ssd && !fits_in_ram))
             throw std::runtime_error("routed cache ignored the explicit SSD expert policy during startup");
-        if (rejected) return;
+        if (rejected)
+            return;
         if (fits_in_ram && (!reads() || pool->uncovered_bytes(device)))
             throw std::runtime_error("disabling SSD experts prevented initial checkpoint reads");
 
-        if (fits_in_ram) return;
+        if (fits_in_ram)
+            return;
         constexpr std::int64_t expert = 0;
         const auto before = reads();
         auto image = pool->prepare(*bank, {&expert, 1});

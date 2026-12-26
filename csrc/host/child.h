@@ -21,7 +21,7 @@ namespace tyloi::host {
 // destructor force-kills an unreaped child and closes `control`, `inference`
 // and `logs`, so the caller must not close them (or the child) beforehand.
 class Child {
-public:
+  public:
     Child(const std::string& executable, const std::vector<std::string>& args,
           const std::map<std::string, std::string>& environment);
     ~Child();
@@ -42,7 +42,7 @@ public:
     // return the same code.
     int wait();
 
-private:
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

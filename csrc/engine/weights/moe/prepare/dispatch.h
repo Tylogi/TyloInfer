@@ -13,7 +13,7 @@ enum class MixedNvqF16FormatGroup : int {
 
 struct MixedNvqDispatch {
     // Retain the packed device allocation and its asynchronous upload source.
-    ::tyloi::DenseTensor metadata_device,metadata_host;
+    ::tyloi::DenseTensor metadata_device, metadata_host;
     ::tyloi::DenseTensor map_ptrs;
     ::tyloi::DenseTensor weight_ptrs;
     ::tyloi::DenseTensor weight_sizes;
@@ -21,14 +21,13 @@ struct MixedNvqDispatch {
     ::tyloi::DenseTensor initial_expert_pool;
     ::tyloi::DenseTensor initial_expert_local;
     int pool_count = 0;
-    MixedNvqF16FormatGroup f16_format_group =
-        MixedNvqF16FormatGroup::All;
+    MixedNvqF16FormatGroup f16_format_group = MixedNvqF16FormatGroup::All;
     bool masked_experts = false;
     bool dense_groups = false;
 };
 
 struct MixedNintDispatch {
-    ::tyloi::DenseTensor metadata_device,metadata_host;
-    ::tyloi::DenseTensor map_ptrs,initial_expert_pool,initial_expert_local,pool_params;
+    ::tyloi::DenseTensor metadata_device, metadata_host;
+    ::tyloi::DenseTensor map_ptrs, initial_expert_pool, initial_expert_local, pool_params;
     std::vector<int> pools;
 };

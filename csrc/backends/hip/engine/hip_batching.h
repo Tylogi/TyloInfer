@@ -9,8 +9,7 @@
 
 namespace mfq::cuda {
 
-bool qwen_continuous_batch_cuda_graph_enabled(const Qwen35CausalLm &,
-                                              const CudaContinuousBatchConfig &);
+bool qwen_continuous_batch_cuda_graph_enabled(const Qwen35CausalLm&, const CudaContinuousBatchConfig&);
 struct QwenContinuousDecodeGraph;
 
 struct QwenBatchRequest : mfq::engine::BatchRequest {
@@ -37,32 +36,32 @@ class QwenBatchOperations {
         Tensor logits, greedy_tokens;
     };
 
-    QwenBatchOperations(Qwen35CausalLm &, CudaExecutionContext &, CudaContinuousBatchConfig);
+    QwenBatchOperations(Qwen35CausalLm&, CudaExecutionContext&, CudaContinuousBatchConfig);
     ~QwenBatchOperations();
-    QwenBatchOperations(const QwenBatchOperations &) = delete;
-    QwenBatchOperations &operator=(const QwenBatchOperations &) = delete;
+    QwenBatchOperations(const QwenBatchOperations&) = delete;
+    QwenBatchOperations& operator=(const QwenBatchOperations&) = delete;
     int64_t vocab_size() const;
     int64_t max_context() const;
     mfq::engine::Metrics metrics() const;
     void suspend_decode();
-    Sample prefill(const std::shared_ptr<Request> &, mfq::engine::PrefillChunk);
-    void activate(const std::shared_ptr<Request> &, const Sample &);
+    Sample prefill(const std::shared_ptr<Request>&, mfq::engine::PrefillChunk);
+    void activate(const std::shared_ptr<Request>&, const Sample&);
     void resume_decode(int64_t cache_position);
-    void discard_prefill(const std::shared_ptr<Request> &);
-    void retire(const std::vector<std::shared_ptr<Request>> &, int64_t cache_position);
-    Decoded decode(State &);
-    Sample sample(const std::shared_ptr<Request> &, const Decoded &);
-    void accept(const std::shared_ptr<Request> &, const Sample &);
-    void recover(State &);
+    void discard_prefill(const std::shared_ptr<Request>&);
+    void retire(const std::vector<std::shared_ptr<Request>>&, int64_t cache_position);
+    Decoded decode(State&);
+    Sample sample(const std::shared_ptr<Request>&, const Decoded&);
+    void accept(const std::shared_ptr<Request>&, const Sample&);
+    void recover(State&);
 
   private:
-    void initialize_sampling(Request &, const Tensor &prompt_ids);
+    void initialize_sampling(Request&, const Tensor& prompt_ids);
     void ensure_decode_metadata_buffers(int primary);
     void invalidate_decode_graph();
 
-    Qwen35CausalLm &model_;
+    Qwen35CausalLm& model_;
     qwen35::Qwen35BatchStateAdapter state_adapter_;
-    CudaExecutionContext &execution_;
+    CudaExecutionContext& execution_;
     const CudaContinuousBatchConfig config_;
     int32_t max_sequences_ = 0;
     bool moe_enabled_ = false;

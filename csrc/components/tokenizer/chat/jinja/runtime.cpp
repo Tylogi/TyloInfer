@@ -14,36 +14,35 @@ bool g_jinja_debug = false;
 
 namespace jinja {
 
-static void append_call_argument(func_args & args, const statement_ptr & stmt, context & ctx) {
-    const auto append = [&](const value & arg) {
+static void append_call_argument(func_args& args, const statement_ptr& stmt, context& ctx) {
+    const auto append = [&](const value& arg) {
         if (is_val<value_kwarg>(arg)) {
-            const auto & key = cast_val<value_kwarg>(arg)->key;
-            for (const auto & previous : args.get_args()) {
+            const auto& key = cast_val<value_kwarg>(arg)->key;
+            for (const auto& previous : args.get_args()) {
                 if (is_val<value_kwarg>(previous) && cast_val<value_kwarg>(previous)->key == key)
                     throw std::runtime_error("Duplicate keyword argument: " + key);
             }
         }
         args.push_back(arg);
     };
-    if (const auto * spread = cast_stmt<spread_expression>(stmt); spread && spread->keywords) {
+    if (const auto* spread = cast_stmt<spread_expression>(stmt); spread && spread->keywords) {
         const auto object = spread->argument->execute(ctx);
         if (!is_val<value_object>(object))
             throw std::runtime_error("Keyword argument unpacking requires a mapping");
-        for (const auto & [key, val] : object->as_ordered_object()) {
+        for (const auto& [key, val] : object->as_ordered_object()) {
             if (!is_val<value_string>(key))
                 throw std::runtime_error("Keyword argument keys must be strings");
             append(mk_val<value_kwarg>(key->as_string().str(), val));
         }
-    } else append(stmt->execute(ctx));
+    } else
+        append(stmt->execute(ctx));
 }
 
-void enable_debug(bool enable) {
-    g_jinja_debug = enable;
-}
+void enable_debug(bool enable) { g_jinja_debug = enable; }
 
-static value_string exec_statements(const statements & stmts, context & ctx) {
+static value_string exec_statements(const statements& stmts, context& ctx) {
     auto result = mk_val<value_array>();
-    for (const auto & stmt : stmts) {
+    for (const auto& stmt : stmts) {
         JJ_DEBUG("Executing statement of type %s", stmt->type().c_str());
         result->push_back(stmt->execute(ctx));
     }
@@ -53,7 +52,7 @@ static value_string exec_statements(const statements & stmts, context & ctx) {
     return str;
 }
 
-static std::string get_line_col(const std::string & source, size_t pos) {
+static std::string get_line_col(const std::string& source, size_t pos) {
     size_t line = 1;
     size_t col = 1;
     for (size_t i = 0; i < pos && i < source.size(); i++) {
@@ -67,26 +66,26 @@ static std::string get_line_col(const std::string & source, size_t pos) {
     return "line " + std::to_string(line) + ", column " + std::to_string(col);
 }
 
-static void ensure_key_type_allowed(const value & val) {
+static void ensure_key_type_allowed(const value& val) {
     if (!val->is_hashable()) {
         throw std::runtime_error("Type: " + val->type() + " is not allowed as object key");
     }
 }
 
 // execute with error handling
-value statement::execute(context & ctx) {
+value statement::execute(context& ctx) {
     try {
         return execute_impl(ctx);
-    } catch (const continue_statement::signal & /* ex */) {
+    } catch (const continue_statement::signal& /* ex */) {
         throw;
-    } catch (const break_statement::signal & /* ex */) {
+    } catch (const break_statement::signal& /* ex */) {
         throw;
-    } catch (const rethrown_exception & /* ex */) {
+    } catch (const rethrown_exception& /* ex */) {
         throw;
-    } catch (const not_implemented_exception & /* ex */) {
+    } catch (const not_implemented_exception& /* ex */) {
         throw;
-    } catch (const std::exception & e) {
-        const std::string & source = *ctx.src;
+    } catch (const std::exception& e) {
+        const std::string& source = *ctx.src;
         if (source.empty()) {
             std::ostringstream oss;
             oss << "\nError executing " << type() << " at position " << pos << ": " << e.what();
@@ -103,7 +102,7 @@ value statement::execute(context & ctx) {
     }
 }
 
-value identifier::execute_impl(context & ctx) {
+value identifier::execute_impl(context& ctx) {
     auto it = ctx.get_val(val);
     auto builtins = global_builtins();
     if (!it->is_undefined()) {
@@ -121,18 +120,19 @@ value identifier::execute_impl(context & ctx) {
     }
 }
 
-value object_literal::execute_impl(context & ctx) {
+value object_literal::execute_impl(context& ctx) {
     auto obj = mk_val<value_object>();
-    for (const auto & pair : val) {
+    for (const auto& pair : val) {
         value key = pair.first->execute(ctx);
         value val = pair.second->execute(ctx);
-        JJ_DEBUG("Object literal: setting key '%s' with value type %s", key->as_string().str().c_str(), val->type().c_str());
+        JJ_DEBUG("Object literal: setting key '%s' with value type %s", key->as_string().str().c_str(),
+                 val->type().c_str());
         obj->insert(key, val);
     }
     return obj;
 }
 
-value binary_expression::execute_impl(context & ctx) {
+value binary_expression::execute_impl(context& ctx) {
     value left_val = left->execute(ctx);
 
     // Logical operators
@@ -146,21 +146,22 @@ value binary_expression::execute_impl(context & ctx) {
 
     // Equality operators
     value right_val = right->execute(ctx);
-    JJ_DEBUG("Executing binary expression %s '%s' %s", left_val->type().c_str(), op.value.c_str(), right_val->type().c_str());
+    JJ_DEBUG("Executing binary expression %s '%s' %s", left_val->type().c_str(), op.value.c_str(),
+             right_val->type().c_str());
     if (op.value == "==") {
         return mk_val<value_bool>(*left_val == *right_val);
     } else if (op.value == "!=") {
         return mk_val<value_bool>(!(*left_val == *right_val));
     }
 
-    auto workaround_concat_null_with_str = [&](value & res) -> bool {
-        bool is_left_null  = left_val->is_none()  || left_val->is_undefined();
+    auto workaround_concat_null_with_str = [&](value& res) -> bool {
+        bool is_left_null = left_val->is_none() || left_val->is_undefined();
         bool is_right_null = right_val->is_none() || right_val->is_undefined();
-        bool is_left_str   = is_val<value_string>(left_val);
-        bool is_right_str  = is_val<value_string>(right_val);
+        bool is_left_str = is_val<value_string>(left_val);
+        bool is_right_str = is_val<value_string>(right_val);
         if ((is_left_null && is_right_str) || (is_right_null && is_left_str)) {
             JJ_DEBUG("%s", "Workaround: treating null/undefined as empty string for string concatenation");
-            string left_str  = is_left_null  ? string() : left_val->as_string();
+            string left_str = is_left_null ? string() : left_val->as_string();
             string right_str = is_right_null ? string() : right_val->as_string();
             auto output = left_str.append(right_str);
             res = mk_val<value_string>(std::move(output));
@@ -243,13 +244,13 @@ value binary_expression::execute_impl(context & ctx) {
     // Array operations
     if (is_val<value_array>(left_val) && is_val<value_array>(right_val)) {
         if (op.value == "+") {
-            auto & left_arr = left_val->as_array();
-            auto & right_arr = right_val->as_array();
+            auto& left_arr = left_val->as_array();
+            auto& right_arr = right_val->as_array();
             auto result = mk_val<value_array>();
-            for (const auto & item : left_arr) {
+            for (const auto& item : left_arr) {
                 result->push_back(item);
             }
-            for (const auto & item : right_arr) {
+            for (const auto& item : right_arr) {
                 result->push_back(item);
             }
             return result;
@@ -265,8 +266,7 @@ value binary_expression::execute_impl(context & ctx) {
     }
 
     // String concatenation with ~ and +
-    if ((is_val<value_string>(left_val) || is_val<value_string>(right_val)) &&
-            (op.value == "~" || op.value == "+")) {
+    if ((is_val<value_string>(left_val) || is_val<value_string>(right_val)) && (op.value == "~" || op.value == "+")) {
         JJ_DEBUG("String concatenation with %s operator", op.value.c_str());
         auto output = left_val->as_string().append(right_val->as_string());
         auto res = mk_val<value_string>();
@@ -276,10 +276,9 @@ value binary_expression::execute_impl(context & ctx) {
 
     // Python-style string repetition
     // TODO: support array/tuple repetition (e.g., [1, 2] * 3 → [1, 2, 1, 2, 1, 2])
-    if (op.value == "*" &&
-            ((is_val<value_string>(left_val) && is_val<value_int>(right_val)) ||
-             (is_val<value_int>(left_val) && is_val<value_string>(right_val)))) {
-        const auto & str = is_val<value_string>(left_val) ? left_val->as_string() : right_val->as_string();
+    if (op.value == "*" && ((is_val<value_string>(left_val) && is_val<value_int>(right_val)) ||
+                            (is_val<value_int>(left_val) && is_val<value_string>(right_val)))) {
+        const auto& str = is_val<value_string>(left_val) ? left_val->as_string() : right_val->as_string();
         const int64_t repeat = is_val<value_int>(right_val) ? right_val->as_int() : left_val->as_int();
         auto res = mk_val<value_string>();
         if (repeat <= 0) {
@@ -313,10 +312,11 @@ value binary_expression::execute_impl(context & ctx) {
         }
     }
 
-    throw std::runtime_error("Unknown operator \"" + op.value + "\" between " + left_val->type() + " and " + right_val->type());
+    throw std::runtime_error("Unknown operator \"" + op.value + "\" between " + left_val->type() + " and " +
+                             right_val->type());
 }
 
-static value try_builtin_func(context & ctx, const std::string & name, value & input, bool undef_on_missing = false) {
+static value try_builtin_func(context& ctx, const std::string& name, value& input, bool undef_on_missing = false) {
     JJ_DEBUG("Trying built-in function '%s' for type %s", name.c_str(), input->type().c_str());
     if (ctx.is_get_stats) {
         value_t::stats_t::mark_used(input);
@@ -334,12 +334,12 @@ static value try_builtin_func(context & ctx, const std::string & name, value & i
     throw std::runtime_error("Unknown (built-in) filter '" + name + "' for type " + input->type());
 }
 
-value filter_expression::execute_impl(context & ctx) {
+value filter_expression::execute_impl(context& ctx) {
     value input = operand ? operand->execute(ctx) : val;
 
     JJ_DEBUG("Applying filter to %s", input->type().c_str());
 
-    auto set_filter_alias = [](auto & filter_id) {
+    auto set_filter_alias = [](auto& filter_id) {
         if (filter_id == "count") {
             filter_id = "length";
         } else if (filter_id == "d") {
@@ -357,15 +357,9 @@ value filter_expression::execute_impl(context & ctx) {
         set_filter_alias(filter_id);
         JJ_DEBUG("Applying filter '%s' to %s", filter_id.c_str(), input->type().c_str());
         // TODO: Refactor filters so this coercion can be done automatically
-        if (!input->is_undefined() && !is_val<value_string>(input) && (
-            filter_id == "capitalize" ||
-            filter_id == "lower" ||
-            filter_id == "replace" ||
-            filter_id == "strip" ||
-            filter_id == "title" ||
-            filter_id == "upper" ||
-            filter_id == "wordcount"
-        )) {
+        if (!input->is_undefined() && !is_val<value_string>(input) &&
+            (filter_id == "capitalize" || filter_id == "lower" || filter_id == "replace" || filter_id == "strip" ||
+             filter_id == "title" || filter_id == "upper" || filter_id == "wordcount")) {
             JJ_DEBUG("Coercing %s to String for '%s' filter", input->type().c_str(), filter_id.c_str());
             input = mk_val<value_string>(input->as_string());
         }
@@ -381,7 +375,7 @@ value filter_expression::execute_impl(context & ctx) {
         set_filter_alias(filter_id);
         JJ_DEBUG("Applying filter '%s' with arguments to %s", filter_id.c_str(), input->type().c_str());
         func_args args(ctx);
-        for (const auto & arg_expr : call->args) {
+        for (const auto& arg_expr : call->args) {
             append_call_argument(args, arg_expr, ctx);
         }
 
@@ -392,7 +386,7 @@ value filter_expression::execute_impl(context & ctx) {
     }
 }
 
-value filter_statement::execute_impl(context & ctx) {
+value filter_statement::execute_impl(context& ctx) {
     // eval body as string, then apply filter
     auto body_val = exec_statements(body, ctx);
     value_string parts = mk_val<value_string>();
@@ -407,9 +401,9 @@ value filter_statement::execute_impl(context & ctx) {
     return out;
 }
 
-value test_expression::execute_impl(context & ctx) {
+value test_expression::execute_impl(context& ctx) {
     // NOTE: "value is something" translates to function call "test_is_something(value)"
-    const auto & builtins = global_builtins();
+    const auto& builtins = global_builtins();
 
     std::string test_id;
     value input = operand->execute(ctx);
@@ -427,7 +421,7 @@ value test_expression::execute_impl(context & ctx) {
         test_id = cast_stmt<identifier>(call->callee)->val;
 
         JJ_DEBUG("Applying test '%s' with arguments to %s", test_id.c_str(), input->type().c_str());
-        for (const auto & arg_expr : call->args) {
+        for (const auto& arg_expr : call->args) {
             append_call_argument(args, arg_expr, ctx);
         }
 
@@ -436,7 +430,8 @@ value test_expression::execute_impl(context & ctx) {
     }
 
     auto it = builtins.find("test_is_" + test_id);
-    JJ_DEBUG("Test expression %s '%s' %s (using function 'test_is_%s')", operand->type().c_str(), test_id.c_str(), negate ? "(negate)" : "", test_id.c_str());
+    JJ_DEBUG("Test expression %s '%s' %s (using function 'test_is_%s')", operand->type().c_str(), test_id.c_str(),
+             negate ? "(negate)" : "", test_id.c_str());
     if (it == builtins.end()) {
         throw std::runtime_error("Unknown test '" + test_id + "'");
     }
@@ -450,7 +445,7 @@ value test_expression::execute_impl(context & ctx) {
     }
 }
 
-value unary_expression::execute_impl(context & ctx) {
+value unary_expression::execute_impl(context& ctx) {
     value operand_val = argument->execute(ctx);
     JJ_DEBUG("Executing unary expression with operator '%s'", op.value.c_str());
 
@@ -469,17 +464,17 @@ value unary_expression::execute_impl(context & ctx) {
     throw std::runtime_error("Unknown unary operator '" + op.value + "'");
 }
 
-value if_statement::execute_impl(context & ctx) {
+value if_statement::execute_impl(context& ctx) {
     value test_val = test->execute(ctx);
 
     auto out = mk_val<value_array>();
     if (test_val->as_bool()) {
-        for (auto & stmt : body) {
+        for (auto& stmt : body) {
             JJ_DEBUG("IF --> Executing THEN body, current block: %s", stmt->type().c_str());
             out->push_back(stmt->execute(ctx));
         }
     } else {
-        for (auto & stmt : alternate) {
+        for (auto& stmt : alternate) {
             JJ_DEBUG("IF --> Executing ELSE body, current block: %s", stmt->type().c_str());
             out->push_back(stmt->execute(ctx));
         }
@@ -490,17 +485,17 @@ value if_statement::execute_impl(context & ctx) {
     return str;
 }
 
-value for_statement::execute_impl(context & ctx) {
+value for_statement::execute_impl(context& ctx) {
     context scope(ctx); // new scope for loop variables
 
-    jinja::select_expression * select_expr = cast_stmt<select_expression>(iterable);
+    jinja::select_expression* select_expr = cast_stmt<select_expression>(iterable);
     statement_ptr test_expr_nullptr;
 
-    statement_ptr & iter_expr = [&]() -> statement_ptr & {
+    statement_ptr& iter_expr = [&]() -> statement_ptr& {
         auto tmp = cast_stmt<select_expression>(iterable);
         return tmp ? tmp->lhs : iterable;
     }();
-    statement_ptr & test_expr = [&]() -> statement_ptr & {
+    statement_ptr& test_expr = [&]() -> statement_ptr& {
         auto tmp = cast_stmt<select_expression>(iterable);
         return tmp ? tmp->test : test_expr_nullptr;
     }();
@@ -527,8 +522,8 @@ value for_statement::execute_impl(context & ctx) {
     std::vector<value> items;
     if (is_val<value_object>(iterable_val)) {
         JJ_DEBUG("%s", "For loop over object keys");
-        auto & obj = iterable_val->as_ordered_object();
-        for (auto & p : obj) {
+        auto& obj = iterable_val->as_ordered_object();
+        for (auto& p : obj) {
             auto tuple = mk_val<value_tuple>(p);
             items.push_back(std::move(tuple));
         }
@@ -538,8 +533,8 @@ value for_statement::execute_impl(context & ctx) {
         }
     } else {
         JJ_DEBUG("%s", "For loop over array items");
-        auto & arr = iterable_val->as_array();
-        for (const auto & item : arr) {
+        auto& arr = iterable_val->as_array();
+        for (const auto& item : arr) {
             items.push_back(item);
         }
         if (ctx.is_get_stats) {
@@ -548,7 +543,7 @@ value for_statement::execute_impl(context & ctx) {
         }
     }
 
-    std::vector<std::function<void(context &)>> scope_update_fns;
+    std::vector<std::function<void(context&)>> scope_update_fns;
 
     std::vector<value> filtered_items;
     for (size_t i = 0; i < items.size(); ++i) {
@@ -556,21 +551,17 @@ value for_statement::execute_impl(context & ctx) {
 
         value current = items[i];
 
-        std::function<void(context&)> scope_update_fn = [](context &) { /* no-op */};
+        std::function<void(context&)> scope_update_fn = [](context&) { /* no-op */ };
         if (is_stmt<identifier>(loopvar)) {
             auto id = cast_stmt<identifier>(loopvar)->val;
 
             if (is_val<value_object>(iterable_val)) {
                 // case example: {% for key in dict %}
                 current = items[i]->as_array()[0];
-                scope_update_fn = [id, &items, i](context & ctx) {
-                    ctx.set_val(id, items[i]->as_array()[0]);
-                };
+                scope_update_fn = [id, &items, i](context& ctx) { ctx.set_val(id, items[i]->as_array()[0]); };
             } else {
                 // case example: {% for item in list %}
-                scope_update_fn = [id, &items, i](context & ctx) {
-                    ctx.set_val(id, items[i]);
-                };
+                scope_update_fn = [id, &items, i](context& ctx) { ctx.set_val(id, items[i]); };
             }
 
         } else if (is_stmt<tuple_literal>(loopvar)) {
@@ -579,12 +570,13 @@ value for_statement::execute_impl(context & ctx) {
             if (!is_val<value_array>(current)) {
                 throw std::runtime_error("Cannot unpack non-iterable type: " + current->type());
             }
-            auto & c_arr = current->as_array();
+            auto& c_arr = current->as_array();
             if (tuple->val.size() != c_arr.size()) {
-                throw std::runtime_error(std::string("Too ") + (tuple->val.size() > c_arr.size() ? "few" : "many") + " items to unpack");
+                throw std::runtime_error(std::string("Too ") + (tuple->val.size() > c_arr.size() ? "few" : "many") +
+                                         " items to unpack");
             }
-            scope_update_fn = [tuple, &items, i](context & ctx) {
-                auto & c_arr = items[i]->as_array();
+            scope_update_fn = [tuple, &items, i](context& ctx) {
+                auto& c_arr = items[i]->as_array();
                 for (size_t j = 0; j < tuple->val.size(); ++j) {
                     if (!is_stmt<identifier>(tuple->val[j])) {
                         throw std::runtime_error("Cannot unpack non-identifier type: " + tuple->val[j]->type());
@@ -626,17 +618,18 @@ value for_statement::execute_impl(context & ctx) {
         loop_obj->insert("last", mk_val<value_bool>(i == filtered_items.size() - 1));
         loop_obj->insert("length", mk_val<value_int>(filtered_items.size()));
         loop_obj->insert("previtem", i > 0 ? filtered_items[i - 1] : mk_val<value_undefined>("previtem"));
-        loop_obj->insert("nextitem", i < filtered_items.size() - 1 ? filtered_items[i + 1] : mk_val<value_undefined>("nextitem"));
+        loop_obj->insert("nextitem",
+                         i < filtered_items.size() - 1 ? filtered_items[i + 1] : mk_val<value_undefined>("nextitem"));
         scope.set_val("loop", loop_obj);
         scope_update_fns[i](scope);
         try {
-            for (auto & stmt : body) {
+            for (auto& stmt : body) {
                 value val = stmt->execute(scope);
                 result->push_back(val);
             }
-        } catch (const continue_statement::signal &) {
+        } catch (const continue_statement::signal&) {
             continue;
-        } catch (const break_statement::signal &) {
+        } catch (const break_statement::signal&) {
             break;
         }
         noIteration = false;
@@ -644,7 +637,7 @@ value for_statement::execute_impl(context & ctx) {
 
     JJ_DEBUG("For loop complete, total iterations: %zu", filtered_items.size());
     if (noIteration) {
-        for (auto & stmt : default_block) {
+        for (auto& stmt : default_block) {
             value val = stmt->execute(ctx);
             result->push_back(val);
         }
@@ -656,7 +649,7 @@ value for_statement::execute_impl(context & ctx) {
     return str;
 }
 
-value set_statement::execute_impl(context & ctx) {
+value set_statement::execute_impl(context& ctx) {
     auto rhs = val ? val->execute(ctx) : exec_statements(body, ctx);
 
     if (is_stmt<identifier>(assignee)) {
@@ -671,12 +664,13 @@ value set_statement::execute_impl(context & ctx) {
         if (!is_val<value_array>(rhs)) {
             throw std::runtime_error("Cannot unpack non-iterable type in set: " + rhs->type());
         }
-        auto & arr = rhs->as_array();
+        auto& arr = rhs->as_array();
         if (arr.size() != tuple->val.size()) {
-            throw std::runtime_error(std::string("Too ") + (tuple->val.size() > arr.size() ? "few" : "many") + " items to unpack in set");
+            throw std::runtime_error(std::string("Too ") + (tuple->val.size() > arr.size() ? "few" : "many") +
+                                     " items to unpack in set");
         }
         for (size_t i = 0; i < tuple->val.size(); ++i) {
-            auto & elem = tuple->val[i];
+            auto& elem = tuple->val[i];
             if (!is_stmt<identifier>(elem)) {
                 throw std::runtime_error("Cannot unpack to non-identifier in set: " + elem->type());
             }
@@ -709,7 +703,8 @@ value set_statement::execute_impl(context & ctx) {
     return mk_val<value_undefined>();
 }
 
-static inline void bind_parameters(const std::string & name, const statements & this_args, const func_args & args, context & ctx) {
+static inline void bind_parameters(const std::string& name, const statements& this_args, const func_args& args,
+                                   context& ctx) {
     const size_t expected_count = this_args.size();
     const size_t input_count = args.count();
 
@@ -720,7 +715,8 @@ static inline void bind_parameters(const std::string & name, const statements & 
                 // normal parameter
                 std::string param_name = cast_stmt<identifier>(this_args[i])->val;
                 value param_value = args.get_kwarg_or_pos(param_name, i);
-                JJ_DEBUG("  Binding parameter '%s' to argument of type %s", param_name.c_str(), param_value->type().c_str());
+                JJ_DEBUG("  Binding parameter '%s' to argument of type %s", param_name.c_str(),
+                         param_value->type().c_str());
                 ctx.set_val(param_name, param_value);
             } else if (is_stmt<keyword_argument_expression>(this_args[i])) {
                 // default argument used as normal parameter
@@ -730,38 +726,40 @@ static inline void bind_parameters(const std::string & name, const statements & 
                 }
                 std::string param_name = cast_stmt<identifier>(kwarg->key)->val;
                 value param_value = args.get_kwarg_or_pos(param_name, i);
-                JJ_DEBUG("  Binding parameter '%s' to argument of type %s", param_name.c_str(), param_value->type().c_str());
+                JJ_DEBUG("  Binding parameter '%s' to argument of type %s", param_name.c_str(),
+                         param_value->type().c_str());
                 ctx.set_val(param_name, param_value);
             } else {
                 throw std::runtime_error("Invalid parameter type in '" + name + "'");
             }
         } else {
-            auto & default_arg = this_args[i];
+            auto& default_arg = this_args[i];
             if (is_stmt<keyword_argument_expression>(default_arg)) {
                 auto kwarg = cast_stmt<keyword_argument_expression>(default_arg);
                 if (!is_stmt<identifier>(kwarg->key)) {
                     throw std::runtime_error("Keyword argument key must be an identifier in '" + name + "'");
                 }
                 std::string param_name = cast_stmt<identifier>(kwarg->key)->val;
-                JJ_DEBUG("  Binding parameter '%s' to default argument of type %s", param_name.c_str(), kwarg->val->type().c_str());
+                JJ_DEBUG("  Binding parameter '%s' to default argument of type %s", param_name.c_str(),
+                         kwarg->val->type().c_str());
                 ctx.set_val(param_name, kwarg->val->execute(args.ctx));
             } else {
                 throw std::runtime_error("Not enough arguments provided to '" + name + "'");
             }
-            //std::string param_name = cast_stmt<identifier>(default_args[i])->val;
-            //JJ_DEBUG("  Binding parameter '%s' to default", param_name.c_str());
-            //ctx.var[param_name] = default_args[i]->execute(ctx);
+            // std::string param_name = cast_stmt<identifier>(default_args[i])->val;
+            // JJ_DEBUG("  Binding parameter '%s' to default", param_name.c_str());
+            // ctx.var[param_name] = default_args[i]->execute(ctx);
         }
     }
 }
 
-value macro_statement::execute_impl(context & ctx) {
+value macro_statement::execute_impl(context& ctx) {
     if (!is_stmt<identifier>(this->name)) {
         throw std::runtime_error("Macro name must be an identifier");
     }
     std::string name = cast_stmt<identifier>(this->name)->val;
 
-    const func_handler func = [this, name](const func_args & args) -> value {
+    const func_handler func = [this, name](const func_args& args) -> value {
         context macro_ctx(args.ctx); // new scope for macro execution
 
         bind_parameters(name, this->args, args, macro_ctx);
@@ -778,7 +776,7 @@ value macro_statement::execute_impl(context & ctx) {
     return mk_val<value_undefined>();
 }
 
-value call_statement::execute_impl(context & ctx) {
+value call_statement::execute_impl(context& ctx) {
     auto call_expr = cast_stmt<call_expression>(this->call);
     if (!call_expr) {
         throw std::runtime_error("Call statement requires a valid call expression");
@@ -788,11 +786,11 @@ value call_statement::execute_impl(context & ctx) {
     if (!is_val<value_func>(callee_val)) {
         throw std::runtime_error("Callee is not a function: got " + callee_val->type());
     }
-    auto * callee_func = cast_val<value_func>(callee_val);
+    auto* callee_func = cast_val<value_func>(callee_val);
 
     context caller_ctx(ctx); // new scope for caller execution
 
-    const func_handler func = [this, caller_ctx = std::move(caller_ctx)](const func_args & args) -> value {
+    const func_handler func = [this, caller_ctx = std::move(caller_ctx)](const func_args& args) -> value {
         context block_ctx(caller_ctx); // new scope for block execution
 
         bind_parameters("caller", this->caller_args, args, block_ctx);
@@ -808,7 +806,7 @@ value call_statement::execute_impl(context & ctx) {
 
     func_args args(call_ctx);
 
-    for (const auto & arg_expr : call_expr->args) {
+    for (const auto& arg_expr : call_expr->args) {
         append_call_argument(args, arg_expr, ctx);
     }
 
@@ -816,7 +814,7 @@ value call_statement::execute_impl(context & ctx) {
     return callee_func->invoke(args);
 }
 
-value member_expression::execute_impl(context & ctx) {
+value member_expression::execute_impl(context& ctx) {
     value object = this->object->execute(ctx);
 
     value property;
@@ -833,15 +831,17 @@ value member_expression::execute_impl(context & ctx) {
 
         if (is_stmt<slice_expression>(this->property)) {
             auto s = cast_stmt<slice_expression>(this->property);
-            value step_val  = s->step_expr  ? s->step_expr->execute(ctx)  : mk_val<value_int>(1);
-            value start_val = s->start_expr ? s->start_expr->execute(ctx) : (step_val->as_int() < 0 ? mk_val<value_int>(arr_size - 1) : mk_val<value_int>(0));
-            value stop_val  = s->stop_expr  ? s->stop_expr->execute(ctx)  : (step_val->as_int() < 0 ? mk_val<value_int>(-1) : mk_val<value_int>(arr_size));
+            value step_val = s->step_expr ? s->step_expr->execute(ctx) : mk_val<value_int>(1);
+            value start_val = s->start_expr
+                                  ? s->start_expr->execute(ctx)
+                                  : (step_val->as_int() < 0 ? mk_val<value_int>(arr_size - 1) : mk_val<value_int>(0));
+            value stop_val = s->stop_expr
+                                 ? s->stop_expr->execute(ctx)
+                                 : (step_val->as_int() < 0 ? mk_val<value_int>(-1) : mk_val<value_int>(arr_size));
 
             // translate to function call: obj.slice(start, stop, step)
-            JJ_DEBUG("Member expression is a slice: start %s, stop %s, step %s",
-                     start_val->as_repr().c_str(),
-                     stop_val->as_repr().c_str(),
-                     step_val->as_repr().c_str());
+            JJ_DEBUG("Member expression is a slice: start %s, stop %s, step %s", start_val->as_repr().c_str(),
+                     stop_val->as_repr().c_str(), step_val->as_repr().c_str());
             auto slice_func = try_builtin_func(ctx, "slice", object);
             func_args args(ctx);
             args.push_back(start_val);
@@ -899,7 +899,7 @@ value member_expression::execute_impl(context & ctx) {
             int64_t index = property->as_int();
             JJ_DEBUG("Accessing %s index %d", object->type().c_str(), (int)index);
             if (is_val<value_array>(object)) {
-                auto & arr = object->as_array();
+                auto& arr = object->as_array();
                 if (index < 0) {
                     index += static_cast<int64_t>(arr.size());
                 }
@@ -943,10 +943,10 @@ value member_expression::execute_impl(context & ctx) {
     return val;
 }
 
-value call_expression::execute_impl(context & ctx) {
+value call_expression::execute_impl(context& ctx) {
     // gather arguments
     func_args args(ctx);
-    for (auto & arg_stmt : this->args) {
+    for (auto& arg_stmt : this->args) {
         append_call_argument(args, arg_stmt, ctx);
     }
     // execute callee
@@ -954,12 +954,12 @@ value call_expression::execute_impl(context & ctx) {
     if (!is_val<value_func>(callee_val)) {
         throw std::runtime_error("Callee is not a function: got " + callee_val->type());
     }
-    auto * callee_func = cast_val<value_func>(callee_val);
+    auto* callee_func = cast_val<value_func>(callee_val);
     JJ_DEBUG("Calling function '%s' with %zu arguments", callee_func->name.c_str(), args.count());
     return callee_func->invoke(args);
 }
 
-value keyword_argument_expression::execute_impl(context & ctx) {
+value keyword_argument_expression::execute_impl(context& ctx) {
     if (!is_stmt<identifier>(key)) {
         throw std::runtime_error("Keyword argument key must be identifiers");
     }
@@ -973,33 +973,31 @@ value keyword_argument_expression::execute_impl(context & ctx) {
     return mk_val<value_kwarg>(k, v);
 }
 
-std::string runtime::debug_dump_program(const program & prog, const std::string & src) {
+std::string runtime::debug_dump_program(const program& prog, const std::string& src) {
     std::ostringstream oss;
     size_t lvl = 0;
     context ctx;
     ctx.src.reset(new std::string(src));
 
-    auto indent = [](size_t lvl) -> std::string {
-        return std::string(lvl * 2, ' ');
-    };
+    auto indent = [](size_t lvl) -> std::string { return std::string(lvl * 2, ' '); };
 
-    ctx.visitor = [&](bool is_leaf, statement * node, std::vector<visitor_pair> children) {
+    ctx.visitor = [&](bool is_leaf, statement* node, std::vector<visitor_pair> children) {
         oss << indent(lvl) << node->type() << ":\n";
         lvl++;
         if (is_leaf) {
-            const auto & pos = node->pos;
+            const auto& pos = node->pos;
             oss << indent(lvl) << "(leaf) at " << get_line_col(src, pos) << " in source:\n";
             std::string snippet = peak_source(src, pos);
             string_replace_all(snippet, "\n", "\n" + indent(lvl));
             oss << indent(lvl) << snippet << "\n";
         } else {
-            for (auto & [label, children_vec] : children) {
+            for (auto& [label, children_vec] : children) {
                 oss << indent(lvl) << label << ":\n";
                 lvl++;
                 if (children_vec.empty()) {
                     oss << indent(lvl) << "<empty>\n\n";
                 } else {
-                    for (auto * child : children_vec) {
+                    for (auto* child : children_vec) {
                         if (!child) {
                             continue;
                         }
@@ -1012,7 +1010,7 @@ std::string runtime::debug_dump_program(const program & prog, const std::string 
         lvl--;
     };
 
-    for (const auto & stmt : prog.body) {
+    for (const auto& stmt : prog.body) {
         stmt->visit(ctx);
     }
 

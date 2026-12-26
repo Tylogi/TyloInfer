@@ -11,16 +11,14 @@
 namespace tyloi::ops {
 
 // Dense CPU/CUDA arena view; retains the original backing without copying.
-Tensor storage_view(const Tensor& arena, std::size_t offset,
-    std::span<const std::int64_t> shape, ScalarType dtype);
-inline Tensor storage_view(const Tensor& arena, std::size_t offset,
-        std::initializer_list<std::int64_t> shape, ScalarType dtype) {
+Tensor storage_view(const Tensor& arena, std::size_t offset, std::span<const std::int64_t> shape, ScalarType dtype);
+inline Tensor storage_view(const Tensor& arena, std::size_t offset, std::initializer_list<std::int64_t> shape,
+                           ScalarType dtype) {
     return storage_view(arena, offset, std::span<const std::int64_t>(shape.begin(), shape.size()), dtype);
 }
 
 // CUDA pointer tables retain their addresses; the upload completes before return.
-void bind_kv_chunk(Tensor keys, Tensor values, std::size_t index,
-    const Tensor& key_chunk, const Tensor& value_chunk);
+void bind_kv_chunk(Tensor keys, Tensor values, std::size_t index, const Tensor& key_chunk, const Tensor& value_chunk);
 
 struct KvGatherUploadFence;
 
@@ -39,6 +37,6 @@ struct KvGatherRow {
 // A mapped host alias leaves the prepared descriptors for a graph consumer.
 // The caller orders GPU consumers before reuse, and the backend protects eager uploads.
 std::size_t gather_kv(std::span<const KvGatherRow> rows, const KvGatherWorkspace& workspace,
-    const void* mapped_host = nullptr);
+                      const void* mapped_host = nullptr);
 
 } // namespace tyloi::ops

@@ -5,8 +5,8 @@
 int main() {
     const auto check = [](MfqModelCapabilities loaded, bool backend, bool image, bool video, bool mixed) {
         const auto result = tyloi::media::available_inputs(loaded, backend);
-        if (result.image_input != image || result.video_input != video ||
-            result.interleaved_vision != mixed || result.media_processor.empty() != !(image || video))
+        if (result.image_input != image || result.video_input != video || result.interleaved_vision != mixed ||
+            result.media_processor.empty() != !(image || video))
             throw std::runtime_error("incorrect loaded media capabilities");
     };
     MfqModelCapabilities model{"unregistered", true, true, true};

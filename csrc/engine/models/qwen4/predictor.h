@@ -5,10 +5,16 @@
 #include "engine/models/qwen4/config.h"
 #include "engine/models/qwen4/layer.h"
 
-namespace tyloi::weights { struct Loader; }
-namespace tyloi::models { struct LoadOptions; }
+namespace tyloi::weights {
+struct Loader;
+}
+namespace tyloi::models {
+struct LoadOptions;
+}
 
-namespace tyloi::ops { class Residual; }
+namespace tyloi::ops {
+class Residual;
+}
 
 namespace tyloi::models::qwen4 {
 struct Layer;
@@ -49,10 +55,10 @@ struct Predictor final : tyloi::models::Mtp {
     Predictor& operator=(Predictor&&) noexcept;
 
     static std::optional<Predictor> load_if_present(const tyloi::weights::Loader& weights,
-                                                      const tyloi::models::LoadOptions& options,
-                                                      const tyloi::models::qwen4::Config &main,
-                                                      ::tyloi::Tensor embedding, ::tyloi::Tensor output,
-                                                      double softcap, LayerFactory factory = nullptr);
+                                                    const tyloi::models::LoadOptions& options,
+                                                    const tyloi::models::qwen4::Config& main, ::tyloi::Tensor embedding,
+                                                    ::tyloi::Tensor output, double softcap,
+                                                    LayerFactory factory = nullptr);
 
     Tensor embed(Tensor ids) const;
     Tensor logits(Tensor hidden) const;
@@ -61,26 +67,23 @@ struct Predictor final : tyloi::models::Mtp {
     std::unique_ptr<tyloi::models::MtpState> make_state() const override;
     void reset(tyloi::models::MtpState&, int64_t next_batch = 1) const override;
     void reset_for_request(tyloi::models::MtpState&, int64_t next_batch = 1) const override;
-    std::vector<std::pair<Device, std::size_t>> growth(const tyloi::models::MtpState&,
-        const Tensor& hidden, const Tensor& ids, const Tensor& positions,
-        const tyloi::models::ForwardOptions&) const override;
+    std::vector<std::pair<Device, std::size_t>> growth(const tyloi::models::MtpState&, const Tensor& hidden,
+                                                       const Tensor& ids, const Tensor& positions,
+                                                       const tyloi::models::ForwardOptions&) const override;
 
-    std::pair<Tensor, Tensor> evaluate(tyloi::models::MtpState&, const Tensor &hidden,
-                                       const Tensor &ids, int64_t depth = 0, bool cache = true,
-                                       const Tensor &supplied_positions = {},
-                                       const Tensor &supplied_embeddings = {},
-                                       bool history_only = false) const;
+    std::pair<Tensor, Tensor> evaluate(tyloi::models::MtpState&, const Tensor& hidden, const Tensor& ids,
+                                       int64_t depth = 0, bool cache = true, const Tensor& supplied_positions = {},
+                                       const Tensor& supplied_embeddings = {}, bool history_only = false) const;
 
     tyloi::models::MtpStep step(tyloi::models::MtpState&, const tyloi::Tensor& hidden, const tyloi::Tensor& ids,
                                 const tyloi::Tensor& positions = {},
                                 const tyloi::models::ForwardOptions& = {}) const override;
-    std::vector<tyloi::models::MtpStep> batch_step(
-        std::span<const tyloi::models::MtpRow>,
-        const tyloi::models::ForwardOptions& = {}) const override;
+    std::vector<tyloi::models::MtpStep> batch_step(std::span<const tyloi::models::MtpRow>,
+                                                   const tyloi::models::ForwardOptions& = {}) const override;
 #if TYLOINFER_HAS_CUDA
     StepSequence<MtpStep> graph_step(const CausalModel&, MtpRow, MtpStepMode, const ForwardOptions&) const override;
-    StepSequence<std::vector<MtpStep>> graph_batch_step(
-        const CausalModel&, std::span<const MtpRow>, const ForwardOptions&) const override;
+    StepSequence<std::vector<MtpStep>> graph_batch_step(const CausalModel&, std::span<const MtpRow>,
+                                                        const ForwardOptions&) const override;
     StepSequence<MtpDraft> greedy_draft(const CausalModel&, MtpRow, int, const ForwardOptions&) const override;
 #endif
     void trim_cache_to(tyloi::models::MtpState&, int64_t position) const override;
@@ -94,26 +97,26 @@ struct Predictor final : tyloi::models::Mtp {
         return std::min<std::int64_t>(1024, requested);
     }
     bool stream_prompt_history(std::int64_t tokens) const override;
-    bool host_prompt_history(std::int64_t tokens, std::size_t available,
-                             std::size_t raw_row_bytes) const override;
+    bool host_prompt_history(std::int64_t tokens, std::size_t available, std::size_t raw_row_bytes) const override;
     bool bootstrap_before_publication() const override;
     std::size_t predictor_history_merge_limit() const override { return 128; }
     std::size_t predictor_history_flush_threshold() const override;
     std::size_t predictor_parked_history_flush_threshold() const override;
     std::size_t prefill_workspace_bytes(std::int64_t tokens) const override;
-    tyloi::models::MtpStep prefill(tyloi::models::MtpState&, const tyloi::Tensor& hidden,
-        const tyloi::Tensor& ids, const tyloi::Tensor& positions,
-        const tyloi::models::ForwardOptions& options) const override;
-    std::unique_ptr<tyloi::engine::mtp::DepthPolicy> depth_policy(
-        int maximum_depth, tyloi::engine::mtp::PolicyState& state,
-        tyloi::engine::mtp::DepthCost cost) const override;
+    tyloi::models::MtpStep prefill(tyloi::models::MtpState&, const tyloi::Tensor& hidden, const tyloi::Tensor& ids,
+                                   const tyloi::Tensor& positions,
+                                   const tyloi::models::ForwardOptions& options) const override;
+    std::unique_ptr<tyloi::engine::mtp::DepthPolicy> depth_policy(int maximum_depth,
+                                                                  tyloi::engine::mtp::PolicyState& state,
+                                                                  tyloi::engine::mtp::DepthCost cost) const override;
     bool supports_session_state(const tyloi::models::MtpState&) const noexcept override;
-    MtpSessionState capture_session_state(const tyloi::models::MtpState&, int64_t,const tyloi::Tensor&) const override;
-    std::optional<MtpSessionState> capture_host_session_state(
-        const tyloi::models::MtpState&, std::int64_t, const tyloi::Tensor&) const override;
+    MtpSessionState capture_session_state(const tyloi::models::MtpState&, int64_t, const tyloi::Tensor&) const override;
+    std::optional<MtpSessionState> capture_host_session_state(const tyloi::models::MtpState&, std::int64_t,
+                                                              const tyloi::Tensor&) const override;
 
-private:
-    MtpSessionState capture_session(const tyloi::models::MtpState&, std::int64_t, const tyloi::Tensor&, bool host) const;
+  private:
+    MtpSessionState capture_session(const tyloi::models::MtpState&, std::int64_t, const tyloi::Tensor&,
+                                    bool host) const;
     static void validate_positions(const Tensor& positions, int64_t batch, int64_t tokens);
     Tensor normalize_positions(const Tensor& positions, int64_t batch, int64_t tokens) const;
     std::size_t position_growth(const Tensor& positions, int64_t batch, int64_t tokens) const;

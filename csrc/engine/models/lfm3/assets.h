@@ -30,13 +30,15 @@ inline bool matches_gguf(const nlohmann::json& architecture, const nlohmann::jso
 }
 
 inline bool matches_model_config(const nlohmann::json& config) {
-    if (!config.is_object()) return false;
+    if (!config.is_object())
+        return false;
     const auto architectures = config.find("architectures");
     const auto type = config.find("model_type");
     const auto text = config.find("text_config");
     if (architectures == config.end() || !architectures->is_array() || architectures->size() != 1 ||
-        architectures->front() != "D1Model" || type == config.end() || !type->is_string() ||
-        *type != "lfm3_vl" || text == config.end() || !text->is_object()) return false;
+        architectures->front() != "D1Model" || type == config.end() || !type->is_string() || *type != "lfm3_vl" ||
+        text == config.end() || !text->is_object())
+        return false;
     const auto nested = text->find("model_type");
     return nested != text->end() && nested->is_string() && *nested == "lfm3";
 }

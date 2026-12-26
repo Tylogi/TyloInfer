@@ -2,7 +2,9 @@
 #include <filesystem>
 #include <nlohmann/json.hpp>
 
-namespace tyloi { class ModelSource; }
+namespace tyloi {
+class ModelSource;
+}
 
 namespace tyloi::host {
 nlohmann::json hardware();

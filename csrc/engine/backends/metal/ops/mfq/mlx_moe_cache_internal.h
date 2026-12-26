@@ -50,4 +50,4 @@ mlx::core::array allocate_wire_array(std::size_t, bool account = false);
 bool uses_indirect_expert_pages(std::uint32_t);
 void prepare_packed_copy();
 void collect_packed_copy();
-}
+} // namespace tyloi::metal::mfe_internal

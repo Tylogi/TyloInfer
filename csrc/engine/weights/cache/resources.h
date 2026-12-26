@@ -9,7 +9,9 @@
 
 class TqCache;
 class TqExec;
-namespace tyloi { struct MoeCacheProfile; }
+namespace tyloi {
+struct MoeCacheProfile;
+}
 namespace tyloi::weights {
 class RoutedExpertCache;
 class RoutedWeightPool;

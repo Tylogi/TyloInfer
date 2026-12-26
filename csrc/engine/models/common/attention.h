@@ -71,23 +71,25 @@ struct FullAttention {
     bool split_q_kv_projections = false;
     ::tyloi::Tensor q_projection, k_projection, v_projection, o;
     tyloi::state::KvQuantization kv_quantization;
-    std::array<::tyloi::Tensor, 2> forward(
-        const tyloi::Tensor& input, const AttentionStep& step,
-        tyloi::state::KvView cache, const tyloi::ops::RopeTable& rope,
-        tyloi::ops::Trace* trace = nullptr, bool history_only = false) const;
+    std::array<::tyloi::Tensor, 2> forward(const tyloi::Tensor& input, const AttentionStep& step,
+                                           tyloi::state::KvView cache, const tyloi::ops::RopeTable& rope,
+                                           tyloi::ops::Trace* trace = nullptr, bool history_only = false) const;
     std::array<Tensor, 2> forward_rows(const Tensor& input, std::span<const AttentionRow> rows,
-                                      const ops::RopeTable& rope, AttentionRowBatch& batch,
-                                      ops::Trace* trace = nullptr) const;
+                                       const ops::RopeTable& rope, AttentionRowBatch& batch,
+                                       ops::Trace* trace = nullptr) const;
     /** Apply attention to packed [1, total, hidden] input with one cache per offset range. */
     std::array<Tensor, 2> forward_packed(const Tensor& input, std::span<const AttentionRow> rows,
-                                        std::span<const std::int64_t> offsets, const ops::RopeTable& rope,
-                                        AttentionRowBatch& batch, ops::Trace* trace = nullptr) const;
-private:
-    struct Heads { Tensor residual, query, key, value, gate; };
+                                         std::span<const std::int64_t> offsets, const ops::RopeTable& rope,
+                                         AttentionRowBatch& batch, ops::Trace* trace = nullptr) const;
+
+  private:
+    struct Heads {
+        Tensor residual, query, key, value, gate;
+    };
     enum class Projection { all, query, kv };
     Heads project_heads(const Tensor& input, ops::Trace* trace, Projection selection = Projection::all) const;
-    Tensor attend(const Heads& heads, const AttentionStep& step, state::KvView cache,
-                  const ops::RopeTable& rope, ops::Trace* trace, bool history_only) const;
+    Tensor attend(const Heads& heads, const AttentionStep& step, state::KvView cache, const ops::RopeTable& rope,
+                  ops::Trace* trace, bool history_only) const;
     Tensor project_output(const Tensor& values, const Tensor& gate, ops::Trace* trace) const;
 };
 

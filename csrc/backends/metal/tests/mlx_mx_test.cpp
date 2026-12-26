@@ -24,8 +24,7 @@
 
 namespace {
 
-template <typename T>
-void append(std::vector<std::uint8_t>& target, T value) {
+template <typename T> void append(std::vector<std::uint8_t>& target, T value) {
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(&value);
     target.insert(target.end(), bytes, bytes + sizeof(T));
 }
@@ -36,8 +35,7 @@ void require(bool condition, const std::string& message) {
     }
 }
 
-template <typename Function>
-void require_invalid(Function&& function, const std::string& message) {
+template <typename Function> void require_invalid(Function&& function, const std::string& message) {
     try {
         function();
     } catch (const std::invalid_argument&) {
@@ -57,21 +55,15 @@ std::vector<std::uint8_t> make_blob(int bits, int outputs, int inputs) {
     append<std::uint64_t>(blob, bits == 4 ? inputs / 2 : inputs);
     append<std::uint64_t>(blob, bits == 4 ? outputs : (outputs + 127) / 128);
     append<std::uint64_t>(blob, bits == 4 ? inputs / 32 : inputs / 128);
-    const auto values = static_cast<std::size_t>(outputs) *
-        static_cast<std::size_t>(bits == 4 ? inputs / 2 : inputs);
+    const auto values = static_cast<std::size_t>(outputs) * static_cast<std::size_t>(bits == 4 ? inputs / 2 : inputs);
     blob.insert(blob.end(), values, bits == 4 ? 0x22 : 0x38);
-    const auto scales = static_cast<std::size_t>(
-        bits == 4 ? outputs : (outputs + 127) / 128) *
-        static_cast<std::size_t>(bits == 4 ? inputs / 32 : inputs / 128);
+    const auto scales = static_cast<std::size_t>(bits == 4 ? outputs : (outputs + 127) / 128) *
+                        static_cast<std::size_t>(bits == 4 ? inputs / 32 : inputs / 128);
     blob.insert(blob.end(), scales, 127);
     return blob;
 }
 
-std::vector<std::uint8_t> make_mxfp8_geometry_blob(
-    int outputs,
-    int inputs,
-    int scale_rows,
-    int scale_columns) {
+std::vector<std::uint8_t> make_mxfp8_geometry_blob(int outputs, int inputs, int scale_rows, int scale_columns) {
     std::vector<std::uint8_t> blob{'M', 'X', 'T', '1'};
     append<std::uint8_t>(blob, 1);
     append<std::uint8_t>(blob, 8);
@@ -82,27 +74,22 @@ std::vector<std::uint8_t> make_mxfp8_geometry_blob(
     append<std::uint64_t>(blob, inputs);
     append<std::uint64_t>(blob, scale_rows);
     append<std::uint64_t>(blob, scale_columns);
-    blob.insert(
-        blob.end(),
-        static_cast<std::size_t>(outputs) * inputs,
-        0x38);
-    blob.insert(
-        blob.end(),
-        static_cast<std::size_t>(scale_rows) * scale_columns,
-        127);
+    blob.insert(blob.end(), static_cast<std::size_t>(outputs) * inputs, 0x38);
+    blob.insert(blob.end(), static_cast<std::size_t>(scale_rows) * scale_columns, 127);
     return blob;
 }
 
 void test_packed_weight_residency() {
-    if (!__builtin_available(macOS 15, *)) return;
+    if (!__builtin_available(macOS 15, *))
+        return;
     for (const int bits : {4, 8}) {
         tyloi::metal::MlxWeightResidency::begin_load();
-        const auto weight = tyloi::metal::MlxMxWeight::from_blob(
-            bits == 4 ? "MXFP4" : "MXFP8", make_blob(bits, 128, 256));
+        const auto weight =
+            tyloi::metal::MlxMxWeight::from_blob(bits == 4 ? "MXFP4" : "MXFP8", make_blob(bits, 128, 256));
         auto residency = tyloi::metal::MlxWeightResidency::finish_load(1u << 20);
-        require(residency && residency->bytes() ==
-            weight.packed_values().buffer_size() + weight.block_scales().buffer_size(),
-            "MX packed values and scales are missing from weight residency");
+        require(residency &&
+                    residency->bytes() == weight.packed_values().buffer_size() + weight.block_scales().buffer_size(),
+                "MX packed values and scales are missing from weight residency");
     }
 }
 
@@ -111,8 +98,7 @@ std::vector<std::uint8_t> make_block_scaled_mxfp8_blob() {
     constexpr int inputs = 256;
     auto blob = make_blob(8, outputs, inputs);
     constexpr std::size_t header_bytes = 4 + 1 + 1 + 2 + 8 * 6;
-    const std::size_t scale_offset =
-        header_bytes + static_cast<std::size_t>(outputs) * inputs;
+    const std::size_t scale_offset = header_bytes + static_cast<std::size_t>(outputs) * inputs;
     blob[scale_offset + 0] = 126;
     blob[scale_offset + 1] = 128;
     blob[scale_offset + 2] = 127;
@@ -120,207 +106,125 @@ std::vector<std::uint8_t> make_block_scaled_mxfp8_blob() {
     return blob;
 }
 
-std::vector<std::uint8_t> make_patterned_mxfp8_blob(
-    int outputs,
-    int inputs,
-    int salt) {
+std::vector<std::uint8_t> make_patterned_mxfp8_blob(int outputs, int inputs, int salt) {
     auto blob = make_blob(8, outputs, inputs);
     constexpr std::size_t header_bytes = 4 + 1 + 1 + 2 + 8 * 6;
-    const std::size_t value_bytes =
-        static_cast<std::size_t>(outputs) * inputs;
+    const std::size_t value_bytes = static_cast<std::size_t>(outputs) * inputs;
     for (std::size_t index = 0; index < value_bytes; ++index) {
         // Finite positive and negative E4M3 codes with varied mantissas.
-        const auto magnitude = static_cast<std::uint8_t>(
-            1 + (index * 17 + static_cast<std::size_t>(salt)) % 119);
-        blob[header_bytes + index] = static_cast<std::uint8_t>(
-            magnitude | (((index + salt) & 7u) == 0u ? 0x80u : 0u));
+        const auto magnitude = static_cast<std::uint8_t>(1 + (index * 17 + static_cast<std::size_t>(salt)) % 119);
+        blob[header_bytes + index] = static_cast<std::uint8_t>(magnitude | (((index + salt) & 7u) == 0u ? 0x80u : 0u));
     }
     const std::size_t scale_offset = header_bytes + value_bytes;
     const std::size_t scale_bytes =
-        static_cast<std::size_t>((outputs + 127) / 128) *
-        static_cast<std::size_t>(inputs / 128);
+        static_cast<std::size_t>((outputs + 127) / 128) * static_cast<std::size_t>(inputs / 128);
     for (std::size_t index = 0; index < scale_bytes; ++index) {
-        blob[scale_offset + index] = static_cast<std::uint8_t>(
-            123 + (index * 5 + static_cast<std::size_t>(salt)) % 7);
+        blob[scale_offset + index] = static_cast<std::uint8_t>(123 + (index * 5 + static_cast<std::size_t>(salt)) % 7);
     }
     return blob;
 }
 
-tyloi::metal::MlxMxWeight make_patterned_block32_mxfp8_weight(
-    int outputs,
-    int inputs,
-    int salt) {
+tyloi::metal::MlxMxWeight make_patterned_block32_mxfp8_weight(int outputs, int inputs, int salt) {
     using namespace mlx::core;
-    std::vector<std::uint8_t> values(
-        static_cast<std::size_t>(outputs) * inputs);
+    std::vector<std::uint8_t> values(static_cast<std::size_t>(outputs) * inputs);
     for (std::size_t index = 0; index < values.size(); ++index) {
-        const auto magnitude = static_cast<std::uint8_t>(
-            1 + (index * 17 + static_cast<std::size_t>(salt)) % 119);
-        values[index] = static_cast<std::uint8_t>(
-            magnitude | (((index + salt) & 7u) == 0u ? 0x80u : 0u));
+        const auto magnitude = static_cast<std::uint8_t>(1 + (index * 17 + static_cast<std::size_t>(salt)) % 119);
+        values[index] = static_cast<std::uint8_t>(magnitude | (((index + salt) & 7u) == 0u ? 0x80u : 0u));
     }
     const int scale_rows = (outputs + 31) / 32;
     const int scale_columns = inputs / 32;
-    std::vector<std::uint8_t> scales(
-        static_cast<std::size_t>(scale_rows) * scale_columns);
+    std::vector<std::uint8_t> scales(static_cast<std::size_t>(scale_rows) * scale_columns);
     for (std::size_t index = 0; index < scales.size(); ++index) {
-        scales[index] = static_cast<std::uint8_t>(
-            123 + (index * 5 + static_cast<std::size_t>(salt)) % 7);
+        scales[index] = static_cast<std::uint8_t>(123 + (index * 5 + static_cast<std::size_t>(salt)) % 7);
     }
-    return tyloi::metal::MlxMxWeight::from_arrays(
-        "MXFP8",
-        array(values.begin(), Shape{outputs, inputs}),
-        array(scales.begin(), Shape{scale_rows, scale_columns}),
-        inputs,
-        outputs);
+    return tyloi::metal::MlxMxWeight::from_arrays("MXFP8", array(values.begin(), Shape{outputs, inputs}),
+                                                  array(scales.begin(), Shape{scale_rows, scale_columns}), inputs,
+                                                  outputs);
 }
 
-tyloi::metal::MlxMxWeight make_patterned_row1x32_mxfp8_weight(
-    int outputs,
-    int inputs,
-    int salt) {
+tyloi::metal::MlxMxWeight make_patterned_row1x32_mxfp8_weight(int outputs, int inputs, int salt) {
     using namespace mlx::core;
-    std::vector<std::uint8_t> values(
-        static_cast<std::size_t>(outputs) * inputs);
+    std::vector<std::uint8_t> values(static_cast<std::size_t>(outputs) * inputs);
     for (std::size_t index = 0; index < values.size(); ++index) {
-        const auto magnitude = static_cast<std::uint8_t>(
-            1 + (index * 19 + static_cast<std::size_t>(salt)) % 119);
-        values[index] = static_cast<std::uint8_t>(
-            magnitude | (((index + salt) & 11u) == 0u ? 0x80u : 0u));
+        const auto magnitude = static_cast<std::uint8_t>(1 + (index * 19 + static_cast<std::size_t>(salt)) % 119);
+        values[index] = static_cast<std::uint8_t>(magnitude | (((index + salt) & 11u) == 0u ? 0x80u : 0u));
     }
     const int scale_columns = inputs / 32;
-    std::vector<std::uint8_t> scales(
-        static_cast<std::size_t>(outputs) * scale_columns);
+    std::vector<std::uint8_t> scales(static_cast<std::size_t>(outputs) * scale_columns);
     for (std::size_t index = 0; index < scales.size(); ++index) {
-        scales[index] = static_cast<std::uint8_t>(
-            123 + (index * 7 + static_cast<std::size_t>(salt)) % 7);
+        scales[index] = static_cast<std::uint8_t>(123 + (index * 7 + static_cast<std::size_t>(salt)) % 7);
     }
-    return tyloi::metal::MlxMxWeight::from_arrays(
-        "MXFP8",
-        array(values.begin(), Shape{outputs, inputs}),
-        array(scales.begin(), Shape{outputs, scale_columns}),
-        inputs,
-        outputs);
+    return tyloi::metal::MlxMxWeight::from_arrays("MXFP8", array(values.begin(), Shape{outputs, inputs}),
+                                                  array(scales.begin(), Shape{outputs, scale_columns}), inputs,
+                                                  outputs);
 }
 
 void test_from_arrays_shape_contract() {
     using namespace mlx::core;
     std::vector<std::uint8_t> mxfp4_values(3 * 32, 0x22);
     std::vector<std::uint8_t> mxfp4_scales(3 * 2, 127);
-    const auto exact_mxfp4 = tyloi::metal::MlxMxWeight::from_arrays(
-        "MXFP4",
-        array(mxfp4_values.begin(), Shape{3, 32}),
-        array(mxfp4_scales.begin(), Shape{3, 2}),
-        64,
-        3);
-    const auto flat_mxfp4 = tyloi::metal::MlxMxWeight::from_arrays(
-        "MXFP4",
-        array(mxfp4_values.begin(), Shape{96}),
-        array(mxfp4_scales.begin(), Shape{6}),
-        64,
-        3);
-    require(
-        exact_mxfp4.input_size() == flat_mxfp4.input_size() &&
-            exact_mxfp4.output_size() == flat_mxfp4.output_size(),
-        "flat MXFP4 storage did not preserve its logical geometry");
+    const auto exact_mxfp4 = tyloi::metal::MlxMxWeight::from_arrays("MXFP4", array(mxfp4_values.begin(), Shape{3, 32}),
+                                                                    array(mxfp4_scales.begin(), Shape{3, 2}), 64, 3);
+    const auto flat_mxfp4 = tyloi::metal::MlxMxWeight::from_arrays("MXFP4", array(mxfp4_values.begin(), Shape{96}),
+                                                                   array(mxfp4_scales.begin(), Shape{6}), 64, 3);
+    require(exact_mxfp4.input_size() == flat_mxfp4.input_size() &&
+                exact_mxfp4.output_size() == flat_mxfp4.output_size(),
+            "flat MXFP4 storage did not preserve its logical geometry");
     require_invalid(
         [&] {
-            (void)tyloi::metal::MlxMxWeight::from_arrays(
-                "MXFP4",
-                array(mxfp4_values.begin(), Shape{32, 3}),
-                array(mxfp4_scales.begin(), Shape{3, 2}),
-                64,
-                3);
+            (void)tyloi::metal::MlxMxWeight::from_arrays("MXFP4", array(mxfp4_values.begin(), Shape{32, 3}),
+                                                         array(mxfp4_scales.begin(), Shape{3, 2}), 64, 3);
         },
         "transposed MXFP4 values were accepted");
     require_invalid(
         [&] {
-            (void)tyloi::metal::MlxMxWeight::from_arrays(
-                "MXFP4",
-                array(mxfp4_values.begin(), Shape{3, 32}),
-                array(mxfp4_scales.begin(), Shape{2, 3}),
-                64,
-                3);
+            (void)tyloi::metal::MlxMxWeight::from_arrays("MXFP4", array(mxfp4_values.begin(), Shape{3, 32}),
+                                                         array(mxfp4_scales.begin(), Shape{2, 3}), 64, 3);
         },
         "transposed MXFP4 scales were accepted");
     require_invalid(
         [&] {
-            (void)tyloi::metal::MlxMxWeight::from_arrays(
-                "MXFP4",
-                array(mxfp4_values.begin(), Shape{96}),
-                array(mxfp4_scales.begin(), Shape{3, 2}),
-                64,
-                3);
+            (void)tyloi::metal::MlxMxWeight::from_arrays("MXFP4", array(mxfp4_values.begin(), Shape{96}),
+                                                         array(mxfp4_scales.begin(), Shape{3, 2}), 64, 3);
         },
         "partially flat MXFP4 storage was accepted");
 
     std::vector<std::uint8_t> mxfp8_values(33 * 64, 0x38);
     std::vector<std::uint8_t> mxfp8_scales(4, 127);
     const auto exact_block32 = tyloi::metal::MlxMxWeight::from_arrays(
-        "MXFP8",
-        array(mxfp8_values.begin(), Shape{33, 64}),
-        array(mxfp8_scales.begin(), Shape{2, 2}),
-        64,
-        33);
+        "MXFP8", array(mxfp8_values.begin(), Shape{33, 64}), array(mxfp8_scales.begin(), Shape{2, 2}), 64, 33);
     const auto flat_block32 = tyloi::metal::MlxMxWeight::from_arrays(
-        "MXFP8",
-        array(mxfp8_values.begin(), Shape{33 * 64}),
-        array(mxfp8_scales.begin(), Shape{4}),
-        64,
-        33);
-    require(
-        exact_block32.scale_row_block_size() == 32 &&
-            exact_block32.scale_column_block_size() == 32 &&
-            flat_block32.scale_row_block_size() == 32 &&
-            flat_block32.scale_column_block_size() == 32,
-        "block-32 MXFP8 storage geometry was not retained");
+        "MXFP8", array(mxfp8_values.begin(), Shape{33 * 64}), array(mxfp8_scales.begin(), Shape{4}), 64, 33);
+    require(exact_block32.scale_row_block_size() == 32 && exact_block32.scale_column_block_size() == 32 &&
+                flat_block32.scale_row_block_size() == 32 && flat_block32.scale_column_block_size() == 32,
+            "block-32 MXFP8 storage geometry was not retained");
     require_invalid(
         [&] {
-            (void)tyloi::metal::MlxMxWeight::from_arrays(
-                "MXFP8",
-                array(mxfp8_values.begin(), Shape{64, 33}),
-                array(mxfp8_scales.begin(), Shape{2, 2}),
-                64,
-                33);
+            (void)tyloi::metal::MlxMxWeight::from_arrays("MXFP8", array(mxfp8_values.begin(), Shape{64, 33}),
+                                                         array(mxfp8_scales.begin(), Shape{2, 2}), 64, 33);
         },
         "transposed MXFP8 values were accepted");
 
     std::vector<std::uint8_t> block128_values(129 * 256, 0x38);
     std::vector<std::uint8_t> block128_scales(4, 127);
-    const auto exact_block128 = tyloi::metal::MlxMxWeight::from_arrays(
-        "MXFP8",
-        array(block128_values.begin(), Shape{129, 256}),
-        array(block128_scales.begin(), Shape{2, 2}),
-        256,
-        129);
-    require(
-        exact_block128.scale_row_block_size() == 128 &&
-            exact_block128.scale_column_block_size() == 128,
-        "block-128 MXFP8 storage geometry was not retained");
+    const auto exact_block128 =
+        tyloi::metal::MlxMxWeight::from_arrays("MXFP8", array(block128_values.begin(), Shape{129, 256}),
+                                               array(block128_scales.begin(), Shape{2, 2}), 256, 129);
+    require(exact_block128.scale_row_block_size() == 128 && exact_block128.scale_column_block_size() == 128,
+            "block-128 MXFP8 storage geometry was not retained");
 
     std::vector<std::uint8_t> row1x32_values(3 * 64, 0x38);
     std::vector<std::uint8_t> row1x32_scales(3 * 2, 127);
     const auto exact_row1x32 = tyloi::metal::MlxMxWeight::from_arrays(
-        "MXFP8",
-        array(row1x32_values.begin(), Shape{3, 64}),
-        array(row1x32_scales.begin(), Shape{3, 2}),
-        64,
-        3);
-    require(
-        exact_row1x32.scale_row_block_size() == 1 &&
-            exact_row1x32.scale_column_block_size() == 32,
-        "row-1 x column-32 MXFP8 storage geometry was not retained");
+        "MXFP8", array(row1x32_values.begin(), Shape{3, 64}), array(row1x32_scales.begin(), Shape{3, 2}), 64, 3);
+    require(exact_row1x32.scale_row_block_size() == 1 && exact_row1x32.scale_column_block_size() == 32,
+            "row-1 x column-32 MXFP8 storage geometry was not retained");
 
-    const auto blob_block32 = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_mxfp8_geometry_blob(33, 64, 2, 2));
-    const auto blob_row1x32 = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_mxfp8_geometry_blob(3, 64, 3, 2));
-    require(
-        blob_block32.scale_row_block_size() == 32 &&
-            blob_block32.scale_column_block_size() == 32 &&
-            blob_row1x32.scale_row_block_size() == 1 &&
-            blob_row1x32.scale_column_block_size() == 32,
-        "MXFP8 blob geometry was not retained");
+    const auto blob_block32 = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_mxfp8_geometry_blob(33, 64, 2, 2));
+    const auto blob_row1x32 = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_mxfp8_geometry_blob(3, 64, 3, 2));
+    require(blob_block32.scale_row_block_size() == 32 && blob_block32.scale_column_block_size() == 32 &&
+                blob_row1x32.scale_row_block_size() == 1 && blob_row1x32.scale_column_block_size() == 32,
+            "MXFP8 blob geometry was not retained");
 }
 
 std::vector<std::uint8_t> make_q8_blob(int outputs, int inputs) {
@@ -340,18 +244,12 @@ std::vector<std::uint8_t> make_q8_blob(int outputs, int inputs) {
     return blob;
 }
 
-void test_matmul(
-    const std::string& dtype,
-    int inputs,
-    int rows,
-    bool use_half = false) {
+void test_matmul(const std::string& dtype, int inputs, int rows, bool use_half = false) {
     using namespace mlx::core;
     constexpr int outputs = 5;
     const int bits = dtype == "MXFP4" ? 4 : 8;
-    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
-        dtype, make_blob(bits, outputs, inputs));
-    std::vector<float> source_values(
-        static_cast<std::size_t>(rows) * inputs);
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob(dtype, make_blob(bits, outputs, inputs));
+    std::vector<float> source_values(static_cast<std::size_t>(rows) * inputs);
     for (int row = 0; row < rows; ++row) {
         for (int column = 0; column < inputs; ++column) {
             source_values[static_cast<std::size_t>(row) * inputs + column] =
@@ -362,21 +260,16 @@ void test_matmul(
     if (use_half) {
         source = astype(source, float16);
     }
-    auto output = astype(
-        weight.matmul(source),
-        float32);
+    auto output = astype(weight.matmul(source), float32);
     eval(output);
     for (int row = 0; row < rows; ++row) {
         float expected = 0.0f;
         for (int column = 0; column < inputs; ++column) {
-            expected += source_values[
-                static_cast<std::size_t>(row) * inputs + column];
+            expected += source_values[static_cast<std::size_t>(row) * inputs + column];
         }
         for (int out = 0; out < outputs; ++out) {
             const auto actual = output.data<float>()[row * outputs + out];
-            require(
-                std::isfinite(actual) && std::fabs(actual - expected) < 2e-4f,
-                dtype + " Metal matmul mismatch");
+            require(std::isfinite(actual) && std::fabs(actual - expected) < 2e-4f, dtype + " Metal matmul mismatch");
         }
     }
 }
@@ -385,22 +278,14 @@ void test_embedding(const std::string& dtype, int inputs) {
     using namespace mlx::core;
     constexpr int outputs = 5;
     const int bits = dtype == "MXFP4" ? 4 : 8;
-    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
-        dtype, make_blob(bits, outputs, inputs));
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob(dtype, make_blob(bits, outputs, inputs));
     const std::vector<std::int32_t> indices{4, 1};
-    auto output = astype(
-        weight.embedding(
-            array(indices.begin(), Shape{static_cast<int>(indices.size())}),
-            float16),
-        float32);
+    auto output =
+        astype(weight.embedding(array(indices.begin(), Shape{static_cast<int>(indices.size())}), float16), float32);
     eval(output);
-    require(
-        output.shape() == Shape{2, inputs},
-        dtype + " Metal embedding shape mismatch");
+    require(output.shape() == Shape{2, inputs}, dtype + " Metal embedding shape mismatch");
     for (std::size_t index = 0; index < output.size(); ++index) {
-        require(
-            output.data<float>()[index] == 1.0f,
-            dtype + " Metal embedding value mismatch");
+        require(output.data<float>()[index] == 1.0f, dtype + " Metal embedding value mismatch");
     }
 }
 
@@ -408,23 +293,14 @@ void test_native_mxfp8_scale_expansion() {
     using namespace mlx::core;
     constexpr int outputs = 129;
     constexpr int inputs = 256;
-    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_block_scaled_mxfp8_blob());
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_block_scaled_mxfp8_blob());
     std::vector<float> values(inputs, 1.0f);
-    auto output = astype(
-        weight.matmul(astype(
-            array(values.begin(), Shape{1, inputs}),
-            float16)),
-        float32);
+    auto output = astype(weight.matmul(astype(array(values.begin(), Shape{1, inputs}), float16)), float32);
     eval(output);
-    require(
-        output.shape() == Shape{1, outputs},
-        "native MXFP8 scale expansion shape mismatch");
-    require(
-        output.data<float>()[0] == 320.0f &&
-            output.data<float>()[127] == 320.0f &&
-            output.data<float>()[128] == 640.0f,
-        "native MXFP8 scale expansion value mismatch");
+    require(output.shape() == Shape{1, outputs}, "native MXFP8 scale expansion shape mismatch");
+    require(output.data<float>()[0] == 320.0f && output.data<float>()[127] == 320.0f &&
+                output.data<float>()[128] == 640.0f,
+            "native MXFP8 scale expansion value mismatch");
 }
 
 void test_mxfp8_all_codes() {
@@ -436,30 +312,29 @@ void test_mxfp8_all_codes() {
         const int magnitude = code & 127;
         const int exponent = magnitude >> 3;
         const int mantissa = magnitude & 7;
-        const float value = exponent == 0 ? std::ldexp(float(mantissa), -9)
-            : std::ldexp(1.0f + float(mantissa) / 8.0f, exponent - 7);
-        const float scaled = std::ldexp(std::copysign(value, code & 128 ? -1.0f : 1.0f),
-            int(scale_codes[code / 32]) - 127);
+        const float value =
+            exponent == 0 ? std::ldexp(float(mantissa), -9) : std::ldexp(1.0f + float(mantissa) / 8.0f, exponent - 7);
+        const float scaled =
+            std::ldexp(std::copysign(value, code & 128 ? -1.0f : 1.0f), int(scale_codes[code / 32]) - 127);
         for (int column = 0; column < 32; ++column) {
             codes[code * 32 + column] = std::uint8_t(code);
             expected[code * 32 + column] = scaled;
         }
     }
-    auto weight = tyloi::metal::MlxMxWeight::from_arrays("MXFP8",
-        array(codes.begin(), Shape{256, 32}),
-        array(scale_codes.begin(), Shape{8, 1}), 32, 256);
+    auto weight = tyloi::metal::MlxMxWeight::from_arrays("MXFP8", array(codes.begin(), Shape{256, 32}),
+                                                         array(scale_codes.begin(), Shape{8, 1}), 32, 256);
     for (auto dtype : {float16, float32}) {
         auto actual = weight.dequantize(dtype);
         auto reference = astype(array(expected.begin(), Shape{256, 32}), dtype);
         eval(actual, reference);
         for (int code = 0; code < 256; ++code) {
-            if ((code & 127) == 127) continue;
+            if ((code & 127) == 127)
+                continue;
             for (int column = 0; column < 32; ++column) {
                 const int i = code * 32 + column;
-                require(dtype == float16
-                    ? actual.data<std::uint16_t>()[i] == reference.data<std::uint16_t>()[i]
-                    : actual.data<std::uint32_t>()[i] == reference.data<std::uint32_t>()[i],
-                    "MXFP8 code/scale decode is not bit-exact");
+                require(dtype == float16 ? actual.data<std::uint16_t>()[i] == reference.data<std::uint16_t>()[i]
+                                         : actual.data<std::uint32_t>()[i] == reference.data<std::uint32_t>()[i],
+                        "MXFP8 code/scale decode is not bit-exact");
             }
         }
     }
@@ -467,90 +342,84 @@ void test_mxfp8_all_codes() {
 
 void test_block_scaled_mxfp8_dequantize() {
     using namespace mlx::core;
-    for (int block : {32, 128}) for (int outputs : {129, 257}) {
-        const int inputs = block * 2;
-        std::vector<std::uint8_t> codes(std::size_t(outputs) * inputs);
-        std::vector<std::uint8_t> scales(std::size_t((outputs + block - 1) / block) * 2);
-        for (std::size_t i = 0; i < codes.size(); ++i) codes[i] = std::uint8_t(i * 37 + i / inputs);
-        for (std::size_t i = 0; i < scales.size(); ++i) scales[i] = std::uint8_t(120 + i % 15);
-        std::vector<float> values(codes.size());
-        for (int row = 0; row < outputs; ++row) for (int col = 0; col < inputs; ++col) {
-            const auto at = std::size_t(row) * inputs + col;
-            const auto raw = codes[at];
-            const int magnitude = raw & 127, exponent = magnitude >> 3, mantissa = magnitude & 7;
-            float value = magnitude == 127 ? std::numeric_limits<float>::quiet_NaN()
-                : exponent == 0 ? std::ldexp(float(mantissa), -9)
-                : std::ldexp(1.f + float(mantissa) / 8.f, exponent - 7);
-            value = std::copysign(value, raw & 128 ? -1.f : 1.f);
-            values[at] = std::ldexp(value, int(scales[(row / block) * 2 + col / block]) - 127);
-        }
-        auto weight = tyloi::metal::MlxMxWeight::from_arrays("MXFP8",
-            array(codes.begin(), Shape{outputs, inputs}),
-            array(scales.begin(), Shape{(outputs + block - 1) / block, 2}), inputs, outputs);
-        require(weight.scale_row_block_size() == block && weight.scale_column_block_size() == block,
-            "block-scaled dequantization did not retain native metadata");
-        for (auto dtype : {float16, float32}) {
-            auto actual = contiguous(weight.dequantize(dtype));
-            auto expected = astype(array(values.begin(), Shape{outputs, inputs}), dtype);
-            eval(actual, expected);
-            for (std::size_t i = 0; i < values.size(); ++i) {
-                if (std::isnan(values[i])) {
-                    const bool nan = dtype == float16
-                        ? (actual.data<std::uint16_t>()[i] & 0x7c00u) == 0x7c00u
-                            && (actual.data<std::uint16_t>()[i] & 0x3ffu) != 0
-                        : std::isnan(actual.data<float>()[i]);
-                    require(nan, "block-scaled dequantization lost an FP8 NaN");
-                } else require(dtype == float16
-                    ? actual.data<std::uint16_t>()[i] == expected.data<std::uint16_t>()[i]
-                    : actual.data<std::uint32_t>()[i] == expected.data<std::uint32_t>()[i],
-                    "block-scaled dequantization changed FP8 code/scale bits");
+    for (int block : {32, 128})
+        for (int outputs : {129, 257}) {
+            const int inputs = block * 2;
+            std::vector<std::uint8_t> codes(std::size_t(outputs) * inputs);
+            std::vector<std::uint8_t> scales(std::size_t((outputs + block - 1) / block) * 2);
+            for (std::size_t i = 0; i < codes.size(); ++i)
+                codes[i] = std::uint8_t(i * 37 + i / inputs);
+            for (std::size_t i = 0; i < scales.size(); ++i)
+                scales[i] = std::uint8_t(120 + i % 15);
+            std::vector<float> values(codes.size());
+            for (int row = 0; row < outputs; ++row)
+                for (int col = 0; col < inputs; ++col) {
+                    const auto at = std::size_t(row) * inputs + col;
+                    const auto raw = codes[at];
+                    const int magnitude = raw & 127, exponent = magnitude >> 3, mantissa = magnitude & 7;
+                    float value = magnitude == 127 ? std::numeric_limits<float>::quiet_NaN()
+                                  : exponent == 0  ? std::ldexp(float(mantissa), -9)
+                                                   : std::ldexp(1.f + float(mantissa) / 8.f, exponent - 7);
+                    value = std::copysign(value, raw & 128 ? -1.f : 1.f);
+                    values[at] = std::ldexp(value, int(scales[(row / block) * 2 + col / block]) - 127);
+                }
+            auto weight = tyloi::metal::MlxMxWeight::from_arrays(
+                "MXFP8", array(codes.begin(), Shape{outputs, inputs}),
+                array(scales.begin(), Shape{(outputs + block - 1) / block, 2}), inputs, outputs);
+            require(weight.scale_row_block_size() == block && weight.scale_column_block_size() == block,
+                    "block-scaled dequantization did not retain native metadata");
+            for (auto dtype : {float16, float32}) {
+                auto actual = contiguous(weight.dequantize(dtype));
+                auto expected = astype(array(values.begin(), Shape{outputs, inputs}), dtype);
+                eval(actual, expected);
+                for (std::size_t i = 0; i < values.size(); ++i) {
+                    if (std::isnan(values[i])) {
+                        const bool nan = dtype == float16 ? (actual.data<std::uint16_t>()[i] & 0x7c00u) == 0x7c00u &&
+                                                                (actual.data<std::uint16_t>()[i] & 0x3ffu) != 0
+                                                          : std::isnan(actual.data<float>()[i]);
+                        require(nan, "block-scaled dequantization lost an FP8 NaN");
+                    } else
+                        require(dtype == float16 ? actual.data<std::uint16_t>()[i] == expected.data<std::uint16_t>()[i]
+                                                 : actual.data<std::uint32_t>()[i] == expected.data<std::uint32_t>()[i],
+                                "block-scaled dequantization changed FP8 code/scale bits");
+                }
             }
         }
-    }
 }
 
 void test_mxfp8_small_m_matches_decode() {
     using namespace mlx::core;
     constexpr int inputs = 512;
     for (const int outputs : {257, 512, 1024, 2048}) {
-      for (const bool block32 : {false, true}) {
-      const auto weight = block32
-          ? make_patterned_block32_mxfp8_weight(outputs, inputs, 3)
-          : tyloi::metal::MlxMxWeight::from_blob(
-                "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 3));
-      for (const auto dtype : {float16, bfloat16, float32}) {
-        for (int rows = 2; rows <= 6; ++rows) {
-        std::vector<float> values(
-            static_cast<std::size_t>(rows) * inputs);
-        for (int row = 0; row < rows; ++row) {
-            for (int column = 0; column < inputs; ++column) {
-                values[static_cast<std::size_t>(row) * inputs + column] =
-                    static_cast<float>(((column * 7 + row * 13) % 31) - 15)
-                    / 128.0f;
+        for (const bool block32 : {false, true}) {
+            const auto weight =
+                block32 ? make_patterned_block32_mxfp8_weight(outputs, inputs, 3)
+                        : tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 3));
+            for (const auto dtype : {float16, bfloat16, float32}) {
+                for (int rows = 2; rows <= 6; ++rows) {
+                    std::vector<float> values(static_cast<std::size_t>(rows) * inputs);
+                    for (int row = 0; row < rows; ++row) {
+                        for (int column = 0; column < inputs; ++column) {
+                            values[static_cast<std::size_t>(row) * inputs + column] =
+                                static_cast<float>(((column * 7 + row * 13) % 31) - 15) / 128.0f;
+                        }
+                    }
+                    auto input = astype(array(values.begin(), Shape{rows, inputs}), dtype);
+                    auto actual = contiguous(weight.matmul(input));
+                    std::vector<array> reference_rows;
+                    reference_rows.reserve(static_cast<std::size_t>(rows));
+                    for (int row = 0; row < rows; ++row) {
+                        reference_rows.push_back(weight.matmul(slice(input, Shape{row, 0}, Shape{row + 1, inputs})));
+                    }
+                    auto reference = contiguous(concatenate(reference_rows, 0));
+                    eval(actual, reference);
+                    require(actual.shape() == reference.shape() && actual.dtype() == reference.dtype(),
+                            "MXFP8 exact small-M shape mismatch");
+                    require(std::memcmp(actual.data<char>(), reference.data<char>(), actual.nbytes()) == 0,
+                            "MXFP8 exact small-M differs from serial decode");
+                }
             }
         }
-        auto input = astype(
-            array(values.begin(), Shape{rows, inputs}),
-            dtype);
-        auto actual = contiguous(weight.matmul(input));
-        std::vector<array> reference_rows;
-        reference_rows.reserve(static_cast<std::size_t>(rows));
-        for (int row = 0; row < rows; ++row) {
-            reference_rows.push_back(weight.matmul(slice(
-                input,
-                Shape{row, 0},
-                Shape{row + 1, inputs})));
-        }
-        auto reference = contiguous(concatenate(reference_rows, 0));
-        eval(actual, reference);
-        require(
-            actual.shape() == reference.shape() && actual.dtype() == reference.dtype(),
-            "MXFP8 exact small-M shape mismatch");
-        require(std::memcmp(actual.data<char>(), reference.data<char>(), actual.nbytes()) == 0,
-            "MXFP8 exact small-M differs from serial decode");
-        }
-      }
-      }
     }
 }
 
@@ -558,14 +427,12 @@ void test_native_mxfp8_scale_storage() {
     using namespace mlx::core;
     constexpr int outputs = 2048;
     constexpr int inputs = 4096;
-    for (const auto [row_block, column_block] : {
-             std::pair{128, 128}, std::pair{32, 32}, std::pair{1, 32}}) {
+    for (const auto [row_block, column_block] : {std::pair{128, 128}, std::pair{32, 32}, std::pair{1, 32}}) {
         synchronize();
         clear_cache();
         const auto before = get_active_memory();
-        const auto weight = tyloi::metal::MlxMxWeight::from_blob("MXFP8",
-            make_mxfp8_geometry_blob(outputs, inputs,
-                outputs / row_block, inputs / column_block));
+        const auto weight = tyloi::metal::MlxMxWeight::from_blob(
+            "MXFP8", make_mxfp8_geometry_blob(outputs, inputs, outputs / row_block, inputs / column_block));
         const auto source = ones(Shape{1, inputs}, float16);
         const auto output = weight.matmul(source);
         eval(output);
@@ -574,55 +441,39 @@ void test_native_mxfp8_scale_storage() {
         const auto allocated = get_active_memory() - before;
         const auto expected = weight.packed_nbytes() + source.nbytes() + output.nbytes();
         require(allocated <= expected + (64u << 10),
-            "native MXFP8 retained expanded scale storage: allocated="
-                + std::to_string(allocated) + " expected=" + std::to_string(expected));
+                "native MXFP8 retained expanded scale storage: allocated=" + std::to_string(allocated) +
+                    " expected=" + std::to_string(expected));
     }
 }
 
 void test_grouped_mxfp8() {
     using namespace mlx::core;
     constexpr int inputs = 128;
-    const auto first = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_blob(8, 17, inputs));
-    const auto second = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_blob(8, 9, inputs));
+    const auto first = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_blob(8, 17, inputs));
+    const auto second = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_blob(8, 9, inputs));
     const tyloi::metal::MlxGroupedLinear grouped({&first, &second});
-    require(
-        grouped.has_single_row_mxfp8_fast_path(),
-        "grouped MXFP8 fast path was not selected");
+    require(grouped.has_single_row_mxfp8_fast_path(), "grouped MXFP8 fast path was not selected");
     std::vector<float> values(inputs);
     for (int index = 0; index < inputs; ++index) {
-        values[static_cast<std::size_t>(index)] =
-            static_cast<float>((index % 13) - 6) / 32.0f;
+        values[static_cast<std::size_t>(index)] = static_cast<float>((index % 13) - 6) / 32.0f;
     }
-    auto input = astype(
-        array(values.begin(), Shape{1, inputs}),
-        float16);
+    auto input = astype(array(values.begin(), Shape{1, inputs}), float16);
     const auto expected_first = astype(first.matmul(input), float32);
     const auto expected_second = astype(second.matmul(input), float32);
     auto actual = grouped(input);
     actual[0] = astype(actual[0], float32);
     actual[1] = astype(actual[1], float32);
     eval(expected_first, expected_second, actual[0], actual[1]);
-    require(
-        actual[0].shape() == Shape{1, 17} &&
-        actual[1].shape() == Shape{1, 9},
-        "grouped MXFP8 output shape mismatch");
+    require(actual[0].shape() == Shape{1, 17} && actual[1].shape() == Shape{1, 9},
+            "grouped MXFP8 output shape mismatch");
     for (std::size_t index = 0; index < actual[0].size(); ++index) {
-        require(
-            std::fabs(
-                actual[0].data<float>()[index] -
-                expected_first.data<float>()[index]) < 2e-4f,
-            "grouped MXFP8 first projection mismatch");
+        require(std::fabs(actual[0].data<float>()[index] - expected_first.data<float>()[index]) < 2e-4f,
+                "grouped MXFP8 first projection mismatch");
     }
     for (std::size_t index = 0; index < actual[1].size(); ++index) {
-        require(
-            std::fabs(
-                actual[1].data<float>()[index] -
-                expected_second.data<float>()[index]) < 2e-4f,
-            "grouped MXFP8 second projection mismatch");
+        require(std::fabs(actual[1].data<float>()[index] - expected_second.data<float>()[index]) < 2e-4f,
+                "grouped MXFP8 second projection mismatch");
     }
-
 }
 
 void test_grouped_mx_small_m(const std::string& dtype) {
@@ -631,91 +482,70 @@ void test_grouped_mx_small_m(const std::string& dtype) {
     const int inputs = bits == 4 ? 96 : 128;
     constexpr int first_outputs = 17;
     constexpr int second_outputs = 9;
-    const auto first = tyloi::metal::MlxMxWeight::from_blob(
-        dtype, make_blob(bits, first_outputs, inputs));
-    const auto second = tyloi::metal::MlxMxWeight::from_blob(
-        dtype, make_blob(bits, second_outputs, inputs));
+    const auto first = tyloi::metal::MlxMxWeight::from_blob(dtype, make_blob(bits, first_outputs, inputs));
+    const auto second = tyloi::metal::MlxMxWeight::from_blob(dtype, make_blob(bits, second_outputs, inputs));
     const tyloi::metal::MlxGroupedLinear grouped({&first, &second});
     for (const auto activation_dtype : {float16, bfloat16, float32}) {
-      for (int rows : {1, 2, 3, 4, 5, 6, 7, 16}) {
-        std::vector<float> values(
-            static_cast<std::size_t>(rows) * inputs);
-        for (int row = 0; row < rows; ++row) {
-            for (int column = 0; column < inputs; ++column) {
-                values[static_cast<std::size_t>(row) * inputs + column] =
-                    static_cast<float>((row * 7 + column * 3) % 19 - 9)
-                    / 16.0f;
+        for (int rows : {1, 2, 3, 4, 5, 6, 7, 16}) {
+            std::vector<float> values(static_cast<std::size_t>(rows) * inputs);
+            for (int row = 0; row < rows; ++row) {
+                for (int column = 0; column < inputs; ++column) {
+                    values[static_cast<std::size_t>(row) * inputs + column] =
+                        static_cast<float>((row * 7 + column * 3) % 19 - 9) / 16.0f;
+                }
             }
-        }
-        auto source = astype(
-            array(values.begin(), Shape{rows, inputs}),
-            activation_dtype);
-        require(
-            grouped.supports(source),
-            dtype + " grouped BF16/FP16 input was rejected");
-        auto actual = grouped(source);
-        for (auto& projection : actual) {
-            projection = contiguous(astype(projection, float32));
-        }
-        std::vector<std::vector<array>> serial_rows(2);
-        for (int row = 0; row < rows; ++row) {
-            auto row_source = slice(
-                source,
-                Shape{row, 0},
-                Shape{row + 1, inputs});
-            serial_rows[0].push_back(first.matmul(row_source));
-            serial_rows[1].push_back(second.matmul(row_source));
-        }
-        std::vector<array> serial{
-            astype(concatenate(serial_rows[0], 0), float32),
-            astype(concatenate(serial_rows[1], 0), float32),
-        };
-        std::vector<array> evaluated = actual;
-        evaluated.insert(evaluated.end(), serial.begin(), serial.end());
-        eval(std::move(evaluated));
-        require(
-            actual[0].shape() == Shape({rows, first_outputs}) &&
-                actual[1].shape() == Shape({rows, second_outputs}),
-            dtype + " grouped small-M output shape mismatch");
-        for (std::size_t projection = 0;
-             projection < actual.size();
-             ++projection) {
-            float maximum_difference = 0.0f;
-            for (std::size_t index = 0;
-                 index < actual[projection].size();
-                 ++index) {
-                maximum_difference = std::max(
-                    maximum_difference,
-                    std::fabs(
-                        actual[projection].data<float>()[index] -
-                        serial[projection].data<float>()[index]));
+            auto source = astype(array(values.begin(), Shape{rows, inputs}), activation_dtype);
+            require(grouped.supports(source), dtype + " grouped BF16/FP16 input was rejected");
+            auto actual = grouped(source);
+            for (auto& projection : actual) {
+                projection = contiguous(astype(projection, float32));
             }
-            if (maximum_difference != 0.0f) {
-                throw std::runtime_error(
-                    dtype + " grouped small-M differs from serial decode: " +
-                    std::to_string(maximum_difference) + " rows=" + std::to_string(rows) +
-                    " dtype=" + (activation_dtype == float32 ? "F32" :
-                        activation_dtype == bfloat16 ? "BF16" : "F16"));
+            std::vector<std::vector<array>> serial_rows(2);
+            for (int row = 0; row < rows; ++row) {
+                auto row_source = slice(source, Shape{row, 0}, Shape{row + 1, inputs});
+                serial_rows[0].push_back(first.matmul(row_source));
+                serial_rows[1].push_back(second.matmul(row_source));
             }
-        }
-        for (int row = 0; row < rows; ++row) {
-            float expected = 0.0f;
-            for (int column = 0; column < inputs; ++column) {
-                expected += values[
-                    static_cast<std::size_t>(row) * inputs + column];
+            std::vector<array> serial{
+                astype(concatenate(serial_rows[0], 0), float32),
+                astype(concatenate(serial_rows[1], 0), float32),
+            };
+            std::vector<array> evaluated = actual;
+            evaluated.insert(evaluated.end(), serial.begin(), serial.end());
+            eval(std::move(evaluated));
+            require(actual[0].shape() == Shape({rows, first_outputs}) &&
+                        actual[1].shape() == Shape({rows, second_outputs}),
+                    dtype + " grouped small-M output shape mismatch");
+            for (std::size_t projection = 0; projection < actual.size(); ++projection) {
+                float maximum_difference = 0.0f;
+                for (std::size_t index = 0; index < actual[projection].size(); ++index) {
+                    maximum_difference =
+                        std::max(maximum_difference, std::fabs(actual[projection].data<float>()[index] -
+                                                               serial[projection].data<float>()[index]));
+                }
+                if (maximum_difference != 0.0f) {
+                    throw std::runtime_error(
+                        dtype + " grouped small-M differs from serial decode: " + std::to_string(maximum_difference) +
+                        " rows=" + std::to_string(rows) + " dtype=" +
+                        (activation_dtype == float32    ? "F32"
+                         : activation_dtype == bfloat16 ? "BF16"
+                                                        : "F16"));
+                }
             }
-            for (const auto& projection : actual) {
-                const int outputs = projection.shape(-1);
-                for (int output = 0; output < outputs; ++output) {
-                    require(
-                        std::fabs(
-                            projection.data<float>()[row * outputs + output]
-                            - expected) < 0.05f,
-                        dtype + " grouped small-M value mismatch");
+            for (int row = 0; row < rows; ++row) {
+                float expected = 0.0f;
+                for (int column = 0; column < inputs; ++column) {
+                    expected += values[static_cast<std::size_t>(row) * inputs + column];
+                }
+                for (const auto& projection : actual) {
+                    const int outputs = projection.shape(-1);
+                    for (int output = 0; output < outputs; ++output) {
+                        require(std::fabs(projection.data<float>()[row * outputs + output] - expected) < 0.05f,
+                                dtype + " grouped small-M value mismatch");
+                    }
                 }
             }
         }
-      }
     }
 }
 
@@ -727,43 +557,31 @@ void test_mxfp4_projection_batch_bf16() {
     std::vector<tyloi::metal::MlxLinear> linears;
     linears.reserve(projections);
     for (int projection = 0; projection < projections; ++projection) {
-        linears.emplace_back(tyloi::metal::MlxMxWeight::from_blob(
-            "MXFP4", make_blob(4, outputs, inputs)));
+        linears.emplace_back(tyloi::metal::MlxMxWeight::from_blob("MXFP4", make_blob(4, outputs, inputs)));
     }
     std::vector<const tyloi::metal::MlxLinear*> references;
     references.reserve(linears.size());
     for (const auto& linear : linears) {
         references.push_back(&linear);
     }
-    const tyloi::metal::MlxProjectionBatch batch(
-        std::move(references));
-    require(
-        batch.projection_count() == projections &&
-            batch.grouped_projection_count() == projections,
-        "MXFP4 projection batch did not partition all projections");
+    const tyloi::metal::MlxProjectionBatch batch(std::move(references));
+    require(batch.projection_count() == projections && batch.grouped_projection_count() == projections,
+            "MXFP4 projection batch did not partition all projections");
 
     std::vector<float> values(inputs);
     for (int column = 0; column < inputs; ++column) {
-        values[static_cast<std::size_t>(column)] =
-            static_cast<float>((column * 3) % 19 - 9) / 16.0f;
+        values[static_cast<std::size_t>(column)] = static_cast<float>((column * 3) % 19 - 9) / 16.0f;
     }
-    auto source = astype(
-        array(values.begin(), Shape{1, inputs}),
-        bfloat16);
+    auto source = astype(array(values.begin(), Shape{1, inputs}), bfloat16);
     auto actual = batch(source);
-    require(
-        actual.size() == projections,
-        "MXFP4 projection batch output count mismatch");
+    require(actual.size() == projections, "MXFP4 projection batch output count mismatch");
     for (int projection = 0; projection < projections; ++projection) {
         auto expected = astype(linears[projection](source), float32);
         auto value = astype(actual[projection], float32);
         eval(expected, value);
         for (std::size_t index = 0; index < value.size(); ++index) {
-            require(
-                std::fabs(
-                    value.data<float>()[index] -
-                    expected.data<float>()[index]) < 0.05f,
-                "MXFP4 BF16 projection batch value mismatch");
+            require(std::fabs(value.data<float>()[index] - expected.data<float>()[index]) < 0.05f,
+                    "MXFP4 BF16 projection batch value mismatch");
         }
     }
 }
@@ -772,74 +590,39 @@ void test_grouped_mxfp8_swiglu() {
     using namespace mlx::core;
     constexpr int inputs = 128;
     constexpr int outputs = 17;
-    const auto gate = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_blob(8, outputs, inputs));
-    const auto up = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_blob(8, outputs, inputs));
+    const auto gate = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_blob(8, outputs, inputs));
+    const auto up = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_blob(8, outputs, inputs));
     const tyloi::metal::MlxGroupedLinear grouped({&gate, &up});
     std::vector<float> values(inputs);
     for (int index = 0; index < inputs; ++index) {
-        values[static_cast<std::size_t>(index)] =
-            static_cast<float>((index % 13) - 6) / 32.0f;
+        values[static_cast<std::size_t>(index)] = static_cast<float>((index % 13) - 6) / 32.0f;
     }
-    auto input = astype(
-        array(values.begin(), Shape{1, inputs}),
-        float16);
-    require(
-        grouped.supports_single_row_swiglu(input),
-        "grouped MXFP8 SwiGLU fast path was not selected");
+    auto input = astype(array(values.begin(), Shape{1, inputs}), float16);
+    require(grouped.supports_single_row_swiglu(input), "grouped MXFP8 SwiGLU fast path was not selected");
     auto gate_expected = astype(gate.matmul(input), float32);
     auto up_expected = astype(up.matmul(input), float32);
-    auto actual = astype(
-        grouped.single_row_swiglu(input, 0.0f),
-        float32);
+    auto actual = astype(grouped.single_row_swiglu(input, 0.0f), float32);
     eval(gate_expected, up_expected, actual);
-    require(
-        actual.shape() == Shape{1, outputs},
-        "grouped MXFP8 SwiGLU output shape mismatch");
+    require(actual.shape() == Shape{1, outputs}, "grouped MXFP8 SwiGLU output shape mismatch");
     for (std::size_t index = 0; index < actual.size(); ++index) {
         const float gate_value = gate_expected.data<float>()[index];
         const float up_value = up_expected.data<float>()[index];
-        const float expected =
-            gate_value / (1.0f + std::exp(-gate_value)) * up_value;
-        require(
-            std::fabs(actual.data<float>()[index] - expected) < 2e-3f,
-            "grouped MXFP8 SwiGLU value mismatch");
+        const float expected = gate_value / (1.0f + std::exp(-gate_value)) * up_value;
+        require(std::fabs(actual.data<float>()[index] - expected) < 2e-3f, "grouped MXFP8 SwiGLU value mismatch");
     }
 
-    auto bfloat_input = astype(
-        array(values.begin(), Shape{1, inputs}),
-        bfloat16);
-    require(
-        grouped.supports_single_row_swiglu(bfloat_input),
-        "grouped MXFP8 BF16 SwiGLU fast path was not selected");
-    auto bfloat_gate_expected = astype(
-        gate.matmul(bfloat_input),
-        float32);
-    auto bfloat_up_expected = astype(
-        up.matmul(bfloat_input),
-        float32);
-    auto bfloat_actual = astype(
-        grouped.single_row_swiglu(bfloat_input, 0.0f),
-        float32);
-    eval(
-        bfloat_gate_expected,
-        bfloat_up_expected,
-        bfloat_actual);
-    for (std::size_t index = 0;
-         index < bfloat_actual.size();
-         ++index) {
-        const float gate_value =
-            bfloat_gate_expected.data<float>()[index];
-        const float up_value =
-            bfloat_up_expected.data<float>()[index];
-        const float expected =
-            gate_value / (1.0f + std::exp(-gate_value)) * up_value;
-        require(
-            std::fabs(
-                bfloat_actual.data<float>()[index] - expected)
-                < 2e-2f,
-            "grouped MXFP8 BF16 SwiGLU value mismatch");
+    auto bfloat_input = astype(array(values.begin(), Shape{1, inputs}), bfloat16);
+    require(grouped.supports_single_row_swiglu(bfloat_input), "grouped MXFP8 BF16 SwiGLU fast path was not selected");
+    auto bfloat_gate_expected = astype(gate.matmul(bfloat_input), float32);
+    auto bfloat_up_expected = astype(up.matmul(bfloat_input), float32);
+    auto bfloat_actual = astype(grouped.single_row_swiglu(bfloat_input, 0.0f), float32);
+    eval(bfloat_gate_expected, bfloat_up_expected, bfloat_actual);
+    for (std::size_t index = 0; index < bfloat_actual.size(); ++index) {
+        const float gate_value = bfloat_gate_expected.data<float>()[index];
+        const float up_value = bfloat_up_expected.data<float>()[index];
+        const float expected = gate_value / (1.0f + std::exp(-gate_value)) * up_value;
+        require(std::fabs(bfloat_actual.data<float>()[index] - expected) < 2e-2f,
+                "grouped MXFP8 BF16 SwiGLU value mismatch");
     }
 }
 
@@ -847,54 +630,34 @@ void test_grouped_mxfp8_swiglu_small_m_matches_decode() {
     using namespace mlx::core;
     constexpr int inputs = 512;
     constexpr int outputs = 64;
-    const auto gate = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 23));
-    const auto up = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 31));
+    const auto gate = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 23));
+    const auto up = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 31));
     const tyloi::metal::MlxGroupedLinear grouped({&gate, &up});
     for (const auto dtype : {float16, bfloat16}) {
         for (int rows = 2; rows <= 6; ++rows) {
-            std::vector<float> values(
-                static_cast<std::size_t>(rows) * inputs);
+            std::vector<float> values(static_cast<std::size_t>(rows) * inputs);
             for (int row = 0; row < rows; ++row) {
                 for (int column = 0; column < inputs; ++column) {
                     values[static_cast<std::size_t>(row) * inputs + column] =
-                        static_cast<float>(
-                            ((column * 17 + row * 29) % 43) - 21) /
-                        96.0f;
+                        static_cast<float>(((column * 17 + row * 29) % 43) - 21) / 96.0f;
                 }
             }
-            auto input = astype(
-                array(values.begin(), Shape{1, rows, inputs}),
-                dtype);
-            require(
-                grouped.supports_small_m_swiglu(input),
-                "grouped MXFP8 small-M SwiGLU was not selected");
-            auto actual = contiguous(
-                grouped.small_m_swiglu(input, 1.75f));
+            auto input = astype(array(values.begin(), Shape{1, rows, inputs}), dtype);
+            require(grouped.supports_small_m_swiglu(input), "grouped MXFP8 small-M SwiGLU was not selected");
+            auto actual = contiguous(grouped.small_m_swiglu(input, 1.75f));
             std::vector<array> serial;
             serial.reserve(static_cast<std::size_t>(rows));
             for (int row = 0; row < rows; ++row) {
-                serial.push_back(grouped.single_row_swiglu(
-                    slice(
-                        input,
-                        Shape{0, row, 0},
-                        Shape{1, row + 1, inputs}),
-                    1.75f));
+                serial.push_back(
+                    grouped.single_row_swiglu(slice(input, Shape{0, row, 0}, Shape{1, row + 1, inputs}), 1.75f));
             }
             auto reference = contiguous(concatenate(serial, 1));
             eval(actual, reference);
-            require(
-                actual.shape() == reference.shape(),
-                "grouped MXFP8 small-M SwiGLU shape mismatch");
+            require(actual.shape() == reference.shape(), "grouped MXFP8 small-M SwiGLU shape mismatch");
             const auto* actual_bytes = actual.data<std::uint8_t>();
             const auto* reference_bytes = reference.data<std::uint8_t>();
-            require(
-                std::memcmp(
-                    actual_bytes,
-                    reference_bytes,
-                    actual.nbytes()) == 0,
-                "grouped MXFP8 small-M SwiGLU differs from decode");
+            require(std::memcmp(actual_bytes, reference_bytes, actual.nbytes()) == 0,
+                    "grouped MXFP8 small-M SwiGLU differs from decode");
         }
     }
 }
@@ -905,79 +668,51 @@ void test_projection_batch_mxfp8_swiglu() {
     constexpr int inputs = 128;
     constexpr int outputs = 32;
     const tyloi::metal::MlxLinear gate(
-        tyloi::metal::MlxMxWeight::from_blob(
-            "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 41)));
+        tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 41)));
     const tyloi::metal::MlxLinear up(
-        tyloi::metal::MlxMxWeight::from_blob(
-            "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 47)));
-    const tyloi::metal::MlxProjectionBatch batch(
-        std::vector<const tyloi::metal::MlxLinear*>{&gate, &up});
-    require(
-        batch.projections_share_group(0, 2),
-        "MXFP8 SwiGLU projections were not registered as one group");
+        tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 47)));
+    const tyloi::metal::MlxProjectionBatch batch(std::vector<const tyloi::metal::MlxLinear*>{&gate, &up});
+    require(batch.projections_share_group(0, 2), "MXFP8 SwiGLU projections were not registered as one group");
 
-    std::vector<float> values(
-        static_cast<std::size_t>(rows) * inputs);
+    std::vector<float> values(static_cast<std::size_t>(rows) * inputs);
     for (int row = 0; row < rows; ++row) {
         for (int column = 0; column < inputs; ++column) {
             values[static_cast<std::size_t>(row) * inputs + column] =
-                static_cast<float>(((row * 23 + column * 11) % 37) - 18) /
-                96.0f;
+                static_cast<float>(((row * 23 + column * 11) % 37) - 18) / 96.0f;
         }
     }
-    auto input = astype(
-        array(values.begin(), Shape{rows, inputs}),
-        bfloat16);
+    auto input = astype(array(values.begin(), Shape{rows, inputs}), bfloat16);
     auto actual = contiguous(batch.swiglu(input, 1.75f));
     const auto gate_ref = gate.grouped_weight_ref();
     const auto up_ref = up.grouped_weight_ref();
-    require(
-        gate_ref.has_value() && up_ref.has_value(),
-        "MXFP8 SwiGLU grouped references are unavailable");
+    require(gate_ref.has_value() && up_ref.has_value(), "MXFP8 SwiGLU grouped references are unavailable");
     const tyloi::metal::MlxGroupedLinear grouped({*gate_ref, *up_ref});
     auto expected = contiguous(grouped.small_m_swiglu(input, 1.75f));
     eval(actual, expected);
-    require(
-        actual.shape() == expected.shape() &&
-            std::memcmp(
-                actual.data<std::uint8_t>(),
-                expected.data<std::uint8_t>(),
-                actual.nbytes()) == 0,
-        "projection-batch MXFP8 SwiGLU differs from the native kernel");
+    require(actual.shape() == expected.shape() &&
+                std::memcmp(actual.data<std::uint8_t>(), expected.data<std::uint8_t>(), actual.nbytes()) == 0,
+            "projection-batch MXFP8 SwiGLU differs from the native kernel");
 }
-
 
 void test_grouped_mxfp8_inverse_rope() {
     using namespace mlx::core;
     constexpr int inputs = 128;
     constexpr int outputs = 10;
-    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_blob(8, outputs, inputs));
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_blob(8, outputs, inputs));
     std::vector<float> values(2 * inputs, 0.5f);
     std::fill(values.begin() + inputs, values.end(), -0.25f);
-    auto input = astype(
-        array(values.begin(), Shape{1, 1, 2, inputs}),
-        float16);
+    auto input = astype(array(values.begin(), Shape{1, 1, 2, inputs}), float16);
     const std::vector<float> cosine(32, 1.0f);
     const std::vector<float> sine(32, 0.0f);
-    auto output = astype(
-        weight.grouped_row_matmul_inverse_rope(
-            input,
-            2,
-            array(cosine.begin(), Shape{1, 32}),
-            array(sine.begin(), Shape{1, 32}),
-            128,
-            64),
-        float32);
+    auto output = astype(weight.grouped_row_matmul_inverse_rope(input, 2, array(cosine.begin(), Shape{1, 32}),
+                                                                array(sine.begin(), Shape{1, 32}), 128, 64),
+                         float32);
     eval(output);
-    require(
-        output.shape() == Shape{1, 1, 2, 5},
-        "MXFP8 inverse-RoPE grouped-row shape mismatch");
+    require(output.shape() == Shape{1, 1, 2, 5}, "MXFP8 inverse-RoPE grouped-row shape mismatch");
     for (int index = 0; index < outputs; ++index) {
         const float expected = index < 5 ? 64.0f : -32.0f;
-        require(
-            std::fabs(output.data<float>()[index] - expected) < 2e-3f,
-            "MXFP8 inverse-RoPE grouped-row value mismatch");
+        require(std::fabs(output.data<float>()[index] - expected) < 2e-3f,
+                "MXFP8 inverse-RoPE grouped-row value mismatch");
     }
 }
 
@@ -988,123 +723,69 @@ void test_grouped_mxfp8_inverse_rope_small_m_matches_decode() {
     constexpr int outputs = 16;
     constexpr int head_dimension = 128;
     constexpr int rotary_dimension = 64;
-    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 19));
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_patterned_mxfp8_blob(outputs, inputs, 19));
     for (int rows = 2; rows <= 6; ++rows) {
-        std::vector<float> values(
-            static_cast<std::size_t>(rows) * groups * inputs);
+        std::vector<float> values(static_cast<std::size_t>(rows) * groups * inputs);
         for (int row = 0; row < rows; ++row) {
             for (int group = 0; group < groups; ++group) {
                 for (int column = 0; column < inputs; ++column) {
-                    const auto index =
-                        (static_cast<std::size_t>(row) * groups + group) *
-                            inputs + column;
-                    values[index] = static_cast<float>(
-                        ((column * 13 + group * 17 + row * 23) % 41) - 20)
-                        / 64.0f;
+                    const auto index = (static_cast<std::size_t>(row) * groups + group) * inputs + column;
+                    values[index] = static_cast<float>(((column * 13 + group * 17 + row * 23) % 41) - 20) / 64.0f;
                 }
             }
         }
-        std::vector<float> cosine_values(
-            static_cast<std::size_t>(rows) * rotary_dimension / 2);
+        std::vector<float> cosine_values(static_cast<std::size_t>(rows) * rotary_dimension / 2);
         std::vector<float> sine_values(cosine_values.size());
         for (int row = 0; row < rows; ++row) {
             for (int pair = 0; pair < rotary_dimension / 2; ++pair) {
-                const float angle =
-                    static_cast<float>((row + 1) * (pair + 1)) / 137.0f;
-                const auto index = static_cast<std::size_t>(row) *
-                    (rotary_dimension / 2) + pair;
+                const float angle = static_cast<float>((row + 1) * (pair + 1)) / 137.0f;
+                const auto index = static_cast<std::size_t>(row) * (rotary_dimension / 2) + pair;
                 cosine_values[index] = std::cos(angle);
                 sine_values[index] = std::sin(angle);
             }
         }
-        auto input = astype(
-            array(values.begin(), Shape{1, rows, groups, inputs}),
-            float16);
-        const array cosine(
-            cosine_values.begin(),
-            Shape{rows, rotary_dimension / 2});
-        const array sine(
-            sine_values.begin(),
-            Shape{rows, rotary_dimension / 2});
+        auto input = astype(array(values.begin(), Shape{1, rows, groups, inputs}), float16);
+        const array cosine(cosine_values.begin(), Shape{rows, rotary_dimension / 2});
+        const array sine(sine_values.begin(), Shape{rows, rotary_dimension / 2});
         auto actual = contiguous(
-            weight.grouped_row_matmul_inverse_rope(
-                input,
-                groups,
-                cosine,
-                sine,
-                head_dimension,
-                rotary_dimension));
+            weight.grouped_row_matmul_inverse_rope(input, groups, cosine, sine, head_dimension, rotary_dimension));
         std::vector<array> serial;
         serial.reserve(static_cast<std::size_t>(rows));
         for (int row = 0; row < rows; ++row) {
             serial.push_back(weight.grouped_row_matmul_inverse_rope(
-                slice(
-                    input,
-                    Shape{0, row, 0, 0},
-                    Shape{1, row + 1, groups, inputs}),
-                groups,
-                slice(
-                    cosine,
-                    Shape{row, 0},
-                    Shape{row + 1, rotary_dimension / 2}),
-                slice(
-                    sine,
-                    Shape{row, 0},
-                    Shape{row + 1, rotary_dimension / 2}),
-                head_dimension,
-                rotary_dimension));
+                slice(input, Shape{0, row, 0, 0}, Shape{1, row + 1, groups, inputs}), groups,
+                slice(cosine, Shape{row, 0}, Shape{row + 1, rotary_dimension / 2}),
+                slice(sine, Shape{row, 0}, Shape{row + 1, rotary_dimension / 2}), head_dimension, rotary_dimension));
         }
         auto reference = contiguous(concatenate(serial, 1));
         eval(actual, reference);
-        require(
-            actual.shape() == reference.shape(),
-            "MXFP8 inverse-RoPE small-M shape mismatch");
+        require(actual.shape() == reference.shape(), "MXFP8 inverse-RoPE small-M shape mismatch");
         const auto* actual_bits = actual.data<std::uint16_t>();
         const auto* reference_bits = reference.data<std::uint16_t>();
         for (std::size_t index = 0; index < actual.size(); ++index) {
-            require(
-                actual_bits[index] == reference_bits[index],
-                "MXFP8 inverse-RoPE small-M differs from decode");
+            require(actual_bits[index] == reference_bits[index], "MXFP8 inverse-RoPE small-M differs from decode");
         }
     }
 }
 
-mlx::core::array block32_inverse_rope_reference(
-    const tyloi::metal::MlxMxWeight& weight,
-    const mlx::core::array& input,
-    int groups,
-    const mlx::core::array& cosine,
-    const mlx::core::array& sine,
-    int head_dimension,
-    int rotary_dimension) {
+mlx::core::array block32_inverse_rope_reference(const tyloi::metal::MlxMxWeight& weight, const mlx::core::array& input,
+                                                int groups, const mlx::core::array& cosine,
+                                                const mlx::core::array& sine, int head_dimension,
+                                                int rotary_dimension) {
     using namespace mlx::core;
     const int inputs = input.shape(-1);
     const int heads = groups * inputs / head_dimension;
     const int rotary_prefix = head_dimension - rotary_dimension;
-    auto head_values = reshape(
-        input,
-        Shape{1, 1, heads, head_dimension});
-    auto prefix = slice(
-        head_values,
-        Shape{0, 0, 0, 0},
-        Shape{1, 1, heads, rotary_prefix});
-    auto rotary_values = slice(
-        head_values,
-        Shape{0, 0, 0, rotary_prefix},
-        Shape{1, 1, heads, head_dimension});
-    auto rotated = reshape(
-        concatenate(
-            {
-                std::move(prefix),
-                tyloi::metal::mlx_rope_adjacent(
-                    rotary_values,
-                    cosine,
-                    sine,
-                    true),
-            },
-            3),
-        Shape{1, 1, groups, inputs});
+    auto head_values = reshape(input, Shape{1, 1, heads, head_dimension});
+    auto prefix = slice(head_values, Shape{0, 0, 0, 0}, Shape{1, 1, heads, rotary_prefix});
+    auto rotary_values = slice(head_values, Shape{0, 0, 0, rotary_prefix}, Shape{1, 1, heads, head_dimension});
+    auto rotated = reshape(concatenate(
+                               {
+                                   std::move(prefix),
+                                   tyloi::metal::mlx_rope_adjacent(rotary_values, cosine, sine, true),
+                               },
+                               3),
+                           Shape{1, 1, groups, inputs});
     return weight.grouped_row_matmul(rotated, groups);
 }
 
@@ -1116,19 +797,13 @@ void test_grouped_block32_mxfp8_inverse_rope_matches_native_qmv() {
     constexpr int outputs = groups * outputs_per_group;
     constexpr int head_dimension = 64;
     constexpr int rotary_dimension = 16;
-    const auto weight = make_patterned_block32_mxfp8_weight(
-        outputs,
-        inputs,
-        29);
+    const auto weight = make_patterned_block32_mxfp8_weight(outputs, inputs, 29);
 
-    std::vector<float> values(
-        static_cast<std::size_t>(groups) * inputs);
+    std::vector<float> values(static_cast<std::size_t>(groups) * inputs);
     for (int group = 0; group < groups; ++group) {
         for (int column = 0; column < inputs; ++column) {
             values[static_cast<std::size_t>(group) * inputs + column] =
-                static_cast<float>(
-                    ((column * 13 + group * 19) % 43) - 21) /
-                256.0f;
+                static_cast<float>(((column * 13 + group * 19) % 43) - 21) / 256.0f;
         }
     }
     std::vector<float> cosine(rotary_dimension / 2);
@@ -1139,43 +814,21 @@ void test_grouped_block32_mxfp8_inverse_rope_matches_native_qmv() {
         sine[static_cast<std::size_t>(pair)] = std::sin(angle);
     }
     const array input(values.begin(), Shape{1, 1, groups, inputs});
-    const array cosine_array(
-        cosine.begin(),
-        Shape{1, rotary_dimension / 2});
-    const array sine_array(
-        sine.begin(),
-        Shape{1, rotary_dimension / 2});
-    auto actual = contiguous(weight.grouped_row_matmul_inverse_rope(
-        input,
-        groups,
-        cosine_array,
-        sine_array,
-        head_dimension,
-        rotary_dimension));
+    const array cosine_array(cosine.begin(), Shape{1, rotary_dimension / 2});
+    const array sine_array(sine.begin(), Shape{1, rotary_dimension / 2});
+    auto actual = contiguous(weight.grouped_row_matmul_inverse_rope(input, groups, cosine_array, sine_array,
+                                                                    head_dimension, rotary_dimension));
 
-    auto reference = contiguous(block32_inverse_rope_reference(
-        weight,
-        input,
-        groups,
-        cosine_array,
-        sine_array,
-        head_dimension,
-        rotary_dimension));
+    auto reference = contiguous(block32_inverse_rope_reference(weight, input, groups, cosine_array, sine_array,
+                                                               head_dimension, rotary_dimension));
     eval(actual, reference);
-    require(
-        actual.shape() == Shape{1, 1, groups, outputs_per_group},
-        "block32 MXFP8 inverse-RoPE shape mismatch");
-    require(
-        actual.dtype() == float32 && reference.dtype() == float32,
-        "block32 MXFP8 inverse-RoPE dtype mismatch");
-    const auto* actual_bits =
-        reinterpret_cast<const std::uint32_t*>(actual.data<float>());
-    const auto* reference_bits =
-        reinterpret_cast<const std::uint32_t*>(reference.data<float>());
+    require(actual.shape() == Shape{1, 1, groups, outputs_per_group}, "block32 MXFP8 inverse-RoPE shape mismatch");
+    require(actual.dtype() == float32 && reference.dtype() == float32, "block32 MXFP8 inverse-RoPE dtype mismatch");
+    const auto* actual_bits = reinterpret_cast<const std::uint32_t*>(actual.data<float>());
+    const auto* reference_bits = reinterpret_cast<const std::uint32_t*>(reference.data<float>());
     for (std::size_t index = 0; index < actual.size(); ++index) {
-        require(
-            actual_bits[index] == reference_bits[index],
-            "block32 MXFP8 fused inverse-RoPE differs from native QMV");
+        require(actual_bits[index] == reference_bits[index],
+                "block32 MXFP8 fused inverse-RoPE differs from native QMV");
     }
 }
 
@@ -1187,36 +840,39 @@ void test_grouped_block32_mxfp8_fp16_inverse_rope_dispatch() {
     const tyloi::metal::MlxLinear operation(weight);
     for (int tokens = 1; tokens <= 6; ++tokens) {
         auto input = astype(reshape(sin(arange(tokens * groups * inputs, float32)) * 0.13f,
-            {1, tokens, groups * inputs / head_dimension, head_dimension}), float16);
-        auto angles = reshape(arange(tokens * rotary_dimension / 2, float32) * 0.017f,
-            {tokens, rotary_dimension / 2});
+                                    {1, tokens, groups * inputs / head_dimension, head_dimension}),
+                            float16);
+        auto angles = reshape(arange(tokens * rotary_dimension / 2, float32) * 0.017f, {tokens, rotary_dimension / 2});
         auto cosine = cos(angles), sine = sin(angles);
-        auto actual = operation.grouped_row_matmul_inverse_rope(
-            input, groups, cosine, sine, head_dimension, rotary_dimension);
+        auto actual =
+            operation.grouped_row_matmul_inverse_rope(input, groups, cosine, sine, head_dimension, rotary_dimension);
         bool fused = false, separate_rope = false;
         std::unordered_set<const Primitive*> seen;
         const auto inspect = [&](const auto& self, const array& value) -> void {
-            if (!value.has_primitive() || !seen.insert(value.primitive_ptr().get()).second) return;
+            if (!value.has_primitive() || !seen.insert(value.primitive_ptr().get()).second)
+                return;
             if (std::string_view(value.primitive().name()) == "CustomKernel") {
                 const auto state = static_cast<const fast::CustomKernel&>(value.primitive()).state();
                 const auto& name = std::get<0>(state);
                 fused |= name.find("mxfp8_block32_grouped_inverse_rope") != std::string::npos;
                 separate_rope |= name.find("adjacent_rope") != std::string::npos;
             }
-            for (const auto& source : value.inputs()) self(self, source);
+            for (const auto& source : value.inputs())
+                self(self, source);
         };
         inspect(inspect, actual);
         require(fused == (tokens == 1) && separate_rope == (tokens != 1),
-            "FP16 inverse-RoPE production dispatch mismatch");
-        auto reference = weight.grouped_row_matmul(reshape(
-            tyloi::metal::mlx_rope_adjacent(input, rotary_dimension, cosine, sine, true),
-            {1, tokens, groups, inputs}), groups);
+                "FP16 inverse-RoPE production dispatch mismatch");
+        auto reference = weight.grouped_row_matmul(
+            reshape(tyloi::metal::mlx_rope_adjacent(input, rotary_dimension, cosine, sine, true),
+                    {1, tokens, groups, inputs}),
+            groups);
         actual = contiguous(actual);
         reference = contiguous(reference);
         eval(actual, reference);
         require(actual.shape() == reference.shape() && actual.dtype() == float16 &&
-                std::memcmp(actual.data<char>(), reference.data<char>(), actual.nbytes()) == 0,
-            "FP16 fused inverse-RoPE differs from the reference graph");
+                    std::memcmp(actual.data<char>(), reference.data<char>(), actual.nbytes()) == 0,
+                "FP16 fused inverse-RoPE differs from the reference graph");
     }
 }
 
@@ -1233,18 +889,12 @@ void benchmark_v41_block32_mxfp8_inverse_rope() {
     constexpr int head_dimension = 512;
     constexpr int rotary_dimension = 64;
     constexpr int repetitions = 20;
-    const auto weight = make_patterned_block32_mxfp8_weight(
-        outputs,
-        inputs,
-        37);
-    std::vector<float> values(
-        static_cast<std::size_t>(groups) * inputs);
+    const auto weight = make_patterned_block32_mxfp8_weight(outputs, inputs, 37);
+    std::vector<float> values(static_cast<std::size_t>(groups) * inputs);
     for (int group = 0; group < groups; ++group) {
         for (int column = 0; column < inputs; ++column) {
             values[static_cast<std::size_t>(group) * inputs + column] =
-                static_cast<float>(
-                    ((column * 11 + group * 23) % 97) - 48) /
-                512.0f;
+                static_cast<float>(((column * 11 + group * 23) % 97) - 48) / 512.0f;
         }
     }
     std::vector<float> cosine(rotary_dimension / 2);
@@ -1255,43 +905,24 @@ void benchmark_v41_block32_mxfp8_inverse_rope() {
         sine[static_cast<std::size_t>(pair)] = std::sin(angle);
     }
     const array input(values.begin(), Shape{1, 1, groups, inputs});
-    const array cosine_array(
-        cosine.begin(),
-        Shape{1, rotary_dimension / 2});
-    const array sine_array(
-        sine.begin(),
-        Shape{1, rotary_dimension / 2});
+    const array cosine_array(cosine.begin(), Shape{1, rotary_dimension / 2});
+    const array sine_array(sine.begin(), Shape{1, rotary_dimension / 2});
     const auto fused = [&] {
-        return weight.grouped_row_matmul_inverse_rope(
-            input,
-            groups,
-            cosine_array,
-            sine_array,
-            head_dimension,
-            rotary_dimension);
+        return weight.grouped_row_matmul_inverse_rope(input, groups, cosine_array, sine_array, head_dimension,
+                                                      rotary_dimension);
     };
     const auto reference = [&] {
-        return block32_inverse_rope_reference(
-            weight,
-            input,
-            groups,
-            cosine_array,
-            sine_array,
-            head_dimension,
-            rotary_dimension);
+        return block32_inverse_rope_reference(weight, input, groups, cosine_array, sine_array, head_dimension,
+                                              rotary_dimension);
     };
 
     auto actual = contiguous(fused());
     auto expected = contiguous(reference());
     eval(actual, expected);
-    const auto* actual_bits =
-        reinterpret_cast<const std::uint32_t*>(actual.data<float>());
-    const auto* expected_bits =
-        reinterpret_cast<const std::uint32_t*>(expected.data<float>());
+    const auto* actual_bits = reinterpret_cast<const std::uint32_t*>(actual.data<float>());
+    const auto* expected_bits = reinterpret_cast<const std::uint32_t*>(expected.data<float>());
     for (std::size_t index = 0; index < actual.size(); ++index) {
-        require(
-            actual_bits[index] == expected_bits[index],
-            "V4.1 block32 inverse-RoPE differs from reference graph");
+        require(actual_bits[index] == expected_bits[index], "V4.1 block32 inverse-RoPE differs from reference graph");
     }
 
     const auto measure = [&](const auto& operation) {
@@ -1304,18 +935,13 @@ void benchmark_v41_block32_mxfp8_inverse_rope() {
             auto output = operation();
             eval(output);
         }
-        return std::chrono::duration<double, std::milli>(
-                   std::chrono::steady_clock::now() - started)
-                   .count() /
-            repetitions;
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() /
+               repetitions;
     };
     const double reference_ms = measure(reference);
     const double fused_ms = measure(fused);
-    std::cout
-        << "V4.1 block32 inverse-RoPE reference_ms=" << reference_ms
-        << " fused_ms=" << fused_ms
-        << " speedup=" << reference_ms / fused_ms
-        << "x\n";
+    std::cout << "V4.1 block32 inverse-RoPE reference_ms=" << reference_ms << " fused_ms=" << fused_ms
+              << " speedup=" << reference_ms / fused_ms << "x\n";
 }
 
 void test_grouped_row_mxfp8_prefill() {
@@ -1324,51 +950,28 @@ void test_grouped_row_mxfp8_prefill() {
     constexpr int outputs_per_group = 3;
     constexpr int inputs = 128;
     constexpr int tokens = 3;
-    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8",
-        make_blob(
-            8,
-            groups * outputs_per_group,
-            inputs));
-    std::vector<float> values(
-        static_cast<std::size_t>(tokens) * groups * inputs);
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_blob(8, groups * outputs_per_group, inputs));
+    std::vector<float> values(static_cast<std::size_t>(tokens) * groups * inputs);
     for (int token = 0; token < tokens; ++token) {
         for (int group = 0; group < groups; ++group) {
-            const float value =
-                static_cast<float>(1 + token * groups + group) /
-                128.0f;
+            const float value = static_cast<float>(1 + token * groups + group) / 128.0f;
             for (int column = 0; column < inputs; ++column) {
-                values[
-                    (static_cast<std::size_t>(token) * groups + group) *
-                        inputs + column] = value;
+                values[(static_cast<std::size_t>(token) * groups + group) * inputs + column] = value;
             }
         }
     }
-    auto input = astype(
-        array(values.begin(), Shape{1, tokens, groups, inputs}),
-        float16);
-    auto output = contiguous(astype(
-        weight.grouped_row_matmul(input, groups),
-        float32));
+    auto input = astype(array(values.begin(), Shape{1, tokens, groups, inputs}), float16);
+    auto output = contiguous(astype(weight.grouped_row_matmul(input, groups), float32));
     eval(output);
-    require(
-        output.shape() ==
-            Shape{1, tokens, groups, outputs_per_group},
-        "MXFP8 prefill grouped-row shape mismatch");
+    require(output.shape() == Shape{1, tokens, groups, outputs_per_group}, "MXFP8 prefill grouped-row shape mismatch");
     for (int token = 0; token < tokens; ++token) {
         for (int group = 0; group < groups; ++group) {
-            const float expected =
-                static_cast<float>(1 + token * groups + group);
-            for (int output_index = 0;
-                 output_index < outputs_per_group;
-                 ++output_index) {
+            const float expected = static_cast<float>(1 + token * groups + group);
+            for (int output_index = 0; output_index < outputs_per_group; ++output_index) {
                 const std::size_t index =
-                    ((static_cast<std::size_t>(token) * groups + group) *
-                        outputs_per_group) + output_index;
-                require(
-                    std::fabs(output.data<float>()[index] - expected) <
-                        2e-3f,
-                    "MXFP8 prefill grouped-row value mismatch");
+                    ((static_cast<std::size_t>(token) * groups + group) * outputs_per_group) + output_index;
+                require(std::fabs(output.data<float>()[index] - expected) < 2e-3f,
+                        "MXFP8 prefill grouped-row value mismatch");
             }
         }
     }
@@ -1380,61 +983,37 @@ void test_grouped_row_block32_mxfp8_batched_qmm() {
     constexpr int outputs_per_group = 32;
     constexpr int inputs = 128;
     constexpr int tokens = 17;
-    const auto weight = make_patterned_block32_mxfp8_weight(
-        groups * outputs_per_group,
-        inputs,
-        41);
-    std::vector<float> values(
-        static_cast<std::size_t>(tokens) * groups * inputs);
+    const auto weight = make_patterned_block32_mxfp8_weight(groups * outputs_per_group, inputs, 41);
+    std::vector<float> values(static_cast<std::size_t>(tokens) * groups * inputs);
     for (std::size_t index = 0; index < values.size(); ++index) {
-        values[index] = static_cast<float>(
-            static_cast<int>((index * 13 + 7) % 47) - 23) / 96.0f;
+        values[index] = static_cast<float>(static_cast<int>((index * 13 + 7) % 47) - 23) / 96.0f;
     }
-    auto packed = reshape(
-        view(weight.packed_values(), uint32),
-        Shape{groups * outputs_per_group, inputs / 4});
+    auto packed = reshape(view(weight.packed_values(), uint32), Shape{groups * outputs_per_group, inputs / 4});
     auto expanded_scales = repeat(weight.block_scales(), 32, 0);
     for (const auto dtype : {float16, float32}) {
-        auto input = astype(
-            array(values.begin(), Shape{1, tokens, groups, inputs}),
-            dtype);
+        auto input = astype(array(values.begin(), Shape{1, tokens, groups, inputs}), dtype);
         auto actual = contiguous(weight.grouped_row_matmul(input, groups));
         std::vector<array> pieces;
         pieces.reserve(groups);
         for (int group = 0; group < groups; ++group) {
-            pieces.push_back(quantized_matmul(
-                take(input, group, input.ndim() - 2),
-                slice(
-                    packed,
-                    Shape{group * outputs_per_group, 0},
-                    Shape{
-                        (group + 1) * outputs_per_group,
-                        inputs / 4,
-                    }),
-                slice(
-                    expanded_scales,
-                    Shape{group * outputs_per_group, 0},
-                    Shape{
-                        (group + 1) * outputs_per_group,
-                        inputs / 32,
-                    }),
-                std::nullopt,
-                true,
-                32,
-                8,
-                "mxfp8"));
+            pieces.push_back(quantized_matmul(take(input, group, input.ndim() - 2),
+                                              slice(packed, Shape{group * outputs_per_group, 0},
+                                                    Shape{
+                                                        (group + 1) * outputs_per_group,
+                                                        inputs / 4,
+                                                    }),
+                                              slice(expanded_scales, Shape{group * outputs_per_group, 0},
+                                                    Shape{
+                                                        (group + 1) * outputs_per_group,
+                                                        inputs / 32,
+                                                    }),
+                                              std::nullopt, true, 32, 8, "mxfp8"));
         }
         auto reference = contiguous(stack(pieces, input.ndim() - 2));
         eval(actual, reference);
-        require(
-            actual.shape() == reference.shape(),
-            "block32 MXFP8 batched grouped-row shape mismatch");
-        require(
-            std::memcmp(
-                actual.data<std::uint8_t>(),
-                reference.data<std::uint8_t>(),
-                actual.nbytes()) == 0,
-            "block32 MXFP8 batched grouped-row differs from serial QMM");
+        require(actual.shape() == reference.shape(), "block32 MXFP8 batched grouped-row shape mismatch");
+        require(std::memcmp(actual.data<std::uint8_t>(), reference.data<std::uint8_t>(), actual.nbytes()) == 0,
+                "block32 MXFP8 batched grouped-row differs from serial QMM");
     }
 }
 
@@ -1448,29 +1027,27 @@ void test_grouped_row_mxfp8_dense_batch() {
     for (std::size_t index = 0; index < values.size(); ++index)
         values[index] = float(int((index * 13 + 7) % 47) - 23) / 4096.0f;
     for (const int block : {32, 128}) {
-        const auto weight = block == 32
-            ? make_patterned_block32_mxfp8_weight(groups * outputs, inputs, 41)
-            : tyloi::metal::MlxMxWeight::from_blob("MXFP8",
-                make_patterned_mxfp8_blob(groups * outputs, inputs, 41));
+        const auto weight = block == 32 ? make_patterned_block32_mxfp8_weight(groups * outputs, inputs, 41)
+                                        : tyloi::metal::MlxMxWeight::from_blob(
+                                              "MXFP8", make_patterned_mxfp8_blob(groups * outputs, inputs, 41));
         for (const auto dtype : {float16, float32}) {
             auto input = astype(array(values.begin(), Shape{2, tokens, groups, inputs}), dtype);
             auto dense = weight.dequantize(dtype);
             std::vector<array> pieces;
             for (int group = 0; group < groups; ++group) {
-                pieces.push_back(matmul(take(input, group, input.ndim() - 2),
-                    transpose(slice(dense, Shape{group * outputs, 0},
-                        Shape{(group + 1) * outputs, inputs}))));
+                pieces.push_back(
+                    matmul(take(input, group, input.ndim() - 2),
+                           transpose(slice(dense, Shape{group * outputs, 0}, Shape{(group + 1) * outputs, inputs}))));
             }
             auto reference = contiguous(astype(stack(pieces, input.ndim() - 2), float32));
             auto actual = contiguous(astype(weight.grouped_row_matmul(input, groups), float32));
             eval(actual, reference);
             require(actual.shape() == Shape{2, tokens, groups, outputs},
-                "MXFP8 dense batch grouped-row shape mismatch");
+                    "MXFP8 dense batch grouped-row shape mismatch");
             for (std::size_t index = 0; index < actual.size(); ++index) {
                 const float expected = reference.data<float>()[index];
-                require(std::fabs(actual.data<float>()[index] - expected)
-                        <= 1e-5f + std::fabs(expected) * 1e-3f,
-                    "MXFP8 dense batch differs from serial GEMM");
+                require(std::fabs(actual.data<float>()[index] - expected) <= 1e-5f + std::fabs(expected) * 1e-3f,
+                        "MXFP8 dense batch differs from serial GEMM");
             }
         }
     }
@@ -1481,54 +1058,29 @@ void test_grouped_row_mxfp8_verify() {
     constexpr int groups = 2;
     constexpr int outputs_per_group = 8;
     constexpr int inputs = 256;
-    const auto weight = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8",
-        make_blob(
-            8,
-            groups * outputs_per_group,
-            inputs));
+    const auto weight = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_blob(8, groups * outputs_per_group, inputs));
     for (int tokens = 2; tokens <= 6; ++tokens) {
-        std::vector<float> values(
-            static_cast<std::size_t>(tokens) * groups * inputs);
+        std::vector<float> values(static_cast<std::size_t>(tokens) * groups * inputs);
         for (int token = 0; token < tokens; ++token) {
             for (int group = 0; group < groups; ++group) {
-                const float value =
-                    static_cast<float>(1 + token * groups + group) /
-                    static_cast<float>(inputs);
-                std::fill_n(
-                    values.begin() +
-                        (static_cast<std::size_t>(token) * groups + group) *
-                            inputs,
-                    inputs,
-                    value);
+                const float value = static_cast<float>(1 + token * groups + group) / static_cast<float>(inputs);
+                std::fill_n(values.begin() + (static_cast<std::size_t>(token) * groups + group) * inputs, inputs,
+                            value);
             }
         }
         auto output = contiguous(astype(
-            weight.grouped_row_matmul(
-                astype(
-                    array(
-                        values.begin(),
-                        Shape{1, tokens, groups, inputs}),
-                    float16),
-                groups),
+            weight.grouped_row_matmul(astype(array(values.begin(), Shape{1, tokens, groups, inputs}), float16), groups),
             float32));
         eval(output);
-        require(
-            output.shape() ==
-                Shape{1, tokens, groups, outputs_per_group},
-            "MXFP8 verify grouped-row shape mismatch");
+        require(output.shape() == Shape{1, tokens, groups, outputs_per_group},
+                "MXFP8 verify grouped-row shape mismatch");
         for (int token = 0; token < tokens; ++token) {
             for (int group = 0; group < groups; ++group) {
-                const float expected =
-                    static_cast<float>(1 + token * groups + group);
+                const float expected = static_cast<float>(1 + token * groups + group);
                 for (int out = 0; out < outputs_per_group; ++out) {
-                    const auto index =
-                        ((static_cast<std::size_t>(token) * groups + group) *
-                            outputs_per_group) + out;
-                    require(
-                        std::fabs(output.data<float>()[index] - expected) <
-                            2e-3f,
-                        "MXFP8 verify grouped-row value mismatch");
+                    const auto index = ((static_cast<std::size_t>(token) * groups + group) * outputs_per_group) + out;
+                    require(std::fabs(output.data<float>()[index] - expected) < 2e-3f,
+                            "MXFP8 verify grouped-row value mismatch");
                 }
             }
         }
@@ -1541,64 +1093,40 @@ void test_grouped_mxfp8_small_m_matches_decode() {
     // final FP16 store can hide reduction-order differences which become
     // visible after 4096 products.
     constexpr int inputs = 4096;
-    auto first = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_patterned_mxfp8_blob(1024, inputs, 3));
-    auto second = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_patterned_mxfp8_blob(512, inputs, 7));
-    auto third = tyloi::metal::MlxMxWeight::from_blob(
-        "MXFP8", make_patterned_mxfp8_blob(64, inputs, 11));
+    auto first = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_patterned_mxfp8_blob(1024, inputs, 3));
+    auto second = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_patterned_mxfp8_blob(512, inputs, 7));
+    auto third = tyloi::metal::MlxMxWeight::from_blob("MXFP8", make_patterned_mxfp8_blob(64, inputs, 11));
     const tyloi::metal::MlxGroupedLinear grouped({
         &first,
         &second,
         &third,
     });
     for (int rows = 2; rows <= 6; ++rows) {
-        std::vector<float> values(
-            static_cast<std::size_t>(rows) * inputs);
+        std::vector<float> values(static_cast<std::size_t>(rows) * inputs);
         for (int row = 0; row < rows; ++row) {
             for (int column = 0; column < inputs; ++column) {
                 values[static_cast<std::size_t>(row) * inputs + column] =
-                    static_cast<float>(((column * 11 + row * 17) % 37) - 18)
-                    / 128.0f;
+                    static_cast<float>(((column * 11 + row * 17) % 37) - 18) / 128.0f;
             }
         }
-        auto input = astype(
-            array(values.begin(), Shape{rows, inputs}),
-            float16);
+        auto input = astype(array(values.begin(), Shape{rows, inputs}), float16);
         auto actual = grouped(input);
         std::vector<std::vector<array>> serial(3);
         for (int row = 0; row < rows; ++row) {
-            auto result = grouped(slice(
-                input,
-                Shape{row, 0},
-                Shape{row + 1, inputs}));
-            for (std::size_t projection = 0;
-                 projection < result.size();
-                 ++projection) {
-                serial[projection].push_back(
-                    std::move(result[projection]));
+            auto result = grouped(slice(input, Shape{row, 0}, Shape{row + 1, inputs}));
+            for (std::size_t projection = 0; projection < result.size(); ++projection) {
+                serial[projection].push_back(std::move(result[projection]));
             }
         }
-        for (std::size_t projection = 0;
-             projection < actual.size();
-             ++projection) {
+        for (std::size_t projection = 0; projection < actual.size(); ++projection) {
             actual[projection] = contiguous(actual[projection]);
-            auto reference = contiguous(concatenate(
-                serial[projection], 0));
+            auto reference = contiguous(concatenate(serial[projection], 0));
             eval(actual[projection], reference);
-            require(
-                actual[projection].shape() == reference.shape(),
-                "grouped MXFP8 exact small-M shape mismatch");
-            const auto* actual_bits =
-                actual[projection].data<std::uint16_t>();
-            const auto* reference_bits =
-                reference.data<std::uint16_t>();
-            for (std::size_t index = 0;
-                 index < actual[projection].size();
-                 ++index) {
-                require(
-                    actual_bits[index] == reference_bits[index],
-                    "grouped MXFP8 small-M differs from decode");
+            require(actual[projection].shape() == reference.shape(), "grouped MXFP8 exact small-M shape mismatch");
+            const auto* actual_bits = actual[projection].data<std::uint16_t>();
+            const auto* reference_bits = reference.data<std::uint16_t>();
+            for (std::size_t index = 0; index < actual[projection].size(); ++index) {
+                require(actual_bits[index] == reference_bits[index], "grouped MXFP8 small-M differs from decode");
             }
         }
     }
@@ -1609,76 +1137,88 @@ void test_block32_mxfp8_swiglu_pair() {
     using tyloi::metal::MlxLinear;
     using tyloi::metal::MlxMxWeight;
     using tyloi::metal::MlxProjectionBatch;
-    for (const auto& [inputs, outputs] : std::vector<std::pair<int, int>>{
-            {32, 7}, {96, 17}, {256, 257}, {5120, 513}}) {
-        for (int gate_rows : {1, 32}) for (int up_rows : {1, 32}) {
-            const auto make_weight = [&](int scale_rows, int salt) {
-                auto blob = make_mxfp8_geometry_blob(
-                    outputs, inputs, (outputs + scale_rows - 1) / scale_rows, inputs / 32);
-                constexpr std::size_t header = 56;
-                const std::size_t values = static_cast<std::size_t>(outputs) * inputs;
-                for (std::size_t i = 0; i < values; ++i)
-                    blob[header + i] = i % 11 == 0 ? 0 :
-                        static_cast<std::uint8_t>(0x18 + (i * 13 + salt) % 64) |
-                        static_cast<std::uint8_t>((i & 1) << 7);
-                for (std::size_t i = header + values; i < blob.size(); ++i)
-                    blob[i] = static_cast<std::uint8_t>(125 + (i + salt) % 5);
-                return MlxMxWeight::from_blob("MXFP8", blob);
-            };
-            std::array<MlxMxWeight, 2> weights{make_weight(gate_rows, 3), make_weight(up_rows, 7)};
-            MlxLinear gate(weights[0]), up(weights[1]);
-            MlxProjectionBatch batch({&gate, &up});
-            for (auto dtype : {float16, bfloat16}) for (int rows = 1; rows <= 6; ++rows) {
-                auto input = astype(reshape(sin(arange(rows * inputs, float32) * .17f),
-                    Shape{1, rows, inputs}), dtype);
-                const bool fused = rows != 5;
-                require(MlxMxWeight::supports_projection_pair_swiglu(weights, input) == fused,
-                    "native block32 SwiGLU pair dispatch mismatch");
-                require(batch.supports_fused_swiglu(input) == fused,
-                    "projection batch did not expose native block32 SwiGLU dispatch");
-                const auto pair = MlxMxWeight::projection_group_matmul(weights, input);
-                for (float limit : {0.f, .25f, 10.f}) {
-                    auto expected = limit > 0.f
-                        ? tyloi::metal::moe_limited_swiglu_pair(pair[0], pair[1], limit)
-                        : tyloi::metal::moe_swiglu_pair(pair[0], pair[1]);
-                    if (limit == 0.f && dtype == bfloat16) expected = astype(expected, bfloat16);
-                    auto actual = contiguous(batch.swiglu(input, limit));
-                    eval(expected, actual);
-                    require(actual.dtype() == expected.dtype() && actual.shape() == expected.shape() &&
-                        std::memcmp(actual.data<std::uint8_t>(), expected.data<std::uint8_t>(), actual.nbytes()) == 0,
-                        "native block32 SwiGLU changed projection/activation rounding K=" + std::to_string(inputs) +
-                        " N=" + std::to_string(outputs) + " M=" + std::to_string(rows) +
-                        " limit=" + std::to_string(limit) + " dtype=" + (dtype == float16 ? "f16" : "bf16"));
-                    if (fused) {
-                        auto direct = contiguous(MlxMxWeight::projection_pair_swiglu(weights, input, limit));
-                        direct.eval();
-                        require(direct.dtype() == expected.dtype() && direct.shape() == expected.shape() &&
-                            std::memcmp(direct.data<std::uint8_t>(), expected.data<std::uint8_t>(), direct.nbytes()) == 0,
-                            "direct native block32 SwiGLU disagrees with projection batch");
+    for (const auto& [inputs, outputs] : std::vector<std::pair<int, int>>{{32, 7}, {96, 17}, {256, 257}, {5120, 513}}) {
+        for (int gate_rows : {1, 32})
+            for (int up_rows : {1, 32}) {
+                const auto make_weight = [&](int scale_rows, int salt) {
+                    auto blob =
+                        make_mxfp8_geometry_blob(outputs, inputs, (outputs + scale_rows - 1) / scale_rows, inputs / 32);
+                    constexpr std::size_t header = 56;
+                    const std::size_t values = static_cast<std::size_t>(outputs) * inputs;
+                    for (std::size_t i = 0; i < values; ++i)
+                        blob[header + i] = i % 11 == 0 ? 0
+                                                       : static_cast<std::uint8_t>(0x18 + (i * 13 + salt) % 64) |
+                                                             static_cast<std::uint8_t>((i & 1) << 7);
+                    for (std::size_t i = header + values; i < blob.size(); ++i)
+                        blob[i] = static_cast<std::uint8_t>(125 + (i + salt) % 5);
+                    return MlxMxWeight::from_blob("MXFP8", blob);
+                };
+                std::array<MlxMxWeight, 2> weights{make_weight(gate_rows, 3), make_weight(up_rows, 7)};
+                MlxLinear gate(weights[0]), up(weights[1]);
+                MlxProjectionBatch batch({&gate, &up});
+                for (auto dtype : {float16, bfloat16})
+                    for (int rows = 1; rows <= 6; ++rows) {
+                        auto input =
+                            astype(reshape(sin(arange(rows * inputs, float32) * .17f), Shape{1, rows, inputs}), dtype);
+                        const bool fused = rows != 5;
+                        require(MlxMxWeight::supports_projection_pair_swiglu(weights, input) == fused,
+                                "native block32 SwiGLU pair dispatch mismatch");
+                        require(batch.supports_fused_swiglu(input) == fused,
+                                "projection batch did not expose native block32 SwiGLU dispatch");
+                        const auto pair = MlxMxWeight::projection_group_matmul(weights, input);
+                        for (float limit : {0.f, .25f, 10.f}) {
+                            auto expected = limit > 0.f ? tyloi::metal::moe_limited_swiglu_pair(pair[0], pair[1], limit)
+                                                        : tyloi::metal::moe_swiglu_pair(pair[0], pair[1]);
+                            if (limit == 0.f && dtype == bfloat16)
+                                expected = astype(expected, bfloat16);
+                            auto actual = contiguous(batch.swiglu(input, limit));
+                            eval(expected, actual);
+                            require(actual.dtype() == expected.dtype() && actual.shape() == expected.shape() &&
+                                        std::memcmp(actual.data<std::uint8_t>(), expected.data<std::uint8_t>(),
+                                                    actual.nbytes()) == 0,
+                                    "native block32 SwiGLU changed projection/activation rounding K=" +
+                                        std::to_string(inputs) + " N=" + std::to_string(outputs) +
+                                        " M=" + std::to_string(rows) + " limit=" + std::to_string(limit) +
+                                        " dtype=" + (dtype == float16 ? "f16" : "bf16"));
+                            if (fused) {
+                                auto direct = contiguous(MlxMxWeight::projection_pair_swiglu(weights, input, limit));
+                                direct.eval();
+                                require(direct.dtype() == expected.dtype() && direct.shape() == expected.shape() &&
+                                            std::memcmp(direct.data<std::uint8_t>(), expected.data<std::uint8_t>(),
+                                                        direct.nbytes()) == 0,
+                                        "direct native block32 SwiGLU disagrees with projection batch");
+                            }
+                        }
                     }
-                }
+                auto input = astype(reshape(sin(arange(2 * inputs, float32)), Shape{inputs, 2}), float16);
+                input = transpose(input);
+                const auto pair = MlxMxWeight::projection_group_matmul(weights, input);
+                auto expected = tyloi::metal::moe_limited_swiglu_pair(pair[0], pair[1], 10.f);
+                auto actual = contiguous(batch.swiglu(input, 10.f));
+                eval(expected, actual);
+                require(actual.shape() == Shape{2, outputs} &&
+                            std::memcmp(actual.data<std::uint8_t>(), expected.data<std::uint8_t>(), actual.nbytes()) ==
+                                0,
+                        "native block32 SwiGLU did not preserve strided input");
+                require(!MlxMxWeight::supports_projection_pair_swiglu(weights, astype(input, float32)) &&
+                            !MlxMxWeight::supports_projection_pair_swiglu(weights, zeros(Shape{7, inputs}, float16)) &&
+                            !MlxMxWeight::supports_projection_pair_swiglu(weights, zeros(Shape{0, inputs}, float16)),
+                        "native block32 SwiGLU accepted unsupported input");
+                require_invalid([&] { (void)MlxMxWeight::projection_pair_swiglu(weights, input, -1.f); },
+                                "native block32 SwiGLU accepted a negative limit");
+                require_invalid(
+                    [&] {
+                        (void)MlxMxWeight::projection_pair_swiglu(weights, input,
+                                                                  std::numeric_limits<float>::quiet_NaN());
+                    },
+                    "native block32 SwiGLU accepted a NaN limit");
+                require_invalid(
+                    [&] {
+                        (void)MlxMxWeight::projection_pair_swiglu(std::span<const MlxMxWeight>(weights.data(), 1),
+                                                                  input, 0.f);
+                    },
+                    "native block32 SwiGLU accepted a single weight");
             }
-            auto input = astype(reshape(sin(arange(2 * inputs, float32)), Shape{inputs, 2}), float16);
-            input = transpose(input);
-            const auto pair = MlxMxWeight::projection_group_matmul(weights, input);
-            auto expected = tyloi::metal::moe_limited_swiglu_pair(pair[0], pair[1], 10.f);
-            auto actual = contiguous(batch.swiglu(input, 10.f));
-            eval(expected, actual);
-            require(actual.shape() == Shape{2, outputs} && std::memcmp(actual.data<std::uint8_t>(),
-                expected.data<std::uint8_t>(), actual.nbytes()) == 0,
-                "native block32 SwiGLU did not preserve strided input");
-            require(!MlxMxWeight::supports_projection_pair_swiglu(weights, astype(input, float32)) &&
-                !MlxMxWeight::supports_projection_pair_swiglu(weights, zeros(Shape{7, inputs}, float16)) &&
-                !MlxMxWeight::supports_projection_pair_swiglu(weights, zeros(Shape{0, inputs}, float16)),
-                "native block32 SwiGLU accepted unsupported input");
-            require_invalid([&] { (void)MlxMxWeight::projection_pair_swiglu(weights, input, -1.f); },
-                "native block32 SwiGLU accepted a negative limit");
-            require_invalid([&] { (void)MlxMxWeight::projection_pair_swiglu(weights, input,
-                std::numeric_limits<float>::quiet_NaN()); }, "native block32 SwiGLU accepted a NaN limit");
-            require_invalid([&] { (void)MlxMxWeight::projection_pair_swiglu(
-                std::span<const MlxMxWeight>(weights.data(), 1), input, 0.f); },
-                "native block32 SwiGLU accepted a single weight");
-        }
     }
 }
 
@@ -1688,18 +1228,11 @@ void test_block32_mxfp8_projection_batch() {
     const std::array<int, 7> widths{64, 32, 96, 16, 48, 80, 24};
     std::vector<tyloi::metal::MlxLinear> linears;
     linears.reserve(widths.size());
-    for (std::size_t projection = 0;
-         projection < widths.size();
-         ++projection) {
-        auto weight = projection % 2 == 0
-            ? make_patterned_row1x32_mxfp8_weight(
-                  widths[projection],
-                  inputs,
-                  53 + static_cast<int>(projection) * 3)
-            : make_patterned_block32_mxfp8_weight(
-                  widths[projection],
-                  inputs,
-                  53 + static_cast<int>(projection) * 3);
+    for (std::size_t projection = 0; projection < widths.size(); ++projection) {
+        auto weight = projection % 2 == 0 ? make_patterned_row1x32_mxfp8_weight(widths[projection], inputs,
+                                                                                53 + static_cast<int>(projection) * 3)
+                                          : make_patterned_block32_mxfp8_weight(widths[projection], inputs,
+                                                                                53 + static_cast<int>(projection) * 3);
         linears.emplace_back(std::move(weight));
     }
     std::vector<const tyloi::metal::MlxLinear*> references;
@@ -1708,71 +1241,44 @@ void test_block32_mxfp8_projection_batch() {
         references.push_back(&linear);
     }
     const tyloi::metal::MlxProjectionBatch batch(std::move(references));
-    require(
-        batch.grouped_projection_count() == linears.size() &&
-            batch.projections_share_group(0, linears.size()),
-        "column-32 MXFP8 projections did not register as one group");
+    require(batch.grouped_projection_count() == linears.size() && batch.projections_share_group(0, linears.size()),
+            "column-32 MXFP8 projections did not register as one group");
 
     for (const auto dtype : {float16, bfloat16}) {
         for (int rows = 1; rows <= 6; ++rows) {
-            std::vector<float> values(
-                static_cast<std::size_t>(rows) * inputs);
+            std::vector<float> values(static_cast<std::size_t>(rows) * inputs);
             for (int row = 0; row < rows; ++row) {
                 for (int column = 0; column < inputs; ++column) {
                     values[static_cast<std::size_t>(row) * inputs + column] =
-                        static_cast<float>(
-                            ((row * 31 + column * 13) % 47) - 23) /
-                        256.0f;
+                        static_cast<float>(((row * 31 + column * 13) % 47) - 23) / 256.0f;
                 }
             }
-            auto input = astype(
-                array(values.begin(), Shape{rows, inputs}),
-                dtype);
+            auto input = astype(array(values.begin(), Shape{rows, inputs}), dtype);
             auto actual = batch(input);
-            require(
-                actual.size() == linears.size(),
-                "column-32 MXFP8 projection output count mismatch");
+            require(actual.size() == linears.size(), "column-32 MXFP8 projection output count mismatch");
 
             std::vector<std::vector<array>> row_outputs(linears.size());
             for (int row = 0; row < rows; ++row) {
-                auto values_for_row = batch(slice(
-                    input,
-                    Shape{row, 0},
-                    Shape{row + 1, inputs}));
-                for (std::size_t projection = 0;
-                     projection < values_for_row.size();
-                     ++projection) {
-                    row_outputs[projection].push_back(
-                        std::move(values_for_row[projection]));
+                auto values_for_row = batch(slice(input, Shape{row, 0}, Shape{row + 1, inputs}));
+                for (std::size_t projection = 0; projection < values_for_row.size(); ++projection) {
+                    row_outputs[projection].push_back(std::move(values_for_row[projection]));
                 }
             }
-            for (std::size_t projection = 0;
-                 projection < actual.size();
-                 ++projection) {
+            for (std::size_t projection = 0; projection < actual.size(); ++projection) {
                 auto grouped = contiguous(actual[projection]);
-                auto rowwise = contiguous(concatenate(
-                    row_outputs[projection], 0));
+                auto rowwise = contiguous(concatenate(row_outputs[projection], 0));
                 auto serial = contiguous(linears[projection](input));
                 auto grouped_f32 = astype(grouped, float32);
                 auto serial_f32 = astype(serial, float32);
                 eval(grouped, rowwise, grouped_f32, serial_f32);
-                require(
-                    grouped.shape() == Shape{rows, widths[projection]} &&
-                        grouped.shape() == rowwise.shape() &&
-                        std::memcmp(
-                            grouped.data<std::uint8_t>(),
-                            rowwise.data<std::uint8_t>(),
-                            grouped.nbytes()) == 0,
-                    "column-32 MXFP8 grouped M differs from row-wise decode");
+                require(grouped.shape() == Shape{rows, widths[projection]} && grouped.shape() == rowwise.shape() &&
+                            std::memcmp(grouped.data<std::uint8_t>(), rowwise.data<std::uint8_t>(), grouped.nbytes()) ==
+                                0,
+                        "column-32 MXFP8 grouped M differs from row-wise decode");
                 const float tolerance = dtype == bfloat16 ? 0.5f : 0.125f;
-                for (std::size_t index = 0;
-                     index < grouped_f32.size();
-                     ++index) {
-                    require(
-                        std::fabs(
-                            grouped_f32.data<float>()[index] -
-                            serial_f32.data<float>()[index]) <= tolerance,
-                        "column-32 MXFP8 projection differs from standalone QMM");
+                for (std::size_t index = 0; index < grouped_f32.size(); ++index) {
+                    require(std::fabs(grouped_f32.data<float>()[index] - serial_f32.data<float>()[index]) <= tolerance,
+                            "column-32 MXFP8 projection differs from standalone QMM");
                 }
             }
         }

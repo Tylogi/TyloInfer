@@ -3,16 +3,18 @@
 #include "engine/backends/cuda/native/tensor/inline_values.h"
 #include <type_traits>
 
-template <class Value>
-static void check_inline_tensor_type(Device device) {
+template <class Value> static void check_inline_tensor_type(Device device) {
     constexpr auto capacity = inline_tensor_bytes / sizeof(Value);
-    for (const auto count : {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{3},
-                            std::size_t{7}, capacity - 1, capacity, capacity + 1, capacity * 2}) {
+    for (const auto count : {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{7},
+                             capacity - 1, capacity, capacity + 1, capacity * 2}) {
         std::vector<Value> values(count);
         for (std::size_t i = 0; i < count; ++i) {
-            if constexpr (std::is_same_v<Value, float>) values[i] = float(int(i) - 31) * .125f;
-            else if constexpr (std::is_same_v<Value, std::int64_t>) values[i] = (std::int64_t(i) << 34) - 71;
-            else values[i] = Value(int(i) * 13 - 101);
+            if constexpr (std::is_same_v<Value, float>)
+                values[i] = float(int(i) - 31) * .125f;
+            else if constexpr (std::is_same_v<Value, std::int64_t>)
+                values[i] = (std::int64_t(i) << 34) - 71;
+            else
+                values[i] = Value(int(i) * 13 - 101);
         }
         const auto expected = values;
         auto output = ::tyloi::ops::tensor(std::span<const Value>{values}, device);
@@ -53,17 +55,20 @@ static void check_inline_tensors(Device device) {
         std::atomic<bool> expired{false};
     } pending;
     const auto stream = current_stream(device.index).stream();
-    TYLOINFER_CUDA_CHECK(cudaLaunchHostFunc(stream, [](void* address) {
-        auto& work = *static_cast<PendingWork*>(address);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while (!work.release.load(std::memory_order_acquire)) {
-            if (std::chrono::steady_clock::now() >= deadline) {
-                work.expired.store(true, std::memory_order_release);
-                break;
+    TYLOINFER_CUDA_CHECK(cudaLaunchHostFunc(
+        stream,
+        [](void* address) {
+            auto& work = *static_cast<PendingWork*>(address);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!work.release.load(std::memory_order_acquire)) {
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    work.expired.store(true, std::memory_order_release);
+                    break;
+                }
+                std::this_thread::yield();
             }
-            std::this_thread::yield();
-        }
-    }, &pending));
+        },
+        &pending));
     try {
         auto queued = ::tyloi::ops::tensor(std::span<const std::int64_t>{expected}, device);
         pending.release.store(true, std::memory_order_release);

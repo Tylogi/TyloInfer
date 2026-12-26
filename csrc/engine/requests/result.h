@@ -85,23 +85,38 @@ struct PrefillProgress {
     bool first_delta_ready = false;
 };
 using OutputDelta = TokenOutput;
-struct UsageUpdate { std::size_t prompt_tokens = 0, completion_tokens = 0; };
+struct UsageUpdate {
+    std::size_t prompt_tokens = 0, completion_tokens = 0;
+};
 // Text/tool output travels only in deltas, so terminals have a bounded size.
-struct Completed { std::string finish_reason; UsageUpdate usage; InferenceMetrics metrics; };
-struct Cancelled { UsageUpdate usage; InferenceMetrics metrics; };
-struct Failed { std::string code, message; bool retryable = false; };
-using EventData = std::variant<PrefillProgress, OutputDelta, UsageUpdate,
-                               Completed, Cancelled, Failed, DecisionReadResult>;
-struct EngineEvent { RequestId id; EventData data; };
+struct Completed {
+    std::string finish_reason;
+    UsageUpdate usage;
+    InferenceMetrics metrics;
+};
+struct Cancelled {
+    UsageUpdate usage;
+    InferenceMetrics metrics;
+};
+struct Failed {
+    std::string code, message;
+    bool retryable = false;
+};
+using EventData =
+    std::variant<PrefillProgress, OutputDelta, UsageUpdate, Completed, Cancelled, Failed, DecisionReadResult>;
+struct EngineEvent {
+    RequestId id;
+    EventData data;
+};
 
 class Scheduler;
 class Output {
-public:
+  public:
     std::vector<EngineEvent> wait();
     std::vector<EngineEvent> wait_for(std::chrono::milliseconds timeout);
     bool done() const;
 
-private:
+  private:
     friend class Scheduler;
     mutable std::mutex mutex_;
     std::condition_variable ready_;
@@ -112,12 +127,14 @@ private:
 };
 
 inline bool terminal(const EventData& event) {
-    return std::holds_alternative<Completed>(event) ||
-        std::holds_alternative<Cancelled>(event) ||
-        std::holds_alternative<Failed>(event);
+    return std::holds_alternative<Completed>(event) || std::holds_alternative<Cancelled>(event) ||
+           std::holds_alternative<Failed>(event);
 }
 
-struct SessionResult { std::uint64_t count = 0; Metrics metrics; };
+struct SessionResult {
+    std::uint64_t count = 0;
+    Metrics metrics;
+};
 struct TokenCount {
     std::size_t prompt_tokens = 0;
     std::int64_t context_size = 0;
@@ -131,8 +148,7 @@ struct LikelihoodResult {
     std::size_t prompt_tokens = 0;
     std::vector<TokenLikelihood> scores;
 };
-using ControlResult = std::variant<std::monostate,
-    std::string, MfqDuplexSessionParams, MfqDuplexStepInput, MfqDuplexStepResult,
-    Metrics, TokenCount, LikelihoodResult>;
+using ControlResult = std::variant<std::monostate, std::string, MfqDuplexSessionParams, MfqDuplexStepInput,
+                                   MfqDuplexStepResult, Metrics, TokenCount, LikelihoodResult>;
 
 } // namespace tyloi::engine

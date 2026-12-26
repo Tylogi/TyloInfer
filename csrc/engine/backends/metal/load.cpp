@@ -34,18 +34,19 @@ using namespace tyloi::engine;
 namespace {
 std::unique_ptr<tyloi::Executor> executor() {
     metal::initialize();
-    return std::make_unique<metal::Executor>(std::make_shared<metal::Stream>(
-        mlx::core::new_thread_unsafe_stream(mlx::core::Device::gpu)));
+    return std::make_unique<metal::Executor>(
+        std::make_shared<metal::Stream>(mlx::core::new_thread_unsafe_stream(mlx::core::Device::gpu)));
 }
 
 void validate(const EngineOptions& options) {
     if (options.device != Device(DeviceType::metal))
         throw std::invalid_argument("this build supports Metal device 0 only");
-    if (options.context_size < 0) throw std::invalid_argument("context size must be non-negative");
-    if (options.n_gpu_layers_set || !options.cpu_offload_layers.empty() ||
-        options.tensor_parallel.enabled() || options.expert_parallel.enabled() ||
-        !options.tensor_parallel.devices.empty() || !options.expert_parallel.devices.empty() ||
-        !options.layer_placement.devices.empty() || !options.layer_placement.split.empty())
+    if (options.context_size < 0)
+        throw std::invalid_argument("context size must be non-negative");
+    if (options.n_gpu_layers_set || !options.cpu_offload_layers.empty() || options.tensor_parallel.enabled() ||
+        options.expert_parallel.enabled() || !options.tensor_parallel.devices.empty() ||
+        !options.expert_parallel.devices.empty() || !options.layer_placement.devices.empty() ||
+        !options.layer_placement.split.empty())
         throw std::invalid_argument("Metal does not support CPU layer offload or parallel placement");
     if (options.cpu_threads_set || options.cpu_threads)
         throw std::invalid_argument("Metal does not support thread load options");
@@ -60,10 +61,9 @@ void validate(const EngineOptions& options) {
 std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
     validate(options);
     const auto quantization = kv_quantization();
-    const auto kv_fingerprint = quantization.enabled()
-        ? "tq-k" + std::to_string(quantization.key_bits()) +
-            "v" + std::to_string(quantization.value_bits())
-        : std::string{};
+    const auto kv_fingerprint = quantization.enabled() ? "tq-k" + std::to_string(quantization.key_bits()) + "v" +
+                                                             std::to_string(quantization.value_bits())
+                                                       : std::string{};
     auto config = resolve_config(options);
     config.device = options.device;
     config.devices = {options.device};
@@ -91,9 +91,10 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
             }
             source = open_model_source(options.model_path, options.gguf_companions);
             auto definition = models::config_json(*source, options.config_path);
-            if (!options.context_size) options.context_size = models::context_defaults(definition).context_size;
+            if (!options.context_size)
+                options.context_size = models::context_defaults(definition).context_size;
             MlxKernelPreparation preparation(int(options.context_size),
-                int(options.prefill_chunk_size > 0 ? options.prefill_chunk_size : 512));
+                                             int(options.prefill_chunk_size > 0 ? options.prefill_chunk_size : 512));
             preparation.set_activation_dtype(mlx::core::bfloat16);
             preparation.set_block_drafting(!options.dflash2_draft_path.empty());
             auto loader = weights->loader(*source, {}, {.target = options.device});
@@ -103,19 +104,22 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
             policy.context = options.context_size;
             policy.dflash2_draft_path = options.dflash2_draft_path;
             policy.kv_quantization = quantization;
-            definition = models::configure_yarn(policy.yarn, options.yarn_context_extension,
-                std::move(definition), models::graph(*source).backbone, options.context_size);
+            definition = models::configure_yarn(policy.yarn, options.yarn_context_extension, std::move(definition),
+                                                models::graph(*source).backbone, options.context_size);
             models::load(model, source, definition, loader, placement, policy);
             state = model->make_state();
-            if (model->predictor()) predictor_execution = executor();
+            if (model->predictor())
+                predictor_execution = executor();
             const auto info = model->info();
             auto session_key = kv_fingerprint + state->session_cache_key();
-            if (const auto* predictor = model->predictor()) session_key += predictor->session_cache_key();
-            sessions = models::make_sessions(*source, config.session_cache, config.prefix_cache,
-                info.max_context, state->supports_text_session_state(),
-                state->supports_paged_text_session_state(), options.device, false, session_key);
-            text = TextProcessor::load(*source, options.tokenizer_model,
-                static_cast<std::int32_t>(info.vocab_size), info.model_type);
+            if (const auto* predictor = model->predictor())
+                session_key += predictor->session_cache_key();
+            sessions =
+                models::make_sessions(*source, config.session_cache, config.prefix_cache, info.max_context,
+                                      state->supports_text_session_state(), state->supports_paged_text_session_state(),
+                                      options.device, false, session_key);
+            text = TextProcessor::load(*source, options.tokenizer_model, static_cast<std::int32_t>(info.vocab_size),
+                                       info.model_type);
             config.stop_token_ids = models::stop_token_ids(definition, info.vocab_size);
             weights->drain();
             execution->drain();
@@ -123,23 +127,29 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
         }
         models::ForwardOptions forward{};
         if (target) {
-            target->rebind(std::move(model), std::move(execution), std::move(config),
-                std::move(source), std::move(memory), std::move(weights), std::move(state),
-                std::move(sessions), std::move(text), forward, {}, {}, std::move(predictor_execution));
+            target->rebind(std::move(model), std::move(execution), std::move(config), std::move(source),
+                           std::move(memory), std::move(weights), std::move(state), std::move(sessions),
+                           std::move(text), forward, {}, {}, std::move(predictor_execution));
             return {};
         }
-        return std::make_unique<Engine>(std::move(model), std::move(execution), std::move(config),
-            std::move(source), std::move(memory), std::move(weights), std::move(state),
-            std::move(sessions), std::move(text), forward, nullptr, nullptr, std::move(predictor_execution));
+        return std::make_unique<Engine>(std::move(model), std::move(execution), std::move(config), std::move(source),
+                                        std::move(memory), std::move(weights), std::move(state), std::move(sessions),
+                                        std::move(text), forward, nullptr, nullptr, std::move(predictor_execution));
     } catch (...) {
         const auto failure = std::current_exception();
         if (execution) {
             try {
                 auto scope = execution->enter();
-                if (weights) weights->drain();
+                if (weights)
+                    weights->drain();
                 execution->drain();
-                state.reset(); sessions.reset(); model.reset();
-                if (weights) { weights->release_workspace(); weights->clear_workspace(); }
+                state.reset();
+                sessions.reset();
+                model.reset();
+                if (weights) {
+                    weights->release_workspace();
+                    weights->clear_workspace();
+                }
                 execution->drain();
                 execution->clear();
                 weights.reset();
@@ -156,9 +166,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
 }
 } // namespace
 
-std::unique_ptr<Engine> load(EngineOptions options) {
-    return assemble(std::move(options), nullptr);
-}
+std::unique_ptr<Engine> load(EngineOptions options) { return assemble(std::move(options), nullptr); }
 void reload(Engine& engine, EngineOptions options) {
     if (typeid(engine) != typeid(Engine))
         throw std::invalid_argument("unsupported Metal engine for reload");

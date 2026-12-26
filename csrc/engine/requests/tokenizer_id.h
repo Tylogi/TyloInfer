@@ -9,11 +9,9 @@
 
 namespace tyloi {
 
-inline constexpr std::string_view tokenizer_identity_format =
-    "mfq.tokenizer-vocabulary";
+inline constexpr std::string_view tokenizer_identity_format = "mfq.tokenizer-vocabulary";
 
-template <typename TokenText>
-std::string tokenizer_identity_bytes(std::int64_t vocabulary, TokenText token_text) {
+template <typename TokenText> std::string tokenizer_identity_bytes(std::int64_t vocabulary, TokenText token_text) {
     if (vocabulary < 1 || vocabulary > std::numeric_limits<std::uint32_t>::max()) {
         throw std::runtime_error("invalid tokenizer identity vocabulary size");
     }
@@ -27,9 +25,9 @@ std::string tokenizer_identity_bytes(std::int64_t vocabulary, TokenText token_te
     append_u32(static_cast<std::uint32_t>(vocabulary));
     for (std::int64_t id = 0; id < vocabulary; ++id) {
         std::string token = token_text(id);
-        if (token.empty()) token = "[EMPTY_" + std::to_string(id) + "]";
-        if (token.find('\0') != std::string::npos ||
-            token.size() > std::numeric_limits<std::uint32_t>::max()) {
+        if (token.empty())
+            token = "[EMPTY_" + std::to_string(id) + "]";
+        if (token.find('\0') != std::string::npos || token.size() > std::numeric_limits<std::uint32_t>::max()) {
             throw std::runtime_error("invalid tokenizer identity token text");
         }
         append_u32(static_cast<std::uint32_t>(token.size()));
@@ -38,19 +36,18 @@ std::string tokenizer_identity_bytes(std::int64_t vocabulary, TokenText token_te
     return bytes;
 }
 
-inline void validate_tokenizer_identity(
-    std::string_view format, std::string_view reference, std::string_view candidate) {
+inline void validate_tokenizer_identity(std::string_view format, std::string_view reference,
+                                        std::string_view candidate) {
     if (format.empty() || reference.empty()) {
-        throw std::runtime_error(
-            "logits manifest lacks tokenizer identity; regenerate the reference");
+        throw std::runtime_error("logits manifest lacks tokenizer identity; regenerate the reference");
     }
     if (format != tokenizer_identity_format) {
         throw std::runtime_error("unsupported logits tokenizer identity format");
     }
     const auto is_digest = [](std::string_view value) {
         return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char c) {
-            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-        });
+                   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+               });
     };
     if (!is_digest(reference) || !is_digest(candidate)) {
         throw std::runtime_error("invalid logits tokenizer identity SHA-256");

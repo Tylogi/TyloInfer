@@ -7,7 +7,14 @@
 namespace tyloi {
 
 enum class HostReleaseReason : std::size_t {
-    byte_full, queue_full, no_worker, no_idle, closed, oversize, unpooled, count
+    byte_full,
+    queue_full,
+    no_worker,
+    no_idle,
+    closed,
+    oversize,
+    unpooled,
+    count
 };
 struct HostReleaseProfile {
     std::size_t calls = 0, bytes = 0;
@@ -32,10 +39,12 @@ using HostAllocationClock = std::chrono::steady_clock;
 
 // The callback performs the original free. No clocks or counters are touched
 // without an explicit per-thread allocation diagnostic probe.
-template<class Free>
-void profile_host_release(HostReleaseReason reason, std::size_t bytes, Free free) noexcept {
+template <class Free> void profile_host_release(HostReleaseReason reason, std::size_t bytes, Free free) noexcept {
     auto* profile = active_host_allocation_profile;
-    if (!profile || !profile->release_enabled) { free(); return; }
+    if (!profile || !profile->release_enabled) {
+        free();
+        return;
+    }
     const auto started = HostAllocationClock::now();
     free();
     auto& entry = profile->release[static_cast<std::size_t>(reason)];
@@ -45,13 +54,15 @@ void profile_host_release(HostReleaseReason reason, std::size_t bytes, Free free
 }
 
 class HostAllocationProbe {
-public:
-    explicit HostAllocationProbe(HostAllocationProfile& profile) noexcept
-        : previous_(active_host_allocation_profile) { active_host_allocation_profile = &profile; }
+  public:
+    explicit HostAllocationProbe(HostAllocationProfile& profile) noexcept : previous_(active_host_allocation_profile) {
+        active_host_allocation_profile = &profile;
+    }
     ~HostAllocationProbe() { active_host_allocation_profile = previous_; }
     HostAllocationProbe(const HostAllocationProbe&) = delete;
     HostAllocationProbe& operator=(const HostAllocationProbe&) = delete;
-private:
+
+  private:
     HostAllocationProfile* previous_;
 };
 

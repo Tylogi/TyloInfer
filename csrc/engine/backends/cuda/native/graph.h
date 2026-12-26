@@ -14,7 +14,7 @@ class Context;
 struct FailedGraphRetirement;
 
 class Graph final {
-public:
+  public:
     Graph();
     ~Graph() noexcept;
 
@@ -24,8 +24,7 @@ public:
     Graph& operator=(const Graph&) = delete;
 
     void prepare_memory();
-    void prepare_memory(
-        const std::vector<StreamHandle>& participant_streams);
+    void prepare_memory(const std::vector<StreamHandle>& participant_streams);
     void capture_begin();
     // Record in a pool already owned by a decoder or expert-cache lifetime.
     void capture_begin_shared(const std::vector<StreamHandle>& participants = {});
@@ -39,7 +38,7 @@ public:
     cudaGraphExec_t native_executable() const noexcept { return executable_; }
     std::size_t nodes() const;
 
-private:
+  private:
     struct Participant {
         enum class Mark { none, warmup, capture };
         StreamHandle stream;
@@ -65,14 +64,14 @@ private:
 };
 
 class GraphWarmupScope {
-public:
+  public:
     GraphWarmupScope(std::shared_ptr<Context> context, cudaStream_t stream);
     ~GraphWarmupScope();
     GraphWarmupScope(const GraphWarmupScope&) = delete;
 
-private:
+  private:
     std::shared_ptr<Context> context_;
     cudaStream_t stream_;
 };
 
-}  // namespace tyloi::cuda
+} // namespace tyloi::cuda

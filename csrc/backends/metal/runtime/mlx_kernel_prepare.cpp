@@ -20,7 +20,8 @@ namespace {
 
 mlx::core::array preparation_view_input(const mlx::core::array& input, std::string& key, int depth = 0) {
     key += '[';
-    for (const int dimension : input.shape()) key += dimension == 1 ? '1' : 'n';
+    for (const int dimension : input.shape())
+        key += dimension == 1 ? '1' : 'n';
     key += ']';
     if (depth < 8 && input.has_primitive() && input.inputs().size() == 1 &&
         input.inputs().front().nbytes() <= (4u << 20)) {
@@ -38,27 +39,29 @@ mlx::core::array preparation_view_input(const mlx::core::array& input, std::stri
             return mlx::core::array(input.shape(), input.dtype(), primitive, {std::move(source)});
         }
     }
-    return mlx::core::zeros(input.shape(), input.dtype(), input.has_primitive()
-        ? input.primitive().stream() : mlx::core::default_stream(mlx::core::Device::gpu));
+    return mlx::core::zeros(input.shape(), input.dtype(),
+                            input.has_primitive() ? input.primitive().stream()
+                                                  : mlx::core::default_stream(mlx::core::Device::gpu));
 }
 
-}
+} // namespace
 
 thread_local MlxKernelPreparation* MlxKernelPreparation::active_ = nullptr;
 
-MlxKernelPreparation::MlxKernelPreparation(int context, int chunk_size)
-    : previous_(active_), context_(context) {
+MlxKernelPreparation::MlxKernelPreparation(int context, int chunk_size) : previous_(active_), context_(context) {
     if (context < 1 || chunk_size < 1)
         throw std::invalid_argument("invalid Metal kernel preparation geometry");
     for (const int requested : {1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 25, 31, 32, 33, 64, 65, 96, 128, chunk_size}) {
         const int rows = std::min(context, requested);
-        if (std::find(rows_.begin(), rows_.end(), rows) == rows_.end()) rows_.push_back(rows);
+        if (std::find(rows_.begin(), rows_.end(), rows) == rows_.end())
+            rows_.push_back(rows);
     }
     if (tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", true)) {
         // Compact verification trees can choose any of these short row counts.
         // The dense projection groups specialize on the exact count.
         for (const int rows : {9, 10, 11, 13, 14, 15})
-            if (rows < context) rows_.push_back(rows);
+            if (rows < context)
+                rows_.push_back(rows);
         std::sort(rows_.begin(), rows_.end());
         rows_.erase(std::unique(rows_.begin(), rows_.end()), rows_.end());
     }
@@ -71,62 +74,78 @@ MlxKernelPreparation* MlxKernelPreparation::current() noexcept {
     return active_ && !active_->collecting_ ? active_ : nullptr;
 }
 
-bool MlxKernelPreparation::collecting() noexcept {
-    return active_ && active_->collecting_;
-}
+bool MlxKernelPreparation::collecting() noexcept { return active_ && active_->collecting_; }
 
 void MlxKernelPreparation::collect(const std::function<void()>& build) {
     const bool previous = collecting_;
     collecting_ = true;
-    try { build(); }
-    catch (...) { collecting_ = previous; throw; }
+    try {
+        build();
+    } catch (...) {
+        collecting_ = previous;
+        throw;
+    }
     collecting_ = previous;
 }
 
 void MlxKernelPreparation::add(const mlx::core::array& output) {
     std::unordered_set<const mlx::core::Primitive*> visited;
     const auto visit = [&](const auto& self, const mlx::core::array& value) -> void {
-        if (!value.has_primitive()) return;
+        if (!value.has_primitive())
+            return;
         const auto primitive = value.primitive_ptr();
-        if (!visited.insert(primitive.get()).second) return;
-        if (dynamic_cast<tyloi::metal::PreparableKernel*>(primitive.get()) || std::string_view(primitive->name()) == "CustomKernel") {
+        if (!visited.insert(primitive.get()).second)
+            return;
+        if (dynamic_cast<tyloi::metal::PreparableKernel*>(primitive.get()) ||
+            std::string_view(primitive->name()) == "CustomKernel") {
             if (keys_.insert("kernel:" + tyloi::metal::kernel_key(*primitive)).second)
                 jobs_.push_back([primitive] { tyloi::metal::prepare_kernel(*primitive); });
         } else if (const auto* compiled = dynamic_cast<mlx::core::Compiled*>(primitive.get());
-            compiled || std::string_view(primitive->name()) == "ScatterAxis" ||
-                std::string_view(primitive->name()) == "Gather") {
+                   compiled || std::string_view(primitive->name()) == "ScatterAxis" ||
+                   std::string_view(primitive->name()) == "Gather") {
             const auto outputs = value.outputs();
             const auto& inputs = value.inputs();
             std::vector<mlx::core::Shape> input_shapes, output_shapes;
             std::vector<mlx::core::Dtype> input_dtypes, output_dtypes;
-            for (const auto& input : inputs) { input_shapes.push_back(input.shape()); input_dtypes.push_back(input.dtype()); }
-            for (const auto& output : outputs) { output_shapes.push_back(output.shape()); output_dtypes.push_back(output.dtype()); }
+            for (const auto& input : inputs) {
+                input_shapes.push_back(input.shape());
+                input_dtypes.push_back(input.dtype());
+            }
+            for (const auto& output : outputs) {
+                output_shapes.push_back(output.shape());
+                output_dtypes.push_back(output.dtype());
+            }
             if (std::string_view(primitive->name()) == "ScatterAxis") {
                 const int axis = static_cast<mlx::core::ScatterAxis*>(primitive.get())->state().second;
-                for (auto& shape : input_shapes) shape.at(axis) = std::min(shape.at(axis), 8);
-                for (auto& shape : output_shapes) shape.at(axis) = std::min(shape.at(axis), 8);
+                for (auto& shape : input_shapes)
+                    shape.at(axis) = std::min(shape.at(axis), 8);
+                for (auto& shape : output_shapes)
+                    shape.at(axis) = std::min(shape.at(axis), 8);
             }
             const auto bounded = [](const auto& shapes, const auto& dtypes) {
                 std::size_t bytes = 0;
                 for (std::size_t index = 0; index < shapes.size(); ++index) {
                     std::size_t size = dtypes[index].size();
                     for (const int dimension : shapes[index]) {
-                        if (dimension && size > (4u << 20) / dimension) return false;
+                        if (dimension && size > (4u << 20) / dimension)
+                            return false;
                         size *= dimension;
                     }
-                    if (size > (4u << 20) - bytes) return false;
+                    if (size > (4u << 20) - bytes)
+                        return false;
                     bytes += size;
                 }
                 return true;
             };
             std::string key = compiled ? "compiled:" + compiled->lib_name() : primitive->name();
             if (!compiled)
-                for (const auto& input : inputs) key += ':' + std::to_string(static_cast<int>(input.dtype().val()));
+                for (const auto& input : inputs)
+                    key += ':' + std::to_string(static_cast<int>(input.dtype().val()));
             if (!compiled && std::string_view(primitive->name()) == "Gather" && inputs.size() > 1) {
                 const auto [axes, slices] = static_cast<const mlx::core::Gather*>(primitive.get())->state();
                 const auto& source = input_shapes.front();
                 const bool front = axes.size() == 1 && axes.front() == 0 && slices.front() == 1 &&
-                    std::equal(slices.begin() + 1, slices.end(), source.begin() + 1, source.end());
+                                   std::equal(slices.begin() + 1, slices.end(), source.begin() + 1, source.end());
                 key += ':' + std::to_string(inputs[1].ndim());
                 if (front) {
                     const auto columns = outputs.front().size() / std::max<std::size_t>(inputs[1].size(), 1);
@@ -135,21 +154,27 @@ void MlxKernelPreparation::add(const mlx::core::array& output) {
             }
             std::vector<mlx::core::array> view_inputs;
             if (compiled && bounded(input_shapes, input_dtypes))
-                for (const auto& input : inputs) view_inputs.push_back(preparation_view_input(input, key));
-            if (bounded(input_shapes, input_dtypes) && bounded(output_shapes, output_dtypes) && keys_.insert(key).second) {
+                for (const auto& input : inputs)
+                    view_inputs.push_back(preparation_view_input(input, key));
+            if (bounded(input_shapes, input_dtypes) && bounded(output_shapes, output_dtypes) &&
+                keys_.insert(key).second) {
                 compiled_jobs_.push_back([primitive, input_shapes, input_dtypes, output_shapes, output_dtypes,
-                        inputs = std::move(view_inputs)]() mutable {
-                    if (inputs.empty()) for (std::size_t index = 0; index < input_shapes.size(); ++index)
-                        inputs.push_back(mlx::core::zeros(input_shapes[index], input_dtypes[index], primitive->stream()));
+                                          inputs = std::move(view_inputs)]() mutable {
+                    if (inputs.empty())
+                        for (std::size_t index = 0; index < input_shapes.size(); ++index)
+                            inputs.push_back(
+                                mlx::core::zeros(input_shapes[index], input_dtypes[index], primitive->stream()));
                     auto outputs = mlx::core::array::make_arrays(output_shapes, output_dtypes, primitive, inputs);
                     mlx::core::eval(outputs);
                 });
             }
         } else {
             const std::string name = primitive->name();
-            if (name.find("Primitive") != std::string::npos) unsupported_.insert(name);
+            if (name.find("Primitive") != std::string::npos)
+                unsupported_.insert(name);
         }
-        for (const auto& input : value.inputs()) self(self, input);
+        for (const auto& input : value.inputs())
+            self(self, input);
     };
     visit(visit, output);
 }
@@ -162,11 +187,11 @@ void MlxKernelPreparation::collect_sampling(int vocab, const MlxSamplingParams& 
                 const std::vector<float> random_values(rows, 0.5f);
                 add(sample_greedy(logits));
                 for (const auto& random : {mlx::core::zeros({rows}, mlx::core::float32),
-                        mlx::core::array(random_values.begin(), mlx::core::Shape{rows})}) {
+                                           mlx::core::array(random_values.begin(), mlx::core::Shape{rows})}) {
                     add(sample_softmax(logits, random));
                     if (!defaults.greedy())
-                        add(as_array(ops::sample_stochastic(tensor(logits), tensor(random),
-                            defaults.temperature, defaults.top_k, defaults.top_p)));
+                        add(as_array(ops::sample_stochastic(tensor(logits), tensor(random), defaults.temperature,
+                                                            defaults.top_k, defaults.top_p)));
                     if (defaults.top_k > 0 && defaults.top_k <= 128)
                         add(sample_top_k_distribution(logits, random, 1.0, std::min(defaults.top_k, vocab)).sampled);
                 }
@@ -198,8 +223,8 @@ void MlxKernelPreparation::finish() {
         char* end = nullptr;
         const auto requested = std::strtoul(value, &end, 10);
         if (!*value || *end || requested < 1 || requested > maximum_workers)
-            throw std::invalid_argument("TYLOINFER_METAL_COMPILE_WORKERS must be in [1, "
-                + std::to_string(maximum_workers) + "]");
+            throw std::invalid_argument("TYLOINFER_METAL_COMPILE_WORKERS must be in [1, " +
+                                        std::to_string(maximum_workers) + "]");
         workers = requested;
     }
     workers = std::min(workers, std::max<std::size_t>(1, parallel_total));
@@ -211,28 +236,35 @@ void MlxKernelPreparation::finish() {
         auto pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
         while (!failed.load()) {
             const auto index = next.fetch_add(1);
-            if (index >= parallel_total) break;
-            try { jobs_[index](); }
-            catch (...) {
+            if (index >= parallel_total)
+                break;
+            try {
+                jobs_[index]();
+            } catch (...) {
                 std::lock_guard lock(progress);
-                if (!failure) failure = std::current_exception();
+                if (!failure)
+                    failure = std::current_exception();
                 failed.store(true);
                 break;
             }
             std::lock_guard lock(progress);
             ++completed;
-            std::cerr << "mfq_load_progress stage=compiling completed=" << completed
-                      << " total=" << total << std::endl;
+            std::cerr << "mfq_load_progress stage=compiling completed=" << completed << " total=" << total << std::endl;
         }
     };
     {
         std::vector<std::thread> threads;
         struct Join {
             std::vector<std::thread>& threads;
-            ~Join() { for (auto& thread : threads) if (thread.joinable()) thread.join(); }
+            ~Join() {
+                for (auto& thread : threads)
+                    if (thread.joinable())
+                        thread.join();
+            }
         } join{threads};
         try {
-            for (std::size_t i = 1; i < workers; ++i) threads.emplace_back(run);
+            for (std::size_t i = 1; i < workers; ++i)
+                threads.emplace_back(run);
             run();
         } catch (...) {
             failed.store(true);
@@ -240,18 +272,25 @@ void MlxKernelPreparation::finish() {
         }
     }
     active_ = previous_;
-    if (failure) { jobs_.clear(); compiled_jobs_.clear(); std::rethrow_exception(failure); }
+    if (failure) {
+        jobs_.clear();
+        compiled_jobs_.clear();
+        std::rethrow_exception(failure);
+    }
     try {
         for (const auto& job : compiled_jobs_) {
             job();
             ++completed;
-            std::cerr << "mfq_load_progress stage=compiling completed=" << completed
-                      << " total=" << total << std::endl;
+            std::cerr << "mfq_load_progress stage=compiling completed=" << completed << " total=" << total << std::endl;
         }
-    } catch (...) { jobs_.clear(); compiled_jobs_.clear(); throw; }
-    std::cerr << "mfq_load_progress stage=compiling completed=" << completed
-              << " total=" << total << std::endl;
-    std::cerr << "mfq_kernel_prepare kernels=" << total << " workers=" << workers << " unsupported=" << unsupported_.size()
+    } catch (...) {
+        jobs_.clear();
+        compiled_jobs_.clear();
+        throw;
+    }
+    std::cerr << "mfq_load_progress stage=compiling completed=" << completed << " total=" << total << std::endl;
+    std::cerr << "mfq_kernel_prepare kernels=" << total << " workers=" << workers
+              << " unsupported=" << unsupported_.size()
               << " seconds=" << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()
               << std::endl;
     jobs_.clear();

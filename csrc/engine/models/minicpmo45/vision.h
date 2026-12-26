@@ -19,32 +19,25 @@
 #include <string>
 #include <utility>
 
-inline constexpr const char *MINICPMO45_RESAMPLER_POS_EMBED_ASSET =
+inline constexpr const char* MINICPMO45_RESAMPLER_POS_EMBED_ASSET =
     "__mfq_asset__/minicpmo45-resampler-pos-embed-v1.bf16";
 
-
-inline ::tyloi::DenseTensor
-minicpmo45_embedding(const ::tyloi::Tensor &embedding, ::tyloi::DenseTensor ids,
-                     ::tyloi::ScalarType output_dtype = ::tyloi::kBFloat16) {
+inline ::tyloi::DenseTensor minicpmo45_embedding(const ::tyloi::Tensor& embedding, ::tyloi::DenseTensor ids,
+                                                 ::tyloi::ScalarType output_dtype = ::tyloi::kBFloat16) {
     ids = ids.contiguous().to(::tyloi::kCUDA, ::tyloi::kInt64);
     auto output = quant_embedding_lookup(embedding, ids);
     return output.to(output_dtype).contiguous();
 }
 
-inline ::tyloi::DenseTensor minicpmo45_layer_norm(
-        ::tyloi::DenseTensor input, const ::tyloi::Tensor &weight,
-        const ::tyloi::Tensor &bias, double eps) {
-    return tyloi::cuda::vision_layer_norm(std::move(input),
-        weight.dense(),
-        bias.dense(), eps);
+inline ::tyloi::DenseTensor minicpmo45_layer_norm(::tyloi::DenseTensor input, const ::tyloi::Tensor& weight,
+                                                  const ::tyloi::Tensor& bias, double eps) {
+    return tyloi::cuda::vision_layer_norm(std::move(input), weight.dense(), bias.dense(), eps);
 }
 
 struct MiniCPMO45VisionEncoder {
     using Layer = tyloi::models::vision::PreNormBlock;
 
-    static Layer load_layer(
-            const tyloi::weights::Loader& weights, int index,
-            int64_t heads, int64_t head_dim) {
+    static Layer load_layer(const tyloi::weights::Loader& weights, int index, int64_t heads, int64_t head_dim) {
         const std::string prefix = "vision.block." + std::to_string(index);
         Layer result;
         result.query = weights.biased(prefix + ".attention.query.weight", prefix + ".attention.query.bias");
@@ -81,18 +74,17 @@ struct MiniCPMO45VisionEncoder {
         for (int index = 0; index < 27; ++index) {
             result.layers.push_back(load_layer(weights, index, 16, 72));
         }
-        if (result.patch_weight.dim() != 4 || result.patch_weight.size(0) != 1152 ||
-            result.patch_weight.size(1) != 3 || result.patch_weight.size(2) != 14 ||
-            result.patch_weight.size(3) != 14 || result.position_embedding.dim() != 2 ||
-            result.position_embedding.size(0) != 4900 || result.position_embedding.size(1) != 1152) {
+        if (result.patch_weight.dim() != 4 || result.patch_weight.size(0) != 1152 || result.patch_weight.size(1) != 3 ||
+            result.patch_weight.size(2) != 14 || result.patch_weight.size(3) != 14 ||
+            result.position_embedding.dim() != 2 || result.position_embedding.size(0) != 4900 ||
+            result.position_embedding.size(1) != 1152) {
             throw std::runtime_error("MiniCPM-o SigLIP tensor shapes disagree with version 4.5");
         }
         return result;
     }
 
-    tyloi::StepSequence<::tyloi::Tensor> forward_steps(
-        ::tyloi::Tensor pixels_value,
-        ::tyloi::Tensor patch_mask_value, ::tyloi::Tensor target_sizes_value) const {
+    tyloi::StepSequence<::tyloi::Tensor> forward_steps(::tyloi::Tensor pixels_value, ::tyloi::Tensor patch_mask_value,
+                                                       ::tyloi::Tensor target_sizes_value) const {
         if (!pixels_value.defined() || !patch_mask_value.defined() || !target_sizes_value.defined())
             throw std::runtime_error("MiniCPM-o vision input geometry is invalid");
         auto pixels = pixels_value.dense();
@@ -101,10 +93,9 @@ struct MiniCPMO45VisionEncoder {
         if (patch_mask.dim() == 3) {
             patch_mask = patch_mask.flatten(1);
         }
-        if (pixels.dim() != 4 || pixels.size(1) != 3 || patch_mask.dim() != 2 ||
-            target_sizes.dim() != 2 || target_sizes.size(1) != 2 ||
-            pixels.size(0) != patch_mask.size(0) || pixels.size(0) != target_sizes.size(0) ||
-            target_sizes.device().is_cuda()) {
+        if (pixels.dim() != 4 || pixels.size(1) != 3 || patch_mask.dim() != 2 || target_sizes.dim() != 2 ||
+            target_sizes.size(1) != 2 || pixels.size(0) != patch_mask.size(0) ||
+            pixels.size(0) != target_sizes.size(0) || target_sizes.device().is_cuda()) {
             throw std::runtime_error("MiniCPM-o vision input geometry is invalid");
         }
         using DenseTensor = ::tyloi::DenseTensor;
@@ -113,51 +104,37 @@ struct MiniCPMO45VisionEncoder {
         {
             const auto& patch_weight_value = patch_weight.dense();
             const auto& patch_bias_value = patch_bias.dense();
-            hidden = ::tyloi::cuda::conv2d(
-                       pixels.to(patch_weight_value.scalar_type()), patch_weight_value, patch_bias_value,
-                       std::vector<int64_t>{patch_size, patch_size}, std::vector<int64_t>{0, 0},
-                       std::vector<int64_t>{1, 1}, 1)
-                .flatten(2)
-                .transpose(1, 2)
-                .contiguous();
+            hidden = ::tyloi::cuda::conv2d(pixels.to(patch_weight_value.scalar_type()), patch_weight_value,
+                                           patch_bias_value, std::vector<int64_t>{patch_size, patch_size},
+                                           std::vector<int64_t>{0, 0}, std::vector<int64_t>{1, 1}, 1)
+                         .flatten(2)
+                         .transpose(1, 2)
+                         .contiguous();
 
             if (hidden.size(1) != patch_mask.size(1)) {
-                throw std::runtime_error(
-                    "MiniCPM-o patch mask length does not match patch convolution");
+                throw std::runtime_error("MiniCPM-o patch mask length does not match patch convolution");
             }
-            auto sizes = target_sizes.to(::tyloi::kCPU, ::tyloi::kInt64)
-                             .contiguous();
-            auto mask_cpu =
-                patch_mask.to(::tyloi::kCPU, ::tyloi::kBool).contiguous();
-            const auto *size_data = sizes.data_ptr<int64_t>();
-            const auto *mask_data = mask_cpu.data_ptr<bool>();
-            auto layout = tyloi::models::minicpmo45::patch_positions(
-                hidden.size(0), hidden.size(1), position_side, size_data, mask_data);
-            auto &position_ids = layout.ids;
+            auto sizes = target_sizes.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
+            auto mask_cpu = patch_mask.to(::tyloi::kCPU, ::tyloi::kBool).contiguous();
+            const auto* size_data = sizes.data_ptr<int64_t>();
+            const auto* mask_data = mask_cpu.data_ptr<bool>();
+            auto layout = tyloi::models::minicpmo45::patch_positions(hidden.size(0), hidden.size(1), position_side,
+                                                                     size_data, mask_data);
+            auto& position_ids = layout.ids;
             const bool all_patches_active = layout.all_active;
             auto ids =
-                ::tyloi::cuda::from_blob(
-                    position_ids.data(),
-                    std::vector<int64_t>{hidden.size(0), hidden.size(1)},
-                    ::tyloi::TensorOptions().dtype(::tyloi::kInt64))
+                ::tyloi::cuda::from_blob(position_ids.data(), std::vector<int64_t>{hidden.size(0), hidden.size(1)},
+                                         ::tyloi::TensorOptions().dtype(::tyloi::kInt64))
                     .clone()
                     .to(::tyloi::kCUDA);
             const auto& position_value = position_embedding.dense();
-            hidden =
-                hidden +
-                position_value.index_select(0, ids.reshape({-1})).reshape(hidden.sizes());
+            hidden = hidden + position_value.index_select(0, ids.reshape({-1})).reshape(hidden.sizes());
 
             if (!all_patches_active) {
-                auto invalid =
-                    patch_mask.to(::tyloi::kCUDA, ::tyloi::kBool)
-                        .logical_not()
-                        .unsqueeze(1)
-                        .unsqueeze(2);
-                attention_mask =
-                    ::tyloi::cuda::zeros(
-                        {hidden.size(0), 1, hidden.size(1), hidden.size(1)},
-                        hidden.options().dtype(::tyloi::kFloat32))
-                        .masked_fill(invalid, -std::numeric_limits<float>::infinity());
+                auto invalid = patch_mask.to(::tyloi::kCUDA, ::tyloi::kBool).logical_not().unsqueeze(1).unsqueeze(2);
+                attention_mask = ::tyloi::cuda::zeros({hidden.size(0), 1, hidden.size(1), hidden.size(1)},
+                                                      hidden.options().dtype(::tyloi::kFloat32))
+                                     .masked_fill(invalid, -std::numeric_limits<float>::infinity());
             }
         }
         co_yield tyloi::StepState::advanced;
@@ -169,11 +146,8 @@ struct MiniCPMO45VisionEncoder {
         co_yield tyloi::Tensor(minicpmo45_layer_norm(states.dense(), post_norm_weight, post_norm_bias, 1e-6));
     }
 
-    ::tyloi::Tensor forward(
-        ::tyloi::Tensor pixels, ::tyloi::Tensor mask, ::tyloi::Tensor sizes) const {
-        return tyloi::finish_steps(
-            forward_steps(
-                std::move(pixels), std::move(mask), std::move(sizes)));
+    ::tyloi::Tensor forward(::tyloi::Tensor pixels, ::tyloi::Tensor mask, ::tyloi::Tensor sizes) const {
+        return tyloi::finish_steps(forward_steps(std::move(pixels), std::move(mask), std::move(sizes)));
     }
 };
 
@@ -195,8 +169,7 @@ struct MiniCPMO45Resampler {
         }
         auto position_blob = tyloi::read_asset(weights.source, MINICPMO45_RESAMPLER_POS_EMBED_ASSET);
         constexpr size_t position_header_bytes = 20;
-        constexpr size_t position_value_bytes =
-            static_cast<size_t>(70) * 70 * 4096 * sizeof(uint16_t);
+        constexpr size_t position_value_bytes = static_cast<size_t>(70) * 70 * 4096 * sizeof(uint16_t);
         if (position_blob.size() != position_header_bytes + position_value_bytes ||
             std::memcmp(position_blob.data(), "MFQRSPB1", 8) != 0) {
             throw std::runtime_error("MiniCPM-o Resampler position asset has an invalid format");
@@ -212,9 +185,8 @@ struct MiniCPMO45Resampler {
         {
             MfqCudaGuard guard(weights.placement.target.index);
             auto position =
-                ::tyloi::cuda::from_blob(
-                    position_blob.data() + position_offset, std::vector<int64_t>{70, 70, 4096},
-                    ::tyloi::TensorOptions().dtype(::tyloi::kBFloat16))
+                ::tyloi::cuda::from_blob(position_blob.data() + position_offset, std::vector<int64_t>{70, 70, 4096},
+                                         ::tyloi::TensorOptions().dtype(::tyloi::kBFloat16))
                     .clone()
                     .to(::tyloi::kCUDA)
                     .contiguous();
@@ -246,17 +218,15 @@ struct MiniCPMO45Resampler {
             throw std::runtime_error("MiniCPM-o Resampler input geometry is invalid");
         const auto& input = input_value.dense();
         const auto& target_sizes = target_sizes_value.dense();
-        if (input.dim() != 3 || input.size(2) != 1152 || target_sizes.dim() != 2 ||
-            target_sizes.size(1) != 2 || target_sizes.size(0) != input.size(0) ||
-            target_sizes.device().is_cuda() ||
+        if (input.dim() != 3 || input.size(2) != 1152 || target_sizes.dim() != 2 || target_sizes.size(1) != 2 ||
+            target_sizes.size(0) != input.size(0) || target_sizes.device().is_cuda() ||
             input.scalar_type() != ::tyloi::kBFloat16) {
             throw std::runtime_error("MiniCPM-o Resampler input geometry is invalid");
         }
         const int64_t batch = input.size(0);
         const int64_t length = input.size(1);
-        auto sizes =
-            target_sizes.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
-        const auto *size_data = sizes.data_ptr<int64_t>();
+        auto sizes = target_sizes.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
+        const auto* size_data = sizes.data_ptr<int64_t>();
         std::vector<::tyloi::DenseTensor> positions;
         positions.reserve(static_cast<size_t>(batch));
         std::vector<uint8_t> key_padding(static_cast<size_t>(batch * length), uint8_t{1});
@@ -269,15 +239,11 @@ struct MiniCPMO45Resampler {
                 throw std::runtime_error("MiniCPM-o Resampler target size is invalid");
             }
             const auto& position_value = position_embedding.dense();
-            auto position = position_value.narrow(0, 0, height)
-                                .narrow(1, 0, width)
-                                .contiguous()
-                                .reshape({patches, 4096});
+            auto position =
+                position_value.narrow(0, 0, height).narrow(1, 0, width).contiguous().reshape({patches, 4096});
             if (patches < length) {
                 position = ::tyloi::cuda::cat(
-                    {position,
-                     ::tyloi::cuda::zeros({length - patches, 4096}, position.options())},
-                    0);
+                    {position, ::tyloi::cuda::zeros({length - patches, 4096}, position.options())}, 0);
             }
             positions.push_back(position);
             for (int64_t patch = 0; patch < patches; ++patch) {
@@ -285,12 +251,10 @@ struct MiniCPMO45Resampler {
             }
         }
         auto position = ::tyloi::cuda::stack(positions, 0);
-        auto key_padding_mask =
-            ::tyloi::cuda::from_blob(
-                key_padding.data(), std::vector<int64_t>{batch, length},
-                ::tyloi::TensorOptions().dtype(::tyloi::kUInt8))
-                .clone()
-                .to(::tyloi::kCUDA, ::tyloi::kBool);
+        auto key_padding_mask = ::tyloi::cuda::from_blob(key_padding.data(), std::vector<int64_t>{batch, length},
+                                                         ::tyloi::TensorOptions().dtype(::tyloi::kUInt8))
+                                    .clone()
+                                    .to(::tyloi::kCUDA, ::tyloi::kBool);
         const auto dtype = input.scalar_type();
         auto project = [&](::tyloi::DenseTensor value, int64_t offset) {
             const auto& projection_weight = in_projection_weight.dense();
@@ -302,36 +266,32 @@ struct MiniCPMO45Resampler {
         auto kv = tyloi::ops::linear(input, kv_projection.weight, kv_projection.bias).dense();
         kv = minicpmo45_layer_norm(kv, kv_norm_weight, kv_norm_bias, 1e-6);
         auto normalized = minicpmo45_layer_norm(query.dense(), q_norm_weight, q_norm_bias, 1e-6);
-        auto repeated_query = normalized.unsqueeze(0)
-            .expand({batch, normalized.size(0), normalized.size(1)}).contiguous();
-        auto q = project(repeated_query, 0).reshape({batch, 64, heads, head_dim})
-            .transpose(1, 2).contiguous();
-        auto k = project(kv + position, 4096).reshape({batch, length, heads, head_dim})
-            .transpose(1, 2).contiguous();
-        auto v = project(kv, 8192).reshape({batch, length, heads, head_dim})
-            .transpose(1, 2).contiguous();
-        auto mask = ::tyloi::cuda::zeros({batch, 1, 1, length},
-                ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(dtype))
-            .masked_fill(key_padding_mask.unsqueeze(1).unsqueeze(2),
-                         -std::numeric_limits<float>::infinity())
-            .expand({batch, heads, 1, length}).reshape({batch * heads, 1, length});
+        auto repeated_query =
+            normalized.unsqueeze(0).expand({batch, normalized.size(0), normalized.size(1)}).contiguous();
+        auto q = project(repeated_query, 0).reshape({batch, 64, heads, head_dim}).transpose(1, 2).contiguous();
+        auto k = project(kv + position, 4096).reshape({batch, length, heads, head_dim}).transpose(1, 2).contiguous();
+        auto v = project(kv, 8192).reshape({batch, length, heads, head_dim}).transpose(1, 2).contiguous();
+        auto mask =
+            ::tyloi::cuda::zeros({batch, 1, 1, length}, ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(dtype))
+                .masked_fill(key_padding_mask.unsqueeze(1).unsqueeze(2), -std::numeric_limits<float>::infinity())
+                .expand({batch, heads, 1, length})
+                .reshape({batch * heads, 1, length});
         auto q_flat = q.reshape({batch * heads, 64, head_dim});
         auto k_flat = k.reshape({batch * heads, length, head_dim});
         auto v_flat = v.reshape({batch * heads, length, head_dim});
-        auto attention_weights = ::tyloi::cuda::baddbmm(
-            mask, q_flat * std::sqrt(1.0 / static_cast<double>(head_dim)),
-            k_flat.transpose(1, 2));
+        auto attention_weights = ::tyloi::cuda::baddbmm(mask, q_flat * std::sqrt(1.0 / static_cast<double>(head_dim)),
+                                                        k_flat.transpose(1, 2));
         attention_weights = ::tyloi::cuda::softmax(attention_weights, -1);
         auto attended = ::tyloi::cuda::bmm(attention_weights, v_flat)
-            .reshape({batch, heads, 64, head_dim}).transpose(1, 2)
-            .reshape({batch, 64, 4096});
+                            .reshape({batch, heads, 64, head_dim})
+                            .transpose(1, 2)
+                            .reshape({batch, 64, 4096});
         const auto& output_weight = out_projection_weight.dense();
         const auto& output_bias = out_projection_bias.dense();
-        attended = mfq_linear(attended.to(output_weight.scalar_type()), output_weight, output_bias)
-            .to(dtype).contiguous();
+        attended =
+            mfq_linear(attended.to(output_weight.scalar_type()), output_weight, output_bias).to(dtype).contiguous();
         attended = minicpmo45_layer_norm(attended, post_norm_weight, post_norm_bias, 1e-6);
         const auto& weight = final_projection.dense();
-        return ::tyloi::cuda::matmul(attended.to(weight.scalar_type()), weight)
-            .to(dtype).contiguous();
+        return ::tyloi::cuda::matmul(attended.to(weight.scalar_type()), weight).to(dtype).contiguous();
     }
 };

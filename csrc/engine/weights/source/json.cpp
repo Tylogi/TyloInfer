@@ -17,7 +17,8 @@ constexpr std::uint64_t kMaxJsonSidecarBytes = std::uint64_t{256} << 20;
 
 std::vector<std::byte> read_file(const std::filesystem::path& path, std::size_t maximum) {
     std::ifstream stream(path, std::ios::binary);
-    if (!stream) throw std::runtime_error("cannot open " + path.string());
+    if (!stream)
+        throw std::runtime_error("cannot open " + path.string());
     stream.seekg(0, std::ios::end);
     const auto end = stream.tellg();
     if (end < 0 || static_cast<std::uintmax_t>(end) > std::numeric_limits<std::streamsize>::max()) {
@@ -27,8 +28,7 @@ std::vector<std::byte> read_file(const std::filesystem::path& path, std::size_t 
         throw std::runtime_error("file exceeds read limit: " + path.string());
     std::vector<std::byte> result(static_cast<std::size_t>(end));
     stream.seekg(0, std::ios::beg);
-    stream.read(reinterpret_cast<char*>(result.data()),
-                static_cast<std::streamsize>(result.size()));
+    stream.read(reinterpret_cast<char*>(result.data()), static_cast<std::streamsize>(result.size()));
     if (!stream && !result.empty()) {
         throw std::runtime_error("cannot read " + path.string());
     }
@@ -49,14 +49,11 @@ std::string read_text(const std::filesystem::path& path) {
     return result;
 }
 
-nlohmann::json parse_json(
-    std::string_view payload,
-    const std::filesystem::path& path) {
+nlohmann::json parse_json(std::string_view payload, const std::filesystem::path& path) {
     try {
         return nlohmann::json::parse(payload.begin(), payload.end());
     } catch (const nlohmann::json::exception& error) {
-        throw std::runtime_error("invalid JSON in " + path.string() + ": " +
-                                 error.what());
+        throw std::runtime_error("invalid JSON in " + path.string() + ": " + error.what());
     }
 }
 

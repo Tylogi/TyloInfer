@@ -8,8 +8,14 @@
 #include "engine/weights/cache/cache.h"
 #include <optional>
 
-namespace tyloi::weights { class Cache; }
-namespace tyloi::models { class CausalModel; class State; struct Info; }
+namespace tyloi::weights {
+class Cache;
+}
+namespace tyloi::models {
+class CausalModel;
+class State;
+struct Info;
+} // namespace tyloi::models
 
 namespace tyloi::engine {
 class Budget;
@@ -18,7 +24,7 @@ models::DecodeOptions model_graph_policy(const models::Info& info, bool enabled)
 
 /** Coordinate graph phases and synthetic warmup resources in the runtime. */
 class Capture {
-public:
+  public:
     /** Borrow resource owners that outlive this coordinator and its numerical jobs. */
     Capture(Executor& executor, weights::Cache& weights, Budget& budget, Device device,
             std::optional<std::size_t> dense_replay_growth = std::nullopt);
@@ -26,12 +32,13 @@ public:
     ~Capture();
     /** Apply one model-reported graph boundary. */
     void step(GraphRequest request, bool needs_routed_restore = false,
-        std::optional<std::size_t>* deferred_workspace = nullptr);
+              std::optional<std::size_t>* deferred_workspace = nullptr);
     /** Release warmup allocations and restore the prior cache policy. */
     void finish();
     /** Drain both resource owners, propagating the first failure. */
     void drain();
-private:
+
+  private:
     Executor& executor_;
     weights::Cache& weights_;
     Budget& budget_;
@@ -42,19 +49,19 @@ private:
 };
 
 /** Drive model-owned decode phases and return no value when ordinary forward is needed. */
-std::optional<models::Decoded> decode(const models::CausalModel& model, models::State& state,
-    Executor& executor, weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
-    models::Input input, models::DecodeOptions decode_options,
-    std::optional<std::size_t> dense_replay_growth = std::nullopt,
-    std::optional<std::size_t>* deferred_routed_restore = nullptr);
+std::optional<models::Decoded> decode(const models::CausalModel& model, models::State& state, Executor& executor,
+                                      weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
+                                      models::Input input, models::DecodeOptions decode_options,
+                                      std::optional<std::size_t> dense_replay_growth = std::nullopt,
+                                      std::optional<std::size_t>* deferred_routed_restore = nullptr);
 /** Drive optional model warmup phases within the execution owner. */
-void warmup(const models::CausalModel& model, models::State& state, Executor& executor,
-    weights::Cache& weights, Budget& budget, Device device, models::DecodeOptions options);
+void warmup(const models::CausalModel& model, models::State& state, Executor& executor, weights::Cache& weights,
+            Budget& budget, Device device, models::DecodeOptions options);
 
 std::int64_t decode_bucket(std::int64_t planned_len, std::int64_t context_capacity);
 
 class Decode {
-public:
+  public:
     Decode(std::int64_t capacity, Device device, std::unique_ptr<Executor::Graph> graph);
     void ensure_storage(std::int64_t vocabulary);
     void initialize_inputs(const Tensor& pending, std::int64_t position, Tensor& random_host);
@@ -71,7 +78,8 @@ public:
     std::unique_ptr<Executor::Graph> graph;
     std::int64_t generated_capacity;
     std::uint64_t captures = 0, reuses = 0;
-private:
+
+  private:
     std::int64_t planned_len = 0;
     double temperature_ = 0, top_p_ = 1, presence_ = 0, frequency_ = 0, repetition_ = 1;
     std::int32_t top_k_ = 0;

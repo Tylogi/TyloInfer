@@ -9,118 +9,154 @@
 #include <iostream>
 
 namespace {
-namespace tb=tyloi::cuda;
+namespace tb = tyloi::cuda;
 using namespace tyloi::cuda;
 using namespace tyloi;
 using namespace tyloi::cuda::deepseek_v41_runtime;
-void check(bool value,const char* message){if(!value)throw std::runtime_error(message);}
+void check(bool value, const char* message) {
+    if (!value)
+        throw std::runtime_error(message);
+}
 
 void test() {
     TestExecution execution;
     deepseek_v41::Model language;
-    language.primary_device=execution.device.index;
-    auto& config=language.config;config.hidden=16;config.vocab=8;config.image_token_id=7;
-    config.vision={1,8,1,12,2,3,64,12,10000.};
-    config.max_position_embeddings=64;
-    language.metadata.hidden_size=16;
-    language.metadata.max_position_embeddings=64;
-    language.metadata.hc_mult=4;
-    language.metadata.rms_norm_eps=1e-6f;
-    const auto options=tyloi::TensorOptions().device(execution.device).dtype(tyloi::kFloat16);
-    language.embed=tb::full({8,16},.5,options);
-    language.output_norm=tb::ones({16},options.dtype(tyloi::kFloat32));
-    language.tables.engram_parameters=std::make_shared<const EngramHashState::Parameters>(
-        EngramHashState::Parameters{.vocabulary=8,.max_ngram_size=2,.heads=1});
-    auto source=tyloi::tests::axial_vision::fixture();
-    auto vision=Vision::load(source,execution.weights.loader(*source,{}, {.target=execution.device}),config);
-    check(source->reads==0,"text-only loading materialized vision weights");
-    MfqMultimodalInput media;media.processor=MfqMultimodalProcessor::deepseek_v41;media.processor_name="deepseek_v41";
-    media.pixel_shape={1,20,12};media.pixel_values.assign(240,.3f);media.vision_grid={4,5,2,2};
-    media.vision_grid_shape={1,4};media.image_bounds={0,0,1,9};
-    std::vector<int64_t> ids{1,7,7,7,7,7,7,7,7,2};
+    language.primary_device = execution.device.index;
+    auto& config = language.config;
+    config.hidden = 16;
+    config.vocab = 8;
+    config.image_token_id = 7;
+    config.vision = {1, 8, 1, 12, 2, 3, 64, 12, 10000.};
+    config.max_position_embeddings = 64;
+    language.metadata.hidden_size = 16;
+    language.metadata.max_position_embeddings = 64;
+    language.metadata.hc_mult = 4;
+    language.metadata.rms_norm_eps = 1e-6f;
+    const auto options = tyloi::TensorOptions().device(execution.device).dtype(tyloi::kFloat16);
+    language.embed = tb::full({8, 16}, .5, options);
+    language.output_norm = tb::ones({16}, options.dtype(tyloi::kFloat32));
+    language.tables.engram_parameters = std::make_shared<const EngramHashState::Parameters>(
+        EngramHashState::Parameters{.vocabulary = 8, .max_ngram_size = 2, .heads = 1});
+    auto source = tyloi::tests::axial_vision::fixture();
+    auto vision = Vision::load(source, execution.weights.loader(*source, {}, {.target = execution.device}), config);
+    check(source->reads == 0, "text-only loading materialized vision weights");
+    MfqMultimodalInput media;
+    media.processor = MfqMultimodalProcessor::deepseek_v41;
+    media.processor_name = "deepseek_v41";
+    media.pixel_shape = {1, 20, 12};
+    media.pixel_values.assign(240, .3f);
+    media.vision_grid = {4, 5, 2, 2};
+    media.vision_grid_shape = {1, 4};
+    media.image_bounds = {0, 0, 1, 9};
+    std::vector<int64_t> ids{1, 7, 7, 7, 7, 7, 7, 7, 7, 2};
     auto target = language.make_state();
     auto& state = dynamic_cast<deepseek_v41::State&>(*target);
     auto prepare = [&] {
-        return engine::Preparation(vision.prepare(language, state.images, ids, media),
-            execution.executor, execution.weights);
+        return engine::Preparation(vision.prepare(language, state.images, ids, media), execution.executor,
+                                   execution.weights);
     };
     auto run = [&] {
         auto preparation = prepare();
         while (auto step = preparation.next())
-            if (step.value) return std::move(*step.value);
+            if (step.value)
+                return std::move(*step.value);
         throw std::runtime_error("vision preparation did not yield a prepared prompt");
     };
-    auto prepared=run();
-    check(!prepared.positions.defined(),"DeepSeek-V4.1 Vision must retain implicit causal cache positions");
-    auto actual=prepared.embeddings.dense().to(tyloi::kCPU,tyloi::kFloat32).contiguous();
-    const auto* data=actual.data_ptr<float>();
-    for(int col=0;col<16;++col) {
-        check(data[col]==.5f && data[9*16+col]==.5f,"vision replacement modified text embeddings");
-        check(data[16+col]==1.f && data[4*16+col]==-1.f && data[7*16+col]==-1.f && data[8*16+col]==2.f,
+    auto prepared = run();
+    check(!prepared.positions.defined(), "DeepSeek-V4.1 Vision must retain implicit causal cache positions");
+    auto actual = prepared.embeddings.dense().to(tyloi::kCPU, tyloi::kFloat32).contiguous();
+    const auto* data = actual.data_ptr<float>();
+    for (int col = 0; col < 16; ++col) {
+        check(data[col] == .5f && data[9 * 16 + col] == .5f, "vision replacement modified text embeddings");
+        check(data[16 + col] == 1.f && data[4 * 16 + col] == -1.f && data[7 * 16 + col] == -1.f &&
+                  data[8 * 16 + col] == 2.f,
               "image start/newline/end embedding order changed");
     }
     // Independent CPU reference for RMSNorm, zero padded 3x3 pixel-unshuffle,
     // and both aligner matrices. Zero attention/MLP weights preserve patch bias.
-    float patch[8],sum=0;
-    for(int channel=0;channel<8;++channel){patch[channel]=float(mfq_half(.1f*(channel+1)));sum+=patch[channel]*patch[channel];}
-    for(auto& channel:patch)channel=float(mfq_half(channel/std::sqrt(sum/8+1e-6f)));
-    for(int row=0;row<2;++row)for(int column=0;column<2;++column) {
-        float hidden[16];
-        for(int out=0;out<16;++out) {
-            float value=float(mfq_half(out*.003f));
-            for(int channel=0;channel<8;++channel)for(int pr=0;pr<3;++pr)for(int pc=0;pc<3;++pc) {
-                const int index=channel*9+pr*3+pc;
-                if(row*3+pr<4 && column*3+pc<5)value+=patch[channel]*float(mfq_half(float((out*7+index*11)%17)*.001f));
+    float patch[8], sum = 0;
+    for (int channel = 0; channel < 8; ++channel) {
+        patch[channel] = float(mfq_half(.1f * (channel + 1)));
+        sum += patch[channel] * patch[channel];
+    }
+    for (auto& channel : patch)
+        channel = float(mfq_half(channel / std::sqrt(sum / 8 + 1e-6f)));
+    for (int row = 0; row < 2; ++row)
+        for (int column = 0; column < 2; ++column) {
+            float hidden[16];
+            for (int out = 0; out < 16; ++out) {
+                float value = float(mfq_half(out * .003f));
+                for (int channel = 0; channel < 8; ++channel)
+                    for (int pr = 0; pr < 3; ++pr)
+                        for (int pc = 0; pc < 3; ++pc) {
+                            const int index = channel * 9 + pr * 3 + pc;
+                            if (row * 3 + pr < 4 && column * 3 + pc < 5)
+                                value += patch[channel] * float(mfq_half(float((out * 7 + index * 11) % 17) * .001f));
+                        }
+                hidden[out] = .5f * value * (1.f + std::erf(value / std::sqrt(2.f)));
             }
-            hidden[out]=.5f*value*(1.f+std::erf(value/std::sqrt(2.f)));
+            const int token = 2 + row * 3 + column;
+            for (int out = 0; out < 16; ++out) {
+                float expected = .2f;
+                for (int j = 0; j < 16; ++j)
+                    expected += hidden[j] * float(mfq_half(float((out + j) % 5) * .003f));
+                check(std::abs(data[token * 16 + out] - expected) < .003f,
+                      "vision unshuffle/aligner differs from CPU reference");
+            }
         }
-        const int token=2+row*3+column;
-        for(int out=0;out<16;++out) {
-            float expected=.2f;
-            for(int j=0;j<16;++j)expected+=hidden[j]*float(mfq_half(float((out+j)%5)*.003f));
-            check(std::abs(data[token*16+out]-expected)<.003f,"vision unshuffle/aligner differs from CPU reference");
-        }
-    }
-    check(prepared.image_mask.is_cpu() && prepared.image_mask.numel()==10,"vision prompt mask storage differs");
+    check(prepared.image_mask.is_cpu() && prepared.image_mask.numel() == 10, "vision prompt mask storage differs");
     state.reset(1);
-    state.cache_pos=1;
+    state.cache_pos = 1;
     tyloi::engine::InferenceRequest request;
-    tyloi::engine::InferenceOutput output(request,nullptr,{});
-    for (int offset : {0,5}) {
+    tyloi::engine::InferenceOutput output(request, nullptr, {});
+    for (int offset : {0, 5}) {
         // The vision-only fixture has no transformer layer to prepare mHC state.
-        state.shared->previous_pre=tb::ones({1,5,4},options);
+        state.shared->previous_pre = tb::ones({1, 5, 4}, options);
         models::Input input;
-        input.ids=tyloi::ops::reshape(tyloi::ops::tensor(
-            std::span<const std::int64_t>{ids}.subspan(offset,5),execution.device),{1,5});
-        tyloi::engine::slice_prepared_prefill(input,prepared,offset,5);
-        const auto* mask=input.image_mask.dense().data_ptr<std::uint8_t>();
-        for (int i=0;i<5;++i)
-            check(mask[i]==(offset+i>0 && offset+i<9),"image mask did not follow its token chunk");
-        input.advance=true;
-        const auto result=tyloi::engine::prefill(language,state,execution.executor,
-            execution.weights,execution.budget,{},std::move(input),5,output);
+        input.ids = tyloi::ops::reshape(
+            tyloi::ops::tensor(std::span<const std::int64_t>{ids}.subspan(offset, 5), execution.device), {1, 5});
+        tyloi::engine::slice_prepared_prefill(input, prepared, offset, 5);
+        const auto* mask = input.image_mask.dense().data_ptr<std::uint8_t>();
+        for (int i = 0; i < 5; ++i)
+            check(mask[i] == (offset + i > 0 && offset + i < 9), "image mask did not follow its token chunk");
+        input.advance = true;
+        const auto result = tyloi::engine::prefill(language, state, execution.executor, execution.weights,
+                                                   execution.budget, {}, std::move(input), 5, output);
         check(result.hidden.defined() && !state.shared->image_mask.defined() && state.shared->text_row_ids.empty(),
-            "image participation survived the target forward");
+              "image participation survived the target forward");
     }
-    check(state.position()==11,"vision chunks did not advance the target cursor");
+    check(state.position() == 11, "vision chunks did not advance the target cursor");
     const auto reads = source->tower_reads;
     ids.front() = 3;
     auto cached = run();
     check(cached.token_ids.front() == 3, "cached vision reused the previous text prompt");
-    check(source->tower_reads==reads && cached.cache_key==prepared.cache_key,"image cache reloaded the vision tower");
-    media.image_bounds[3]=8;
-    try{run();throw std::logic_error("malformed image span was accepted");}
-    catch(const std::invalid_argument&){}
-    media.image_bounds[3]=9;
-    media.pixel_values[0]+=.1f;
-    {auto cancelled=prepare();check(bool(cancelled.next()),"vision preparation made no cancellable progress");}
+    check(source->tower_reads == reads && cached.cache_key == prepared.cache_key,
+          "image cache reloaded the vision tower");
+    media.image_bounds[3] = 8;
+    try {
+        run();
+        throw std::logic_error("malformed image span was accepted");
+    } catch (const std::invalid_argument&) {
+    }
+    media.image_bounds[3] = 9;
+    media.pixel_values[0] += .1f;
+    {
+        auto cancelled = prepare();
+        check(bool(cancelled.next()), "vision preparation made no cancellable progress");
+    }
     const auto after_cancel = source->tower_reads;
     run();
     check(source->tower_reads > after_cancel, "cancelled encoding polluted the cache");
-    std::cout<<"DeepSeek-V4.1 streamed vision, padding, sentinels, mask, cache and cancellation PASS\n";
+    std::cout << "DeepSeek-V4.1 streamed vision, padding, sentinels, mask, cache and cancellation PASS\n";
 }
-}
+} // namespace
 int main() try {
-    int count=0;if(cudaGetDeviceCount(&count)!=cudaSuccess || !count)return 77;
-    test();return 0;
-} catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
+    int count = 0;
+    if (cudaGetDeviceCount(&count) != cudaSuccess || !count)
+        return 77;
+    test();
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

@@ -3,10 +3,9 @@
 #include "core/full_block.h"
 #include "moe.h"
 
-void load_important_neuron_branch(CudaExecutionContext &execution, const mfq::ModelSource &mfq,
-                                  int64_t hidden_size, int64_t intermediate_size, FFN &f,
-                                  const std::string &down_name, const std::string &gate_name,
-                                  const std::string &up_name) {
+void load_important_neuron_branch(CudaExecutionContext& execution, const mfq::ModelSource& mfq, int64_t hidden_size,
+                                  int64_t intermediate_size, FFN& f, const std::string& down_name,
+                                  const std::string& gate_name, const std::string& up_name) {
     const std::string down_high = down_name + ".in_high";
     const std::string gate_high = gate_name + ".in_high";
     const std::string up_high = up_name + ".in_high";
@@ -17,8 +16,7 @@ void load_important_neuron_branch(CudaExecutionContext &execution, const mfq::Mo
         return;
     }
     if (!has_down || !has_gate || !has_up) {
-        throw std::runtime_error(
-            "important-neuron FFN requires matching gate/up/down .in_high records");
+        throw std::runtime_error("important-neuron FFN requires matching gate/up/down .in_high records");
     }
     if (f.is_moe) {
         throw std::runtime_error("important-neuron records are unsupported on routed MoE FFNs");
@@ -30,10 +28,9 @@ void load_important_neuron_branch(CudaExecutionContext &execution, const mfq::Mo
     high->geglu = f.geglu;
     high->swiglu_limit = f.swiglu_limit;
 
-    if (f.gate_up.outs.size() != 2 || high->gate_up.outs.size() != 2 ||
-        f.gate_up.outs[0] != f.gate_up.outs[1] || high->gate_up.outs[0] != high->gate_up.outs[1] ||
-        f.down.out() != hidden_size || high->down.out() != hidden_size ||
-        f.down.neuron_len() != f.gate_up.outs[0] ||
+    if (f.gate_up.outs.size() != 2 || high->gate_up.outs.size() != 2 || f.gate_up.outs[0] != f.gate_up.outs[1] ||
+        high->gate_up.outs[0] != high->gate_up.outs[1] || f.down.out() != hidden_size ||
+        high->down.out() != hidden_size || f.down.neuron_len() != f.gate_up.outs[0] ||
         high->down.neuron_len() != high->gate_up.outs[0] ||
         f.down.neuron_len() + high->down.neuron_len() != intermediate_size) {
         throw std::runtime_error("important-neuron FFN tensor shapes disagree with model config");
@@ -49,8 +46,8 @@ QuantLinear TransformerWeightLoader::linear(const std::string& name) const {
 }
 bool TransformerWeightLoader::has(const std::string& name) const { return has_tensor(source, name); }
 mfq_tensor_backend::Tensor TransformerWeightLoader::router_parameter(const std::string& name) const {
-    if(keep_quantized_router && name.ends_with("router.weight") && require_tensor(source,name).dtype=="TQ") {
-        router_projection=std::make_shared<QuantLinear>(linear(name));
+    if (keep_quantized_router && name.ends_with("router.weight") && require_tensor(source, name).dtype == "TQ") {
+        router_projection = std::make_shared<QuantLinear>(linear(name));
         return {};
     }
     return dense(name).to(mfq_tensor_backend::kFloat32).contiguous();
@@ -59,57 +56,70 @@ QuantLinearGroup TransformerWeightLoader::projections(const std::vector<std::str
     return load_quant_group(execution, source, names);
 }
 QuantLinearGroup TransformerWeightLoader::gate_up(const std::vector<std::string>& names,
-                                                 const QuantLinear& down) const {
+                                                  const QuantLinear& down) const {
     return load_paired_gate_up(execution, source, names, down, shared_gate_up_compatible_prefix,
-                              preserve_projection_boundaries);
+                               preserve_projection_boundaries);
 }
 void TransformerWeightLoader::qkv(FullBlock& block, const std::vector<std::string>& names) const {
-    const bool mirror_kv = block.attention_output_gate &&
-        execution.config.tensor_parallel_mirror_qwen35_attention_kv &&
-        is_quant_dtype(require_tensor(source, names[1]).dtype) &&
-        is_quant_dtype(require_tensor(source, names[2]).dtype);
+    const bool mirror_kv = block.attention_output_gate && execution.config.tensor_parallel_mirror_qwen35_attention_kv &&
+                           is_quant_dtype(require_tensor(source, names[1]).dtype) &&
+                           is_quant_dtype(require_tensor(source, names[2]).dtype);
     if (mirror_kv) {
         block.split_q_kv_projections = true;
         block.q_projection = linear(names[0]);
         block.k_projection = load_quant_linear(execution, source, names[1], TensorParallelAxis::Mirrored);
         block.v_projection = load_quant_linear(execution, source, names[2], TensorParallelAxis::Mirrored);
     } else {
-        block.qkv = load_quant_group(execution, source, names, 2, nullptr,
-                                    preserve_projection_boundaries);
+        block.qkv = load_quant_group(execution, source, names, 2, nullptr, preserve_projection_boundaries);
     }
 }
 void TransformerWeightLoader::workspace(FFN& ffn) const { prepare_ffn_workspaces(execution, ffn); }
-void TransformerWeightLoader::important_neurons(int64_t hidden, int64_t intermediate, FFN& ffn,
-    const std::string& down, const std::string& gate, const std::string& up) const {
+void TransformerWeightLoader::important_neurons(int64_t hidden, int64_t intermediate, FFN& ffn, const std::string& down,
+                                                const std::string& gate, const std::string& up) const {
     load_important_neuron_branch(execution, source, hidden, intermediate, ffn, down, gate, up);
 }
-void TransformerWeightLoader::experts(FFN& ffn, mfq::models::ExpertProjection projection,
-                                     const std::string& name, int layer) const {
+void TransformerWeightLoader::experts(FFN& ffn, mfq::models::ExpertProjection projection, const std::string& name,
+                                      int layer) const {
     using Role = mfq::models::ExpertProjection;
-    const auto& record=require_tensor(source,name);
-    if(record.dtype=="TQ") {
-        TYLOINFER_RUNTIME_CHECK(!cpu_offloaded && projection!=Role::gate_up,
-            "TQ routed weights require separate device Gate/Up/Down banks: ",name);
-        auto bank=load_tq_routed_weight(source,name,active_weight_load_device(execution),&execution);
-        if(!ffn.moe_tq)ffn.moe_tq=std::make_shared<TqMoeBanks>();
-        switch(projection) {
-            case Role::gate:ffn.moe_tq->gate=std::move(bank);break;
-            case Role::up:ffn.moe_tq->up=std::move(bank);break;
-            case Role::down:ffn.moe_tq->down=std::move(bank);break;
-            case Role::gate_up:break;
+    const auto& record = require_tensor(source, name);
+    if (record.dtype == "TQ") {
+        TYLOINFER_RUNTIME_CHECK(!cpu_offloaded && projection != Role::gate_up,
+                                "TQ routed weights require separate device Gate/Up/Down banks: ", name);
+        auto bank = load_tq_routed_weight(source, name, active_weight_load_device(execution), &execution);
+        if (!ffn.moe_tq)
+            ffn.moe_tq = std::make_shared<TqMoeBanks>();
+        switch (projection) {
+        case Role::gate:
+            ffn.moe_tq->gate = std::move(bank);
+            break;
+        case Role::up:
+            ffn.moe_tq->up = std::move(bank);
+            break;
+        case Role::down:
+            ffn.moe_tq->down = std::move(bank);
+            break;
+        case Role::gate_up:
+            break;
         }
         return;
     }
-    if(record.dtype=="F32" || record.dtype=="F16" || record.dtype=="BF16") {
-        TYLOINFER_RUNTIME_CHECK(!cpu_offloaded && projection!=Role::gate_up,
-            "dense routed weights require separate device Gate/Up/Down banks: ",name);
-        auto bank=load_dense_native_gpu(execution,source,name);
-        TYLOINFER_RUNTIME_CHECK(bank.dim()==3,"dense expert bank must be [experts,out,in]: ",name);
-        switch(projection) {
-            case Role::gate:ffn.moe_dense_gate=std::move(bank);break;
-            case Role::up:ffn.moe_dense_up=std::move(bank);break;
-            case Role::down:ffn.moe_dense_down=std::move(bank);break;
-            case Role::gate_up:break;
+    if (record.dtype == "F32" || record.dtype == "F16" || record.dtype == "BF16") {
+        TYLOINFER_RUNTIME_CHECK(!cpu_offloaded && projection != Role::gate_up,
+                                "dense routed weights require separate device Gate/Up/Down banks: ", name);
+        auto bank = load_dense_native_gpu(execution, source, name);
+        TYLOINFER_RUNTIME_CHECK(bank.dim() == 3, "dense expert bank must be [experts,out,in]: ", name);
+        switch (projection) {
+        case Role::gate:
+            ffn.moe_dense_gate = std::move(bank);
+            break;
+        case Role::up:
+            ffn.moe_dense_up = std::move(bank);
+            break;
+        case Role::down:
+            ffn.moe_dense_down = std::move(bank);
+            break;
+        case Role::gate_up:
+            break;
         }
         return;
     }
@@ -119,25 +129,26 @@ void TransformerWeightLoader::experts(FFN& ffn, mfq::models::ExpertProjection pr
 MfeWeight TransformerWeightLoader::headwise(const std::string& name) const {
     throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }
-FFN load_moe_weights(CudaExecutionContext& execution, const mfq::ModelSource& source,
-                     std::string_view prefix, const MoeWeightLoadOptions& options) {
+FFN load_moe_weights(CudaExecutionContext& execution, const mfq::ModelSource& source, std::string_view prefix,
+                     const MoeWeightLoadOptions& options) {
     TransformerWeightLoader loader{execution, source};
-    loader.keep_quantized_router=true;
+    loader.keep_quantized_router = true;
     loader.cpu_offloaded = options.cpu_offloaded;
     loader.shared_gate_up_compatible_prefix = options.shared_gate_up_compatible_prefix;
-    auto result=mfq::models::load_moe_weights<FFN>(
-        loader, std::string(prefix), options.layer, options.router_bias_required,
-        options.ungated_experts, options.ungated_shared);
-    if(result.moe_tq) {
-        const auto& banks=*result.moe_tq;
+    auto result =
+        mfq::models::load_moe_weights<FFN>(loader, std::string(prefix), options.layer, options.router_bias_required,
+                                           options.ungated_experts, options.ungated_shared);
+    if (result.moe_tq) {
+        const auto& banks = *result.moe_tq;
         TYLOINFER_RUNTIME_CHECK(banks.up && banks.down && (options.ungated_experts || banks.gate),
-            "TQ expert banks cannot be mixed with legacy routed formats");
-        TYLOINFER_RUNTIME_CHECK(banks.up->experts==banks.down->experts &&
-            banks.up->out==banks.down->input && banks.up->input==banks.down->out &&
-            (!banks.gate || (banks.gate->experts==banks.up->experts &&
-                banks.gate->out==banks.up->out && banks.gate->input==banks.up->input)),
+                                "TQ expert banks cannot be mixed with legacy routed formats");
+        TYLOINFER_RUNTIME_CHECK(
+            banks.up->experts == banks.down->experts && banks.up->out == banks.down->input &&
+                banks.up->input == banks.down->out &&
+                (!banks.gate || (banks.gate->experts == banks.up->experts && banks.gate->out == banks.up->out &&
+                                 banks.gate->input == banks.up->input)),
             "TQ Gate/Up/Down expert dimensions disagree");
     }
-    result.moe_router_projection=std::move(loader.router_projection);
+    result.moe_router_projection = std::move(loader.router_projection);
     return result;
 }

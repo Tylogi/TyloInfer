@@ -9,7 +9,9 @@
 #include <string>
 #include <string_view>
 
-namespace tyloi { struct MoeCacheProfile; }
+namespace tyloi {
+struct MoeCacheProfile;
+}
 
 namespace tyloi::weights {
 
@@ -21,14 +23,15 @@ struct ExpertStartupProfile {
 
 inline ExpertStartupProfile expert_startup_profile(const std::unordered_map<std::string, std::string>& metadata) {
     const auto identity = source::checkpoint_identity(metadata);
-    if (!identity) return {};
+    if (!identity)
+        return {};
     auto checkpoint = std::string_view(*identity);
     if (const auto slash = checkpoint.find('/'); slash != std::string_view::npos)
         checkpoint.remove_prefix(slash + 1);
     constexpr std::string_view family = "Qwen3.8-Flash-Next";
     if (!checkpoint.starts_with(family) ||
-        (checkpoint.size() > family.size() && checkpoint[family.size()] != ' ' &&
-         checkpoint[family.size()] != '-')) return {};
+        (checkpoint.size() > family.size() && checkpoint[family.size()] != ' ' && checkpoint[family.size()] != '-'))
+        return {};
 
     // The rank uses the original checkpoint's layer and expert numbering.
     static constexpr std::uint16_t ranks[]{

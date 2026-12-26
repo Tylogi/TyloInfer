@@ -21,36 +21,33 @@ struct Qwen4ExpMtp final : MtpModule {
     std::vector<std::unique_ptr<Qwen4Block>> layers;
     std::vector<Tensor> positions;
     std::vector<int64_t> lengths;
-    CudaExecutionContext *execution = nullptr;
+    CudaExecutionContext* execution = nullptr;
     int64_t batch = 0;
     std::unique_ptr<Qwen4MtpGraph> graph_registry;
-    bool reuse_decode_graphs=true;
-    bool graph_initialized=false;
-    uint64_t graph_captures=0,graph_replays=0;
-    bool take_graph_initialization() noexcept override { return std::exchange(graph_initialized,false); }
+    bool reuse_decode_graphs = true;
+    bool graph_initialized = false;
+    uint64_t graph_captures = 0, graph_replays = 0;
+    bool take_graph_initialization() noexcept override { return std::exchange(graph_initialized, false); }
     uint64_t graph_replay_count() const noexcept override { return graph_replays; }
-
 
     Qwen4ExpMtp();
     ~Qwen4ExpMtp() override;
     Qwen4ExpMtp(Qwen4ExpMtp&&) noexcept;
     Qwen4ExpMtp& operator=(Qwen4ExpMtp&&) noexcept;
 
-    static std::optional<Qwen4ExpMtp> load_if_present(CudaExecutionContext &execution,
-                                                      const mfq::ModelSource &file,
-                                                      const mfq::models::qwen4_exp::Config &main);
+    static std::optional<Qwen4ExpMtp> load_if_present(CudaExecutionContext& execution, const mfq::ModelSource& file,
+                                                      const mfq::models::qwen4_exp::Config& main);
 
     void reset(int64_t next_batch = 1) override;
 
-    std::pair<Tensor, Tensor> evaluate(const MtpTarget &target, const Tensor &hidden,
-                                       const Tensor &ids, int64_t depth = 0, bool cache = true,
-                                       const Tensor &supplied_positions = {},
-                                       const Tensor &supplied_embeddings = {});
+    std::pair<Tensor, Tensor> evaluate(const MtpTarget& target, const Tensor& hidden, const Tensor& ids,
+                                       int64_t depth = 0, bool cache = true, const Tensor& supplied_positions = {},
+                                       const Tensor& supplied_embeddings = {});
 
-    Tensor forward(const MtpTarget &target, Tensor hidden, Tensor ids) override;
+    Tensor forward(const MtpTarget& target, Tensor hidden, Tensor ids) override;
 
-    MtpStep step(const MtpTarget &target, Tensor hidden, Tensor ids) override;
-    MtpStep step_positioned(const MtpTarget &target, Tensor hidden, Tensor ids, Tensor positions) override;
+    MtpStep step(const MtpTarget& target, Tensor hidden, Tensor ids) override;
+    MtpStep step_positioned(const MtpTarget& target, Tensor hidden, Tensor ids, Tensor positions) override;
 
     int64_t cache_position() const noexcept override;
 
@@ -62,9 +59,8 @@ struct Qwen4ExpMtp final : MtpModule {
 
     bool preserve_output_dtype() const noexcept override;
     bool supports_session_state() const noexcept override;
-    MtpSessionState capture_session_state(int64_t,const Tensor&) const override;
+    MtpSessionState capture_session_state(int64_t, const Tensor&) const override;
     void restore_session_state(const MtpSessionState&) override;
-
 };
 
 } // namespace mfq::cuda::qwen4_exp

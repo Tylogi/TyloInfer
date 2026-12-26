@@ -7,13 +7,13 @@
 #include <algorithm>
 
 #if __cplusplus >= 202000L
-    #define LU8(x) (const char*)(u8##x)
+#define LU8(x) (const char*)(u8##x)
 #else
-    #define LU8(x) u8##x
+#define LU8(x) u8##x
 #endif
 
 // trim whitespace from the beginning and end of a string
-static std::string trim(const std::string & str) {
+static std::string trim(const std::string& str) {
     size_t start = 0;
     size_t end = str.size();
     while (start < end && isspace(static_cast<unsigned char>(str[start]))) {
@@ -26,82 +26,79 @@ static std::string trim(const std::string & str) {
 }
 
 static const std::map<std::string, mfq_text_chat_template> TYLOINFER_TEXT_CHAT_TEMPLATES = {
-    { "chatml",            TYLOINFER_TEXT_CHAT_TEMPLATE_CHATML            },
-    { "llama2",            TYLOINFER_TEXT_CHAT_TEMPLATE_META_2           },
-    { "llama2-sys",        TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS       },
-    { "llama2-sys-bos",    TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS_BOS   },
-    { "llama2-sys-strip",  TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS_STRIP },
-    { "mistral-v1",        TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V1        },
-    { "mistral-v3",        TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V3        },
-    { "mistral-v3-tekken", TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V3_TEKKEN },
-    { "mistral-v7",        TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7        },
-    { "mistral-v7-tekken", TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7_TEKKEN },
-    { "phi3",              TYLOINFER_TEXT_CHAT_TEMPLATE_PHI_3             },
-    { "phi4",              TYLOINFER_TEXT_CHAT_TEMPLATE_PHI_4             },
-    { "falcon3",           TYLOINFER_TEXT_CHAT_TEMPLATE_FALCON_3          },
-    { "zephyr",            TYLOINFER_TEXT_CHAT_TEMPLATE_ZEPHYR            },
-    { "monarch",           TYLOINFER_TEXT_CHAT_TEMPLATE_MONARCH           },
-    { "gemma",             TYLOINFER_TEXT_CHAT_TEMPLATE_GEMMA             },
-    { "orion",             TYLOINFER_TEXT_CHAT_TEMPLATE_ORION             },
-    { "openchat",          TYLOINFER_TEXT_CHAT_TEMPLATE_OPENCHAT          },
-    { "vicuna",            TYLOINFER_TEXT_CHAT_TEMPLATE_VICUNA            },
-    { "vicuna-orca",       TYLOINFER_TEXT_CHAT_TEMPLATE_VICUNA_ORCA       },
-    { "deepseek",          TYLOINFER_TEXT_CHAT_TEMPLATE_DEEPSEEK          },
-    { "deepseek2",         TYLOINFER_TEXT_CHAT_TEMPLATE_DEEPSEEK_2        },
-    { "deepseek3",         TYLOINFER_TEXT_CHAT_TEMPLATE_DEEPSEEK_3        },
-    { "deepseek-ocr",      TYLOINFER_TEXT_CHAT_TEMPLATE_DEEPSEEK_OCR      },
-    { "command-r",         TYLOINFER_TEXT_CHAT_TEMPLATE_COMMAND_R         },
-    { "llama3",            TYLOINFER_TEXT_CHAT_TEMPLATE_META_3           },
-    { "chatglm3",          TYLOINFER_TEXT_CHAT_TEMPLATE_CHATGLM_3         },
-    { "chatglm4",          TYLOINFER_TEXT_CHAT_TEMPLATE_CHATGLM_4         },
-    { "glmedge",           TYLOINFER_TEXT_CHAT_TEMPLATE_GLMEDGE           },
-    { "minicpm",           TYLOINFER_TEXT_CHAT_TEMPLATE_MINICPM           },
-    { "exaone3",           TYLOINFER_TEXT_CHAT_TEMPLATE_EXAONE_3          },
-    { "exaone4",           TYLOINFER_TEXT_CHAT_TEMPLATE_EXAONE_4          },
-    { "exaone-moe",        TYLOINFER_TEXT_CHAT_TEMPLATE_EXAONE_MOE        },
-    { "rwkv-world",        TYLOINFER_TEXT_CHAT_TEMPLATE_RWKV_WORLD        },
-    { "granite",           TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_3_X       },
-    { "granite-4.0",       TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_4_0       },
-    { "granite-4.1",       TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_4_1       },
-    { "gigachat",          TYLOINFER_TEXT_CHAT_TEMPLATE_GIGACHAT          },
-    { "megrez",            TYLOINFER_TEXT_CHAT_TEMPLATE_MEGREZ            },
-    { "yandex",            TYLOINFER_TEXT_CHAT_TEMPLATE_YANDEX            },
-    { "bailing",           TYLOINFER_TEXT_CHAT_TEMPLATE_BAILING           },
-    { "bailing-think",     TYLOINFER_TEXT_CHAT_TEMPLATE_BAILING_THINK     },
-    { "bailing2",          TYLOINFER_TEXT_CHAT_TEMPLATE_BAILING2          },
-    { "llama4",            TYLOINFER_TEXT_CHAT_TEMPLATE_META_4            },
-    { "smolvlm",           TYLOINFER_TEXT_CHAT_TEMPLATE_SMOLVLM           },
-    { "hunyuan-moe",       TYLOINFER_TEXT_CHAT_TEMPLATE_HUNYUAN_MOE       },
-    { "gpt-oss",           TYLOINFER_TEXT_CHAT_TEMPLATE_OPENAI_MOE        },
-    { "hunyuan-dense",     TYLOINFER_TEXT_CHAT_TEMPLATE_HUNYUAN_DENSE     },
-    { "hunyuan-vl",        TYLOINFER_TEXT_CHAT_TEMPLATE_HUNYUAN_VL        },
-    { "kimi-k2",           TYLOINFER_TEXT_CHAT_TEMPLATE_KIMI_K2           },
-    { "seed_oss",          TYLOINFER_TEXT_CHAT_TEMPLATE_SEED_OSS          },
-    { "grok-2",            TYLOINFER_TEXT_CHAT_TEMPLATE_GROK_2            },
-    { "pangu-embedded",    TYLOINFER_TEXT_CHAT_TEMPLATE_PANGU_EMBED       },
-    { "solar-open",        TYLOINFER_TEXT_CHAT_TEMPLATE_SOLAR_OPEN        },
+    {"chatml", TYLOINFER_TEXT_CHAT_TEMPLATE_CHATML},
+    {"llama2", TYLOINFER_TEXT_CHAT_TEMPLATE_META_2},
+    {"llama2-sys", TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS},
+    {"llama2-sys-bos", TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS_BOS},
+    {"llama2-sys-strip", TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS_STRIP},
+    {"mistral-v1", TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V1},
+    {"mistral-v3", TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V3},
+    {"mistral-v3-tekken", TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V3_TEKKEN},
+    {"mistral-v7", TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7},
+    {"mistral-v7-tekken", TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7_TEKKEN},
+    {"phi3", TYLOINFER_TEXT_CHAT_TEMPLATE_PHI_3},
+    {"phi4", TYLOINFER_TEXT_CHAT_TEMPLATE_PHI_4},
+    {"falcon3", TYLOINFER_TEXT_CHAT_TEMPLATE_FALCON_3},
+    {"zephyr", TYLOINFER_TEXT_CHAT_TEMPLATE_ZEPHYR},
+    {"monarch", TYLOINFER_TEXT_CHAT_TEMPLATE_MONARCH},
+    {"gemma", TYLOINFER_TEXT_CHAT_TEMPLATE_GEMMA},
+    {"orion", TYLOINFER_TEXT_CHAT_TEMPLATE_ORION},
+    {"openchat", TYLOINFER_TEXT_CHAT_TEMPLATE_OPENCHAT},
+    {"vicuna", TYLOINFER_TEXT_CHAT_TEMPLATE_VICUNA},
+    {"vicuna-orca", TYLOINFER_TEXT_CHAT_TEMPLATE_VICUNA_ORCA},
+    {"deepseek", TYLOINFER_TEXT_CHAT_TEMPLATE_DEEPSEEK},
+    {"deepseek2", TYLOINFER_TEXT_CHAT_TEMPLATE_DEEPSEEK_2},
+    {"deepseek3", TYLOINFER_TEXT_CHAT_TEMPLATE_DEEPSEEK_3},
+    {"deepseek-ocr", TYLOINFER_TEXT_CHAT_TEMPLATE_DEEPSEEK_OCR},
+    {"command-r", TYLOINFER_TEXT_CHAT_TEMPLATE_COMMAND_R},
+    {"llama3", TYLOINFER_TEXT_CHAT_TEMPLATE_META_3},
+    {"chatglm3", TYLOINFER_TEXT_CHAT_TEMPLATE_CHATGLM_3},
+    {"chatglm4", TYLOINFER_TEXT_CHAT_TEMPLATE_CHATGLM_4},
+    {"glmedge", TYLOINFER_TEXT_CHAT_TEMPLATE_GLMEDGE},
+    {"minicpm", TYLOINFER_TEXT_CHAT_TEMPLATE_MINICPM},
+    {"exaone3", TYLOINFER_TEXT_CHAT_TEMPLATE_EXAONE_3},
+    {"exaone4", TYLOINFER_TEXT_CHAT_TEMPLATE_EXAONE_4},
+    {"exaone-moe", TYLOINFER_TEXT_CHAT_TEMPLATE_EXAONE_MOE},
+    {"rwkv-world", TYLOINFER_TEXT_CHAT_TEMPLATE_RWKV_WORLD},
+    {"granite", TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_3_X},
+    {"granite-4.0", TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_4_0},
+    {"granite-4.1", TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_4_1},
+    {"gigachat", TYLOINFER_TEXT_CHAT_TEMPLATE_GIGACHAT},
+    {"megrez", TYLOINFER_TEXT_CHAT_TEMPLATE_MEGREZ},
+    {"yandex", TYLOINFER_TEXT_CHAT_TEMPLATE_YANDEX},
+    {"bailing", TYLOINFER_TEXT_CHAT_TEMPLATE_BAILING},
+    {"bailing-think", TYLOINFER_TEXT_CHAT_TEMPLATE_BAILING_THINK},
+    {"bailing2", TYLOINFER_TEXT_CHAT_TEMPLATE_BAILING2},
+    {"llama4", TYLOINFER_TEXT_CHAT_TEMPLATE_META_4},
+    {"smolvlm", TYLOINFER_TEXT_CHAT_TEMPLATE_SMOLVLM},
+    {"hunyuan-moe", TYLOINFER_TEXT_CHAT_TEMPLATE_HUNYUAN_MOE},
+    {"gpt-oss", TYLOINFER_TEXT_CHAT_TEMPLATE_OPENAI_MOE},
+    {"hunyuan-dense", TYLOINFER_TEXT_CHAT_TEMPLATE_HUNYUAN_DENSE},
+    {"hunyuan-vl", TYLOINFER_TEXT_CHAT_TEMPLATE_HUNYUAN_VL},
+    {"kimi-k2", TYLOINFER_TEXT_CHAT_TEMPLATE_KIMI_K2},
+    {"seed_oss", TYLOINFER_TEXT_CHAT_TEMPLATE_SEED_OSS},
+    {"grok-2", TYLOINFER_TEXT_CHAT_TEMPLATE_GROK_2},
+    {"pangu-embedded", TYLOINFER_TEXT_CHAT_TEMPLATE_PANGU_EMBED},
+    {"solar-open", TYLOINFER_TEXT_CHAT_TEMPLATE_SOLAR_OPEN},
 };
 
-mfq_text_chat_template mfq_text_chat_template_from_str(const std::string & name) {
+mfq_text_chat_template mfq_text_chat_template_from_str(const std::string& name) {
     return TYLOINFER_TEXT_CHAT_TEMPLATES.at(name);
 }
 
-mfq_text_chat_template mfq_text_chat_detect_template(const std::string & tmpl) {
+mfq_text_chat_template mfq_text_chat_detect_template(const std::string& tmpl) {
     try {
         return mfq_text_chat_template_from_str(tmpl);
-    } catch (const std::out_of_range &) {
+    } catch (const std::out_of_range&) {
         // ignore
     }
 
-    auto tmpl_contains = [&tmpl](const char * haystack) -> bool {
-        return tmpl.find(haystack) != std::string::npos;
-    };
+    auto tmpl_contains = [&tmpl](const char* haystack) -> bool { return tmpl.find(haystack) != std::string::npos; };
     if (tmpl_contains("<|im_start|>")) {
-        return tmpl_contains("<|im_sep|>")
-            ? TYLOINFER_TEXT_CHAT_TEMPLATE_PHI_4
-            : tmpl_contains("<end_of_utterance>")
-                ? TYLOINFER_TEXT_CHAT_TEMPLATE_SMOLVLM // SmolVLM uses <|im_start|> as BOS, but it is NOT chatml
-                : TYLOINFER_TEXT_CHAT_TEMPLATE_CHATML;
+        return tmpl_contains("<|im_sep|>") ? TYLOINFER_TEXT_CHAT_TEMPLATE_PHI_4
+               : tmpl_contains("<end_of_utterance>")
+                   ? TYLOINFER_TEXT_CHAT_TEMPLATE_SMOLVLM // SmolVLM uses <|im_start|> as BOS, but it is NOT chatml
+                   : TYLOINFER_TEXT_CHAT_TEMPLATE_CHATML;
     } else if (tmpl.find("mistral") == 0 || tmpl_contains("[INST]")) {
         if (tmpl_contains("[SYSTEM_PROMPT]")) {
             return TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7;
@@ -109,8 +106,7 @@ mfq_text_chat_template mfq_text_chat_detect_template(const std::string & tmpl) {
             // catches official 'v1' template
             tmpl_contains("' [INST] ' + system_message")
             // catches official 'v3' and 'v3-tekken' templates
-            || tmpl_contains("[AVAILABLE_TOOLS]")
-        ) {
+            || tmpl_contains("[AVAILABLE_TOOLS]")) {
             // Official mistral 'v1', 'v3' and 'v3-tekken' templates
             // See: https://github.com/mistralai/cookbook/blob/main/concept-deep-dive/tokenization/chat_templates.md
             // See: https://github.com/mistralai/cookbook/blob/main/concept-deep-dive/tokenization/templates.md
@@ -182,7 +178,8 @@ mfq_text_chat_template mfq_text_chat_detect_template(const std::string & tmpl) {
         return TYLOINFER_TEXT_CHAT_TEMPLATE_MINICPM;
     } else if (tmpl_contains("'Assistant: ' + message['content'] + eos_token")) {
         return TYLOINFER_TEXT_CHAT_TEMPLATE_DEEPSEEK_2;
-    } else if (tmpl_contains(LU8("<｜Assistant｜>")) && tmpl_contains(LU8("<｜User｜>")) && tmpl_contains(LU8("<｜end▁of▁sentence｜>"))) {
+    } else if (tmpl_contains(LU8("<｜Assistant｜>")) && tmpl_contains(LU8("<｜User｜>")) &&
+               tmpl_contains(LU8("<｜end▁of▁sentence｜>"))) {
         return TYLOINFER_TEXT_CHAT_TEMPLATE_DEEPSEEK_3;
     } else if (tmpl_contains("[|system|]") && tmpl_contains("[|assistant|]") && tmpl_contains("[|endofturn|]")) {
         if (tmpl_contains("[|tool|]")) {
@@ -201,7 +198,8 @@ mfq_text_chat_template mfq_text_chat_detect_template(const std::string & tmpl) {
             return TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_4_1;
         }
         return TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_3_X;
-    } else if (tmpl_contains("message['role'] + additional_special_tokens[0] + message['content'] + additional_special_tokens[1]")) {
+    } else if (tmpl_contains("message['role'] + additional_special_tokens[0] + message['content'] + "
+                             "additional_special_tokens[1]")) {
         return TYLOINFER_TEXT_CHAT_TEMPLATE_GIGACHAT;
     } else if (tmpl_contains("<|role_start|>")) {
         return TYLOINFER_TEXT_CHAT_TEMPLATE_MEGREZ;
@@ -211,7 +209,8 @@ mfq_text_chat_template mfq_text_chat_detect_template(const std::string & tmpl) {
         return TYLOINFER_TEXT_CHAT_TEMPLATE_BAILING;
     } else if (tmpl_contains("<role>ASSISTANT</role>") && tmpl_contains("\"HUMAN\"") && tmpl_contains("<think>")) {
         return TYLOINFER_TEXT_CHAT_TEMPLATE_BAILING_THINK;
-    } else if (tmpl_contains("<role>ASSISTANT</role>") && tmpl_contains("<role>HUMAN</role>") && tmpl_contains("<|role_end|>")) {
+    } else if (tmpl_contains("<role>ASSISTANT</role>") && tmpl_contains("<role>HUMAN</role>") &&
+               tmpl_contains("<|role_end|>")) {
         return TYLOINFER_TEXT_CHAT_TEMPLATE_BAILING2;
     } else if (tmpl_contains("<|header_start|>") && tmpl_contains("<|header_end|>")) {
         return TYLOINFER_TEXT_CHAT_TEMPLATE_META_4;
@@ -241,10 +240,8 @@ mfq_text_chat_template mfq_text_chat_detect_template(const std::string & tmpl) {
 
 // Simple version of "mfq_text_apply_chat_template" that only works with strings
 // This function uses heuristic checks to determine commonly used template. It is not a jinja parser.
-int32_t mfq_text_chat_apply_template(
-    mfq_text_chat_template tmpl,
-    const std::vector<const mfq_text_chat_message *> & chat,
-    std::string & dest, bool add_ass) {
+int32_t mfq_text_chat_apply_template(mfq_text_chat_template tmpl, const std::vector<const mfq_text_chat_message*>& chat,
+                                     std::string& dest, bool add_ass) {
     // Taken from the research: https://github.com/ggml-org/llama.cpp/issues/5527
     std::stringstream ss;
     if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_CHATML) {
@@ -255,11 +252,12 @@ int32_t mfq_text_chat_apply_template(
         if (add_ass) {
             ss << "<|im_start|>assistant\n";
         }
-    } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7 || tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7_TEKKEN) {
+    } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7 ||
+               tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7_TEKKEN) {
         // Official mistral 'v7' template
         // See: https://huggingface.co/mistralai/Mistral-Large-Instruct-2411#basic-instruct-template-v7
         //      https://huggingface.co/mistralai/Mistral-Small-3.1-24B-Instruct-2503#basic-instruct-template-v7-tekken
-        const char * trailing_space = tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7 ? " " : "";
+        const char* trailing_space = tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V7 ? " " : "";
         for (auto message : chat) {
             std::string role(message->role);
             std::string content(message->content);
@@ -271,9 +269,8 @@ int32_t mfq_text_chat_apply_template(
                 ss << trailing_space << content << "</s>";
             }
         }
-    } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V1
-            || tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V3
-            || tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V3_TEKKEN) {
+    } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V1 || tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V3 ||
+               tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V3_TEKKEN) {
         // See: https://github.com/mistralai/cookbook/blob/main/concept-deep-dive/tokenization/chat_templates.md
         // See: https://github.com/mistralai/cookbook/blob/main/concept-deep-dive/tokenization/templates.md
         std::string leading_space = tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MISTRAL_V1 ? " " : "";
@@ -296,11 +293,9 @@ int32_t mfq_text_chat_apply_template(
                 is_inside_turn = false;
             }
         }
-    } else if (
-            tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_META_2
-            || tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS
-            || tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS_BOS
-            || tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS_STRIP) {
+    } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_META_2 || tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS ||
+               tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS_BOS ||
+               tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_META_2_SYS_STRIP) {
         // llama2 template and its variants
         // [variant] support system message
         // See: https://huggingface.co/blog/llama2#how-to-prompt-llama-2
@@ -323,7 +318,8 @@ int32_t mfq_text_chat_apply_template(
                 if (support_system_message) {
                     ss << "<<SYS>>\n" << content << "\n<</SYS>>\n\n";
                 } else {
-                    // if the model does not support system message, we still include it in the first message, but without <<SYS>>
+                    // if the model does not support system message, we still include it in the first message, but
+                    // without <<SYS>>
                     ss << content << "\n";
                 }
             } else if (role == "user") {
@@ -630,7 +626,7 @@ int32_t mfq_text_chat_apply_template(
         }
     } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_3_X) {
         // IBM Granite 3.x template
-        for (const auto & message : chat) {
+        for (const auto& message : chat) {
             std::string role(message->role);
             ss << "<|start_of_role|>" << role << "<|end_of_role|>";
             if (role == "assistant_tool_call") {
@@ -643,7 +639,7 @@ int32_t mfq_text_chat_apply_template(
         }
     } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_4_0) {
         // IBM Granite 4.0 template
-        for (const auto & message : chat) {
+        for (const auto& message : chat) {
             std::string role(message->role);
             if (role == "assistant_tool_call") {
                 ss << "<|start_of_role|>assistant<|end_of_role|><|tool_call|>";
@@ -657,7 +653,7 @@ int32_t mfq_text_chat_apply_template(
         }
     } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_GRANITE_4_1) {
         // IBM Granite 4.1 template
-        for (const auto & message : chat) {
+        for (const auto& message : chat) {
             std::string role(message->role);
             if (role == "assistant_tool_call") {
                 ss << "<|start_of_role|>assistant<|end_of_role|><|tool_call|>";
@@ -685,7 +681,7 @@ int32_t mfq_text_chat_apply_template(
             std::string role(chat[i]->role);
             if (role == "user") {
                 ss << "user<|role_sep|>" << chat[i]->content << "<|message_sep|>"
-                << "available functions<|role_sep|>[]<|message_sep|>";
+                   << "available functions<|role_sep|>[]<|message_sep|>";
             } else if (role == "assistant") {
                 ss << "assistant<|role_sep|>" << chat[i]->content << "<|message_sep|>";
             }
@@ -695,7 +691,7 @@ int32_t mfq_text_chat_apply_template(
         if (add_ass) {
             ss << "assistant<|role_sep|>";
         }
-    }  else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MEGREZ) {
+    } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_MEGREZ) {
         // Megrez template
         for (auto message : chat) {
             std::string role(message->role);
@@ -879,9 +875,10 @@ int32_t mfq_text_chat_apply_template(
             ss << "<|im_assistant|>assistant<|im_middle|>";
         }
     } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_SEED_OSS) {
-        for (auto message: chat) {
+        for (auto message : chat) {
             std::string role(message->role);
-            ss << "<seed:bos>" << role << "\n" << (role == "assistant" ? trim(message->content) : message->content) << "<seed:eos>";
+            ss << "<seed:bos>" << role << "\n"
+               << (role == "assistant" ? trim(message->content) : message->content) << "<seed:eos>";
         }
         if (add_ass) {
             ss << "<seed:bos>assistant\n";
@@ -900,15 +897,13 @@ int32_t mfq_text_chat_apply_template(
         if (add_ass) {
             ss << "Assistant:";
         }
-    }else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_PANGU_EMBED) {
-
-
+    } else if (tmpl == TYLOINFER_TEXT_CHAT_TEMPLATE_PANGU_EMBED) {
 
         // ...
         for (size_t i = 0; i < chat.size(); ++i) {
-            const auto & msg = chat[i];
-            const std::string & role = msg->role;
-            const std::string & content = msg->content;
+            const auto& msg = chat[i];
+            const std::string& role = msg->role;
+            const std::string& content = msg->content;
 
             if (i == 0 && role != "system") {
                 ss << "[unused9]系统：[unused10]";

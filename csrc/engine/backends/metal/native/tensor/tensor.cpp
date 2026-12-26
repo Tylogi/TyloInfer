@@ -17,33 +17,45 @@ namespace tyloi::metal {
 
 ScalarType scalar_type(mlx::core::Dtype dtype) {
     namespace mx = mlx::core;
-    if (dtype == mx::bool_) return ScalarType::boolean;
-    if (dtype == mx::uint8) return ScalarType::uint8;
-    if (dtype == mx::uint16) return ScalarType::uint16;
-    if (dtype == mx::uint32) return ScalarType::uint32;
-    if (dtype == mx::uint64) return ScalarType::uint64;
-    if (dtype == mx::int8) return ScalarType::int8;
-    if (dtype == mx::int16) return ScalarType::int16;
-    if (dtype == mx::int32) return ScalarType::int32;
-    if (dtype == mx::int64) return ScalarType::int64;
-    if (dtype == mx::float16) return ScalarType::float16;
-    if (dtype == mx::bfloat16) return ScalarType::bfloat16;
-    if (dtype == mx::float32) return ScalarType::float32;
+    if (dtype == mx::bool_)
+        return ScalarType::boolean;
+    if (dtype == mx::uint8)
+        return ScalarType::uint8;
+    if (dtype == mx::uint16)
+        return ScalarType::uint16;
+    if (dtype == mx::uint32)
+        return ScalarType::uint32;
+    if (dtype == mx::uint64)
+        return ScalarType::uint64;
+    if (dtype == mx::int8)
+        return ScalarType::int8;
+    if (dtype == mx::int16)
+        return ScalarType::int16;
+    if (dtype == mx::int32)
+        return ScalarType::int32;
+    if (dtype == mx::int64)
+        return ScalarType::int64;
+    if (dtype == mx::float16)
+        return ScalarType::float16;
+    if (dtype == mx::bfloat16)
+        return ScalarType::bfloat16;
+    if (dtype == mx::float32)
+        return ScalarType::float32;
     throw std::invalid_argument("unsupported MLX tensor dtype");
 }
 
 namespace {
 
-template <typename Data>
-auto allocation_buffer(Data& data) {
-    if constexpr (requires { data.buffer(); }) return data.buffer();
-    else return data.buffer;
+template <typename Data> auto allocation_buffer(Data& data) {
+    if constexpr (requires { data.buffer(); })
+        return data.buffer();
+    else
+        return data.buffer;
 }
 
 class Array final : public TensorImpl {
-public:
-    explicit Array(mlx::core::array value)
-        : value_(std::move(value)), dtype_(metal::scalar_type(value_.dtype())) {}
+  public:
+    explicit Array(mlx::core::array value) : value_(std::move(value)), dtype_(metal::scalar_type(value_.dtype())) {}
 
     bool defined() const noexcept override { return true; }
     std::int64_t dim() const noexcept override { return value_.ndim(); }
@@ -53,12 +65,12 @@ public:
         return static_cast<std::int64_t>(value_.size());
     }
     std::size_t nbytes() const override { return value_.nbytes(); }
-    std::size_t backing_nbytes() const override {
-        return backing_bytes(backings());
-    }
+    std::size_t backing_nbytes() const override { return backing_bytes(backings()); }
     std::int64_t size(std::int64_t dimension) const override {
-        if (dimension < 0) dimension += dim();
-        if (dimension < 0 || dimension >= dim()) throw std::out_of_range("tensor dimension is out of range");
+        if (dimension < 0)
+            dimension += dim();
+        if (dimension < 0 || dimension >= dim())
+            throw std::out_of_range("tensor dimension is out of range");
         return value_.shape(static_cast<int>(dimension));
     }
     ScalarType scalar_type() const noexcept override { return dtype_; }
@@ -67,14 +79,13 @@ public:
     bool is_encoded() const noexcept override { return false; }
     bool is_pinned() const noexcept override { return false; }
     std::vector<const DenseTensor*> buffers() const override { return {}; }
-    std::vector<std::shared_ptr<TensorStorage>> backings() const override {
-        return metal::backings(value_);
-    }
+    std::vector<std::shared_ptr<TensorStorage>> backings() const override { return metal::backings(value_); }
     void record_stream(std::uintptr_t, std::shared_ptr<void>) const override {
         throw std::runtime_error("Metal tensor stream recording is not supported");
     }
     std::shared_ptr<TensorImpl> relocated(Device device) const override {
-        if (device == device_) return std::make_shared<Array>(value_);
+        if (device == device_)
+            return std::make_shared<Array>(value_);
         return metal::copy(metal::tensor(value_), device).implementation();
     }
 
@@ -89,24 +100,25 @@ public:
         value_ = std::move(value);
     }
 
-private:
+  private:
     mlx::core::array value_;
     ScalarType dtype_;
     Device device_{DeviceType::metal, 0};
 };
 
-}  // namespace
+} // namespace
 
 std::vector<std::shared_ptr<TensorStorage>> backings(const mlx::core::array& value) {
     return backings(std::span(&value, 1));
 }
 
 std::vector<std::shared_ptr<TensorStorage>> backings(std::span<const mlx::core::array> values,
-        std::vector<mlx::core::Stream>* streams) {
+                                                     std::vector<mlx::core::Stream>* streams) {
     std::vector<std::shared_ptr<TensorStorage>> storages;
     constexpr unsigned storage_path = 1, stream_path = 2;
     std::vector<std::pair<mlx::core::array, unsigned>> worklist;
-    for (const auto& value : values) worklist.emplace_back(value, streams ? storage_path | stream_path : storage_path);
+    for (const auto& value : values)
+        worklist.emplace_back(value, streams ? storage_path | stream_path : storage_path);
     std::unordered_map<std::uintptr_t, unsigned> visited;
     std::unordered_set<void*> retained;
     std::set<mlx::core::Stream> selected_streams;
@@ -115,13 +127,16 @@ std::vector<std::shared_ptr<TensorStorage>> backings(std::span<const mlx::core::
         worklist.pop_back();
         auto& seen = visited[node.id()];
         paths &= ~seen;
-        if (!paths) continue;
+        if (!paths)
+            continue;
         seen |= paths;
         if (paths & stream_path) {
-            if (node.has_primitive()) selected_streams.insert(node.primitive().stream());
+            if (node.has_primitive())
+                selected_streams.insert(node.primitive().stream());
             // Scheduled arrays detach their primitive graph. Their completion
             // event still identifies the stream that owns the in-flight work.
-            if (node.event().valid()) selected_streams.insert(node.event().stream());
+            if (node.event().valid())
+                selected_streams.insert(node.event().stream());
         }
         if (paths & storage_path) {
             auto data = node.data_shared_ptr();
@@ -140,30 +155,46 @@ std::vector<std::shared_ptr<TensorStorage>> backings(std::span<const mlx::core::
                 }
             }
         }
-        if (!paths) continue;
+        if (!paths)
+            continue;
         const auto& inputs = node.inputs();
-        for (auto it = inputs.rbegin(); it != inputs.rend(); ++it) worklist.emplace_back(*it, paths);
+        for (auto it = inputs.rbegin(); it != inputs.rend(); ++it)
+            worklist.emplace_back(*it, paths);
     }
-    if (streams) streams->assign(selected_streams.begin(), selected_streams.end());
+    if (streams)
+        streams->assign(selected_streams.begin(), selected_streams.end());
     return storages;
 }
 
 mlx::core::Dtype dtype(ScalarType type) {
     namespace mx = mlx::core;
     switch (type) {
-        case ScalarType::boolean: return mx::bool_;
-        case ScalarType::uint8: return mx::uint8;
-        case ScalarType::uint16: return mx::uint16;
-        case ScalarType::uint32: return mx::uint32;
-        case ScalarType::uint64: return mx::uint64;
-        case ScalarType::int8: return mx::int8;
-        case ScalarType::int16: return mx::int16;
-        case ScalarType::int32: return mx::int32;
-        case ScalarType::int64: return mx::int64;
-        case ScalarType::float16: return mx::float16;
-        case ScalarType::bfloat16: return mx::bfloat16;
-        case ScalarType::float32: return mx::float32;
-        default: throw std::invalid_argument("unsupported Metal tensor dtype");
+    case ScalarType::boolean:
+        return mx::bool_;
+    case ScalarType::uint8:
+        return mx::uint8;
+    case ScalarType::uint16:
+        return mx::uint16;
+    case ScalarType::uint32:
+        return mx::uint32;
+    case ScalarType::uint64:
+        return mx::uint64;
+    case ScalarType::int8:
+        return mx::int8;
+    case ScalarType::int16:
+        return mx::int16;
+    case ScalarType::int32:
+        return mx::int32;
+    case ScalarType::int64:
+        return mx::int64;
+    case ScalarType::float16:
+        return mx::float16;
+    case ScalarType::bfloat16:
+        return mx::bfloat16;
+    case ScalarType::float32:
+        return mx::float32;
+    default:
+        throw std::invalid_argument("unsupported Metal tensor dtype");
     }
 }
 
@@ -177,7 +208,8 @@ struct Layout {
 
 Layout layout(std::span<const std::int64_t> shape, ScalarType type) {
     (void)dtype(type);
-    if (shape.size() > kMaximumTensorRank) throw std::invalid_argument("tensor rank exceeds maximum");
+    if (shape.size() > kMaximumTensorRank)
+        throw std::invalid_argument("tensor rank exceeds maximum");
     Layout result{{}, 1, 0};
     bool empty = false;
     for (auto extent : shape) {
@@ -186,12 +218,14 @@ Layout layout(std::span<const std::int64_t> shape, ScalarType type) {
         result.shape.push_back(static_cast<int>(extent));
         empty |= extent == 0;
     }
-    if (empty) result.elements = 0;
-    else for (auto extent : shape) {
-        if (result.elements > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()) / extent)
-            throw std::overflow_error("tensor element count overflow");
-        result.elements *= static_cast<std::size_t>(extent);
-    }
+    if (empty)
+        result.elements = 0;
+    else
+        for (auto extent : shape) {
+            if (result.elements > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()) / extent)
+                throw std::overflow_error("tensor element count overflow");
+            result.elements *= static_cast<std::size_t>(extent);
+        }
     const auto width = scalar_size(type);
     if (result.elements > std::numeric_limits<std::size_t>::max() / width)
         throw std::overflow_error("tensor byte count overflow");
@@ -199,20 +233,22 @@ Layout layout(std::span<const std::int64_t> shape, ScalarType type) {
     return result;
 }
 
-}  // namespace
+} // namespace
 
 Tensor allocate(std::span<const std::int64_t> shape, ScalarType type) {
     auto dimensions = layout(shape, type);
-    return tensor(mlx::core::array(mlx::core::allocator::malloc(dimensions.bytes),
-        std::move(dimensions.shape), dtype(type)));
+    return tensor(
+        mlx::core::array(mlx::core::allocator::malloc(dimensions.bytes), std::move(dimensions.shape), dtype(type)));
 }
 
 Tensor copy_from_host(const void* data, std::span<const std::int64_t> shape, ScalarType type) {
     auto dimensions = layout(shape, type);
-    if (dimensions.bytes && !data) throw std::invalid_argument("null tensor data");
-    auto result = mlx::core::array(
-        mlx::core::allocator::malloc(dimensions.bytes), std::move(dimensions.shape), dtype(type));
-    if (dimensions.bytes) std::memcpy(result.data<std::byte>(), data, dimensions.bytes);
+    if (dimensions.bytes && !data)
+        throw std::invalid_argument("null tensor data");
+    auto result =
+        mlx::core::array(mlx::core::allocator::malloc(dimensions.bytes), std::move(dimensions.shape), dtype(type));
+    if (dimensions.bytes)
+        std::memcpy(result.data<std::byte>(), data, dimensions.bytes);
     return tensor(std::move(result));
 }
 
@@ -226,17 +262,21 @@ Tensor copy(const Tensor& value, Device target) {
     const auto* metal_array = value.representation<Array>();
     if ((value.device() == cpu && !dense) || (value.device() == gpu && !metal_array))
         throw std::invalid_argument("unsupported tensor representation");
-    if (value.device() == target) return value;
+    if (value.device() == target)
+        return value;
 
     if (dense) {
         const auto& view = dense->view_descriptor();
-        if (view.rank > kMaximumTensorRank) throw std::invalid_argument("tensor rank exceeds maximum");
+        if (view.rank > kMaximumTensorRank)
+            throw std::invalid_argument("tensor rank exceeds maximum");
         const auto shape = std::span(view.sizes.data(), view.rank);
         const auto dimensions = layout(shape, view.scalar_type);
-        if (dimensions.bytes && !view.data) throw std::invalid_argument("null tensor data");
-        if (!dimensions.bytes || view.is_contiguous()) return copy_from_host(view.data, shape, view.scalar_type);
-        auto result = mlx::core::array(
-            mlx::core::allocator::malloc(dimensions.bytes), dimensions.shape, dtype(view.scalar_type));
+        if (dimensions.bytes && !view.data)
+            throw std::invalid_argument("null tensor data");
+        if (!dimensions.bytes || view.is_contiguous())
+            return copy_from_host(view.data, shape, view.scalar_type);
+        auto result =
+            mlx::core::array(mlx::core::allocator::malloc(dimensions.bytes), dimensions.shape, dtype(view.scalar_type));
         auto* output = result.data<std::byte>();
         const auto* input = static_cast<const std::byte*>(view.data);
         const auto width = scalar_size(view.scalar_type);
@@ -265,7 +305,8 @@ Tensor copy(const Tensor& value, Device target) {
     metal::eval(source);
     auto storage = std::make_shared<TensorStorage>();
     if (dimensions.bytes) {
-        storage->owner = std::shared_ptr<void>(::operator new(dimensions.bytes), [](void* data) { ::operator delete(data); });
+        storage->owner =
+            std::shared_ptr<void>(::operator new(dimensions.bytes), [](void* data) { ::operator delete(data); });
         storage->base = storage->owner.get();
         std::memcpy(storage->base, source.data<std::byte>(), dimensions.bytes);
     }
@@ -274,9 +315,7 @@ Tensor copy(const Tensor& value, Device target) {
     return DenseTensor(storage, view);
 }
 
-tyloi::Tensor tensor(mlx::core::array value) {
-    return tyloi::Tensor{std::make_shared<Array>(std::move(value))};
-}
+tyloi::Tensor tensor(mlx::core::array value) { return tyloi::Tensor{std::make_shared<Array>(std::move(value))}; }
 
 Tensor topk_ids(mlx::core::array ids, std::int64_t experts) {
     auto result = std::make_shared<Array>(std::move(ids));
@@ -313,14 +352,16 @@ std::shared_ptr<const RecurrentRows> recurrent_rows(const Tensor& value) {
 
 const mlx::core::array& as_array(const tyloi::Tensor& value) {
     const auto* representation = value.representation<Array>();
-    if (!representation) throw std::invalid_argument("tensor is not an MLX array");
+    if (!representation)
+        throw std::invalid_argument("tensor is not an MLX array");
     return representation->value();
 }
 
 void replace(Tensor& value, mlx::core::array replacement) {
     auto* representation = value.representation<Array>();
-    if (!representation) throw std::invalid_argument("tensor is not an MLX array");
+    if (!representation)
+        throw std::invalid_argument("tensor is not an MLX array");
     representation->replace(std::move(replacement));
 }
 
-}  // namespace tyloi::metal
+} // namespace tyloi::metal

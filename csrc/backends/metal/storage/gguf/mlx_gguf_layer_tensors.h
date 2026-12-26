@@ -11,7 +11,7 @@
 namespace tyloi::metal {
 
 class MlxGgufLayerTensors {
-public:
+  public:
     MlxGgufLayerTensors(const MfqContainer& model, const GgufModelSource& source, int layer)
         : model_(model), source_(source), prefix_("blk." + std::to_string(layer) + ".") {}
 
@@ -21,22 +21,20 @@ public:
     MlxLinear linear(const std::string& name) const {
         return MlxLinear::load(model_, canonical(name), MlxLinear::GgufAccess::projection_only);
     }
-    MlxGgufWeight experts(const std::string& name) const {
-        return MlxGgufWeight::load(model_, canonical(name));
-    }
+    MlxGgufWeight experts(const std::string& name) const { return MlxGgufWeight::load(model_, canonical(name)); }
     mlx::core::array dense(const std::string& name, mlx::core::Dtype dtype = mlx::core::float32) const {
         const auto key = canonical(name);
         return mlx::core::astype(load_dense_array(model_.record(key).dtype, model_.read(key)), dtype);
     }
-    MlxRmsNorm norm(const std::string& name, float eps) const {
-        return MlxRmsNorm(dense(name), eps);
-    }
-private:
+    MlxRmsNorm norm(const std::string& name, float eps) const { return MlxRmsNorm(dense(name), eps); }
+
+  private:
     std::string canonical(const std::string& name, bool required = true) const {
         try {
             return source_.canonical_tensor_name(prefix_ + name);
         } catch (const std::invalid_argument&) {
-            if (required) throw;
+            if (required)
+                throw;
             return prefix_ + name;
         }
     }
@@ -45,4 +43,4 @@ private:
     std::string prefix_;
 };
 
-}  // namespace tyloi::metal
+} // namespace tyloi::metal

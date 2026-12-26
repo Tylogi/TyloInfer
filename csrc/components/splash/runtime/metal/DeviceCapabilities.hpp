@@ -35,8 +35,7 @@ struct DeviceCapabilities {
 
     [[nodiscard]] bool meetsMinimumMacos() const noexcept {
         return macosMajor > kMinimumMacosMajor ||
-               (macosMajor == kMinimumMacosMajor &&
-                macosMinor >= kMinimumMacosMinor);
+               (macosMajor == kMinimumMacosMajor && macosMinor >= kMinimumMacosMinor);
     }
     // "major.minor.patch" of the running macOS for status and messages.
     [[nodiscard]] std::string macosVersion() const;

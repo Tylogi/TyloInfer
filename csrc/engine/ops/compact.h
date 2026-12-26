@@ -9,7 +9,7 @@ namespace tyloi::ops {
 
 /** Execute conditional compact top-k sampling within captured decode windows. */
 class Compact {
-public:
+  public:
     /** Allocate control storage in the active backend scope. */
     Compact();
     /** Retire control storage after all captured consumers have finished. */
@@ -22,7 +22,8 @@ public:
     void set(bool enabled, const char* role, std::int64_t rows);
     /** Select 64 compact candidates for each logits row under the published condition. */
     Tensor forward(const Tensor& logits) const;
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

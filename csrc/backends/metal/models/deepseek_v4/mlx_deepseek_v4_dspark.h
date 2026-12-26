@@ -22,13 +22,9 @@ namespace tyloi::metal {
 // K/V: every stage owns one physical sliding-window ring containing target
 // model hidden states that survived verification.
 class MlxDeepseekV4DSparkState {
-public:
-    static MlxDeepseekV4DSparkState allocate(
-        int stages,
-        int batch,
-        int window,
-        int head_dim,
-        mlx::core::Dtype dtype = mlx::core::float16);
+  public:
+    static MlxDeepseekV4DSparkState allocate(int stages, int batch, int window, int head_dim,
+                                             mlx::core::Dtype dtype = mlx::core::float16);
 
     int position() const noexcept { return position_; }
     int batch() const noexcept;
@@ -40,10 +36,8 @@ public:
     MlxDeepseekV4DSparkState snapshot() const;
     void restore_snapshot(MlxDeepseekV4DSparkState snapshot);
 
-private:
-    MlxDeepseekV4DSparkState(
-        std::vector<mlx::core::array> rings,
-        int position);
+  private:
+    MlxDeepseekV4DSparkState(std::vector<mlx::core::array> rings, int position);
 
     std::vector<mlx::core::array> rings_;
     int position_ = 0;
@@ -99,86 +93,56 @@ struct MlxDeepseekV4DSparkDraft {
 // the dense Qwen MTP module: each stage is a complete DeepSeek HC + attention
 // + routed/shared MoE block, and all stages share the target embedding/head.
 class MlxDeepseekV4DSpark {
-public:
-    static std::optional<MlxDeepseekV4DSpark> load_if_present(
-        const MfqContainer& model,
-        const DeepseekV4Config& config,
-        const MlxEmbedding& embedding,
-        const MlxLinear& output,
-        int max_context,
-        std::shared_ptr<MlxMfeOffloadCache> expert_offload =
-            nullptr,
-        std::size_t expert_layer_base = 0,
-        std::shared_ptr<MlxMoeSsdExpertCache> ssd_expert_cache =
-            nullptr,
-        std::shared_ptr<MlxTqExpertCache> tq_expert_cache = nullptr);
+  public:
+    static std::optional<MlxDeepseekV4DSpark>
+    load_if_present(const MfqContainer& model, const DeepseekV4Config& config, const MlxEmbedding& embedding,
+                    const MlxLinear& output, int max_context,
+                    std::shared_ptr<MlxMfeOffloadCache> expert_offload = nullptr, std::size_t expert_layer_base = 0,
+                    std::shared_ptr<MlxMoeSsdExpertCache> ssd_expert_cache = nullptr,
+                    std::shared_ptr<MlxTqExpertCache> tq_expert_cache = nullptr);
 
-    MlxDeepseekV4DSpark(
-        DeepseekV4Config config,
-        MlxEmbedding embedding,
-        MlxLinear output,
-        MlxLinear main_projection,
-        mlx::core::array main_norm,
-        std::vector<MlxDeepseekV4DSparkStageComponents> stages,
-        MlxDeepseekV4DSparkHeadComponents head,
-        int max_context,
-        std::pair<mlx::core::array, mlx::core::array> rope,
-        std::shared_ptr<MlxMoeSsdExpertCache> ssd_expert_cache = nullptr,
-        std::size_t expert_layer_base = 0);
+    MlxDeepseekV4DSpark(DeepseekV4Config config, MlxEmbedding embedding, MlxLinear output, MlxLinear main_projection,
+                        mlx::core::array main_norm, std::vector<MlxDeepseekV4DSparkStageComponents> stages,
+                        MlxDeepseekV4DSparkHeadComponents head, int max_context,
+                        std::pair<mlx::core::array, mlx::core::array> rope,
+                        std::shared_ptr<MlxMoeSsdExpertCache> ssd_expert_cache = nullptr,
+                        std::size_t expert_layer_base = 0);
 
-    MlxDeepseekV4DSparkState make_state(
-        int batch = 1,
-        mlx::core::Dtype dtype = mlx::core::float16) const;
+    MlxDeepseekV4DSparkState make_state(int batch = 1, mlx::core::Dtype dtype = mlx::core::float16) const;
 
     // Append concatenated target taps [B,T,target_layers*hidden] at the exact
     // next committed position.  This performs main_proj/main_norm once and
     // writes every stage's main K/V ring.
-    void append_context(
-        const mlx::core::array& main_hidden,
-        MlxDeepseekV4DSparkState& state,
-        int start_position) const;
+    void append_context(const mlx::core::array& main_hidden, MlxDeepseekV4DSparkState& state, int start_position) const;
 
     // Produce 1..dspark_block_size tokens from anchor_ids [B,1]. Draft block
     // attention is non-causal by checkpoint design; Markov bias is applied
     // left-to-right and the backend-wide selector owns sampling policy.
-    MlxDeepseekV4DSparkDraft draft(
-        const mlx::core::array& anchor_ids,
-        MlxDeepseekV4DSparkState& state,
-        const MlxMtpTokenSelector& select_token,
-        int width = 0) const;
+    MlxDeepseekV4DSparkDraft draft(const mlx::core::array& anchor_ids, MlxDeepseekV4DSparkState& state,
+                                   const MlxMtpTokenSelector& select_token, int width = 0) const;
 
     // Production generation consumes proposals through select_token. Avoid
     // retaining diagnostic logits/confidence graphs on that path.
-    void propose(
-        const mlx::core::array& anchor_ids,
-        MlxDeepseekV4DSparkState& state,
-        const MlxMtpTokenSelector& select_token,
-        int width = 0) const;
+    void propose(const mlx::core::array& anchor_ids, MlxDeepseekV4DSparkState& state,
+                 const MlxMtpTokenSelector& select_token, int width = 0) const;
 
     // Test/reference convenience; production generation uses draft() so it
     // shares the runtime sampler with every other MTP implementation.
-    MlxDeepseekV4DSparkDraft draft_greedy(
-        const mlx::core::array& anchor_ids,
-        MlxDeepseekV4DSparkState& state,
-        int width = 0) const;
+    MlxDeepseekV4DSparkDraft draft_greedy(const mlx::core::array& anchor_ids, MlxDeepseekV4DSparkState& state,
+                                          int width = 0) const;
 
     int block_size() const noexcept;
     MlxMtpPredictorDescriptor mtp_descriptor() const noexcept {
         return MlxMtpPredictorDescriptor::dspark_block(block_size());
     }
     std::size_t stage_count() const noexcept;
-    int context_position(
-        const MlxDeepseekV4DSparkState& state) const noexcept {
-        return state.position();
-    }
+    int context_position(const MlxDeepseekV4DSparkState& state) const noexcept { return state.position(); }
 
-private:
-    std::optional<MlxDeepseekV4DSparkDraft> draft_impl(
-        const mlx::core::array& anchor_ids,
-        MlxDeepseekV4DSparkState& state,
-        const MlxMtpTokenSelector& select_token,
-        int width,
-        bool collect_diagnostics) const;
+  private:
+    std::optional<MlxDeepseekV4DSparkDraft> draft_impl(const mlx::core::array& anchor_ids,
+                                                       MlxDeepseekV4DSparkState& state,
+                                                       const MlxMtpTokenSelector& select_token, int width,
+                                                       bool collect_diagnostics) const;
 
     struct Impl;
     std::shared_ptr<Impl> impl_;
