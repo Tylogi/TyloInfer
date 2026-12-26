@@ -323,7 +323,8 @@ bool try_compact_routed_project_async(CompactFormat format,const uint64_t* addre
     const auto dispatch=[&]<int Bits,int Steps>() {
         const auto token=[&]<int Tile>() {
             const auto pair=[&]<bool Paired>() {
-                const auto lookup=[&]<bool Shared,bool Full>() ->bool {
+                // Deduce the return type so Clang sees nvcc's kernel stub specialization before instantiation.
+                const auto lookup=[&]<bool Shared,bool Full>() {
                     const auto function=project_compact_routed_async<Bits,Steps,Tile,Paired,Shared,true,Full>;
                     cudaFuncAttributes attributes{};check(cudaFuncGetAttributes(&attributes,function));
                     if(attributes.maxThreadsPerBlock<256 || uint64_t(columns/32)>uint64_t(std::max(regular_limit,optin_limit))/(Tile*sizeof(Q8)))return false;

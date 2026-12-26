@@ -1,4 +1,22 @@
 cmake_minimum_required(VERSION 3.26)
+
+# Keep direct Ninja/Makefile builds consistent with make, respecting toolchains and CC/CXX.
+if(NOT CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMAKE_TOOLCHAIN_FILE}
+   AND CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+    if(CMAKE_HOST_WIN32)
+        set(_cc clang-cl)
+        set(_cxx clang-cl)
+    else()
+        set(_cc clang)
+        set(_cxx clang++)
+    endif()
+    if(NOT DEFINED ENV{CC})
+        set(CMAKE_C_COMPILER "${_cc}" CACHE STRING "C compiler")
+    endif()
+    if(NOT DEFINED ENV{CXX})
+        set(CMAKE_CXX_COMPILER "${_cxx}" CACHE STRING "C++ compiler")
+    endif()
+endif()
 project(mfq_cpp_runtime LANGUAGES CXX)
 
 include(CTest)
@@ -27,6 +45,14 @@ option(
 )
 
 include(CheckLanguage)
+# The CUDA probe runs in a separate CMake process and caches its host compiler.
+if(NOT APPLE AND NOT WIN32)
+    if(CMAKE_CUDA_HOST_COMPILER)
+        set(ENV{CUDAHOSTCXX} "${CMAKE_CUDA_HOST_COMPILER}")
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT DEFINED ENV{CUDAHOSTCXX})
+        set(ENV{CUDAHOSTCXX} "${CMAKE_CXX_COMPILER}")
+    endif()
+endif()
 check_language(CUDA)
 if(NOT APPLE AND CMAKE_CUDA_COMPILER AND NOT TYLOINFER_BUILD_HIP_RUNTIME)
     set(_TYLOINFER_BUILD_CUDA_ENGINE_DEFAULT ON)
@@ -89,9 +115,19 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT TYLOINFER_BUILD_
     add_link_options(-Wl,--gc-sections)
 endif()
 
-# Common code is split by responsibility. JSON is defined first because the
-# canonical model graph and several public policy headers consume it.
-add_subdirectory(components/json)
+# Keep bundled libraries outside our warning policy and treat their headers as system headers.
+add_subdirectory(components/json SYSTEM)
+add_subdirectory(components/ggml SYSTEM)
+if(TYLOINFER_BUILD_TRANSPORT)
+    add_subdirectory(components/http SYSTEM)
+endif()
+
+if(MSVC)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/W4>)
+else()
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra>")
+endif()
+
 find_package(Threads REQUIRED)
 add_library(mfq-host-memory STATIC engine/memory/host.cpp engine/memory/pageable_storage_pool.cpp)
 target_link_libraries(mfq-host-memory PRIVATE Threads::Threads)
@@ -113,12 +149,7 @@ add_subdirectory(engine/weights/source)
 # Engine request/text headers include the tokenizer chat API even for
 # communication-free CUDA/CPU consumers. Keep that real dependency available
 # independently of the transport modules.
-add_subdirectory(components/ggml)
 add_subdirectory(components/tokenizer)
-
-if(TYLOINFER_BUILD_TRANSPORT)
-    add_subdirectory(components/http)
-endif()
 
 add_subdirectory(engine)
 add_subdirectory(engine/models)

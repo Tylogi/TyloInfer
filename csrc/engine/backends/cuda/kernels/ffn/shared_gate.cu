@@ -186,7 +186,8 @@ std::optional<::tyloi::DenseTensor> try_shared_gate_multiply_cuda(
     const auto launch=[&](auto* source,auto* expert) {
         using Input=std::remove_cv_t<std::remove_pointer_t<decltype(source)>>;
         using Expert=std::remove_cv_t<std::remove_pointer_t<decltype(expert)>>;
-        const auto invoke=[&]<int Threads,bool Staged,bool TiledOutput=false>() ->bool {
+        // Deduce the return type so Clang sees nvcc's kernel stub specialization before instantiation.
+        const auto invoke=[&]<int Threads,bool Staged,bool TiledOutput=false>() {
             const auto function=shared_gate_multiply_f32<Input,Expert,Threads,Staged,TiledOutput>;
             cudaFuncAttributes attributes{};
             TYLOINFER_NATIVE_CUDA_CHECK(cudaFuncGetAttributes(&attributes,function));

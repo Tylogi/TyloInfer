@@ -7,15 +7,27 @@ BUILD_TYPE ?= Release
 TARGET := tyloi-host
 
 ifeq ($(OS),Windows_NT)
+  DEFAULT_CC  := clang-cl
+  DEFAULT_CXX := clang-cl
   JOBS      ?= $(NUMBER_OF_PROCESSORS)
   RUNTIME   := $(BUILD_DIR)/$(TARGET).exe
 else
+  DEFAULT_CC  := clang
+  DEFAULT_CXX := clang++
   JOBS      ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
 ifeq ($(shell uname -s),Darwin)
   RUNTIME   := $(BUILD_DIR)/metal/$(TARGET)
 else
   RUNTIME   := $(BUILD_DIR)/$(TARGET)
 endif
+endif
+
+# GNU Make predefines CC and CXX, so ?= alone would keep cc and g++.
+ifneq ($(filter default undefined,$(origin CC)),)
+  CC := $(DEFAULT_CC)
+endif
+ifneq ($(filter default undefined,$(origin CXX)),)
+  CXX := $(DEFAULT_CXX)
 endif
 
 .PHONY: all help configure engine server ui dev build package serve test clean check lint format
@@ -31,6 +43,7 @@ help:
 	@echo "make serve agent                 start Agent Web on http://127.0.0.1:8092 (installs plugin once)"
 	@echo "make engine R=<target>           build one native target, e.g. a test binary"
 	@echo "make test engine                 build and run the native C++ tests (R=<target> for one)"
+	@echo "make configure                   use Clang (override CC/CXX, run make clean when switching)"
 	@echo "make check [ts|cpp]              typecheck and lint"
 	@echo "make lint [ts|cpp]               run ESLint"
 	@echo "make format [ts|cpp]             run Prettier (CHECK=1 to check without writing)"
@@ -41,7 +54,8 @@ help:
 	@echo "make clean                       remove $(BUILD_DIR)/"
 
 $(BUILD_DIR)/CMakeCache.txt: Makefile
-	cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE)
+	cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
+		-DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)"
 
 configure: $(BUILD_DIR)/CMakeCache.txt
 
