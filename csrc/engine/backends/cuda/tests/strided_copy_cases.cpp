@@ -8,6 +8,11 @@
 #include <cstdint>
 
 namespace tyloi::cuda::test::native_tensor {
+std::vector<float> host_values(const tyloi::DenseTensor& value) {
+    auto host = value.contiguous().to(tyloi::kCPU, tyloi::kFloat32);
+    return std::vector<float>(host.data_ptr<float>(), host.data_ptr<float>() + host.numel());
+}
+
 void check_strided_inner_copy() {
     using namespace tyloi;
     using namespace tyloi::cuda;

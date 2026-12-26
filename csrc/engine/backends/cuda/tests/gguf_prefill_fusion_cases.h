@@ -2,6 +2,7 @@
 
 #include "engine/tensor/tensor.h"
 #include "engine/weights/source/source.h"
+#include <stdexcept>
 
 namespace tyloi::cuda::test::gguf_mmq_schedule_contract {
 bool verify_mmq_schedule(int device_index);
@@ -24,7 +25,10 @@ class Executor;
 class StreamHandle;
 } // namespace tyloi::cuda
 namespace gguf_prefill {
-void require(bool p, const char* message);
+inline void require(bool p, const char* message) {
+    if (!p)
+        throw std::runtime_error(message);
+}
 void test_routed_ssd_policy();
 void test_prefill_uploads();
 void test_pinned_startup_priority();

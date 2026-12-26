@@ -1,5 +1,3 @@
-#include "weight_loader_cases.h"
-
 #include "capture_fixture.h"
 #include "execution_fixture.h"
 #include "memory_tensor_source.h"

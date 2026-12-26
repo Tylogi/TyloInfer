@@ -23,20 +23,6 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi::cuda::test::native_tensor {
-
-void require(bool condition, const char* message) {
-    if (!condition)
-        throw std::runtime_error(message);
-}
-
-std::vector<float> host_values(const tyloi::DenseTensor& value) {
-    auto host = value.contiguous().to(tyloi::kCPU, tyloi::kFloat32);
-    return std::vector<float>(host.data_ptr<float>(), host.data_ptr<float>() + host.numel());
-}
-
-} // namespace tyloi::cuda::test::native_tensor
-
 namespace {
 using tyloi::cuda::test::native_tensor::host_values;
 using tyloi::cuda::test::native_tensor::require;

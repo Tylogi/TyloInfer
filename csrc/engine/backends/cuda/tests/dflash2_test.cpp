@@ -2,21 +2,12 @@
 #include "engine/plugins/dflash2/bridge.h"
 #include "engine/plugins/loader.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/executor/graph/window.h"
 #include <array>
 #include <bit>
-#include <cmath>
-#include <climits>
-#include <cstring>
+#include <exception>
 #include <iostream>
-
-namespace dflash2_test {
-void require(bool condition, const char* message) {
-    if (!condition)
-        throw std::runtime_error(message);
-}
-
-} // namespace dflash2_test
+#include <stdexcept>
+#include <string>
 
 int main(int argc, char** argv) {
     using namespace dflash2_test;

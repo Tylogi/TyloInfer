@@ -2,13 +2,17 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <stdexcept>
 #include <vector>
 
 namespace tyloi {
 class DenseTensor;
 }
 namespace dflash2_test {
-void require(bool condition, const char* message);
+inline void require(bool condition, const char* message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
 tyloi::DenseTensor pattern(std::vector<std::int64_t> shape, float phase = 0);
 void check_weight_quantization();
 void check_dense_target_hidden();

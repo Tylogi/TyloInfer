@@ -2,6 +2,7 @@
 
 #include "engine/tensor/tensor.h"
 #include <functional>
+#include <stdexcept>
 
 namespace tyloi::cuda {
 class DecodeWindow;
@@ -10,7 +11,10 @@ class DecodeWindow;
 struct TestExecution;
 
 namespace tyloi::cuda::test::runtime_state {
-void check(bool ok, const char* message);
+inline void check(bool ok, const char* message) {
+    if (!ok)
+        throw std::runtime_error(message);
+}
 void capture_window(DecodeWindow& window, const std::function<void()>& body);
 void check_captured_cat();
 void check_attention_logical_prefix();

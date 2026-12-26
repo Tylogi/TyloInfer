@@ -448,7 +448,6 @@ if(BUILD_TESTING)
         tests/gguf_rotation_cases.cpp
         tests/gguf_routed_projection_contract_cases.cpp
         tests/gguf_routed_reduce_cases.cpp
-        tests/gguf_row_correction_cases.cpp
         tests/gguf_runtime_contract_fixture_cases.cpp
         tests/gguf_shared_projection_contract_cases.cpp
         tests/gguf_small_window_rms_cases.cpp
@@ -549,7 +548,6 @@ if(BUILD_TESTING)
         tests/tq_weight_rebinding_cases.cpp
         tests/transfer_copy_cases.cpp
         tests/transfer_primitives_contract_cases.cpp
-        tests/weight_loader_cases.cpp
     )
     mfq_configure_cuda_engine_target(mfq-cuda-test-cases)
     target_link_libraries(mfq-cuda-test-cases PRIVATE mfq-cuda-engine)
@@ -1177,21 +1175,19 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
-    add_executable(mfq-cuda-weight-loader-test
-        ${TYLOINFER_CUDA_ROOT}/tests/weight_loader_test.cpp
+    mfq_add_cuda_test(mfq-cuda-weight-loader-test
+        ${TYLOINFER_CUDA_ROOT}/tests/weight_loader_test.cpp mfq-cuda-test-cases mfq-cuda-engine mfq-engine)
+    target_sources(mfq-cuda-weight-loader-test PRIVATE
         ${TYLOINFER_CUDA_ROOT}/tests/native_expert_source_test.cpp
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_row_correction_test.cpp)
-    mfq_configure_cuda_engine_target(mfq-cuda-weight-loader-test)
     target_compile_definitions(mfq-cuda-weight-loader-test PRIVATE
         TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
-    target_link_libraries(mfq-cuda-weight-loader-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
     if(MSVC)
         target_compile_options(mfq-cuda-weight-loader-test PRIVATE /EHsc)
     endif()
-    add_test(NAME mfq-cuda-weight-loader-test COMMAND mfq-cuda-weight-loader-test)
     add_test(NAME tyloinfer-cuda-gguf-row-correction-test
         COMMAND mfq-cuda-weight-loader-test --row-correction-check)
-    set_tests_properties(mfq-cuda-weight-loader-test tyloinfer-cuda-gguf-row-correction-test
+    set_tests_properties(tyloinfer-cuda-gguf-row-correction-test
         PROPERTIES SKIP_RETURN_CODE 77)
     # This fixture contains only host calls to public CUDA operators and models.
     set_source_files_properties(${TYLOINFER_CUDA_ROOT}/tests/mfq_flash_next_test.cu

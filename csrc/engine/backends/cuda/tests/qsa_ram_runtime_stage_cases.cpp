@@ -1,6 +1,5 @@
 #include "qsa_ram_runtime_cases.h"
 #include "qsa_capture_fixture.h"
-#include "qsa_ram_runtime_budget.h"
 #include "tests/qsa_reader_fixture.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
@@ -8,11 +7,8 @@
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/state/kv/qsa/session.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/executor/kv/memory.h"
-#include "engine/state/kv/qsa/ram_policy.h"
 #include "engine/tensor/encoding/qsa/tq_cpu.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/native/resident_allocations.h"
 #include <algorithm>
 #include <array>
 #include <cmath>

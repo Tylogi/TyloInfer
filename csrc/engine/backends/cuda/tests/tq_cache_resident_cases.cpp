@@ -18,10 +18,8 @@
 #include "engine/weights/cache/routed_images.h"
 #include "engine/weights/moe/ggml_bank.h"
 #include "engine/weights/moe/prepare/projection.h"
-#include "gguf_cpu_expert_contract_cases.h"
 #include "gguf_storage_fixture.h"
 #include "routed_graph_route_dtype_cases.h"
-#include "routed_loader_integration_cases.h"
 
 #include <algorithm>
 #include <array>

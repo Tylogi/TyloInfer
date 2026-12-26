@@ -17,8 +17,8 @@
 #include <climits>
 #include <cstring>
 #include <cmath>
+#include <exception>
 #include <iostream>
-#include <stdexcept>
 #include <string_view>
 
 using tyloi::DenseTensor;
@@ -29,14 +29,6 @@ using tyloi::cuda::gguf::gguf_prefill_product;
 using tyloi::cuda::gguf::gguf_rms_gated_product;
 using tyloi::cuda::gguf::GgufPrefillInputScope;
 using tyloi::cuda::gguf::GgufPrefillProduct;
-
-namespace gguf_prefill {
-void require(bool p, const char* message) {
-    if (!p)
-        throw std::runtime_error(message);
-}
-
-} // namespace gguf_prefill
 
 int main(int argc, char** argv) try {
     using namespace gguf_prefill;

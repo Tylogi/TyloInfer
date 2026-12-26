@@ -1,22 +1,10 @@
 #include "runtime_state_cases.h"
 #include "execution_fixture.h"
-#include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/resident_allocations.h"
 
-#include <cmath>
-#include <cstring>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
-
-using namespace tyloi;
-using namespace tyloi::cuda;
-
-void tyloi::cuda::test::runtime_state::check(bool ok, const char* message) {
-    if (!ok)
-        throw std::runtime_error(message);
-}
 
 int main(int argc, char** argv) try {
     int devices = 0;
