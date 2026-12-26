@@ -124,6 +124,9 @@ CPP_LINT_EXCLUDE := third_party/|components/(json|http|ggml)/|components/tokeniz
 CPP_LINT_FILTER := ^$(if $(R),(?=.*(?:$(value R)))).*/csrc/(?!$(CPP_LINT_EXCLUDE))
 CPP_FORMAT_PATTERNS := $(addprefix csrc/%.,c h hpp cc cpp cu cuh m mm)
 CPP_FORMAT_FILES := $(or $(FILES),$(subst %,*,$(CPP_FORMAT_PATTERNS)))
+CPP_FORMAT_EXCLUDES := ':(exclude,glob)csrc/third_party/**' ':(exclude,glob)csrc/components/json/**' \
+	':(exclude,glob)csrc/components/http/**' ':(exclude,glob)csrc/components/ggml/**' \
+	':(exclude,glob)csrc/components/tokenizer/src/unicode-data.cpp'
 
 check lint: $(if $(filter ts,$(QUALITY_PARTS)),app/node_modules/.modules.yaml) $(if $(filter cpp,$(QUALITY_PARTS)),configure)
 ifneq ($(filter ts,$(QUALITY_PARTS)),)
@@ -150,10 +153,10 @@ else
 format:
 	@command -v "$(CLANG_FORMAT)" >/dev/null || { echo "Missing $(CLANG_FORMAT) on PATH" >&2; exit 1; }
 	$(if $(filter-out $(CPP_FORMAT_PATTERNS),$(FILES)),$(error FILES must name C/C++ sources under csrc/))
-	git ls-files -z -- $(foreach path,$(CPP_FORMAT_FILES),'$(path)') \
-		':(exclude,glob)csrc/third_party/**' ':(exclude,glob)csrc/components/json/**' \
-		':(exclude,glob)csrc/components/http/**' ':(exclude,glob)csrc/components/ggml/**' \
-		':(exclude,glob)csrc/components/tokenizer/src/unicode-data.cpp' | \
+	@set -e; \
+	matched=$$(git ls-files -- $(foreach path,$(CPP_FORMAT_FILES),'$(path)') $(CPP_FORMAT_EXCLUDES)); \
+	if [ -z "$$matched" ]; then echo "No tracked first-party C++ files matched" >&2; exit 1; fi; \
+	git ls-files -z -- $(foreach path,$(CPP_FORMAT_FILES),'$(path)') $(CPP_FORMAT_EXCLUDES) | \
 		xargs -0 -n 100 -P $(JOBS) $(CLANG_FORMAT) --style=file:csrc/.clang-format \
 			$(if $(filter 1 true,$(CHECK)),--dry-run --Werror,-i)
 endif
