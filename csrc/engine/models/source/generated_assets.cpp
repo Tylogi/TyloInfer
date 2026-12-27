@@ -1,7 +1,7 @@
 #include "engine/models/source/generated_assets.h"
 
-#include "components/tokenizer/src/unicode.h"
-#include "nlohmann/json.hpp"
+#include "engine/requests/text/src/unicode.h"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>

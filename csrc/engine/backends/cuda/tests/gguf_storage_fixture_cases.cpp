@@ -1,7 +1,7 @@
 #include "gguf_storage_fixture.h"
 
 #include <functional>
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"

@@ -1,7 +1,7 @@
 #include "hf.h"
 
 #include "safetensors.h"
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 
 #include <algorithm>
 #include <array>

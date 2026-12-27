@@ -1,6 +1,6 @@
 #pragma once
 
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 
 #include <cstdint>
 

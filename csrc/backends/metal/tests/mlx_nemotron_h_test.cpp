@@ -9,7 +9,7 @@
 #include "mfq_container.h"
 #include "nemotron_h_model.h"
 
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>

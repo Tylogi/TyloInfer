@@ -3,7 +3,7 @@
 #include "tq_capability.h"
 #include "../../dependent_launch.cuh"
 #define GGML_COMMON_DECL_CUDA
-#include "components/ggml/src/ggml-common.h"
+#include "engine/tensor/encoding/ggml/src/ggml-common.h"
 #include "../../projection/gguf/quantize.cuh"
 #include "../../warp_sums.cuh"
 #include "../../block_hadamard.cuh"

@@ -1,5 +1,5 @@
 #pragma once
-#include "ggml-cuda/common.cuh"
+#include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "../quantize.cuh"
 #include "../../../kernel_dispatch_trace.h"
 #include "../../../dependent_launch.cuh"

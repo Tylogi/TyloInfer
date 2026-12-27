@@ -134,7 +134,8 @@ function compare(diagnostics: Diagnostic[], previous: Baseline, filtered: boolea
 }
 
 function main() {
-  const args = process.argv.slice(2);
+  // pnpm forwards the separator between the script and its options.
+  const args = process.argv.slice(2).filter((arg) => arg !== '--');
   // Accept both --write-baseline <path> and --baseline <path> --write-baseline.
   const write = args.indexOf('--write-baseline');
   if (write >= 0 && args[write + 1] && !args[write + 1]!.startsWith('-')) {

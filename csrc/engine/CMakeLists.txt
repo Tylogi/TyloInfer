@@ -117,7 +117,7 @@ if(TYLOINFER_BUILD_CUDA_ENGINE)
         ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor
         ${PROJECT_SOURCE_DIR}/engine/backends/cuda/kernels)
     target_link_libraries(mfq-engine PRIVATE
-        CUDA::cudart CUDA::cublas mfq-cuda-core mfq-ggml-internal-headers)
+        CUDA::cudart CUDA::cublas mfq-cuda-core mfq-ggml-device-headers)
 endif()
 if(TYLOINFER_BUILD_METAL_RUNTIME)
     target_link_libraries(mfq-engine PRIVATE mfq-metal-ops)
@@ -127,20 +127,17 @@ target_include_directories(mfq-engine
     PUBLIC
         ${PROJECT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}
-        ${PROJECT_SOURCE_DIR}/components/tokenizer/include
-        ${PROJECT_SOURCE_DIR}/components/tokenizer/chat
     PRIVATE
-        ${PROJECT_SOURCE_DIR}/components/tokenizer
-        ${PROJECT_SOURCE_DIR}/components/tokenizer/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/requests/text
+        ${CMAKE_CURRENT_SOURCE_DIR}/requests/text/src
 )
 target_compile_features(mfq-engine PUBLIC cxx_std_20)
-target_link_libraries(mfq-engine PRIVATE mfq-host-memory Threads::Threads mfq-plugin-loader)
+target_link_libraries(mfq-engine PRIVATE mfq-host-memory Threads::Threads mfq-plugin-loader mfq::json)
 target_link_libraries(mfq-engine PUBLIC
     mfq-tensor
     mfq-model-source
     mfq-model-graph
     mfq-formats
-    mfq-json
     mfq-prefix-blocks
     mfq-qsa-kv-store
     mfq-cpu-ops

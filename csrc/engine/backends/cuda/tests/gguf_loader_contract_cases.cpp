@@ -1,7 +1,7 @@
 #include "gguf_projection_cases.h"
 #include "execution_fixture.h"
 #include "memory_tensor_source.h"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/ops/ops.h"

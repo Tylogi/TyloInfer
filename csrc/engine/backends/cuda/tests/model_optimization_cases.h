@@ -3,7 +3,7 @@
 #include "engine/models/source/model.h"
 #include "engine/models/qwen4/factory.h"
 #include "engine/models/qwen4_exp/factory.h"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <cuda_runtime_api.h>
 #include <optional>
 #include <string>

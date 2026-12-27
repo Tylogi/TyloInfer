@@ -10,7 +10,7 @@
 
 #include "chat/common.h"
 #include "json-schema-to-grammar.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <limits>

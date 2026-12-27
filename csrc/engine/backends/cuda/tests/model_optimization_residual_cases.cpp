@@ -8,7 +8,7 @@
 #include "engine/backends/cuda/kernels/projection/gguf/residual/residual.h"
 #include "engine/backends/cuda/kernels/projection/gguf/residual/residual_prepare.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 
 #include <cmath>
 #include <algorithm>

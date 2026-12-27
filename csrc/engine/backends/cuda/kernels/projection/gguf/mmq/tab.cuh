@@ -42,7 +42,7 @@
 // SOFTWARE.
 #pragma once
 
-#include "components/ggml/src/ggml-cuda/mmq.cuh"
+#include "engine/backends/cuda/kernels/ggml/mmq.cuh"
 #include "tab.h"
 
 #include <type_traits>

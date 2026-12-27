@@ -1,6 +1,6 @@
 #include "hf_safetensors_store.h"
 
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>

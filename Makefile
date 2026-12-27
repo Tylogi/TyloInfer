@@ -121,13 +121,13 @@ endif
 
 CPP_COMMANDS := $(wildcard $(BUILD_DIR)/compile_commands.json)
 # run-clang-tidy ORs separate regexes. Keep R inside the first-party filter.
-CPP_LINT_EXCLUDE := components/(json|http|ggml)/|components/tokenizer/src/unicode-data\.cpp$$|.*\.cu$$
+CPP_LINT_EXCLUDE := engine/tensor/encoding/ggml/|engine/backends/cuda/kernels/ggml/|engine/requests/text/src/unicode-data\.cpp$$|.*\.cu$$
 CPP_LINT_FILTER := ^$(if $(R),(?=.*(?:$(value R)))).*/csrc/(?!$(CPP_LINT_EXCLUDE))
 CPP_FORMAT_PATTERNS := $(addprefix csrc/%.,c h hpp cc cpp cu cuh m mm)
 CPP_FORMAT_FILES := $(or $(FILES),$(subst %,*,$(CPP_FORMAT_PATTERNS)))
-CPP_FORMAT_EXCLUDES := ':(exclude,glob)csrc/components/json/**' \
-	':(exclude,glob)csrc/components/http/**' ':(exclude,glob)csrc/components/ggml/**' \
-	':(exclude,glob)csrc/components/tokenizer/src/unicode-data.cpp'
+CPP_FORMAT_EXCLUDES := ':(exclude,glob)csrc/engine/tensor/encoding/ggml/**' \
+	':(exclude,glob)csrc/engine/backends/cuda/kernels/ggml/**' \
+	':(exclude,glob)csrc/engine/requests/text/src/unicode-data.cpp'
 
 check lint: $(if $(filter ts,$(QUALITY_PARTS)),node_modules/.modules.yaml)
 ifneq ($(filter ts,$(QUALITY_PARTS)),)

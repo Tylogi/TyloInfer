@@ -1,9 +1,9 @@
 #include "gguf_model_source_cases.h"
 #include "engine/models/source/gguf_source.h"
 #include "engine/models/source/model_config.h"
-#include "components/ggml/include/ggml.h"
-#include "components/ggml/include/gguf.h"
-#include "components/json/nlohmann/json.hpp"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/gguf.h"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstring>

@@ -6,7 +6,7 @@
 #include "mlx_detached_copy.h"
 #include "mlx_staged_attention.h"
 #include "mlx_tensor.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 #include "tyloinfer/gguf_model_source.h"
 #include "tyloinfer/loop_layer_plan.h"
 

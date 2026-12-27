@@ -1,8 +1,8 @@
-#include "components/ggml/include/gguf.h"
+#include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/models/source/gguf_source.h"
 #include "engine/weights/source/row_residual.h"
 #include "row_residual_fixture.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 #include <cstring>
 #include <iostream>
 

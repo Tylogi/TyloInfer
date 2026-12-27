@@ -1,7 +1,7 @@
 #include "gguf.h"
 #include "engine/models/common/loop.h"
 
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>

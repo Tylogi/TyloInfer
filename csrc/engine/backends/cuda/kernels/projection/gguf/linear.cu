@@ -4,7 +4,7 @@
 #include "routes/stream_plan.cuh"
 #include "compact/compact.h"
 #include "engine/weights/encoding/gguf_quant.h"
-#include "ggml-cuda/common.cuh"
+#include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "decode.cuh"
 #include "dot/dot.cuh"
 #include "dot/q5_group32.cuh"

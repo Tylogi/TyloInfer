@@ -1,7 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 namespace tyloi::cpu::gguf::simd {
 // Four bit planes of two 64-value weight blocks share 128 activation bytes.
 // The original Q8_0 packet precedes these temporary, per-token CPU views.

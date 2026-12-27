@@ -2,7 +2,7 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/kernels/hadamard/transform.h"
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 #include <algorithm>
 #include <cmath>
 #include <climits>

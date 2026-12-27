@@ -4,16 +4,17 @@
 //
 // Reuses the repository GGUF reader (tyloi::gguf::Shard / Record), the row
 // decoder (tyloi::gguf::decode_row) and the AgentionAI Gyro C core
-// (components/agention-gyro). Output is the TQRES001 row-residual format.
+// (engine/tensor/encoding/gyro). Output is the TQRES001 row-residual format.
 
 #include <regex>
 #include <sstream>
 #include <random>
+#include "engine/tensor/encoding/gyro/format.h"
 #include "engine/weights/encoding/gguf/decode.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/prepare/gguf.h"
 #include "engine/weights/source/gguf.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -37,20 +38,6 @@
 #include <io.h>
 #else
 #include <unistd.h>
-#endif
-
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#endif
-extern "C" {
-#include "components/agention-gyro/fit_core.inc"
-const std::uint16_t tq_codebook_f16[2 * TQ_CB_SIZE] = {
-#include "components/agention-gyro/codebook_f16.inc"
-};
-}
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
 #endif
 
 namespace fs = std::filesystem;
@@ -347,7 +334,7 @@ std::optional<FittedRow> fit_row_values(const std::vector<float>& target, const 
     const auto* importance = padded_weights.empty() ? nullptr : padded_weights.data();
     const std::size_t bytes = tq_row_bytes(type, padded);
     std::vector<std::byte> packed(bytes);
-    if (fit_target_row(type, residual.data(), packed.data(), padded, importance) != bytes)
+    if (tq_fit_target_row(type, residual.data(), packed.data(), padded, importance) != bytes)
         throw std::runtime_error("Gyro residual encoding failed");
     std::vector<float> decoded(static_cast<std::size_t>(padded));
     if (tq_dequantize_row(type, packed.data(), decoded.data(), padded) != 0)

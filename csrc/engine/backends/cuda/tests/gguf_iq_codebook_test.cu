@@ -1,6 +1,6 @@
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/weights/encoding/gguf_quant.h"
-#include "ggml-cuda/common.cuh"
+#include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/dot/dot.cuh"
 #include <cstdio>

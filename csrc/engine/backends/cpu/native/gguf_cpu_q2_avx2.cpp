@@ -1,7 +1,7 @@
 #include "gguf_cpu.h"
 #include "gguf_cpu_simd.h"
 #include "gguf_cpu_q2.h"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <immintrin.h>
 #include <cstring>
 #include <stdexcept>

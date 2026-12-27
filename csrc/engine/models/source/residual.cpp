@@ -6,7 +6,7 @@
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/source/json.h"
 #include "engine/weights/source/row_residual.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <limits>
 #include <stdexcept>

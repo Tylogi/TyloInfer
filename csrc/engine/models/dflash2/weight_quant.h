@@ -1,5 +1,5 @@
 #pragma once
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include <algorithm>

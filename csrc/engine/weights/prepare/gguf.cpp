@@ -1,8 +1,8 @@
 #include "engine/weights/prepare/gguf.h"
 
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 #include "engine/weights/encoding/dense/blob.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>

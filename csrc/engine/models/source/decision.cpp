@@ -1,6 +1,6 @@
 #include "engine/models/source/decision.h"
 
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>

@@ -25,7 +25,7 @@ set(TYLOINFER_METAL_INCLUDE_DIRS
 
 set(TYLOINFER_MLX_ROOT "$ENV{TYLOINFER_MLX_ROOT}" CACHE PATH "Native MLX include/ and lib/ directory")
 if(NOT TYLOINFER_MLX_ROOT)
-    include("${CMAKE_CURRENT_LIST_DIR}/mlx.cmake")
+    tyloinfer_fetch_mlx()
 else()
     set(TYLOINFER_MLX_INCLUDE "${TYLOINFER_MLX_ROOT}/include")
     foreach(_TYLOINFER_MLX_REQUIRED
@@ -58,6 +58,7 @@ else()
         set_target_properties(mfq-jaccl PROPERTIES IMPORTED_LOCATION "${TYLOINFER_MLX_ROOT}/lib/libjaccl.dylib")
     endif()
 endif()
+add_library(mfq::mlx ALIAS mfq-mlx)
 set(TYLOINFER_MLX_METALLIB_DEFAULT "AUTO" CACHE STRING
     "Default mlx.metallib path embedded in the native Metal runtime; leave empty for relocatable packages")
 
@@ -271,7 +272,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${TYLOINFER_METAL_ROOT}/kernels/tq/tq_decode.h"
     "${TYLOINFER_METAL_ROOT}/kernels/tq/tq_matmul.h")
 configure_file(${TYLOINFER_METAL_ROOT}/kernels/tq/mfq_tq_embedded.h.in mfq_tq_embedded.h @ONLY)
-file(READ "${PROJECT_SOURCE_DIR}/components/ggml/src/ggml-common.h" TYLOINFER_GGUF_COMMON_SOURCE)
+file(READ "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src/ggml-common.h" TYLOINFER_GGUF_COMMON_SOURCE)
 function(tyloinfer_gguf_table type name count pattern output)
     set(_marker "GGML_TABLE_BEGIN(${type}, ${name}, ${count})")
     string(FIND "${TYLOINFER_GGUF_COMMON_SOURCE}" "${_marker}" _start)
@@ -315,12 +316,12 @@ foreach(_TYLOINFER_IQ4_HIGH RANGE 0 15)
         string(APPEND TYLOINFER_GGUF_IQ4_PAIR_SOURCE "half2(${_TYLOINFER_IQ4_A}, ${_TYLOINFER_IQ4_B}),\n")
     endforeach()
 endforeach()
-file(READ "${PROJECT_SOURCE_DIR}/components/agention-gyro/codebook_f16.inc" TYLOINFER_GYRO_CODEBOOK_SOURCE)
+file(READ "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/gyro/codebook_f16.inc" TYLOINFER_GYRO_CODEBOOK_SOURCE)
 file(READ "${TYLOINFER_METAL_ROOT}/kernels/gguf/gguf_decode.h" TYLOINFER_GGUF_DECODE_SOURCE)
 file(READ "${TYLOINFER_METAL_ROOT}/kernels/gguf/gguf_matmul.h" TYLOINFER_GGUF_MATMUL_SOURCE)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${PROJECT_SOURCE_DIR}/components/ggml/src/ggml-common.h"
-    "${PROJECT_SOURCE_DIR}/components/agention-gyro/codebook_f16.inc"
+    "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src/ggml-common.h"
+    "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/gyro/codebook_f16.inc"
     "${TYLOINFER_METAL_ROOT}/kernels/gguf/gguf_decode.h"
     "${TYLOINFER_METAL_ROOT}/kernels/gguf/gguf_matmul.h")
 configure_file(${TYLOINFER_METAL_ROOT}/kernels/gguf/gguf_embedded.h.in gguf_embedded.h @ONLY)
@@ -330,7 +331,7 @@ function(mfq_configure_metal target)
     target_include_directories(${target} PRIVATE
         ${TYLOINFER_METAL_INCLUDE_DIRS} ${CMAKE_CURRENT_BINARY_DIR})
     target_link_libraries(${target} PRIVATE
-        mfq-tensor mfq-weight-source mfq-quant-readers mfq-model-graph mfq-json
+        mfq-tensor mfq-weight-source mfq-quant-readers mfq-model-graph mfq::json
         mfq-mlx Threads::Threads)
     target_compile_features(${target} PRIVATE cxx_std_20)
     target_compile_definitions(${target} PRIVATE
@@ -437,15 +438,15 @@ set_target_properties(tyloinfer-metal-latent-bridge-test PROPERTIES BUILD_RPATH 
 add_test(NAME tyloinfer-metal-latent-bridge-test COMMAND tyloinfer-metal-latent-bridge-test)
 add_executable(tyloinfer-metal-qwen35-native-batch-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/qwen35_native_batch_test.cpp)
-target_link_libraries(tyloinfer-metal-qwen35-native-batch-test PRIVATE mfq-metal-engine mfq-mlx)
+target_link_libraries(tyloinfer-metal-qwen35-native-batch-test PRIVATE mfq-metal-engine mfq-mlx mfq::json)
 target_compile_features(tyloinfer-metal-qwen35-native-batch-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-qwen35-native-batch-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-qwen35-native-batch-test COMMAND tyloinfer-metal-qwen35-native-batch-test)
 add_executable(tyloinfer-metal-weight-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/weight_bridge_test.cpp)
-target_link_libraries(tyloinfer-metal-weight-bridge-test PRIVATE mfq-metal-engine mfq-mlx mfq-ggml)
+target_link_libraries(tyloinfer-metal-weight-bridge-test PRIVATE mfq-metal-engine mfq-mlx mfq-ggml mfq::json)
 target_include_directories(tyloinfer-metal-weight-bridge-test PRIVATE
-    "${PROJECT_SOURCE_DIR}/components/ggml/src" ${TYLOINFER_METAL_INCLUDE_DIRS})
+    "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src" ${TYLOINFER_METAL_INCLUDE_DIRS})
 target_compile_features(tyloinfer-metal-weight-bridge-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-weight-bridge-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-weight-bridge-test COMMAND tyloinfer-metal-weight-bridge-test)
@@ -457,7 +458,7 @@ set_target_properties(tyloinfer-metal-gdn-bridge-test PROPERTIES BUILD_RPATH "${
 add_test(NAME tyloinfer-metal-gdn-bridge-test COMMAND tyloinfer-metal-gdn-bridge-test)
 add_executable(tyloinfer-metal-dflash2-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/dflash2_bridge_test.cpp)
-target_link_libraries(tyloinfer-metal-dflash2-bridge-test PRIVATE mfq-metal-engine mfq-mlx)
+target_link_libraries(tyloinfer-metal-dflash2-bridge-test PRIVATE mfq-metal-engine mfq-mlx mfq::json)
 target_compile_features(tyloinfer-metal-dflash2-bridge-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-dflash2-bridge-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-dflash2-bridge-test COMMAND tyloinfer-metal-dflash2-bridge-test)
@@ -534,7 +535,7 @@ add_library(mfq-metal-runtime STATIC
 if(BUILD_TESTING)
 add_executable(tyloinfer-metal-affine-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_affine_test.cpp)
 add_executable(tyloinfer-metal-dflash2-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_dflash2_test.cpp)
-target_link_libraries(tyloinfer-metal-dflash2-test PRIVATE mfq-metal-engine)
+target_link_libraries(tyloinfer-metal-dflash2-test PRIVATE mfq-metal-engine mfq::json)
 target_compile_features(tyloinfer-metal-dflash2-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-dflash2-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-dflash2-test COMMAND tyloinfer-metal-dflash2-test)
@@ -552,7 +553,7 @@ add_test(NAME tyloinfer-metal-channel-fp8-test COMMAND tyloinfer-metal-channel-f
 add_executable(tyloinfer-metal-gguf-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_test.cpp)
 target_include_directories(tyloinfer-metal-gguf-test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ops/gguf/native")
 target_link_libraries(tyloinfer-metal-gguf-test PRIVATE mfq-metal-runtime mfq-ggml)
-target_include_directories(tyloinfer-metal-gguf-test PRIVATE "${PROJECT_SOURCE_DIR}/components/ggml/src")
+target_include_directories(tyloinfer-metal-gguf-test PRIVATE "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src")
 target_compile_features(tyloinfer-metal-gguf-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gguf-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-gguf-test COMMAND tyloinfer-metal-gguf-test)
@@ -592,8 +593,8 @@ add_test(NAME tyloinfer-metal-gguf-no-nax-test
     COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test>)
 add_executable(tyloinfer-metal-gguf-cache-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_expert_cache_test.cpp)
 add_executable(tyloinfer-metal-gguf-deepseek41-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_deepseek41_test.cpp)
-target_link_libraries(tyloinfer-metal-gguf-deepseek41-test PRIVATE mfq-metal-runtime mfq-ggml)
-target_include_directories(tyloinfer-metal-gguf-deepseek41-test PRIVATE "${PROJECT_SOURCE_DIR}/components/ggml/src")
+target_link_libraries(tyloinfer-metal-gguf-deepseek41-test PRIVATE mfq-metal-runtime mfq-ggml mfq::json)
+target_include_directories(tyloinfer-metal-gguf-deepseek41-test PRIVATE "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src")
 target_compile_features(tyloinfer-metal-gguf-deepseek41-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gguf-deepseek41-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-gguf-deepseek41-test COMMAND tyloinfer-metal-gguf-deepseek41-test)
@@ -606,7 +607,7 @@ set_target_properties(tyloinfer-metal-gguf-gyro-rotation-test PROPERTIES BUILD_R
 add_test(NAME tyloinfer-metal-gguf-gyro-rotation-test COMMAND tyloinfer-metal-gguf-gyro-rotation-test)
 add_executable(tyloinfer-metal-gguf-projection-moe-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_projection_moe_test.cpp)
 target_link_libraries(tyloinfer-metal-gguf-projection-moe-test PRIVATE mfq-metal-runtime mfq-ggml)
-target_include_directories(tyloinfer-metal-gguf-projection-moe-test PRIVATE "${PROJECT_SOURCE_DIR}/components/ggml/src")
+target_include_directories(tyloinfer-metal-gguf-projection-moe-test PRIVATE "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src")
 target_compile_features(tyloinfer-metal-gguf-projection-moe-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gguf-projection-moe-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-gguf-projection-moe-test COMMAND tyloinfer-metal-gguf-projection-moe-test)
@@ -626,15 +627,15 @@ add_test(NAME tyloinfer-metal-gguf-projection-moe-no-nax-test
     COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-projection-moe-test>)
 add_test(NAME tyloinfer-metal-gguf-gyro-rotation-no-nax-test
     COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-gyro-rotation-test>)
-target_link_libraries(tyloinfer-metal-gguf-cache-test PRIVATE mfq-metal-runtime mfq-ggml)
-target_include_directories(tyloinfer-metal-gguf-cache-test PRIVATE "${PROJECT_SOURCE_DIR}/components/ggml/src")
+target_link_libraries(tyloinfer-metal-gguf-cache-test PRIVATE mfq-metal-runtime mfq-ggml mfq::json)
+target_include_directories(tyloinfer-metal-gguf-cache-test PRIVATE "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src")
 target_compile_features(tyloinfer-metal-gguf-cache-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gguf-cache-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-gguf-cache-test COMMAND tyloinfer-metal-gguf-cache-test)
 add_test(NAME tyloinfer-metal-gguf-cache-no-nax-test
     COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-cache-test>)
 add_executable(tyloinfer-metal-affine-cache-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_affine_expert_cache_test.cpp)
-target_link_libraries(tyloinfer-metal-affine-cache-test PRIVATE mfq-metal-runtime)
+target_link_libraries(tyloinfer-metal-affine-cache-test PRIVATE mfq-metal-runtime mfq::json)
 target_compile_features(tyloinfer-metal-affine-cache-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-affine-cache-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-affine-cache-test COMMAND tyloinfer-metal-affine-cache-test)
@@ -705,7 +706,7 @@ target_include_directories(tyloinfer-metal-gguf-ops PRIVATE
     "${TYLOINFER_METAL_ROOT}/ops/gguf/native"
     "${TYLOINFER_METAL_ROOT}/ops/gguf/native/metal"
     "${CMAKE_CURRENT_BINARY_DIR}/ops/gguf/native"
-    "${PROJECT_SOURCE_DIR}/components/splash/runtime")
+    "${PROJECT_SOURCE_DIR}/engine/backends/metal/ops/gguf/runtime")
 target_compile_options(tyloinfer-metal-gguf-ops PRIVATE
     -include "${CMAKE_CURRENT_BINARY_DIR}/ops/gguf/native/native_limits.h")
 tyloinfer_add_metal_format(tyloinfer-metal-mlx-ops
@@ -718,7 +719,7 @@ target_link_libraries(tyloinfer-metal-gguf-ops PRIVATE mfq-ggml)
 
 if(TYLOINFER_BUILD_LEGACY_METAL_TOOLS)
 add_executable(mfq-metal-tq-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_tq_test.cpp)
-target_link_libraries(mfq-metal-tq-test PRIVATE mfq-metal-runtime)
+target_link_libraries(mfq-metal-tq-test PRIVATE mfq-metal-runtime mfq::json)
 target_include_directories(mfq-metal-tq-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_features(mfq-metal-tq-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-tq-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
@@ -741,7 +742,7 @@ if(BUILD_TESTING)
     add_test(NAME tyloinfer-metal-tq-compact-reuse-test COMMAND mfq-metal-tq-test --compact-reuse)
 endif()
 add_executable(mfq-qsa-kv-offload-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/qsa_kv_offload_test.cpp ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_paged_session_codec.cpp)
-target_link_libraries(mfq-qsa-kv-offload-test PRIVATE mfq-metal-runtime)
+target_link_libraries(mfq-qsa-kv-offload-test PRIVATE mfq-metal-runtime mfq::json)
 target_compile_features(mfq-qsa-kv-offload-test PRIVATE cxx_std_20)
 add_test(NAME mfq-qsa-kv-offload-test COMMAND mfq-qsa-kv-offload-test)
 
@@ -750,7 +751,7 @@ endif()
 if(TARGET mfq-transport)
     include(${PROJECT_SOURCE_DIR}/host/targets.cmake)
     foreach(target IN LISTS TYLOI_CLI_COMPILE_TARGETS)
-        target_link_libraries(${target} PRIVATE mfq-metal-engine mfq-transport)
+        target_link_libraries(${target} PRIVATE mfq-metal-engine mfq-transport mfq::json)
         target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR})
         target_compile_definitions(${target} PRIVATE
             TYLOINFER_CLI_CUDA=0 TYLOINFER_CLI_METAL=1)
@@ -784,6 +785,7 @@ if(TARGET mfq-paged-prefix-cache)
     target_link_libraries(mfq-metal-paged-session-codec-test PRIVATE
         mfq-metal-runtime
         mfq-paged-prefix-cache
+        mfq::json
     )
     target_compile_features(
         mfq-metal-paged-session-codec-test PRIVATE cxx_std_20)
@@ -885,7 +887,7 @@ add_executable(tyloinfer-d1-native
 target_include_directories(tyloinfer-d1-native PRIVATE
     ${TYLOINFER_METAL_INCLUDE_DIRS}
     "${TYLOINFER_REPOSITORY_ROOT}/csrc"
-    "${PROJECT_SOURCE_DIR}/components/ggml/src"
+    "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src"
     "${TYLOINFER_METAL_ROOT}/ops/gguf"
 )
 target_link_libraries(tyloinfer-d1-native PRIVATE mfq-metal-engine mfq-mlx mfq-json)
@@ -968,7 +970,7 @@ add_executable(mfq-metal-qwen35-decode-overhead-profile
 )
 target_link_libraries(
     mfq-metal-qwen35-decode-overhead-profile PRIVATE
-    mfq-metal-runtime mfq-mlx
+    mfq-metal-runtime mfq-mlx mfq::json
 )
 target_include_directories(mfq-metal-qwen35-decode-overhead-profile PRIVATE ${TYLOINFER_METAL_INCLUDE_DIRS})
 target_compile_definitions(mfq-metal-qwen35-decode-overhead-profile PRIVATE
@@ -1021,7 +1023,7 @@ add_executable(mfq-metal-hf-safetensors-store-test
 target_include_directories(mfq-metal-hf-safetensors-store-test PRIVATE
     ${PROJECT_SOURCE_DIR}/backends/metal/storage
 )
-target_link_libraries(mfq-metal-hf-safetensors-store-test PRIVATE mfq-model-source)
+target_link_libraries(mfq-metal-hf-safetensors-store-test PRIVATE mfq-model-source mfq::json)
 target_compile_features(
     mfq-metal-hf-safetensors-store-test PRIVATE cxx_std_20)
 add_test(
@@ -1033,7 +1035,7 @@ add_executable(mfq-metal-quantized-row-store-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_quantized_row_store_test.cpp
 )
 target_link_libraries(mfq-metal-quantized-row-store-test PRIVATE
-    mfq-metal-runtime
+    mfq-metal-runtime mfq::json
 )
 target_compile_features(
     mfq-metal-quantized-row-store-test PRIVATE cxx_std_20)
@@ -1118,7 +1120,7 @@ add_test(
 
 
 add_executable(mfq-metal-mtp-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_mtp_test.cpp)
-target_link_libraries(mfq-metal-mtp-test PRIVATE mfq-metal-runtime)
+target_link_libraries(mfq-metal-mtp-test PRIVATE mfq-metal-runtime mfq::json)
 target_compile_features(mfq-metal-mtp-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-mtp-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
@@ -1231,7 +1233,7 @@ add_executable(mfq-metal-qwen4-config-test
 )
 
 target_link_libraries(mfq-metal-qwen4-config-test PRIVATE
-    mfq-metal-runtime
+    mfq-metal-runtime mfq::json
 )
 target_compile_features(
     mfq-metal-qwen4-config-test PRIVATE cxx_std_20)
@@ -1360,7 +1362,7 @@ add_executable(mfq-metal-qwen35-causal-lm-test
 )
 target_link_libraries(
     mfq-metal-qwen35-causal-lm-test PRIVATE
-    mfq-metal-runtime
+    mfq-metal-runtime mfq::json
 )
 target_compile_features(
     mfq-metal-qwen35-causal-lm-test PRIVATE cxx_std_20)
@@ -1378,7 +1380,7 @@ add_executable(mfq-metal-nemotron-test
 )
 target_link_libraries(
     mfq-metal-nemotron-test PRIVATE
-    mfq-metal-runtime
+    mfq-metal-runtime mfq::json
 )
 target_compile_features(
     mfq-metal-nemotron-test PRIVATE cxx_std_20)

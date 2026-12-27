@@ -11,7 +11,7 @@
 #include "engine/models/source/generated_assets.h"
 #include "engine/models/source/mlx_names.h"
 #include "engine/weights/prepare/hf.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>

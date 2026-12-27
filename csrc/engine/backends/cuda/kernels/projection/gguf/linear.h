@@ -1,6 +1,6 @@
 #pragma once
 
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 #include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 #include <cuda_runtime_api.h>
 #include <cstddef>

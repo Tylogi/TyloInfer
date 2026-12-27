@@ -1,5 +1,5 @@
 #include "engine/weights/encoding/mx/affine.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstring>

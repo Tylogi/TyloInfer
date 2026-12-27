@@ -1,7 +1,7 @@
 #include "linear.h"
 #include "prefill/scale.cuh"
 #include <unordered_map>
-#include "ggml-cuda/common.cuh"
+#include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "quantize.cuh"
 #include "head_gate.h"
 #include "../../kernel_dispatch_trace.h"

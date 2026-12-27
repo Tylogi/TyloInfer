@@ -1,8 +1,8 @@
 #include "engine/requests/hf_tokenizer.h"
 
-#include "components/ggml/include/gguf.h"
+#include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/requests/tokenizer.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <memory>

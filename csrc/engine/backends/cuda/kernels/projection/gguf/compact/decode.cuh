@@ -18,7 +18,7 @@ template <int Format> struct Layout {
 // Read-only global memory permits divergent lane indices without constant-
 // memory broadcast serialization. This is 8 KiB, not an expanded state table.
 static __device__ __align__(4) const std::uint16_t gyro_book[4096] = {
-#include "components/agention-gyro/codebook_f16.inc"
+#include "engine/tensor/encoding/gyro/codebook_f16.inc"
 };
 static __device__ __forceinline__ float scale_at(const std::uint8_t* at) {
     __half_raw value;

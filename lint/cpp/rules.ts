@@ -26,11 +26,15 @@ export function isSource(file: string): boolean {
 
 // Shared CMake target include directories for scans without a compilation database.
 export const includeRoots = [
-  'components/tokenizer/chat',
-  'components/tokenizer/include',
-  'transport/protocol',
-  'components/json',
   'engine/requests/text',
+  'engine/requests/text/chat',
+  'engine/requests/text/include',
+  'engine/requests/text/src',
+  'engine/tensor/encoding/ggml/include',
+  'engine/tensor/encoding/ggml/src',
+  'engine/backends/cuda/kernels/ggml',
+  'engine/backends/metal/ops/gguf/runtime',
+  'transport/protocol',
   'transport/include',
 ];
 
@@ -38,7 +42,7 @@ const modules = [
   /^engine\/requests\/(?:text|media)\//,
   /^engine\/backends\/[^/]+\//,
   /^transport\/protocol\//,
-  /^(?:engine|optimizations|components|backends)\/[^/]+\//,
+  /^(?:engine|optimizations|backends)\/[^/]+\//,
   /^[^/]+\//,
 ];
 
@@ -253,10 +257,7 @@ export const hygieneRules = {
     ['engine/tensor/tensor.h', 300],
   ]),
   constants: /^\s*(?:0x[0-9a-f]+|\d+)(?:\s*,\s*(?:0x[0-9a-f]+|\d+))*\s*,?\s*$/i,
-  controlledInc: [
-    'components/agention-gyro/codebook_f16.inc',
-    'engine/tensor/encoding/gyro/codebook_f16.inc',
-  ],
+  controlledInc: ['engine/tensor/encoding/gyro/codebook_f16.inc'],
   backendPattern: backend,
   cmakeRoot: 'cmake/',
   floating: /\$|\/refs\/heads\/|\/(?:main|master|HEAD)(?:[./]|$)/i,

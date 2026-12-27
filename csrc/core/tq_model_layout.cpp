@@ -1,6 +1,6 @@
 #include "tyloinfer/tq_model_layout.h"
 #include "tyloinfer/tq_rows.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 #include <cstring>
 
 namespace mfq::tq_source {

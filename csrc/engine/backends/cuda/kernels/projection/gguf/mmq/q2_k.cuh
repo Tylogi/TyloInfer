@@ -1,6 +1,6 @@
-// Q2_K tile math derived from llama.cpp MMQ (MIT; ../../../components/ggml/LICENSE).
+// Q2_K tile math derived from llama.cpp MMQ (MIT; LICENSES/llama.cpp-MIT.txt).
 #pragma once
-#include "components/ggml/src/ggml-cuda/mmq.cuh"
+#include "engine/backends/cuda/kernels/ggml/mmq.cuh"
 
 template <ggml_type type, int J, bool fallback>
 static __device__ __forceinline__ void native_q2_fold_load(const char* __restrict__ x, const char* x_gate,

@@ -2,7 +2,7 @@
 #include "engine/models/deepseek_v41/causal_lm.h"
 #include "engine/models/deepseek_v41/hash.h"
 
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <iostream>

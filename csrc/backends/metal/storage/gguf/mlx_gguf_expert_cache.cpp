@@ -14,7 +14,7 @@
 #include "engine/weights/source/source.h"
 #include "engine/weights/source/read.h"
 #include "engine/weights/memory.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>

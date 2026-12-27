@@ -2,7 +2,7 @@
 
 #include "engine/io/path.h"
 #include "engine/weights/source/json.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>

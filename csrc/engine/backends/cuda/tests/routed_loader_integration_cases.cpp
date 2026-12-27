@@ -1,7 +1,7 @@
 #include "routed_loader_integration_cases.h"
 #include "engine/weights/moe/residency/startup_profile.h"
 
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/context.h"

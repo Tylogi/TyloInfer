@@ -2,9 +2,9 @@
 #include "engine/requests/processor.h"
 #include "engine/requests/policy.h"
 #include "engine/models/source/decision.h"
-#include "components/ggml/include/gguf.h"
+#include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "mfq_text.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>

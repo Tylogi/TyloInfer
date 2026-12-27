@@ -11,7 +11,7 @@
 #include "mlx_transformer.h"
 #include "engine/backends/metal/native/profile.h"
 
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <mlx/allocator.h>
 #include <mlx/backend/metal/device.h>

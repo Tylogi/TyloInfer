@@ -133,7 +133,7 @@ target_include_directories(mfq-hip-native-kernels PRIVATE
 )
 target_link_libraries(mfq-hip-native-kernels
     PUBLIC mfq-hip-core
-    PRIVATE mfq-core mfq-ggml-internal-headers
+    PRIVATE mfq-core mfq-ggml-device-headers
 )
 # nvq_matmul's heavily templated tile kernels take ~25 minutes at -O3 for
 # gfx942 with negligible runtime difference on the memory-bound decode path;
@@ -167,7 +167,7 @@ function(mfq_configure_hip_backend_target target)
         mfq-core
         mfq-cpu-ops
         mfq-json
-        mfq-ggml-internal-headers
+        mfq-ggml-device-headers
     )
     target_compile_features(${target} PRIVATE cxx_std_20)
     target_compile_definitions(${target} PRIVATE __HIP_PLATFORM_AMD__=1)

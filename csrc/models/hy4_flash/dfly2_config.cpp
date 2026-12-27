@@ -1,6 +1,6 @@
 #include "models/hy4_flash/dfly2_config.h"
 
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 #include "tyloinfer/model_source.h"
 
 #include <limits>

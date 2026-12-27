@@ -2,7 +2,7 @@
 
 #include "engine/weights/encoding/quant/nint_blob.h"
 
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>

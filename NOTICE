@@ -96,9 +96,10 @@ Source: https://github.com/ml-explore/mlx
 
 llama.cpp / GGML
 ----------------
-TyloInfer's GGUF reader, tokenizer, grammar, chat-template/Jinja implementation, and
-CUDA MMA support in `csrc/components/ggml/` are adapted from
-ggml-org/llama.cpp,
+TyloInfer's GGUF reader and quantization codecs in
+`csrc/engine/tensor/encoding/ggml/`, tokenizer, grammar and chat templates in
+`csrc/engine/requests/text/`, and CUDA MMA support in
+`csrc/engine/backends/cuda/kernels/ggml/` are adapted from ggml-org/llama.cpp,
 based on commit 25a1d63f4346b472e508c6dbd9ab2ed1d81ace2e, with TyloInfer-specific
 modifications.
 
@@ -111,8 +112,8 @@ four-token quantized blocks, H4 transforms, and precision-history statistics.
 
 cpp-httplib
 -----------
-The HTTP/WebSocket implementation in `csrc/components/http/` is cpp-httplib
-version 0.48.0.
+The HTTP/WebSocket transport uses cpp-httplib version 0.48.0, fetched by
+`csrc/cmake/deps.cmake`.
 
 Copyright (c) 2017 yhirose
 License: MIT (`LICENSES/cpp-httplib-MIT.txt`)
@@ -120,8 +121,8 @@ Source: https://github.com/yhirose/cpp-httplib
 
 JSON for Modern C++
 -------------------
-The JSON implementation in `csrc/components/json/nlohmann/` is nlohmann/json
-version 3.12.0. Its amalgamated headers retain their embedded SPDX copyright
+TyloInfer uses nlohmann/json version 3.12.0, fetched by `csrc/cmake/deps.cmake`.
+Its amalgamated headers retain their embedded SPDX copyright
 notices for incorporated MIT-licensed portions.
 
 Copyright (c) 2013-2025 Niels Lohmann
@@ -167,14 +168,14 @@ Source: https://github.com/Niko1221/strata
 Splash
 ------
 The GPU operators, attention tile and KV geometry headers under
-`csrc/components/splash/runtime/` are carried from Splash 1.4.0
+`csrc/engine/backends/metal/ops/gguf/runtime/` are carried from Splash 1.4.0
 (revision 3135ab45b3da525a8a2dbb8a1aa72ce095dda8a9) and 1.5.0
 (revision cabbad2732b027540f5a141511544e0bb62224b7), and are included by
 TyloInfer's Metal GGUF ops. No Splash server or model runner is included.
 Splash's own third-party material (ggml format tables and decoders) keeps its
 MIT terms in its THIRD_PARTY_NOTICES.
-License: Apache License 2.0 (`csrc/components/splash/LICENSE`)
-Source: `csrc/components/splash/SOURCE`
+License: Apache License 2.0 (`csrc/engine/backends/metal/ops/gguf/LICENSE`)
+Source: `csrc/engine/backends/metal/ops/gguf/SOURCE`
 
 ExLlamaV3
 ---------
@@ -215,8 +216,8 @@ Source: https://github.com/lobehub/lobe-icons
 Gyro trellis reference search and codebook
 -----------------------------------------
 Copyright 2026 AgentionAI (Laurent Zuijdwijk).
-License: Apache License 2.0 (`csrc/components/agention-gyro/LICENSE`).
-See `csrc/components/agention-gyro/NOTICE`.
+License: Apache License 2.0 (`csrc/engine/tensor/encoding/gyro/LICENSE`).
+See `csrc/engine/tensor/encoding/gyro/NOTICE`.
 
 Splash
 ------

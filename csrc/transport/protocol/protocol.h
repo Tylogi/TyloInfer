@@ -6,7 +6,7 @@
 #include "engine/requests/request.h"
 #include "engine/requests/processor.h"
 #include "chat.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <chrono>

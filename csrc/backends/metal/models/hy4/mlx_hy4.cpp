@@ -6,7 +6,7 @@
 #include "mlx_hyper_connection.h"
 #include "mlx_sparse_attention.h"
 #include "mlx_weight_residency.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 #include "tyloinfer/host_parallel.h"
 
 #include <algorithm>

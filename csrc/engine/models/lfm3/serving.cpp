@@ -3,7 +3,7 @@
 
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "components/ggml/include/gguf.h"
+#include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/engine.h"
 #include "engine/requests/tokenizer.h"
 #include "engine/scheduler/request.h"

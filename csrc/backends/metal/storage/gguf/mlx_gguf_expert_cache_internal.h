@@ -2,7 +2,7 @@
 #include "mlx_gguf_expert_cache.h"
 #include "mlx_expert_segment_cache.h"
 #include "engine/weights/source/source.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
 #include <climits>

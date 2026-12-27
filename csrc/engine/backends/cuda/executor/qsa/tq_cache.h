@@ -3,7 +3,7 @@
 #include "engine/state/kv/qsa/adaptive_cache.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
 #include "engine/generation/prefill/budget.h"
-#include "nlohmann/json_fwd.hpp"
+#include <nlohmann/json_fwd.hpp>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>

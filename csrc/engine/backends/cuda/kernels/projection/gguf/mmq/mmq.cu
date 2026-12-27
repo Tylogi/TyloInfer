@@ -5,8 +5,8 @@
 #include "engine/backends/cuda/native/env.h"
 #include "tab.h"
 #include "common.cuh"
-#include "components/ggml/src/ggml-cuda/mmq.cuh"
-#include "components/ggml/src/ggml-cuda/quantize.cuh"
+#include "engine/backends/cuda/kernels/ggml/mmq.cuh"
+#include "engine/backends/cuda/kernels/ggml/quantize.cuh"
 #include "engine/backends/cuda/native/context.h"
 #include <algorithm>
 #include <atomic>

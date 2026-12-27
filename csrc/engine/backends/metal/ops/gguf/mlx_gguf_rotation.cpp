@@ -5,7 +5,7 @@
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/source/source.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <cmath>
 #include <climits>

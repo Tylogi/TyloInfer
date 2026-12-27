@@ -1,7 +1,7 @@
 #include "model_config.h"
 
 #include "engine/models/source/model.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <cmath>
 #include <algorithm>

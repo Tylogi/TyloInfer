@@ -2,7 +2,7 @@
 #include "engine/io/path.h"
 #include "engine/weights/encoding/error.h"
 #include "engine/weights/encoding/tensor_dtype.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>

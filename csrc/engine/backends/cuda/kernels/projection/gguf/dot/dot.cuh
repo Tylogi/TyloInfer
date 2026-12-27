@@ -1,5 +1,5 @@
 #pragma once
-#include "ggml-cuda/vecdotq.cuh"
+#include "engine/backends/cuda/kernels/ggml/vecdotq.cuh"
 #include <type_traits>
 
 namespace tyloi::cuda::gguf {

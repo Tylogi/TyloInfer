@@ -1,5 +1,5 @@
 #include "engine/models/source/model_graph.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <iostream>
 #include <stdexcept>

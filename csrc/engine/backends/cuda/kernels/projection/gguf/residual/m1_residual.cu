@@ -1,6 +1,6 @@
 #include "m1_residual.h"
 #include "../linear.h"
-#include "ggml-cuda/common.cuh"
+#include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "../decode.cuh"
 #include "../dot/dot.cuh"
 #include "../quantize.cuh"

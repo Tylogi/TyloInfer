@@ -1,7 +1,7 @@
 # Protocol parsing and encoding shared by the public server and legacy transports.
 add_library(mfq-protocol STATIC ${PROJECT_SOURCE_DIR}/engine/requests/dsml.cpp protocol.cpp profile.cpp multimodal.cpp metrics.cpp timing.cpp decision.cpp)
 target_include_directories(mfq-protocol PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(mfq-protocol PUBLIC mfq-engine mfq-json)
+target_link_libraries(mfq-protocol PUBLIC mfq-engine PRIVATE mfq::json)
 target_compile_definitions(mfq-protocol PRIVATE NOMINMAX)
 if(WIN32)
     target_link_libraries(mfq-protocol PRIVATE advapi32)

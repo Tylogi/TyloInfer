@@ -15,8 +15,8 @@
 #include "engine/ops/ffn.h"
 #include "engine/weights/loader.h"
 #include "engine/backends/cuda/native/env.h"
-#include "nlohmann/json.hpp"
-#include "components/ggml/src/ggml-quants.h"
+#include <nlohmann/json.hpp>
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <iostream>
 #include <bit>
 #include <numeric>

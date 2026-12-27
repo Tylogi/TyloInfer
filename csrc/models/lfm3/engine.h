@@ -1,6 +1,6 @@
 #pragma once
 #include "input.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 #include <memory>
 
 namespace mfq::models::lfm3::d1 {

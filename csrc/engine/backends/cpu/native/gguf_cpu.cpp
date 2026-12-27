@@ -3,7 +3,7 @@
 #include "gguf_cpu_activation_impl.h"
 #include "gguf_cpu_simd.h"
 #include "gguf_cpu_q2.h"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cpu/ops/activation.h"
 #include <stdexcept>
 #include <cstdlib>

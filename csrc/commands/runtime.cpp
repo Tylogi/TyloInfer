@@ -24,7 +24,7 @@
 #include "engine/models/source/model_config.h"
 #include "engine/requests/hf_tokenizer.h"
 #include "transport/include/transport.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <cstddef>
 #include <cstdint>

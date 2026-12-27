@@ -11,7 +11,7 @@
 #include "residual.h"
 #include "tq_fixture_source.h"
 
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstdlib>

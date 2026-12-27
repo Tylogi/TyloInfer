@@ -2,7 +2,7 @@
 #include "gguf.h"
 #include "ggml-quants.h"
 #include "tyloinfer/gguf_model_source.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>

@@ -55,6 +55,11 @@ await test('extract literal directives at physical lines and resolve local, csrc
     '#include <nlohmann/json.hpp>',
     '#include <hip/hip_runtime.h>',
     '#include <memory>',
+    '#include <httplib.h>',
+    '#include "ggml.h"',
+    '#include "ggml-impl.h"',
+    '#include "common.cuh"',
+    '#include "metal/abi/Gguf.h"',
   ].join('\r\n');
   const graph = buildGraph(
     new Map([
@@ -65,6 +70,10 @@ await test('extract literal directives at physical lines and resolve local, csrc
       ['engine/b.h', ''],
       ['engine/c.h', ''],
       ['engine/memory.h', ''],
+      ['engine/tensor/encoding/ggml/include/ggml.h', ''],
+      ['engine/tensor/encoding/ggml/src/ggml-impl.h', ''],
+      ['engine/backends/cuda/kernels/ggml/common.cuh', ''],
+      ['engine/backends/metal/ops/gguf/runtime/metal/abi/Gguf.h', ''],
     ]),
   );
   assert.deepEqual(
@@ -77,6 +86,11 @@ await test('extract literal directives at physical lines and resolve local, csrc
       [16, 'external', 'nlohmann/json.hpp'],
       [17, 'sdk', 'hip/hip_runtime.h'],
       [18, 'standard', 'memory'],
+      [19, 'external', 'httplib.h'],
+      [20, 'local', 'engine/tensor/encoding/ggml/include/ggml.h'],
+      [21, 'local', 'engine/tensor/encoding/ggml/src/ggml-impl.h'],
+      [22, 'local', 'engine/backends/cuda/kernels/ggml/common.cuh'],
+      [23, 'local', 'engine/backends/metal/ops/gguf/runtime/metal/abi/Gguf.h'],
     ],
   );
 });
@@ -168,7 +182,7 @@ await test('C1 applies the JSON consumer matrix even when the library resolves i
         '#include <nlohmann/json.hpp>\n#include <nlohmann/json_fwd.hpp>',
       ]),
     ),
-    'components/json/nlohmann/json.hpp': '',
+    'nlohmann/json.hpp': '',
   });
   const direct = scan(1).diagnostics.filter((d) => d.rule === 'C1');
   for (const line of [1, 2]) {
@@ -326,6 +340,10 @@ await test('C4 checks CMake placement, literal archives, SHA256 and duplicate li
       'fetchcontent_declare(Lib',
       '  ' + archive + ' # pin',
       '  URL_HASH "' + hash + '")',
+      'FetchContent_Declare(headers URL https://example.org/http/tar.gz/refs/tags/v0.48.0',
+      '  URL_HASH ' + hash + ' DOWNLOAD_EXTRACT_TIMESTAMP TRUE SOURCE_SUBDIR include)',
+      'FetchContent_Declare(data URL https://example.org/releases/v3.12.0/data.tar.xz',
+      '  URL_HASH ' + hash + ' DOWNLOAD_EXTRACT_TIMESTAMP TRUE SOURCE_SUBDIR single_include)',
     ].join('\n'),
   });
   scan(0);
@@ -356,15 +374,15 @@ await test('C4 checks CMake placement, literal archives, SHA256 and duplicate li
 await test('C3 and C5 follow the request -> chat -> Jinja and PEG paths via CMake include roots', (t) => {
   const { scan, write } = fixture(t, {
     'engine/requests/request.h': '#include "chat.h"',
-    'components/tokenizer/chat/chat.h': '#include "jinja/runtime.h"\n#include "peg-parser.h"',
-    'components/tokenizer/chat/jinja/runtime.h': '',
-    'components/tokenizer/chat/peg-parser.h': '',
+    'engine/requests/text/chat/chat.h': '#include "jinja/runtime.h"\n#include "peg-parser.h"',
+    'engine/requests/text/chat/jinja/runtime.h': '',
+    'engine/requests/text/chat/peg-parser.h': '',
   });
   for (let i = 0; i < 21; i++) write('tests/u' + i + '.cpp', '#include "requests/request.h"');
   const { diagnostics } = scan(1);
   for (const name of ['jinja/runtime.h', 'peg-parser.h']) {
-    const header = 'components/tokenizer/chat/' + name;
-    const chain = 'engine/requests/request.h -> components/tokenizer/chat/chat.h -> ' + header;
+    const header = 'engine/requests/text/chat/' + name;
+    const chain = 'engine/requests/request.h -> engine/requests/text/chat/chat.h -> ' + header;
     const leak = diagnostics.find((d) => d.rule === 'C3' && d.summary === 'leaks ' + header);
     assert.deepEqual(leak?.evidence, [chain]);
     const budget = diagnostics.find((d) => d.rule === 'C5' && d.file === 'csrc/' + header);
@@ -489,6 +507,7 @@ await test('baseline ratchets down, ignores location changes and rejects suppres
     ['C1', 'C1', 'C4'],
   );
   run(1, ...base, '--write-baseline');
+  run(1, ...base, '--', '--write-baseline');
   assert.equal(readFileSync(path, 'utf8'), original);
   write(file, '');
   write('engine/long.h', '');

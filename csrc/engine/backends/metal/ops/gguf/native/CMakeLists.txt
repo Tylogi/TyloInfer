@@ -1,4 +1,4 @@
-set(TYLOINFER_NATIVE_GGUF_ROOT "${PROJECT_SOURCE_DIR}/components/splash/runtime")
+set(TYLOINFER_NATIVE_GGUF_ROOT "${PROJECT_SOURCE_DIR}/engine/backends/metal/ops/gguf/runtime")
 set(TYLOINFER_NATIVE_PREFILL_TOKEN_BUDGET 4096)
 configure_file(native_limits.h.in native_limits.h @ONLY)
 

@@ -1,7 +1,7 @@
 #include "hf.h"
 
 #include "mlx_names.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <stdexcept>
 #include <string>

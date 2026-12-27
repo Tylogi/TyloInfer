@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/tensor/encoding/encoded.h"
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 
 #include <cstdint>
 #include <memory>

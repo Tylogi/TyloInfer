@@ -5,7 +5,7 @@
 #include "mlx_kernel_prepare.h"
 #include "gguf.h"
 #include "ggml-quants.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <cmath>

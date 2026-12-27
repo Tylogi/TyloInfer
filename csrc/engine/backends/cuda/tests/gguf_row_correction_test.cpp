@@ -3,7 +3,7 @@
 #include "engine/io/path.h"
 #include "tests/row_residual_fixture.h"
 
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/gguf/row_correction.h"

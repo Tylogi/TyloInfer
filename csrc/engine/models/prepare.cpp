@@ -3,7 +3,7 @@
 #include "minicpmo45/input.h"
 #include "engine/requests/request.h"
 #include "engine/requests/tokenizer.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <stdexcept>
 

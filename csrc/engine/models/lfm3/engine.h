@@ -1,7 +1,7 @@
 ﻿#pragma once
 #include "input.h"
 #include "vision.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 #include <memory>
 
 namespace tyloi::models::lfm3::d1 {

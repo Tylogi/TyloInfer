@@ -6,8 +6,8 @@
 #include "engine/weights/prepare/gguf.h"
 #include "engine/weights/source/mapped.h"
 
-#include "components/ggml/include/ggml.h"
-#include "nlohmann/json.hpp"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <charconv>

@@ -38,7 +38,7 @@
 #include "mlx_transformer.h"
 #include "engine/backends/cpu/native/host_parallel.h"
 
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 #include <mlx/compile.h>
 #include <dispatch/dispatch.h>
 

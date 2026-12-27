@@ -6,7 +6,7 @@
 #include "engine/weights/source/mapped.h"
 
 #include "engine/models/source/legacy_names.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <limits>

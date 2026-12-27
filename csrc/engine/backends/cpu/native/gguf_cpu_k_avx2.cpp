@@ -4,7 +4,7 @@
 #include "gguf_cpu_simd.h"
 
 #define GGML_COMMON_DECL_CPP
-#include "components/ggml/src/ggml-common.h"
+#include "engine/tensor/encoding/ggml/src/ggml-common.h"
 #include <immintrin.h>
 #include <array>
 #include <cstring>

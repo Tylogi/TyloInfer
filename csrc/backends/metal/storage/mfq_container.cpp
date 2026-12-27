@@ -6,7 +6,7 @@
 #include "engine/models/source/gguf_source.h"
 #include "engine/weights/encoding/tq/rows.h"
 #include "engine/weights/source/gguf.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cerrno>

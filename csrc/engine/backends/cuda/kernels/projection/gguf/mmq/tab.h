@@ -3,7 +3,7 @@
 // generates from mmq_tab_instance.cu.in (STRATA_MMQ_TAB on), never implicitly in moe_mmq.cu.
 #pragma once
 
-#include "components/ggml/src/ggml-cuda/mmq.cuh"
+#include "engine/backends/cuda/kernels/ggml/mmq.cuh"
 
 namespace tyloi::cuda::gguf::mmq {
 

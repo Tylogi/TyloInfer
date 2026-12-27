@@ -1,9 +1,9 @@
 #include "engine/weights/source/gguf.h"
 
-#include "components/ggml/include/gguf.h"
+#include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/io/file_range_reader.h"
 #include "engine/io/path.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstdlib>

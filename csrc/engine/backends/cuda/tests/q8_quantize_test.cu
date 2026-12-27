@@ -1,4 +1,4 @@
-#include "ggml-cuda/common.cuh"
+#include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/quantize.cuh"
 #include <cstdint>
 #include <cstring>

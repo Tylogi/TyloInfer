@@ -1,6 +1,6 @@
 #include "decode.h"
 
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 
 #include <cstring>
 #include <stdexcept>

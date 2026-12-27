@@ -6,7 +6,7 @@
 #include "gguf_cpu_simd.h"
 #define GGML_COMMON_DECL_C
 #define GGML_COMMON_IMPL_C
-#include "components/ggml/src/ggml-common.h"
+#include "engine/tensor/encoding/ggml/src/ggml-common.h"
 #include <immintrin.h>
 #include <cassert>
 #include <cmath>

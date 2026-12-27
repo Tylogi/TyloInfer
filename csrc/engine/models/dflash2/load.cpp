@@ -9,7 +9,7 @@
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/weights/rows/mapped_embedding.h"
 #include "engine/weights/source/safetensors.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
