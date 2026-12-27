@@ -1,6 +1,6 @@
 #include "engine/backends/cuda/ops/gguf/prefill_fusion.h"
 #include "engine/ops/residual.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/backends/cuda/ops/projection/quant_linear.h"
 #include "engine/backends/cuda/ops/projection/projection.h"

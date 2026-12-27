@@ -2,7 +2,7 @@
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/allocation.h"
 #include "engine/backends/cuda/native/weight_upload.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/memory/host.h"
 #include <stdexcept>
 #include <system_error>

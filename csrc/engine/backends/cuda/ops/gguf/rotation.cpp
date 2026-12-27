@@ -13,7 +13,7 @@ namespace tyloi::cuda::gguf {
 
 namespace {
 // Same normalized Sylvester butterfly as Strata's CPU hadamard_rotate
-// (MIT, third_party/strata.LICENSE). The basis is per weight, with no global
+// (MIT, LICENSES/Strata-MIT.txt). The basis is per weight, with no global
 // model state; adjoint and intermediate dtype rounding are explicit.
 void rotate_cpu(float* values, std::int64_t rows, std::int64_t width, int block, const std::vector<std::int8_t>& signs,
                 bool adjoint) {

@@ -1,6 +1,6 @@
 #include "engine/ops/ffn.h"
 
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/routed.h"
 #include "engine/backends/cuda/executor/graph/routed_stage.h"

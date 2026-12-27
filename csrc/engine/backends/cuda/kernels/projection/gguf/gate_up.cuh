@@ -2,7 +2,7 @@
 #include "../../warp_sums.cuh"
 #include <type_traits>
 // Strata's expert decoder stages Q8 words in two aligned planes and reuses
-// them across several decoded weight rows (MIT, third_party/strata.LICENSE).
+// them across several decoded weight rows (MIT, LICENSES/Strata-MIT.txt).
 // Here the two rows are Gate and Up, with independent expert pointer tables.
 namespace tyloi::cuda::gguf {
 namespace {

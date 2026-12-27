@@ -1,5 +1,5 @@
 #include "engine/generation/batch/driver.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/memory/budget.h"
 #include "engine/executor.h"
 #include "engine/generation/decode.h"

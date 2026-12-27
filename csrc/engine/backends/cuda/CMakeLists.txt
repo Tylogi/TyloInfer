@@ -1050,8 +1050,6 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-dflash2-q4-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gguf-runtime-test)
     target_link_libraries(tyloinfer-cuda-gguf-runtime-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
-    target_include_directories(tyloinfer-cuda-gguf-runtime-test PRIVATE
-        ${PROJECT_SOURCE_DIR}/components/strata/include)
     target_compile_definitions(tyloinfer-cuda-gguf-runtime-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     if(MSVC)
         target_compile_options(tyloinfer-cuda-gguf-runtime-test PRIVATE /EHsc)

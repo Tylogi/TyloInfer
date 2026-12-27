@@ -28,7 +28,7 @@ export function isSource(file: string): boolean {
 export const includeRoots = [
   'components/tokenizer/chat',
   'components/tokenizer/include',
-  'components/protocol',
+  'transport/protocol',
   'components/json',
   'engine/requests/text',
   'transport/include',

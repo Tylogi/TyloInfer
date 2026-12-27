@@ -2,7 +2,7 @@
 #include "engine/ops/ffn.h"
 #include "engine/state/recurrent/state.h"
 
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/context.h"

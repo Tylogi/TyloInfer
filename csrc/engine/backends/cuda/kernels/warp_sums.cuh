@@ -1,6 +1,6 @@
 #pragma once
 // Adapted from Strata src/kernels/cuda/s26_tsum.cuh, Copyright (c) 2026
-// Niko1221 and contributors. MIT: ../../../third_party/strata.LICENSE.
+// Niko1221 and contributors. MIT: LICENSES/Strata-MIT.txt.
 // Each butterfly level keeps half the outputs per lane. This preserves the
 // original FP32 pairwise addition tree with fewer cross-lane instructions.
 #include <cuda_runtime.h>

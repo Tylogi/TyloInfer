@@ -5,7 +5,7 @@
 #include "engine/load.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/weights/cache/cache.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"

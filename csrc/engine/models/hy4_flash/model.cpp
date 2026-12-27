@@ -2,7 +2,7 @@
 #include "dfly2.h"
 #include "load.h"
 
-#include "components/error.h"
+#include "engine/error.h"
 #if TYLOINFER_HAS_CUDA
 #include "engine/backends/cpu/ops/attention/qsa_indexer.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"

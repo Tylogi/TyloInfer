@@ -39,7 +39,7 @@
 #include "engine/weights/tq/routed.h"
 
 #include "routed_expert_cases.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/models/common/load.h"
 #include "engine/models/common/moe.h"

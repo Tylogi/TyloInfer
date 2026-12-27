@@ -7,7 +7,7 @@
 #include "engine/backends/cuda/kernels/projection/dense.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/projection/prefill.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/ops/projection/fp8_sq/tensor.h"
 
 #include <algorithm>

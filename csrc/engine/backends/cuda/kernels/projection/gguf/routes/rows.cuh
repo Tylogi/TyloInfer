@@ -1,6 +1,6 @@
 #pragma once
 // Sub-row assignment follows Strata's native expert kernels (MIT,
-// ../../../third_party/strata.LICENSE). Keep runtime dimensions and reconstruct
+// LICENSES/Strata-MIT.txt). Keep runtime dimensions and reconstruct
 // the bundled ggml 32-lane addition tree, including arbitrary short/tail rows.
 namespace tyloi::cuda::gguf {
 namespace {

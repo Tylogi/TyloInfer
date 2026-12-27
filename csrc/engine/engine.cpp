@@ -5,7 +5,7 @@
 #include "engine/generation/batch/ops.h"
 #include "engine/generation/mtp/metrics.h"
 #include "engine/models/common/mtp.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <chrono>

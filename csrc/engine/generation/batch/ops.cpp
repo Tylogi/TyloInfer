@@ -8,7 +8,7 @@
 #include "engine/backends/cuda/ops/tensor.h"
 #endif
 
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/memory/budget.h"
 #include "engine/config.h"
 #include "engine/executor.h"

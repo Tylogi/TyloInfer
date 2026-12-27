@@ -1,6 +1,6 @@
 #include "hip/hip_runtime.h"
 #include "mfq_hip_context.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <atomic>

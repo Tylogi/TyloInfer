@@ -2,7 +2,7 @@
 #include "weight_quant.h"
 #include "engine/plugins/dflash2/bridge.h"
 
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/io/path.h"
 #include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
 #include "engine/backends/cuda/native/env.h"

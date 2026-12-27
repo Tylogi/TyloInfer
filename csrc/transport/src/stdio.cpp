@@ -1,10 +1,10 @@
 #include "engine/plugins/loader.h"
 #include "host/ipc.h"
-#include "protocol.h"
+#include "transport/protocol/protocol.h"
 #include "media.h"
-#include "decision.h"
+#include "transport/protocol/decision.h"
 #include "transport.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <cerrno>

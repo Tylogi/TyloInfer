@@ -1,6 +1,7 @@
 # Private HTTP/stdio transport for Engine applications.
 
 find_package(Threads REQUIRED)
+add_subdirectory(protocol)
 
 add_library(mfq-transport STATIC
     include/transport.h

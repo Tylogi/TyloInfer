@@ -13,7 +13,7 @@
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/resident_allocations.h"

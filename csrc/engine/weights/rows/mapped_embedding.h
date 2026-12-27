@@ -6,8 +6,8 @@
 #include <cstring>
 #include <memory>
 
-// Storage strategy adapted from Strata NativeEmbed::load/gather_dev:
-// references/strata/src/core/native_head.cpp, MIT license in
+// Storage strategy adapted from Strata's NativeEmbed::load/gather_dev
+// in src/core/native_head.cpp, MIT license in
 // LICENSES/Strata-MIT.txt. Preserve MFQ's native floating dtype
 // and gather kernel; only the read-only embedding table changes placement.
 namespace tyloi::cuda {

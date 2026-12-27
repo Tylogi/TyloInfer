@@ -130,7 +130,6 @@ target_include_directories(mfq-hip-native-kernels PRIVATE
     ${PROJECT_SOURCE_DIR}
     ${TYLOINFER_HIP_ROOT}/include
     ${TYLOINFER_HIP_KERNEL_ROOT}
-    ${TYLOINFER_REPOSITORY_ROOT}/csrc/components/ggml/src/ggml-hip/vendors
 )
 target_link_libraries(mfq-hip-native-kernels
     PUBLIC mfq-hip-core
@@ -339,7 +338,6 @@ if(BUILD_TESTING)
     set(TYLOINFER_HIP_TEST_INCLUDES
         ${TYLOINFER_REPOSITORY_ROOT}/csrc/core
         ${TYLOINFER_HIP_ROOT}/tests/cuda_compat
-        ${TYLOINFER_REPOSITORY_ROOT}/csrc/components/ggml/src/ggml-hip/vendors
         ${TYLOINFER_REPOSITORY_ROOT}
         ${PROJECT_SOURCE_DIR}
         ${TYLOINFER_HIP_ROOT}

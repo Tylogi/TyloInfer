@@ -109,10 +109,7 @@ target_compile_features(mfq-ane-test PRIVATE cxx_std_20)
 endif()
 
 add_library(mfq-avfoundation-video SHARED
-    ${PROJECT_SOURCE_DIR}/components/video/avfoundation.mm
-)
-target_include_directories(mfq-avfoundation-video PUBLIC
-    ${PROJECT_SOURCE_DIR}/components/video
+    ${PROJECT_SOURCE_DIR}/engine/requests/media/avfoundation.mm
 )
 target_compile_features(mfq-avfoundation-video PRIVATE cxx_std_20)
 target_compile_options(mfq-avfoundation-video PRIVATE -fobjc-arc)

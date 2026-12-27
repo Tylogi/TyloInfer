@@ -172,7 +172,7 @@ template <int F> __device__ __forceinline__ float gguf_value(const std::uint8_t*
 }
 
 // Share a codebook lookup, sign word and scale across eight adjacent values,
-// as in Strata's dq_iq* kernels (MIT, third_party/strata.LICENSE). A group
+// as in Strata's dq_iq* kernels (MIT, LICENSES/Strata-MIT.txt). A group
 // begins on an eight-value boundary and cannot cross a GGUF block.
 template <int F>
 __device__ __forceinline__ void gguf_values8(const std::uint8_t* row, std::uint64_t k, float (&values)[8]) {

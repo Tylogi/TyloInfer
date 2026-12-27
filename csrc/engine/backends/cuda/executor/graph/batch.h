@@ -6,7 +6,7 @@
 #include "engine/generation/prefill/budget.h"
 #include "engine/generation/sequence.h"
 #include "engine/ops/ops.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include <algorithm>
 #include <cstdio>
 #include <exception>

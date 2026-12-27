@@ -1,7 +1,7 @@
 // Local graph-shell contract: synthetic identity embeddings/head, no transformer
 // blocks or checkpoint/model loader. Exercises the actual production batch owner.
 #include "execution_fixture.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/models/qwen35/batch.h"
 #include "paged_quantized_attention_rows_cases.h"
 #include "engine/models/qwen4/components.h"

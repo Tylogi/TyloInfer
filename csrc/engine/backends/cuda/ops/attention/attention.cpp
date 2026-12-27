@@ -9,7 +9,7 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/config.h"
 #include "engine/generation/prefill/budget.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <cmath>

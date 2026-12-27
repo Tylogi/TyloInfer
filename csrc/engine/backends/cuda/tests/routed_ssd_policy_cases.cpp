@@ -1,5 +1,5 @@
 #include "gguf_prefill_fusion_cases.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/weights/cache/cache.h"
 #include "engine/weights/cache/routed_cache.h"

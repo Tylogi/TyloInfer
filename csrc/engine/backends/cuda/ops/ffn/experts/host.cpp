@@ -1,5 +1,5 @@
 #include "host.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include "engine/backends/cpu/executor/expert_pool.h"
 #include "engine/backends/cpu/ops/activation.h"

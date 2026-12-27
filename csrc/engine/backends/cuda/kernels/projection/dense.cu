@@ -210,7 +210,7 @@ template <class Input> __device__ __forceinline__ float2 dense_bf16_input_pair(c
     }
 }
 // Weight-pair traversal and token reuse follow Strata native_bf16.cu (MIT,
-// ../../../third_party/strata.LICENSE). Each token has the singleton's sum tree.
+// LICENSES/Strata-MIT.txt). Each token has the singleton's sum tree.
 template <int Rows, class Input, class Output, bool Packed>
 __device__ __forceinline__ void dense_bf16_projection_row(const Input* input, const uint16_t* weight, Output* output,
                                                           int width, int outputs, int rows, int row) {

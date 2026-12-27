@@ -3,7 +3,7 @@
 #include "engine/memory/budget.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/requests/request.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <array>

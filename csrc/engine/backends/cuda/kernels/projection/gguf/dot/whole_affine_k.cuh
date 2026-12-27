@@ -3,7 +3,7 @@
 namespace tyloi::cuda::gguf {
 
 // Whole 64-value groups reduce repeated metadata loads and affine scaling.
-// The grouping follows Strata's moe_q4k.cuh; MIT: third_party/strata.LICENSE.
+// The grouping follows Strata's moe_q4k.cuh; MIT: LICENSES/Strata-MIT.txt.
 template <int Format> struct WholeAffineK {
     static_assert(Format == GGML_TYPE_Q4_K || Format == GGML_TYPE_Q5_K);
     static constexpr int qk = 256, parts = 4, step = 1;

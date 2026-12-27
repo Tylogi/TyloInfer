@@ -14,7 +14,7 @@
 #include "engine/backends/cuda/ops/attention/attention.h"
 #include "engine/backends/cuda/kernels/attention/selected.h"
 #include "engine/backends/cuda/ops/norm/rms.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <cmath>

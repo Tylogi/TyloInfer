@@ -11,7 +11,7 @@
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/projection/prefill.h"
 #include "engine/generation/prefill/budget.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include <algorithm>
 #include <cassert>
 #include <cstring>

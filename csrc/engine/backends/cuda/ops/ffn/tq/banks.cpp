@@ -19,7 +19,7 @@
 #include "engine/backends/cuda/ops/ffn/tq/prefill.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "env.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "engine/backends/cuda/kernels/moe/raw.h"

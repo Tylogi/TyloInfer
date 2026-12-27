@@ -12,7 +12,7 @@
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/device.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/executor/recurrent_copy_kernel.h"
 
 #include <cuda_bf16.h>

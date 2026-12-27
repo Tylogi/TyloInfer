@@ -155,7 +155,6 @@ add_subdirectory(engine)
 add_subdirectory(engine/models)
 
 if(TYLOINFER_BUILD_TRANSPORT)
-    add_subdirectory(components/protocol)
     add_subdirectory(transport)
 endif()
 

@@ -7,7 +7,7 @@
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/projection/channel_fp8.h"
 #include "engine/backends/cuda/ops/projection/prefill.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <array>
