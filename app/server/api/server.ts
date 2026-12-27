@@ -19,7 +19,7 @@ import type { Models } from '../../shared/inference/models/models.ts';
 import type { Downloads } from '../../shared/inference/models/downloads/index.ts';
 import type { Hub, HubProvider } from '../../shared/inference/models/hub.ts';
 import type { Sessions } from '../sessions/sessions.ts';
-import type { SessionArchive } from '../sessions/types.ts';
+import type { SessionStorageArchive } from '../../contracts/api/sessions.ts';
 import type { Media } from '../../shared/inference/media/media.ts';
 import type { Voice } from '../../shared/inference/voice.ts';
 import type { Hardware } from '../../shared/inference/hardware.ts';
@@ -907,7 +907,9 @@ export class Api {
       '/api/sessions/import',
       { bodyLimit: 768 * 1024 * 1024 },
       async ({ body, http }, reply) => {
-        const session = await this.track(sessions.import(body as SessionArchive, http.signal));
+        const session = await this.track(
+          sessions.import(body as SessionStorageArchive, http.signal),
+        );
         reply.code(201);
         return session.snapshot();
       },

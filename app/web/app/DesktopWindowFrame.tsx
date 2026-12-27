@@ -1,9 +1,9 @@
-import type { ChildrenProps } from '@shared/presentation';
+import type { ChildrenProps } from '@ui/primitives/presentation';
 import { useEffect, useState } from 'react';
 import { CopySimpleIcon, MinusIcon, SquareIcon, XIcon } from '@phosphor-icons/react';
 import { useSettings } from '../features/settings/SettingsProvider';
-import { studioCustomTitlebar } from '../shared/platform/studio';
-import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
+import { studioCustomTitlebar } from '../platform/studio';
+import tyloInferMark from '@ui/assets/tylogi-ai-lab-mark.svg';
 import './desktop-window.css';
 
 export function DesktopWindowFrame({ children }: ChildrenProps) {

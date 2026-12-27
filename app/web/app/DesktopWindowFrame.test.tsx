@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
@@ -13,7 +13,7 @@ const native = {
   windowToggleMaximize: vi.fn(),
   windowClose: vi.fn(),
   windowSetTheme: vi.fn(),
-  onWindowMaximizedChanged: vi.fn(),
+  onWindowMaximizedChanged: vi.fn<(listener: (maximized: boolean) => void) => () => void>(),
 };
 
 beforeEach(() => {
@@ -89,8 +89,9 @@ it('does not restart the workspace when native window detection completes', asyn
     </SettingsProvider>,
   );
   expect(started).toHaveBeenCalledOnce();
-  await act(async () => {
+  await act(() => {
     resolve(true);
+    return Promise.resolve();
   });
   await screen.findByRole('button', { name: 'Minimize' });
   expect(started).toHaveBeenCalledOnce();
@@ -123,6 +124,7 @@ it('synchronizes the native window theme with the application preference', async
     const { updateSettings } = useSettings();
     return (
       <button
+        type="button"
         onClick={() => {
           updateSettings({ theme: 'dark' });
         }}
@@ -157,8 +159,9 @@ it('skips subscribing when desktop detection finishes after unmount', async () =
   );
   const view = mount();
   view.unmount();
-  await act(async () => {
+  await act(() => {
     resolve(true);
+    return Promise.resolve();
   });
   expect(native.onWindowMaximizedChanged).not.toHaveBeenCalled();
 });

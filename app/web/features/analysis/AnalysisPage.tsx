@@ -1,9 +1,9 @@
-import { AnalysisWorkspaceView } from '@shared/features/analysis/AnalysisWorkspaceView';
+import { AnalysisWorkspaceView } from '@ui/features/analysis/AnalysisWorkspaceView';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { errorMessage } from '@contracts/format/numbers';
 import { useRuntime } from '../../app/RuntimeProvider';
-import { modelsApi } from '../../shared/api/resources/models';
+import { modelsApi } from '../../api/resources/models';
 import type { CheckpointAnalysis, ModelArtifact } from '@contracts/api';
 import { useSettings } from '../settings/SettingsProvider';
 

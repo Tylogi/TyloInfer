@@ -1,9 +1,9 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { fireEvent, render as baseRender, screen } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { MemoryHierarchy } from '@shared/features/runtime/MemoryHierarchy';
-import { TooltipProvider } from '../../shared/ui/Tooltip';
+import { MemoryHierarchy } from '@ui/features/runtime/MemoryHierarchy';
+import { TooltipProvider } from '@ui/primitives/Tooltip';
 
 beforeEach(() => {
   vi.stubGlobal(

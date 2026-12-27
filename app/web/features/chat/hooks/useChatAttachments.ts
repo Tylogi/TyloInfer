@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { mediaApi } from '../../../shared/api/resources/media';
+import { mediaApi } from '../../../api/resources/media';
 import type { ContentPart } from '@contracts/api';
 import {
   isTextDocument,

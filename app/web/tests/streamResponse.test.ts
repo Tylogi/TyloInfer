@@ -1,13 +1,13 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '../shared/api/client';
-import { streamResponse } from '../shared/api/responses';
-import { selectModel } from '../shared/api/nativeState';
+import { ApiError } from '../api/client';
+import { streamResponse } from '../api/responses';
+import { selectModel } from '../api/nativeState';
 import type { StreamRequest } from '@contracts/api';
-import type { ModelDescription } from '../shared/api/resources/modelObjects';
-import type { ResponseFrame } from '../shared/api/responseProtocol';
+import type { ModelDescription } from '../api/resources/modelObjects';
+import type { ResponseFrame } from '../api/responseProtocol';
 
-vi.mock('../shared/api/nativeState', () => ({ selectModel: vi.fn() }));
+vi.mock('../api/nativeState', () => ({ selectModel: vi.fn() }));
 const request: StreamRequest = {
   request_id: 'request-1',
   expected_revision: 0,

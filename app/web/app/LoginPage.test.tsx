@@ -8,15 +8,15 @@ import {
   setApiBaseUrl,
   setApiToken,
   setBrowserServiceUrl,
-} from '../shared/api/client';
-import { runtimeApi } from '../shared/api/resources/runtime';
-import { saveStudioCredential } from '../studio';
+} from '../api/client';
+import { runtimeApi } from '../api/resources/runtime';
+import { saveStudioCredential } from '../platform/studio';
 import { useJobStore } from '../stores/jobStore';
-import { invalidateNativeState } from '../shared/api/nativeState';
+import { invalidateNativeState } from '../api/nativeState';
 import { RuntimeProvider } from './RuntimeProvider';
 import { StudioShell } from './StudioShell';
 
-vi.mock('../studio', () => ({
+vi.mock('../platform/studio', () => ({
   studioStatus: vi.fn().mockResolvedValue(null),
   studioCredential: vi.fn(),
   saveStudioCredential: vi.fn().mockResolvedValue(undefined),
@@ -32,7 +32,7 @@ let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Prom
 const validKey = 'fixture-login-key';
 
 function response(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), { status });
+  return Promise.resolve(new Response(JSON.stringify(body), { status }));
 }
 
 function mount(path = '/') {
@@ -65,7 +65,7 @@ beforeEach(() => {
   setBrowserServiceUrl('');
   useJobStore.getState().setJobs([]);
   vi.mocked(saveStudioCredential).mockResolvedValue(undefined);
-  fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+  fetchMock = vi.fn((url: string, init?: RequestInit) => {
     if (enabled && new Headers(init?.headers).get('Authorization') !== `Bearer ${validKey}`) {
       return response(
         {
@@ -155,8 +155,8 @@ it('keeps network failures separate from authentication failures', async () => {
 });
 
 it('does not mistake insufficient scope for an invalid or missing key', async () => {
-  fetchMock.mockImplementation(async () =>
-    response(
+  fetchMock.mockImplementation(() => {
+    return response(
       {
         error: {
           code: 'insufficient_scope',
@@ -166,8 +166,8 @@ it('does not mistake insufficient scope for an invalid or missing key', async ()
         },
       },
       403,
-    ),
-  );
+    );
+  });
   mount('/runtime');
   await screen.findByText(/Missing jobs scope/);
   expect(screen.queryByRole('heading', { name: 'Sign in' })).not.toBeInTheDocument();
@@ -202,8 +202,8 @@ it('does not submit duplicate sign-in requests', async () => {
   fireEvent.submit(field.closest('form')!);
   expect(fetchMock).toHaveBeenCalledTimes(calls);
   expect(screen.getByRole('button', { name: 'Signing in…' })).toBeDisabled();
-  await act(async () => {
-    finish(response({ data: [] }));
+  await act(() => {
+    return response({ data: [] }).then(finish);
   });
   await screen.findByText('Overview content');
 });
@@ -220,8 +220,8 @@ it('does not apply a credential if the connection changes during verification', 
   );
   submit();
   setApiBaseUrl('https://another.invalid');
-  await act(async () => {
-    finish(response({ data: [] }));
+  await act(() => {
+    return response({ data: [] }).then(finish);
   });
   await waitFor(() => {
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();

@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { errorMessage } from '@contracts/format/numbers';
 import { useSettings } from '../settings/SettingsProvider';
-import { runtimeApi } from '../../shared/api/resources/runtime';
+import { runtimeApi } from '../../api/resources/runtime';
 import type { RuntimeResources } from '@contracts/api';
-import { ResourceMonitorView } from '@shared/features/runtime/ResourceMonitorView';
+import { ResourceMonitorView } from '@ui/features/runtime/ResourceMonitorView';
 
 export function ResourceMonitorPanel() {
   const { ready, connectionRevision, runtime } = useRuntime();

@@ -1,6 +1,6 @@
 import type { PageProps } from './client';
 import { useEffect } from 'react';
-import { AnalysisWorkspaceView } from '@shared/features/analysis/AnalysisWorkspaceView.tsx';
+import { AnalysisWorkspaceView } from '@ui/features/analysis/AnalysisWorkspaceView.tsx';
 export function AnalysisContent({
   models,
   values,

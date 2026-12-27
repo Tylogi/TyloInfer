@@ -1,12 +1,12 @@
-import { PrefixCacheOverview } from '@shared/features/runtime/PrefixCacheOverview';
+import { PrefixCacheOverview } from '@ui/features/runtime/PrefixCacheOverview';
 import { useRef, useState } from 'react';
-import { runtimeApi } from '../../shared/api/resources/runtime';
+import { runtimeApi } from '../../api/resources/runtime';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useSettings } from '../settings/SettingsProvider';
-import { ScreenHeader } from '@shared/ui/display';
+import { ScreenHeader } from '@ui/primitives/display';
 import { errorMessage, formatNumber } from '@contracts/format/numbers';
-import { studioConfirm } from '../../studio';
+import { studioConfirm } from '../../platform/studio';
 import { ResourceMonitorPanel } from './ResourceMonitorPanel';
 import { ResourceAllocationPanel } from './ResourceAllocationPanel';
 import { PrefixCacheInventoryPanel } from './PrefixCacheInventoryPanel';

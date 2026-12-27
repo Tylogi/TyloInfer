@@ -1,4 +1,4 @@
-import type { ChildrenProps } from '@shared/presentation';
+import type { ChildrenProps } from '@ui/primitives/presentation';
 
 import {
   createContext,
@@ -30,6 +30,15 @@ interface SettingsContextValue {
 
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
+function persistSettings(settings: GenerationSettings, onResult: (failed: boolean) => void): void {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    onResult(false);
+  } catch {
+    onResult(true);
+  }
+}
+
 export function SettingsProvider({ children }: ChildrenProps) {
   return (
     <SettingsContexts>
@@ -51,12 +60,7 @@ function SettingsContexts({ children }: ChildrenProps) {
   }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-      setPersistenceError(false);
-    } catch {
-      setPersistenceError(true);
-    }
+    persistSettings(settings, setPersistenceError);
     const root = document.documentElement;
     root.dataset.theme = settings.theme;
     root.style.setProperty('--studio-content-font-size', `${settings.fontSize}px`);

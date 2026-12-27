@@ -1,4 +1,4 @@
-import type { ChildrenProps, Translate } from '@shared/presentation';
+import type { ChildrenProps, Translate } from '@ui/primitives/presentation';
 import {
   createContext,
   useCallback,
@@ -10,8 +10,8 @@ import {
 } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { Icon } from '@shared/ui/display';
-import { Switch } from '../../shared/ui/Switch';
+import { Icon } from '@ui/primitives/display';
+import { Switch } from '@ui/primitives/Switch';
 import {
   browserUpdateStatus,
   cachedBrowserStatus,
@@ -21,7 +21,7 @@ import {
   studioBuild,
 } from './releases';
 
-import type { StudioUpdateProgress, StudioUpdateStatus } from '../../shared/platform/studio';
+import type { StudioUpdateProgress, StudioUpdateStatus } from '@contracts/desktop/studio';
 import { toast } from '../../stores/toastStore';
 import {
   deleteStudioVersion,
@@ -34,7 +34,7 @@ import {
   studioConfirm,
   studioUpdateProgress,
   studioUpdateStatus,
-} from '../../shared/platform/studio';
+} from '../../platform/studio';
 
 function formatBytes(value: number): string {
   if (!value) return '—';

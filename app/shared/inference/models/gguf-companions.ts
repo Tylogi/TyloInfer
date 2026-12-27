@@ -1,6 +1,6 @@
 import { basename, dirname } from 'node:path';
 import type { ModelRecord } from './models.ts';
-import { checkpointKey, isQuantization } from './checkpoint-name.ts';
+import { checkpointKey, isQuantization } from '../../../contracts/catalog/checkpoint.ts';
 
 type Checkpoint = ModelRecord & Required<Pick<ModelRecord, 'path' | 'gguf'>>;
 

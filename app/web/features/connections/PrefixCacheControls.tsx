@@ -1,10 +1,10 @@
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import { jobsApi } from '../../shared/api/resources/jobs';
+import { runtimeApi } from '../../api/resources/runtime';
+import { jobsApi } from '../../api/resources/jobs';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useJobStore } from '../../stores/jobStore';
 import { toast } from '../../stores/toastStore';
-import { PrefixCacheControlsView } from '@shared/features/connections/PrefixCacheControlsView';
+import { PrefixCacheControlsView } from '@ui/features/connections/PrefixCacheControlsView';
 const services = {
   memoryPolicy: runtimeApi.memoryPolicy,
   configureMemoryPolicy: runtimeApi.configureMemoryPolicy,

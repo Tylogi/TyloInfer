@@ -1,4 +1,4 @@
-import type { ChildrenProps } from '@shared/presentation';
+import type { ChildrenProps } from '@ui/primitives/presentation';
 
 import {
   createContext,
@@ -11,10 +11,10 @@ import {
 } from 'react';
 import { useMatch } from 'react-router';
 import { STUDIO_PATHS } from '../../navigation';
-import { sessionsApi } from '../../shared/api/resources/sessions';
-import { runtimeApi } from '../../shared/api/resources/runtime';
+import { sessionsApi } from '../../api/resources/sessions';
+import { runtimeApi } from '../../api/resources/runtime';
 import type { ContentPart, Session, SessionMode } from '@contracts/api';
-import { studioConfirm } from '../../studio';
+import { studioConfirm } from '../../platform/studio';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { errorMessage } from '@contracts/format/numbers';
 import { useSettings } from '../settings/SettingsProvider';

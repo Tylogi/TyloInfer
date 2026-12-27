@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
@@ -70,7 +70,7 @@ function checkpoint() {
   ]);
 }
 
-test(
+void test(
   'Host reads legacy config and per-row TQ precision without Python or a worker',
   native,
   async (t) => {
@@ -123,7 +123,7 @@ function shard(index: number, tensor: string) {
   ]);
 }
 
-test(
+void test(
   'TQ shards and a shared Engram table register as one model with only private shards removable',
   native,
   async (t) => {

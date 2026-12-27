@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import type { JobState } from '../stores/jobStore';
 
 import { act, render, renderHook, screen } from '@testing-library/react';

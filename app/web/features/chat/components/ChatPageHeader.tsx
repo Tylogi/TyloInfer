@@ -1,11 +1,11 @@
 import { useSettings } from '../../settings/SettingsProvider';
 import { useConversationSelector } from '../state/conversationStore';
-import { Icon } from '@shared/ui/display';
+import { Icon } from '@ui/primitives/display';
 import { formatNumber } from '@contracts/format/numbers';
 import type { ChatPageProps } from '../hooks/useChatPageState';
-import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
+import { ModelVendorMark } from '@ui/primitives/ModelVendorMark';
 import { useRef, useState } from 'react';
-import { Dialog } from '../../../shared/ui/Dialog';
+import { Dialog } from '@ui/primitives/Dialog';
 import { InferenceDefaultsPanel } from '../../connections/InferenceDefaultsPanel';
 import { CaretRightIcon } from '@phosphor-icons/react';
 

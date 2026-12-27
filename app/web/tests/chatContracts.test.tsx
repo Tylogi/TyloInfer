@@ -1,5 +1,5 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
-import type { ChildrenProps } from '@shared/presentation';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
+import type { ChildrenProps } from '@ui/primitives/presentation';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
@@ -9,8 +9,8 @@ import { useChatAttachmentActions } from '../features/chat/ChatAttachmentsProvid
 import { useConversationStore } from '../features/chat/state/conversationStore';
 import { GenerationController } from '../features/chat/state/generationController';
 import { DEFAULT_SETTINGS } from '../features/settings/configuration';
-import { sessionsApi } from '../shared/api/resources/sessions';
-import { mediaApi } from '../shared/api/resources/media';
+import { sessionsApi } from '../api/resources/sessions';
+import { mediaApi } from '../api/resources/media';
 import type { Message, Session, StreamRequest, ResponseResource } from '@contracts/api';
 
 type StartGeneration = (
@@ -58,7 +58,7 @@ vi.mock('../features/chat/hooks/useChatGeneration', () => {
   };
   return { useChatGeneration: () => ({ controller, phase: 'idle' }) };
 });
-vi.mock('../studio', () => ({ studioConfirm: vi.fn().mockResolvedValue(true) }));
+vi.mock('../platform/studio', () => ({ studioConfirm: vi.fn().mockResolvedValue(true) }));
 
 const session = { id: 'session-a', model: 'model-a', mode: 'text', revision: 7 } as Session;
 const previous = {

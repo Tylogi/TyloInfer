@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ResponseResource, Session, StreamRequest } from '@contracts/api';
 import { GenerationController, type ConversationSnapshot } from './generationController';
-import type { ResponseFrame } from '../../../shared/api/responseProtocol';
+import type { ResponseFrame } from '../../../api/responseProtocol';
 
 const request = { request_id: 'request-a', stream: true } as StreamRequest;
 

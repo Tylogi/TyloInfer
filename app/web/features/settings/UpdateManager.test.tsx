@@ -1,6 +1,6 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { UpdateStatusArgs, StudioUpdateStatus } from '../../shared/platform/studio';
+import type { UpdateStatusArgs, StudioUpdateStatus } from '@contracts/desktop/studio';
 import { UpdateManager, useStudioUpdates } from './UpdateManager';
 
 const tr = (_zh: string, en: string) => en;
@@ -50,11 +50,11 @@ afterEach(() => {
 });
 function bridge(snapshot = status) {
   const native = {
-    studioUpdateStatus: vi.fn(async (_options: UpdateStatusArgs) => snapshot),
-    studioUpdateProgress: vi.fn(async () => null),
-    studioUpdateDownload: vi.fn(async () => undefined),
-    studioUpdateInstall: vi.fn(async () => undefined),
-    studioConfirm: vi.fn(async () => false),
+    studioUpdateStatus: vi.fn((_options: UpdateStatusArgs) => Promise.resolve(snapshot)),
+    studioUpdateProgress: vi.fn(() => Promise.resolve(null)),
+    studioUpdateDownload: vi.fn(() => Promise.resolve()),
+    studioUpdateInstall: vi.fn(() => Promise.resolve()),
+    studioConfirm: vi.fn(() => Promise.resolve(false)),
   };
   Object.assign(window, { tyloinferStudio: native });
   return native;
@@ -215,7 +215,10 @@ it('rechecks immediately when the connection comes back online', async () => {
   await waitFor(() => {
     expect(result.current.status).not.toBeNull();
   });
-  act(() => window.dispatchEvent(new Event('online')));
+  await act(() => {
+    window.dispatchEvent(new Event('online'));
+    return Promise.resolve();
+  });
   await waitFor(() => {
     expect(native.studioUpdateStatus).toHaveBeenLastCalledWith({ force: true });
   });
@@ -239,6 +242,9 @@ it('disabled automatic checks do not retry on online events', async () => {
   await waitFor(() => {
     expect(result.current.status).not.toBeNull();
   });
-  act(() => window.dispatchEvent(new Event('online')));
+  await act(() => {
+    window.dispatchEvent(new Event('online'));
+    return Promise.resolve();
+  });
   expect(native.studioUpdateStatus).toHaveBeenCalledOnce();
 });

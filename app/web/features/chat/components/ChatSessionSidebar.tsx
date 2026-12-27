@@ -1,5 +1,5 @@
 import { useSettings } from '../../settings/SettingsProvider';
-import { Icon } from '@shared/ui/display';
+import { Icon } from '@ui/primitives/display';
 import { useConversationSelector } from '../state/conversationStore';
 import type { ChatPageProps } from '../hooks/useChatPageState';
 import { useEffect, useRef, useState } from 'react';

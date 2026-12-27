@@ -1,19 +1,24 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { runtimeApi } from '../shared/api/resources/runtime';
-import { jobsApi } from '../shared/api/resources/jobs';
-import { ApiError, setApiToken } from '../shared/api/client';
+import { runtimeApi } from '../api/resources/runtime';
+import { jobsApi } from '../api/resources/jobs';
+import { ApiError, setApiToken } from '../api/client';
 import type { JobEventResource, JobResource, RuntimeInstance } from '@contracts/api';
-import { connectExistingStudio, startLocalStudio, studioCredential, studioStatus } from '../studio';
+import {
+  connectExistingStudio,
+  startLocalStudio,
+  studioCredential,
+  studioStatus,
+} from '../platform/studio';
 import { useJobStore } from '../stores/jobStore';
 import { RuntimeProvider, useRuntime } from './RuntimeProvider';
 
 let capturedRuntime: ReturnType<typeof useRuntime>;
 
-vi.mock('../studio', () => ({
+vi.mock('../platform/studio', () => ({
   studioStatus: vi.fn(),
   studioCredential: vi.fn(),
   startLocalStudio: vi.fn(),

@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -8,7 +8,7 @@ import { useChatAutoScroll } from '../features/chat/hooks/useChatAutoScroll';
 import { SavedMessageList } from '../features/chat/SavedMessageList';
 import { StreamingMessage } from '../features/chat/components/StreamingMessage';
 import { GenerationController } from '../features/chat/state/generationController';
-import { TooltipProvider } from '../shared/ui/Tooltip';
+import { TooltipProvider } from '@ui/primitives/Tooltip';
 import type { Message } from '@contracts/api';
 
 const observers: {

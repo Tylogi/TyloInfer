@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { RuntimeStatus, ServingStatistics } from '@contracts/api/runtime';
 import { OverviewPage } from './OverviewPage';
-import { setApiBaseUrl } from '../../shared/api/client';
+import { setApiBaseUrl } from '../../api/client';
 
 const state = vi.hoisted(() => ({
   runtime: null as RuntimeStatus | null,
@@ -22,11 +22,11 @@ vi.mock('../settings/SettingsProvider', () => ({
     updateSettings: vi.fn(),
   }),
 }));
-vi.mock('../../shared/api/resources/runtime', () => ({
+vi.mock('../../api/resources/runtime', () => ({
   runtimeApi: { runtimeListener: state.listener },
 }));
 vi.mock('./RuntimeHero', () => ({ RuntimeHero: () => null }));
-vi.mock('@shared/features/runtime/MemoryHierarchy', () => ({ MemoryHierarchy: () => null }));
+vi.mock('@ui/features/runtime/MemoryHierarchy', () => ({ MemoryHierarchy: () => null }));
 vi.mock('./useServingStatistics', () => ({
   useServingStatistics: (scope: string) => {
     state.scope = scope;

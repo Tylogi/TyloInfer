@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import * as fixture from '../../plugins/client/tests/page-fixtures';
 import type { PageView, PageValues } from '../../plugins/client/page-api';
 import { artifactView } from '@contracts/format/native';

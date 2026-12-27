@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import type { Listing } from '../../contracts/format/directories.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,4 +1,4 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 
 import { beforeEach, expect, it, vi } from 'vitest';
 import { AudioDevices } from './AudioDevices';
@@ -19,12 +19,12 @@ class FakeContext {
   sampleRate: number;
   currentTime = 1;
   destination = {};
-  resume = vi.fn(async () => undefined);
-  close = vi.fn(async () => undefined);
+  resume = vi.fn(() => Promise.resolve());
+  close = vi.fn(() => Promise.resolve());
   audioWorklet = {
-    addModule: vi.fn(async () => {
-      if (failWorklet) throw new Error('worklet unavailable');
-    }),
+    addModule: vi.fn(() =>
+      failWorklet ? Promise.reject(new Error('worklet unavailable')) : Promise.resolve(),
+    ),
   };
   constructor(options?: AudioContextOptions) {
     this.sampleRate = options?.sampleRate ?? 48_000;
@@ -70,7 +70,9 @@ beforeEach(() => {
     },
   );
   vi.stubGlobal('navigator', {
-    mediaDevices: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] })) },
+    mediaDevices: {
+      getUserMedia: vi.fn(() => Promise.resolve({ getTracks: () => [{ stop: stopTrack }] })),
+    },
   });
 });
 

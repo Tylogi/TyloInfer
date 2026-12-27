@@ -1,4 +1,4 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import {
   ReasoningEffortId,
   type ContentBlock,

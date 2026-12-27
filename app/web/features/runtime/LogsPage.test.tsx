@@ -1,11 +1,11 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LogsPage } from './LogsPage';
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import { jobsApi } from '../../shared/api/resources/jobs';
+import { runtimeApi } from '../../api/resources/runtime';
+import { jobsApi } from '../../api/resources/jobs';
 import { useJobStore } from '../../stores/jobStore';
-import { studioConfirm } from '../../studio';
+import { studioConfirm } from '../../platform/studio';
 import { mergeRequestRecords, requestRecords } from './useLogHistory';
 import type {
   JobResource,
@@ -25,7 +25,7 @@ vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => state }));
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
-vi.mock('../../studio', () => ({ studioConfirm: vi.fn().mockResolvedValue(true) }));
+vi.mock('../../platform/studio', () => ({ studioConfirm: vi.fn().mockResolvedValue(true) }));
 
 const stamp = () => new Date().toISOString();
 function event(

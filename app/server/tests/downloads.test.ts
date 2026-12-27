@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -90,7 +90,7 @@ function input(url: string, path = 'weights.gguf') {
   };
 }
 
-test(
+void test(
   'downloads publish verified files, preserve event sequence and reuse object identity',
   { timeout: 5000 },
   async (t) => {
@@ -113,7 +113,7 @@ test(
   },
 );
 
-test(
+void test(
   'same directory permits distinct files but rejects overlapping active writes',
   { timeout: 5000 },
   async (t) => {
@@ -127,7 +127,7 @@ test(
   },
 );
 
-test(
+void test(
   'cancel preserves partial bytes and explicit retry resumes with Range under same ID',
   { timeout: 5000 },
   async (t) => {
@@ -150,7 +150,7 @@ test(
   },
 );
 
-test(
+void test(
   'shutdown queues unfinished downloads and restart resumes, while canceled downloads remain stopped',
   { timeout: 5000 },
   async (t) => {
@@ -172,7 +172,7 @@ test(
   },
 );
 
-test(
+void test(
   'source ignoring a resumed Range restarts the partial file rather than appending',
   { timeout: 5000 },
   async (t) => {
@@ -188,7 +188,7 @@ test(
   },
 );
 
-test(
+void test(
   'bad range and checksum failures never publish corrupt models',
   { timeout: 5000 },
   async (t) => {
@@ -217,7 +217,7 @@ test(
   },
 );
 
-test(
+void test(
   'path traversal, duplicate paths and symbolic-link directories are rejected',
   { timeout: 5000 },
   async (t) => {
@@ -244,7 +244,7 @@ test(
   },
 );
 
-test('changing the download directory publishes only persisted settings', async (t) => {
+void test('changing the download directory publishes only persisted settings', async (t) => {
   const { downloads, db, root } = await fixture(t);
   const original = downloads.directory().path;
   const next = join(root, 'new-models');
@@ -260,7 +260,7 @@ test('changing the download directory publishes only persisted settings', async 
   assert.equal(db.getSetting('downloads.directory', ''), selected);
 });
 
-test(
+void test(
   'existing unverified destination files are never overwritten',
   { timeout: 5000 },
   async (t) => {
@@ -280,7 +280,7 @@ test(
   },
 );
 
-test(
+void test(
   'insufficient disk reservation fails before making a network request',
   { timeout: 5000 },
   async (t) => {
@@ -298,7 +298,7 @@ test(
   },
 );
 
-test('HTTP is disabled by default and event watching can be aborted without changing the download', async (t) => {
+void test('HTTP is disabled by default and event watching can be aborted without changing the download', async (t) => {
   const { db, root, url, downloads } = await fixture(t);
   const strict = new Downloads(db, join(root, 'models'));
   assert.throws(() => strict.create(input(url)), /HTTPS/);
@@ -311,7 +311,7 @@ test('HTTP is disabled by default and event watching can be aborted without chan
   assert.equal(download.snapshot().status, 'queued');
 });
 
-test(
+void test(
   'repository credentials are not sent to arbitrary download hosts',
   { timeout: 5000 },
   async (t) => {
@@ -332,7 +332,7 @@ test(
   },
 );
 
-test(
+void test(
   'reuse checks content rather than trusting matching file size',
   { timeout: 5000 },
   async (t) => {

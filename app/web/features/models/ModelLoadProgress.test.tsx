@@ -1,6 +1,6 @@
 import { act, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { activeInstanceFor, ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
+import { activeInstanceFor, ModelLoadProgress } from '@ui/features/models/ModelLoadProgress';
 import { useJobStore } from '../../stores/jobStore';
 import type { JobResource, RuntimeInstance } from '@contracts/api';
 

@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 
 import {
   act,
@@ -19,8 +19,8 @@ import {
 } from '../features/chat/MessageMedia';
 import { mediaMetadata } from '../features/chat/attachments';
 import { useChatAttachments } from '../features/chat/hooks/useChatAttachments';
-import { mediaApi } from '../shared/api/resources/media';
-import { setApiBaseUrl, setApiToken } from '../shared/api/client';
+import { mediaApi } from '../api/resources/media';
+import { setApiBaseUrl, setApiToken } from '../api/client';
 
 const media = { id: 'protected-media', sha256: 'digest', mime_type: 'image/png', byte_size: 8 };
 const createObjectURL = vi.fn<(blob: Blob) => string>();

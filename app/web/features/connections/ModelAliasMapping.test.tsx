@@ -1,8 +1,8 @@
-import { ModelAliasMappingView } from '@shared/features/connections/ModelAliasMappingView';
+import { ModelAliasMappingView } from '@ui/features/connections/ModelAliasMappingView';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import { ApiError } from '../../shared/api/client';
+import { runtimeApi } from '../../api/resources/runtime';
+import { ApiError } from '../../api/client';
 import { ModelAliasMapping } from './ModelAliasMapping';
 
 vi.mock('../settings/SettingsProvider', () => ({

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ApiAuthenticationControls } from '@shared/features/connections/ApiAuthenticationControls';
+import { ApiAuthenticationControls } from '@ui/features/connections/ApiAuthenticationControls';
 import { errorMessage } from '@contracts/format/numbers';
 
-import { getApiBaseUrl, getApiToken, setApiToken } from '../../shared/api/client';
-import { runtimeApi, type RuntimeAuthenticationPolicy } from '../../shared/api/resources/runtime';
-import { saveStudioCredential } from '../../studio';
+import { getApiBaseUrl, getApiToken, setApiToken } from '../../api/client';
+import { runtimeApi, type RuntimeAuthenticationPolicy } from '../../api/resources/runtime';
+import { saveStudioCredential } from '../../platform/studio';
 import { useSettings } from '../settings/SettingsProvider';
 
 export function ApiAuthenticationPanel() {

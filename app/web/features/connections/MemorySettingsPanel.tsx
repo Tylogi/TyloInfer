@@ -1,9 +1,9 @@
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useSettings } from '../settings/SettingsProvider';
-import { SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
+import { SectionLabel, SettingRow, TMPanel } from '@ui/primitives/display';
 import { formatBytes } from '@contracts/format/numbers';
 import { MemoryBudgetControls } from './MemoryBudgetControls';
-import { hasSeparateVram } from '@shared/features/runtime/memoryArchitecture';
+import { hasSeparateVram } from '@ui/features/runtime/memoryArchitecture';
 export function MemorySettingsPanel() {
   const { instances, runtime } = useRuntime();
   const { tr } = useSettings();

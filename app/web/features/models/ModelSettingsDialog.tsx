@@ -1,18 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import { jobsApi } from '../../shared/api/resources/jobs';
-import { getApiBaseUrl } from '../../shared/api/client';
+import { runtimeApi } from '../../api/resources/runtime';
+import { jobsApi } from '../../api/resources/jobs';
+import { getApiBaseUrl } from '../../api/client';
 import { ModelContextSettings } from '../runtime/ModelContextSettings';
 import { jevEndpoint } from '../runtime/endpoint';
 import { ModelLoadContext } from './ModelLoadContext';
-import { activeInstanceFor } from '@shared/features/models/ModelLoadProgress';
-import { ModelSettingsDialogView } from '@shared/features/models/ModelSettingsDialogView';
+import { activeInstanceFor } from '@ui/features/models/ModelLoadProgress';
+import { ModelSettingsDialogView } from '@ui/features/models/ModelSettingsDialogView';
 import {
   MtpAccelerationControls,
   flashNextDraft,
-} from '@shared/features/models/MtpAccelerationControls';
+} from '@ui/features/models/MtpAccelerationControls';
 import { useNavigate } from 'react-router';
 import { STUDIO_PATHS } from '../../navigation';
 import { useJobStore } from '../../stores/jobStore';
@@ -39,9 +39,6 @@ export function ModelSettingsDialog({ catalog }: ModelSettingsDialogProps) {
   );
   const navigate = useNavigate();
   const [loadReady, setLoadReady] = useState(true);
-  useEffect(() => {
-    setLoadReady(true);
-  }, [artifact?.id]);
   return (
     <ModelSettingsDialogView
       key={catalog.settingsModel ?? ''}
@@ -72,7 +69,7 @@ export function ModelSettingsDialog({ catalog }: ModelSettingsDialogProps) {
               if (current()) {
                 addJob(job);
                 catalog.setSettingsModel(null);
-                navigate(STUDIO_PATHS.modelHub + '?tab=downloads');
+                void navigate(STUDIO_PATHS.modelHub + '?tab=downloads');
               }
               return job;
             }}

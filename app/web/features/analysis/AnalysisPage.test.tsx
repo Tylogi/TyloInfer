@@ -1,11 +1,11 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { AnalysisPage } from './AnalysisPage';
-import { modelsApi } from '../../shared/api/resources/models';
-import { analysisArtifacts, analysisFixture } from '@shared/tests/fixtures/checkpointAnalysis';
-import { averageBpw, expertPoints } from '@shared/features/analysis/analysisData';
+import { modelsApi } from '../../api/resources/models';
+import { analysisArtifacts, analysisFixture } from '@ui/tests/fixtures/checkpointAnalysis';
+import { averageBpw, expertPoints } from '@ui/features/analysis/analysisData';
 
 vi.mock('../../app/RuntimeProvider', () => ({
   useRuntime: () => ({ selectedModel: analysisArtifacts[0].name, connectionRevision: 0 }),
@@ -13,7 +13,7 @@ vi.mock('../../app/RuntimeProvider', () => ({
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
-vi.mock('../../shared/api/resources/models', () => ({
+vi.mock('../../api/resources/models', () => ({
   modelsApi: { modelArtifacts: vi.fn(), checkpointAnalysis: vi.fn() },
 }));
 
@@ -22,8 +22,8 @@ const fillRect = vi.fn();
 beforeEach(() => {
   fillRect.mockClear();
   vi.mocked(modelsApi.modelArtifacts).mockResolvedValue(analysisArtifacts);
-  vi.mocked(modelsApi.checkpointAnalysis).mockImplementation(async (id) =>
-    analysisFixture(id === analysisArtifacts[1].id),
+  vi.mocked(modelsApi.checkpointAnalysis).mockImplementation((id) =>
+    Promise.resolve(analysisFixture(id === analysisArtifacts[1].id)),
   );
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
     () => ({ fillRect }) as unknown as CanvasRenderingContext2D,

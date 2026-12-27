@@ -13,7 +13,7 @@
     "allowImportingTsExtensions": true,
     "paths": {
       "@contracts/*": ["./app/contracts/*"],
-      "@shared/*": ["./app/shared/*"]
+      "@ui/*": ["./app/ui/*"]
     },
     "types": ["node", "vite/client", "@testing-library/jest-dom"],
     "rootDir": ".",

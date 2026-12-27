@@ -2,8 +2,8 @@ import { useEffect, useEffectEvent, useState } from 'react';
 import { errorMessage } from '@contracts/format/numbers';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useRuntime } from '../../app/RuntimeProvider';
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import { InferencePolicyView } from '@shared/features/connections/InferencePolicyView';
+import { runtimeApi } from '../../api/resources/runtime';
+import { InferencePolicyView } from '@ui/features/connections/InferencePolicyView';
 import { toast } from '../../stores/toastStore';
 import { useSettings } from '../settings/SettingsProvider';
 

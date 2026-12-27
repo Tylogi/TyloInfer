@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { version } from './package.json';
 
 const webRoot = new URL('./app/web/', import.meta.url);
+const uiRoot = fileURLToPath(new URL('../ui/', webRoot)).replaceAll('\\', '/');
 
 function git(...args: string[]) {
   try {
@@ -26,10 +27,31 @@ export default defineConfig({
   resolve: {
     alias: {
       '@contracts': fileURLToPath(new URL('../contracts', webRoot)),
-      '@shared': fileURLToPath(new URL('../shared', webRoot)),
+      '@ui': fileURLToPath(new URL('../ui', webRoot)),
     },
   },
   plugins: [react()],
+  css: {
+    postcss: {
+      plugins: [
+        {
+          postcssPlugin: 'scope-studio-ui',
+          Once(root) {
+            root.walkRules((rule) => {
+              if (!rule.source?.input.file?.replaceAll('\\', '/').startsWith(uiRoot)) return;
+              if (rule.parent?.type === 'atrule' && rule.parent.name.endsWith('keyframes')) return;
+              // Include body portals without changing the specificity of shared controls.
+              rule.selectors = rule.selectors.map((selector) =>
+                selector.startsWith(':root')
+                  ? selector.replace(':root', '.tylo-ui')
+                  : `:where(.tylo-ui) ${selector}`,
+              );
+            });
+          },
+        },
+      ],
+    },
+  },
   build: {
     rollupOptions: {
       output: { manualChunks: { react: ['react', 'react-dom/client', 'react-router'] } },

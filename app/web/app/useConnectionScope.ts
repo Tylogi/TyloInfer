@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { getApiBaseUrl } from '../shared/api/client';
+import { getApiBaseUrl } from '../api/client';
 import { useRuntime } from './RuntimeProvider';
 
 export function useConnectionScope() {

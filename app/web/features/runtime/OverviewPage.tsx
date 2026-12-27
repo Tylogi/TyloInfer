@@ -1,21 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useSettings } from '../settings/SettingsProvider';
-import { Icon, ScreenHeader, SectionLabel, EmptyPanel } from '@shared/ui/display';
+import { Icon, ScreenHeader, SectionLabel, EmptyPanel } from '@ui/primitives/display';
 import { errorMessage } from '@contracts/format/numbers';
-import { runtimeModelNames } from '@shared/features/runtime/modelSelection';
+import { runtimeModelNames } from '@ui/features/runtime/modelSelection';
 import {
   ServingStatisticsPanel,
   ServingTotalsPanel,
-} from '@shared/features/runtime/ServingStatisticsPanel';
+} from '@ui/features/runtime/ServingStatisticsPanel';
 import { RuntimeHero } from './RuntimeHero';
 import { useServingStatistics } from './useServingStatistics';
-import { MemoryHierarchy } from '@shared/features/runtime/MemoryHierarchy';
-import { residentMemoryCapacity } from '@shared/features/runtime/memoryArchitecture';
+import { MemoryHierarchy } from '@ui/features/runtime/MemoryHierarchy';
+import { residentMemoryCapacity } from '@ui/features/runtime/memoryArchitecture';
 import { jevEndpoint, openAIEndpoint } from './endpoint';
-import { getApiBaseUrl } from '../../shared/api/client';
+import { getApiBaseUrl } from '../../api/client';
 import { toast } from '../../stores/toastStore';
-import { OverviewModels, OverviewEndpoints } from '@shared/features/runtime/OverviewPanels';
+import { OverviewModels, OverviewEndpoints } from '@ui/features/runtime/OverviewPanels';
 import { AppearanceControls } from '../../app/AppearanceControls';
 
 /** Render native instance availability and leave unavailable service telemetry unreported. */

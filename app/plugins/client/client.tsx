@@ -12,9 +12,9 @@ import type {
   SettingsLauncherOwnerProps,
 } from '@deepseek-ai/dsh-client-ui-settings/client';
 import type { ThemeRuntime } from '@deepseek-ai/dsh-client-ui-theme/client';
-import type { Translate } from '@shared/presentation';
+import type { Translate } from '@ui/primitives/presentation';
 import type { PageView } from './page-api';
-import type { ModelBrowserTab } from '@shared/features/models/ModelBrowserView';
+import type { ModelBrowserTab } from '@ui/features/models/ModelBrowserView';
 import type React from 'react';
 import type { createPortal } from 'react-dom';
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
@@ -27,13 +27,13 @@ import { loadContext, loadingJob } from './model-presentation.ts';
 import sharedStudioStyles from 'tyloinfer:studio-styles';
 import restoredStyles from './restored-pages.css?inline';
 import { SharedPresenters } from './shared-presenters.tsx';
-import { Icon, ScreenHeader } from '@shared/ui/display.tsx';
+import { Icon, ScreenHeader } from '@ui/primitives/display.tsx';
 import { ModelsContent } from './models-page.tsx';
 import { createPageApi } from './page-api.ts';
 import { usePageRead, useWrite, WriteStatus } from './page-kit.tsx';
 import { OverviewContent, ResourcesContent, LogsContent } from './runtime-pages.tsx';
 import { useLogHistory } from './use-log-history.tsx';
-import { LogUpdateControl } from '@shared/features/runtime/LogUpdateControl.tsx';
+import { LogUpdateControl } from '@ui/features/runtime/LogUpdateControl.tsx';
 import { ServiceContent } from './service-page.tsx';
 import { ProviderSettings } from './provider-settings.tsx';
 import { AnalysisContent } from './analysis-page.tsx';

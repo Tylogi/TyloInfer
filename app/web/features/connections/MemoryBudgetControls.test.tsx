@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { MemoryBudgetControls } from './MemoryBudgetControls';
 import { MemorySettingsPanel } from './MemorySettingsPanel';
-import { ApiError } from '../../shared/api/client';
+import { ApiError } from '../../api/client';
 import { useJobStore } from '../../stores/jobStore';
 import type { RuntimeStatus } from '@contracts/api';
 import type { JobResource } from '@contracts/api';
@@ -14,10 +14,10 @@ const api = vi.hoisted(() => ({
   addJob: vi.fn(),
 }));
 const state = vi.hoisted(() => ({ runtime: null as Partial<RuntimeStatus> | null }));
-vi.mock('../../shared/api/resources/runtime', () => ({
+vi.mock('../../api/resources/runtime', () => ({
   runtimeApi: { memoryPolicy: api.policy, configureMemoryPolicy: api.configure },
 }));
-vi.mock('../../shared/api/resources/jobs', () => ({ jobsApi: { getJob: api.getJob } }));
+vi.mock('../../api/resources/jobs', () => ({ jobsApi: { getJob: api.getJob } }));
 vi.mock('../../app/RuntimeProvider', () => ({
   useRuntime: () => ({ addJob: api.addJob, runtime: state.runtime, instances: [] }),
 }));

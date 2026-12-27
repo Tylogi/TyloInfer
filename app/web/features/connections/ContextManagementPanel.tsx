@@ -1,4 +1,4 @@
-import { SectionLabel, TMPanel } from '@shared/ui/display';
+import { SectionLabel, TMPanel } from '@ui/primitives/display';
 import { useSettings } from '../settings/SettingsProvider';
 import { ModelContextSettings } from '../runtime/ModelContextSettings';
 

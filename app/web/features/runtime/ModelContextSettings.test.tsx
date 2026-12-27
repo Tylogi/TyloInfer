@@ -1,10 +1,10 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { installStudioSharedPresentation } from '../../tests/shared-presentation';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ModelContextSettings } from './ModelContextSettings';
 import { useJobStore } from '../../stores/jobStore';
-import { ApiError } from '../../shared/api/client';
+import { ApiError } from '../../api/client';
 import type {
   JobResource,
   ModelCacheProfile,
@@ -41,7 +41,7 @@ vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (zh: string, en: string) => (state.language === 'en' ? en : zh) }),
 }));
 installStudioSharedPresentation((zh: string, en: string) => (state.language === 'en' ? en : zh));
-vi.mock('../../shared/api/resources/runtime', () => ({
+vi.mock('../../api/resources/runtime', () => ({
   runtimeApi: {
     contextPolicy: mocks.policy,
     configureContextPolicy: mocks.configurePolicy,
@@ -49,7 +49,7 @@ vi.mock('../../shared/api/resources/runtime', () => ({
     yarnContextInfo: mocks.info,
   },
 }));
-vi.mock('../../shared/api/resources/models', () => ({
+vi.mock('../../api/resources/models', () => ({
   modelsApi: { modelArtifacts: mocks.artifacts, modelCacheProfile: mocks.profile },
 }));
 vi.mock('../../stores/toastStore', () => ({

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { MtpAccelerationControls } from '@shared/features/models/MtpAccelerationControls';
+import { MtpAccelerationControls } from '@ui/features/models/MtpAccelerationControls';
 import type { ModelArtifact } from '@contracts/api';
 
 const model = {

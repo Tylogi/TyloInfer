@@ -4,7 +4,7 @@ import { useRuntime } from '../../../app/RuntimeProvider';
 import { useSettings } from '../../settings/SettingsProvider';
 import { modeTemplateSettings, type GenerationSettings } from '../../settings/configuration';
 import { DOCUMENT_ACCEPT } from '../attachments';
-import { runtimeModelNames } from '@shared/features/runtime/modelSelection';
+import { runtimeModelNames } from '@ui/features/runtime/modelSelection';
 import type { Message, SessionMode, SamplingParams } from '@contracts/api';
 import type { PendingAttachment } from '../attachments';
 import { useJobStore } from '../../../stores/jobStore';

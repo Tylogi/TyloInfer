@@ -4,6 +4,8 @@ import { render, screen } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { Markdown } from '../features/chat/markdown/Markdown';
 
+type PackageManifest = { dependencies: Record<string, string> };
+
 it('GFM 表格和删除线正常显示，代码中的公式保持原文', () => {
   const view = render(
     <Markdown
@@ -23,7 +25,7 @@ it('GFM 表格和删除线正常显示，代码中的公式保持原文', () => 
 it('保留富文本依赖及公式样式入口', () => {
   const pkg = JSON.parse(
     readFileSync(resolve(import.meta.dirname, '../../../package.json'), 'utf8'),
-  );
+  ) as PackageManifest;
   for (const dependency of ['dompurify', 'katex', 'marked']) {
     expect(pkg.dependencies[dependency]).toBeTruthy();
   }
@@ -36,9 +38,9 @@ it('表格与监控指标保留独立的中性样式约束', () => {
   const styles = [
     'features/chat/chat.css',
     'features/chat/markdown/markdown.css',
-    'shared/styles/overrides.css',
-    '../shared/styles/components.css',
-    '../shared/features/runtime/runtime.css',
+    'styles/overrides.css',
+    '../ui/styles/components.css',
+    '../ui/features/runtime/runtime.css',
   ]
     .map((file) => readFileSync(resolve(import.meta.dirname, '../', file), 'utf8'))
     .join('\n');
@@ -46,6 +48,6 @@ it('表格与监控指标保留独立的中性样式约束', () => {
   expect(styles).toContain('.runtime-chart polyline');
   expect(styles).not.toContain('.metric-tile::before');
   expect(
-    readFileSync(resolve(import.meta.dirname, '../../shared/ui/display.tsx'), 'utf8'),
+    readFileSync(resolve(import.meta.dirname, '../../ui/primitives/display.tsx'), 'utf8'),
   ).not.toContain('metric-tile accent-');
 });

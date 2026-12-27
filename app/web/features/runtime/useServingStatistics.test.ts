@@ -4,7 +4,7 @@ import { useServingStatistics } from './useServingStatistics';
 import type { ServingStatistics } from '@contracts/api/runtime';
 
 const api = vi.hoisted(() => vi.fn());
-vi.mock('../../shared/api/resources/runtime', () => ({ runtimeApi: { servingStatistics: api } }));
+vi.mock('../../api/resources/runtime', () => ({ runtimeApi: { servingStatistics: api } }));
 
 function stats(scope: 'session' | 'alltime', requests: number): ServingStatistics {
   return {

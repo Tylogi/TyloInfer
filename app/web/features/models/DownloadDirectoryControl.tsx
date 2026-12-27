@@ -1,13 +1,13 @@
 import { type FormEvent, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { errorMessage } from '@contracts/format/numbers';
-import { DownloadDirectoryView } from '@shared/features/models/DownloadDirectoryView';
+import { DownloadDirectoryView } from '@ui/features/models/DownloadDirectoryView';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
-import { modelsApi, type DownloadDirectoryStatus } from '../../shared/api/resources/models';
+import { modelsApi, type DownloadDirectoryStatus } from '../../api/resources/models';
 import type { ModelDirectoryList } from '@contracts/api';
 import { toast } from '../../stores/toastStore';
 import { useSettings } from '../settings/SettingsProvider';
-import { ModelDirectoryDialog } from '@shared/features/models/ModelDirectoryDialog';
+import { ModelDirectoryDialog } from '@ui/features/models/ModelDirectoryDialog';
 import { serverCapabilities } from '@contracts/api/capabilities';
 
 /** Browse the server's download folder and expose cache reclamation only when supported. */

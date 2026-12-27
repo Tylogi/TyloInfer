@@ -4,18 +4,18 @@ import {
   type PrefixCacheInventory,
   type PrefixCacheText,
   type PrefixCacheFilters,
-} from '../../shared/api/resources/runtime';
+} from '../../api/resources/runtime';
 import {
   PrefixCacheInventoryView,
   defaultCacheFilters as defaultFilters,
-} from '@shared/features/runtime/PrefixCacheInventoryView';
+} from '@ui/features/runtime/PrefixCacheInventoryView';
 import { useRuntime } from '../../app/RuntimeProvider';
-import { hasSeparateVram } from '@shared/features/runtime/memoryArchitecture';
+import { hasSeparateVram } from '@ui/features/runtime/memoryArchitecture';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useSettings } from '../settings/SettingsProvider';
 
 import { errorMessage, formatBytes, formatNumber } from '@contracts/format/numbers';
-import { studioConfirm } from '../../studio';
+import { studioConfirm } from '../../platform/studio';
 import { toast } from '../../stores/toastStore';
 
 export function PrefixCacheInventoryPanel() {

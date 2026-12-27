@@ -1,5 +1,5 @@
-import type * as recommendedModelsModule from '@shared/features/models/recommendedModels';
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import type * as recommendedModelsModule from '@ui/features/models/recommendedModels';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type {
@@ -8,15 +8,15 @@ import type {
   HubSystemProfile,
   OfficialModelList,
 } from '@contracts/api';
-import { modelsApi } from '../../shared/api/resources/models';
-import { jobsApi } from '../../shared/api/resources/jobs';
+import { modelsApi } from '../../api/resources/models';
+import { jobsApi } from '../../api/resources/jobs';
 import { ModelBrowser } from './ModelBrowser';
 import { useJobStore } from '../../stores/jobStore';
 import { serverCapabilities } from '@contracts/api/capabilities';
 
 // Curated repository selection has separate coverage. These tests supply
 // synthetic repositories to exercise downloads, metadata and cache reuse.
-vi.mock('@shared/features/models/recommendedModels', async (original) => ({
+vi.mock('@ui/features/models/recommendedModels', async (original) => ({
   ...(await original<typeof recommendedModelsModule>()),
   recommendedCatalog: (models: OfficialModelList['data']) => models,
 }));
@@ -109,7 +109,7 @@ it('resolves a native repository and submits a download without keyword search r
   expect(onError).not.toHaveBeenCalled();
 });
 
-vi.mock('../../shared/api/resources/models', () => ({
+vi.mock('../../api/resources/models', () => ({
   modelsApi: {
     officialHubModels: vi.fn(),
     hubModelInfo: vi.fn(),
@@ -119,7 +119,7 @@ vi.mock('../../shared/api/resources/models', () => ({
     downloadReuse: vi.fn().mockResolvedValue({ reusable_files: {} }),
   },
 }));
-vi.mock('../../shared/api/resources/jobs', () => ({ jobsApi: { createJob: vi.fn() } }));
+vi.mock('../../api/resources/jobs', () => ({ jobsApi: { createJob: vi.fn() } }));
 
 function selectRepository(name: string) {
   const heading = screen.getByRole('button', { name: new RegExp('^' + name + '(?:GGUF|TQ)') });

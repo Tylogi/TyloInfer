@@ -1,9 +1,9 @@
 import { Component, Suspense, useEffect, type ReactNode } from 'react';
 import { useLocation, Outlet } from 'react-router';
-import * as TooltipPrimitive from '@radix-ui/react-tooltip';
+import { TooltipProvider } from '@ui/primitives/Tooltip';
 import { useRuntime } from './RuntimeProvider';
 import { useSettings } from '../features/settings/SettingsProvider';
-import { ToastContainer } from '../shared/ui/Toast';
+import { ToastContainer } from './ToastContainer';
 import { FailurePage } from './FailurePage';
 import { LoadingPage } from './LoadingPage';
 import { LoginPage } from './LoginPage';
@@ -67,7 +67,7 @@ export function StudioShell() {
   if (authenticationRequired) return <LoginPage />;
 
   return (
-    <TooltipPrimitive.Provider delayDuration={300}>
+    <TooltipProvider delayDuration={300}>
       <div className="app-shell agent-first-shell">
         <ToastContainer />
         <a className="skip-link" href="#studio-main">
@@ -100,6 +100,6 @@ export function StudioShell() {
           )}
         </main>
       </div>
-    </TooltipPrimitive.Provider>
+    </TooltipProvider>
   );
 }

@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Database } from '../../shared/inference/db/database.ts';
@@ -14,7 +14,7 @@ function response(value: unknown, status = 200, headers?: Record<string, string>
   });
 }
 
-test('Hub resolves supported repository URLs and rejects credentials and foreign hosts', () => {
+void test('Hub resolves supported repository URLs and rejects credentials and foreign hosts', () => {
   const hub = new Hub();
   assert.deepEqual(hub.resolve('owner/model'), {
     provider: 'huggingface',
@@ -36,20 +36,22 @@ test('Hub resolves supported repository URLs and rejects credentials and foreign
   assert.throws(() => hub.resolve('file:///owner/model'), /HTTP/);
 });
 
-test('Hugging Face metadata pins file downloads to a commit and includes checksums', async () => {
+void test('Hugging Face metadata pins file downloads to a commit and includes checksums', async () => {
   const urls: string[] = [];
   const hub = new Hub({
-    fetch: async (input) => {
+    fetch: (input) => {
       urls.push(input instanceof Request ? input.url : input.toString());
-      return response({
-        sha: commit,
-        siblings: [
-          { rfilename: 'quant/model.gguf', size: 42, lfs: { sha256: sha } },
-          { rfilename: 'config.json', size: 10 },
-        ],
-        tags: ['gguf'],
-        downloads: 22,
-      });
+      return Promise.resolve(
+        response({
+          sha: commit,
+          siblings: [
+            { rfilename: 'quant/model.gguf', size: 42, lfs: { sha256: sha } },
+            { rfilename: 'config.json', size: 10 },
+          ],
+          tags: ['gguf'],
+          downloads: 22,
+        }),
+      );
     },
   });
   const model = await hub.get('huggingface', 'owner/model', 'branch/name');
@@ -64,30 +66,32 @@ test('Hugging Face metadata pins file downloads to a commit and includes checksu
   });
 });
 
-test('Hub rejects unsafe paths provided by a repository', async () => {
+void test('Hub rejects unsafe paths provided by a repository', async () => {
   const hub = new Hub({
-    fetch: async () => response({ siblings: [{ rfilename: '../../secret' }] }),
+    fetch: () => Promise.resolve(response({ siblings: [{ rfilename: '../../secret' }] })),
   });
   await assert.rejects(hub.get('huggingface', 'owner/model'), /unsafe file path/);
 });
 
-test('ModelScope metadata and files use their current provider endpoints', async () => {
+void test('ModelScope metadata and files use their current provider endpoints', async () => {
   const urls: URL[] = [];
   const hub = new Hub({
-    fetch: async (input) => {
+    fetch: (input) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
       urls.push(url);
-      return url.pathname.includes('/repo/files')
-        ? response({
-            Code: 200,
-            Data: {
-              Files: [
-                { Type: 'tree', Path: 'directory' },
-                { Type: 'blob', Path: 'directory/model.gguf', Size: 128, Sha256: sha },
-              ],
-            },
-          })
-        : response({ data: { description: 'Model card', tags: ['gguf'] } });
+      return Promise.resolve(
+        url.pathname.includes('/repo/files')
+          ? response({
+              Code: 200,
+              Data: {
+                Files: [
+                  { Type: 'tree', Path: 'directory' },
+                  { Type: 'blob', Path: 'directory/model.gguf', Size: 128, Sha256: sha },
+                ],
+              },
+            })
+          : response({ data: { description: 'Model card', tags: ['gguf'] } }),
+      );
     },
   });
   const model = await hub.get('modelscope', 'owner/model');
@@ -100,14 +104,16 @@ test('ModelScope metadata and files use their current provider endpoints', async
   assert.equal(itemAt(model.files, 0).sha256, sha);
 });
 
-test('search returns safe cursors without following provider-supplied pagination URLs', async () => {
+void test('search returns safe cursors without following provider-supplied pagination URLs', async () => {
   let requestUrl: URL | undefined;
   const hub = new Hub({
-    fetch: async (input) => {
+    fetch: (input) => {
       requestUrl = new URL(input instanceof Request ? input.url : input.toString());
-      return response([{ id: 'owner/model', downloads: 5 }], 200, {
-        link: '<https://huggingface.co/api/models?cursor=next-page>; rel="next"',
-      });
+      return Promise.resolve(
+        response([{ id: 'owner/model', downloads: 5 }], 200, {
+          link: '<https://huggingface.co/api/models?cursor=next-page>; rel="next"',
+        }),
+      );
     },
   });
   const page = await hub.search('huggingface', 'model', { limit: 5, cursor: 'previous-page' });
@@ -115,40 +121,44 @@ test('search returns safe cursors without following provider-supplied pagination
   assert.equal(itemAt(page.models, 0).repository, 'owner/model');
   assert.equal(requestUrl!.searchParams.get('cursor'), 'previous-page');
   const foreign = new Hub({
-    fetch: async () =>
-      response([], 200, { link: '<https://attacker.invalid/models?cursor=secret>; rel="next"' }),
+    fetch: () =>
+      Promise.resolve(
+        response([], 200, { link: '<https://attacker.invalid/models?cursor=secret>; rel="next"' }),
+      ),
   });
   assert.equal((await foreign.search('huggingface', '')).next, null);
 });
 
-test('readme distinguishes absent files and enforces the size limit', async () => {
-  const absent = new Hub({ fetch: async () => new Response('', { status: 404 }) });
+void test('readme distinguishes absent files and enforces the size limit', async () => {
+  const absent = new Hub({ fetch: () => Promise.resolve(new Response('', { status: 404 })) });
   assert.equal(await absent.readme('huggingface', 'owner/model'), null);
-  const huge = new Hub({ fetch: async () => new Response('x'.repeat(512 * 1024 + 1)) });
+  const huge = new Hub({ fetch: () => Promise.resolve(new Response('x'.repeat(512 * 1024 + 1))) });
   await assert.rejects(huge.readme('huggingface', 'owner/model'), /size limit/);
-  const present = new Hub({ fetch: async () => new Response('# Model') });
+  const present = new Hub({ fetch: () => Promise.resolve(new Response('# Model')) });
   assert.equal(await present.readme('huggingface', 'owner/model'), '# Model');
 });
 
-test('provider errors and invalid JSON fail explicitly', async () => {
-  const unavailable = new Hub({ fetch: async () => new Response('', { status: 503 }) });
+void test('provider errors and invalid JSON fail explicitly', async () => {
+  const unavailable = new Hub({ fetch: () => Promise.resolve(new Response('', { status: 503 })) });
   await assert.rejects(unavailable.get('huggingface', 'owner/model'), /HTTP 503/);
-  const invalid = new Hub({ fetch: async () => new Response('<html>') });
+  const invalid = new Hub({ fetch: () => Promise.resolve(new Response('<html>')) });
   await assert.rejects(invalid.search('huggingface', ''), /invalid JSON/);
   await assert.rejects(invalid.search('modelscope', '', { cursor: '-1' }), /positive integer/);
 });
 
-test('source probing reads headers and reports file availability', async () => {
+void test('source probing reads headers and reports file availability', async () => {
   const methods: string[] = [];
   const hub = new Hub({
-    fetch: async (_input, init) => {
+    fetch: (_input, init) => {
       methods.push(init?.method ?? 'GET');
-      return init?.method === 'HEAD'
-        ? new Response(null, {
-            status: 200,
-            headers: { 'Content-Length': '42', 'Accept-Ranges': 'bytes' },
-          })
-        : response({ siblings: [{ rfilename: 'model.gguf', size: 42 }] });
+      return Promise.resolve(
+        init?.method === 'HEAD'
+          ? new Response(null, {
+              status: 200,
+              headers: { 'Content-Length': '42', 'Accept-Ranges': 'bytes' },
+            })
+          : response({ siblings: [{ rfilename: 'model.gguf', size: 42 }] }),
+      );
     },
   });
   assert.deepEqual(await hub.probe('huggingface', 'owner/model'), [
@@ -157,24 +167,28 @@ test('source probing reads headers and reports file availability', async () => {
   assert.deepEqual(methods, ['GET', 'HEAD']);
 });
 
-test('official catalog caches successful providers and preserves a failed provider snapshot', async () => {
+void test('official catalog caches successful providers and preserves a failed provider snapshot', async () => {
   const database = new Database(':memory:');
   let calls = 0;
   let failModelscope = false;
-  const request: typeof fetch = async (input) => {
+  const request: typeof fetch = (input) => {
     calls++;
     const url = new URL(input instanceof Request ? input.url : input.toString());
     if (url.hostname === 'huggingface.co') {
       assert.equal(url.searchParams.get('author'), 'Tylogi');
-      return response([
-        { id: 'Tylogi/New-TQ', downloads: 10 },
-        { id: 'other/NotOfficial-TQ' },
-        { id: 'Tylogi/NotQuantized' },
-      ]);
+      return Promise.resolve(
+        response([
+          { id: 'Tylogi/New-TQ', downloads: 10 },
+          { id: 'other/NotOfficial-TQ' },
+          { id: 'Tylogi/NotQuantized' },
+        ]),
+      );
     }
     assert.equal(url.searchParams.get('owner'), 'Tylogi');
-    if (failModelscope) return response({ error: 'Unavailable' }, 503);
-    return response({ data: { models: [{ id: 'Tylogi/Cached-TQ' }], total_count: 1 } });
+    if (failModelscope) return Promise.resolve(response({ error: 'Unavailable' }, 503));
+    return Promise.resolve(
+      response({ data: { models: [{ id: 'Tylogi/Cached-TQ' }], total_count: 1 } }),
+    );
   };
   try {
     const hub = new Hub({ database, fetch: request });
@@ -198,13 +212,15 @@ test('official catalog caches successful providers and preserves a failed provid
   }
 });
 
-test('repository cache isolates revisions, retries failures and preserves GGUF metadata', async () => {
+void test('repository cache isolates revisions, retries failures and preserves GGUF metadata', async () => {
   let calls = 0;
   const hub = new Hub({
-    fetch: async () =>
-      ++calls === 1
-        ? new Response('', { status: 503 })
-        : response({ siblings: [], gguf: { architecture: 'qwen4', total: 35000000000 } }),
+    fetch: () =>
+      Promise.resolve(
+        ++calls === 1
+          ? new Response('', { status: 503 })
+          : response({ siblings: [], gguf: { architecture: 'qwen4', total: 35000000000 } }),
+      ),
   });
   await assert.rejects(hub.get('huggingface', 'owner/model'));
   const [first, second] = await Promise.all([

@@ -1,5 +1,5 @@
-import type * as sessionsModule from '../../shared/api/resources/sessions';
-import type { ChildrenProps } from '@shared/presentation';
+import type * as sessionsModule from '../../api/resources/sessions';
+import type { ChildrenProps } from '@ui/primitives/presentation';
 
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -14,9 +14,9 @@ import { ChatComposer } from './components/ChatComposer';
 import { ChatToolbar } from './components/ChatToolbar';
 import { SavedMessageList } from './SavedMessageList';
 import type { JobResource, Message, RuntimeModel, Session } from '@contracts/api';
-import { sessionsApi } from '../../shared/api/resources/sessions';
-import { studioConfirm } from '../../studio';
-import { TooltipProvider } from '../../shared/ui/Tooltip';
+import { sessionsApi } from '../../api/resources/sessions';
+import { studioConfirm } from '../../platform/studio';
+import { TooltipProvider } from '@ui/primitives/Tooltip';
 import { useJobStore } from '../../stores/jobStore';
 
 const mockRuntime = {
@@ -63,7 +63,7 @@ vi.mock('../settings/SettingsProvider', () => ({
   }),
 }));
 
-vi.mock('../../shared/api/resources/sessions', async (importOriginal) => {
+vi.mock('../../api/resources/sessions', async (importOriginal) => {
   const actual = await importOriginal<typeof sessionsModule>();
   return {
     ...actual,
@@ -190,7 +190,7 @@ describe('ChatProvider conversation deletion confirmation', () => {
     expect(useConversationStore.getState().sessions).toEqual([second]);
   });
 });
-vi.mock('../../studio', () => ({
+vi.mock('../../platform/studio', () => ({
   studioConfirm: vi.fn().mockResolvedValue(true),
 }));
 

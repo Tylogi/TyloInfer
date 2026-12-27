@@ -5,14 +5,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { ServerError, errorMessage, storageFailure } from '../../shared/inference/errors.ts';
 import type { Message } from '../../shared/inference/types.ts';
 import type { Sessions, SessionRow } from './sessions.ts';
+import type { BeginGeneration, PreparedGeneration } from './types.ts';
 import type {
-  BeginGeneration,
   GenerationRecord,
-  PreparedGeneration,
-  SessionArchive,
+  SessionStorageArchive,
   SessionSummary,
   StoredMessage,
-} from './types.ts';
+} from '../../contracts/api/sessions.ts';
 import {
   canonical,
   immutable,
@@ -487,7 +486,7 @@ export class Session {
     this.sessions.forget(this.id);
   }
 
-  async export(signal?: AbortSignal): Promise<SessionArchive> {
+  async export(signal?: AbortSignal): Promise<SessionStorageArchive> {
     signal?.throwIfAborted();
     const captured = this.sessions.database.transaction(() => {
       const summary = this.snapshot();

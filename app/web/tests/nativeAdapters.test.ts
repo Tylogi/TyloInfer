@@ -1,31 +1,24 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
-import { applyModelAliases } from '@shared/applyModelAliases';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { applyModelAliases } from '@ui/services/applyModelAliases';
 import { selectRuntime } from '@contracts/format/runtime';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../shared/api/client';
-import { invalidateNativeState, nativeStatus } from '../shared/api/nativeState';
-import { canonicalJson, inspect } from '../shared/api/nativeModels';
-import { getOperation, operationList, startOperation } from '../shared/api/operations';
-import { resolveRuntimeHero } from '../../shared/features/runtime/runtimeHeroState';
-import { modelsApi } from '../shared/api/resources/models';
-import { runtimeApi } from '../shared/api/resources/runtime';
-import { jobsApi, selectDownloadFiles } from '../shared/api/resources/jobs';
-import { sessionsApi } from '../shared/api/resources/sessions';
-import { presetsApi } from '../shared/api/resources/presets';
-import { modelObjects } from '../shared/api/resources/modelObjects';
-import { hubApi } from '../shared/api/resources/hub';
+import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../api/client';
+import { cached, invalidateNativeState, nativeStatus } from '../api/nativeState';
+import { canonicalJson, inspect } from '../api/nativeModels';
+import { getOperation, operationList, startOperation } from '../api/operations';
+import { resolveRuntimeHero } from '@ui/features/runtime/runtimeHeroState';
+import { modelsApi } from '../api/resources/models';
+import { runtimeApi } from '../api/resources/runtime';
+import { jobsApi, selectDownloadFiles } from '../api/resources/jobs';
+import { sessionsApi } from '../api/resources/sessions';
+import { presetsApi } from '../api/resources/presets';
+import { modelObjects } from '../api/resources/modelObjects';
+import { hubApi } from '../api/resources/hub';
 import { repositoryLabel } from '@contracts/catalog/recommended';
-import {
-  recommendedCatalog,
-  groupRecommendations,
-} from '@shared/features/models/recommendedModels';
-import { summarizeInspection } from '@shared/inference/models/analysis';
+import { recommendedCatalog, groupRecommendations } from '@ui/features/models/recommendedModels';
+import { summarizeInspection } from '../../shared/inference/models/analysis';
 import { analysisView, artifactView } from '@contracts/format/native';
-import type {
-  LoadPlan,
-  ModelAnalysis,
-  ModelDescription,
-} from '../shared/api/resources/modelObjects';
+import type { LoadPlan, ModelAnalysis, ModelDescription } from '../api/resources/modelObjects';
 import type { LoadOptions } from '@contracts/api/native';
 import type { HubModel, OfficialModels } from '@contracts/api/hub';
 
@@ -185,6 +178,36 @@ it('refreshes capabilities when a model reloads without an intervening offline p
   } finally {
     now.mockRestore();
   }
+});
+
+it('discards worker capabilities across a missing instance id or an unload', async () => {
+  const now = vi.spyOn(Date, 'now');
+  let reads = 0;
+  for (const [step, instance] of ['a', '', '', 'a', null, 'a'].entries()) {
+    now.mockReturnValue(1000 * step);
+    handler = (path) => {
+      if (path.endsWith('/capabilities')) {
+        reads++;
+        return { vision_available: step === 0 };
+      }
+      return {
+        ...model,
+        state: instance === null ? 'unloaded' : 'loaded',
+        runtime: { instance_id: instance },
+      };
+    };
+    const status = await nativeStatus(model.id);
+    if (instance !== null) expect(status.runtime?.vision_available).toBe(step === 0);
+  }
+  expect(reads).toBe(5);
+});
+
+it('rejects synchronous read errors without poisoning the next read', async () => {
+  const result = cached('failure', () => {
+    throw new Error('read failed');
+  });
+  await expect(result).rejects.toThrow('read failed');
+  await expect(cached('failure', () => Promise.resolve(42))).resolves.toBe(42);
 });
 
 it('reuses the message snapshot for the response list and preserves tool result identity', async () => {

@@ -1,3 +1,4 @@
+import type { StudioConfig } from '@contracts/desktop/studio';
 import {
   type ListenerHost,
   LOOPBACK_HOST,
@@ -7,7 +8,7 @@ import {
   isLoopbackHost,
 } from '@contracts/rules/network';
 import { useEffect, useRef, useState } from 'react';
-import { Icon, ScreenHeader, SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
+import { Icon, ScreenHeader, SectionLabel, SettingRow, TMPanel } from '@ui/primitives/display';
 import type { RuntimeListener } from '@contracts/api';
 import { errorMessage } from '@contracts/format/numbers';
 import {
@@ -15,29 +16,23 @@ import {
   isStudio,
   saveStudioCredential,
   studioCredential,
-  type StudioConfig,
-} from '../../studio';
+} from '../../platform/studio';
 import { useRuntime } from '../../app/RuntimeProvider';
-import { runtimeModelNames } from '@shared/features/runtime/modelSelection';
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import {
-  getApiBaseUrl,
-  getApiToken,
-  setApiToken,
-  setBrowserServiceUrl,
-} from '../../shared/api/client';
+import { runtimeModelNames } from '@ui/features/runtime/modelSelection';
+import { runtimeApi } from '../../api/resources/runtime';
+import { getApiBaseUrl, getApiToken, setApiToken, setBrowserServiceUrl } from '../../api/client';
 import { useSettings } from '../settings/SettingsProvider';
 import { RemoteRoutingPanel } from './RemoteRoutingPanel';
 import { PrefixCacheSettingsPanel } from './PrefixCacheSettingsPanel';
 import { ModelAliasMapping } from './ModelAliasMapping';
 import { InferencePolicyPanel } from './InferencePolicyPanel';
 import { OptimizationPackages } from './OptimizationPackages';
-import { ApiHostControl } from '@shared/features/connections/ApiListenerControls';
+import { ApiHostControl } from '@ui/features/connections/ApiListenerControls';
 import { ApiAuthenticationPanel } from './ApiAuthenticationPanel';
 import { toast } from '../../stores/toastStore';
 import { ServerConnectionPage } from '../../app/ServerConnectionPage';
 import { serverCapabilities } from '@contracts/api/capabilities';
-import '@shared/styles/configuration-layout.css';
+import '@ui/styles/configuration-layout.css';
 
 function browserConfig(): StudioConfig {
   const address = getApiBaseUrl() || window.location.origin;

@@ -1,13 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { jobsApi } from '../../shared/api/resources/jobs';
+import { jobsApi } from '../../api/resources/jobs';
 import type { JobResource, RuntimeLogEntry } from '@contracts/api';
 import { errorMessage } from '@contracts/format/numbers';
 import {
   JobEventsView,
   LogDetailsView,
   RequestMetricsView,
-} from '@shared/features/runtime/LogDetailsView';
-import { Icon } from '@shared/ui/display';
+} from '@ui/features/runtime/LogDetailsView';
+import { Icon } from '@ui/primitives/display';
 import { useSettings } from '../settings/SettingsProvider';
 import { toast } from '../../stores/toastStore';
 import type { RequestLogRecord } from './useLogHistory';

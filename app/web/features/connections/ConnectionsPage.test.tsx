@@ -2,9 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConnectionsPage } from './ConnectionsPage';
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import { setApiBaseUrl, setBrowserServiceUrl } from '../../shared/api/client';
-import { configureStudio, type StudioStatus } from '../../studio';
+import { runtimeApi } from '../../api/resources/runtime';
+import { setApiBaseUrl, setBrowserServiceUrl } from '../../api/client';
+import type { StudioStatus } from '@contracts/desktop/studio';
+import { configureStudio } from '../../platform/studio';
 import type { RuntimeStatus } from '@contracts/api';
 
 const { reloadService, connection } = vi.hoisted(() => {
@@ -43,7 +44,7 @@ vi.mock('./InferencePolicyPanel', () => ({
   InferencePolicyPanel: () => <div>Inference settings</div>,
 }));
 vi.mock('./RemoteRoutingPanel', () => ({ RemoteRoutingPanel: () => null }));
-vi.mock('../../studio', () => ({
+vi.mock('../../platform/studio', () => ({
   isStudio: () => connection.desktop,
   studioCredential: () => Promise.resolve(''),
   configureStudio: vi.fn(),

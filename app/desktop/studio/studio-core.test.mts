@@ -1,5 +1,5 @@
 import { isLoopbackService, normalizedHttpUrl } from '../../contracts/rules/network.ts';
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { Database } from '../../shared/inference/db/database.ts';
 import {
   clientOriginForListener,

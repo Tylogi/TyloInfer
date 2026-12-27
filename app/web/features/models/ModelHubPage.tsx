@@ -4,7 +4,7 @@ import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { toast } from '../../stores/toastStore';
 import { useSettings } from '../settings/SettingsProvider';
-import { Icon } from '@shared/ui/display';
+import { Icon } from '@ui/primitives/display';
 import { useJobStore } from '../../stores/jobStore';
 import { ModelBrowser, type DownloadOrigin, type ModelBrowserTab } from './ModelBrowser';
 import {

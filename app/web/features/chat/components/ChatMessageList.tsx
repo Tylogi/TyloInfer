@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { useSettings } from '../../settings/SettingsProvider';
 import { useConversationSelector } from '../state/conversationStore';
-import { Icon } from '@shared/ui/display';
+import { Icon } from '@ui/primitives/display';
 import { AudioClip } from '../../voice/AudioClip';
 import { renderMarkdown } from '../MessageMarkdown';
 import { StreamingMessage } from './StreamingMessage';

@@ -1,8 +1,8 @@
-import { sessionsApi } from '../../../shared/api/resources/sessions';
-import { ApiError } from '../../../shared/api/client';
-import { streamResponse } from '../../../shared/api/responses';
+import { sessionsApi } from '../../../api/resources/sessions';
+import { ApiError } from '../../../api/client';
+import { streamResponse } from '../../../api/responses';
 import type { Message, ResponseResource, Session, StreamRequest } from '@contracts/api';
-import type { ResponseFrame } from '../../../shared/api/responseProtocol';
+import type { ResponseFrame } from '../../../api/responseProtocol';
 
 export type GenerationPhase =
   | 'idle'

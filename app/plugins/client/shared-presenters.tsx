@@ -3,10 +3,10 @@ import type {
   SharedJobState,
   SharedPresentation,
   Translate,
-} from '@shared/presentation';
+} from '@ui/primitives/presentation';
 import { useMemo } from 'react';
-import { PresentationProvider } from '@shared/presentation';
-import { Dialog, Switch, Tooltip } from './shared-primitives.tsx';
+import { PresentationProvider } from '@ui/primitives/presentation';
+import { EmbeddedDialog, InlineTooltip } from '@ui/primitives/embedded';
 import { loadContext } from './model-presentation.ts';
 
 const emptyJobs: SharedJobState['jobs'] = [];
@@ -29,7 +29,8 @@ export function SharedPresenters({
       tr,
       readLoadContext,
       useJobStore: (selector) => selector({ jobs }),
-      primitives: { Dialog, Switch, Tooltip },
+      Dialog: EmbeddedDialog,
+      Tooltip: InlineTooltip,
     }),
     [tr, jobs, readLoadContext],
   );

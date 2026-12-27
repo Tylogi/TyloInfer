@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { sessionsApi } from '../../../shared/api/resources/sessions';
+import { sessionsApi } from '../../../api/resources/sessions';
 import type { ContentPart, Message, Session } from '@contracts/api';
 import { textParts, isMediaPart } from '../messageParts';
 import type { useConversationSessions } from './useConversationSessions';

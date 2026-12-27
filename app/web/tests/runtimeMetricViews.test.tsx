@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
 import { OverviewPage } from '../features/runtime/OverviewPage';
 import { SavedMessageList } from '../features/chat/SavedMessageList';
-import { TooltipProvider } from '../shared/ui/Tooltip';
+import { TooltipProvider } from '@ui/primitives/Tooltip';
 import type { Message, ResponseResource, ResponsePerformance } from '@contracts/api';
 
 const performance: ResponsePerformance = {

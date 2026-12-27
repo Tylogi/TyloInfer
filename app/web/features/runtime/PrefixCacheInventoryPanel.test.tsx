@@ -1,9 +1,9 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { PrefixCacheInventoryPanel } from './PrefixCacheInventoryPanel';
-import { ApiError } from '../../shared/api/client';
-import { readPrefixPages } from '@shared/readPrefixPages';
+import { ApiError } from '../../api/client';
+import { readPrefixPages } from '@ui/services/readPrefixPages';
 import type { CacheInventory, ModelDescription } from '@contracts/api/native';
 import { toast } from '../../stores/toastStore';
 
@@ -15,7 +15,7 @@ const api = vi.hoisted(() => ({
   refresh: vi.fn(),
 }));
 const state = vi.hoisted(() => ({ connectionRevision: 0 }));
-vi.mock('../../shared/api/resources/runtime', () => ({
+vi.mock('../../api/resources/runtime', () => ({
   runtimeApi: {
     prefixCacheEntries: api.entries,
     prefixCacheText: api.text,
@@ -28,7 +28,7 @@ vi.mock('../../app/RuntimeProvider', () => ({
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
-vi.mock('../../studio', () => ({ studioConfirm: api.confirm }));
+vi.mock('../../platform/studio', () => ({ studioConfirm: api.confirm }));
 vi.mock('../../stores/toastStore', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const inventory = {

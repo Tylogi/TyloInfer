@@ -1,4 +1,4 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { version } from '../../../../package.json';
 import {
@@ -37,7 +37,10 @@ it('only lists Releases and sorts semantic versions, not lexical strings', () =>
 });
 
 it('caches online releases and retains them when a forced check fails', async () => {
-  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => [release] });
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: () => Promise.resolve([release]),
+  });
   vi.stubGlobal('fetch', fetch);
   expect((await browserUpdateStatus(true)).releases).toHaveLength(1);
   await browserUpdateStatus(false);
@@ -49,7 +52,10 @@ it('caches online releases and retains them when a forced check fails', async ()
 });
 
 it('automatic checks can be disabled without disabling manual checks', async () => {
-  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => [release] });
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: () => Promise.resolve([release]),
+  });
   vi.stubGlobal('fetch', fetch);
   setBrowserAutomatic(false);
   await browserUpdateStatus(false);

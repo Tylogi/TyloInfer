@@ -3,7 +3,7 @@ import { render, screen, fireEvent, within, waitFor } from '@testing-library/rea
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { ModelsContent } from '../../plugins/client/models-page';
 import { SharedPresenters } from '../../plugins/client/shared-presenters';
-import { summarizeInspection } from '@shared/inference/models/analysis';
+import { summarizeInspection } from '../../shared/inference/models/analysis';
 import { artifactView } from '@contracts/format/native';
 
 const dialogMethods = Object.fromEntries(

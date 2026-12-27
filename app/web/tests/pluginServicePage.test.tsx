@@ -1,14 +1,14 @@
-import { MemoryBudgetControlsView } from '@shared/features/connections/MemoryBudgetControlsView';
+import { MemoryBudgetControlsView } from '@ui/features/connections/MemoryBudgetControlsView';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { page } from '../../plugins/client/tests/page-fixtures';
 import { ServiceContent } from '../../plugins/client/service-page';
 import { SharedPresenters } from '../../plugins/client/shared-presenters';
 
-vi.mock('@shared/features/connections/MemoryBudgetControlsView', () => ({
+vi.mock('@ui/features/connections/MemoryBudgetControlsView', () => ({
   MemoryBudgetControlsView: vi.fn(() => null),
 }));
-vi.mock('@shared/features/connections/PrefixCacheControlsView', () => ({
+vi.mock('@ui/features/connections/PrefixCacheControlsView', () => ({
   PrefixCacheControlsView: () => null,
 }));
 

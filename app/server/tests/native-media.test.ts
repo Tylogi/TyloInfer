@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -15,7 +15,7 @@ import { openAudio } from '../../shared/inference/realtime-audio.ts';
 import { NativeHost } from '../../shared/inference/native-host.ts';
 import { executable, native } from './fixtures/native-host.ts';
 
-test('video planning and time markers share the clip-relative frame timestamps', async (t) => {
+void test('video planning and time markers share the clip-relative frame timestamps', async (t) => {
   if (['ffmpeg', 'ffprobe'].some((name) => spawnSync(name, ['-version']).status !== 0)) {
     t.skip('requires ffmpeg and ffprobe');
     return;
@@ -47,9 +47,9 @@ test('video planning and time markers share the clip-relative frame timestamps',
     await readFile(file),
     1 << 20,
     undefined,
-    async (times) => {
+    (times) => {
       planned = times;
-      return [0, 5, 7, 9];
+      return Promise.resolve([0, 5, 7, 9]);
     },
   );
   assert.deepEqual(input.timestamps, [0, 0.5, 1.5, 2.5]);
@@ -71,7 +71,7 @@ const shapes = {
   minicpm: [1, 3, 14, 14350],
 };
 
-test('native image tensors preserve patch geometry and file framing', native, async (t) => {
+void test('native image tensors preserve patch geometry and file framing', native, async (t) => {
   const host = new NativeHost();
   const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
   t.after(async () => {
@@ -125,7 +125,7 @@ test('native image tensors preserve patch geometry and file framing', native, as
   );
 });
 
-test('media is local, validated and removed after generation', native, async (t) => {
+void test('media is local, validated and removed after generation', native, async (t) => {
   const host = new NativeHost();
   t.after(() => host.close());
   await host.start(executable);
@@ -158,7 +158,7 @@ test('media is local, validated and removed after generation', native, async (t)
   await assert.rejects(stat(path), { code: 'ENOENT' });
 });
 
-test(
+void test(
   'native Mel and ONNX render a full duplex turn',
   {
     skip: native.skip || !process.env.TYLOINFER_TEST_VOICE,
@@ -196,7 +196,7 @@ test(
   },
 );
 
-test(
+void test(
   'native processors prepare the same video with their own frame and token layouts',
   native,
   async (t) => {
@@ -338,7 +338,7 @@ test(
   },
 );
 
-test(
+void test(
   'Qwen grids match the official video processor for odd frames and the full clip budget',
   native,
   async (t) => {
@@ -458,7 +458,7 @@ test(
   },
 );
 
-test(
+void test(
   'native media planning limits frames and rejects unsupported video inputs',
   native,
   async (t) => {

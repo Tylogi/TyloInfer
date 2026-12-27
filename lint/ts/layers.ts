@@ -11,12 +11,44 @@ const tooling = new Set([
 ]);
 const forbidden: Record<string, string[]> = {
   contracts: [],
-  shared: ['web', 'plugins', 'desktop', 'server'],
-  server: ['web', 'plugins', 'desktop'],
-  desktop: ['web', 'plugins'],
-  web: ['plugins', 'desktop'],
+  ui: [],
+  shared: ['ui', 'web', 'plugins', 'client', 'host', 'desktop', 'server'],
+  inference: ['ui', 'web', 'plugins', 'client', 'host', 'desktop', 'server'],
+  server: ['ui', 'web', 'plugins', 'client', 'host', 'desktop'],
+  desktop: ['ui', 'web', 'plugins', 'client', 'host'],
+  web: ['shared', 'inference', 'server', 'plugins', 'client', 'host', 'desktop'],
   plugins: ['web', 'desktop'],
+  host: ['ui', 'web', 'desktop', 'client'],
+  client: ['shared', 'inference', 'server', 'plugins', 'host', 'desktop', 'web'],
 };
+
+// Browser dependencies are opt-in, including for type-only and dynamic imports.
+const renderPackages = new Set([
+  'react',
+  'react-dom',
+  '@phosphor-icons/react',
+  'dompurify',
+  'katex',
+  'marked',
+  'prismjs',
+]);
+const webPackages = new Set(['react-router', 'zustand', 'fflate', 'pdfjs-dist', 'saxes']);
+function browserPackage(from: string, specifier: string) {
+  if (specifier.endsWith('.node') || specifier.includes('/../')) return false;
+  if (/^react-dom\/server(?:[./]|$)/.test(specifier)) return false;
+  const parts = specifier.split('/');
+  const name = specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!;
+  if (renderPackages.has(name) || name.startsWith('@radix-ui/')) return true;
+  if (from === 'web') return webPackages.has(name);
+  return (
+    from === 'client' &&
+    (specifier === 'tyloinfer:studio-styles' ||
+      name.startsWith('@deepseek-ai/dsh-client-') ||
+      name === '@deepseek-ai/dsh-api-session-controller' ||
+      name === '@deepseek-ai/dsh-typert-protocol')
+  );
+}
+
 const environmentGlobals = new Set([
   'window',
   'document',
@@ -85,96 +117,98 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
     messages: {
       layer: '{{from}} cannot import {{to}}.',
       global: 'contracts cannot access environment global {{name}}.',
-      webServerValue:
-        'web cannot import runtime values from server. Use `import type` or move shared types to app/contracts/.',
+      fetch: 'ui cannot use fetch directly. Inject a service instead.',
+      location: 'ui cannot access location directly. Inject a service instead.',
     },
   },
   create(context) {
     const services = ESLintUtils.getParserServices(context);
     const root = context.languageOptions.parserOptions.tsconfigRootDir;
     if (typeof root !== 'string') return {};
+    const appRoot = resolve(root, 'app');
     const layer = (file: string) => {
       const path = relative(root, file).split(sep);
       const [top = '', sub = ''] = path;
       if (isTestPath(path)) return 'tests';
-      return top === 'app' && Object.hasOwn(forbidden, sub) ? sub : top;
+      if (top !== 'app') return top;
+      if (sub === 'plugins' && (path[2] === 'client' || path[2] === 'host')) return path[2];
+      return Object.hasOwn(forbidden, sub) ? sub : top;
     };
     const from = layer(context.filename);
 
-    function targetLayer(source: TSESTree.Node): string {
+    function targetLayer(source: TSESTree.Node, raw: string): string {
       const target = services.getSymbolAtLocation(source)?.declarations?.[0]?.getSourceFile();
       if (target) {
         const candidate = layer(target.fileName);
         if (candidate && candidate !== 'node_modules' && candidate !== '..') return candidate;
       }
-      const raw = specifierText(source)?.split(/[?#]/, 1)[0];
-      if (!raw) return '';
-      if (raw.startsWith('./') || raw.startsWith('../'))
+      if (raw.startsWith('./') || raw.startsWith('../') || raw.startsWith('/'))
         return layer(resolve(dirname(context.filename), raw));
+      // CSS, SVG and unresolved imports may have no TypeScript declaration.
+      if (raw.startsWith('@ui/') || raw.startsWith('@contracts/'))
+        return layer(resolve(appRoot, raw.slice(1)));
+      if (raw === '#manifest') return 'package.json';
       return isTestPath(raw.split('/')) ? 'tests' : '';
     }
 
-    function check(source: TSESTree.Node | null, typeOnly = false) {
+    function check(source: TSESTree.Node | null) {
       if (!source) return;
-      const to = targetLayer(source);
-      // Contracts currently need only ES and their own modules.
-      if (from === 'contracts') {
-        if (to !== 'contracts')
-          context.report({
-            node: source,
-            messageId: 'layer',
-            data: { from, to: to || specifierText(source) || 'dynamic module' },
-          });
-        return;
-      }
-      if (!to) return;
+      const raw = specifierText(source)?.replace(/(?:\?|(?<!^)#).*$/, '') ?? '';
+      const to = targetLayer(source, raw);
       const rootTool = to !== 'package.json' && /\.(?:[cm]?[jt]sx?|json|ya?ml)$/.test(to);
-      if (to === 'tests' || rootTool || tooling.has(to) || forbidden[from]?.includes(to)) {
-        context.report({ node: source, messageId: 'layer', data: { from, to } });
-      } else if (from === 'web' && to === 'server' && !typeOnly) {
-        context.report({ node: source, messageId: 'webServerValue' });
-      }
+      const browser = from === 'ui' || from === 'web' || from === 'client';
+      if (
+        (from === 'contracts' && to !== 'contracts') ||
+        (from === 'ui' && to && to !== 'ui' && to !== 'contracts') ||
+        (browser && (to === 'node_modules' || (!to && !browserPackage(from, raw)))) ||
+        to === 'tests' ||
+        rootTool ||
+        tooling.has(to) ||
+        forbidden[from]?.includes(to)
+      )
+        context.report({
+          node: source,
+          messageId: 'layer',
+          data: { from, to: to || raw || 'dynamic module' },
+        });
     }
 
     return {
-      ImportDeclaration: (node) =>
-        check(
-          node.source,
-          node.importKind === 'type' ||
-            (node.specifiers.length > 0 &&
-              node.specifiers.every(
-                (specifier) =>
-                  specifier.type === AST_NODE_TYPES.ImportSpecifier &&
-                  specifier.importKind === 'type',
-              )),
-        ),
-      ExportNamedDeclaration: (node) =>
-        check(
-          node.source,
-          node.exportKind === 'type' ||
-            (node.specifiers.length > 0 &&
-              node.specifiers.every((specifier) => specifier.exportKind === 'type')),
-        ),
-      ExportAllDeclaration: (node) => check(node.source, node.exportKind === 'type'),
-      ImportExpression: (node) => check(node.source, false),
-      TSImportType: (node) => check(node.source, true),
-      TSExternalModuleReference: (node) => check(node.expression, false),
+      ImportDeclaration: (node) => check(node.source),
+      ExportNamedDeclaration: (node) => check(node.source),
+      ExportAllDeclaration: (node) => check(node.source),
+      ImportExpression: (node) => check(node.source),
+      TSImportType: (node) => check(node.source),
+      TSExternalModuleReference: (node) => check(node.expression),
       CallExpression: (node) => {
         if (
           node.callee.type === AST_NODE_TYPES.Identifier &&
           node.callee.name === 'require' &&
           node.arguments[0]
         )
-          check(node.arguments[0], false);
+          check(node.arguments[0]);
+      },
+      MemberExpression: (node) => {
+        if (from !== 'ui' || node.object.type !== AST_NODE_TYPES.Identifier) return;
+        if (!['window', 'globalThis', 'self'].includes(node.object.name)) return;
+        const property =
+          !node.computed && node.property.type === AST_NODE_TYPES.Identifier
+            ? node.property.name
+            : specifierText(node.property);
+        if (property === 'fetch' || property === 'location')
+          context.report({ node, messageId: property });
       },
       'Program:exit': (node) => {
-        if (from !== 'contracts') return;
+        if (from !== 'contracts' && from !== 'ui') return;
         const scope = context.sourceCode.getScope(node);
         const module = scope.childScopes.find(
           (child) => child.type === TSESLint.Scope.ScopeType.module,
         );
         for (const { identifier } of (module ?? scope).through) {
-          if (environmentGlobals.has(identifier.name))
+          if (from === 'ui') {
+            if (identifier.name === 'fetch' || identifier.name === 'location')
+              context.report({ node: identifier, messageId: identifier.name });
+          } else if (environmentGlobals.has(identifier.name))
             context.report({
               node: identifier,
               messageId: 'global',

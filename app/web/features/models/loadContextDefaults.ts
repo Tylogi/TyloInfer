@@ -1,5 +1,5 @@
 import { loadContextDefaults } from '@contracts/rules/load-context';
-import { getApiBaseUrl } from '../../shared/api/client';
+import { getApiBaseUrl } from '../../api/client';
 
 import type { LoadContextDefaults } from '@contracts/rules/load-context';
 export type { LoadContextDefaults } from '@contracts/rules/load-context';

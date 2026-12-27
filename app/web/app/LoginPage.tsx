@@ -1,16 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { EyeIcon, EyeSlashIcon } from '@phosphor-icons/react';
 import { useSettings } from '../features/settings/SettingsProvider';
-import {
-  ApiError,
-  getApiBaseUrl,
-  getApiToken,
-  setApiToken,
-  verifyApiToken,
-} from '../shared/api/client';
-import { saveStudioCredential } from '../studio';
+import { ApiError, getApiBaseUrl, getApiToken, setApiToken, verifyApiToken } from '../api/client';
+import { saveStudioCredential } from '../platform/studio';
 import { useRuntime } from './RuntimeProvider';
-import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
+import tyloInferMark from '@ui/assets/tylogi-ai-lab-mark.svg';
 
 export function LoginPage() {
   const { tr } = useSettings();

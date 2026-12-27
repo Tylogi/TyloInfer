@@ -2,11 +2,11 @@ import type { Operation } from '../../contracts/rpc/outcomes.ts';
 import type { PageProps } from './client';
 import type { LogRecord } from './use-log-history.tsx';
 import { useState } from 'react';
-import { Icon, TMPanel } from '@shared/ui/display';
-import { LogDetailsView, RequestMetricsView } from '@shared/features/runtime/LogDetailsView';
+import { Icon, TMPanel } from '@ui/primitives/display';
+import { LogDetailsView, RequestMetricsView } from '@ui/features/runtime/LogDetailsView';
 import { formatNumber } from '@contracts/format/numbers';
 import { CoreError } from './page-kit.tsx';
-import { ConfirmationDialog } from './shared-primitives.tsx';
+import { ConfirmationDialog } from './ConfirmationDialog.tsx';
 type LogTab = 'logs' | 'metrics' | 'jobs';
 const terminalStates = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
 export function LogsContent({ tr, api, models, logsPaused, history, write }: PageProps) {

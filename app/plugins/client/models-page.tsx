@@ -1,29 +1,29 @@
 import { kvBackend } from '@contracts/rules/kv';
-import { normalizeNativeLoad } from '@shared/normalizeNativeLoad';
+import { normalizeNativeLoad } from '@ui/services/normalizeNativeLoad';
 import type { ModelDescription } from '../../contracts/api/native.ts';
 import type { PageProps } from './client';
-import type { ModelCatalog } from '@shared/features/models/catalog';
+import type { ModelCatalog } from '@ui/features/models/catalog';
 import type { ModelDraftSelection } from '@contracts/api/load';
 import type { ModelDeletionPlan, ModelDirectoryList } from '@contracts/api';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LocalCheckpoints } from '@shared/features/models/LocalCheckpoints';
-import { ModelLibrarySummary } from '@shared/features/models/ModelLibrarySummary';
-import { ModelDirectoryDialog } from '@shared/features/models/ModelDirectoryDialog';
-import { ModelSettingsDialogView } from '@shared/features/models/ModelSettingsDialogView';
-import { ModelLoadContextView } from '@shared/features/models/ModelLoadContextView';
-import { ModelLoadMemoryEstimateView } from '@shared/features/models/ModelLoadMemoryEstimateView';
-import { ModelUnloadDialogView } from '@shared/features/models/ModelUnloadDialogView';
-import { activeInstanceFor, ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
+import { LocalCheckpoints } from '@ui/features/models/LocalCheckpoints';
+import { ModelLibrarySummary } from '@ui/features/models/ModelLibrarySummary';
+import { ModelDirectoryDialog } from '@ui/features/models/ModelDirectoryDialog';
+import { ModelSettingsDialogView } from '@ui/features/models/ModelSettingsDialogView';
+import { ModelLoadContextView } from '@ui/features/models/ModelLoadContextView';
+import { ModelLoadMemoryEstimateView } from '@ui/features/models/ModelLoadMemoryEstimateView';
+import { ModelUnloadDialogView } from '@ui/features/models/ModelUnloadDialogView';
+import { activeInstanceFor, ModelLoadProgress } from '@ui/features/models/ModelLoadProgress';
 import {
   MtpAccelerationControls,
   flashNextDraft,
-} from '@shared/features/models/MtpAccelerationControls';
-import { draftLoadOptions } from '@shared/features/models/draftSelection';
+} from '@ui/features/models/MtpAccelerationControls';
+import { draftLoadOptions } from '@ui/features/models/draftSelection';
 import { loadOptions, nativeLoadPolicy, nativeLoadSettings } from '@contracts/format/native';
 import { instanceView } from '@contracts/format/runtime';
 import { loadContext } from './model-presentation.ts';
 import { CoreError } from './page-kit.tsx';
-import { ConfirmationDialog } from './shared-primitives';
+import { ConfirmationDialog } from './ConfirmationDialog';
 
 export function ModelsContent({
   state,

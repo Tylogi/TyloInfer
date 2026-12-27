@@ -1,5 +1,6 @@
+import { isRecord } from '@contracts/api/protocol';
 import { version } from '../../../../package.json';
-import type { StudioRelease, StudioUpdateStatus } from '../../shared/platform/studio';
+import type { StudioRelease, StudioUpdateStatus } from '@contracts/desktop/studio';
 
 declare const __TYLOINFER_STUDIO_BUILD__: { version: string; release: boolean };
 export const studioBuild =
@@ -11,6 +12,21 @@ export const releasesUrl = 'https://api.github.com/repos/Tylogi/TyloInfer/releas
 const cacheKey = 'tyloinfer-release-cache';
 const preferenceKey = 'tyloinfer-release-check';
 const cacheSeconds = 6 * 60 * 60;
+
+function isBrowserRelease(item: unknown): item is StudioRelease {
+  return (
+    isRecord(item) &&
+    typeof item.version === 'string' &&
+    typeof item.tag === 'string' &&
+    isReleaseTag(item.tag) &&
+    typeof item.name === 'string' &&
+    typeof item.notes === 'string' &&
+    (item.published_at == null || typeof item.published_at === 'string') &&
+    typeof item.page_url === 'string' &&
+    item.prerelease === false &&
+    item.asset === null
+  );
+}
 
 export function compareVersions(left: string, right: string): number {
   const parts = (value: string) => {
@@ -31,7 +47,7 @@ export function releaseCatalog(payload: unknown): StudioRelease[] {
   const values: StudioRelease[] = [];
   for (const item of payload) {
     if (
-      !item ||
+      !isRecord(item) ||
       item.draft ||
       item.prerelease ||
       typeof item.tag_name !== 'string' ||
@@ -45,7 +61,7 @@ export function releaseCatalog(payload: unknown): StudioRelease[] {
       tag: item.tag_name,
       name: typeof item.name === 'string' ? item.name : item.tag_name,
       notes: typeof item.body === 'string' ? item.body : '',
-      published_at: item.published_at,
+      published_at: typeof item.published_at === 'string' ? item.published_at : null,
       page_url: `${releasesPage}/tag/${encodeURIComponent(item.tag_name)}`,
       prerelease: false,
       asset: null,
@@ -60,21 +76,20 @@ export function cachedBrowserStatus(): StudioUpdateStatus {
   let cache: { checked: number; releases: StudioRelease[] } | null = null;
   let automatic = true;
   try {
-    cache = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+    const parsed: unknown = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+    if (
+      isRecord(parsed) &&
+      typeof parsed.checked === 'number' &&
+      Number.isFinite(parsed.checked) &&
+      Array.isArray(parsed.releases)
+    ) {
+      cache = { checked: parsed.checked, releases: parsed.releases.filter(isBrowserRelease) };
+    }
     automatic = localStorage.getItem(preferenceKey) !== 'false';
   } catch {
     /* Use defaults for inaccessible or corrupt browser storage. */
   }
-  const releases = Array.isArray(cache?.releases)
-    ? cache.releases.filter(
-        (item) =>
-          item &&
-          typeof item.tag === 'string' &&
-          typeof item.notes === 'string' &&
-          !item.prerelease &&
-          isReleaseTag(item.tag),
-      )
-    : [];
+  const releases = cache?.releases ?? [];
   const latest = releases[0] || null;
   return {
     current_version: studioBuild.version,
@@ -115,7 +130,8 @@ export async function browserUpdateStatus(force: boolean): Promise<StudioUpdateS
       headers: { Accept: 'application/vnd.github+json' },
     });
     if (!response.ok) throw new Error(`GitHub Release: HTTP ${response.status}`);
-    const releases = releaseCatalog(await response.json());
+    const payload: unknown = await response.json();
+    const releases = releaseCatalog(payload);
     const checked = Math.floor(Date.now() / 1000);
     try {
       localStorage.setItem(cacheKey, JSON.stringify({ checked, releases }));

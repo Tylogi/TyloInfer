@@ -1,4 +1,4 @@
-import { ResourceAllocationView } from '@shared/features/runtime/ResourceAllocationView';
+import { ResourceAllocationView } from '@ui/features/runtime/ResourceAllocationView';
 import { useEffect } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useSettings } from '../settings/SettingsProvider';

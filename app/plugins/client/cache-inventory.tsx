@@ -4,10 +4,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   defaultCacheFilters,
   PrefixCacheInventoryView,
-} from '@shared/features/runtime/PrefixCacheInventoryView';
-import { readPrefixPages } from '@shared/readPrefixPages';
+} from '@ui/features/runtime/PrefixCacheInventoryView';
+import { readPrefixPages } from '@ui/services/readPrefixPages';
 import { prefixInventory } from '@contracts/format/cache';
-import { ConfirmationDialog } from './shared-primitives';
+import { ConfirmationDialog } from './ConfirmationDialog';
 
 export function CacheBrowser({ api, models, write, tr, refreshKey }: PageProps) {
   const localModels = useMemo(() => models.filter((item) => item.source === 'local'), [models]);

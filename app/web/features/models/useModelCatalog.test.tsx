@@ -1,18 +1,18 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
-import type { ChildrenProps } from '@shared/presentation';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
+import type { ChildrenProps } from '@ui/primitives/presentation';
 
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { modelsApi } from '../../shared/api/resources/models';
+import { modelsApi } from '../../api/resources/models';
 import type { JobResource, ModelArtifact } from '@contracts/api';
-import { ToastContainer } from '../../shared/ui/Toast';
+import { ToastContainer } from '../../app/ToastContainer';
 import { useJobStore } from '../../stores/jobStore';
 import { useToastStore } from '../../stores/toastStore';
 import { useModelCatalog } from './useModelCatalog';
 import { readModelDirectory, saveModelDirectory } from './modelDirectoryPreference';
-import { setApiBaseUrl } from '../../shared/api/client';
-import { isStudio, selectLocalModelDirectory } from '../../studio';
+import { setApiBaseUrl } from '../../api/client';
+import { isStudio, selectLocalModelDirectory } from '../../platform/studio';
 import { DEFAULT_LOAD_CONTEXT } from '@contracts/rules/load-context';
 
 const state = vi.hoisted(() => ({
@@ -35,7 +35,7 @@ vi.mock('../../app/RuntimeProvider', () => ({
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en, contextSize: 8192 }),
 }));
-vi.mock('../../studio', () => ({
+vi.mock('../../platform/studio', () => ({
   isStudio: vi.fn(() => false),
   selectLocalModelDirectory: vi.fn(),
 }));

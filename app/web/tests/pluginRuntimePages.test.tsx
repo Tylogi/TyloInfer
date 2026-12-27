@@ -1,5 +1,5 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
-import { ApiListenerControls } from '@shared/features/connections/ApiListenerControls';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { ApiListenerControls } from '@ui/features/connections/ApiListenerControls';
 import * as fixture from '../../plugins/client/tests/page-fixtures';
 import type { JobProgress, ModelArtifact } from '@contracts/api';
 import type { Operation } from '@contracts/rpc/outcomes';
@@ -12,6 +12,7 @@ import type {
 } from '@contracts/api/native';
 import { render, renderHook, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { beforeAll, expect, it, vi } from 'vitest';
+import { ConfirmationDialog } from '../../plugins/client/ConfirmationDialog';
 import { SharedPresenters } from '../../plugins/client/shared-presenters';
 import { OverviewContent, ResourcesContent, LogsContent } from '../../plugins/client/runtime-pages';
 import { useLogHistory } from '../../plugins/client/use-log-history';
@@ -19,8 +20,8 @@ import { createPageApi } from '../../plugins/client/page-api';
 import { AnalysisContent } from '../../plugins/client/analysis-page';
 import { ModelsContent } from '../../plugins/client/models-page';
 import { ServiceContent } from '../../plugins/client/service-page';
-import { ModelLoadProgress } from '../../shared/features/models/ModelLoadProgress';
-import { summarizeInspection } from '@shared/inference/models/analysis';
+import { ModelLoadProgress } from '@ui/features/models/ModelLoadProgress';
+import { summarizeInspection } from '../../shared/inference/models/analysis';
 import { artifactView, analysisView } from '@contracts/format/native';
 import { statusView, instanceView } from '@contracts/format/runtime';
 import { resourceView, servingView } from '@contracts/format/telemetry';
@@ -128,6 +129,31 @@ beforeAll(() => {
       this.removeAttribute('open');
     },
   });
+});
+
+it('keeps the embedded confirmation open across refreshes and dismisses with the latest callback', () => {
+  const open = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+  const dialog = (onCancel: () => void) =>
+    wrap(
+      <ConfirmationDialog
+        open
+        title="Delete"
+        confirmLabel="Confirm"
+        tr={tr}
+        onCancel={onCancel}
+        onConfirm={vi.fn()}
+      />,
+    );
+  const first = vi.fn();
+  const last = vi.fn();
+  const view = render(dialog(first));
+  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  view.rerender(dialog(last));
+  const modal = screen.getByRole('dialog', { name: 'Delete' });
+  expect(open).toHaveBeenCalledOnce();
+  fireEvent.click(modal, { clientX: -1 });
+  expect(first).not.toHaveBeenCalled();
+  expect(last).toHaveBeenCalledOnce();
 });
 
 it('renders serving charts and memory tiers from native model data', async () => {

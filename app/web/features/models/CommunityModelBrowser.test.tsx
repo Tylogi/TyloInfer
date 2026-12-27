@@ -1,12 +1,12 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { modelsApi } from '../../shared/api/resources/models';
+import { modelsApi } from '../../api/resources/models';
 import type { HubModelInfo } from '@contracts/api';
 import { CommunityModelBrowser } from './CommunityModelBrowser';
 
-vi.mock('../../shared/api/resources/models', () => ({
+vi.mock('../../api/resources/models', () => ({
   modelsApi: {
     browseHubModels: vi.fn(),
     hubModelInfo: vi.fn(),

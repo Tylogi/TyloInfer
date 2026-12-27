@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { getApiBaseUrl, getApiToken } from '../../shared/api/client';
-import { runtimeApi } from '../../shared/api/resources/runtime';
+import { getApiBaseUrl, getApiToken } from '../../api/client';
+import { runtimeApi } from '../../api/resources/runtime';
 import type { ServingStatistics } from '@contracts/api/runtime';
 import { errorMessage } from '@contracts/format/numbers';
 

@@ -1,5 +1,5 @@
-import { runtimeRealtimeUrl, runtimeRealtimeProtocols } from '../../shared/api/client';
-import { selectModel } from '../../shared/api/nativeState';
+import { runtimeRealtimeUrl, runtimeRealtimeProtocols } from '../../api/client';
+import { selectModel } from '../../api/nativeState';
 import { base64ToFloat32, float32ToBase64, wavBlob } from './audioCodec';
 import { AudioDevices } from './AudioDevices';
 import type { BufferedVoiceTurn, RealtimeCallbacks, RealtimeSessionConfig } from './realtimeTypes';

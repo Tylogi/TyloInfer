@@ -1,12 +1,12 @@
 import { memo, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
 import type { Message, ResponseResource } from '@contracts/api';
-import { Icon } from '@shared/ui/display';
+import { Icon } from '@ui/primitives/display';
 import { formatNumber } from '@contracts/format/numbers';
-import { displayPrefillMetric, preferPositiveMetric } from '@shared/features/runtime/metrics';
+import { displayPrefillMetric, preferPositiveMetric } from '@ui/features/runtime/metrics';
 import { DocumentPartView, MediaPartView } from './MessageMedia';
 import { isMediaPart, textParts } from './messageParts';
 import { renderMarkdown } from './MessageMarkdown';
-import { Tooltip } from '../../shared/ui/Tooltip';
+import { Tooltip } from '@ui/primitives/Tooltip';
 
 export interface EditDraft {
   messageId: string;

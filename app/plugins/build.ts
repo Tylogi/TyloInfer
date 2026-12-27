@@ -14,8 +14,8 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 const dsbot = process.argv.includes('--dsbot');
 const output = new URL(dsbot ? './dist/dsbot/' : './dist/dsh/', import.meta.url);
 const clientEntry = fileURLToPath(new URL('./client/client.tsx', import.meta.url));
-const sharedSource = new URL('../shared/', import.meta.url);
-const sharedRoot = fileURLToPath(sharedSource).replaceAll('\\', '/');
+const uiSource = new URL('../ui/', import.meta.url);
+const uiRoot = fileURLToPath(uiSource).replaceAll('\\', '/');
 const productVersion = app.version;
 
 const SERVER_EXCLUDE = [/(?:^|\/)tests(?:\/|$)/, /(?:^|\/)main\.js$/];
@@ -103,7 +103,7 @@ const STYLE_PATHS = [
   'styles/components.css',
   'styles/lists.css',
   'styles/dialogs.css',
-  'ui/primitives.css',
+  'styles/primitives.css',
   'features/models/model-workbench.css',
   'styles/configuration-layout.css',
   'features/models/model-load-context.css',
@@ -125,7 +125,7 @@ const STYLE_PATHS = [
   'styles/typography.css',
 ] as const;
 
-const discoveredStyles = globSync('**/*.css', { cwd: sharedRoot })
+const discoveredStyles = globSync('**/*.css', { cwd: uiRoot })
   .map((file) => file.split(sep).join('/'))
   .sort();
 const listedStyles = new Set<string>(STYLE_PATHS);
@@ -136,7 +136,7 @@ if (unlistedStyles.length > 0) {
 
 const scopedStyles: string[] = [];
 for (const path of STYLE_PATHS) {
-  const tree = postcss.parse(await readFile(new URL(path, sharedSource), 'utf8'));
+  const tree = postcss.parse(await readFile(new URL(path, uiSource), 'utf8'));
   tree.walkAtRules('import', (rule) => {
     rule.remove();
   });
@@ -159,14 +159,17 @@ const hasReactValueImport = (code: string) =>
 const result = await build({
   configFile: false,
   root,
-  logLevel: 'error',
+  logLevel: 'warn',
   plugins: [
     {
       name: 'tyloinfer-plugin-client-bundle',
       enforce: 'pre',
-      async resolveId(source, importer) {
+      resolveId(source, importer) {
+        if (isBuiltin(source)) this.error(`Node module in plugin client: ${source}`);
+        if (!dsbot && /^(?:react-dom(?:\/|$)|@radix-ui\/)/.test(source))
+          this.error(`Unsupported DSH client dependency: ${source}`);
         if (source === 'tyloinfer:studio-styles') return '\0tyloinfer:studio-styles';
-        if (!importer?.replaceAll('\\', '/').startsWith(sharedRoot)) return;
+        if (!importer?.replaceAll('\\', '/').startsWith(uiRoot)) return;
         if (source.endsWith('.css')) return '\0tyloinfer:empty-style';
         if (
           /(?:SettingsProvider|stores\/jobStore|stores\/toastStore|RuntimeProvider|react-router)|\/api\/(?:client|resources\/)/.test(
@@ -174,17 +177,6 @@ const result = await build({
           )
         ) {
           throw new Error(`Shared presentation imports an application service: ${source}`);
-        }
-        if (
-          /^[@\w][^:]*$/.test(source) &&
-          !source.startsWith('@contracts/') &&
-          !source.startsWith('@shared/')
-        ) {
-          // Shared presentation uses this workspace's dependencies, not Studio's installation.
-          return (
-            (await this.resolve(source, clientEntry, { skipSelf: true })) ??
-            this.error(`Missing plugin dependency: ${source}`)
-          );
         }
       },
       load(id) {
@@ -194,7 +186,7 @@ const result = await build({
       },
       transform(code, id) {
         const path = id.replaceAll('\\', '/');
-        if (path.startsWith(sharedRoot) && path.endsWith('.tsx') && !hasReactValueImport(code)) {
+        if (path.startsWith(uiRoot) && path.endsWith('.tsx') && !hasReactValueImport(code)) {
           return `import React from 'react';\n${code}`;
         }
       },
@@ -209,7 +201,7 @@ const result = await build({
   resolve: {
     alias: {
       '@contracts': fileURLToPath(new URL('../contracts', import.meta.url)),
-      '@shared': fileURLToPath(new URL('../shared', import.meta.url)),
+      '@ui': fileURLToPath(new URL('../ui', import.meta.url)),
     },
   },
   build: {

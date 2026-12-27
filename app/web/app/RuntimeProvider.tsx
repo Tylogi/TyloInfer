@@ -1,4 +1,5 @@
-import type { ChildrenProps } from '@shared/presentation';
+import type { StudioStatus } from '@contracts/desktop/studio';
+import type { ChildrenProps } from '@ui/primitives/presentation';
 import {
   createContext,
   useCallback,
@@ -13,8 +14,8 @@ import {
   type QsaKvStorageSettings,
   type KvQuantizationSettings,
   type KvMemorySettings,
-} from '../shared/api/resources/runtime';
-import { jobsApi } from '../shared/api/resources/jobs';
+} from '../api/resources/runtime';
+import { jobsApi } from '../api/resources/jobs';
 import {
   ApiError,
   browserServiceUrl,
@@ -24,7 +25,7 @@ import {
   setApiBaseUrl,
   setApiToken,
   setApiServerInstance,
-} from '../shared/api/client';
+} from '../api/client';
 import type {
   JobResource,
   RuntimeStatus,
@@ -39,9 +40,8 @@ import {
   studioCredential,
   startLocalStudio,
   connectExistingStudio,
-  type StudioStatus,
-} from '../studio';
-import { isRuntimeReady, runtimeSelectionNames } from '@shared/features/runtime/modelSelection';
+} from '../platform/studio';
+import { isRuntimeReady, runtimeSelectionNames } from '@ui/features/runtime/modelSelection';
 import { errorMessage } from '@contracts/format/numbers';
 import { useJobStore } from '../stores/jobStore';
 

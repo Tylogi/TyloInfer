@@ -4,8 +4,8 @@ import type { PageApi, PageView } from './page-api';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RpcError } from './model-api.ts';
 import { PAGE_REFRESH_MS, pageResources } from './page-api.ts';
-import { useSharedDisplay } from '@shared/presentation';
-import { ToastItem } from '@shared/ui/ToastItem.tsx';
+import { useSharedDisplay } from '@ui/primitives/presentation';
+import { ToastItem, ToastList } from '@ui/primitives/Toast';
 import { ApiError } from '@contracts/api/error';
 import { errorMessage } from '@contracts/format/numbers';
 
@@ -35,15 +35,19 @@ export function CoreError({ error, floating = false }: CoreErrorProps) {
   if (dismissed && dismissed !== message) setDismissed('');
   if (dismissed === message) return null;
 
-  const item = (
-    <ToastItem
+  const toast = { id: 'core-error', revision: 0, type: 'error', message, duration: 5000 } as const;
+  const dismissLabel = tr('关闭通知', 'Dismiss notification');
+  return floating ? (
+    <ToastList
       key={message}
-      toast={{ id: 'core-error', revision: 0, type: 'error', message, duration: 5000 }}
+      toasts={[toast]}
       onDismiss={dismiss}
-      dismissLabel={tr('关闭通知', 'Dismiss notification')}
+      label={tr('通知提示', 'Notifications')}
+      dismissLabel={dismissLabel}
     />
+  ) : (
+    <ToastItem key={message} toast={toast} onDismiss={dismiss} dismissLabel={dismissLabel} />
   );
-  return floating ? <div className="studio-toast-container">{item}</div> : item;
 }
 
 export function usePageRead(api: PageApi, view: PageView, refreshKey: number, model = '') {

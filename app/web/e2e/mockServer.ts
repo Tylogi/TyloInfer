@@ -1,6 +1,7 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 
 import type { Page, Request } from '@playwright/test';
+import { isRecord } from '../../contracts/api/protocol.ts';
 import { summarizeInspection } from '../../shared/inference/models/analysis';
 import type { ModelDescription } from '../../contracts/api/native.ts';
 
@@ -40,6 +41,7 @@ export const checkpoint: ModelDescription = {
   settings: { contextSize: 8192 },
 };
 export const hardware = {
+  backend: 'cuda',
   cpuName: 'Test CPU',
   cpuCores: 8,
   memoryArchitecture: 'discrete',
@@ -107,10 +109,6 @@ interface MockOptions {
   theme?: 'light' | 'dark';
   preserveSettings?: boolean;
   waitForCancel?: boolean;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function postData(request: Request): Record<string, unknown> {
@@ -243,7 +241,7 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
             ...item,
             runtime: {
               max_context: item.settings.contextSize,
-              backend: 'cuda',
+              backend: device.backend,
               model_capabilities: modelCapabilities,
               model_type: 'Test',
               instance_id: item.id,

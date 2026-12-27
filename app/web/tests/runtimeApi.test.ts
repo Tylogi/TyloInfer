@@ -1,8 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { runtimeApi } from '../shared/api/resources/runtime';
-import { modelObjects } from '../shared/api/resources/modelObjects';
-import { invalidateNativeState } from '../shared/api/nativeState';
-import { setApiBaseUrl, setApiToken } from '../shared/api/client';
+import { runtimeApi } from '../api/resources/runtime';
+import { modelObjects } from '../api/resources/modelObjects';
+import { invalidateNativeState } from '../api/nativeState';
+import { setApiBaseUrl, setApiToken } from '../api/client';
+import type { ModelStatus } from '@contracts/api/native';
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -10,27 +11,29 @@ beforeEach(() => {
   setApiBaseUrl('');
   setApiToken('');
 });
-const model = {
+const model: ModelStatus = {
   id: 'instance-a',
   name: 'Sample',
   source: 'local',
   state: 'loaded',
+  bytes: 0,
   activeRequests: 0,
   settings: { kvQuantizationBits: 8 },
-} as any;
+};
 it('reloads the selected model while retaining its other settings', async () => {
   vi.spyOn(modelObjects, 'list').mockResolvedValue([model]);
   vi.spyOn(modelObjects, 'configure').mockResolvedValue(model);
   vi.spyOn(modelObjects, 'status').mockResolvedValue({ ...model, runtime: { max_context: 8192 } });
   vi.stubGlobal(
     'fetch',
-    vi.fn(
-      async (url: string) =>
+    vi.fn<typeof fetch>((url: string | URL | Request) =>
+      Promise.resolve(
         new Response(
           JSON.stringify(
             url === '/api/hardware' ? { host: {}, devices: [] } : { mtpEnabled: true },
           ),
         ),
+      ),
     ),
   );
   const result = await runtimeApi.reloadRuntime(8192, 'instance-a');

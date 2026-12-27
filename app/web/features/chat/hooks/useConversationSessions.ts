@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { sessionsApi } from '../../../shared/api/resources/sessions';
+import { sessionsApi } from '../../../api/resources/sessions';
 import type { SessionMode } from '@contracts/api';
 import { useRuntime } from '../../../app/RuntimeProvider';
 import { errorMessage } from '@contracts/format/numbers';

@@ -1,6 +1,6 @@
 import { isHttpUrl } from '@contracts/rules/network';
-import { getApiBaseUrl } from '../../shared/api/client';
-import { isStudio } from '../../shared/platform/studio';
+import { getApiBaseUrl } from '../../api/client';
+import { isStudio } from '../../platform/studio';
 
 function serviceEndpointUrl(serviceUrl?: string | null): URL | null {
   try {

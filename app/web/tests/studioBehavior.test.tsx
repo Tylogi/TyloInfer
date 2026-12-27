@@ -1,5 +1,5 @@
-import type * as recommendedModelsModule from '@shared/features/models/recommendedModels';
-import type * as jobsModule from '../shared/api/resources/jobs';
+import type * as recommendedModelsModule from '@ui/features/models/recommendedModels';
+import type * as jobsModule from '../api/resources/jobs';
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -9,17 +9,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderMarkdown } from '../features/chat/MessageMarkdown';
 import { ModelBrowser } from '../features/models/ModelBrowser';
 import { ModelHubPage } from '../features/models/ModelHubPage';
-import { modelsApi } from '../shared/api/resources/models';
-import { jobsApi } from '../shared/api/resources/jobs';
+import { modelsApi } from '../api/resources/models';
+import { jobsApi } from '../api/resources/jobs';
 import { PanelDeck, PANEL_COLLAPSED_KEY } from '../app/PanelDeck';
-vi.mock('@shared/features/models/recommendedModels', async (importOriginal) => ({
+vi.mock('@ui/features/models/recommendedModels', async (importOriginal) => ({
   ...(await importOriginal<typeof recommendedModelsModule>()),
   recommendedCatalog: (models: unknown[]) => models,
 }));
 
 const { addJob } = vi.hoisted(() => ({ addJob: vi.fn() }));
 vi.mock('../app/RuntimeProvider', () => ({ useRuntime: () => ({ addJob }) }));
-vi.mock('../shared/api/resources/jobs', async (importOriginal) => {
+vi.mock('../api/resources/jobs', async (importOriginal) => {
   const { jobsApi } = await importOriginal<typeof jobsModule>();
   return { jobsApi: { ...jobsApi, createJob: vi.fn() } };
 });

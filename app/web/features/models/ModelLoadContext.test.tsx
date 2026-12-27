@@ -6,9 +6,9 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { ModelLoadContext } from './ModelLoadContext';
 import { DEFAULT_LOAD_CONTEXT } from '@contracts/rules/load-context';
 import { readLoadContext, saveLoadContext } from './loadContextDefaults';
-import { setApiBaseUrl } from '../../shared/api/client';
-import { modelsApi } from '../../shared/api/resources/models';
-import { runtimeApi } from '../../shared/api/resources/runtime';
+import { setApiBaseUrl } from '../../api/client';
+import { modelsApi } from '../../api/resources/models';
+import { runtimeApi } from '../../api/resources/runtime';
 import type { ModelArtifact, ModelCacheProfile, RuntimeStatus } from '@contracts/api';
 
 vi.mock('../settings/SettingsProvider', () => ({

@@ -1,18 +1,18 @@
 import type { RemoteNodeServices, MemoryPolicyServices } from '@contracts/services';
-import { applyModelAliases } from '@shared/applyModelAliases';
+import { applyModelAliases } from '@ui/services/applyModelAliases';
 import { modelAliasMap } from '@contracts/format/model-aliases';
 import type { PageProps } from './client';
 import type { JobResource } from '@contracts/api';
 import { useId, useMemo, useRef, useState, useEffect } from 'react';
-import { InferencePolicyView } from '@shared/features/connections/InferencePolicyView';
-import { OptimizationPackagesView } from '@shared/features/connections/OptimizationPackagesView';
-import { ModelAliasMappingView } from '@shared/features/connections/ModelAliasMappingView';
-import { RemoteRoutingView } from '@shared/features/connections/RemoteRoutingView';
-import { MemoryBudgetControlsView } from '@shared/features/connections/MemoryBudgetControlsView';
-import { PrefixCacheControlsView } from '@shared/features/connections/PrefixCacheControlsView';
-import { ApiListenerControls } from '@shared/features/connections/ApiListenerControls';
+import { InferencePolicyView } from '@ui/features/connections/InferencePolicyView';
+import { OptimizationPackagesView } from '@ui/features/connections/OptimizationPackagesView';
+import { ModelAliasMappingView } from '@ui/features/connections/ModelAliasMappingView';
+import { RemoteRoutingView } from '@ui/features/connections/RemoteRoutingView';
+import { MemoryBudgetControlsView } from '@ui/features/connections/MemoryBudgetControlsView';
+import { PrefixCacheControlsView } from '@ui/features/connections/PrefixCacheControlsView';
+import { ApiListenerControls } from '@ui/features/connections/ApiListenerControls';
 import { memoryPolicyPatch } from '@contracts/format/policy';
-import { SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
+import { SectionLabel, SettingRow, TMPanel } from '@ui/primitives/display';
 import { CoreError } from './page-kit';
 
 export function ServiceContent({

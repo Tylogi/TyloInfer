@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -18,7 +18,7 @@ function files(path: string): string[] {
   );
 }
 
-const sharedRoot = resolve(import.meta.dirname, '../../shared');
+const uiRoot = resolve(import.meta.dirname, '../../ui');
 const pluginRoot = resolve(import.meta.dirname, '../../plugins');
 
 function insideRoot(path: string, directory: string): boolean {
@@ -46,7 +46,16 @@ describe('业务职责边界', () => {
   it('三个前端源码树只按允许方向依赖', () => {
     const rules: [string, string[]][] = [
       [root, [pluginRoot]],
-      [sharedRoot, [root, pluginRoot]],
+      [
+        uiRoot,
+        [
+          root,
+          pluginRoot,
+          resolve(root, '../shared'),
+          resolve(root, '../server'),
+          resolve(root, '../desktop'),
+        ],
+      ],
       [pluginRoot, [root]],
     ];
     for (const [directory, forbidden] of rules) {
@@ -54,11 +63,11 @@ describe('业务职责边界', () => {
     }
   });
   it('依赖方向按解析目标判断，不按导入路径原文', () => {
-    const sharedFile = join(sharedRoot, 'ui/Dialog.tsx');
-    const detour = resolve(dirname(sharedFile), '../types/../../web/shared/ui/Dialog');
+    const uiFile = join(uiRoot, 'primitives/Dialog.tsx');
+    const detour = resolve(dirname(uiFile), '../../web/app/StudioShell');
     expect(insideRoot(detour, root)).toBe(true);
-    expect(insideRoot(detour, sharedRoot)).toBe(false);
-    expect(insideRoot(resolve(dirname(sharedFile), './local/Dialog'), root)).toBe(false);
+    expect(insideRoot(detour, uiRoot)).toBe(false);
+    expect(insideRoot(resolve(dirname(uiFile), './local/Dialog'), root)).toBe(false);
   });
   it('App仅组织Provider和路由，不拥有请求、业务状态或业务表单', () => {
     const app = source('App.tsx');
@@ -75,7 +84,7 @@ describe('业务职责边界', () => {
     expect(app).not.toContain('SettingsRoute');
   });
   it('共享传输层不反向引用React、页面或业务状态', () => {
-    for (const file of files(join(root, 'shared/api'))) {
+    for (const file of files(join(root, 'api'))) {
       expect(readFileSync(file, 'utf8')).not.toMatch(
         /from ['"][^'"]*(?:features\/|App|react|zustand)/,
       );
@@ -109,6 +118,6 @@ describe('业务职责边界', () => {
     const styles = source('styles.css');
     expect(styles).not.toContain('{');
     expect(styles).toContain('features/chat/chat.css');
-    expect(styles).toContain('shared/styles/overrides.css');
+    expect(styles).toContain('styles/overrides.css');
   });
 });

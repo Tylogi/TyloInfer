@@ -1,18 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { errorMessage } from '@contracts/format/numbers';
-import { runtimeApi } from '../../shared/api/resources/runtime';
+import { runtimeApi } from '../../api/resources/runtime';
 import type { JobResource, RuntimeLogEntry } from '@contracts/api';
 import {
   mergeRequestRecords,
   requestRecords,
   type RequestLogRecord,
-} from '@shared/features/runtime/requestRecords';
+} from '@ui/features/runtime/requestRecords';
 export {
   mergeRequestRecords,
   requestRecords,
   type RequestLogRecord,
-} from '@shared/features/runtime/requestRecords';
+} from '@ui/features/runtime/requestRecords';
 import { useJobStore } from '../../stores/jobStore';
 
 export function useLogHistory(paused: boolean) {

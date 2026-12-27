@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { expect, test } from '@playwright/test';
 import { mockStudioServer, checkpoint } from './mockServer';
 import { device, memory } from './resourceFixtures';

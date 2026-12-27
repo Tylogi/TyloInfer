@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { ModelLoadPolicy } from '@shared/features/models/ModelLoadPolicy';
+import { ModelLoadPolicy } from '@ui/features/models/ModelLoadPolicy';
 import { DEFAULT_LOAD_CONTEXT } from '@contracts/rules/load-context';
 import type { useModelCatalog } from './useModelCatalog';
 

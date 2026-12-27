@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { jobsApi } from '../shared/api/resources/jobs';
+import { jobsApi } from '../api/resources/jobs';
 import type { JobResource, JobEventResource } from '@contracts/api';
 
 const ACTIVE_STATUSES: ReadonlySet<JobResource['status']> = new Set([

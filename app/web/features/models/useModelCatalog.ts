@@ -8,19 +8,19 @@ import {
   useState,
 } from 'react';
 import { useNavigate } from 'react-router';
-import { activeInstanceFor } from '@shared/features/models/ModelLoadProgress';
+import { activeInstanceFor } from '@ui/features/models/ModelLoadProgress';
 import { nativeLoadPolicy } from '@contracts/format/native';
-import { modelsApi } from '../../shared/api/resources/models';
-import { operationList } from '../../shared/api/operations';
-import { invalidateNativeState } from '../../shared/api/nativeState';
-import { ApiError } from '../../shared/api/client';
+import { modelsApi } from '../../api/resources/models';
+import { operationList } from '../../api/operations';
+import { invalidateNativeState } from '../../api/nativeState';
+import { ApiError } from '../../api/client';
 import type { ModelArtifact, ModelDeletionPlan, ModelDirectoryList } from '@contracts/api';
 import type { ModelDraftSelection } from '@contracts/api/load';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useSettings } from '../settings/SettingsProvider';
 import { errorMessage } from '@contracts/format/numbers';
-import { isStudio, selectLocalModelDirectory } from '../../studio';
+import { isStudio, selectLocalModelDirectory } from '../../platform/studio';
 import { STUDIO_PATHS, labPath } from '../../navigation';
 import { toast } from '../../stores/toastStore';
 import { useJobStore } from '../../stores/jobStore';

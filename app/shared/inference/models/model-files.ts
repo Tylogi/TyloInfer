@@ -2,7 +2,7 @@ import type { Stats } from 'node:fs';
 import { lstat, readdir, readFile, realpath, rm, rmdir } from 'node:fs/promises';
 import { basename, dirname, extname, join, normalize } from 'node:path';
 import { ServerError } from '../errors.ts';
-import { ggufShard } from './gguf-shard.ts';
+import { ggufShard } from '../../../contracts/catalog/checkpoint.ts';
 
 export function checkpointFile(name: string) {
   return /\.(tq|gguf)$/i.test(name) || ggufShard(name)?.raw === true;

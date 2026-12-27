@@ -1,8 +1,8 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 
 import { act, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { mediaApi } from '../../shared/api/resources/media';
+import { mediaApi } from '../../api/resources/media';
 import {
   ChatAttachmentsProvider,
   useChatAttachmentActions,

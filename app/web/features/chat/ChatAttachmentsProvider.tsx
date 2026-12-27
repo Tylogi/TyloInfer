@@ -1,4 +1,4 @@
-import type { ChildrenProps } from '@shared/presentation';
+import type { ChildrenProps } from '@ui/primitives/presentation';
 
 import { createContext, useContext, useMemo, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';

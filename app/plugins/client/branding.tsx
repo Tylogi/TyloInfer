@@ -1,7 +1,7 @@
 import type {} from '@deepseek-ai/dsh-client-ui-session/client';
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client';
 import { useEffect } from 'react';
-import mark from '@shared/assets/tylogi-ai-lab-mark.svg?raw';
+import mark from '@ui/assets/tylogi-ai-lab-mark.svg?raw';
 
 export const productName = 'TyloInfer';
 export const productVersion = __TYLOINFER_PRODUCT_VERSION__;

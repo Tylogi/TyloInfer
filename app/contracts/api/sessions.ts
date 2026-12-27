@@ -1,4 +1,5 @@
 import type { MediaRef } from './media.ts';
+import type { Message as ProtocolMessage } from './protocol.ts';
 
 export type SessionMode = 'text' | 'voice' | 'full_duplex';
 
@@ -54,6 +55,54 @@ export interface Session {
   created_at: string;
   updated_at: string;
   metadata: Record<string, unknown>;
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  metadata: Record<string, unknown>;
+  revision: number;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredMessage extends ProtocolMessage {
+  id: string;
+  createdAt: string;
+}
+
+export type GenerationState = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
+
+export interface GenerationRecord {
+  requestId: string;
+  model: string;
+  state: GenerationState;
+  inputMessageIds: string[];
+  outputMessageIds: string[];
+  error?: string;
+  metrics?: Record<string, unknown>;
+  createdAt: string;
+  finishedAt?: string;
+}
+
+export interface SessionStorageArchive {
+  format: 'tyloinfer.session';
+  version: 1;
+  session: Pick<SessionSummary, 'title' | 'metadata'>;
+  messages: ProtocolMessage[];
+  media: { id: string; name: string; mimeType: string; data: string }[];
+}
+
+export interface Preset {
+  id: string;
+  name: string;
+  model?: string;
+  systemPrompt?: string;
+  options: Record<string, unknown>;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface SessionArchive {

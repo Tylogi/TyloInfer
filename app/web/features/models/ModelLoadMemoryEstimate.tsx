@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react';
-import { modelsApi } from '../../shared/api/resources/models';
-import { ModelLoadMemoryEstimateView } from '@shared/features/models/ModelLoadMemoryEstimateView';
+import { modelsApi } from '../../api/resources/models';
+import { ModelLoadMemoryEstimateView } from '@ui/features/models/ModelLoadMemoryEstimateView';
 
 const readProfile = (id: string, signal: AbortSignal) =>
   modelsApi.modelCacheProfile(id, signal, true);

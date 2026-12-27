@@ -1,11 +1,11 @@
 import type { ModelBrowserServices } from '@contracts/services';
-import type * as recommendedModelsModule from '@shared/features/models/recommendedModels';
+import type * as recommendedModelsModule from '@ui/features/models/recommendedModels';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ModelBrowserView } from '@shared/features/models/ModelBrowserView';
+import { ModelBrowserView } from '@ui/features/models/ModelBrowserView';
 import type { OfficialModelList } from '@contracts/api';
 import { useJobStore } from '../../stores/jobStore';
-vi.mock('@shared/features/models/recommendedModels', async (importOriginal) => ({
+vi.mock('@ui/features/models/recommendedModels', async (importOriginal) => ({
   ...(await importOriginal<typeof recommendedModelsModule>()),
   recommendedCatalog: (models: OfficialModelList['data']) => models,
 }));

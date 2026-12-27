@@ -7,7 +7,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@contracts': fileURLToPath(new URL('./app/contracts', import.meta.url)),
-      '@shared': fileURLToPath(new URL('./app/shared', import.meta.url)),
+      '@ui': fileURLToPath(new URL('./app/ui', import.meta.url)),
     },
   },
   plugins: [react()],
@@ -29,9 +29,9 @@ export default defineConfig({
       },
       {
         extends: true,
-        root: fileURLToPath(new URL('./app/shared', import.meta.url)),
+        root: fileURLToPath(new URL('./app/ui', import.meta.url)),
         test: {
-          name: 'shared',
+          name: 'ui',
           setupFiles: ['./tests/setup.ts'],
           include: ['**/*.test.{ts,tsx}'],
         },

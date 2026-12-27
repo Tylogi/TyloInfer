@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ResourceAllocationPanel } from './ResourceAllocationPanel';
 import type { RuntimeInstance, RuntimeStatus } from '@contracts/api';
-import { TooltipProvider } from '../../shared/ui/Tooltip';
+import { TooltipProvider } from '@ui/primitives/Tooltip';
 
 function render(ui: ReactElement) {
   return baseRender(ui, { wrapper: TooltipProvider });

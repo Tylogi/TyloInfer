@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { TooltipProvider } from '../../shared/ui/Tooltip';
+import { TooltipProvider } from '@ui/primitives/Tooltip';
 import { act, fireEvent, render as baseRender, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { CachePage } from './CachePage';
@@ -19,10 +19,10 @@ const state = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => state }));
-vi.mock('../../shared/api/resources/runtime', () => ({
+vi.mock('../../api/resources/runtime', () => ({
   runtimeApi: { clearRuntimeCache: state.clearRuntimeCache },
 }));
-vi.mock('../../studio', () => ({ studioConfirm: state.confirm }));
+vi.mock('../../platform/studio', () => ({ studioConfirm: state.confirm }));
 vi.mock('../../stores/toastStore', () => ({
   toast: { success: state.success, error: state.error },
 }));

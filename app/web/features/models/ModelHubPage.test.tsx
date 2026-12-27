@@ -1,17 +1,17 @@
-import type * as recommendedModelsModule from '@shared/features/models/recommendedModels';
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import type * as recommendedModelsModule from '@ui/features/models/recommendedModels';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { JobResource, OfficialModelList } from '@contracts/api';
-import { modelsApi } from '../../shared/api/resources/models';
-import { jobsApi } from '../../shared/api/resources/jobs';
-import { ApiError } from '../../shared/api/client';
+import { modelsApi } from '../../api/resources/models';
+import { jobsApi } from '../../api/resources/jobs';
+import { ApiError } from '../../api/client';
 import { useJobStore } from '../../stores/jobStore';
 import { ModelHubPage } from './ModelHubPage';
 import { MemoryRouter } from 'react-router';
 import { DownloadQueue } from './DownloadQueue';
 
-vi.mock('../../shared/api/resources/models', () => ({
+vi.mock('../../api/resources/models', () => ({
   modelsApi: {
     officialHubModels: vi.fn(),
     downloadDirectory: vi.fn(),
@@ -21,7 +21,7 @@ vi.mock('../../shared/api/resources/models', () => ({
     probeDownloadSources: vi.fn().mockResolvedValue({ data: [] }),
   },
 }));
-vi.mock('../../shared/api/resources/jobs', () => ({
+vi.mock('../../api/resources/jobs', () => ({
   jobsApi: { createJob: vi.fn(), cancelJob: vi.fn(), retryJob: vi.fn(), deleteJob: vi.fn() },
 }));
 vi.mock('../../app/RuntimeProvider', () => ({
@@ -34,7 +34,7 @@ vi.mock('../../app/RuntimeProvider', () => ({
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
-vi.mock('@shared/features/models/recommendedModels', async (importOriginal) => ({
+vi.mock('@ui/features/models/recommendedModels', async (importOriginal) => ({
   ...(await importOriginal<typeof recommendedModelsModule>()),
   recommendedCatalog: (models: OfficialModelList['data']) => models,
 }));
