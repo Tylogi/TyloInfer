@@ -12,7 +12,7 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { join, parse, resolve } from 'node:path';
-import { engineEnvironment } from '../../app/shared/desktop.ts';
+import { engineEnvironment } from '../../app/desktop/common/runtime.ts';
 import {
   deleteEnv,
   getEnv,

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Optimizations } from '../../shared/inference/models/optimizations.ts';
+import { Optimizations } from '../../inference/models/optimizations.ts';
 
 void test('optimization updates verify release assets and preserve disabled packages on success and failure', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-optimization-'));

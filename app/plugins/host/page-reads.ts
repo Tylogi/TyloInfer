@@ -1,4 +1,4 @@
-import type { InferenceService } from '../../shared/inference/service.ts';
+import type { InferenceService } from '../../inference/service.ts';
 import type { CoreValues, CoreParams } from '../../contracts/rpc/schema.ts';
 
 type PluginIdentity = CoreValues['engine'];

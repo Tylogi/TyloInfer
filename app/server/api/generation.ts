@@ -1,7 +1,8 @@
+import { isRecord, record } from '../../contracts/api/protocol.ts';
 import { randomUUID } from 'node:crypto';
-import { ToolCallBatch, toolValue } from '../../shared/inference/model-output.ts';
-import type { GenerationEvent, Message, Usage } from '../../shared/inference/types.ts';
-import type { Models } from '../../shared/inference/models/models.ts';
+import { ToolCallBatch, toolValue } from '../../inference/model-output.ts';
+import type { GenerationEvent, Message, Usage } from '../../inference/types.ts';
+import type { Models } from '../../inference/models/models.ts';
 import type { BeginGeneration } from '../sessions/types.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { HttpRequest } from './http.ts';
@@ -14,7 +15,7 @@ import {
   string,
   systemOne,
 } from './validation.ts';
-import { errorMessage, ServerError } from '../../shared/inference/errors.ts';
+import { errorMessage, ServerError } from '../../inference/errors.ts';
 
 // A routed worker can attach arbitrary metadata. Expose only inference counters.
 function publicMetrics(metrics?: Record<string, unknown>) {
@@ -51,15 +52,30 @@ function publicMetrics(metrics?: Record<string, unknown>) {
 // Fastify has already validated the request. Keep numeric tool IDs intact when
 // returning assistant history to the model without changing sampling parameters.
 export function restoreToolInputs(body: unknown, source: string): void {
-  const messages = (body as { messages?: unknown } | null)?.messages;
+  const messages = record(body).messages;
   if (!Array.isArray(messages) || !/\d{16}/.test(source)) return;
-  let exact: { content: { input: unknown }[] }[] | undefined;
+  let exact: unknown[] | undefined;
   for (const [i, message] of messages.entries()) {
-    if (message?.role !== 'assistant' || !Array.isArray(message.content)) continue;
+    if (!isRecord(message) || message.role !== 'assistant' || !Array.isArray(message.content))
+      continue;
     for (const [j, block] of message.content.entries()) {
-      if (block?.type !== 'tool_use' || !block.input || typeof block.input !== 'object') continue;
-      exact ??= JSON.parse(source, toolValue).messages;
-      block.input = exact![i]!.content[j]!.input;
+      if (
+        !isRecord(block) ||
+        block.type !== 'tool_use' ||
+        !block.input ||
+        typeof block.input !== 'object'
+      )
+        continue;
+      if (!exact) {
+        const parsed = record(JSON.parse(source, toolValue)).messages;
+        if (!Array.isArray(parsed))
+          throw new ServerError(400, 'invalid_request_error', 'Invalid messages');
+        exact = parsed;
+      }
+      const content = record(exact[i]).content;
+      if (!Array.isArray(content) || !isRecord(content[j]))
+        throw new ServerError(400, 'invalid_request_error', 'Invalid tool input');
+      block.input = content[j].input;
     }
   }
 }

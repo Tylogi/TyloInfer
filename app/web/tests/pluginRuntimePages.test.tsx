@@ -21,7 +21,7 @@ import { AnalysisContent } from '../../plugins/client/analysis-page';
 import { ModelsContent } from '../../plugins/client/models-page';
 import { ServiceContent } from '../../plugins/client/service-page';
 import { ModelLoadProgress } from '@ui/features/models/ModelLoadProgress';
-import { summarizeInspection } from '../../shared/inference/models/analysis';
+import { summarizeInspection } from '../../inference/models/analysis';
 import { artifactView, analysisView } from '@contracts/format/native';
 import { statusView, instanceView } from '@contracts/format/runtime';
 import { resourceView, servingView } from '@contracts/format/telemetry';

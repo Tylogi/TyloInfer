@@ -6,13 +6,9 @@ import { mkdtemp, open, readFile, rm, stat, truncate, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import {
-  decodeMedia,
-  prepareMedia,
-  type VideoCache,
-} from '../../shared/inference/media/prepare.ts';
-import { openAudio } from '../../shared/inference/realtime-audio.ts';
-import { NativeHost } from '../../shared/inference/native-host.ts';
+import { decodeMedia, prepareMedia, type VideoCache } from '../../inference/media/prepare.ts';
+import { openAudio } from '../../inference/realtime-audio.ts';
+import { NativeHost } from '../../inference/native-host.ts';
 import { executable, native } from './fixtures/native-host.ts';
 
 void test('video planning and time markers share the clip-relative frame timestamps', async (t) => {

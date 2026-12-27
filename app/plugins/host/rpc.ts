@@ -1,14 +1,13 @@
-import { watchLoadProgress } from '../../shared/inference/load-progress.ts';
-import { waitWithSignal } from '../../shared/inference/wait.ts';
+import { watchLoadProgress } from '../../inference/load-progress.ts';
+import { waitWithSignal } from '../../inference/wait.ts';
 import { randomUUID } from 'node:crypto';
-import type { InferenceService } from '../../shared/inference/service.ts';
-import { ServerError } from '../../shared/inference/errors.ts';
+import type { InferenceService } from '../../inference/service.ts';
+import { ServerError } from '../../inference/errors.ts';
 import { coreReads } from './page-reads.js';
-import type { RpcHandler } from './types.js';
+import type { Listener, RpcHandler } from './types.js';
 import { studioReads } from './studio-reads.js';
-import { type PluginService } from './service.js';
 import { Operations } from './operations.js';
-import type { Model } from '../../shared/inference/models/model.ts';
+import type { Model } from '../../inference/models/model.ts';
 
 import {
   isRpcMethod,
@@ -54,7 +53,7 @@ export function createRpcHandler(
   version: string,
   timeoutMs = 5000,
   maintenanceTimeoutMs = 300000,
-  service?: PluginService,
+  service?: Listener,
 ): RpcHandler {
   const core = coreReads(inference, { id: randomUUID(), version });
   const studio = studioReads(inference);
@@ -91,7 +90,7 @@ export function createRpcHandler(
     'service/get': () => listener().snapshot(),
     'service/listen': (payload) => listener().configure(payload),
     'service/authentication': (payload) =>
-      listener().api.configureAuthentication(payload.enabled, payload.apiKey),
+      listener().configureAuthentication(payload.enabled, payload.apiKey),
     'policy/configure': (payload) => models.policy.configure(payload),
     'optimizations/list': (payload) => models.optimizations.list(payload.refresh),
     'optimizations/job': (payload) => models.optimizations.status(payload.id),

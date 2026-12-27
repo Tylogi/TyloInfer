@@ -4,8 +4,8 @@ import { mkdtemp, mkdir, writeFile, rm, symlink, readFile, utimes } from 'node:f
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { ModelCache } from '../../shared/inference/models/cache.ts';
-import { LoadPlanner } from '../../shared/inference/models/load-plan.ts';
+import { ModelCache } from '../../inference/models/cache.ts';
+import { LoadPlanner } from '../../inference/models/load-plan.ts';
 
 const namespace = 'a'.repeat(64),
   first = 'b'.repeat(64),
@@ -35,7 +35,7 @@ async function block(directory: string, id: string, parent: string, tokens: numb
   return path;
 }
 
-test('model disk cache validates identity, follows prefix chains and decodes checked tokens', async () => {
+void test('model disk cache validates identity, follows prefix chains and decodes checked tokens', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-cache-'));
   try {
     await mkdir(join(directory, namespace));
@@ -45,8 +45,8 @@ test('model disk cache validates identity, follows prefix chains and decodes che
     );
     await block(directory, first, zero, [65, 66]);
     const path = await block(directory, second, first, [67]);
-    const cache = new ModelCache(directory, '/model.tq', async (tokens) =>
-      String.fromCharCode(...tokens),
+    const cache = new ModelCache(directory, '/model.tq', (tokens) =>
+      Promise.resolve(String.fromCharCode(...tokens)),
     );
     const entries = await cache.entries({ namespace, sort: 'length' });
     assert.equal(entries.count, 2);
@@ -72,7 +72,7 @@ test('model disk cache validates identity, follows prefix chains and decodes che
   }
 });
 
-test('partial reclamation removes oldest leaves without orphaning newer branches', async (t) => {
+void test('partial reclamation removes oldest leaves without orphaning newer branches', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-cache-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, namespace));
@@ -98,11 +98,11 @@ test('partial reclamation removes oldest leaves without orphaning newer branches
   );
   const controller = new AbortController();
   let reads = 0;
-  const scanning = new ModelCache(directory, '/model.tq', async (_tokens, signal) => {
+  const scanning = new ModelCache(directory, '/model.tq', (_tokens, signal) => {
     reads++;
     assert.equal(signal, controller.signal);
     controller.abort();
-    return 'x';
+    return Promise.resolve('x');
   });
   await assert.rejects(
     scanning.entries({ query: 'missing', searchIn: 'text' }, controller.signal),
@@ -128,7 +128,7 @@ test('partial reclamation removes oldest leaves without orphaning newer branches
   assert.deepEqual((await cache.entries()).entries.map((entry) => entry.id).sort(), [first, fork]);
 });
 
-test('model disk cache rejects missing ancestors and ignores linked namespaces', async () => {
+void test('model disk cache rejects missing ancestors and ignores linked namespaces', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-cache-')),
     outside = await mkdtemp(join(tmpdir(), 'tylo-cache-outside-'));
   try {
@@ -138,7 +138,7 @@ test('model disk cache rejects missing ancestors and ignores linked namespaces',
       `mfq-cache-identity\nnamespace=${namespace}\nmodel_path=/model.tq\n`,
     );
     await block(directory, second, first, [10]);
-    const cache = new ModelCache(directory, '/model.tq', async () => 'text');
+    const cache = new ModelCache(directory, '/model.tq', () => Promise.resolve('text'));
     assert.equal((await cache.entries()).entries[0]?.completeChain, false);
     await assert.rejects(cache.text(namespace, second), { code: 'cache_chain_incomplete' });
     await symlink(
@@ -154,7 +154,7 @@ test('model disk cache rejects missing ancestors and ignores linked namespaces',
   }
 });
 
-test('load plan calculates packed KV and does not charge offloaded experts as GPU resident weights', () => {
+void test('load plan calculates packed KV and does not charge offloaded experts as GPU resident weights', () => {
   const inspection = {
     config: { max_position_embeddings: 1024 },
     tensors: { dense: { nbytes: 100 }, 'layers.0.experts.weight': { nbytes: 900 } },

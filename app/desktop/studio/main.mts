@@ -1,5 +1,5 @@
-import { dataPaths } from '../../shared/inference/data-dir.ts';
-import { configureDesktopData } from '../../shared/desktop.ts';
+import { dataPaths } from '../../inference/data-dir.ts';
+import { configureDesktopData } from '../common/runtime.ts';
 import {
   app,
   BrowserWindow,

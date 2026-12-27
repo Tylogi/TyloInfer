@@ -2,7 +2,7 @@ import { isRecord } from '../../contracts/api/protocol.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { join, toNamespacedPath } from 'node:path';
-import { Database } from '../../shared/inference/db/database.ts';
+import { CATALOG_FILE, CATALOG_ID } from '../../inference/data-dir.ts';
 import {
   clientOriginForListener,
   normalizeHost,
@@ -18,7 +18,7 @@ import {
   usableProgram,
   type FileSystemAccess,
   type RuntimeLookup,
-} from '../../shared/desktop.ts';
+} from '../common/runtime.ts';
 import type { Writable } from 'node:stream';
 import type { StudioConfig, StudioStatus } from '../../contracts/desktop/studio.ts';
 
@@ -80,23 +80,27 @@ export function validateConfig(config: StudioConfig) {
   return next;
 }
 
-type ConnectionDependencies = StatusDependencies &
-  FileSystemAccess & {
-    paths: { dataDir: string; serverDir?: string };
-  };
+type CatalogStore = FileSystemAccess & {
+  paths: { dataDir: string; serverDir?: string };
+};
 
-function catalogPath({ paths }: ConnectionDependencies) {
-  return join(paths.serverDir ?? paths.dataDir, 'server.sqlite');
+type ConnectionDependencies = StatusDependencies & CatalogStore;
+
+function catalogPath({ paths }: CatalogStore) {
+  return join(paths.serverDir ?? paths.dataDir, CATALOG_FILE);
+}
+
+function listenerHost(database: DatabaseSync) {
+  const value = database.prepare("SELECT value FROM settings WHERE key='listener'").get()?.value;
+  const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : undefined;
+  return isRecord(parsed) ? parsed.host : undefined;
 }
 
 function savedListenerHost(path: string) {
   const database = new DatabaseSync(toNamespacedPath(path), { readOnly: true });
   try {
     database.exec('PRAGMA busy_timeout=1000');
-    const row: unknown = database.prepare("SELECT value FROM settings WHERE key='listener'").get();
-    const value = isRecord(row) ? row.value : undefined;
-    const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : undefined;
-    const host = isRecord(parsed) ? parsed.host : undefined;
+    const host = listenerHost(database);
     if (typeof host === 'string' && host.trim() && /^[a-z0-9.:[\]_-]+$/i.test(host.trim()))
       return normalizeHost(host);
   } finally {
@@ -116,18 +120,25 @@ function serviceUrl(deps: ConnectionDependencies, config: StudioConfig) {
   return clientOriginForListener(host ?? LOOPBACK_HOST, config.local_service_port);
 }
 
-export function saveLocalPort(deps: ConnectionDependencies, config: StudioConfig, liveUrl: string) {
-  const database = new Database(catalogPath(deps));
+export function saveLocalPort(deps: CatalogStore, config: StudioConfig, liveUrl: string) {
+  // Only the managed server initializes the catalog. Never adopt a foreign database.
+  const path = catalogPath(deps);
+  if (!deps.fs.existsSync(path)) throw new Error('Missing managed server catalog');
+  const database = new DatabaseSync(toNamespacedPath(path));
   try {
-    database.transaction(() => {
-      const { host } = database.getSetting('listener', {
-        host: normalizeHost(new URL(liveUrl).hostname),
-      });
-      database.setSetting('listener', { host, port: config.local_service_port });
-      saveConfig({ fs: deps.fs, dataDir: deps.paths.dataDir }, config);
-    });
+    database.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
+    if (database.prepare('PRAGMA application_id').get()?.application_id !== CATALOG_ID)
+      throw new Error('Unexpected managed server catalog');
+    const host = listenerHost(database) ?? normalizeHost(new URL(liveUrl).hostname);
+    database
+      .prepare(
+        "INSERT INTO settings(key,value) VALUES('listener',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(JSON.stringify({ host, port: config.local_service_port }));
+    saveConfig({ fs: deps.fs, dataDir: deps.paths.dataDir }, config);
+    database.exec('COMMIT');
   } finally {
-    database.close();
+    database.close(); // SQLite rolls back an uncommitted change on close.
   }
 }
 

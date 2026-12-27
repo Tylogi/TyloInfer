@@ -4,10 +4,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { Database } from '../../shared/inference/db/database.ts';
-import { DirectoryLock } from '../../shared/inference/db/lock.ts';
+import { Database } from '../../inference/db/database.ts';
+import { DirectoryLock } from '../../inference/db/lock.ts';
 
-test('nested object transactions roll back with their outer operation', () => {
+void test('nested object transactions roll back with their outer operation', () => {
   const db = new Database(':memory:');
   try {
     assert.throws(
@@ -39,7 +39,7 @@ test('nested object transactions roll back with their outer operation', () => {
   }
 });
 
-test('existing foreign databases are refused without migration or table changes', async () => {
+void test('existing foreign databases are refused without migration or table changes', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'tylo-db-'));
   const path = join(dir, 'old.sqlite');
   try {
@@ -59,7 +59,7 @@ test('existing foreign databases are refused without migration or table changes'
   }
 });
 
-test('one data directory has one owner and release permits the next owner', async () => {
+void test('one data directory has one owner and release permits the next owner', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-lock-'));
   try {
     const first = new DirectoryLock(directory);
@@ -74,7 +74,7 @@ test('one data directory has one owner and release permits the next owner', asyn
   }
 });
 
-test('busy timeout is installed before the first catalog read', (t) => {
+void test('busy timeout is installed before the first catalog read', (t) => {
   const prepare = DatabaseSync.prototype.prepare;
   let timeout;
   t.mock.method(DatabaseSync.prototype, 'prepare', function (this: DatabaseSync, sql: string) {

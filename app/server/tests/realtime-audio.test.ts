@@ -1,8 +1,8 @@
 import { itemAt } from '../../contracts/tests/itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { realtimeAudio } from '../../shared/inference/realtime-audio.ts';
-import type { RealtimeRenderer } from '../../shared/inference/realtime-audio.ts';
+import { realtimeAudio } from '../../inference/realtime-audio.ts';
+import type { RealtimeRenderer } from '../../inference/realtime-audio.ts';
 
 const RATE = 16_000;
 const CHANNELS = 80;

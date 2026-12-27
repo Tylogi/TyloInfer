@@ -1,25 +1,25 @@
+import { isBuiltin } from 'node:module';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { AST_NODE_TYPES, ESLintUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
 
-const tooling = new Set([
-  'lint',
-  'packaging',
-  'scripts',
-  'Makefile',
-  '.editorconfig',
-  '.prettierignore',
-]);
-const forbidden: Record<string, string[]> = {
+// Local dependencies are opt-in. Each layer can also import its own files.
+const dependencies: Record<string, string[]> = {
   contracts: [],
-  ui: [],
-  shared: ['ui', 'web', 'plugins', 'client', 'host', 'desktop', 'server'],
-  inference: ['ui', 'web', 'plugins', 'client', 'host', 'desktop', 'server'],
-  server: ['ui', 'web', 'plugins', 'client', 'host', 'desktop'],
-  desktop: ['ui', 'web', 'plugins', 'client', 'host'],
-  web: ['shared', 'inference', 'server', 'plugins', 'client', 'host', 'desktop'],
-  plugins: ['web', 'desktop'],
-  host: ['ui', 'web', 'desktop', 'client'],
-  client: ['shared', 'inference', 'server', 'plugins', 'host', 'desktop', 'web'],
+  ui: ['contracts'],
+  inference: ['contracts'],
+  server: ['contracts', 'inference', 'package.json'],
+  host: ['contracts', 'inference', 'package.json'],
+  client: ['contracts', 'ui'],
+  web: ['contracts', 'ui', 'package.json'],
+  desktop: ['contracts', 'inference/data-dir'],
+  plugins: ['package.json'],
+};
+const nodePackages: Record<string, string[]> = {
+  inference: ['fflate', 'saxes', 'pdfjs-dist', 'onnxruntime-node'],
+  server: ['fastify', '@fastify/websocket', 'ws'],
+  host: ['@deepseek-ai/dsh', '@deepseek-ai/dsh-llm', '@deepseek-ai/schemastery'],
+  desktop: ['electron'],
+  plugins: ['vite', 'postcss', 'typescript'],
 };
 
 // Browser dependencies are opt-in, including for type-only and dynamic imports.
@@ -33,11 +33,20 @@ const renderPackages = new Set([
   'prismjs',
 ]);
 const webPackages = new Set(['react-router', 'zustand', 'fflate', 'pdfjs-dist', 'saxes']);
-function browserPackage(from: string, specifier: string) {
+function allowedPackage(from: string, specifier: string, agentBoot: boolean) {
   if (specifier.endsWith('.node') || specifier.includes('/../')) return false;
   if (/^react-dom\/server(?:[./]|$)/.test(specifier)) return false;
   const parts = specifier.split('/');
   const name = specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!;
+  if (Object.hasOwn(nodePackages, from)) {
+    if (
+      agentBoot &&
+      ['@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh/profile-boot'].includes(specifier)
+    )
+      return true;
+    return isBuiltin(specifier) || Boolean(nodePackages[from]?.includes(name));
+  }
+  if (from === 'contracts') return false;
   if (renderPackages.has(name) || name.startsWith('@radix-ui/')) return true;
   if (from === 'web') return webPackages.has(name);
   return (
@@ -49,24 +58,43 @@ function browserPackage(from: string, specifier: string) {
   );
 }
 
-const environmentGlobals = new Set([
+const domGlobals = new Set([
+  'self',
+  'Window',
+  'Document',
+  'Element',
+  'Node',
+  'HTMLElement',
+  'DOMParser',
+  'MutationObserver',
+  'XMLHttpRequest',
+  'requestAnimationFrame',
   'window',
   'document',
   'navigator',
   'location',
   'localStorage',
   'sessionStorage',
+]);
+const nodeGlobals = new Set([
+  'process',
+  'Buffer',
+  'global',
+  'NodeJS',
+  'module',
+  'exports',
+  '__dirname',
+  '__filename',
+]);
+const environmentGlobals = new Set([
+  ...domGlobals,
+  ...nodeGlobals,
   'fetch',
-  'XMLHttpRequest',
   'WebSocket',
   'EventSource',
   'Event',
   'EventTarget',
-  'DOMParser',
-  'MutationObserver',
   'CustomEvent',
-  'HTMLElement',
-  'Node',
   'Blob',
   'File',
   'FormData',
@@ -84,16 +112,8 @@ const environmentGlobals = new Set([
   'setTimeout',
   'clearTimeout',
   'queueMicrotask',
-  'requestAnimationFrame',
-  'process',
-  'Buffer',
-  'global',
   'globalThis',
   'require',
-  'module',
-  'exports',
-  '__dirname',
-  '__filename',
 ]);
 function isTestPath(parts: string[]) {
   return (
@@ -116,7 +136,9 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
     schema: [],
     messages: {
       layer: '{{from}} cannot import {{to}}.',
-      global: 'contracts cannot access environment global {{name}}.',
+      global: '{{from}} cannot access environment global {{name}}.',
+      directory: 'Unknown product directory {{name}}.',
+      jsx: '{{from}} cannot render JSX.',
       fetch: 'ui cannot use fetch directly. Inject a service instead.',
       location: 'ui cannot access location directly. Inject a service instead.',
     },
@@ -130,23 +152,45 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
       const path = relative(root, file).split(sep);
       const [top = '', sub = ''] = path;
       if (isTestPath(path)) return 'tests';
-      if (top !== 'app') return top;
+      if (top !== 'app')
+        return top === 'package.json' || top === 'node_modules' || top === '..' ? top : 'tooling';
       if (sub === 'plugins' && (path[2] === 'client' || path[2] === 'host')) return path[2];
-      return Object.hasOwn(forbidden, sub) ? sub : top;
+      if (sub === 'host' || sub === 'client' || !Object.hasOwn(dependencies, sub)) return 'unknown';
+      return sub;
     };
     const from = layer(context.filename);
+    const isNode = Object.hasOwn(nodePackages, from);
+    const globals = from === 'contracts' ? environmentGlobals : isNode ? domGlobals : nodeGlobals;
+    // DOM and Node share web APIs such as fetch. Reject symbols supplied solely by lib.dom.
+    function domOnly(identifier: TSESTree.Identifier | TSESTree.JSXIdentifier) {
+      if (environmentGlobals.has(identifier.name)) return false;
+      const declarations = services.getSymbolAtLocation(identifier)?.declarations;
+      return (
+        declarations?.length &&
+        declarations.every((d) =>
+          /[/\\]lib\.dom(?:\.\w+)*\.d\.ts$/.test(d.getSourceFile().fileName),
+        )
+      );
+    }
+    const agentBoot = context.filename === resolve(appRoot, 'desktop/agent/boot.mts');
+    const dataDir = resolve(appRoot, 'inference/data-dir');
+    function targetFile(file: string) {
+      if (from === 'desktop' && file.replace(/\.[jt]s$/, '') === dataDir)
+        return 'inference/data-dir';
+      return layer(file);
+    }
 
     function targetLayer(source: TSESTree.Node, raw: string): string {
       const target = services.getSymbolAtLocation(source)?.declarations?.[0]?.getSourceFile();
       if (target) {
-        const candidate = layer(target.fileName);
+        const candidate = targetFile(target.fileName);
         if (candidate && candidate !== 'node_modules' && candidate !== '..') return candidate;
       }
       if (raw.startsWith('./') || raw.startsWith('../') || raw.startsWith('/'))
-        return layer(resolve(dirname(context.filename), raw));
+        return targetFile(resolve(dirname(context.filename), raw));
       // CSS, SVG and unresolved imports may have no TypeScript declaration.
       if (raw.startsWith('@ui/') || raw.startsWith('@contracts/'))
-        return layer(resolve(appRoot, raw.slice(1)));
+        return targetFile(resolve(appRoot, raw.slice(1)));
       if (raw === '#manifest') return 'package.json';
       return isTestPath(raw.split('/')) ? 'tests' : '';
     }
@@ -155,17 +199,10 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
       if (!source) return;
       const raw = specifierText(source)?.replace(/(?:\?|(?<!^)#).*$/, '') ?? '';
       const to = targetLayer(source, raw);
-      const rootTool = to !== 'package.json' && /\.(?:[cm]?[jt]sx?|json|ya?ml)$/.test(to);
-      const browser = from === 'ui' || from === 'web' || from === 'client';
-      if (
-        (from === 'contracts' && to !== 'contracts') ||
-        (from === 'ui' && to && to !== 'ui' && to !== 'contracts') ||
-        (browser && (to === 'node_modules' || (!to && !browserPackage(from, raw)))) ||
-        to === 'tests' ||
-        rootTool ||
-        tooling.has(to) ||
-        forbidden[from]?.includes(to)
-      )
+      const allowed = to
+        ? to === from || dependencies[from]?.includes(to)
+        : allowedPackage(from, raw, agentBoot);
+      if (!allowed)
         context.report({
           node: source,
           messageId: 'layer',
@@ -174,6 +211,18 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
     }
 
     return {
+      Program: (program) => {
+        if (from === 'unknown')
+          context.report({
+            node: program,
+            messageId: 'directory',
+            data: { name: relative(appRoot, context.filename) },
+          });
+      },
+      'JSXElement, JSXFragment': (node: TSESTree.JSXElement | TSESTree.JSXFragment) => {
+        if (isNode || from === 'contracts')
+          context.report({ node, messageId: 'jsx', data: { from } });
+      },
       ImportDeclaration: (node) => check(node.source),
       ExportNamedDeclaration: (node) => check(node.source),
       ExportAllDeclaration: (node) => check(node.source),
@@ -188,31 +237,32 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
         )
           check(node.arguments[0]);
       },
-      MemberExpression: (node) => {
-        if (from !== 'ui' || node.object.type !== AST_NODE_TYPES.Identifier) return;
-        if (!['window', 'globalThis', 'self'].includes(node.object.name)) return;
-        const property =
-          !node.computed && node.property.type === AST_NODE_TYPES.Identifier
-            ? node.property.name
-            : specifierText(node.property);
-        if (property === 'fetch' || property === 'location')
-          context.report({ node, messageId: property });
-      },
-      'Program:exit': (node) => {
-        if (from !== 'contracts' && from !== 'ui') return;
-        const scope = context.sourceCode.getScope(node);
+      'Program:exit': (program) => {
+        const scope = context.sourceCode.getScope(program);
         const module = scope.childScopes.find(
           (child) => child.type === TSESLint.Scope.ScopeType.module,
         );
         for (const { identifier } of (module ?? scope).through) {
-          if (from === 'ui') {
-            if (identifier.name === 'fetch' || identifier.name === 'location')
-              context.report({ node: identifier, messageId: identifier.name });
-          } else if (environmentGlobals.has(identifier.name))
+          let name = identifier.name;
+          const access = identifier.parent;
+          if (
+            from !== 'contracts' &&
+            access.type === AST_NODE_TYPES.MemberExpression &&
+            access.object === identifier &&
+            (name === 'globalThis' || (!isNode && ['window', 'self'].includes(name)))
+          ) {
+            name =
+              (!access.computed && access.property.type === AST_NODE_TYPES.Identifier
+                ? access.property.name
+                : specifierText(access.property)) ?? name;
+          }
+          if (from === 'ui' && (name === 'fetch' || name === 'location'))
+            context.report({ node: identifier, messageId: name });
+          else if (globals.has(name) || (isNode && domOnly(identifier)))
             context.report({
               node: identifier,
               messageId: 'global',
-              data: { name: identifier.name },
+              data: { from, name },
             });
         }
       },

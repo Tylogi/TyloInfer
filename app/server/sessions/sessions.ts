@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import type { Database } from '../../shared/inference/db/database.ts';
-import { ServerError } from '../../shared/inference/errors.ts';
-import type { Media } from '../../shared/inference/media/media.ts';
-import { MAX_MEDIA_BYTES } from '../../shared/inference/media/media.ts';
+import type { Database } from '../../inference/db/database.ts';
+import { ServerError } from '../../inference/errors.ts';
+import type { Media } from '../../inference/media/media.ts';
+import { MAX_MEDIA_BYTES } from '../../inference/media/media.ts';
 import { type SessionDetails, Session } from './session.ts';
 import { Presets } from './presets.ts';
 import type { SessionStorageArchive, SessionSummary } from '../../contracts/api/sessions.ts';

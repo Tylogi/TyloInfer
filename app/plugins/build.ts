@@ -27,7 +27,6 @@ const isPackagedServerSource = (source: string) => {
     !normalized.endsWith('.d.ts')
   );
 };
-const isRuntimeJsOrAsset = (source: string) => !source.endsWith('.d.ts');
 
 function scanPluginDependencies(patterns: readonly string[]): Record<string, string> {
   const distDir = fileURLToPath(dist);
@@ -65,12 +64,12 @@ const manifest = {
   dependencies: scanPluginDependencies([
     'plugins/host/**/*.js',
     'contracts/**/*.js',
-    'shared/inference/**/*.js',
+    'inference/**/*.js',
     'server/**/*.js',
   ]),
   imports: { '#manifest': './package.json' },
   exports: {
-    '.': { types: './lib/host/index.d.ts', default: './lib/host/index.js' },
+    '.': { types: './lib/index.d.ts', default: './lib/index.js' },
     './client': './lib/client.js',
     './locale/*.json': './host/locale/*.json',
     './package.json': './package.json',
@@ -226,15 +225,30 @@ await writeFile(
   `window.__ModuleLoader__.load({ id: ${JSON.stringify(manifest.name)}, factory(require) {\nconst React = require('react');\n${portal}${chunks[0]!.code}\nreturn TyloInferClient;\n} });\n`,
 );
 
+// Compose the HTTP listener at the package entry, outside the DSH host adapter.
+await writeFile(
+  new URL(manifest.exports['.'].default, output),
+  `export { name, inject, Config } from './host/index.js';
+import { startHost } from './host/index.js';
+import { HttpListener } from '../server/listener.js';
+export const apply = startHost.bind(null, HttpListener);
+`,
+);
+await writeFile(
+  new URL(manifest.exports['.'].types, output),
+  `export { name, inject, Config } from './host/index.js';
+export declare const apply: import('./host/index.js').Apply;
+`,
+);
+
 await cp(new URL('plugins/host/', dist), new URL('lib/host/', output), {
   recursive: true,
 });
 await cp(new URL('contracts/', dist), new URL('contracts/', output), {
   recursive: true,
 });
-await cp(new URL('shared/inference/', dist), new URL('shared/inference/', output), {
+await cp(new URL('inference/', dist), new URL('inference/', output), {
   recursive: true,
-  filter: isRuntimeJsOrAsset,
 });
 await cp(new URL('server/', dist), new URL('server/', output), {
   recursive: true,

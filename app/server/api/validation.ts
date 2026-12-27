@@ -1,5 +1,5 @@
-import { ServerError } from '../../shared/inference/errors.ts';
-import type { GenerationOptions, Message } from '../../shared/inference/types.ts';
+import { ServerError } from '../../inference/errors.ts';
+import type { GenerationOptions, Message } from '../../inference/types.ts';
 import { messageParts, messages as validateMessages } from '../sessions/validation.ts';
 
 export function object(value: unknown, allowed?: readonly string[]) {
@@ -76,8 +76,8 @@ export function systemOne(value: unknown) {
     if (input.media !== undefined)
       throw new ServerError(400, 'invalid_media', 'Use either media or images and videos');
     input.media = [
-      ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
-      ...videos.map((url) => ({ type: 'video_url', video_url: { url } })),
+      ...images.map((url: unknown) => ({ type: 'image_url', image_url: { url } })),
+      ...videos.map((url: unknown) => ({ type: 'video_url', video_url: { url } })),
     ];
   }
   if (Array.isArray(input.media) && input.media.length) input.state ??= '';

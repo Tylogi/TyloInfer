@@ -148,7 +148,7 @@ export function stageDependencies(
     type: app.type,
     version: app.version,
     packageManager: app.packageManager,
-    imports: app.imports,
+    imports: { '#manifest': app.imports['#manifest'] },
     dependencies,
   };
   lock.importers = { '.': { dependencies: locked } };

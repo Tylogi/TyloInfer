@@ -169,6 +169,12 @@ export function buildDesktop(context: ReleaseContext): { artifact: string; versi
   const distDir = join(PROJECT_DIR, 'dist');
   const modules = collectLocalModuleGraph(entries, { allowedExternal: ['electron'], distDir });
   for (const rel of modules) {
+    if (
+      !rel.startsWith('desktop/') &&
+      !rel.startsWith('contracts/') &&
+      rel !== 'inference/data-dir.js'
+    )
+      throw new Error(`Unexpected desktop dependency: ${rel}`);
     const destination = join(stage, rel);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(distDir, rel), destination);

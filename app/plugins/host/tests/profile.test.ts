@@ -3,31 +3,51 @@ import test from 'node:test';
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import app from '../../../../package.json' with { type: 'json' };
+import { isRecord } from '../../../contracts/api/protocol.ts';
 import { startHost } from '../../../desktop/agent/host.mts';
-import { agentBootDependencies } from '../../../../packaging/staging/dependencies.ts';
-import { DirectoryLock } from '../../../shared/inference/db/lock.ts';
+import {
+  agentBootDependencies,
+  collectLocalModuleGraph,
+} from '../../../../packaging/staging/dependencies.ts';
+import { DirectoryLock } from '../../../inference/db/lock.ts';
 import { reportingPlugins } from '../../dsh-privacy.ts';
 
-test('the plugin manifest includes lazy imports and excludes client-only dependencies', async () => {
-  const plugin = JSON.parse(
-    await readFile(new URL('../../dist/dsh/package.json', import.meta.url), 'utf8'),
-  );
-  const app = JSON.parse(
-    await readFile(new URL('../../../../package.json', import.meta.url), 'utf8'),
-  );
-  for (const name of [
-    'pdfjs-dist',
-    'fflate',
-    'fastify',
-    '@fastify/websocket',
-    '@deepseek-ai/dsh-llm',
-  ]) {
-    assert.equal(plugin.dependencies[name], app.dependencies[name], name);
-  }
-  assert.ok(!('react' in plugin.dependencies));
-});
+const targets = process.env.TYLOINFER_TEST_DSBOT === '1' ? ['dsh', 'dsbot'] : ['dsh'];
+for (const target of targets) {
+  void test(`${target} packages the listener, inference graph, and Token2Wav assets without client dependencies`, async () => {
+    const distDir = resolve(import.meta.dirname, '../../dist', target);
+    const plugin: unknown = JSON.parse(await readFile(join(distDir, 'package.json'), 'utf8'));
+    assert.ok(isRecord(plugin) && isRecord(plugin.dependencies));
+    for (const name of [
+      'pdfjs-dist',
+      'fflate',
+      'fastify',
+      '@fastify/websocket',
+      '@deepseek-ai/dsh-llm',
+      'onnxruntime-node',
+    ] as const) {
+      assert.equal(plugin.dependencies[name], app.dependencies[name], name);
+    }
+    assert.ok(!('react' in plugin.dependencies));
+    assert.ok(isRecord(plugin.exports) && isRecord(plugin.exports['.']));
+    const entry = plugin.exports['.'].default;
+    assert.ok(typeof entry === 'string');
+    const modules = collectLocalModuleGraph([entry], {
+      distDir,
+      allowedExternal: ['#manifest', ...Object.keys(plugin.dependencies)],
+    });
+    for (const file of ['inference/service.js', 'inference/token2wav.js', 'server/listener.js'])
+      assert.ok(modules.includes(file), file);
+    for (const name of ['encoder', 'estimator', 'hift', 'reference']) {
+      const file = `inference/voice/${name}.onnx`;
+      const source = await readFile(resolve(import.meta.dirname, '../../..', file));
+      assert.ok(source.equals(await readFile(join(distDir, file))), file);
+    }
+  });
+}
 
-test(
+void test(
   'official DSH boots with the engine plugin and releases the catalog on exit',
   { timeout: 45000 },
   async () => {
@@ -37,9 +57,8 @@ test(
     const data = join(directory, 'data');
     let host: ReturnType<typeof startHost> | undefined;
     try {
-      const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       const dependencies = agentBootDependencies();
-      dependencies['@tyloinfer/dsh-plugin'] = manifest.version;
+      dependencies['@tyloinfer/dsh-plugin'] = app.version;
       await writeFile(
         join(directory, 'package.json'),
         JSON.stringify({ type: 'module', dependencies }),
@@ -81,14 +100,18 @@ test(
         headers: { cookie },
       });
       assert.equal(response.status, 200);
-      const status = await response.json();
+      const status: unknown = await response.json();
+      assert.ok(isRecord(status) && isRecord(status.core));
       assert.equal(status.provider, 'tyloinfer-engine');
       assert.equal(status.core.connected, true);
-      assert.ok(status.entries.some((entry: any) => entry.id === 'tyloinfer-host' && entry.active));
-      for (const id of Object.keys(reportingPlugins)) {
-        assert.ok(!status.entries.some((entry: any) => entry.id === id && entry.active), id);
-      }
-      assert.ok(!status.settings_namespaces.includes('session-log-deepseek'));
+      const { entries, settings_namespaces } = status;
+      assert.ok(Array.isArray(entries) && entries.every(isRecord));
+      const active = (id: string) =>
+        entries.some((entry) => entry.id === id && entry.active === true);
+      assert.ok(active('tyloinfer-host'));
+      for (const id of Object.keys(reportingPlugins)) assert.ok(!active(id), id);
+      assert.ok(Array.isArray(settings_namespaces));
+      assert.ok(!settings_namespaces.includes('session-log-deepseek'));
       assert.throws(() => new DirectoryLock(data), { code: 'data_directory_locked' });
       await host.stop();
       new DirectoryLock(data).release();

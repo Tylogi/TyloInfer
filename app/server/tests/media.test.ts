@@ -7,10 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { zipSync, strToU8 } from 'fflate';
-import { Database } from '../../shared/inference/db/database.ts';
+import { Database } from '../../inference/db/database.ts';
 import { validateMediaCapabilities, visionInputs } from '../../contracts/rules/capabilities.ts';
-import { Media } from '../../shared/inference/media/media.ts';
-import { validateMediaInput } from '../../shared/inference/media/validation.ts';
+import { Media } from '../../inference/media/media.ts';
+import { validateMediaInput } from '../../inference/media/validation.ts';
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tyloinfer-media-'));

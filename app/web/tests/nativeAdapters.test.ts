@@ -16,7 +16,7 @@ import { modelObjects } from '../api/resources/modelObjects';
 import { hubApi } from '../api/resources/hub';
 import { repositoryLabel } from '@contracts/catalog/recommended';
 import { recommendedCatalog, groupRecommendations } from '@ui/features/models/recommendedModels';
-import { summarizeInspection } from '../../shared/inference/models/analysis';
+import { summarizeInspection } from '../../inference/models/analysis';
 import { analysisView, artifactView } from '@contracts/format/native';
 import type { LoadPlan, ModelAnalysis, ModelDescription } from '../api/resources/modelObjects';
 import type { LoadOptions } from '@contracts/api/native';

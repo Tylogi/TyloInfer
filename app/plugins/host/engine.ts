@@ -1,6 +1,6 @@
-import { ServerError } from '../../shared/inference/errors.ts';
-import { ToolCallBatch } from '../../shared/inference/model-output.ts';
-import { waitWithSignal } from '../../shared/inference/wait.ts';
+import { ServerError } from '../../inference/errors.ts';
+import { ToolCallBatch } from '../../inference/model-output.ts';
+import { waitWithSignal } from '../../inference/wait.ts';
 import { LlmAdapter, LlmError, offloadedImageText, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import type {
   ImageBlock,
@@ -12,9 +12,9 @@ import type {
   StreamChunk,
   ToolCallId,
 } from '@deepseek-ai/dsh-llm';
-import type { Model } from '../../shared/inference/models/model.ts';
-import type { Models } from '../../shared/inference/models/models.ts';
-import type { Message, MessagePart, ToolCall } from '../../shared/inference/types.ts';
+import type { Model } from '../../inference/models/model.ts';
+import type { Models } from '../../inference/models/models.ts';
+import type { Message, MessagePart, ToolCall } from '../../inference/types.ts';
 
 export const PROVIDER = 'tyloinfer-engine';
 import type { GenerationDefaults } from '../../contracts/api/native.ts';

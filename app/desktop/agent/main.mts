@@ -3,8 +3,8 @@ import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog } from 'electron';
 import { startHost } from './host.mts';
-import { dataPaths } from '../../shared/inference/data-dir.ts';
-import { configureDesktopData, packagedRuntime, engineEnvironment } from '../../shared/desktop.ts';
+import { dataPaths } from '../../inference/data-dir.ts';
+import { configureDesktopData, packagedRuntime, engineEnvironment } from '../common/runtime.ts';
 
 const appId = 'com.tylogi.tyloinfer.agent';
 const agentDirectory = app.isPackaged

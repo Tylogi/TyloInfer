@@ -2,7 +2,11 @@ import { copyFileSync, cpSync, readFileSync, rmSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { reportingPlugins } from '../../app/plugins/dsh-privacy.ts';
 import { APP_DIR, PROJECT_DIR, run, signMacRuntime, verifyNodeDistribution } from '../lib/host.ts';
-import { agentBootDependencies, stageDependencies } from './dependencies.ts';
+import {
+  agentBootDependencies,
+  collectLocalModuleGraph,
+  stageDependencies,
+} from './dependencies.ts';
 import {
   pruneNativeModules,
   stageMediaBinaries,
@@ -48,7 +52,12 @@ export function stageAgent(build: string, license: string, env: NodeJS.ProcessEn
     name: string;
     version: string;
     dependencies: Record<string, string>;
+    exports: { '.': { default: string } };
   };
+  collectLocalModuleGraph([plugin.exports['.'].default], {
+    distDir: pluginDirectory,
+    allowedExternal: ['#manifest', ...Object.keys(plugin.dependencies)],
+  });
 
   withAtomicStage(join(build, 'runtime'), (stage) => {
     stageDependencies(

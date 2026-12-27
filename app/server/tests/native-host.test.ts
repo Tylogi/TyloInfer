@@ -12,9 +12,9 @@ import { createServer } from 'node:net';
 import { once } from 'node:events';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { InferenceService } from '../../shared/inference/service.ts';
-import { NativeHost } from '../../shared/inference/native-host.ts';
-import { Engine } from '../../shared/inference/engine.ts';
+import { InferenceService } from '../../inference/service.ts';
+import { NativeHost } from '../../inference/native-host.ts';
+import { Engine } from '../../inference/engine.ts';
 import { nativeCacheOptions } from '../../contracts/format/native.ts';
 
 type HostFrame = {

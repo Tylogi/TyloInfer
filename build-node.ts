@@ -15,7 +15,7 @@ const { fileNames, options, errors } = ts.parseJsonConfigFileContent(
       'app/desktop/**/*.mts',
       'app/desktop/**/*.cts',
       'app/plugins/host/*.ts',
-      'app/shared/inference/**/*.ts',
+      'app/inference/**/*.ts',
     ],
     exclude: [...project.exclude, '**/tests', '**/*.test.*'],
   },
@@ -44,5 +44,5 @@ if (diagnostics.length) {
   );
   process.exitCode = 1;
 } else {
-  cpSync('app/shared/inference/voice', 'dist/shared/inference/voice', { recursive: true });
+  cpSync('app/inference/voice', 'dist/inference/voice', { recursive: true });
 }

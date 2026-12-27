@@ -7,7 +7,7 @@ Every third-party component below keeps its own license text; the texts live in
 
 MiniCPM-o 4.5 speech graphs
 --------------------------
-The Token2Wav ONNX graphs in app/shared/inference/voice are derived from
+The Token2Wav ONNX graphs in app/inference/voice are derived from
 OpenBMB MiniCPM-o 4.5, revision 503e754207c94da6bb26850b4469f367c9ea3582.
 Source: https://huggingface.co/openbmb/MiniCPM-o-4_5
 The matching speech weights are downloaded separately.

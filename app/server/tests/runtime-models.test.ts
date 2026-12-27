@@ -17,22 +17,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { getEventListeners, once } from 'node:events';
-import { Database } from '../../shared/inference/db/database.ts';
-import {
-  Models,
-  type ModelRecord,
-  type ModelsOptions,
-} from '../../shared/inference/models/models.ts';
-import { Engine } from '../../shared/inference/engine.ts';
-import { Media } from '../../shared/inference/media/media.ts';
-import { NativeHost } from '../../shared/inference/native-host.ts';
-import { ServerError } from '../../shared/inference/errors.ts';
+import { Database } from '../../inference/db/database.ts';
+import { Models, type ModelRecord, type ModelsOptions } from '../../inference/models/models.ts';
+import { Engine } from '../../inference/engine.ts';
+import { Media } from '../../inference/media/media.ts';
+import { NativeHost } from '../../inference/native-host.ts';
+import { ServerError } from '../../inference/errors.ts';
 import { cacheProfile } from '../../contracts/rules/cache-profile.ts';
 import { nativeCacheOptions } from '../../contracts/format/native.ts';
-import { profileFor } from '../../shared/inference/models/launch.ts';
+import { profileFor } from '../../inference/models/launch.ts';
 import { KvBudget } from '../../contracts/rules/kv.ts';
 import type { GenerationEvent } from '../../contracts/api/protocol.ts';
-import { RequestLifetime } from '../../shared/inference/wait.ts';
+import { RequestLifetime } from '../../inference/wait.ts';
 
 type SamplingSettings = { enable_mtp?: boolean };
 

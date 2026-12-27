@@ -1,14 +1,13 @@
 import manifest from '#manifest' with { type: 'json' };
 import { writeFileSync } from 'node:fs';
 import z from '@deepseek-ai/schemastery';
-import { dataPaths } from '../../shared/inference/data-dir.ts';
-import { InferenceService } from '../../shared/inference/service.ts';
+import { dataPaths } from '../../inference/data-dir.ts';
+import { InferenceService } from '../../inference/service.ts';
 import { EngineAdapter, PROVIDER } from './engine.ts';
 import type { GenerationDefaults } from '../../contracts/api/native.ts';
 import { createRpcHandler } from './rpc.ts';
-import { PluginService } from './service.ts';
 import { installLoopNotice } from './loop-notice.ts';
-import type { RpcPeer, RpcHandler } from './types.ts';
+import type { Listener, RpcPeer, RpcHandler } from './types.ts';
 
 // Cordis declares FiberState.ACTIVE as a compile-time enum, not a JS export.
 const ACTIVE_STATE = 2;
@@ -98,13 +97,20 @@ export const Config: z = z.object({
   maintenanceTimeoutMs: z.natural().min(1).max(300000).default(300000),
 });
 
-export async function apply(ctx: HostContext, config: HostConfig) {
+export type Apply = (ctx: HostContext, config: HostConfig) => Promise<void>;
+
+export async function startHost(
+  LocalListener: new (inference: InferenceService) => Listener,
+  ctx: HostContext,
+  config: HostConfig,
+) {
   const inference = await InferenceService.open({
     directory: process.env.TYLOINFER_DATA_DIR || dataPaths().cliDir,
     executable: process.env.TYLOINFER_RUNTIME,
   });
-  const service = new PluginService(inference);
+  let service: Listener;
   try {
+    service = new LocalListener(inference);
     await service.start();
   } catch (error) {
     await inference.close();

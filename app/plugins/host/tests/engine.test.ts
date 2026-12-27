@@ -13,14 +13,14 @@ import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ServerError } from '#plugin-shared/inference/errors';
-import { InferenceService, type InferenceOptions } from '#plugin-shared/inference/service';
-import type { Model } from '#plugin-shared/inference/models/model';
+import { ServerError } from '#plugin-inference/errors';
+import { InferenceService, type InferenceOptions } from '#plugin-inference/service';
+import type { Model } from '#plugin-inference/models/model';
 import { EngineAdapter, PROVIDER } from '#plugin-host/engine';
 import { createRpcHandler } from '#plugin-host/rpc';
-import { PluginService } from '#plugin-host/service';
+import { HttpListener } from '#plugin-server/listener';
 import { installLoopNotice } from '#plugin-host/loop-notice';
-import type { Message } from '#plugin-shared/inference/types';
+import type { Message } from '#plugin-inference/types';
 import type { Hardware } from '#plugin-contracts/api/native';
 import {
   rpcSchema,
@@ -243,7 +243,7 @@ async function configurePolicy(
 
 void test('plugin HTTP API shares models, listener changes, and authentication with the owner controls', async (t) => {
   const f = await fixture(t);
-  const service = new PluginService(f.runtime);
+  const service = new HttpListener(f.runtime);
   await service.api.listen('127.0.0.1', 0);
   t.after(async () => {
     await service.close();
@@ -299,7 +299,7 @@ void test('plugin HTTP API shares models, listener changes, and authentication w
   );
   assert.equal((await call('service/authentication', { enabled: false })).ok, true);
   assert.equal((await fetch(base + '/models')).status, 200);
-  const occupied = new PluginService(f.runtime);
+  const occupied = new HttpListener(f.runtime);
   await occupied.api.listen('127.0.0.1', 0);
   t.after(async () => {
     await occupied.close();
@@ -335,8 +335,8 @@ void test('plugin HTTP API shares models, listener changes, and authentication w
 
 void test('plugin startup uses an available port when the saved port is occupied', async (t) => {
   const f = await fixture(t);
-  const occupied = new PluginService(f.runtime);
-  const service = new PluginService(f.runtime);
+  const occupied = new HttpListener(f.runtime);
+  const service = new HttpListener(f.runtime);
   t.after(async () => {
     await service.close();
     await occupied.close();

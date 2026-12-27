@@ -4,11 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { dataPaths } from '../../shared/inference/data-dir.ts';
-import { InferenceService } from '../../shared/inference/service.ts';
+import { dataPaths } from '../../inference/data-dir.ts';
+import { InferenceService } from '../../inference/service.ts';
 
 for (const platform of ['win32', 'darwin', 'linux'] as const) {
-  test(
+  void test(
     platform + ' upgrades reuse existing catalogs and keep desktop state separate',
     async (t) => {
       const home = await mkdtemp(join(tmpdir(), 'tylo-upgrade-'));
@@ -81,7 +81,7 @@ for (const platform of ['win32', 'darwin', 'linux'] as const) {
   );
 }
 
-test('a standalone installation can be opened from Studio without copying the database', async (t) => {
+void test('a standalone installation can be opened from Studio without copying the database', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'tylo-upgrade-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const directory = join(home, '.tyloinfer-ts');
@@ -92,7 +92,7 @@ test('a standalone installation can be opened from Studio without copying the da
   assert.equal(defaults.cliDir, directory);
 });
 
-test('a damaged catalog releases both SQLite handles before the next startup', async (t) => {
+void test('a damaged catalog releases both SQLite handles before the next startup', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-catalog-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, 'server.sqlite');

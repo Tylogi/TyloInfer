@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
-import { dataPaths } from '../shared/inference/data-dir.ts';
-import { InferenceService } from '../shared/inference/service.ts';
+import { dataPaths } from '../inference/data-dir.ts';
+import { InferenceService } from '../inference/service.ts';
 import { Sessions } from './sessions/sessions.ts';
 import { DEFAULT_SERVER_PORT, LOOPBACK_HOST } from '../contracts/rules/network.ts';
 import { Api } from './api/server.ts';

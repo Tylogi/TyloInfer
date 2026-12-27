@@ -1,7 +1,7 @@
 import { itemAt } from '../../contracts/tests/itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeInspection } from '../../shared/inference/models/analysis.ts';
+import { analyzeInspection } from '../../inference/models/analysis.ts';
 
 void test('non-TQ tensors keep the Python analysis behavior', () => {
   const result = analyzeInspection({

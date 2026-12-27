@@ -1,12 +1,13 @@
 import { isLoopbackService, normalizedHttpUrl } from '../../contracts/rules/network.ts';
 import { itemAt } from '../../contracts/tests/itemAt.ts';
-import { Database } from '../../shared/inference/db/database.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { Database } from '../../inference/db/database.ts';
 import {
   clientOriginForListener,
   isLoopbackHost,
   normalizeHost,
 } from '../../contracts/rules/network.ts';
-import { packagedRuntime, engineEnvironment, type RuntimeLookup } from '../../shared/desktop.ts';
+import { packagedRuntime, engineEnvironment, type RuntimeLookup } from '../common/runtime.ts';
 import assert from 'node:assert/strict';
 import { ChildProcess } from 'node:child_process';
 import { PassThrough } from 'node:stream';
@@ -33,6 +34,7 @@ import {
   releaseServer,
   resolveServerProgram,
   saveConfig,
+  saveLocalPort,
   startLocal,
   startupFailure,
   statusFor,
@@ -587,11 +589,39 @@ void test('configure saves remote settings and rejects invalid configs before lo
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
+void test('port changes never initialize or adopt a missing or foreign catalog', (t) => {
+  const dataDir = tempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const deps = localDeps(dataDir);
+  const save = () => saveLocalPort(deps, defaultConfig(), 'http://127.0.0.1:8090');
+  const pathToDb = path.join(dataDir, 'server.sqlite');
+  assert.throws(save, /Missing managed server catalog/);
+  assert.equal(fs.existsSync(pathToDb), false);
+  const foreign = new DatabaseSync(pathToDb);
+  foreign.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  foreign.close();
+  assert.throws(save, /Unexpected managed server catalog/);
+  assert.equal(fs.existsSync(path.join(dataDir, 'studio.json')), false);
+});
+
+void test('a failed Studio config write rolls back the catalog port', (t) => {
+  const dataDir = tempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const db = new Database(path.join(dataDir, 'server.sqlite'));
+  t.after(() => db.close());
+  const original = { host: '127.0.0.1', port: 9911 };
+  db.setSetting('listener', original);
+  fs.mkdirSync(path.join(dataDir, 'studio.json'));
+  assert.throws(() => saveLocalPort(localDeps(dataDir), defaultConfig(), 'http://127.0.0.1:8090'));
+  assert.deepEqual(db.getSetting('listener', null), original);
+});
+
 void test('configure saves the next port and keeps using the owned server until restart', async (t) => {
   const dataDir = tempDir();
   t.after(() => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
+  new Database(path.join(dataDir, 'server.sqlite')).close();
   const server = identity();
   const state = createStudioState();
   state.serverInput = {

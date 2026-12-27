@@ -22,7 +22,7 @@ export function stageServer(destination: string, license: string, env: NodeJS.Pr
   const dependencies = runtimeDependencies(
     'server/**/*.js',
     'contracts/**/*.js',
-    'shared/inference/**/*.js',
+    'inference/**/*.js',
   );
   withAtomicStage(destination, (stage) => {
     stageDependencies(stage, dependencies, env);
@@ -36,7 +36,7 @@ export function stageServer(destination: string, license: string, env: NodeJS.Pr
       recursive: true,
       filter: excludeDeclarations,
     });
-    cpSync(join(PROJECT_DIR, 'dist/shared/inference'), join(stage, 'shared/inference'), {
+    cpSync(join(PROJECT_DIR, 'dist/inference'), join(stage, 'inference'), {
       recursive: true,
       filter: excludeDeclarations,
     });

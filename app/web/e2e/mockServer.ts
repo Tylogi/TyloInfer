@@ -2,7 +2,7 @@ import { itemAt } from '../../contracts/tests/itemAt.ts';
 
 import type { Page, Request } from '@playwright/test';
 import { isRecord } from '../../contracts/api/protocol.ts';
-import { summarizeInspection } from '../../shared/inference/models/analysis';
+import { summarizeInspection } from '../../inference/models/analysis';
 import type { ModelDescription } from '../../contracts/api/native.ts';
 
 const createdAt = '2026-09-23T00:00:00Z';

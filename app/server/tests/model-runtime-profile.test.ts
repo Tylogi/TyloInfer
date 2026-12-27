@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { launchOptions, profileFor } from '../../shared/inference/models/launch.ts';
+import { launchOptions, profileFor } from '../../inference/models/launch.ts';
 import { cacheProfile } from '../../contracts/rules/cache-profile.ts';
 
 const model = { id: 'sample', name: 'sample', source: 'local' as const, bytes: 0 };
