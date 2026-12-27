@@ -21,11 +21,11 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 namespace dflash2_test {
 void fixture(const std::filesystem::path& directory, int layers = 1, bool attention_sensitive = false) {
-    using Json = nlohmann::json;
+    using Json = tyloi::Metadata;
     std::filesystem::create_directories(directory);
     Json config{{"model_type", "qwen3"},
                 {"hidden_size", 64},
@@ -40,8 +40,8 @@ void fixture(const std::filesystem::path& directory, int layers = 1, bool attent
                 {"rope_parameters", {{"rope_theta", 10000}}}};
     config["dflash_config"] = {{"block_size", 8},        {"conv_group_size", 16}, {"conv_kernel_size", 2},
                                {"mask_token_id", 1023},  {"selector_rank", 33},   {"selector_top_k", 16},
-                               {"target_layer_ids", {0}}};
-    std::ofstream(directory / "config.json") << config;
+                               {"target_layer_ids", Json::Array{0}}};
+    std::ofstream(directory / "config.json") << config.dump();
     Json header = Json::object();
     std::vector<std::uint16_t> bytes;
     const auto add = [&](const std::string& name, const std::vector<int64_t>& shape, float value = 0.f) {
@@ -56,7 +56,7 @@ void fixture(const std::filesystem::path& directory, int layers = 1, bool attent
                 const float v = value + .025f * std::sin(float(i) * .17f + float(name.size()));
                 bytes[begin / 2 + i] = std::uint16_t(std::bit_cast<std::uint32_t>(v) >> 16);
             }
-        header[name] = {{"dtype", "BF16"}, {"shape", shape}, {"data_offsets", {begin, bytes.size() * 2}}};
+        header[name] = {{"dtype", "BF16"}, {"shape", shape}, {"data_offsets", tyloi::Metadata::Array{begin, bytes.size() * 2}}};
     };
     add("fc.weight", {64, 64}, .01f);
     add("hidden_norm.weight", {64}, 1);

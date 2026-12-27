@@ -1,7 +1,6 @@
 #pragma once
 
-#include <nlohmann/json_fwd.hpp>
-
+#include <cstdint>
 #include <memory>
 #include <set>
 #include <unordered_map>
@@ -12,6 +11,7 @@
 #include <variant>
 
 struct common_grammar_builder;
+struct common_peg_schema;
 
 class common_peg_parser_builder;
 
@@ -238,7 +238,7 @@ struct common_peg_until_parser {
 struct common_peg_schema_parser {
     common_peg_parser_id child;
     std::string name;
-    std::shared_ptr<nlohmann::ordered_json> schema;
+    std::shared_ptr<const common_peg_schema> schema;
 
     // Indicates if the GBNF should accept a raw string that matches the schema.
     bool raw;
@@ -308,9 +308,6 @@ class common_peg_arena {
     void build_grammar(const common_grammar_builder& builder, bool lazy = false) const;
 
     std::string dump(common_peg_parser_id id) const;
-
-    nlohmann::json to_json() const;
-    static common_peg_arena from_json(const nlohmann::json& j);
 
     std::string save() const;
     void load(const std::string& data);
@@ -471,7 +468,8 @@ class common_peg_parser_builder {
 
     // Wraps a parser with JSON schema metadata for grammar generation.
     // Used internally to convert JSON schemas to GBNF grammar rules.
-    common_peg_parser schema(const common_peg_parser& p, const std::string& name, const nlohmann::ordered_json& schema,
+    template <class Value>
+    common_peg_parser schema(const common_peg_parser& p, const std::string& name, const Value& schema,
                              bool raw = false);
 
     // Creates a named rule, stores it in the grammar, and returns a ref.

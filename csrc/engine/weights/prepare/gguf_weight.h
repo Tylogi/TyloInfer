@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/weights/source/source.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 
 #include <cstdint>
 #include <string>

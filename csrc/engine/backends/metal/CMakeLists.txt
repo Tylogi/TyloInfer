@@ -331,7 +331,7 @@ function(mfq_configure_metal target)
     target_include_directories(${target} PRIVATE
         ${TYLOINFER_METAL_INCLUDE_DIRS} ${CMAKE_CURRENT_BINARY_DIR})
     target_link_libraries(${target} PRIVATE
-        mfq-tensor mfq-weight-source mfq-quant-readers mfq-model-graph mfq::json
+        mfq-tensor mfq-weight-source mfq-quant-readers mfq-model-graph mfq-formats mfq::json
         mfq-mlx Threads::Threads)
     target_compile_features(${target} PRIVATE cxx_std_20)
     target_compile_definitions(${target} PRIVATE
@@ -673,7 +673,7 @@ target_link_libraries(mfq-metal-runtime PRIVATE
     ${TYLOINFER_ACCELERATE_FRAMEWORK}
     ${TYLOINFER_IOKIT_FRAMEWORK}
 )
-target_link_libraries(mfq-metal-runtime PRIVATE mfq-json)
+target_link_libraries(mfq-metal-runtime PRIVATE mfq-json mfq-formats)
 if(TARGET mfq-paged-prefix-cache)
     target_link_libraries(mfq-metal-runtime PRIVATE mfq-paged-prefix-cache)
     set_property(SOURCE ${PROJECT_SOURCE_DIR}/backends/metal/models/dflash2/mlx_dflash2.cpp APPEND PROPERTY
@@ -882,6 +882,7 @@ endif()
 add_executable(tyloinfer-d1-native
     "${PROJECT_SOURCE_DIR}/models/lfm3/main.cpp"
     "${PROJECT_SOURCE_DIR}/models/lfm3/input.cpp"
+    "${PROJECT_SOURCE_DIR}/models/lfm3/config.cpp"
     ${PROJECT_SOURCE_DIR}/backends/metal/models/lfm3/engine.cpp
 )
 target_include_directories(tyloinfer-d1-native PRIVATE
@@ -890,7 +891,7 @@ target_include_directories(tyloinfer-d1-native PRIVATE
     "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src"
     "${TYLOINFER_METAL_ROOT}/ops/gguf"
 )
-target_link_libraries(tyloinfer-d1-native PRIVATE mfq-metal-engine mfq-mlx mfq-json)
+target_link_libraries(tyloinfer-d1-native PRIVATE mfq-metal-engine mfq-mlx mfq-formats)
 target_compile_features(tyloinfer-d1-native PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-d1-native PROPERTIES
     BUILD_RPATH "@executable_path/lib"

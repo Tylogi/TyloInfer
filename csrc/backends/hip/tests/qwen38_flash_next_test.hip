@@ -30,7 +30,7 @@ extern "C" uint64_t mfq_tq_prefill_f32_workspace(ProjectionView,int);
 #include "core/axial_patch_vision.h"
 #include "core/grid_vision_component.h"
 #include "deepseek_v41/ops.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -65,7 +65,7 @@ mfq_tensor_backend::Tensor glm_dsa_cache_write_cuda(
 
 namespace {
 using namespace mfq::cuda;
-using Json = nlohmann::json;
+using Json = tyloi::Metadata;
 
 
 void require_constant(
@@ -172,8 +172,8 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
         using namespace mfq::cuda::grid_vision_runtime;
         namespace grid_detail=mfq::cuda::grid_vision_runtime::detail;
         auto source=mfq::open_model_source(p.at("model").get<std::string>());
-        mfq::GridVisionConfig config{p.at("hidden"),p.at("intermediate"),p.at("layers"),p.at("heads"),
-            3,2,1,2,p.at("output_hidden"),16,10000.,1e-6};
+        mfq::GridVisionConfig config{p.at("hidden").get<int>(),p.at("intermediate").get<int>(),p.at("layers").get<int>(),
+            p.at("heads").get<int>(),3,2,1,2,p.at("output_hidden").get<int>(),16,10000.,1e-6};
         struct LoadingScope {
             bool& flag;bool previous;
             LoadingScope(bool& value,bool host):flag(value),previous(value){flag=host;}
@@ -189,7 +189,7 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
             return std::tuple{std::move(encoder),std::move(norm),std::move(up),std::move(down)};
         };
         auto [encoder,norm,up,down]=loaded();
-        auto encoding=encoder.encode(execution,a.at(0),{{p.value("temporal",1),p.at("height"),p.at("width")}});
+        auto encoding=encoder.encode(execution,a.at(0),{{p.value("temporal",1),p.at("height").get<int>(),p.at("width").get<int>()}});
         Tensor patches;
         while(auto next=encoding.next())if(next.value)patches=std::move(*next.value);
         norm=grid_detail::to_cuda(norm);up=grid_detail::to_cuda(up);down=grid_detail::to_cuda(down);
@@ -202,20 +202,21 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
     if(op=="axial_vision") {
         auto source=mfq::open_model_source(p.at("model").get<std::string>());
         mfq::models::axial_patch_vision::Config config{
-            p.at("hidden"),p.at("layers"),p.at("heads"),p.at("intermediate"),p.at("patch_size"),
-            p.at("downsample_ratio"),p.at("output_hidden"),p.value("theta",10000.),p.value("eps",1e-6)};
+            p.at("hidden").get<int>(),p.at("layers").get<int>(),p.at("heads").get<int>(),p.at("intermediate").get<int>(),
+            p.at("patch_size").get<int>(),p.at("downsample_ratio").get<int>(),p.at("output_hidden").get<int>(),
+            p.value("theta",10000.),p.value("eps",1e-6)};
         auto tower=mfq::cuda::axial_patch_vision::CudaAxialPatchVisionTower::load(execution,*source,config);
-        return {tower.encode(execution,a.at(0),p.at("height"),p.at("width"))};
+        return {tower.encode(execution,a.at(0),p.at("height").get<int>(),p.at("width").get<int>())};
     }
-    if(op=="causal_plain")return {mfq_selected_attention::causal(a.at(0),a.at(1),a.at(2),a.at(3),p.at("columns"),p.at("scale"))};
-    if(op=="nint_decode_f32")return {nint_decode_f32_cuda(a.at(0).to(kUInt8),a.at(1).to(kUInt8),a.at(2),a.at(3).to(kUInt8),a.at(4).to(kUInt8),a.at(5),a.at(6),p.at("width"),p.at("group_size"))};
-    if(op=="nint8_dequant_f32")return {nint8_zero_dequant_f32_cuda(a.at(0).to(kUInt8),a.at(1),p.at("width"))};
+    if(op=="causal_plain")return {mfq_selected_attention::causal(a.at(0),a.at(1),a.at(2),a.at(3),p.at("columns").get<int>(),p.at("scale").get<double>())};
+    if(op=="nint_decode_f32")return {nint_decode_f32_cuda(a.at(0).to(kUInt8),a.at(1).to(kUInt8),a.at(2),a.at(3).to(kUInt8),a.at(4).to(kUInt8),a.at(5),a.at(6),p.at("width").get<int>(),p.at("group_size").get<int>())};
+    if(op=="nint8_dequant_f32")return {nint8_zero_dequant_f32_cuda(a.at(0).to(kUInt8),a.at(1),p.at("width").get<int>())};
     if(op=="tq_moe_invalid_route") {
-        const bool pair=p.at("pair");const int rows=p.at("rows"),count=p.at("expert_count");
+        const bool pair=p.at("pair").get<bool>();const int rows=p.at("rows").get<int>(),count=p.at("expert_count").get<int>();
         ProjectionView projection{};projection.rows=rows*count;
         projection.input_columns=a.at(1).size(-1);projection.stored_columns=projection.input_columns;
         TqMoeRoutePlan plan{};plan.ids=a.at(0).data_ptr<int32_t>();plan.tokens=1;
-        plan.routes=a.at(0).numel();plan.expert_count=count;plan.expert_offset=p.at("expert_offset");
+        plan.routes=a.at(0).numel();plan.expert_count=count;plan.expert_offset=p.at("expert_offset").get<int>();
         auto output=empty({plan.routes,rows},a.at(1).options());
         const int error=pair?mfq_tq_moe_swiglu(projection,projection,a.at(1).data_ptr(),output.data_ptr(),
             rows,plan,0,p.value("limit",7.f),mfq_current_cuda_stream()):
@@ -224,11 +225,11 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
     }
     if(op=="moe_router")return {p.value("optimized",false)?moe_router_gemv_cuda(a.at(0),a.at(1)):
         mfq_tensor_backend::matmul(a.at(0).to(kFloat32),a.at(1).transpose(0,1))};
-    if(op=="moe_topk")return moe_topk_cuda(a.at(0),p.at("top_k"),
+    if(op=="moe_topk")return moe_topk_cuda(a.at(0),p.at("top_k").get<int>(),
         p.value("sigmoid",false),p.value("sqrt_softplus",false),p.value("normalize",true),
         false,a.size()>1?MfqOptional<Tensor>(a.at(1)):mfq_nullopt,1e-20,p.value("scale",1.));
     if(op=="mtp_compact_host") {
-        MfqSamplingParams sampling;sampling.top_k=p.at("top_k");sampling.temperature=p.value("temperature",.8);
+        MfqSamplingParams sampling;sampling.top_k=p.at("top_k").get<int>();sampling.temperature=p.value("temperature",.8);
         sampling.top_p=p.value("top_p",.95);
         auto logits=a.at(0);
         if(a.size()>1)logits=sample_apply_penalties_cuda(logits.clone(),a.at(1),.2,.1,1.05);
@@ -262,7 +263,7 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
     if(op=="dsv41_candidate_blocks") {
         namespace idx=mfq::cuda::deepseek_v41_runtime;
         const auto &scores=a.at(0);
-        const int64_t ratio=p.at("ratio"),position=p.at("position"),size=p.value("block_size",8),
+        const int64_t ratio=p.at("ratio").get<int64_t>(),position=p.at("position").get<int64_t>(),size=p.value("block_size",int64_t(8)),
             requested=p.value("requested_blocks",2048);
         if(p.value("stage",std::string("select"))=="scores") {
             if(p.value("optimized",false)||p.value("native_f16",false))return {deepseek_v41_block_scores8_cuda(scores,ratio,position)};
@@ -286,7 +287,7 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
     }
     if(op=="dsv41_index_topk") {
         namespace idx=mfq::cuda::deepseek_v41_runtime;
-        const int64_t pool=p.at("pool_length");
+        const int64_t pool=p.at("pool_length").get<int64_t>();
         const auto source=a.size()>1?std::optional<Tensor>(a.at(1)):std::nullopt;
         if(p.value("stage",std::string("select"))=="threshold")return {dsv4_topk512_cuda(a.at(0))};
         if(p.value("check_shared",false)) {
@@ -304,21 +305,21 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
     }
     if(op=="dsv41_candidate_positions") {
         namespace idx=mfq::cuda::deepseek_v41_runtime;
-        const int64_t size=p.value("block_size",8),pool=p.at("pool_length");
+        const int64_t size=p.value("block_size",int64_t(8)),pool=p.at("pool_length").get<int64_t>();
         return {p.value("optimized",false)?idx::candidate_positions(a.at(0),size,pool)
             :idx::candidate_positions_generic(a.at(0),size,pool)};
     }
-    if(op=="dsv41_normalize_topk")return {deepseek_v41_normalize_topk_cuda(a.at(0),a.at(1),p.at("pool_length"))};
-    if(op=="sample_compact")return {sample_top_k_compact_cuda(a.at(0),p.at("top_k"))};
-    if(op=="sample_compact_if")return {sample_top_k_compact_if_cuda(a.at(0),p.at("top_k"),a.at(1).data_ptr<int32_t>())};
+    if(op=="dsv41_normalize_topk")return {deepseek_v41_normalize_topk_cuda(a.at(0),a.at(1),p.at("pool_length").get<int64_t>())};
+    if(op=="sample_compact")return {sample_top_k_compact_cuda(a.at(0),p.at("top_k").get<int>())};
+    if(op=="sample_compact_if")return {sample_top_k_compact_if_cuda(a.at(0),p.at("top_k").get<int>(),a.at(1).data_ptr<int32_t>())};
     if(op=="dense_gr_injection") {
         const auto weight=a.at(0).to(kBFloat16);
         if(p.value("legacy",false))return {mfq_qwen4_exp::gated_residual_injection(
-            mfq_selected_attention::promoted_matmul(a.at(1),weight.transpose(-1,-2)),p.at("streams"))};
-        return {dense_gr_injection_cuda(weight,a.at(1),p.at("streams"))};
+            mfq_selected_attention::promoted_matmul(a.at(1),weight.transpose(-1,-2)),p.at("streams").get<int>())};
+        return {dense_gr_injection_cuda(weight,a.at(1),p.at("streams").get<int>())};
     }
     if(op=="mxfp8_grouped") {
-        const int64_t groups=p.at("groups"),per_group=a.at(0).size(0)/groups;
+        const int64_t groups=p.at("groups").get<int64_t>(),per_group=a.at(0).size(0)/groups;
         if(p.value("legacy",false)) {
             TYLOINFER_RUNTIME_CHECK(per_group%128==0,"legacy MXFP8 group boundary must preserve scale blocks");
             std::vector<Tensor> parts;
@@ -341,14 +342,14 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
             mxfp8_groupwise_gemm_f16_cuda(a.at(0),a.at(1),a.at(2),groups)};
     }
     if(op=="mxfp8_gate_up_clipped") {
-        if(p.value("optimized",false))return {mxfp8_gate_up_clipped_swiglu_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),p.at("limit"))};
+        if(p.value("optimized",false))return {mxfp8_gate_up_clipped_swiglu_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),p.at("limit").get<float>())};
         Mxfp8Weight g,u;g.values=a.at(0);g.scales=a.at(1);g.out=a.at(0).size(0);g.neuron_len=a.at(0).size(1);
         u.values=a.at(2);u.scales=a.at(3);u.out=g.out;u.neuron_len=g.neuron_len;
         auto gate=mxfp8_matmul(execution.profiler,g,a.at(4));
         auto up=mxfp8_matmul(execution.profiler,u,a.at(4));
-        return {clipped_silu_mul_cuda(gate,up,p.at("limit"))};
+        return {clipped_silu_mul_cuda(gate,up,p.at("limit").get<float>())};
     }
-    if(op=="clipped_silu")return {clipped_silu_mul_cuda(a.at(0),a.at(1),p.at("limit"))};
+    if(op=="clipped_silu")return {clipped_silu_mul_cuda(a.at(0),a.at(1),p.at("limit").get<float>())};
     if(op=="dsv_tail_rope") {
         auto x=p.value("transposed",false)?a.at(0).transpose(1,2):a.at(0);
         if(p.value("optimized",false))
@@ -365,32 +366,32 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
         return {cat({head,rotated},-1).contiguous()};
     }
     if(op=="dsv_weighted_rms") {
-        if(p.value("keep_output_cast",false))return {rms_norm_offset_cuda(a.at(0),a.at(1),p.at("eps"),0.).to(kFloat16)};
-        if(p.value("optimized",false))return {rms_norm_f16_cuda(a.at(0),a.at(1),p.at("eps"),0.)};
-        return {mfq::cuda::deepseek_v41_runtime::weighted_rms(a.at(0),a.at(1),p.at("eps"))};
+        if(p.value("keep_output_cast",false))return {rms_norm_offset_cuda(a.at(0),a.at(1),p.at("eps").get<double>(),0.).to(kFloat16)};
+        if(p.value("optimized",false))return {rms_norm_f16_cuda(a.at(0),a.at(1),p.at("eps").get<double>(),0.)};
+        return {mfq::cuda::deepseek_v41_runtime::weighted_rms(a.at(0),a.at(1),p.at("eps").get<double>())};
     }
     if(op=="generic_clipped_silu") {
-        const double limit=p.at("limit");
+        const double limit=p.at("limit").get<double>();
         auto gate=clamp_max(a.at(0).to(kFloat32),limit);
         auto up=clamp(a.at(1).to(kFloat32),-limit,limit);
         return {(silu(gate)*up).to(kFloat16).contiguous()};
     }
-    if(op=="gdn_short" || op=="gdn_prefill")return (op=="gdn_short"?linear_conv_qkv_gate_short_cuda:linear_conv_qkv_gate_prefill_cuda)(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),p.at("key_heads"),p.at("value_heads"),p.at("width"),p.value("eps",1e-6));
+    if(op=="gdn_short" || op=="gdn_prefill")return (op=="gdn_short"?linear_conv_qkv_gate_short_cuda:linear_conv_qkv_gate_prefill_cuda)(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),p.at("key_heads").get<int>(),p.at("value_heads").get<int>(),p.at("width").get<int>(),p.value("eps",1e-6));
     if(op=="qsa_dense")return {mfq_qwen4_exp::dense_gqa_attention(a.at(0),a.at(1),a.at(2),p.value("offset",int64_t(0)))};
     if(op=="ssm_scan")return selective_state_scan_prefill_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),a.at(7),p.value("low",0.0),p.value("high",1e30));
     if(op=="ssm_decode")return {selective_state_scan_decode_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),a.at(7),p.value("low",0.0),p.value("high",1e30)),a.at(0)};
-    if(op=="ssm_norm")return {grouped_gated_rms_norm_cuda(a.at(0),a.at(1),a.at(2),p.at("group"),p.value("eps",1e-5))};
+    if(op=="ssm_norm")return {grouped_gated_rms_norm_cuda(a.at(0),a.at(1),a.at(2),p.at("group").get<int>(),p.value("eps",1e-5))};
     if(op=="relu2")return {relu_squared_cuda(a.at(0))};
     if(op=="runtime_engram_rows") {
         auto source=mfq::open_model_source(p.at("model").get<std::string>());
         auto table=mfq::cuda::deepseek_v41_runtime::EngramTable::load(*source,"embedding.weight",
-            p.at("rows"),p.at("width"),p.at("cache_rows"));
+            p.at("rows").get<int64_t>(),p.at("width").get<int64_t>(),p.at("cache_rows").get<int64_t>());
         std::vector<Tensor> result;
-        for(const auto& sequence:p.at("sequences")) {
+        for(const auto& sequence:p.at("sequences").elements()) {
             auto ids=sequence.at("ids").get<std::vector<int64_t>>();
             table->prefetch(ids.data(),ids.size());
-            auto value=table->gather(ids.data(),sequence.at("batch"),sequence.at("tokens"),
-                sequence.at("columns"),mfq_tensor_backend::Device(mfq_tensor_backend::kCUDA,0));
+            auto value=table->gather(ids.data(),sequence.at("batch").get<int64_t>(),sequence.at("tokens").get<int64_t>(),
+                sequence.at("columns").get<int64_t>(),mfq_tensor_backend::Device(mfq_tensor_backend::kCUDA,0));
             result.push_back(value.clone());
             TYLOINFER_CUDA_CHECK(hipStreamSynchronize(mfq_current_cuda_stream()));
         }
@@ -402,13 +403,13 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
         config.hc_mult=a.at(0).size(2);config.hidden=a.at(0).size(3);
         config.rms_eps=p.value("eps",1e-6);config.engram_layer_ids={0};
         config.engram_num_embeddings={p.at("rows").get<int64_t>()};
-        config.engram_head_dim=p.at("width");config.engram_max_ngram_size=2;
-        config.engram_n_heads=p.at("columns");
+        config.engram_head_dim=p.at("width").get<int64_t>();config.engram_max_ngram_size=2;
+        config.engram_n_heads=p.at("columns").get<int64_t>();
         execution.config.deepseek_v41_engram_cache_rows=p.value("cache_rows",2);
         auto engram=mfq::cuda::deepseek_v41_runtime::Engram::load(execution,*source,config,0);
         mfq::cuda::deepseek_v41_runtime::EngramHashBatch hashes;
         hashes.batch=a.at(0).size(0);hashes.tokens=a.at(0).size(1);hashes.layers=1;
-        hashes.columns=p.at("columns");hashes.values=p.at("ids").get<std::vector<int64_t>>();
+        hashes.columns=p.at("columns").get<int64_t>();hashes.values=p.at("ids").get<std::vector<int64_t>>();
         Tensor text_rows;std::vector<int64_t> host_rows;
         if(p.contains("text_rows")) {
             host_rows=p.at("text_rows").get<std::vector<int64_t>>();
@@ -442,17 +443,17 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
     if(op=="dsv41_hc_input")return {deepseek_v41_hc_input_cuda(a.at(0),a.at(1),a.at(2),p.value("eps",1e-6))};
     if(op=="dsv41_hc_project")return {deepseek_v41_hc_project_cuda(a.at(0),a.at(1),a.at(2))};
     if(op=="dsv41_hc_finalize")return deepseek_v41_hc_finalize_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),p.value("iterations",20),p.value("rms_eps",1e-6),p.value("eps",1e-6));
-    if(op=="dsv41_engram_rows")return {deepseek_v41_engram_rows_cuda(a.at(0).to(kUInt8),a.at(1),p.at("width"))};
+    if(op=="dsv41_engram_rows")return {deepseek_v41_engram_rows_cuda(a.at(0).to(kUInt8),a.at(1),p.at("width").get<int64_t>())};
     if(op=="dsv41_engram_gate")return {deepseek_v41_engram_gate_add_cuda(a.at(0),a.at(1),a.at(2),p.value("eps",1e-6))};
     if(op=="dsv4_hc_coefficients")return dsv4_hc_coefficients_cuda(a.at(0),a.at(1),a.at(2),p.value("iterations",20),p.value("eps",1e-6));
-    if(op=="dsv4_candidate_scores")return {dsv4_indexer_candidate_scores_cuda(a.at(0),a.at(1),a.at(2),a.at(3),p.at("offset"),p.at("ratio"))};
+    if(op=="dsv4_candidate_scores")return {dsv4_indexer_candidate_scores_cuda(a.at(0),a.at(1),a.at(2),a.at(3),p.at("offset").get<int64_t>(),p.at("ratio").get<int64_t>())};
     if(op=="dsv41_kv_join") {
-        auto second=p.contains("pool")?a.at(1).narrow(1,0,int64_t(p.at("pool"))):a.at(1);
+        auto second=p.contains("pool")?a.at(1).narrow(1,0,p.at("pool").get<int64_t>()):a.at(1);
         return {p.value("optimized",false)?deepseek_v41_join_kv_cuda(a.at(0),second):
             mfq_tensor_backend::cat({a.at(0),second},1)};
     }
     if(op=="dsv41_kv_norm_rope_store") {
-        auto cache=a.at(5);auto target=cache.narrow(1,int64_t(p.at("slot")),1);
+        auto cache=a.at(5);auto target=cache.narrow(1,p.at("slot").get<int64_t>(),1);
         const double eps=p.value("eps",1e-6);
         if(p.value("optimized",false))deepseek_v41_kv_norm_rope_store_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),target,eps);
         else {
@@ -463,7 +464,7 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
         return {cache};
     }
     if(op=="dsv41_fp8_store") {
-        auto cache=a.at(1);const int64_t slot=p.at("slot");
+        auto cache=a.at(1);const int64_t slot=p.at("slot").get<int64_t>();
         if(p.value("optimized",false))
             deepseek_v41_mxfp8_e4m3_sim_into_cuda(a.at(0),cache.narrow(1,slot,1));
         else {
@@ -487,30 +488,30 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
     if(op=="dsv4_fp4")return {dsv4_fp4_sim_cuda(a.at(0))};
     if(op=="dsv4_hc_pre")return dsv4_hc_pre_cuda(a.at(0),a.at(1),a.at(2),a.at(3),p.value("iterations",20),p.value("eps",1e-6));
     if(op=="dsv4_hc_post")return {dsv4_hc_post_cuda(a.at(0),a.at(1),a.at(2),a.at(3))};
-    if(op=="dsv4_scores")return {dsv4_indexer_scores_cuda(a.at(0),a.at(1),a.at(2),p.at("offset"),p.at("ratio"))};
+    if(op=="dsv4_scores")return {dsv4_indexer_scores_cuda(a.at(0),a.at(1),a.at(2),p.at("offset").get<int64_t>(),p.at("ratio").get<int64_t>())};
     if(op=="dsv4_topk")return {dsv4_topk512_cuda(a.at(0))};
-    if(op=="dsv4_prefill_plan")return dsv4_build_prefill_plan_cuda(a.at(0).to(kInt32),p.at("offset"),p.at("history"),p.at("pools"),p.at("ratio"),p.at("window"));
-    if(op=="dsv4_decode_plan")return dsv4_build_decode_plan_cuda(a.at(0).to(kInt32),a.at(1),p.at("pools"),p.at("ratio"),p.at("window"));
-    if(op=="dsv4_compress")return {dsv4_compress_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),a.at(7),a.at(8),p.at("ratio"),p.at("overlap"),p.value("quant",0),p.value("eps",1e-6))};
-    if(op=="dsv4_pool_update")return {dsv4_decode_pool_update_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),a.at(7),a.at(8),a.at(9),a.at(10),a.at(11),p.at("ratio"),p.at("overlap"),p.value("quant",0),p.value("eps",1e-6)),a.at(4),a.at(5),a.at(6),a.at(7)};
+    if(op=="dsv4_prefill_plan")return dsv4_build_prefill_plan_cuda(a.at(0).to(kInt32),p.at("offset").get<int64_t>(),p.at("history").get<int64_t>(),p.at("pools").get<int64_t>(),p.at("ratio").get<int64_t>(),p.at("window").get<int64_t>());
+    if(op=="dsv4_decode_plan")return dsv4_build_decode_plan_cuda(a.at(0).to(kInt32),a.at(1),p.at("pools").get<int64_t>(),p.at("ratio").get<int64_t>(),p.at("window").get<int64_t>());
+    if(op=="dsv4_compress")return {dsv4_compress_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),a.at(7),a.at(8),p.at("ratio").get<int64_t>(),p.at("overlap").get<int64_t>(),p.value("quant",0),p.value("eps",1e-6))};
+    if(op=="dsv4_pool_update")return {dsv4_decode_pool_update_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),a.at(7),a.at(8),a.at(9),a.at(10),a.at(11),p.at("ratio").get<int64_t>(),p.at("overlap").get<int64_t>(),p.value("quant",0),p.value("eps",1e-6)),a.at(4),a.at(5),a.at(6),a.at(7)};
     if(op=="dsv4_sparse_split") {
         auto meta=a.at(6).defined()?a.at(6):empty({16*1024*1024},a.at(0).options().dtype(kFloat32));
         if(p.value("optimized",false))return {attention_dsv4_sparse_split_cuda(a.at(0),a.at(1),a.at(2),
-            a.at(3).to(kInt32),a.at(4),a.at(5),meta,p.at("scale"))};
+            a.at(3).to(kInt32),a.at(4),a.at(5),meta,p.at("scale").get<double>())};
         return {attention_dsv4_sparse_cuda(a.at(0),mfq_tensor_backend::cat({a.at(1),a.at(2)},1),
-            a.at(3).to(kInt32),a.at(4),a.at(5),meta,p.at("scale"))};
+            a.at(3).to(kInt32),a.at(4),a.at(5),meta,p.at("scale").get<double>())};
     }
-    if(op=="dsv4_sparse")return {attention_dsv4_sparse_cuda(a.at(0),a.at(1),a.at(2).to(kInt32),a.at(3),a.at(4),a.at(5).defined()?a.at(5):empty({16*1024*1024},a.at(0).options().dtype(kFloat32)),p.at("scale"))};
-    if(op=="glm_rope")return {glm_interleaved_rope_cuda(a.at(0),a.at(1),a.at(2),a.at(3),p.at("rotary"))};
+    if(op=="dsv4_sparse")return {attention_dsv4_sparse_cuda(a.at(0),a.at(1),a.at(2).to(kInt32),a.at(3),a.at(4),a.at(5).defined()?a.at(5):empty({16*1024*1024},a.at(0).options().dtype(kFloat32)),p.at("scale").get<double>())};
+    if(op=="glm_rope")return {glm_interleaved_rope_cuda(a.at(0),a.at(1),a.at(2),a.at(3),p.at("rotary").get<int>())};
     if(op=="glm_index_norm")return {glm_dsa_indexer_layer_norm_cuda(a.at(0),a.at(1),a.at(2),p.value("eps",1e-5))};
     if(op=="glm_cache")return {glm_dsa_cache_write_cuda(a.at(0),a.at(1),a.at(2))};
-    if(op=="glm_scores")return {glm_dsa_indexer_scores_cuda(a.at(0),a.at(1),a.at(2),p.at("offset"),p.at("keys"))};
-    if(op=="glm_decode_scores")return {glm_dsa_indexer_scores_decode_cuda(a.at(0),a.at(1),a.at(2),a.at(3),p.at("keys"))};
-    if(op=="glm_sparse")return {attention_glm_mla_sparse_cuda(a.at(0),a.at(1),a.at(2).to(kInt32),a.at(3).defined()?a.at(3):empty({16*1024*1024},a.at(0).options().dtype(kFloat32)),p.at("scale"))};
+    if(op=="glm_scores")return {glm_dsa_indexer_scores_cuda(a.at(0),a.at(1),a.at(2),p.at("offset").get<int64_t>(),p.at("keys").get<int64_t>())};
+    if(op=="glm_decode_scores")return {glm_dsa_indexer_scores_decode_cuda(a.at(0),a.at(1),a.at(2),a.at(3),p.at("keys").get<int64_t>())};
+    if(op=="glm_sparse")return {attention_glm_mla_sparse_cuda(a.at(0),a.at(1),a.at(2).to(kInt32),a.at(3).defined()?a.at(3):empty({16*1024*1024},a.at(0).options().dtype(kFloat32)),p.at("scale").get<double>())};
     if(op=="runtime_greedy_head")
         return {a.at(0).argmax(-1),sample_greedy_cuda(a.at(0).contiguous())};
     if(op=="runtime_moe_map")
-        return moe_build_expert_map_cuda(a.at(0).to(kInt32).contiguous(),p.at("experts"),p.at("tile_rows"));
+        return moe_build_expert_map_cuda(a.at(0).to(kInt32).contiguous(),p.at("experts").get<int>(),p.at("tile_rows").get<int>());
     const auto optional = [&](size_t i) -> std::optional<Tensor> {
         return a.at(i).defined() ? std::optional<Tensor>(a.at(i)) : std::nullopt;
     };
@@ -518,7 +519,7 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
     if (p.contains("scale") && !p.at("scale").is_null()) scale = p.at("scale").get<double>();
     if(op=="qsa_graph_select") {
         const auto& scores=a.at(0);const auto& positions=a.at(1);
-        const int64_t t=scores.size(1),pools=scores.size(2),pool=p.at("pool"),budget=p.at("budget");
+        const int64_t t=scores.size(1),pools=scores.size(2),pool=p.at("pool").get<int64_t>(),budget=p.at("budget").get<int64_t>();
         if(p.value("variant","")=="fast")return {mfq_qwen4_exp::qsa_graph_select(scores,positions,pool,budget)};
         auto absolute=positions.reshape({1,t,1});
         auto ends=(arange(pools,positions.options())*pool+pool-1).reshape({1,1,pools});
@@ -570,24 +571,24 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
     if(op=="gdn_checkpoint")return mfq::cuda::tests::gdn_stateful(a,p);
     if(op=="gdn_decode_core")
         return gdn_decode_core_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),
-            a.at(6),a.at(7),a.at(8),a.at(9),p.at("key_heads"),p.at("value_heads"),
-            p.at("width"),1e-6,p.value("eps",1e-6),p.value("silu_gate",false),
+            a.at(6),a.at(7),a.at(8),a.at(9),p.at("key_heads").get<int>(),p.at("value_heads").get<int>(),
+            p.at("width").get<int>(),1e-6,p.value("eps",1e-6),p.value("silu_gate",false),
             p.value("output_half",false),true,Tensor{});
     if (op == "runtime_gdn") {
         const auto linear = [&](int index) -> mfq::cuda::qwen4_exp::Linear {
             auto w=a.at(index);return [w](CudaExecutionContext&, const Tensor& x) {return matmul(x.to(w.scalar_type()),w.transpose(-1,-2));};
         };
         mfq::cuda::qwen4_exp::GdnWeights w{linear(1),linear(2),linear(3),linear(4),linear(5),a.at(6),a.at(7),a.at(8),a.at(9)};
-        mfq::cuda::qwen4_exp::Gdn block(std::move(w),p.at("key_heads"),p.at("value_heads"),p.at("width"),
-            p.at("kernel"),p.value("eps",1e-6),p.value("silu_gate",false),
+        mfq::cuda::qwen4_exp::Gdn block(std::move(w),p.at("key_heads").get<int>(),p.at("value_heads").get<int>(),p.at("width").get<int>(),
+            p.at("kernel").get<int>(),p.value("eps",1e-6),p.value("silu_gate",false),
             true,true,true,true,true,p.value("fused_core",true));
         std::vector<Tensor> out;
-        for (const auto& step:p.at("steps")) {
+        for (const auto& step:p.at("steps").elements()) {
             if (step.value("reset",false)) block.reset();
             else if (step.value("commit",false)) block.commit();
             else if (step.value("rollback",false)) block.rollback();
             else {
-                out.push_back(block.forward(execution,a.at(0).narrow(1,step.at("begin"),step.at("count")),step.value("cache",true),step.value("confirmed",0)));
+                out.push_back(block.forward(execution,a.at(0).narrow(1,step.at("begin").get<int64_t>(),step.at("count").get<int64_t>()),step.value("cache",true),step.value("confirmed",0)));
                 out.push_back(block.conv_state().clone());out.push_back(block.recurrent_state().clone());
             }
         }
@@ -603,16 +604,16 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
                 return w.index_select(0,ids.reshape({-1}).to(kInt64)).reshape(shape);
             });
         }
-        mfq::cuda::qwen4_exp::NgramEmbedding embedding(std::move(shards),weights.size(1),weights.size(2),p.at("ngram"),
-            p.at("heads_per_ngram"),p.at("eos"),p.at("multipliers").get<std::vector<int64_t>>(),
+        mfq::cuda::qwen4_exp::NgramEmbedding embedding(std::move(shards),weights.size(1),weights.size(2),p.at("ngram").get<int>(),
+            p.at("heads_per_ngram").get<int>(),p.at("eos").get<int>(),p.at("multipliers").get<std::vector<int64_t>>(),
             p.at("offsets").get<std::vector<int64_t>>(),p.at("vocab").get<std::vector<int64_t>>());
         std::vector<Tensor> out;
         if (op=="runtime_ngram") {
-            for (const auto& step:p.at("steps")) {
+            for (const auto& step:p.at("steps").elements()) {
                 if (step.value("reset",false)) embedding.reset();
                 else {
                     Tensor ids;
-                    out.push_back(embedding.forward(a.at(0).narrow(1,step.at("begin"),step.at("count")),step.value("cache",true),&ids));
+                    out.push_back(embedding.forward(a.at(0).narrow(1,step.at("begin").get<int64_t>(),step.at("count").get<int64_t>()),step.value("cache",true),&ids));
                     out.push_back(ids);
                 }
             }
@@ -621,13 +622,13 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
                 auto w=a.at(i);return [w](CudaExecutionContext&, const Tensor& x) {return matmul(x.to(w.scalar_type()),w.transpose(-1,-2));};
             };
             mfq::cuda::qwen4_exp::PleWeights w{linear(3),linear(4),a.at(5),a.at(6),a.at(7),a.at(8)};
-            mfq::cuda::qwen4_exp::Ple block(std::move(embedding),std::move(w),p.at("hidden"),p.at("streams"),p.at("ngram"),p.value("eps",1e-6));
-            for (const auto& step:p.at("steps")) {
+            mfq::cuda::qwen4_exp::Ple block(std::move(embedding),std::move(w),p.at("hidden").get<int>(),p.at("streams").get<int>(),p.at("ngram").get<int>(),p.value("eps",1e-6));
+            for (const auto& step:p.at("steps").elements()) {
                 if (step.value("reset",false)) block.reset();
                 else if (step.value("commit",false)) block.commit();
                 else if (step.value("rollback",false)) block.rollback();
                 else {
-                    const int64_t begin=step.at("begin"),count=step.at("count");
+                    const int64_t begin=step.at("begin").get<int64_t>(),count=step.at("count").get<int64_t>();
                     out.push_back(block.forward(execution,a.at(0).narrow(1,begin,count),a.at(1).narrow(1,begin,count),step.value("cache",true),step.value("confirmed",0)));
                     out.push_back(block.conv_state().clone());
                 }
@@ -640,25 +641,25 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
             auto weight=a.at(index);
             return [weight](CudaExecutionContext&, const Tensor& x) {return matmul(x.to(weight.scalar_type()),weight.transpose(-1,-2));};
         };
-        auto rotary=std::make_shared<mfq::cuda::RotaryEmbedding>(p.at("rotary"),p.at("maximum"),p.value("base",1e7),
+        auto rotary=std::make_shared<mfq::cuda::RotaryEmbedding>(p.at("rotary").get<int>(),p.at("maximum").get<int>(),p.value("base",1e7),
             p.value("sections",std::vector<int64_t>{}),p.value("interleaved",false));
         mfq::cuda::qwen4_exp::QsaWeights weights{linear(1),linear(2),linear(3),linear(4),linear(5),a.at(6),a.at(7),a.at(8),a.at(9)};
-        mfq::cuda::qwen4_exp::QsaConfig config{p.at("heads"),p.at("kv_heads"),p.at("width"),p.at("index_heads"),
-            p.at("index_width"),p.at("pool"),p.at("budget"),p.at("maximum"),p.value("eps",1e-6)};
+        mfq::cuda::qwen4_exp::QsaConfig config{p.at("heads").get<int>(),p.at("kv_heads").get<int>(),p.at("width").get<int>(),p.at("index_heads").get<int>(),
+            p.at("index_width").get<int>(),p.at("pool").get<int>(),p.at("budget").get<int>(),p.at("maximum").get<int>(),p.value("eps",1e-6)};
         mfq::cuda::qwen4_exp::Qsa block(std::move(weights),config,rotary);
         Tensor history;
         std::vector<Tensor> out;
-        for (const auto& step:p.at("steps")) {
+        for (const auto& step:p.at("steps").elements()) {
             if (step.value("reset",false)) {block.reset();history={};}
             else if (step.contains("truncate")) {
-                block.truncate(step.at("truncate"));
-                history=history.narrow(-1,0,step.at("truncate"));
+                block.truncate(step.at("truncate").get<int64_t>());
+                history=history.narrow(-1,0,step.at("truncate").get<int64_t>());
             } else {
-                auto pos=a.at(10).narrow(-1,step.at("begin"),step.at("count"));
+                auto pos=a.at(10).narrow(-1,step.at("begin").get<int64_t>(),step.at("count").get<int64_t>());
                 const bool cache=step.value("cache",true);
                 auto full=cache && history.defined()?cat({history,pos},-1):pos;
                 std::vector<Tensor> trace;
-                out.push_back(block.forward(execution,a.at(0).narrow(1,step.at("begin"),step.at("count")),pos,full,cache,
+                out.push_back(block.forward(execution,a.at(0).narrow(1,step.at("begin").get<int64_t>(),step.at("count").get<int64_t>()),pos,full,cache,
                     p.value("trace",false)?&trace:nullptr));
                 out.insert(out.end(),trace.begin(),trace.end());
                 if (cache) history=full;
@@ -667,14 +668,14 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
         return out;
     }
     if (op == "runtime_select_pooled_blocks") return {mfq::cuda::attention_ops::select_pooled_blocks(
-        a.at(0), p.at("query_offset"), p.at("logical_length"), p.at("pool"), p.at("budget"), p.at("tail"))};
+        a.at(0), p.at("query_offset").get<int64_t>(), p.at("logical_length").get<int64_t>(), p.at("pool").get<int64_t>(), p.at("budget").get<int64_t>(), p.at("tail").get<int64_t>())};
     if (op == "runtime_sequence_cache") {
-        mfq::cuda::attention_ops::SequenceCache cache(p.at("maximum"), a.at(0).size(-1));
+        mfq::cuda::attention_ops::SequenceCache cache(p.at("maximum").get<int64_t>(), a.at(0).size(-1));
         std::vector<Tensor> out;
-        for (const auto& step : p.at("steps")) {
-            if (step.contains("truncate")) cache.truncate(step.at("truncate"));
+        for (const auto& step : p.at("steps").elements()) {
+            if (step.contains("truncate")) cache.truncate(step.at("truncate").get<int64_t>());
             else if (step.value("reset", false)) cache.reset();
-            else out.push_back(cache.append(a.at(0).narrow(1, step.at("begin"), step.at("count"))).clone());
+            else out.push_back(cache.append(a.at(0).narrow(1, step.at("begin").get<int64_t>(), step.at("count").get<int64_t>())).clone());
         }
         return out;
     }
@@ -685,15 +686,15 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
         };
         mfq::cuda::glm5_next::KdaWeights weights{linear(1),linear(2),linear(3),linear(4),linear(5),linear(6),linear(7),
             a.at(8),a.at(9),a.at(10),a.at(11),a.at(12),a.at(13)};
-        mfq::cuda::glm5_next::Kda block(std::move(weights), p.at("heads"), p.at("width"), p.at("kernel"),
+        mfq::cuda::glm5_next::Kda block(std::move(weights), p.at("heads").get<int>(), p.at("width").get<int>(), p.at("kernel").get<int>(),
             p.value("lower_bound", -5.0), p.value("eps", 1e-5));
         std::vector<Tensor> out;
-        for (const auto& step : p.at("steps")) {
+        for (const auto& step : p.at("steps").elements()) {
             if (step.value("rollback", false)) block.rollback();
             else if (step.value("commit", false)) block.commit();
             else if (step.value("reset", false)) block.reset();
             else {
-                out.push_back(block.forward(execution,a.at(0).narrow(1, step.at("begin"), step.at("count")),
+                out.push_back(block.forward(execution,a.at(0).narrow(1, step.at("begin").get<int64_t>(), step.at("count").get<int64_t>()),
                     step.value("cache", true), step.value("confirmed", 0)));
                 out.push_back(block.conv_state().clone());
                 out.push_back(block.recurrent_state().clone());
@@ -707,7 +708,7 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
         CudaExecutionContext execution;NintWeight weight;
         weight.q_packed=a.at(0);weight.row_q_bits=a.at(1);weight.row_q_bit_offsets=a.at(2);
         weight.sub_scale=a.at(3);weight.sub_min=a.at(4);weight.neuron_scale=a.at(5);weight.neuron_min=a.at(6);
-        weight.out=a.at(3).size(0);weight.ng=a.at(3).size(1);weight.gs=p.at("group_size");
+        weight.out=a.at(3).size(0);weight.ng=a.at(3).size(1);weight.gs=p.at("group_size").get<int>();
         weight.neuron_len=a.at(7).size(1);weight.uniform_qbits=p.value("hint",0);
         Tensor output;
         const auto project=[&] {
@@ -731,13 +732,13 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
     if(op=="nint_online") {
         if(p.value("legacy",false)) {
             auto weight=nint_decode_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),
-                a.at(7).size(1),p.at("group_size"));
+                a.at(7).size(1),p.at("group_size").get<int>());
             return {matmul(a.at(7),weight.transpose(0,1))};
         }
-        return {nint_matmul_online_f16_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),a.at(7),p.at("group_size"))};
+        return {nint_matmul_online_f16_cuda(a.at(0),a.at(1),a.at(2),a.at(3),a.at(4),a.at(5),a.at(6),a.at(7),p.at("group_size").get<int>())};
     }
     if(op=="nint_fixed") {
-        const auto x=a.at(7);const int64_t gs=p.at("group_size"),groups=a.at(3).size(1);
+        const auto x=a.at(7);const int64_t gs=p.at("group_size").get<int64_t>(),groups=a.at(3).size(1);
         auto codes=empty({x.size(0),groups*gs},x.options().dtype(kInt8));
         auto scales=empty({x.size(0),groups},x.options().dtype(kFloat32));
         Tensor output;const int mode=p.value("activation_mode",0),hint=p.value("hint",0);
@@ -755,25 +756,25 @@ std::vector<Tensor> run(const std::string& op, const std::vector<Tensor>& a, con
         if(p.value("transpose_right",false))right=right.transpose(-1,-2);
         return {matmul(left,right)};
     }
-    if (op == "qwen4_grouped_rms_norm") return {mfq_qwen4_exp::grouped_rms_norm(a.at(0), a.at(1), p.at("group_size"), p.value("eps", 1e-6))};
-    if (op == "qwen4_gated_residual_pre") return mfq_qwen4_exp::gated_residual_pre(a.at(0), a.at(1), a.at(2), a.at(3), optional(4), p.at("hidden_size"), p.value("hc_count", 4), p.value("eps", 1e-6));
+    if (op == "qwen4_grouped_rms_norm") return {mfq_qwen4_exp::grouped_rms_norm(a.at(0), a.at(1), p.at("group_size").get<int>(), p.value("eps", 1e-6))};
+    if (op == "qwen4_gated_residual_pre") return mfq_qwen4_exp::gated_residual_pre(a.at(0), a.at(1), a.at(2), a.at(3), optional(4), p.at("hidden_size").get<int>(), p.value("hc_count", 4), p.value("eps", 1e-6));
     if (op == "qwen4_gated_residual_post") return {mfq_qwen4_exp::gated_residual_post(a.at(0), a.at(1), a.at(2), p.value("hc_count", 4))};
     if (op == "glm5_mhc_pre") return mfq_glm5_next::mhc_pre(a.at(0), a.at(1), a.at(2), a.at(3), p.value("sinkhorn_iterations", 20), p.value("hc_eps", 1e-6), p.value("rms_eps", 1e-5));
     if (op == "glm5_mhc_post") return {mfq_glm5_next::mhc_post(a.at(0), a.at(1), a.at(2), a.at(3))};
-    if (op == "glm5_kda_forget_gate") return {mfq_glm5_next::kda_forget_gate(a.at(0), a.at(1), a.at(2), a.at(3), a.at(4), p.at("num_heads"), p.at("head_dim"), p.value("lower_bound", -5.0))};
+    if (op == "glm5_kda_forget_gate") return {mfq_glm5_next::kda_forget_gate(a.at(0), a.at(1), a.at(2), a.at(3), a.at(4), p.at("num_heads").get<int>(), p.at("head_dim").get<int>(), p.value("lower_bound", -5.0))};
     if (op == "qsa_block_scores") return {mfq_qwen4_exp::block_scores(a.at(0), a.at(1))};
     if (op == "glm5_kpool_scores") return {mfq_glm5_next::kpool_scores(a.at(0), a.at(1), a.at(2))};
     if (op == "glm5_kpool_states") return {mfq_glm5_next::kpool_states(a.at(0), a.at(1), a.at(2), p.value("pool_size", 4))};
-    if (op == "qwen4_ple_dilated_conv_silu") return mfq_qwen4_exp::ple_dilated_conv_silu(a.at(0), a.at(1), optional(2), p.at("dilation"));
-    if (op == "qwen4_dense_gqa_attention") return {mfq_qwen4_exp::dense_gqa_attention(a.at(0), a.at(1), a.at(2), p.at("query_offset"))};
+    if (op == "qwen4_ple_dilated_conv_silu") return mfq_qwen4_exp::ple_dilated_conv_silu(a.at(0), a.at(1), optional(2), p.at("dilation").get<int>());
+    if (op == "qwen4_dense_gqa_attention") return {mfq_qwen4_exp::dense_gqa_attention(a.at(0), a.at(1), a.at(2), p.at("query_offset").get<int64_t>())};
     if (op == "qwen4_sparse_gqa_attention") return {mfq_qwen4_exp::sparse_gqa_attention(a.at(0), a.at(1), a.at(2), a.at(3))};
-    if (op == "glm5_dense_mla_attention") return {mfq_glm5_next::dense_mla_attention(a.at(0), a.at(1), p.at("query_offset"), scale)};
+    if (op == "glm5_dense_mla_attention") return {mfq_glm5_next::dense_mla_attention(a.at(0), a.at(1), p.at("query_offset").get<int64_t>(), scale)};
     if (op == "glm5_sparse_mla_attention") return {mfq_glm5_next::sparse_mla_attention(a.at(0), a.at(1), a.at(2), scale)};
     throw std::runtime_error("unknown Flash-Next operation");
 }
 
 Json output(const std::vector<Tensor>& tensors) {
-    Json result = Json::array();
+    Json::Array result;
     for (const auto& value : tensors) {
         if (!value.defined()) { result.push_back(nullptr); continue; }
         auto host = value.to(kFloat32).contiguous().cpu();
@@ -791,7 +792,7 @@ Json output(const std::vector<Tensor>& tensors) {
             {"dtype", value.scalar_type() == kFloat16 ? "float16" :
                 value.scalar_type() == kBFloat16 ? "bfloat16" : "float32"}});
     }
-    return result;
+    return Json(std::move(result));
 }
 } // namespace
 
@@ -1030,11 +1031,11 @@ void check_attention_fusion() {
              <<" changing_graph_exact_cases="<<graph_cases<<" PASS\n";
 }
 
-std::vector<mfq::cuda::Tensor> check_tq_rows(const nlohmann::json& request) {
+std::vector<mfq::cuda::Tensor> check_tq_rows(const Json& request) {
     namespace tb=mfq_tensor_backend;
     auto source=mfq::open_model_source(request.at("model").get<std::string>());
     std::vector<std::shared_ptr<TqRowTable>> tables;
-    for(const auto& name:request.at("tables"))
+    for(const auto& name:request.at("tables").elements())
         tables.push_back(std::make_shared<TqRowTable>(*source,name.get<std::string>()));
     const tb::Device device{tb::kCUDA,0};
     const auto rows=request.at("rows_per_shard").get<int64_t>();
@@ -1080,7 +1081,7 @@ int main(int argc, char** argv) {
         while (std::getline(std::cin, line)) {
             try {
                 const auto request = Json::parse(line);
-                if(request.at("op")=="source_info") {
+                if(request.at("op").get<std::string>()=="source_info") {
                     const auto& params=request.at("params");
                     auto source=mfq::open_model_source(params.at("model").get<std::string>());
                     Json response={{"architecture",std::string(source->architecture())},
@@ -1095,26 +1096,28 @@ int main(int argc, char** argv) {
                         if(!predictor)throw std::runtime_error("native model predictor is absent");
                         response["dspark_loaded"]=true;
                     }
-                    for(const auto& name:params.at("mxfp8")) {
+                    Json::Array mxfp8;
+                    for(const auto& name:params.at("mxfp8").elements()) {
                         const auto key=name.get<std::string>();
                         const auto* tensor=source->find_tensor(key);
                         if(!tensor)throw std::runtime_error("missing tensor: "+key);
                         std::vector<uint8_t> blob(tensor->nbytes);
                         source->tensor_reader(key)(0,reinterpret_cast<std::byte*>(blob.data()),blob.size());
                         const auto weight=unpack_mxfp8(blob);
-                        response["mxfp8"].push_back({{"name",key},{"rows",weight.out},
+                        mxfp8.emplace_back(Json{{"name",key},{"rows",weight.out},
                             {"columns",weight.neuron_len},{"block_rows",weight.block_rows},
                             {"block_columns",weight.block_columns}});
                     }
+                    response["mxfp8"] = std::move(mxfp8);
                     std::cout<<response.dump()<<std::endl;
                     continue;
                 }
-                if(request.at("op")=="tq_rows") {
+                if(request.at("op").get<std::string>()=="tq_rows") {
                     std::cout<<Json({{"outputs",output(check_tq_rows(request.at("params")))}}).dump()<<std::endl;
                     continue;
                 }
                 std::vector<Tensor> tensors;
-                for (const auto& item : request.at("inputs")) tensors.push_back(input(item));
+                for (const auto& item : request.at("inputs").elements()) tensors.push_back(input(item));
                 const auto op = request.at("op").get<std::string>();
                 const auto params = request.value("params", Json::object());
                 const int capture_repetitions=params.value("capture_repetitions",1);
@@ -1158,7 +1161,7 @@ int main(int argc, char** argv) {
                     auto reader=source->tensor_reader(name);
                     std::vector<uint8_t> table(64+size_t(expert_bank->experts)*16);
                     reader(0,reinterpret_cast<std::byte*>(table.data()),table.size());
-                    for(const auto& expert:params.at("experts")) {
+                    for(const auto& expert:params.at("experts").elements()) {
                         const auto index=expert.get<size_t>();
                         if(index>=size_t(expert_bank->experts))throw std::runtime_error("expert index is out of bounds");
                         const auto offset=mfq::TqLayout::integer(table.data()+64+index*16,8);
@@ -1199,7 +1202,7 @@ int main(int argc, char** argv) {
                     auto source=mfq::open_model_source(params.at("model").get<std::string>());
                     generic_ffn=std::make_unique<FFN>(load_moe_weights(generic_execution,*source,"model.mlp.",
                         {.layer=0,.router_bias_required=true}));
-                    generic_ffn->moe_top_k=params.at("top_k");
+                        generic_ffn->moe_top_k=params.at("top_k").get<int>();
                     generic_ffn->moe_use_sigmoid=true;
                     generic_ffn->moe_delayed_softmax=false;
                     generic_ffn->moe_normalize=true;
@@ -1208,7 +1211,7 @@ int main(int argc, char** argv) {
                 }
                 if (op == "runtime_rotary") {
                     rotary = std::make_unique<RotaryEmbedding>(
-                        params.at("rotary"), params.at("maximum"), params.value("base", 1e7),
+                        params.at("rotary").get<int>(), params.at("maximum").get<int>(), params.value("base", 1e7),
                         params.value("sections", std::vector<int64_t>{}), params.value("interleaved", false));
                 }
                 const auto execute = [&]() -> std::vector<Tensor> {
@@ -1285,7 +1288,7 @@ int main(int argc, char** argv) {
                     graph.replay();
                     if (request.contains("replay_inputs")) {
                         const auto& updates = request.at("replay_inputs");
-                        if (updates.size() != tensors.size()) throw std::runtime_error("replay fixture count mismatch");
+                        if (updates.elements().size() != tensors.size()) throw std::runtime_error("replay fixture count mismatch");
                         for (size_t i = 0; i < tensors.size(); ++i) {
                             if (tensors[i].defined()) tensors[i].copy_(input(updates.at(i)));
                         }
@@ -1323,7 +1326,7 @@ int main(int argc, char** argv) {
                     response["timing"]="host";
                 }
                 if(request.contains("output_prefix")) {
-                    response["outputs"]=Json::array();
+                    Json::Array outputs;
                     for(size_t i=0;i<result.size();++i) {
                         MfqCudaGuard result_guard(result[i].get_device());
                         const auto type=result[i].scalar_type()==kInt64?kInt64:kFloat32;
@@ -1332,8 +1335,9 @@ int main(int argc, char** argv) {
                         std::ofstream file(path,std::ios::binary);
                         if(!file.write(static_cast<const char*>(host.data_ptr()),host.numel()*host.element_size()))
                             throw std::runtime_error("cannot write raw tensor result");
-                        response["outputs"].push_back({{"shape",host.sizes().vec()},{"file",path},{"dtype",type==kInt64?"int64":"float32"}});
+                        outputs.emplace_back(Json{{"shape",host.sizes().vec()},{"file",path},{"dtype",type==kInt64?"int64":"float32"}});
                     }
+                    response["outputs"] = std::move(outputs);
                 } else if(request.value("return_outputs",true))response["outputs"]=output(result);
                 std::cout << response.dump() << std::endl;
             } catch (const std::exception& e) {

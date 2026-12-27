@@ -1,8 +1,8 @@
 #pragma once
 #include "mlx_gguf_expert_cache.h"
 #include "mlx_expert_segment_cache.h"
+#include "engine/weights/source/metadata.h"
 #include "engine/weights/source/source.h"
-#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -27,19 +27,19 @@ using Layer = std::array<Projection, 3>;
 std::size_t metadata_reservation(const std::vector<Layer>& layers);
 std::size_t resident_reservation(const std::vector<Layer>& layers);
 
-using Metadata = std::unordered_map<std::string, std::string>;
-const Metadata& metadata(const MfqContainer&);
-const Metadata& metadata(const tyloi::source::Source&);
+using StringMetadata = std::unordered_map<std::string, std::string>;
+const StringMetadata& metadata(const MfqContainer&);
+const StringMetadata& metadata(const tyloi::source::Source&);
 const std::string& dtype(const MfqContainer&, const std::string&);
 const std::string& dtype(const tyloi::source::Source&, const std::string&);
 std::uint64_t extent(const MfqContainer&, const std::string&);
 std::uint64_t extent(const tyloi::source::Source&, const std::string&);
-std::vector<std::int64_t> shape(const MfqContainer&, const std::string&, nlohmann::json&);
-std::vector<std::int64_t> shape(const tyloi::source::Source&, const std::string&, nlohmann::json&);
+std::vector<std::int64_t> shape(const MfqContainer&, const std::string&, tyloi::Metadata&);
+std::vector<std::int64_t> shape(const tyloi::source::Source&, const std::string&, tyloi::Metadata&);
 void prepared(const MfqContainer&, const std::string&);
 void prepared(const tyloi::source::Source&, const std::string&);
-std::optional<Projection::Rotation> rotation(const MfqContainer&, const nlohmann::json&, const std::string&);
-std::optional<Projection::Rotation> rotation(const tyloi::source::Source&, const nlohmann::json&, const std::string&);
+std::optional<Projection::Rotation> rotation(const MfqContainer&, const tyloi::Metadata&, const std::string&);
+std::optional<Projection::Rotation> rotation(const tyloi::source::Source&, const tyloi::Metadata&, const std::string&);
 bool normalized_rotations(const MfqContainer&);
 bool normalized_rotations(const tyloi::source::Source&);
 struct Description {
@@ -48,15 +48,15 @@ struct Description {
 };
 template <class Source> Description describe(const Source& model, const std::vector<std::string>& prefixes) {
     Description result;
-    const Metadata& meta = metadata(model);
+    const StringMetadata& meta = metadata(model);
     const auto mixed = meta.find("gguf_mixed_experts");
-    const nlohmann::json mixed_layouts =
-        mixed == meta.end() ? nlohmann::json::object() : nlohmann::json::parse(mixed->second);
+    const tyloi::Metadata mixed_layouts =
+        mixed == meta.end() ? tyloi::Metadata::Object{} : tyloi::Metadata::parse(mixed->second);
     const auto rotations = meta.find("gguf_hadamard");
-    const nlohmann::json rotation_layouts = rotations == meta.end() || normalized_rotations(model)
-                                                ? nlohmann::json::object()
-                                                : nlohmann::json::parse(rotations->second);
-    nlohmann::json shapes;
+    const tyloi::Metadata rotation_layouts = rotations == meta.end() || normalized_rotations(model)
+                                                ? tyloi::Metadata::Object{}
+                                                : tyloi::Metadata::parse(rotations->second);
+    tyloi::Metadata shapes;
     for (const auto& prefix : prefixes) {
         const auto combined_name = prefix + ".mlp.experts.gate_up.weight";
         bool combined = false;
@@ -84,11 +84,11 @@ template <class Source> Description describe(const Source& model, const std::vec
             }
             if (projection.dtype == "GGUF_MIXED") {
                 const auto& entries = mixed_layouts.at(name);
-                if (!entries.is_array() || entries.size() != std::size_t(shape[0]))
+                if (!entries.is_array() || entries.elements().size() != std::size_t(shape[0]))
                     throw std::invalid_argument("GGUF mixed cache expert count differs");
                 tyloi::weights::Segment field{name};
                 std::size_t next = 0;
-                for (const auto& entry : entries) {
+                for (const auto& entry : entries.elements()) {
                     const auto dtype = entry.at("dtype").get<std::string>();
                     const auto offset = entry.at("offset").get<std::uint64_t>();
                     const auto bytes = entry.at("nbytes").get<std::size_t>();

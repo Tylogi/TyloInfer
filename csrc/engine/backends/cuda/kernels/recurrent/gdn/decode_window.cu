@@ -3,13 +3,13 @@
 #include "../../../ops/attention/gdn/launch.h"
 #include "update.cuh"
 #include "../../../ops/attention/gdn/replay.h"
+#include <cuda_fp16.h>
 #define GGML_COMMON_DECL_CUDA
 #include "engine/tensor/encoding/ggml/src/ggml-common.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quantize.cuh"
 #include "../../projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/warp_sums.cuh"
 #include <stdexcept>
-#include <cuda_fp16.h>
 #include <cmath>
 #include <cstdio>
 #include <array>

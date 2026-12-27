@@ -1,10 +1,9 @@
 #pragma once
 
+#include "engine/weights/source/metadata.h"
 #include "engine/io/file_range_reader.h"
 #include "engine/weights/source/files.h"
 #include "engine/weights/source/tensor.h"
-
-#include <nlohmann/json_fwd.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -45,8 +44,8 @@ class Shard {
     ~Shard();
 
     std::int64_t count() const;
-    nlohmann::json scalar(std::string_view key) const;
-    nlohmann::json metadata() const;
+    Metadata scalar(std::string_view key) const;
+    Metadata metadata() const;
     std::optional<std::int64_t> token_id(std::string_view token) const;
     std::vector<std::byte> tokenizer() const;
     std::vector<std::string> names() const;

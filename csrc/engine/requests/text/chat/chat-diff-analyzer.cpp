@@ -21,6 +21,8 @@ using json = nlohmann::ordered_json;
 
 namespace autoparser {
 
+using template_parameters = template_params<json>;
+
 static const std::string FUN_FIRST = "FFF_FIRST_FUN_F";
 static const std::string FUN_SECOND = "SSS_SECOND_FUN_S";
 static const std::string ARG_FIRST = "AA_ARG_FST_AA";
@@ -308,13 +310,13 @@ std::string autoparser::detect_assistant_start_marker(const common_chat_template
 
     json assistant_no_reasoning = json{{"role", "assistant"}, {"content", ASSISTANT_MSG}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg});
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_no_reasoning}); });
+    auto comparison = compare_variants<json>(
+        tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_no_reasoning}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed, skipping assistant start detection\n" ANSI_RESET,
@@ -346,20 +348,20 @@ std::string autoparser::detect_user_start_marker(const common_chat_template& tmp
 
     json user_msg_two = json{{"role", "user"}, {"content", USER_MSG_TWO}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({});
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg}); });
+    auto comparison = compare_variants<json>(tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE
                 "%s: Template application failed, unsupported empty messages? trying complex variant\n" ANSI_RESET,
                 __func__);
         params.messages = json::array({user_msg_two, assistant});
-        comparison = compare_variants(
-            tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg_two, assistant, user_msg}); });
+        comparison = compare_variants<json>(
+            tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg_two, assistant, user_msg}); });
         if (!comparison) {
             LOG_DBG(ANSI_ORANGE "%s: Template application failed for reserve variant, aborting\n" ANSI_RESET, __func__);
             return "";
@@ -417,13 +419,13 @@ void analyze_reasoning::compare_reasoning_presence() {
     json assistant_with_reasoning =
         json{{"role", "assistant"}, {"content", ASSISTANT_MSG}, {"reasoning_content", THINKING_CONTENT}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_no_reasoning});
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_with_reasoning}); });
+    auto comparison = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_with_reasoning}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed, skipping reasoning detection\n" ANSI_RESET, __func__);
@@ -464,12 +466,12 @@ void analyze_reasoning::compare_reasoning_presence() {
 void analyze_reasoning::compare_thinking_enabled() {
     json user_msg = json{{"role", "user"}, {"content", USER_MSG}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg});
     params.add_generation_prompt = true;
     params.enable_thinking = false;
 
-    auto comparison = compare_variants(*tmpl, params, [&](template_params& p) { p.enable_thinking = true; });
+    auto comparison = compare_variants<json>(*tmpl, params, [&](template_parameters& p) { p.enable_thinking = true; });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed\n" ANSI_RESET, __func__);
@@ -553,14 +555,14 @@ void analyze_reasoning::compare_reasoning_scope() {
         {"reasoning_content", THINKING_CONTENT},
         {"tool_calls", json::array({build_tool_call(FUN_FIRST, json{{ARG_FIRST, "VVVV"}, {ARG_SECOND, "XXXX"}})})}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_reasoning_content});
     params.tools = tools;
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_reasoning_tools}); });
+    auto comparison = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_reasoning_tools}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed\n" ANSI_RESET, __func__);
@@ -616,17 +618,17 @@ analyze_content::analyze_content(const common_chat_template& tmpl, const analyze
     json assistant_with_reasoning =
         json{{"role", "assistant"}, {"content", ""}, {"reasoning_content", THINKING_CONTENT}};
 
-    template_params params_content_only;
+    template_parameters params_content_only;
     params_content_only.messages = json::array({user_msg, assistant_content_only});
     params_content_only.add_generation_prompt = false;
     params_content_only.enable_thinking = true;
     params_content_only.tools = tools;
 
-    auto comparison_with_tools = compare_variants(tmpl, params_content_only, [&](template_params& p) {
+    auto comparison_with_tools = compare_variants<json>(tmpl, params_content_only, [&](template_parameters& p) {
         p.messages = json::array({user_msg, assistant_with_tools});
     });
 
-    auto comparison_with_reasoning = compare_variants(tmpl, params_content_only, [&](template_params& p) {
+    auto comparison_with_reasoning = compare_variants<json>(tmpl, params_content_only, [&](template_parameters& p) {
         p.messages = json::array({user_msg, assistant_with_reasoning});
     });
 
@@ -717,14 +719,14 @@ void analyze_tools::analyze_tool_calls(const analyze_reasoning& reasoning, bool 
     json assistant_with_tools =
         json{{"role", "assistant"}, {"content", ""}, {"tool_calls", json::array({first_tool_call})}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_no_tools});
     params.tools = tools;
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_with_tools}); });
+    auto comparison = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_with_tools}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed\n" ANSI_RESET, __func__);
@@ -805,14 +807,14 @@ void analyze_tools::analyze_json_native_parallel_calls() {
     json assistant_two_tools =
         json{{"role", "assistant"}, {"content", ""}, {"tool_calls", json::array({first_tool_call, second_tool_call})}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_one_tool});
     params.tools = tools;
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_two_tools}); });
+    auto comparison = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_two_tools}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed\n" ANSI_RESET, __func__);
@@ -963,14 +965,14 @@ void analyze_tools::check_per_call_markers() {
     json assistant_two_tools =
         json{{"role", "assistant"}, {"content", ""}, {"tool_calls", json::array({first_tool_call, second_tool_call})}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_one_tool});
     params.tools = tools;
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto one_vs_two = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_two_tools}); });
+    auto one_vs_two = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_two_tools}); });
 
     if (!one_vs_two) {
         LOG_DBG(ANSI_ORANGE "%s: Generating double tool call comparison failed\n" ANSI_RESET, __func__);
@@ -1000,14 +1002,14 @@ void analyze_tools::extract_function_markers() {
     json assistant_barbar =
         json{{"role", "assistant"}, {"content", ""}, {"tool_calls", json::array({second_tool_call})}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_foofoo});
     params.tools = tools;
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_barbar}); });
+    auto comparison = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_barbar}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed\n" ANSI_RESET, __func__);
@@ -1073,8 +1075,8 @@ void analyze_tools::extract_function_markers() {
         std::string closer_suffix;
         if (suffix_marker.empty()) {
             // we'll have to rely on an extra diff with no-calls version
-            auto notool_comp = compare_variants(
-                *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_nocall}); });
+            auto notool_comp = compare_variants<json>(
+                *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_nocall}); });
             if (notool_comp) {
                 auto nt_diff = notool_comp->diff;
                 closer_suffix = nt_diff.left.substr(nt_diff.left.find("YYYY") + 4);
@@ -1124,14 +1126,14 @@ void analyze_tools::extract_argument_name_markers() {
     json assistant_second_arg =
         json{{"role", "assistant"}, {"content", ""}, {"tool_calls", json::array({first_tool_call_other_arg})}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_first_arg});
     params.tools = tools;
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_second_arg}); });
+    auto comparison = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_second_arg}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed\n" ANSI_RESET, __func__);
@@ -1190,14 +1192,14 @@ void analyze_tools::extract_argument_value_markers() {
     json assistant_val_Y =
         json{{"role", "assistant"}, {"content", ""}, {"tool_calls", json::array({first_tool_call_one_arg_other_val})}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_val_X});
     params.tools = tools;
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_val_Y}); });
+    auto comparison = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_val_Y}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed\n" ANSI_RESET, __func__);
@@ -1248,14 +1250,14 @@ void analyze_tools::extract_argument_separator() {
     json assistant_two_args =
         json{{"role", "assistant"}, {"content", ""}, {"tool_calls", json::array({first_tool_call})}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_one_arg});
     params.tools = tools;
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_two_args}); });
+    auto comparison = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_two_args}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed\n" ANSI_RESET, __func__);
@@ -1277,14 +1279,14 @@ void analyze_tools::extract_args_markers() {
     json assistant_with_args =
         json{{"role", "assistant"}, {"content", ""}, {"tool_calls", json::array({first_tool_call_one_arg})}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_no_args});
     params.tools = tools;
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_with_args}); });
+    auto comparison = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_with_args}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed\n" ANSI_RESET, __func__);
@@ -1334,14 +1336,14 @@ void analyze_tools::extract_call_id_markers() {
     json assistant_id2 =
         json{{"role", "assistant"}, {"content", ""}, {"tool_calls", json::array({first_tool_call_alt_id})}};
 
-    template_params params;
+    template_parameters params;
     params.messages = json::array({user_msg, assistant_id1});
     params.tools = tools;
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants(
-        *tmpl, params, [&](template_params& p) { p.messages = json::array({user_msg, assistant_id2}); });
+    auto comparison = compare_variants<json>(
+        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_id2}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed for call_id detection\n" ANSI_RESET, __func__);

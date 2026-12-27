@@ -8,8 +8,6 @@
 #include "jinja/runtime.h"
 #include "jinja/caps.h"
 
-#include <nlohmann/json_fwd.hpp>
-
 #include <chrono>
 #include <functional>
 #include <map>
@@ -17,12 +15,10 @@
 #include <vector>
 
 using chat_template_caps = jinja::caps;
-using json = nlohmann::ordered_json;
-
 struct common_chat_templates;
 
 namespace autoparser {
-struct generation_params;
+template <class Value> struct generation_params;
 } // namespace autoparser
 
 struct common_chat_tool_call {
@@ -87,8 +83,6 @@ struct common_chat_msg {
     // Template-specific message fields stored as JSON dumps. DeepSeek-V4 uses
     // task, tools, and response_format.
     std::map<std::string, std::string> extra_fields;
-
-    nlohmann::ordered_json to_json_oaicompat(bool concat_typed_text = false) const;
 
     std::string render_content(const std::string& delimiter = "\n\n") const;
 
@@ -205,7 +199,6 @@ struct common_chat_msg_delimiters {
     // split tokens into message spans. skips maps a start index to a length of a region to jump over without matching
     common_chat_msg_spans split(const mfq_text_tokens& tokens, const std::map<size_t, size_t>& skips = {}) const;
 
-    nlohmann::ordered_json to_json() const;
 };
 
 struct common_chat_tool {
@@ -338,24 +331,21 @@ const char* common_reasoning_format_name(common_reasoning_format format);
 
 bool common_chat_templates_support_enable_thinking(const common_chat_templates* chat_templates);
 
-// DEPRECATED: only used in tests
-nlohmann::ordered_json common_chat_msgs_to_json_oaicompat(const std::vector<common_chat_msg>& msgs,
-                                                          bool concat_typed_text = false);
-
-nlohmann::ordered_json common_chat_tools_to_json_oaicompat(const std::vector<common_chat_tool>& tools);
-
 // get template caps, useful for reporting to server /props endpoint
 std::map<std::string, bool> common_chat_templates_get_caps(const common_chat_templates* chat_templates);
 
+template <class Value>
 std::string common_chat_template_direct_apply(const common_chat_template& tmpl,
-                                              const autoparser::generation_params& inputs);
+                                              const autoparser::generation_params<Value>& inputs);
 
+template <class Value>
 std::string common_chat_template_generation_prompt(const common_chat_template& tmpl,
-                                                   const autoparser::generation_params& inputs);
+                                                   const autoparser::generation_params<Value>& inputs);
 
+template <class Value>
 std::optional<common_chat_params> common_chat_try_specialized_template(const common_chat_template& tmpl,
                                                                        const std::string& src,
-                                                                       autoparser::generation_params& params);
+                                                                       autoparser::generation_params<Value>& params);
 
 // specialized per-task preset
 struct common_chat_prompt_preset {
@@ -364,5 +354,3 @@ struct common_chat_prompt_preset {
 };
 
 common_chat_prompt_preset common_chat_get_asr_prompt(const common_chat_templates* chat_templates);
-
-common_chat_msg_delimiters common_chat_msg_delimiters_parse(const nlohmann::ordered_json& delimiters);

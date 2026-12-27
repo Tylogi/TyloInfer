@@ -14,7 +14,7 @@
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/prepare/gguf.h"
 #include "engine/weights/source/gguf.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cctype>
@@ -42,7 +42,7 @@
 
 namespace fs = std::filesystem;
 namespace gguf = tyloi::gguf;
-using njson = nlohmann::json;
+using njson = tyloi::Metadata;
 
 namespace {
 
@@ -97,10 +97,10 @@ std::optional<Rotation> parse_rotation(const njson& meta) {
     if (!meta.contains("prism.hadamard.version"))
         return std::nullopt;
     Rotation rotation;
-    const int version = meta.at("prism.hadamard.version");
+    const int version = meta.at("prism.hadamard.version").get<int>();
     if (version != 1 && version != 2)
         throw std::invalid_argument("unsupported prism.hadamard.version " + std::to_string(version));
-    rotation.block = meta.at("prism.hadamard.block_size");
+    rotation.block = meta.at("prism.hadamard.block_size").get<decltype(rotation.block)>();
     if (rotation.block < 1 || (rotation.block & (rotation.block - 1)))
         throw std::invalid_argument("prism.hadamard.block_size must be a power of two");
     if (meta.value("prism.hadamard.transform", std::string{}) != "normalized-sylvester-walsh-hadamard")
@@ -545,11 +545,11 @@ int run(int argc, char** argv) {
         };
         if (fs::exists(manifest_path)) {
             const auto existing = njson::parse(read_text(manifest_path));
-            if (existing.at("format") != document->at("format") || existing.at("base") != document->at("base"))
+            if (existing.at("format").get<std::string>() != document->at("format").get<std::string>() || existing.at("base").get<std::string>() != document->at("base").get<std::string>())
                 throw std::invalid_argument("existing residual manifest refers to a different base");
             document = std::move(existing);
         }
-        document->at("tensors")[runtime_tensor.empty() ? tensor : runtime_tensor] =
+        document->fields().at("tensors")[runtime_tensor.empty() ? tensor : runtime_tensor] =
             relative_to(output_path, manifest_path.parent_path());
     }
 
@@ -563,16 +563,16 @@ int run(int argc, char** argv) {
     std::vector<int> choices(static_cast<std::size_t>(base_rows.rows), format_type(format));
     if (!row_formats.empty()) {
         const auto parsed = njson::parse(read_text(row_formats));
-        if (!parsed.is_array() || parsed.size() != static_cast<std::size_t>(base_rows.rows))
+        if (!parsed.is_array() || parsed.elements().size() != static_cast<std::size_t>(base_rows.rows))
             throw std::invalid_argument("--row-formats must list one format per output neuron");
-        for (std::size_t i = 0; i < parsed.size(); ++i) {
-            if (parsed[i].is_null()) {
+        for (std::size_t i = 0; i < parsed.elements().size(); ++i) {
+            if (parsed.at(i).is_null()) {
                 choices[i] = 0;
                 continue;
             }
-            const auto type = format_type(parsed[i].get<std::string>());
+            const auto type = format_type(parsed.at(i).get<std::string>());
             if (!type)
-                throw std::invalid_argument("unsupported Gyro format: " + parsed[i].get<std::string>());
+                throw std::invalid_argument("unsupported Gyro format: " + parsed.at(i).get<std::string>());
             choices[i] = type;
         }
     }

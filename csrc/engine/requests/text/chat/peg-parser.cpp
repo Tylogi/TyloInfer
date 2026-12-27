@@ -15,6 +15,11 @@
 #include <set>
 #include <stdexcept>
 
+struct common_peg_schema {
+    nlohmann::ordered_json value;
+    explicit common_peg_schema(nlohmann::ordered_json schema) : value(std::move(schema)) {}
+};
+
 // Trick to catch missing branches
 template <typename T> inline constexpr bool is_always_false_v = false;
 
@@ -1090,7 +1095,8 @@ std::string common_peg_arena::dump_impl(common_peg_parser_id id, std::set<common
             } else if constexpr (std::is_same_v<T, common_peg_until_parser>) {
                 return "Until(" + string_join(p.delimiters, " | ") + ")";
             } else if constexpr (std::is_same_v<T, common_peg_schema_parser>) {
-                return "Schema(" + dump_impl(p.child, visited) + ", " + (p.schema ? p.schema->dump() : "null") + ")";
+                return "Schema(" + dump_impl(p.child, visited) + ", " + (p.schema ? p.schema->value.dump() : "null") +
+                       ")";
             } else if constexpr (std::is_same_v<T, common_peg_rule_parser>) {
                 return "Rule(" + p.name + ", " + dump_impl(p.child, visited) + ")";
             } else if constexpr (std::is_same_v<T, common_peg_ref_parser>) {
@@ -1233,10 +1239,11 @@ common_peg_parser common_peg_parser_builder::chars(const std::string& classes, i
     return wrap(arena_.add_parser(common_peg_chars_parser{classes, ranges, negated, min, max}));
 }
 
+template <class Value>
 common_peg_parser common_peg_parser_builder::schema(const common_peg_parser& p, const std::string& name,
-                                                    const nlohmann::ordered_json& schema, bool raw) {
-    return wrap(arena_.add_parser(
-        common_peg_schema_parser{p.id(), name, std::make_shared<nlohmann::ordered_json>(schema), raw}));
+                                                    const Value& schema, bool raw) {
+    return wrap(
+        arena_.add_parser(common_peg_schema_parser{p.id(), name, std::make_shared<common_peg_schema>(schema), raw}));
 }
 
 common_peg_parser common_peg_parser_builder::rule(const std::string& name, const common_peg_parser& p, bool trigger) {
@@ -1621,8 +1628,8 @@ void common_peg_arena::build_grammar(const common_grammar_builder& builder, bool
         if (!s.schema) {
             return true;
         }
-        if (s.raw && s.schema->contains("type")) {
-            const auto& type_val = s.schema->at("type");
+        if (s.raw && s.schema->value.contains("type")) {
+            const auto& type_val = s.schema->value.at("type");
             if (type_val.is_string() && type_val == "string") {
                 return true;
             }
@@ -1637,7 +1644,7 @@ void common_peg_arena::build_grammar(const common_grammar_builder& builder, bool
             }
         }
         // Delegate for enum schemas in raw mode - enum values are literal strings
-        if (s.raw && !s.schema->contains("type") && s.schema->contains("enum")) {
+        if (s.raw && !s.schema->value.contains("type") && s.schema->value.contains("enum")) {
             return true;
         }
         return false;
@@ -1776,7 +1783,7 @@ void common_peg_arena::build_grammar(const common_grammar_builder& builder, bool
                     if (schema_delegates(p)) {
                         return to_gbnf(p.child);
                     }
-                    return builder.add_schema(p.name, *p.schema);
+                    return builder.add_schema(p.name, p.schema->value);
                 } else if constexpr (std::is_same_v<T, common_peg_rule_parser>) {
                     return p.name;
                 } else if constexpr (std::is_same_v<T, common_peg_ref_parser>) {
@@ -1895,7 +1902,7 @@ static nlohmann::json serialize_parser_variant(const common_peg_parser_variant& 
                 return json{{"type", "schema"},
                             {"child", p.child},
                             {"name", p.name},
-                            {"schema", p.schema ? *p.schema : nullptr},
+                            {"schema", p.schema ? p.schema->value : nullptr},
                             {"raw", p.raw}};
             } else if constexpr (std::is_same_v<T, common_peg_rule_parser>) {
                 return json{{"type", "rule"}, {"name", p.name}, {"child", p.child}, {"trigger", p.trigger}};
@@ -1914,12 +1921,12 @@ static nlohmann::json serialize_parser_variant(const common_peg_parser_variant& 
         variant);
 }
 
-nlohmann::json common_peg_arena::to_json() const {
+std::string common_peg_arena::save() const {
     auto parsers = nlohmann::json::array();
     for (const auto& parser : parsers_) {
         parsers.push_back(serialize_parser_variant(parser));
     }
-    return nlohmann::json{{"parsers", parsers}, {"rules", rules_}, {"root", root_}};
+    return nlohmann::json{{"parsers", parsers}, {"rules", rules_}, {"root", root_}}.dump();
 }
 
 static common_peg_parser_variant deserialize_parser_variant(const nlohmann::json& j) {
@@ -2023,7 +2030,7 @@ static common_peg_parser_variant deserialize_parser_variant(const nlohmann::json
         parser.child = j["child"].get<common_peg_parser_id>();
         parser.name = j["name"];
         if (!j["schema"].is_null()) {
-            parser.schema = std::make_shared<nlohmann::ordered_json>(j["schema"]);
+            parser.schema = std::make_shared<common_peg_schema>(j["schema"]);
         }
         parser.raw = j["raw"].get<bool>();
         return parser;
@@ -2083,7 +2090,8 @@ static common_peg_parser_variant deserialize_parser_variant(const nlohmann::json
     throw std::runtime_error("Unknown parser type: " + type);
 }
 
-common_peg_arena common_peg_arena::from_json(const nlohmann::json& j) {
+void common_peg_arena::load(const std::string& data) {
+    const auto j = nlohmann::json::parse(data);
     if (!j.contains("parsers") || !j["parsers"].is_array()) {
         throw std::runtime_error("JSON missing or invalid 'parsers' array");
     }
@@ -2115,12 +2123,11 @@ common_peg_arena common_peg_arena::from_json(const nlohmann::json& j) {
         throw std::runtime_error("Root references invalid parser ID: " + std::to_string(arena.root_));
     }
 
-    return arena;
+    *this = std::move(arena);
 }
 
-std::string common_peg_arena::save() const { return to_json().dump(); }
-
-void common_peg_arena::load(const std::string& data) { *this = from_json(nlohmann::json::parse(data)); }
+template common_peg_parser common_peg_parser_builder::schema(const common_peg_parser&, const std::string&,
+                                                             const nlohmann::ordered_json&, bool);
 
 common_peg_arena build_peg_parser(const std::function<common_peg_parser(common_peg_parser_builder& builder)>& fn) {
     common_peg_parser_builder builder;

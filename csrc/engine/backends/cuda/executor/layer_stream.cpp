@@ -10,7 +10,7 @@
 #include "engine/backends/cuda/native/weight_upload.h"
 #include "engine/io/file_range_reader.h"
 #include "engine/memory/host.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/prefetch.h"
 

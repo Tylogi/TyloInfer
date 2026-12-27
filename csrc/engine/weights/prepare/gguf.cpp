@@ -2,7 +2,6 @@
 
 #include "engine/tensor/encoding/ggml/include/ggml.h"
 #include "engine/weights/encoding/dense/blob.h"
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -149,7 +148,7 @@ std::array<Record, 2> split_fusion(const Record& packed, int type, std::int64_t 
 }
 
 Record join_experts(std::string name, const std::string& bank_prefix, const Record& type_map,
-                    const std::unordered_map<std::string, Record>& records, nlohmann::json& layout,
+                    const std::unordered_map<std::string, Record>& records, Metadata::Array& layout,
                     std::vector<std::string>& bank_names) {
     if (type_map.tensor.dtype != "I32" || !type_map.tensor.shape || type_map.tensor.shape->size() != 1)
         throw std::runtime_error("invalid GGUF mixed expert type map");
@@ -169,7 +168,8 @@ Record join_experts(std::string name, const std::string& bank_prefix, const Reco
     std::uint64_t offset = 0;
     Record result;
     result.pieces.reserve(types.size());
-    layout = nlohmann::json::array();
+    layout.clear();
+    layout.reserve(types.size());
     for (const auto code : types) {
         if (code < 0 || code >= GGML_TYPE_COUNT)
             throw std::runtime_error("unsupported GGUF mixed expert type");

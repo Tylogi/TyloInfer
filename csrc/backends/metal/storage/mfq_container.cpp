@@ -6,7 +6,7 @@
 #include "engine/models/source/gguf_source.h"
 #include "engine/weights/encoding/tq/rows.h"
 #include "engine/weights/source/gguf.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -294,7 +294,7 @@ std::vector<std::int64_t> MfqContainer::tq_shape(const std::string& name) const 
         const auto found = header_.extra_json.find(key);
         if (found == header_.extra_json.end())
             continue;
-        const auto shapes = nlohmann::json::parse(found->second);
+        const auto shapes = tyloi::Metadata::parse(found->second);
         if (!shapes.is_object())
             throw std::invalid_argument("invalid TQ shape map");
         if (shapes.contains(name)) {
@@ -321,7 +321,7 @@ std::vector<std::int64_t> MfqContainer::tensor_shape(const std::string& name) co
     const auto found = header_.extra_json.find("tensor_shapes");
     if (found == header_.extra_json.end())
         throw std::runtime_error("missing tensor shape: " + name);
-    return nlohmann::json::parse(found->second).at(record(name).name).get<std::vector<std::int64_t>>();
+    return tyloi::Metadata::parse(found->second).at(record(name).name).get<std::vector<std::int64_t>>();
 }
 
 struct MfqContainer::LoadProgress {

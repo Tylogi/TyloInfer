@@ -1,6 +1,6 @@
 #include "config.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,11 +9,11 @@
 namespace tyloi::models::deepseek_v41 {
 namespace {
 
-using json = nlohmann::json;
+using json = tyloi::Metadata;
 
 const json& object_at(const json& root, const char* name) {
     const auto found = root.find(name);
-    if (found == root.end() || !found->is_object()) {
+    if (found == nullptr || !found->is_object()) {
         throw std::runtime_error(std::string("DeepSeek-V4.1 config requires object ") + name);
     }
     return *found;
@@ -21,7 +21,7 @@ const json& object_at(const json& root, const char* name) {
 
 std::int64_t positive(const json& value, const char* name) {
     const auto found = value.find(name);
-    if (found == value.end() || !found->is_number_integer() || found->get<std::int64_t>() <= 0) {
+    if (found == nullptr || !found->is_number_integer() || found->get<std::int64_t>() <= 0) {
         throw std::runtime_error(std::string("DeepSeek-V4.1 config requires positive ") + name);
     }
     return found->get<std::int64_t>();
@@ -29,12 +29,12 @@ std::int64_t positive(const json& value, const char* name) {
 
 std::vector<std::int64_t> integers(const json& value, const char* name) {
     const auto found = value.find(name);
-    if (found == value.end() || !found->is_array()) {
+    if (found == nullptr || !found->is_array()) {
         throw std::runtime_error(std::string("DeepSeek-V4.1 config requires array ") + name);
     }
     std::vector<std::int64_t> result;
-    result.reserve(found->size());
-    for (const auto& item : *found) {
+    result.reserve(found->elements().size());
+    for (const auto& item : found->elements()) {
         if (!item.is_number_integer()) {
             throw std::runtime_error(std::string("DeepSeek-V4.1 config array is not integral: ") + name);
         }
@@ -45,7 +45,7 @@ std::vector<std::int64_t> integers(const json& value, const char* name) {
 
 std::vector<std::int64_t> eos_ids(const json& root) {
     const auto found = root.find("eos_token_id");
-    if (found == root.end() || found->is_null())
+    if (found == nullptr || found->is_null())
         return {};
     if (found->is_number_integer()) {
         return {found->get<std::int64_t>()};
@@ -54,7 +54,7 @@ std::vector<std::int64_t> eos_ids(const json& root) {
         throw std::runtime_error("DeepSeek-V4.1 eos_token_id must be an integer or array");
     }
     std::vector<std::int64_t> result;
-    for (const auto& item : *found) {
+    for (const auto& item : found->elements()) {
         if (!item.is_number_integer()) {
             throw std::runtime_error("DeepSeek-V4.1 eos_token_id array is not integral");
         }
@@ -79,8 +79,8 @@ void require_layers(const std::vector<std::int64_t>& values, std::int64_t layers
 Config Config::from_json(std::string_view payload) {
     json root;
     try {
-        root = json::parse(payload.begin(), payload.end());
-    } catch (const json::exception& error) {
+        root = json::parse(payload);
+    } catch (const std::exception& error) {
         throw std::runtime_error(std::string("invalid DeepSeek-V4.1 config JSON: ") + error.what());
     }
     if (!root.is_object() || root.value("model_type", std::string{}) != "deepseek_v41") {

@@ -1,4 +1,5 @@
 #include "cache.h"
+#include "engine/tensor/indexing.h"
 
 #include "engine/backends/cuda/ops/attention/kv/launch.h"
 #include "engine/backends/cuda/ops/attention/kv/paged.h"

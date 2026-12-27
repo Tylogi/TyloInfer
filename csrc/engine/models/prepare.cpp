@@ -1,6 +1,6 @@
 #include "prepare.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 namespace tyloi::models {
 
@@ -8,18 +8,18 @@ std::unordered_set<std::int64_t> stop_token_ids(std::string_view config, std::in
     std::unordered_set<std::int64_t> result;
     if (vocabulary <= 0)
         return result;
-    const auto root = nlohmann::json::parse(config.begin(), config.end(), nullptr, false);
+    const auto root = tyloi::Metadata::try_parse(config);
     if (!root.is_object())
         return result;
     const auto* text = &root;
     if (root.contains("text_config") && root["text_config"].is_object())
         text = &root["text_config"];
     auto found = text->find("eos_token_id");
-    if (found == text->end() || found->is_null()) {
+    if (!found || found->is_null()) {
         text = &root;
         found = text->find("eos_token_id");
     }
-    if (found == text->end())
+    if (!found)
         return result;
     const auto add = [&](const auto& value) {
         if (!value.is_number_integer())
@@ -31,7 +31,7 @@ std::unordered_set<std::int64_t> stop_token_ids(std::string_view config, std::in
             result.insert(id);
     };
     if (found->is_array())
-        for (const auto& value : *found)
+        for (const auto& value : found->elements())
             add(value);
     else
         add(*found);

@@ -1,5 +1,5 @@
 #include "engine/models/source/model_graph.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -8,7 +8,7 @@
 
 namespace {
 
-using nlohmann::json;
+using json = tyloi::Metadata;
 
 void require(bool value, const char* message) {
     if (!value)
@@ -24,12 +24,12 @@ struct Plan {
 };
 
 json describe(const Plan& plan) {
-    json roots = json::array({"model"});
-    json components = json::array({
+    json::Array roots{"model"};
+    json::Array components{
         {{"kind", "text"}, {"tensor_root", "model"}, {"implementation", plan.backbone}, {"policy", "decoder"}},
-    });
+    };
     json topology = {{"text_layers", 4}};
-    json capabilities = json::array({"text"});
+    json::Array capabilities{"text"};
     if (!plan.vision.empty()) {
         roots.push_back("vision");
         components.push_back({
@@ -120,25 +120,25 @@ void check_constraints() {
     const auto valid = describe({"qwen3_5", "grid_vit", tyloi::kGridVisionInputContract,
                                  tyloi::kGridMropePositionPolicy, "next_token_prediction"});
     auto invalid = valid;
-    invalid["graph"]["components"][0]["implementation"] = "qwen4_exp";
+    invalid["graph"]["components"].elements()[0]["implementation"] = "qwen4_exp";
     reject(invalid, "backbone and text component disagreed");
     invalid = valid;
-    invalid["canonical_naming"]["component_roots"].push_back("unreferenced");
+    invalid["canonical_naming"]["component_roots"].elements().push_back("unreferenced");
     reject(invalid, "unused tensor root was accepted");
     invalid = valid;
-    invalid["graph"]["components"][1]["tensor_root"] = "foreign";
+    invalid["graph"]["components"].elements()[1]["tensor_root"] = "foreign";
     reject(invalid, "undeclared tensor root was accepted");
     invalid = valid;
-    invalid["graph"]["components"][1]["position_policy"] = "Other Position";
+    invalid["graph"]["components"].elements()[1]["position_policy"] = "Other Position";
     reject(invalid, "invalid position identity was accepted");
     invalid = valid;
-    invalid["graph"]["components"][2]["options"]["history"] = 12;
+    invalid["graph"]["components"].elements()[2]["options"]["history"] = 12;
     reject(invalid, "non-textual predictor option was accepted");
     invalid = valid;
     invalid["topology"]["predictor_layers"] = 0;
     reject(invalid, "predictor with missing topology was accepted");
     invalid = valid;
-    invalid["capabilities"].push_back("vision");
+    invalid["capabilities"].elements().push_back("vision");
     reject(invalid, "duplicate capability was accepted");
 }
 

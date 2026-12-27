@@ -6,7 +6,7 @@
 #include "tests/packed_tq_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 
 #include <cmath>
 #include <algorithm>

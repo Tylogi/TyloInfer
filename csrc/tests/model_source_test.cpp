@@ -248,6 +248,54 @@ void write_hf(const std::filesystem::path& root) {
     stream.write(experts.data(), experts.size());
 }
 
+void test_compressed_tensors(const std::filesystem::path& root) {
+    std::filesystem::create_directories(root);
+    const auto write = [&](std::string_view header, std::string_view format, std::string_view groups) {
+        std::ofstream(root / "config.json")
+            << R"({"model_type":"qwen3_5","quantization_config":{"quant_method":"compressed-tensors","format":")"
+            << format << R"(","config_groups":)" << groups << "}}";
+        std::ofstream stream(root / "model.safetensors", std::ios::binary);
+        write_scalar<std::uint64_t>(stream, header.size());
+        stream << header;
+        if (format == "pack-quantized") {
+            write_scalar<std::int64_t>(stream, 1);
+            write_scalar<std::int64_t>(stream, 32);
+        }
+        stream << std::string(20, '\0');
+    };
+    write(R"({"proj.weight_shape":{"dtype":"I64","shape":[2],"data_offsets":[0,16]},
+              "proj.weight_packed":{"dtype":"I32","shape":[1,4],"data_offsets":[16,32]},
+              "proj.weight_scale":{"dtype":"F32","shape":[1,1],"data_offsets":[32,36]}})",
+          "pack-quantized", R"({"group_0":{"targets":["proj"],"weights":{
+              "type":"int","num_bits":4,"strategy":"group","group_size":32}}})");
+    {
+        const tyloi::models::HfSource source(root);
+        const auto* weight = source.find_tensor("proj.weight_packed");
+        require(weight && weight->dtype == "GGUF_Q4_1" && weight->nbytes == 20, "packed INT4 group not applied");
+    }
+    const std::string group = R"({"targets":["Linear"],"weights":{
+        "type":"float","num_bits":8,"strategy":"channel","symmetric":true}})";
+    const auto write_fp8 = [&](std::string_view groups) {
+        write(R"({"proj.weight":{"dtype":"F8_E4M3","shape":[1,16],"data_offsets":[0,16]},
+                  "proj.weight_scale":{"dtype":"F32","shape":[1],"data_offsets":[16,20]}})",
+              "float-quantized", groups);
+    };
+    for (const auto& groups : {R"({"group_0":{"targets":["ignored"]},"group_1":)" + group + "}", "[" + group + "]"}) {
+        write_fp8(groups);
+        const tyloi::models::HfSource source(root);
+        const auto* weight = source.find_tensor("proj.weight");
+        require(weight && weight->dtype == "FP8-E4M3-CHANNEL" && weight->nbytes == 44, "FP8 group not applied");
+    }
+    write_fp8(R"({"group_0":)" + group + R"(,"group_1":)" + group + "}");
+    try {
+        (void)tyloi::models::HfSource(root);
+        throw std::runtime_error("ambiguous FP8 groups accepted");
+    } catch (const std::invalid_argument& error) {
+        require(std::string_view(error.what()) == "FP8 weight matches multiple quantization groups",
+                "unexpected FP8 validation error");
+    }
+}
+
 void write_hf_mxfp8(const std::filesystem::path& root) {
     std::filesystem::create_directories(root);
     std::ofstream(root / "config.json") << R"({"model_type":"qwen3_5"})";
@@ -463,6 +511,7 @@ int main() {
         test_tq_reserved_descriptor_bits();
         test_tq_archive_and_retired_formats(root);
         test_legacy_hf_config(root);
+        test_compressed_tensors(root / "compressed-tensors");
         const auto mfq_path = root / "model.mfq";
         const auto legacy_mfq_path = root / "legacy-model.mfq";
         const auto legacy_gguf_path = root / "legacy-gguf-model.mfq";

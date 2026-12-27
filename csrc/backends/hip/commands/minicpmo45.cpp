@@ -6,7 +6,7 @@
 #include "cli.h"
 #include "hip_runtime_config.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -307,7 +307,7 @@ int run_minicpmo45_eval_batch(CudaExecutionContext& execution, const std::string
     while (std::getline(std::cin, line)) {
         if (line.empty())
             continue;
-        auto request = nlohmann::json::parse(line, nullptr, false);
+        auto request = tyloi::Metadata::try_parse(line);
         if (!request.is_object()) {
             throw std::runtime_error("MiniCPM-o eval request must be a JSON object");
         }
@@ -490,7 +490,7 @@ int run_minicpmo45_eval_batch(CudaExecutionContext& execution, const std::string
             }
         }
 
-        nlohmann::json results = nlohmann::json::array();
+        tyloi::Metadata::Array results;
         for (int64_t question = 0; question < question_count; ++question) {
             const auto current_prefix = question_prefix(question);
             auto input_ids = question == 0 ? first_ids
@@ -707,7 +707,7 @@ int run_minicpmo45_eval_batch(CudaExecutionContext& execution, const std::string
         }
         TYLOINFER_CUDA_CHECK(hipDeviceSynchronize());
         const auto stats = mfq_hip_memory_stats(mfq_current_cuda_device());
-        nlohmann::json response = {
+        tyloi::Metadata response = {
             {"request_id", request_id},
             {"status", "ok"},
             {"frame_count", image_embeddings.defined() ? image_embeddings.size(0) : 0},
@@ -722,7 +722,7 @@ int run_minicpmo45_eval_batch(CudaExecutionContext& execution, const std::string
             {"reserved_bytes", stats.reserved_bytes},
             {"peak_allocated_bytes", stats.peak_allocated_bytes},
             {"peak_reserved_bytes", stats.peak_reserved_bytes},
-            {"questions", results},
+            {"questions", std::move(results)},
         };
         std::cout << "minicpmo45_eval_result=" << response.dump() << std::endl;
     }

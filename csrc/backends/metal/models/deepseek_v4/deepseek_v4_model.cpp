@@ -2,7 +2,7 @@
 
 #include "engine/weights/encoding/quant/nint_blob.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cctype>
@@ -17,28 +17,28 @@
 namespace tyloi::metal {
 namespace {
 
-using json = nlohmann::json;
+using json = tyloi::Metadata;
 
 json parse_json(std::string_view payload, const char* description) {
     try {
-        auto result = json::parse(payload.begin(), payload.end());
+        auto result = json::parse(payload);
         if (!result.is_object()) {
             throw std::runtime_error(std::string(description) + " must be a JSON object");
         }
         return result;
-    } catch (const json::exception& error) {
+    } catch (const std::exception& error) {
         throw std::runtime_error(std::string("invalid ") + description + ": " + error.what());
     }
 }
 
 json config_object(const json& root) {
-    json value = root;
+    const auto& value = root;
     const auto text_config = value.find("text_config");
-    if (text_config != value.end() && !value.contains("n_layers") && !value.contains("num_hidden_layers")) {
+    if (text_config != nullptr && !value.contains("n_layers") && !value.contains("num_hidden_layers")) {
         if (!text_config->is_object()) {
             throw std::runtime_error("DeepSeek-V4 text_config must be an object");
         }
-        value = *text_config;
+        return *text_config;
     }
     return value;
 }
@@ -58,7 +58,7 @@ std::int64_t required_integer(const json& object, std::initializer_list<const ch
     std::optional<std::int64_t> result;
     for (const auto* key : keys) {
         const auto found = object.find(key);
-        if (found == object.end() || found->is_null()) {
+        if (found == nullptr || found->is_null()) {
             continue;
         }
         if (!found->is_number_integer()) {
@@ -80,7 +80,7 @@ std::int64_t optional_integer(const json& object, std::initializer_list<const ch
     std::optional<std::int64_t> result;
     for (const auto* key : keys) {
         const auto found = object.find(key);
-        if (found == object.end() || found->is_null()) {
+        if (found == nullptr || found->is_null()) {
             continue;
         }
         if (!found->is_number_integer()) {
@@ -99,7 +99,7 @@ double optional_number(const json& object, std::initializer_list<const char*> ke
     std::optional<double> result;
     for (const auto* key : keys) {
         const auto found = object.find(key);
-        if (found == object.end() || found->is_null()) {
+        if (found == nullptr || found->is_null()) {
             continue;
         }
         if (!found->is_number()) {
@@ -118,7 +118,7 @@ bool optional_boolean(const json& object, std::initializer_list<const char*> key
     std::optional<bool> result;
     for (const auto* key : keys) {
         const auto found = object.find(key);
-        if (found == object.end() || found->is_null()) {
+        if (found == nullptr || found->is_null()) {
             continue;
         }
         if (!found->is_boolean()) {
@@ -138,7 +138,7 @@ std::string optional_string(const json& object, std::initializer_list<const char
     std::optional<std::string> result;
     for (const auto* key : keys) {
         const auto found = object.find(key);
-        if (found == object.end() || found->is_null()) {
+        if (found == nullptr || found->is_null()) {
             continue;
         }
         if (!found->is_string()) {
@@ -155,15 +155,15 @@ std::string optional_string(const json& object, std::initializer_list<const char
 
 std::vector<std::int64_t> integer_array(const json& object, const char* key) {
     const auto found = object.find(key);
-    if (found == object.end() || found->is_null()) {
+    if (found == nullptr || found->is_null()) {
         return {};
     }
     if (!found->is_array()) {
         throw std::runtime_error(std::string("DeepSeek-V4 config ") + key + " must be an array");
     }
     std::vector<std::int64_t> result;
-    result.reserve(found->size());
-    for (const auto& item : *found) {
+    result.reserve(found->elements().size());
+    for (const auto& item : found->elements()) {
         if (!item.is_number_integer()) {
             throw std::runtime_error(std::string("DeepSeek-V4 config ") + key + " entries must be integers");
         }
@@ -174,7 +174,7 @@ std::vector<std::int64_t> integer_array(const json& object, const char* key) {
 
 std::vector<std::int64_t> eos_tokens(const json& object) {
     const auto found = object.find("eos_token_id");
-    if (found == object.end() || found->is_null()) {
+    if (found == nullptr || found->is_null()) {
         return {};
     }
     if (found->is_number_integer()) {
@@ -184,8 +184,8 @@ std::vector<std::int64_t> eos_tokens(const json& object) {
         throw std::runtime_error("DeepSeek-V4 eos_token_id must be an integer or array");
     }
     std::vector<std::int64_t> result;
-    result.reserve(found->size());
-    for (const auto& item : *found) {
+    result.reserve(found->elements().size());
+    for (const auto& item : found->elements()) {
         if (!item.is_number_integer()) {
             throw std::runtime_error("DeepSeek-V4 eos_token_id entries must be integers");
         }
@@ -197,13 +197,13 @@ std::vector<std::int64_t> eos_tokens(const json& object) {
 DeepseekV4RopeScaling rope_scaling(const json& object) {
     DeepseekV4RopeScaling result;
     const auto found = object.find("rope_scaling");
-    if (found == object.end() || found->is_null()) {
+    if (found == nullptr || found->is_null()) {
         return result;
     }
     if (!found->is_object()) {
         throw std::runtime_error("DeepSeek-V4 rope_scaling must be an object");
     }
-    result.enabled = !found->empty();
+    result.enabled = !found->fields().empty();
     result.type = optional_string(*found, {"rope_type", "type"});
     result.factor = optional_number(*found, {"factor"}, 1.0);
     result.beta_fast = optional_number(*found, {"beta_fast"}, 32.0);

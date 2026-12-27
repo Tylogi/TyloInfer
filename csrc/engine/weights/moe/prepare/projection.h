@@ -3,7 +3,7 @@
 #include "engine/backends/cpu/native/host_copy.h"
 #include "engine/weights/moe/host/cache.h"
 #include "engine/weights/moe/host/dispatch_plan.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 #include "engine/weights/cache/routed_images.h"
 
 #include <cstddef>

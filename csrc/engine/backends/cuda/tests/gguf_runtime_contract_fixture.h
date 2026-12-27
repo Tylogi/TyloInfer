@@ -9,7 +9,7 @@
 #include "engine/weights/cache/routed_cache.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/source/row_residual.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 
 #include <array>
 #include <atomic>

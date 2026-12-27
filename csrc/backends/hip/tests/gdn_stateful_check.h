@@ -1,12 +1,12 @@
 #pragma once
 #include "mfq_hip_linear_attention_ops.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 namespace mfq::cuda::tests {
 inline std::unique_ptr<mfq::cuda::qwen4_exp::Gdn> gdn_window_model(const std::vector<Tensor>& a,
-                                                                   const nlohmann::json& p) {
+                                                                   const tyloi::Metadata& p) {
     using namespace mfq::cuda::qwen4_exp;
-    const int nk = p.at("key_heads"), nv = p.at("value_heads"), channels = (2 * nk + nv) * 128;
+    const int nk = p.at("key_heads").get<int>(), nv = p.at("value_heads").get<int>(), channels = (2 * nk + nv) * 128;
     std::vector<Tensor> projected = {a.at(0).narrow(2, 0, channels), a.at(1).narrow(2, 0, nv * 128),
                                      a.at(2).slice(2, 0, 2 * nv, 2), a.at(3).slice(2, 0, 2 * nv, 2)};
     const auto projection = [&](int index) -> Linear {
@@ -37,7 +37,7 @@ inline std::unique_ptr<mfq::cuda::qwen4_exp::Gdn> gdn_window_model(const std::ve
 }
 
 inline std::vector<Tensor> gdn_window_model_run(mfq::cuda::qwen4_exp::Gdn& block, CudaExecutionContext& execution,
-                                                const std::vector<Tensor>& a, const nlohmann::json& p) {
+                                                const std::vector<Tensor>& a, const tyloi::Metadata& p) {
     auto output = block.forward_graph(execution, a.at(0), p.value("confirmed", 1));
     const auto states = block.graph_state();
     auto final_conv = states.at(0)->clone(), final_state = states.at(1)->clone();
@@ -46,8 +46,8 @@ inline std::vector<Tensor> gdn_window_model_run(mfq::cuda::qwen4_exp::Gdn& block
     return {output, final_conv, final_state, states.at(0)->clone(), states.at(1)->clone()};
 }
 
-inline std::vector<Tensor> gdn_window(const std::vector<Tensor>& a, const nlohmann::json& p) {
-    const int nk = p.at("key_heads"), nv = p.at("value_heads"), tokens = a.at(0).size(1);
+inline std::vector<Tensor> gdn_window(const std::vector<Tensor>& a, const tyloi::Metadata& p) {
+    const int nk = p.at("key_heads").get<int>(), nv = p.at("value_heads").get<int>(), tokens = a.at(0).size(1);
     const int confirmed = p.value("confirmed", 1), channels = (2 * nk + nv) * 128;
     auto qkv = a.at(0).narrow(2, 0, channels), gate = a.at(1).narrow(2, 0, nv * 128);
     auto alpha = a.at(2), beta = a.at(3);
@@ -95,9 +95,10 @@ inline std::vector<Tensor> gdn_window(const std::vector<Tensor>& a, const nlohma
     return result;
 }
 
-inline std::vector<Tensor> gdn_stateful(const std::vector<Tensor>& a, const nlohmann::json& p,
+inline std::vector<Tensor> gdn_stateful(const std::vector<Tensor>& a, const tyloi::Metadata& p,
                                         const Tensor& addresses = {}) {
-    const int64_t nk = p.at("key_heads"), nv = p.at("value_heads"), width = p.at("width");
+    const int64_t nk = p.at("key_heads").get<int64_t>(), nv = p.at("value_heads").get<int64_t>(),
+                  width = p.at("width").get<int64_t>();
     const auto channels = (2 * nk + nv) * width;
     auto qkv = a.at(0).narrow(2, 0, channels), gate = a.at(1).narrow(2, 0, nv * width);
     auto alpha = a.at(2), beta = a.at(3);
@@ -133,7 +134,7 @@ inline std::vector<Tensor> gdn_stateful(const std::vector<Tensor>& a, const nloh
     return {result.at(0), result.at(1), result.at(2), snapshot_conv, a.at(12), a.at(4), a.at(5), a.at(10)};
 }
 
-inline Tensor gdn_state_addresses(const std::vector<Tensor>& a, const nlohmann::json& p) {
+inline Tensor gdn_state_addresses(const std::vector<Tensor>& a, const tyloi::Metadata& p) {
     const int64_t batch = a.at(0).size(0);
     auto permutation = p.at("permutation").get<std::vector<int64_t>>();
     TYLOINFER_RUNTIME_CHECK(int64_t(permutation.size()) == batch, "state permutation size differs");

@@ -559,32 +559,17 @@ class Host {
             companions.emplace_back(path_from_utf8(path.get<std::string>()));
         const auto source =
             open_model_source(path_from_utf8(params.at("path").get<std::string>()), std::move(companions));
-        auto result = inspect(*source, params.value("config", ""));
-        if (params.value("analysis", false))
-            analyze(*source, result);
-        auto& tensors = result.at("tensors");
-        result["tensor_count"] = tensors.size();
-        if (!params.value("include_tensors", false)) {
-            if (params.contains("limit")) {
-                auto offset = params.value("offset", size_t{});
-                auto limit = std::min(params.at("limit").get<size_t>(), size_t{1024});
-                auto page = json::object();
-                for (auto& [name, record] : tensors.items()) {
-                    if (offset) {
-                        --offset;
-                        continue;
-                    }
-                    if (page.size() == limit)
-                        break;
-                    page[name] = std::move(record);
-                }
-                tensors = std::move(page);
-            } else
-                result.erase("tensors");
+        InspectionOptions options;
+        options.analysis = params.value("analysis", false);
+        options.include_tensors = params.value("include_tensors", false);
+        if (!options.include_tensors && params.contains("limit")) {
+            options.offset = params.value("offset", size_t{});
+            options.limit = std::min(params.at("limit").get<size_t>(), size_t{1024});
         }
-        if (result.dump().size() > (16u << 20))
+        const auto result = inspect(*source, params.value("config", ""), options);
+        if (result.size() > (16u << 20))
             throw std::runtime_error("Model metadata exceeds 16 MiB");
-        return result;
+        return json::parse(result);
     }
     void dispatch(json frame, bool commands, std::string ordered, std::size_t bytes) {
         const auto id = frame.at("id").get<std::string>();
@@ -716,7 +701,7 @@ class Host {
     Host(std::string engine, const json& hello)
         : engine(std::move(engine)), control_fd(connect_channel(hello, "control")),
           inference_fd(connect_channel(hello, "inference")), control(control_fd, [this] { stop(); }),
-          inference(inference_fd, [this] { stop(); }), machine(hardware()), sampled(Clock::now()) {}
+          inference(inference_fd, [this] { stop(); }), machine(json::parse(hardware())), sampled(Clock::now()) {}
     [[noreturn]] void run() {
         for (int i = 0; i < 2; ++i)
             std::thread(&Host::prepare_models, this).detach();
@@ -759,7 +744,7 @@ class Host {
                 lock.unlock();
                 json next;
                 try {
-                    next = hardware();
+                    next = json::parse(hardware());
                 } catch (const std::exception&) {
                     lock.lock();
                     continue;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 #include "engine/weights/cache/routed_bank.h"
 #include "engine/weights/moe/image_provider.h"
 

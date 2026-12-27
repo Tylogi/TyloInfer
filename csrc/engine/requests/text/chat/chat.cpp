@@ -27,10 +27,12 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 using json = nlohmann::ordered_json;
+using generation_params = autoparser::generation_params<json>;
 
 static std::string format_time(const std::chrono::system_clock::time_point& now, const std::string& format) {
     auto time = std::chrono::system_clock::to_time_t(now);
@@ -124,38 +126,6 @@ const char* common_chat_role_to_string(common_chat_role role) {
     return "";
 }
 
-json common_chat_msg_delimiters::to_json() const {
-    json result = json::array();
-    for (const auto& d : delimiters) {
-        result.push_back({
-            {"role", common_chat_role_to_string(d.role)},
-            {"delimiter", d.delimiter},
-        });
-    }
-    return result;
-}
-
-common_chat_msg_delimiters common_chat_msg_delimiters_parse(const json& delimiters) {
-    common_chat_msg_delimiters result;
-
-    if (!delimiters.is_array()) {
-        return result;
-    }
-
-    result.delimiters.reserve(delimiters.size());
-    for (const auto& d : delimiters) {
-        if (!d.is_object()) {
-            continue;
-        }
-        result.delimiters.push_back({
-            common_chat_role_from_string(d.value("role", std::string())),
-            d.value("delimiter", std::string()),
-        });
-    }
-
-    return result;
-}
-
 void common_chat_msg_delimiters::tokenize(const mfq_text_vocab* vocab) {
     for (auto& d : delimiters) {
         d.tokens = common_tokenize(vocab, d.delimiter, false, true);
@@ -197,21 +167,22 @@ common_chat_msg_spans common_chat_msg_delimiters::split(const mfq_text_tokens& t
     return spans;
 }
 
-json common_chat_msg::to_json_oaicompat(bool concat_typed_text) const {
-    if (!content.empty() && !content_parts.empty()) {
+static json msg_to_json_oaicompat(const common_chat_msg& msg, bool concat_typed_text = false) {
+    const auto& self = msg;
+    if (!self.content.empty() && !self.content_parts.empty()) {
         throw std::runtime_error("Cannot specify both content and content_parts");
     }
     json jmsg{
-        {"role", role},
+        {"role", self.role},
     };
-    if (!content.empty()) {
-        jmsg["content"] = content;
-    } else if (!content_parts.empty()) {
-        if (concat_typed_text || contains_media()) {
+    if (!self.content.empty()) {
+        jmsg["content"] = self.content;
+    } else if (!self.content_parts.empty()) {
+        if (concat_typed_text || self.contains_media()) {
             std::string text;
             bool last_was_media_marker = false;
             // join parts with newline, do not add newline before or after media markers
-            for (const auto& part : content_parts) {
+            for (const auto& part : self.content_parts) {
                 bool add_new_line = true;
                 if (part.type == "text") {
                     add_new_line = !last_was_media_marker && !text.empty();
@@ -233,7 +204,7 @@ json common_chat_msg::to_json_oaicompat(bool concat_typed_text) const {
             jmsg["content"] = text;
         } else {
             auto& parts = jmsg["content"] = json::array();
-            for (const auto& part : content_parts) {
+            for (const auto& part : self.content_parts) {
                 parts.push_back({
                     {"type", part.type},
                     {"text", part.text},
@@ -243,19 +214,19 @@ json common_chat_msg::to_json_oaicompat(bool concat_typed_text) const {
     } else {
         jmsg["content"] = "";
     }
-    if (!reasoning_content.empty()) {
-        jmsg["reasoning_content"] = reasoning_content;
+    if (!self.reasoning_content.empty()) {
+        jmsg["reasoning_content"] = self.reasoning_content;
     }
-    if (!tool_name.empty()) {
-        jmsg["name"] = tool_name;
+    if (!self.tool_name.empty()) {
+        jmsg["name"] = self.tool_name;
     }
-    if (!tool_call_id.empty()) {
-        jmsg["tool_call_id"] = tool_call_id;
+    if (!self.tool_call_id.empty()) {
+        jmsg["tool_call_id"] = self.tool_call_id;
     }
-    if (!tool_calls.empty()) {
+    if (!self.tool_calls.empty()) {
         jmsg["tool_calls"] = json::array();
         auto& jtool_calls = jmsg["tool_calls"];
-        for (const auto& tool_call : tool_calls) {
+        for (const auto& tool_call : self.tool_calls) {
             json tc{
                 {"type", "function"},
                 {"function",
@@ -274,7 +245,7 @@ json common_chat_msg::to_json_oaicompat(bool concat_typed_text) const {
             jtool_calls.push_back(tc);
         }
     }
-    for (const auto& [key, value] : extra_fields) {
+    for (const auto& [key, value] : self.extra_fields) {
         jmsg[key] = json::parse(value);
     }
 
@@ -387,10 +358,10 @@ static json render_message_to_json(const std::vector<common_chat_msg>& msgs, con
     json messages = json::array();
     for (const auto& msg : msgs) {
         if (only_string_accepted) {
-            json jmsg = msg.to_json_oaicompat(/* concat_typed_text= */ true);
+            json jmsg = msg_to_json_oaicompat(msg, /* concat_typed_text= */ true);
             messages.push_back(jmsg);
         } else if (only_typed_accepted) {
-            json jmsg = msg.to_json_oaicompat(/* concat_typed_text= */ false);
+            json jmsg = msg_to_json_oaicompat(msg, /* concat_typed_text= */ false);
             if (jmsg.at("content").is_string()) {
                 jmsg["content"] = json::array({json{
                     {"type", "text"},
@@ -399,22 +370,22 @@ static json render_message_to_json(const std::vector<common_chat_msg>& msgs, con
             }
             messages.push_back(jmsg);
         } else {
-            json jmsg = msg.to_json_oaicompat(/* concat_typed_text= */ false);
+            json jmsg = msg_to_json_oaicompat(msg, /* concat_typed_text= */ false);
             messages.push_back(jmsg);
         }
     }
     return messages;
 }
 
-// DEPRECATED: only used in tests
-json common_chat_msgs_to_json_oaicompat(const std::vector<common_chat_msg>& msgs, bool concat_typed_text) {
+static json common_chat_msgs_to_json_oaicompat(const std::vector<common_chat_msg>& msgs,
+                                               bool concat_typed_text = false) {
     jinja::caps c;
     c.supports_string_content = true;
     c.supports_typed_content = !concat_typed_text;
     return render_message_to_json(msgs, c);
 }
 
-json common_chat_tools_to_json_oaicompat(const std::vector<common_chat_tool>& tools) {
+static json common_chat_tools_to_json_oaicompat(const std::vector<common_chat_tool>& tools) {
     if (tools.empty()) {
         return json();
     }
@@ -714,7 +685,7 @@ static void foreach_parameter(const json& function,
 }
 
 static std::string
-common_chat_template_direct_apply_impl(const common_chat_template& tmpl, const autoparser::generation_params& inputs,
+common_chat_template_direct_apply_impl(const common_chat_template& tmpl, const generation_params& inputs,
                                        const std::optional<json>& messages_override = std::nullopt,
                                        const std::optional<json>& tools_override = std::nullopt,
                                        const std::optional<json>& additional_context = std::nullopt) {
@@ -768,21 +739,24 @@ common_chat_template_direct_apply_impl(const common_chat_template& tmpl, const a
     return result;
 }
 
+template <class Value>
 std::string common_chat_template_direct_apply(const common_chat_template& tmpl,
-                                              const autoparser::generation_params& inputs) {
-    return common_chat_template_direct_apply_impl(tmpl, inputs, std::nullopt, std::nullopt, std::nullopt);
+                                              const autoparser::generation_params<Value>& inputs) {
+    if constexpr (std::is_same_v<Value, json>)
+        return common_chat_template_direct_apply_impl(tmpl, inputs, std::nullopt, std::nullopt, std::nullopt);
+    throw std::invalid_argument("unsupported chat template value type");
 }
 
 static std::string
 common_chat_template_generation_prompt_impl(const common_chat_template& tmpl,
-                                            const autoparser::generation_params& inputs,
+                                            const generation_params& inputs,
                                             const std::optional<json>& messages_override = std::nullopt,
                                             const std::optional<json>& tools_override = std::nullopt,
                                             const std::optional<json>& additional_context = std::nullopt) {
 
     auto adjusted_messages = messages_override ? *messages_override : inputs.messages;
 
-    autoparser::generation_params params = inputs;
+    generation_params params = inputs;
     params.add_generation_prompt = false;
     params.continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
     std::string no_gen_prompt =
@@ -799,13 +773,16 @@ common_chat_template_generation_prompt_impl(const common_chat_template& tmpl,
     return gen_prompt.substr(prefix_len);
 }
 
+template <class Value>
 std::string common_chat_template_generation_prompt(const common_chat_template& tmpl,
-                                                   const autoparser::generation_params& inputs) {
-    return common_chat_template_generation_prompt_impl(tmpl, inputs, std::nullopt, std::nullopt, std::nullopt);
+                                                   const autoparser::generation_params<Value>& inputs) {
+    if constexpr (std::is_same_v<Value, json>)
+        return common_chat_template_generation_prompt_impl(tmpl, inputs, std::nullopt, std::nullopt, std::nullopt);
+    throw std::invalid_argument("unsupported chat template value type");
 }
 
 static common_chat_params common_chat_params_init_ministral_3(const common_chat_template& tmpl,
-                                                              const autoparser::generation_params& inputs) {
+                                                              const generation_params& inputs) {
     common_chat_params data;
 
     // Build up messages to follow the format:
@@ -941,7 +918,7 @@ static common_chat_params common_chat_params_init_ministral_3(const common_chat_
 }
 
 static common_chat_params common_chat_params_init_gpt_oss(const common_chat_template& tmpl,
-                                                          const autoparser::generation_params& inputs) {
+                                                          const generation_params& inputs) {
     common_chat_params data;
 
     // Copy reasoning to the "thinking" field as expected by the gpt-oss template
@@ -1107,7 +1084,7 @@ static common_chat_params common_chat_params_init_gpt_oss(const common_chat_temp
 }
 
 static common_chat_params common_chat_params_init_gemma4(const common_chat_template& tmpl,
-                                                         const autoparser::generation_params& inputs) {
+                                                         const generation_params& inputs) {
     common_chat_params data;
 
     data.prompt = common_chat_template_direct_apply_impl(tmpl, inputs);
@@ -1266,7 +1243,7 @@ static common_chat_params common_chat_params_init_gemma4(const common_chat_templ
 
 // Functionary v3.2 - uses recipient-based format: >>>recipient\n{content}
 static common_chat_params common_chat_params_init_functionary_v3_2(const common_chat_template& tmpl,
-                                                                   const autoparser::generation_params& inputs) {
+                                                                   const generation_params& inputs) {
     common_chat_params data;
 
     data.prompt = common_chat_template_direct_apply_impl(tmpl, inputs);
@@ -1363,7 +1340,7 @@ static common_chat_params common_chat_params_init_functionary_v3_2(const common_
 // Kimi K2 Thinking - uses unique tool call ID format: functions.<name>:<index>
 // The ID contains both the function name and an incrementing counter
 static common_chat_params common_chat_params_init_kimi_k2(const common_chat_template& tmpl,
-                                                          const autoparser::generation_params& inputs) {
+                                                          const generation_params& inputs) {
     common_chat_params data;
 
     data.prompt = common_chat_template_direct_apply_impl(tmpl, inputs);
@@ -1496,7 +1473,7 @@ static common_chat_params common_chat_params_init_kimi_k2(const common_chat_temp
 // Always wrapped in <|tool_call_start|>[name(args)]<|tool_call_end|> with optional <think> reasoning.
 // tool_list_tokens preserves LFM2 system tool-list markers.
 static common_chat_params common_chat_params_init_lfm2(const common_chat_template& tmpl,
-                                                       const autoparser::generation_params& inputs,
+                                                       const generation_params& inputs,
                                                        bool tool_list_tokens) {
     common_chat_params data;
 
@@ -1601,7 +1578,7 @@ static common_chat_params common_chat_params_init_lfm2(const common_chat_templat
 }
 
 static common_chat_params common_chat_params_init_gigachat_v3(const common_chat_template& tmpl,
-                                                              const autoparser::generation_params& inputs) {
+                                                              const generation_params& inputs) {
 
     common_chat_params data;
 
@@ -1680,7 +1657,7 @@ static common_chat_params common_chat_params_init_gigachat_v3(const common_chat_
 }
 
 static common_chat_params common_chat_params_init_deepseek_v3_2(const common_chat_template& tmpl,
-                                                                const autoparser::generation_params& inputs) {
+                                                                const generation_params& inputs) {
     common_chat_params data;
 
     data.prompt = common_chat_template_direct_apply_impl(tmpl, inputs);
@@ -1922,7 +1899,7 @@ static common_chat_params common_chat_params_init_deepseek_v3_2(const common_cha
 // and the reasoning rule consumes the <|START_THINKING|> ... <|END_THINKING|> markers itself,
 // regardless of whether they came from the generation prompt or the generated text.
 static common_chat_params common_chat_params_init_cohere2moe(const common_chat_template& tmpl,
-                                                             const autoparser::generation_params& inputs) {
+                                                             const generation_params& inputs) {
     common_chat_params data;
 
     const std::string TURN_START = "<|START_OF_TURN_TOKEN|>";
@@ -2041,7 +2018,7 @@ static common_chat_params common_chat_params_init_cohere2moe(const common_chat_t
 }
 
 static common_chat_params common_chat_params_init_inkling2(const common_chat_template& tmpl,
-                                                           const autoparser::generation_params& inputs) {
+                                                           const generation_params& inputs) {
     const std::string model = "<|message_model|>";
     const std::string thinking = "<|content_thinking|>";
     const std::string text = "<|content_text|>";
@@ -2327,7 +2304,7 @@ static void func_args_not_string(json& messages) {
 // - Reasoning: <think>{reasoning}</think> (optional)
 // - Tool calls: <function name="foo"><param name="bar">value</param></function>
 static common_chat_params common_chat_params_init_minicpm5(const common_chat_template& tmpl,
-                                                           const autoparser::generation_params& inputs) {
+                                                           const generation_params& inputs) {
     common_chat_params data;
 
     data.prompt = common_chat_template_direct_apply_impl(tmpl, inputs);
@@ -2475,9 +2452,12 @@ static json common_chat_extra_context() {
     return ctx;
 }
 
-std::optional<common_chat_params> common_chat_try_specialized_template(const common_chat_template& tmpl,
-                                                                       const std::string& src,
-                                                                       autoparser::generation_params& params) {
+template <class Value>
+std::optional<common_chat_params> common_chat_try_specialized_template(
+    const common_chat_template& tmpl, const std::string& src, autoparser::generation_params<Value>& params) {
+    if constexpr (!std::is_same_v<Value, json>) {
+        throw std::invalid_argument("unsupported chat template value type");
+    }
     if (src.find("<|content_invoke_tool_json|>") != std::string::npos &&
         src.find("<|content_model_end_sampling|>") != std::string::npos && params.json_schema.empty() &&
         !params.has_continuation()) {
@@ -2622,7 +2602,7 @@ static std::optional<std::vector<common_chat_msg>> single_system_fallback(const 
     const auto join_content = [](const std::vector<const common_chat_msg*>& items) {
         std::string result;
         for (const auto* item : items) {
-            const auto rendered = item->to_json_oaicompat(true);
+            const auto rendered = msg_to_json_oaicompat(*item, true);
             const std::string content = rendered.at("content").get<std::string>();
             if (content.empty())
                 continue;
@@ -2664,7 +2644,7 @@ static std::optional<std::vector<common_chat_msg>> single_system_fallback(const 
 
 static common_chat_params common_chat_templates_apply_jinja(const struct common_chat_templates* tmpls,
                                                             const struct common_chat_templates_inputs& inputs) {
-    autoparser::generation_params params;
+    generation_params params;
     params.tools = common_chat_tools_to_json_oaicompat(inputs.tools);
     const bool has_message_scoped_tools =
         std::any_of(inputs.messages.begin(), inputs.messages.end(), [](const common_chat_msg& msg) {
@@ -2966,3 +2946,10 @@ std::map<std::string, bool> common_chat_templates_get_caps(const common_chat_tem
     }
     return chat_templates->template_default->caps.to_map();
 }
+
+template std::string common_chat_template_direct_apply<json>(
+    const common_chat_template&, const autoparser::generation_params<json>&);
+template std::string common_chat_template_generation_prompt<json>(
+    const common_chat_template&, const autoparser::generation_params<json>&);
+template std::optional<common_chat_params> common_chat_try_specialized_template<json>(
+    const common_chat_template&, const std::string&, autoparser::generation_params<json>&);

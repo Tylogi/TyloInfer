@@ -5,7 +5,7 @@
 
 #include "stream.h"
 #include "graph_pool_retirement.h"
-#include "engine/tensor/tensor.h"
+#include "engine/tensor/types.h"
 
 #include <cstddef>
 #include <atomic>

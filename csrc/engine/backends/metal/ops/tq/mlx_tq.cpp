@@ -13,7 +13,6 @@
 #include "engine/weights/encoding/tq/rows.h"
 
 #include <mlx/allocator.h>
-#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstring>

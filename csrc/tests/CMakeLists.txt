@@ -45,8 +45,16 @@ target_include_directories(tyloinfer-cuda-tensor-view-test PRIVATE
     ${PROJECT_SOURCE_DIR}
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor
 )
+target_link_libraries(tyloinfer-cuda-tensor-view-test PRIVATE mfq-tensor)
 target_compile_features(tyloinfer-cuda-tensor-view-test PRIVATE cxx_std_20)
 add_test(NAME tyloinfer-cuda-tensor-view-test COMMAND tyloinfer-cuda-tensor-view-test)
+
+add_executable(tyloinfer-tensor-contract-test
+    ${PROJECT_SOURCE_DIR}/engine/tensor/tensor_contract_test.cpp
+)
+tyloinfer_link_engine_test(tyloinfer-tensor-contract-test)
+target_compile_features(tyloinfer-tensor-contract-test PRIVATE cxx_std_20)
+add_test(NAME tyloinfer-tensor-contract-test COMMAND tyloinfer-tensor-contract-test)
 
 add_executable(tyloinfer-native-tensor-test
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/tests/mfq_native_tensor_test.cpp
@@ -90,6 +98,8 @@ function(tyloinfer_add_core_test target source)
     add_test(NAME ${target} COMMAND ${target})
 endfunction()
 
+tyloinfer_add_core_test(tyloinfer-metadata-test metadata_test.cpp)
+target_link_libraries(tyloinfer-metadata-test PRIVATE mfq-formats)
 tyloinfer_add_core_test(tyloinfer-tq-rows-test tq_rows_test.cpp)
 tyloinfer_add_core_test(tyloinfer-engine-memory-metrics-test engine_memory_metrics_test.cpp)
 tyloinfer_add_core_test(tyloinfer-packed-tq-cpu-test packed_tq_cpu_test.cpp)

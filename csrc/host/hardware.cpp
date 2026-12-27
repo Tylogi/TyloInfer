@@ -264,8 +264,8 @@ json sample_devices() { return json::array(); }
 
 } // namespace
 
-// Shape follows app/shared/inference/hardware.ts; unknown values are null.
-json hardware() {
+// Shape follows app/inference/hardware.ts; unknown values are null.
+std::string hardware() {
     const auto& cpu = sample_cpu();
     auto devices = sample_devices();
     std::string architecture = "unknown";
@@ -277,7 +277,7 @@ json hardware() {
     } else if (!cpu.name.is_null() && is_unified_cpu(cpu.name.get<std::string>())) {
         architecture = "unified";
     }
-    return {
+    return json{
 #if TYLOINFER_CLI_CUDA
         {"backend", "cuda"},
         {"cudaWorkspace",
@@ -293,7 +293,8 @@ json hardware() {
         {"cpuCores", cpu.cores},
         {"memoryArchitecture", architecture},
         {"host", sample_host_memory()},
-        {"devices", devices}};
+        {"devices", devices}}
+        .dump();
 }
 
 } // namespace tyloi::host

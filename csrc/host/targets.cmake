@@ -6,10 +6,10 @@ set(TYLOI_HOST_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/requests/media/images.cpp
     ${PROJECT_SOURCE_DIR}/engine/requests/media/minicpm.cpp
     ${PROJECT_SOURCE_DIR}/engine/requests/media/mel.cpp
-    ${PROJECT_SOURCE_DIR}/host/analysis.cpp
     ${PROJECT_SOURCE_DIR}/host/child.cpp
     ${PROJECT_SOURCE_DIR}/host/hardware.cpp)
 set(TYLOI_COMMAND_SOURCES
+    ${PROJECT_SOURCE_DIR}/host/analysis.cpp
     ${PROJECT_SOURCE_DIR}/commands/runtime.cpp
     ${PROJECT_SOURCE_DIR}/commands/cli.cpp)
 

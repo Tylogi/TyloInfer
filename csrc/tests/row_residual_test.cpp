@@ -4,6 +4,7 @@
 #include "row_residual_fixture.h"
 #include <nlohmann/json.hpp>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 
 namespace {

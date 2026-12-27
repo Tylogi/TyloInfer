@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/models/source/model.h"
-#include "engine/tensor/tensor.h"
+#include "engine/tensor/types.h"
 #include "engine/requests/decision.h"
 
 #include <array>

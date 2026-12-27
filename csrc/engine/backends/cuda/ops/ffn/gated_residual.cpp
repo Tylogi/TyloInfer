@@ -10,7 +10,7 @@
 #include "engine/backends/cuda/ops/gguf/residual.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/norm/rms.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 #include "engine/weights/encoding/fp8/tensor.h"
 #include "engine/backends/cuda/kernels/attention/selected.h"
 #include "engine/backends/cuda/native/profile.h"

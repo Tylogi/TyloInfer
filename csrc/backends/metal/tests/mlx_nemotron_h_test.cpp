@@ -8,8 +8,7 @@
 #include "grid_vision.h"
 #include "mfq_container.h"
 #include "nemotron_h_model.h"
-
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cmath>
@@ -35,12 +34,12 @@ void require(bool condition, const std::string& message) {
         throw std::runtime_error(message);
 }
 
-nlohmann::json json_tensor(const array& value) {
+tyloi::Metadata json_tensor(const array& value) {
     auto host = mlx::core::contiguous(mlx::core::astype(value, mlx::core::float32));
     host.eval();
     const auto* data = host.data<float>();
-    return nlohmann::json{
-        {"shape", host.shape()},
+    return tyloi::Metadata{
+        {"shape", std::vector<int>(host.shape().begin(), host.shape().end())},
         {"data", std::vector<float>(data, data + host.size())},
     };
 }
@@ -77,7 +76,7 @@ int run_text_check(MlxNemotronHCausalLm& model) {
     require(model.config().vocab_size >= 8 && model.config().max_position_embeddings >= 16,
             "Nemotron-H diagnostic requires vocab>=8 and context>=16");
     const auto ids = prompt_ids({1, 2, 3, 4, 5, 6, 7});
-    nlohmann::json result;
+    tyloi::Metadata result;
     model.reset_cache(1);
     auto full = model.forward_embeddings_with_hidden(model.embed_tokens(ids), true);
     result["full_hidden"] = json_tensor(full.second);
@@ -156,7 +155,7 @@ int run_mtp_check(MlxNemotronHCausalLm& model) {
     const int hidden = static_cast<int>(model.config().hidden_size);
     const auto previous = deterministic_hidden(7, hidden);
     const auto& embedding = model.embedding();
-    nlohmann::json result;
+    tyloi::Metadata result;
     result["architecture"] = "nemotron_h";
     result["previous"] = json_tensor(previous);
     result["ids"] = json_tensor(mlx::core::astype(ids, mlx::core::float32));
@@ -313,12 +312,13 @@ int run_vision_check(MlxNemotronHCausalLm& model) {
             "Nemotron-H vision prompt was not transformed");
     require(prepared.embeddings->shape(1) == static_cast<int>(token_ids.size()),
             "Nemotron-H vision prompt shape disagrees with the prompt length");
-    nlohmann::json result;
+    tyloi::Metadata result;
     result["architecture"] = "nemotron_h";
-    result["image_grids"] = nlohmann::json::array();
+    tyloi::Metadata::Array image_grids_json;
     for (const auto& [rows, columns] : image_grids) {
-        result["image_grids"].push_back({rows, columns});
+        image_grids_json.emplace_back(tyloi::Metadata::Array{rows, columns});
     }
+    result["image_grids"] = std::move(image_grids_json);
     result["patch_width"] = config.patch_width();
     result["hidden_size"] = config.hidden_size;
     result["downsample_factor"] = config.downsample_factor;

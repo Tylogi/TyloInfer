@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/ops/projection/quant.h"
+#include "engine/tensor/indexing.h"
 #include "tensor.h"
 #include "engine/backends/cuda/kernels/projection/mx/grouped_gemm.h"
 #include "engine/backends/cuda/ops/projection/cpu_rows.h"

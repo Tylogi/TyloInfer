@@ -1,5 +1,6 @@
 #pragma once
 #include "env.h"
+#include "engine/tensor/indexing.h"
 
 #include "engine/weights/moe/residency/expert_cache.h"
 

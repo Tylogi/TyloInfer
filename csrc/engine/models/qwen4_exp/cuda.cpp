@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/executor/graph/batch_cache.h"
+#include "engine/tensor/indexing.h"
 #include "engine/backends/cuda/executor/graph/row_stage.h"
 #include "engine/models/replay_plan.h"
 #include "engine/models/session/snapshot.h"

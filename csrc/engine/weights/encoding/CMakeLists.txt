@@ -1,6 +1,11 @@
-add_library(mfq-formats INTERFACE)
-target_include_directories(mfq-formats INTERFACE
-    ${PROJECT_SOURCE_DIR})
+add_library(mfq-formats STATIC ../source/metadata.cpp ../source/metadata.h)
+target_include_directories(mfq-formats PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(mfq-formats PRIVATE mfq::json)
+target_compile_features(mfq-formats PUBLIC cxx_std_17)
+set_target_properties(mfq-formats PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(mfq-formats PRIVATE /EHsc)
+endif()
 
 add_library(mfq-quant-readers STATIC
     features.cpp
@@ -33,11 +38,12 @@ add_library(mfq-quant-readers STATIC
     # QSA codecs live in tensor/encoding; mutable KV policy is built by state.
     ${PROJECT_SOURCE_DIR}/engine/weights/encoding/readers/mirrored.cpp
     ${PROJECT_SOURCE_DIR}/engine/tensor/encoding/qsa/tq_cpu.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cpu/native/qsa_fitter.cpp
 )
 target_include_directories(mfq-quant-readers PRIVATE
     ${PROJECT_SOURCE_DIR})
 target_link_libraries(mfq-quant-readers PUBLIC mfq-formats mfq-io
-    PRIVATE mfq-host-parallel mfq-json mfq-ggml-internal-headers mfq-ggml)
+    PRIVATE mfq-host-parallel mfq-ggml-internal-headers mfq-ggml)
 target_compile_features(mfq-quant-readers PUBLIC cxx_std_17 PRIVATE cxx_std_20)
 set_target_properties(mfq-quant-readers PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)

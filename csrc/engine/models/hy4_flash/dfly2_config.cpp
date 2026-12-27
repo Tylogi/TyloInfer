@@ -1,6 +1,6 @@
 #include "dfly2_config.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_config.h"
 
@@ -26,7 +26,7 @@ void require_shape(const ModelSource& source, const std::string& name, const std
 } // namespace
 
 Dfly2Config Dfly2Config::from_sources(const ModelSource& target, const ModelSource& draft) {
-    using json = nlohmann::json;
+    using json = tyloi::Metadata;
     const auto target_config = json::parse(models::config_json(target));
     const auto draft_config = json::parse(models::config_json(draft));
     if (target_config.value("model_type", "") != "hy_v4_flash" || draft_config.value("model_type", "") != "hy_v4_flash")
@@ -52,14 +52,14 @@ Dfly2Config Dfly2Config::from_sources(const ModelSource& target, const ModelSour
     config.hidden_correction = draft_config.value("dfly_enable_hidden_correction", false);
     config.fusion = draft_config.value("dfly_mtp_fusion", std::string("none"));
     if (const auto window = draft_config.find("dfly_context_local_window");
-        window != draft_config.end() && !window->is_null())
+        window != nullptr && !window->is_null())
         config.recent_window = window->get<int64_t>();
     if (layer_count <= 0 || target_layers <= 0 || uint64_t(layer_count) != storage_layers.size() ||
         storage_layers.size() != index_layers.size() || !layer_types.is_array() ||
-        uint64_t(target_layers) != layer_types.size() || draft_text.at("num_hidden_layers") != target_layers ||
+        uint64_t(target_layers) != layer_types.elements().size() || draft_text.at("num_hidden_layers").get<int64_t>() != target_layers ||
         config.hidden_size <= 0 || config.hidden_size > std::numeric_limits<int64_t>::max() / 2 ||
-        draft_text.at("hidden_size") != config.hidden_size || draft_text.at("vocab_size") != vocab ||
-        config.target_top_k <= 0 || target_index.at("token_budget") != config.target_top_k ||
+        draft_text.at("hidden_size").get<int64_t>() != config.hidden_size || draft_text.at("vocab_size").get<int64_t>() != vocab ||
+        config.target_top_k <= 0 || target_index.at("token_budget").get<int64_t>() != config.target_top_k ||
         config.mask_token_id < 0 || config.mask_token_id >= vocab || config.recent_window < 0 || q_rank <= 0 ||
         kv_rank <= 0 || rope_dim <= 0 || rope_dim >= q_dim || v_dim <= 0 ||
         kv_rank > std::numeric_limits<int64_t>::max() - rope_dim ||
@@ -90,7 +90,7 @@ Dfly2Config Dfly2Config::from_sources(const ModelSource& target, const ModelSour
     for (std::size_t layer = 0; layer < storage_layers.size(); ++layer) {
         const auto kv_layer = storage_layers[layer], index_layer = index_layers[layer];
         const auto indexed = [&](int64_t id) {
-            return id >= 0 && id < target_layers && layer_types[id] == "index_pool_attention";
+            return id >= 0 && id < target_layers && layer_types.at(id).get<std::string>() == "index_pool_attention";
         };
         if (!indexed(kv_layer) || !indexed(index_layer) || !kv_seen.insert(kv_layer).second)
             throw std::runtime_error(

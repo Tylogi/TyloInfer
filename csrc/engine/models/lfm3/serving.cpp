@@ -1,6 +1,7 @@
 #include "engine/requests/token_type.h"
 #include "serving.h"
 #include "engine.h"
+#include "engine/weights/source/metadata.h"
 
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/executor/executor.h"
@@ -9,6 +10,8 @@
 #include "engine/requests/tokenizer.h"
 #include "engine/scheduler/request.h"
 #include "engine/weights/source/gguf.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -35,7 +38,7 @@ std::unique_ptr<engine::MfqTokenizer> hf_tokenizer(const json& definition, const
         pre[1].value("type", "") != std::string_view("ByteLevel") || pre[1].value("add_prefix_space", true) ||
         pre[1].value("use_regex", true))
         throw std::invalid_argument("unsupported d1 HF tokenizer");
-    const auto vocabulary = Config::parse(config).vocabulary;
+    const auto vocabulary = Config::from_json(config.dump()).vocabulary;
     if (vocabulary > (1 << 20))
         throw std::invalid_argument("invalid d1 vocabulary size");
     std::vector<std::string> tokens(vocabulary);
@@ -117,7 +120,7 @@ class Prompts {
   public:
     Prompts(const fs::path& path, const json& config)
         : bos_(config.at("bos_token_id").get<int>()), scheme_(config.at("d1_codes").get<int>()) {
-        const auto tokenizer = read_json(assets(path) / "tokenizer.json", 64u << 20);
+        const auto tokenizer = json::parse(read_json(assets(path) / "tokenizer.json", 64u << 20));
         tokens_ = load_tokenizer(path, tokenizer, config);
         if (scheme_ < 1 || scheme_ > 2 || bos_ < 0 || bos_ >= tokens_->vocab_size() ||
             config.value("d1_prompt", 1) != 1)
@@ -318,7 +321,8 @@ Packed pack(const Prompts& tokenizer, const std::string& prefix, std::vector<Cho
 class DecisionEngine final : public engine::Engine {
   public:
     DecisionEngine(const fs::path& path, const json& config, std::int64_t context, bool streamed, int device)
-        : device_(device), prompts_(path, config), cal_(read_json(assets(path) / "calibration.json", 1u << 20)) {
+        : device_(device), prompts_(path, config),
+          cal_(json::parse(read_json(assets(path) / "calibration.json", 1u << 20))) {
         Input input(assets(path), path);
         if (prompts_.vocabulary() != input.config.vocabulary)
             throw std::invalid_argument("d1 tokenizer vocabulary differs from checkpoint");
@@ -433,13 +437,10 @@ class DecisionEngine final : public engine::Engine {
         for (const auto& group : packs) {
             if (output.stopped())
                 co_return;
-            const auto result = runtime_->evaluate({{"tokens", group.tokens},
-                                                    {"question_ids", group.groups},
-                                                    {"state_tokens", group.prefix_tokens},
-                                                    {"slots", group.slots},
-                                                    {"candidate_ids", group.candidates}},
-                                                   visual ? &*visual : nullptr);
-            const auto elapsed = result.at("gpu_ms").front().get<double>();
+            const auto result = runtime_->evaluate(
+                {group.tokens, group.groups, group.slots, group.candidates, static_cast<int>(group.prefix_tokens)},
+                visual ? &*visual : nullptr);
+            const auto elapsed = result.at("gpu_ms").at(0).get<double>();
             output.metrics.prefill_tokens += group.tokens.size();
             output.metrics.prefill_ms += elapsed;
             output.metrics.model_prefill_ms += elapsed;
@@ -551,7 +552,10 @@ bool has_model_config(const fs::path& requested) {
             if (!is_gguf_file(path))
                 return false;
             const gguf::Shard header(path);
-            if (!matches_gguf(header.scalar("general.architecture"), header.scalar("lfm3.decision.type")))
+            const auto architecture = header.scalar("general.architecture");
+            const auto decision = header.scalar("lfm3.decision.type");
+            if (!architecture.is_string() || !decision.is_string() ||
+                !matches_gguf(architecture.get<std::string>(), decision.get<std::string>()))
                 return false;
         }
         const auto config = (directory ? path : path.parent_path()) / "config.json";
@@ -565,6 +569,6 @@ bool has_model_config(const fs::path& requested) {
 
 std::unique_ptr<engine::Engine> load_decision_engine(const fs::path& path, std::int64_t context, bool streamed,
                                                      int device) {
-    return std::make_unique<DecisionEngine>(path, model_config(path), context, streamed, device);
+    return std::make_unique<DecisionEngine>(path, json::parse(model_config(path)), context, streamed, device);
 }
 } // namespace tyloi::models::lfm3::d1

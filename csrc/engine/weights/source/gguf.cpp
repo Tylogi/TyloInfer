@@ -3,8 +3,6 @@
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/io/file_range_reader.h"
 #include "engine/io/path.h"
-#include <nlohmann/json.hpp>
-
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -89,7 +87,6 @@ bool is_gguf_file(const std::filesystem::path& requested) {
 
 namespace gguf {
 
-using json = nlohmann::json;
 using Gguf = std::unique_ptr<gguf_context, decltype(&gguf_free)>;
 using Ggml = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 
@@ -370,7 +367,7 @@ std::optional<TensorFileRange> Record::file_range() const {
 
 namespace {
 
-json scalar_value(const gguf_context* ctx, int64_t id) {
+Metadata scalar_value(const gguf_context* ctx, int64_t id) {
     switch (gguf_get_kv_type(ctx, id)) {
     case GGUF_TYPE_UINT8:
         return gguf_get_val_u8(ctx, id);
@@ -397,16 +394,17 @@ json scalar_value(const gguf_context* ctx, int64_t id) {
     case GGUF_TYPE_STRING:
         return gguf_get_val_str(ctx, id);
     default:
-        return nullptr;
+        return {};
     }
 }
 
-json metadata_value(const gguf_context* ctx, int64_t id) {
+Metadata metadata_value(const gguf_context* ctx, int64_t id) {
     if (gguf_get_kv_type(ctx, id) != GGUF_TYPE_ARRAY)
         return scalar_value(ctx, id);
     const auto count = gguf_get_arr_n(ctx, id);
     const auto* data = gguf_get_arr_type(ctx, id) == GGUF_TYPE_STRING ? nullptr : gguf_get_arr_data(ctx, id);
-    json result = json::array();
+    Metadata::Array result;
+    result.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
         switch (gguf_get_arr_type(ctx, id)) {
         case GGUF_TYPE_UINT8:
@@ -527,13 +525,13 @@ Shard::~Shard() = default;
 
 std::int64_t Shard::count() const { return gguf_get_n_tensors(impl_->context.get()); }
 
-json Shard::scalar(std::string_view key) const {
+Metadata Shard::scalar(std::string_view key) const {
     const auto id = gguf_find_key(impl_->context.get(), std::string(key).c_str());
-    return id < 0 ? json(nullptr) : scalar_value(impl_->context.get(), id);
+    return id < 0 ? Metadata{} : scalar_value(impl_->context.get(), id);
 }
 
-json Shard::metadata() const {
-    json result = json::object();
+Metadata Shard::metadata() const {
+    Metadata::Object result;
     for (std::int64_t i = 0; i < gguf_get_n_kv(impl_->context.get()); ++i) {
         const std::string name = gguf_get_key(impl_->context.get(), i);
         if (name.rfind("tokenizer.", 0) == 0 && gguf_get_kv_type(impl_->context.get(), i) == GGUF_TYPE_ARRAY)

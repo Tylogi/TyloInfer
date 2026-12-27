@@ -426,7 +426,7 @@ if(BUILD_TESTING)
     set_target_properties(mfq-hip-flash-next-test PROPERTIES HIP_STANDARD 20
         HIP_ARCHITECTURES "${TYLOINFER_HIP_ARCHITECTURES}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/hip-tests")
     target_link_libraries(mfq-hip-flash-next-test PRIVATE mfq-hip-runtime mfq-hip-native-kernels
-        mfq-hip-core mfq-core mfq-json mfq-model-graph mfq-runtime-communication)
+        mfq-hip-core mfq-core mfq-json mfq-formats mfq-model-graph mfq-runtime-communication)
     add_test(NAME mfq-hip-flash-next COMMAND mfq-hip-flash-next-test)
     set_tests_properties(mfq-hip-flash-next PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()

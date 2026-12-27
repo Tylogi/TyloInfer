@@ -201,7 +201,7 @@ if(BUILD_TESTING)
 endif()
 
 add_executable(tyloi-fit-residual tools/fit_residual.cpp engine/tensor/encoding/gyro/fit.cpp)
-target_link_libraries(tyloi-fit-residual PRIVATE mfq-weight-source mfq-json)
+target_link_libraries(tyloi-fit-residual PRIVATE mfq-weight-source)
 target_compile_features(tyloi-fit-residual PRIVATE cxx_std_20)
 if(BUILD_TESTING)
     add_test(NAME tyloi-fit-residual COMMAND tyloi-fit-residual --self-test)

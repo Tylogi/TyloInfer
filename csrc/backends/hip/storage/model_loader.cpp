@@ -6,6 +6,7 @@
 #include "models/glm5_next/mtp.h"
 #include "models/qwen35/mtp.h"
 #include "models/deepseek_v41/dspark.h"
+#include "engine/weights/source/metadata.h"
 
 #include "hip_execution.h"
 #include "storage/moe_expert_cache.h"
@@ -203,7 +204,7 @@ RuntimeComponents<mfq::cuda::Qwen4CausalLm> load_runtime_components(mfq::cuda::Q
     if (!load_optional_components)
         return result;
     if (result.plan.vision == mfq::cuda::CudaVisionAdapter::grid_vit) {
-        const auto document = nlohmann::json::parse(model.source->model_config_json());
+        const auto document = tyloi::Metadata::parse(model.source->model_config_json());
         const auto& vision = document.at("vision_config");
         if (vision.value("hidden_act", std::string("gelu_pytorch_tanh")) != "gelu_pytorch_tanh" ||
             !vision.value("deepstack_visual_indexes", std::vector<int>{}).empty())

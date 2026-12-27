@@ -19,7 +19,7 @@
 #include "engine/weights/prepare/channel_fp8.h"
 #include "engine/weights/sharded.h"
 #include "engine/weights/encoding/fp8/tensor.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/prepare/gguf_weight.h"
 #include "engine/weights/source/transform.h"

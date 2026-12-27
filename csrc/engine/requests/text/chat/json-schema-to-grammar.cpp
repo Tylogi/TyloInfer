@@ -329,6 +329,7 @@ std::string gbnf_format_literal(const std::string& literal) { return format_lite
 class common_schema_converter {
   private:
     friend class common_schema_info;
+    friend struct common_grammar_builder;
     friend std::string build_grammar(const std::function<void(const common_grammar_builder&)>& cb,
                                      const common_grammar_options& options);
     std::function<json(const std::string&)> _fetch_json;
@@ -1061,13 +1062,13 @@ common_schema_info::~common_schema_info() = default;
 common_schema_info::common_schema_info(common_schema_info&&) noexcept = default;
 common_schema_info& common_schema_info::operator=(common_schema_info&&) noexcept = default;
 
-void common_schema_info::resolve_refs(nlohmann::ordered_json& schema) { impl_->resolve_refs(schema, ""); }
+template <class Value> void common_schema_info::resolve_refs(Value& schema) { impl_->resolve_refs(schema, ""); }
 
 // Determines if a JSON schema can resolve to a string type through any path.
 // Some models emit raw string values rather than JSON-encoded strings for string parameters.
 // If any branch of the schema (via oneOf, anyOf, $ref, etc.) permits a string, this returns
 // true, allowing callers to handle the value as a raw string for simplicity.
-bool common_schema_info::resolves_to_string(const nlohmann::ordered_json& schema) {
+template <class Value> bool common_schema_info::resolves_to_string(const Value& schema) {
     std::unordered_set<std::string> visited_refs;
 
     std::function<bool(const json&)> check = [&](const json& s) -> bool {
@@ -1173,7 +1174,7 @@ bool common_schema_info::resolves_to_string(const nlohmann::ordered_json& schema
     return check(schema);
 }
 
-std::string json_schema_to_grammar(const json& schema, bool force_gbnf) {
+template <class Value> std::string json_schema_to_grammar(const Value& schema, bool force_gbnf) {
 #ifdef TYLOINFER_TEXT_USE_LLGUIDANCE
     if (!force_gbnf) {
         return "%llguidance {}\nstart: %json " + schema.dump();
@@ -1191,16 +1192,26 @@ std::string json_schema_to_grammar(const json& schema, bool force_gbnf) {
 std::string build_grammar(const std::function<void(const common_grammar_builder&)>& cb,
                           const common_grammar_options& options) {
     common_schema_converter converter([&](const std::string&) { return json(); }, options.dotall);
-    common_grammar_builder builder{
-        /* .add_rule = */ [&](const std::string& name, const std::string& rule) {
-            return converter._add_rule(name, rule);
-        },
-        /* .add_schema = */
-        [&](const std::string& name, const nlohmann::ordered_json& schema) {
-            return converter.visit(schema, name == "root" ? "" : name);
-        },
-        /* .resolve_refs = */ [&](nlohmann::ordered_json& schema) { converter.resolve_refs(schema, ""); }};
-    cb(builder);
+    cb(common_grammar_builder{converter});
     converter.check_errors();
     return converter.format_grammar();
 }
+
+std::string common_grammar_builder::add_rule(const std::string& name, const std::string& rule) const {
+    return converter._add_rule(name, rule);
+}
+
+template <class Value>
+std::string common_grammar_builder::add_schema(const std::string& name, const Value& schema) const {
+    return converter.visit(schema, name == "root" ? "" : name);
+}
+
+template <class Value> void common_grammar_builder::resolve_refs(Value& schema) const {
+    converter.resolve_refs(schema, "");
+}
+
+template void common_schema_info::resolve_refs(json&);
+template bool common_schema_info::resolves_to_string(const json&);
+template std::string json_schema_to_grammar(const json&, bool);
+template std::string common_grammar_builder::add_schema(const std::string&, const json&) const;
+template void common_grammar_builder::resolve_refs(json&) const;

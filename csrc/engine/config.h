@@ -2,7 +2,7 @@
 
 #include "requests/policy.h"
 #include "state/session/snapshot.h"
-#include "tensor/tensor.h"
+#include "tensor/types.h"
 #include "state/kv/layout.h"
 #include "state/kv/precision.h"
 

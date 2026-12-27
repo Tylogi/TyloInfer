@@ -1,8 +1,6 @@
 #include "gguf.h"
 #include "engine/models/common/loop.h"
 
-#include <nlohmann/json.hpp>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -13,8 +11,6 @@
 #include <vector>
 
 namespace tyloi::models {
-
-using json = nlohmann::json;
 
 std::string gguf_name(const std::string& name, std::string_view arch) {
     const bool hy4 = arch == "hy_v4_flash", inkling = arch == "inkling2_loop";
@@ -190,12 +186,12 @@ std::string gguf_name(const std::string& name, std::string_view arch) {
     return found == names.end() ? name : "model.block." + name.substr(4, dot - 4) + "." + found->second;
 }
 
-json gguf_config(const json& meta, const json& shapes, const std::string& arch) {
+static Metadata gguf_config_metadata(const Metadata& meta, const Metadata& shapes, const std::string& arch) {
     if (arch == "deepseek41") {
         const auto& embedded = meta.at("deepseek41.config");
         if (!embedded.is_string())
             throw std::runtime_error("DeepSeek GGUF config must be a JSON string");
-        auto config = json::parse(embedded.get_ref<const std::string&>());
+        auto config = Metadata::parse(embedded.get<std::string>());
         if (!config.is_object() || config.value("model_type", std::string{}) != "deepseek_v41" ||
             !config.contains("text_config") || !config.at("text_config").is_object() ||
             config.at("text_config").value("model_type", std::string{}) != "deepseek_v41_text")
@@ -204,15 +200,17 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
         if (text.value("hidden_size", std::int64_t{0}) <= 0 || text.value("vocab_size", std::int64_t{0}) <= 0 ||
             text.value("num_hidden_layers", std::int64_t{0}) <= 0)
             throw std::runtime_error("DeepSeek GGUF embedded dimensions are invalid");
-        if (shapes.contains("model.token_embedding.weight") &&
-            shapes.at("model.token_embedding.weight") != json::array({text.at("vocab_size"), text.at("hidden_size")}))
-            throw std::runtime_error("DeepSeek GGUF embedding geometry disagrees with config");
+        if (shapes.contains("model.token_embedding.weight")) {
+            const auto expected = Metadata(Metadata::Array{text.at("vocab_size"), text.at("hidden_size")});
+            if (shapes.at("model.token_embedding.weight") != expected)
+                throw std::runtime_error("DeepSeek GGUF embedding geometry disagrees with config");
+        }
         return config;
     }
     const auto key = [&](const char* suffix) { return arch + "." + suffix; };
-    const auto number = [&](const char* suffix, json fallback = nullptr) -> json {
-        const auto it = meta.find(key(suffix));
-        return it == meta.end() ? fallback : *it;
+    const auto number = [&](const char* suffix, Metadata fallback = {}) -> Metadata {
+        const auto* value = meta.find(key(suffix));
+        return value == nullptr ? std::move(fallback) : *value;
     };
     const auto integer = [&](const char* name) {
         const auto value = number(name);
@@ -222,12 +220,13 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
     };
     const auto pattern = [&](const char* name, std::int64_t count) {
         auto value = number(name);
-        if (count < 0 || !value.is_array() || value.size() != std::size_t(count) ||
-            !std::all_of(value.begin(), value.end(), [](const auto& entry) { return entry.is_boolean(); }))
+        if (count < 0 || !value.is_array() || value.elements().size() != std::size_t(count) ||
+            !std::all_of(
+                value.elements().begin(), value.elements().end(), [](const auto& entry) { return entry.is_boolean(); }))
             throw std::runtime_error("invalid GGUF layer pattern: " + key(name));
         return value;
     };
-    json config;
+    Metadata config = Metadata::object();
     config["model_type"] = arch == "qwen35" ? "qwen3_5_text" : arch;
     for (const auto& [dst, src] :
          std::map<std::string, std::string>{{"hidden_size", "embedding_length"},
@@ -242,7 +241,7 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
             config[dst] = meta[key(src.c_str())];
     }
     if (shapes.contains("model.token_embedding.weight"))
-        config["vocab_size"] = shapes["model.token_embedding.weight"][0];
+        config["vocab_size"] = shapes.at("model.token_embedding.weight").at(0);
     config["tie_word_embeddings"] = !shapes.contains("model.output.weight");
     if (arch == "inkling2_loop") {
         const auto blocks = integer("block_count");
@@ -253,11 +252,11 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
         const auto attention_pattern = pattern("attention.sliding_window_pattern", blocks);
         config["num_hidden_layers"] = plan.execution_layers();
         config["num_weight_layers"] = plan.weight_layers();
-        config["loop"] = {{"start", first},
-                          {"end", end},
-                          {"count", passes},
-                          {"block_numbering", "physical"},
-                          {"varying", number("loop.varying", false)}};
+        config["loop"] = Metadata{{"start", first},
+                                  {"end", end},
+                                  {"count", passes},
+                                  {"block_numbering", "physical"},
+                                  {"varying", number("loop.varying", false)}};
         config["sliding_window"] = integer("attention.sliding_window");
         config["loop"]["gate_rank"] = integer("loop.gate_rank");
         const auto residual_block_size = integer("attn_res.block_size");
@@ -265,21 +264,21 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
             residual_block_size <= 0 || first <= 0 || first % residual_block_size || end % residual_block_size ||
             !config["loop"]["varying"].is_boolean() || (!config["loop"]["varying"].get<bool>() && passes < 2))
             throw std::runtime_error("invalid Inkling GGUF loop or sliding-window geometry");
-        auto layers = json::array();
+        Metadata::Array layers;
         for (int64_t visit = 0; visit < plan.execution_layers(); ++visit)
-            layers.push_back(attention_pattern[plan.source_layer(visit)] == true ? "sliding_attention"
-                                                                                 : "full_attention");
-        config["layer_types"] = std::move(layers);
+            layers.push_back(attention_pattern.at(plan.source_layer(visit)).get<bool>() ? "sliding_attention"
+                                                                                        : "full_attention");
+        config["layer_types"] = Metadata(std::move(layers));
         config["rotary_dim"] = 0;
         config["loop"]["residual_block_size"] = residual_block_size;
         config["visible_vocab_size"] = number("vocab_size_unpadded", config.value("vocab_size", int64_t{0}));
         config["head_dim"] = integer("attention.key_length");
-        config["relative_attention"] = {{"key_dim", integer("attention.relative_length")},
-                                        {"extent", integer("attention.relative_extent")},
-                                        {"clip", number("attention.relative_clip")},
-                                        {"query_key_clip", number("attention.qk_clip")},
-                                        {"log_scale_floor", integer("attention.log_scale_floor")},
-                                        {"log_scale_alpha", number("attention.log_scale_alpha")}};
+        config["relative_attention"] = Metadata{{"key_dim", integer("attention.relative_length")},
+                                                {"extent", integer("attention.relative_extent")},
+                                                {"clip", number("attention.relative_clip")},
+                                                {"query_key_clip", number("attention.qk_clip")},
+                                                {"log_scale_floor", integer("attention.log_scale_floor")},
+                                                {"log_scale_alpha", number("attention.log_scale_alpha")}};
         config["short_convolution_width"] = integer("shortconv.l_cache");
         config["num_experts"] = integer("expert_count");
         config["num_experts_per_tok"] = number("expert_used_count");
@@ -289,18 +288,19 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
         config["situ_linear_beta"] = number("activation.situ_linear_beta");
         config["final_logit_softcapping"] = number("final_logit_softcapping", 0.0);
         for (const auto* name : {"num_attention_heads", "num_key_value_heads"}) {
-            const auto heads = config.value(name, json());
-            if (heads.is_array() && !heads.empty() &&
-                std::all_of(heads.begin(), heads.end(), [&](const json& value) { return value == heads.front(); }))
-                config[name] = heads.front();
+            const auto heads = config.value(name, Metadata{});
+            if (heads.is_array() && !heads.elements().empty() &&
+                std::all_of(heads.elements().begin(), heads.elements().end(),
+                            [&](const Metadata& value) { return value == heads.at(0); }))
+                config[name] = heads.at(0);
         }
         int64_t convolution_elements = 0;
         for (int64_t visit = 0; visit < plan.execution_layers(); ++visit) {
             const auto prefix = "model.block." + std::to_string(plan.source_layer(visit)) + ".";
             for (const auto* name : {"attention.key_conv.weight", "attention.value_conv.weight",
                                      "attention.output_conv.weight", "mlp.output_conv.weight"}) {
-                const auto weight = shapes.find(prefix + name);
-                if (weight != shapes.end() && weight->size() == 2)
+                const auto* weight = shapes.find(prefix + name);
+                if (weight != nullptr && weight->is_array() && weight->elements().size() == 2)
                     convolution_elements += weight->at(0).get<int64_t>() * (weight->at(1).get<int64_t>() - 1);
             }
         }
@@ -324,17 +324,17 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
             (keep_tail.get<bool>() && top_k / pool_size < 2) || rotary_width < 0 || index_width <= rotary_width ||
             sliding_window <= 0)
             throw std::runtime_error("invalid Hy4 GGUF sliding window or IndexPool geometry");
-        auto layers = json::array();
+        Metadata::Array layers;
         for (int64_t layer = 0; layer < backbone; ++layer) {
-            if (window[layer] == true && sparse[layer] == true)
+            if (window.at(layer).get<bool>() && sparse.at(layer).get<bool>())
                 throw std::runtime_error("Hy4 GGUF sliding-window layer cannot own an indexer");
-            layers.push_back(window[layer] == true   ? "sliding_attention"
-                             : sparse[layer] == true ? "index_pool_attention"
-                                                     : "full_attention");
+            layers.push_back(window.at(layer).get<bool>()   ? "sliding_attention"
+                             : sparse.at(layer).get<bool>() ? "index_pool_attention"
+                                                            : "full_attention");
         }
         config["num_hidden_layers"] = backbone;
         config["mtp_num_hidden_layers"] = predictors;
-        config["layer_types"] = std::move(layers);
+        config["layer_types"] = Metadata(std::move(layers));
         config["sliding_window"] = sliding_window;
         const auto copy_if_present = [&](const char* target, const char* field) {
             if (meta.contains(key(field)))
@@ -356,25 +356,25 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
         config["router_activation"] = number("expert_gating_func");
         config["swiglu_clamp_exp"] = number("swiglu_clamp_exp", 0.0);
         if (meta.contains(key("hyper_connection.count")))
-            config["hyper_connection"] = {{"streams", integer("hyper_connection.count")},
-                                          {"epsilon", number("hyper_connection.epsilon")},
-                                          {"magnitude", number("hyper_connection.magnitude")}};
+            config["hyper_connection"] = Metadata{{"streams", integer("hyper_connection.count")},
+                                                  {"epsilon", number("hyper_connection.epsilon")},
+                                                  {"magnitude", number("hyper_connection.magnitude")}};
         if (meta.contains(key("ple.layers"))) {
-            config["engram"] = {{"layers", number("ple.layers")},
-                                {"ngram_size", integer("ple.ngram_size")},
-                                {"heads_per_ngram", integer("ple.heads_per_ngram")},
-                                {"row_width", integer("embedding_length_per_layer_input")},
-                                {"multipliers", number("ple.layer_multipliers")},
-                                {"head_offsets", number("ple.head_offsets")},
-                                {"head_vocab_sizes", number("ple.head_vocab_sizes")},
-                                {"pad_token", integer("engram.pad_token_id")},
-                                {"token_map", number("engram.token_map")}};
+            config["engram"] = Metadata{{"layers", number("ple.layers")},
+                                        {"ngram_size", integer("ple.ngram_size")},
+                                        {"heads_per_ngram", integer("ple.heads_per_ngram")},
+                                        {"row_width", integer("embedding_length_per_layer_input")},
+                                        {"multipliers", number("ple.layer_multipliers")},
+                                        {"head_offsets", number("ple.head_offsets")},
+                                        {"head_vocab_sizes", number("ple.head_vocab_sizes")},
+                                        {"pad_token", integer("engram.pad_token_id")},
+                                        {"token_map", number("engram.token_map")}};
         }
-        config["index_pool"] = {{"group_size", pool_size},
-                                {"token_budget", top_k},
-                                {"select_tail", keep_tail},
-                                {"key_head_dim", index_width},
-                                {"num_heads", integer("attention.indexer.head_count")}};
+        config["index_pool"] = Metadata{{"group_size", pool_size},
+                                        {"token_budget", top_k},
+                                        {"select_tail", keep_tail},
+                                        {"key_head_dim", index_width},
+                                        {"num_heads", integer("attention.indexer.head_count")}};
         if (config["index_pool"]["num_heads"].get<int64_t>() <= 0)
             throw std::runtime_error("invalid Hy4 GGUF indexer head count");
     }
@@ -389,11 +389,12 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
             throw std::runtime_error("invalid SenseNova GGUF predictor count");
         const LoopLayerPlan plan(blocks - predictors, first, end, passes, LoopLayerNumbering::execution);
         const auto pattern = number("attention.recurrent_layers");
-        if (!pattern.is_array() || pattern.size() != std::size_t(blocks) ||
-            !std::all_of(pattern.begin(), pattern.end(), [](const auto& value) { return value.is_boolean(); }))
+        if (!pattern.is_array() || pattern.elements().size() != std::size_t(blocks) ||
+            !std::all_of(pattern.elements().begin(), pattern.elements().end(),
+                         [](const auto& value) { return value.is_boolean(); }))
             throw std::runtime_error("invalid SenseNova GGUF recurrent-layer pattern");
         for (std::int64_t visit = 0; visit < plan.execution_layers(); ++visit)
-            if (pattern.at(visit) != pattern.at(plan.source_layer(visit)))
+            if (pattern.at(visit).get<bool>() != pattern.at(plan.source_layer(visit)).get<bool>())
                 throw std::runtime_error("SenseNova loop visits must share the attention type of their weight layer");
         const auto start = number("mhc.start").get<std::int64_t>();
         const auto stop = number("mhc.end").get<std::int64_t>();
@@ -409,24 +410,24 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
         config["num_hidden_layers"] = plan.execution_layers();
         config["mtp_num_hidden_layers"] = predictors;
         config["mtp_use_dedicated_embeddings"] = shapes.contains("predictor.token_embedding.weight");
-        config["loop"] = {{"start", first},
-                          {"end", end},
-                          {"count", passes},
-                          {"mhc",
-                           {{"start", start},
-                            {"end", stop},
-                            {"streams", streams},
-                            {"iterations", iterations},
-                            {"pre_scale", scale},
-                            {"fixed_identity", identity}}}};
-        auto& layer_types = config["layer_types"] = json::array();
+        config["loop"] = Metadata{{"start", first},
+                                  {"end", end},
+                                  {"count", passes},
+                                  {"mhc", Metadata{{"start", start},
+                                                   {"end", stop},
+                                                   {"streams", streams},
+                                                   {"iterations", iterations},
+                                                   {"pre_scale", scale},
+                                                   {"fixed_identity", identity}}}};
+        config["layer_types"] = Metadata::Array{};
+        auto& layer_types = config["layer_types"].elements();
         for (std::int64_t visit = 0; visit < plan.execution_layers(); ++visit)
             layer_types.push_back(pattern.at(visit).get<bool>() ? "linear_attention" : "full_attention");
-        config["rope_parameters"] = {
-            {"rope_type", number("rope.scaling.type", "default")},
-            {"factor", number("rope.scaling.factor", 1.0)},
-            {"original_max_position_embeddings",
-             number("rope.scaling.original_context_length", config.value("max_position_embeddings", json(0)))}};
+        config["rope_parameters"] =
+            Metadata{{"rope_type", number("rope.scaling.type", "default")},
+                     {"factor", number("rope.scaling.factor", 1.0)},
+                     {"original_max_position_embeddings",
+                      number("rope.scaling.original_context_length", config.value("max_position_embeddings", 0))}};
     }
     if (arch == "qwen35" || arch == "qwen4exp" || loop) {
         const auto heads = config.value("num_attention_heads", int64_t{0});
@@ -447,7 +448,7 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
         config["linear_value_head_dim"] = number("ssm.state_size", 128);
         config["linear_num_key_heads"] = number("ssm.group_count", 0);
         config["linear_num_value_heads"] = number("ssm.time_step_rank", 0);
-        json layers = json::array();
+        Metadata::Array layers;
         const auto count = config.value("num_hidden_layers", int64_t{0});
         for (int64_t i = 0; i < count; ++i) {
             const auto prefix = "model.block." + std::to_string(i) + ".";
@@ -457,8 +458,8 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
         if (!loop)
             config["layer_types"] = std::move(layers);
         if (arch == "qwen4exp" || (arch == "qwen35" && shapes.contains("vision.patch_embedding.weight"))) {
-            config["rope_parameters"] = {{"rope_theta", config.at("rope_theta")},
-                                         {"partial_rotary_factor", config.at("partial_rotary_factor")}};
+            config["rope_parameters"] = Metadata{{"rope_theta", config.at("rope_theta")},
+                                                 {"partial_rotary_factor", config.at("partial_rotary_factor")}};
             if (const auto sections = number("rope.dimension_sections"); !sections.is_null()) {
                 auto dimensions = sections.get<std::vector<int64_t>>();
                 if (dimensions.size() == 4 && dimensions.back() == 0)
@@ -473,7 +474,7 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
                 throw std::runtime_error("invalid GGUF Qwen35 predictor layer count");
             if (predictors) {
                 config["num_hidden_layers"] = count - predictors;
-                auto& types = config.at("layer_types");
+                auto& types = config["layer_types"].elements();
                 types.erase(types.begin() + (count - predictors), types.end());
             }
             config["mtp_num_hidden_layers"] = 0;
@@ -486,7 +487,7 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
                 while (shapes.contains("predictor.block." + std::to_string(available) + ".attention.query.weight"))
                     ++available;
                 const auto matches = [&](const char* name, const std::vector<std::int64_t>& shape) {
-                    return shapes.contains(name) && shapes.at(name) == shape;
+                    return shapes.contains(name) && shapes.at(name).get<std::vector<std::int64_t>>() == shape;
                 };
                 if (available <= 0 || (predictors && available != predictors) ||
                     !matches("predictor.fusion.weight", {hidden, 2 * hidden}) ||
@@ -503,7 +504,7 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
                 throw std::runtime_error("invalid GGUF Qwen4 predictor layer count");
             if (predictors) {
                 config["num_hidden_layers"] = count - predictors;
-                auto& types = config.at("layer_types");
+                auto& types = config["layer_types"].elements();
                 types.erase(types.begin() + (count - predictors), types.end());
             }
             const bool qwen4 = meta.value("tokenizer.ggml.pre", std::string{}) == "qwen4";
@@ -528,7 +529,8 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
                 config[dst] = meta[key(src.c_str())];
             }
             int64_t ratio = 0;
-            for (const auto& value : number("attention.compress_ratios", json::array())) {
+            const auto ratios = number("attention.compress_ratios", Metadata::Array{});
+            for (const auto& value : ratios.elements()) {
                 const auto current = value.get<int64_t>();
                 if (current <= 0)
                     continue;
@@ -542,25 +544,31 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
             config["indexer_kv_heads"] = 1;
             config["ple_embed_dim"] = hidden;
             config["split_ngram_parts"] = 1;
-            config["ple_layer_ids"] = json::array();
-            for (const auto& layer : number("ple.layers", json::array()))
-                config["ple_layer_ids"].push_back(layer.get<int64_t>() + 1);
+            config["ple_layer_ids"] = Metadata::Array{};
+            const auto ple_layers = number("ple.layers", Metadata::Array{});
+            for (const auto& layer : ple_layers.elements())
+                config["ple_layer_ids"].elements().push_back(layer.get<int64_t>() + 1);
             const auto vocab = number("ple.head_vocab_sizes");
-            if (!vocab.is_array() || vocab.empty())
+            if (!vocab.is_array() || vocab.elements().empty())
                 throw std::runtime_error("GGUF PLE vocabulary sizes are missing");
-            config["ngram_vocab_size_base"] = *std::min_element(vocab.begin(), vocab.end());
+            auto vocabulary_size = vocab.at(0).get<std::int64_t>();
+            for (const auto& value : vocab.elements())
+                vocabulary_size = std::min(vocabulary_size, value.get<std::int64_t>());
+            config["ngram_vocab_size_base"] = vocabulary_size;
             config["hidden_act"] = "silu";
             config["output_gate_type"] = "sigmoid";
             config["norm_topk_prob"] = true;
-            const auto predictor = shapes.find("predictor.embedding_norm.weight");
+            const auto* predictor = shapes.find("predictor.embedding_norm.weight");
             bool has_predictor = false;
-            for (auto item = shapes.begin(); item != shapes.end(); ++item)
-                has_predictor = has_predictor || item.key().rfind("predictor.", 0) == 0;
+            for (const auto& [name, unused] : shapes.fields()) {
+                static_cast<void>(unused);
+                has_predictor = has_predictor || name.rfind("predictor.", 0) == 0;
+            }
             if (has_predictor) {
                 const auto matches = [&](const std::string& name, const std::vector<int64_t>& shape) {
-                    return shapes.contains(name) && shapes.at(name) == shape;
+                    return shapes.contains(name) && shapes.at(name).get<std::vector<std::int64_t>>() == shape;
                 };
-                if (predictor == shapes.end() || !matches("predictor.embedding_norm.weight", {hidden}) ||
+                if (predictor == nullptr || !matches("predictor.embedding_norm.weight", {hidden}) ||
                     !matches("predictor.hidden_norm.weight", {hidden * config.at("hc_count").get<int64_t>()}) ||
                     !matches("predictor.fusion.embedding.weight", {hidden, hidden}) ||
                     !matches("predictor.fusion.hidden.weight", {hidden, hidden}))
@@ -588,6 +596,10 @@ json gguf_config(const json& meta, const json& shapes, const std::string& arch) 
         }
     }
     return config;
+}
+
+Metadata gguf_config(const Metadata& meta, const Metadata& shapes, const std::string& arch) {
+    return gguf_config_metadata(meta, shapes, arch);
 }
 
 } // namespace tyloi::models

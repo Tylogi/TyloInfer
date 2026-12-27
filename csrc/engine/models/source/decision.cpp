@@ -1,6 +1,6 @@
 #include "engine/models/source/decision.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,7 +10,7 @@
 namespace tyloi::models {
 namespace {
 
-using Json = nlohmann::json;
+using Json = tyloi::Metadata;
 constexpr std::size_t code_count = 255;
 
 double temperature(double value) {
@@ -33,57 +33,57 @@ DecisionSpec trained_spec(const std::vector<std::byte>& bytes) {
     if (bytes.empty() || bytes.size() > decision_config_limit)
         throw std::invalid_argument("decision configuration size is invalid");
     const auto* begin = reinterpret_cast<const char*>(bytes.data());
-    const auto config = Json::parse(begin, begin + bytes.size());
+    const auto config = Json::parse({begin, bytes.size()});
     if (!config.is_object() || !config.contains("format_version") || !config["format_version"].is_number_integer() ||
-        config["format_version"] != 1 || config.value("format_id", std::string{}) != "d3-code-readout-v1" ||
+        config["format_version"].get<std::int64_t>() != 1 || config.value("format_id", std::string{}) != "d3-code-readout-v1" ||
         config.value("prompt", std::string("d3")) != "d3" || config.value("pooling", std::string("last")) != "last")
         throw std::invalid_argument("unsupported decision model contract");
 
     DecisionSpec spec;
     spec.codes = config.at("codes").get<std::vector<std::string>>();
     const auto& ids = config.at("token_ids");
-    if (spec.codes.size() != code_count || !ids.is_array() || ids.size() != code_count)
+    if (spec.codes.size() != code_count || !ids.is_array() || ids.elements().size() != code_count)
         throw std::invalid_argument("D3 requires 255 answer codes and token IDs");
     std::unordered_set<std::string> codes;
     std::unordered_set<std::int64_t> tokens;
     for (std::size_t i = 0; i < code_count; ++i) {
         const auto& code = spec.codes[i];
-        if (!ids[i].is_number_integer() || code.empty() || code.size() > 16 || !codes.insert(code).second)
+        if (!ids.at(i).is_number_integer() || code.empty() || code.size() > 16 || !codes.insert(code).second)
             throw std::invalid_argument("invalid or duplicate D3 answer code");
-        const auto token = ids[i].get<std::int64_t>();
+        const auto token = ids.at(i).get<std::int64_t>();
         if (token < 0 || !tokens.insert(token).second)
             throw std::invalid_argument("invalid or duplicate D3 answer token ID");
         spec.token_ids.push_back(token);
     }
     spec.temperature = temperature(config.value("temperature", 1.0));
-    if (const auto layout = config.find("prompt_layout"); layout != config.end() && !layout->is_null()) {
-        if (*layout != "header-v1")
+    if (const auto layout = config.find("prompt_layout"); layout && !layout->is_null()) {
+        if (layout->get<std::string>() != "header-v1")
             throw std::invalid_argument("unsupported decision prompt layout");
         spec.question_header = true;
     }
-    if (const auto table = config.find("temperature_by_questions"); table != config.end() && !table->is_null()) {
-        if (!table->is_object() || table->size() != 2 || !table->contains("max_questions") ||
+    if (const auto table = config.find("temperature_by_questions"); table && !table->is_null()) {
+        if (!table->is_object() || table->fields().size() != 2 || !table->contains("max_questions") ||
             !table->contains("temperature"))
             throw std::invalid_argument("invalid decision question temperature table");
         const auto& limits = table->at("max_questions");
         const auto& values = table->at("temperature");
-        if (!limits.is_array() || !values.is_array() || values.size() != limits.size() + 1)
+        if (!limits.is_array() || !values.is_array() || values.elements().size() != limits.elements().size() + 1)
             throw std::invalid_argument("invalid decision question temperature table");
         std::size_t previous = 0;
-        for (std::size_t i = 0; i < limits.size(); ++i) {
-            if (!limits[i].is_number_integer() || limits[i].get<std::int64_t>() <= 0 ||
-                limits[i].get<std::size_t>() <= previous)
+        for (std::size_t i = 0; i < limits.elements().size(); ++i) {
+            if (!limits.at(i).is_number_integer() || limits.at(i).get<std::int64_t>() <= 0 ||
+                limits.at(i).get<std::size_t>() <= previous)
                 throw std::invalid_argument("decision question temperature limits must increase");
-            previous = limits[i].get<std::size_t>();
-            spec.question_temperatures.emplace_back(previous, temperature(values[i].get<double>()));
+            previous = limits.at(i).get<std::size_t>();
+            spec.question_temperatures.emplace_back(previous, temperature(values.at(i).get<double>()));
         }
         spec.question_temperatures.emplace_back(std::numeric_limits<std::size_t>::max(),
-                                                temperature(values.back().get<double>()));
+                                                temperature(values.elements().back().get<double>()));
     }
     spec.attention = attention(config.value("attention_mode", std::string("causal")));
     for (const auto* field : {"max_length", "validated_length"}) {
         const auto found = config.find(field);
-        if (found == config.end() || found->is_null())
+        if (!found || found->is_null())
             continue;
         if (!found->is_number_integer() || found->get<std::int64_t>() <= 0)
             throw std::invalid_argument("decision input length must be positive");
@@ -141,20 +141,20 @@ DecisionMatrix read_decision_matrix(const ModelSource& source, std::int64_t hidd
     if (!header_size || header_size > (1u << 20) || header_size > bytes.size() - 8)
         throw std::invalid_argument("decision readout header is invalid");
     const auto* header = reinterpret_cast<const char*>(bytes.data() + 8);
-    const auto document = Json::parse(header, header + header_size);
+    const auto document = Json::parse({header, static_cast<std::size_t>(header_size)});
     const auto& weight = document.at("weight");
     const auto& shape = weight.at("shape");
-    if (!shape.is_array() || shape.size() != 2 || !shape[0].is_number_integer() || !shape[1].is_number_integer() ||
-        shape[0] != code_count || shape[1] != hidden)
+    if (!shape.is_array() || shape.elements().size() != 2 || !shape.at(0).is_number_integer() || !shape.at(1).is_number_integer() ||
+        shape.at(0).get<std::size_t>() != code_count || shape.at(1).get<std::int64_t>() != hidden)
         throw std::invalid_argument("decision readout must have shape [255, hidden_size]");
     const auto dtype = weight.at("dtype").get<std::string>();
     if (dtype != "F16" && dtype != "BF16" && dtype != "F32")
         throw std::invalid_argument("unsupported decision readout dtype");
     const std::size_t element = dtype == "F32" ? 4 : 2;
     const auto& range = weight.at("data_offsets");
-    if (!range.is_array() || range.size() != 2 || !range[0].is_number_integer() || !range[1].is_number_integer())
+    if (!range.is_array() || range.elements().size() != 2 || !range.at(0).is_number_integer() || !range.at(1).is_number_integer())
         throw std::invalid_argument("decision readout tensor range is invalid");
-    const auto begin = range[0].get<std::uint64_t>(), end = range[1].get<std::uint64_t>();
+    const auto begin = range.at(0).get<std::uint64_t>(), end = range.at(1).get<std::uint64_t>();
     const auto payload = 8 + header_size;
     if (begin > end || end > bytes.size() - payload || std::uint64_t(hidden) > byte_limit / (code_count * element) ||
         end - begin != code_count * std::uint64_t(hidden) * element)

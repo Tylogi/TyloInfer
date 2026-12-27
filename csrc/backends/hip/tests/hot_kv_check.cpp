@@ -10,7 +10,7 @@
 namespace mfq::cuda::tests {
 namespace tb = mfq_tensor_backend;
 std::vector<tb::Tensor> hot_kv_check(const std::string& operation, const std::vector<tb::Tensor>& a,
-                                     const nlohmann::json& p) {
+                                     const tyloi::Metadata& p) {
     const bool exclusive = operation == "hot_kv_exclusive";
     TYLOINFER_RUNTIME_CHECK((exclusive || operation == "hot_kv_cached") && a.size() >= 4,
                             "invalid hot KV test operation");
@@ -26,7 +26,8 @@ std::vector<tb::Tensor> hot_kv_check(const std::string& operation, const std::ve
     const auto k = source(a.at(0)), v = source(a.at(1));
     const auto& selected = a.at(2);
     const auto& query = a.at(3);
-    const int64_t heads = k.size(1), maximum = k.size(2), kw = k.size(3), vw = v.size(3), cells = p.at("cells");
+    const int64_t heads = k.size(1), maximum = k.size(2), kw = k.size(3), vw = v.size(3),
+                  cells = p.at("cells").get<int64_t>();
     const int64_t chunk = p.value("chunk", maximum), index_width = p.value("index_width", 0);
     TYLOINFER_RUNTIME_CHECK(chunk > 0 && maximum > cells && cells > 0, "invalid exclusive KV test capacity");
     const auto type = p.value("cast_half", false) ? tb::kFloat16 : k.scalar_type();
@@ -104,7 +105,7 @@ std::vector<tb::Tensor> hot_kv_check(const std::string& operation, const std::ve
     for (int i = 0; i < rounds; ++i)
         hot.prepare(state.logical_k, state.logical_v, selected);
     if (p.contains("rewrites"))
-        for (const auto& rewrite : p.at("rewrites")) {
+        for (const auto& rewrite : p.at("rewrites").elements()) {
             const int64_t from = rewrite.at(1).get<int64_t>(), to = rewrite.at(0).get<int64_t>();
             if (exclusive)
                 append(from, to, 1);

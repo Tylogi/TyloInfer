@@ -9,7 +9,7 @@
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "tests/packed_tq_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 #include "engine/weights/moe/ggml_bank.h"
 #include "engine/weights/moe/prepare/projection.h"
 

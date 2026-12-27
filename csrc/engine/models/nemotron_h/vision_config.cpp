@@ -1,6 +1,6 @@
 #include "vision_config.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,18 +10,18 @@
 namespace tyloi::models::nemotron_h {
 namespace {
 
-using json = nlohmann::json;
+using json = tyloi::Metadata;
 
 const json& object(const json& parent, const char* name) {
     const auto found = parent.find(name);
-    if (found == parent.end() || !found->is_object())
+    if (found == nullptr || !found->is_object())
         throw std::runtime_error(std::string("Nemotron-H vision config requires an object ") + name);
     return *found;
 }
 
 std::int64_t integer(const json& parent, const char* name, std::int64_t fallback) {
     const auto found = parent.find(name);
-    if (found == parent.end() || found->is_null())
+    if (found == nullptr || found->is_null())
         return fallback;
     if (!found->is_number_integer())
         throw std::runtime_error(std::string("Nemotron-H vision config ") + name + " must be an integer");
@@ -30,7 +30,7 @@ std::int64_t integer(const json& parent, const char* name, std::int64_t fallback
 
 double number(const json& parent, const char* name, double fallback) {
     const auto found = parent.find(name);
-    if (found == parent.end() || found->is_null())
+    if (found == nullptr || found->is_null())
         return fallback;
     if (!found->is_number())
         throw std::runtime_error(std::string("Nemotron-H vision config ") + name + " must be a number");
@@ -39,7 +39,7 @@ double number(const json& parent, const char* name, double fallback) {
 
 bool flag(const json& parent, const char* name, bool fallback) {
     const auto found = parent.find(name);
-    if (found == parent.end() || found->is_null())
+    if (found == nullptr || found->is_null())
         return fallback;
     if (!found->is_boolean())
         throw std::runtime_error(std::string("Nemotron-H vision config ") + name + " must be a boolean");
@@ -48,7 +48,7 @@ bool flag(const json& parent, const char* name, bool fallback) {
 
 std::string text(const json& parent, const char* name) {
     const auto found = parent.find(name);
-    if (found == parent.end() || !found->is_string())
+    if (found == nullptr || !found->is_string())
         throw std::runtime_error(std::string("Nemotron-H vision config ") + name + " must be a string");
     return found->get<std::string>();
 }
@@ -56,7 +56,7 @@ std::string text(const json& parent, const char* name) {
 const json& text_section(const json& root) {
     for (const char* key : {"llm_config", "text_config"}) {
         const auto found = root.find(key);
-        if (found != root.end() && found->is_object())
+        if (found != nullptr && found->is_object())
             return *found;
     }
     return root;
@@ -112,7 +112,7 @@ void RadioVisionConfig::validate() const {
 }
 
 RadioVisionConfig RadioVisionConfig::from_json(std::string_view payload) {
-    const auto document = json::parse(payload.begin(), payload.end(), nullptr, false);
+    const auto document = json::try_parse(payload);
     if (!document.is_object())
         throw std::runtime_error("Nemotron-H vision config must be an object");
     const auto& vision = object(document, "vision_config");

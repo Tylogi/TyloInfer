@@ -1,12 +1,11 @@
+#include "qwen4_graph_reuse_check.h"
 #include "engine/generation.h"
 #include "models/qwen4_exp/mtp.h"
 #include "storage/model_loader.h"
-#include <nlohmann/json.hpp>
-
 namespace mfq::cuda::tests {
-std::vector<Tensor> qwen4_graph_reuse(const nlohmann::json& p) {
+std::vector<Tensor> qwen4_graph_reuse(const tyloi::Metadata& p) {
     CudaExecutionContext execution;
-    auto model = load_causal_lm<Qwen4CausalLm>(execution, p.at("model"), "", 32);
+    auto model = load_causal_lm<Qwen4CausalLm>(execution, p.at("model").get<std::string>(), "", 32);
     model.reuse_decode_graphs = p.value("reuse", false);
     const bool speculative = p.value("mtp", false);
     auto predictor = speculative ? qwen4_exp::Qwen4ExpMtp::load_if_present(execution, *model.source, model.config)

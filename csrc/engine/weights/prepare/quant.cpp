@@ -4,7 +4,7 @@
 #include "engine/backends/cuda/ops/projection/quant.h"
 #include "engine/backends/cuda/ops/projection/quant_linear.h"
 #include "engine/weights/encoding/fp8/tensor.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 #include "engine/weights/format.h"
 #include "engine/weights/encoding/sq/fp8_blob.h"
 

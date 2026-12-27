@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <limits>
 #include <map>
+#include "engine/weights/source/metadata.h"
 #include <optional>
 #include <variant>
 
@@ -110,7 +111,7 @@ struct Engine::Impl {
     double load_ms = 0;
     double conversion_ms = 0;
     std::size_t resident_packed = 0, resident_bf16 = 0, streamed_bytes = 0, max_layer_bytes = 0;
-    nlohmann::json manifest = nlohmann::json::array();
+    tyloi::Metadata::Array manifest;
     std::uint64_t packed_calls = 0, bf16_calls = 0, packed_embedding_rows = 0;
 
     Impl(Input& input, bool fuse, bool stream)
@@ -403,28 +404,29 @@ struct Engine::Impl {
 Engine::Engine(Input& input, bool fused, bool streaming) : impl_(std::make_unique<Impl>(input, fused, streaming)) {}
 Engine::~Engine() = default;
 
-nlohmann::json Engine::ready() const {
+std::string Engine::ready() const {
     const auto& m = *impl_;
-    return {{"ready", true},
-            {"backend", backend_name},
-            {"native_runtime", true},
-            {"weight_format", m.format},
-            {"fused_projections", m.fused},
-            {"load_ms", m.load_ms},
-            {"weight_conversion_ms", m.conversion_ms},
-            {"weight_placement", m.streaming ? "stream" : "vram"},
-            {"resident_packed_weight_bytes", m.resident_packed},
-            {"resident_bf16_weight_bytes", m.resident_bf16},
-            {"streamed_weight_bytes", m.streamed_bytes},
-            {"layer_buffer_bytes", m.max_layer_bytes},
-            {"layer_buffer_count", m.streaming ? 1 : 0},
-            {"full_matrix_dequant_cache_bytes", 0},
-            {"tensors", m.manifest}};
+    return tyloi::Metadata{{"ready", true},
+                          {"backend", backend_name},
+                          {"native_runtime", true},
+                          {"weight_format", m.format},
+                          {"fused_projections", m.fused},
+                          {"load_ms", m.load_ms},
+                          {"weight_conversion_ms", m.conversion_ms},
+                          {"weight_placement", m.streaming ? "stream" : "vram"},
+                          {"resident_packed_weight_bytes", m.resident_packed},
+                          {"resident_bf16_weight_bytes", m.resident_bf16},
+                          {"streamed_weight_bytes", m.streamed_bytes},
+                          {"layer_buffer_bytes", m.max_layer_bytes},
+                          {"layer_buffer_count", m.streaming ? 1 : 0},
+                          {"full_matrix_dequant_cache_bytes", 0},
+                          {"tensors", m.manifest}}
+        .dump();
 }
 
-nlohmann::json Engine::evaluate(const nlohmann::json& document) {
+std::string Engine::evaluate(std::string_view payload) {
     auto& m = *impl_;
-    const auto input = Request::parse(document, m.config);
+    const auto input = Request::parse(payload, m.config);
     std::vector<double> timings;
     const auto wall_start = Clock::now();
     std::optional<array> logits;
@@ -438,9 +440,9 @@ nlohmann::json Engine::evaluate(const nlohmann::json& document) {
     auto contiguous = mx::contiguous(*logits);
     contiguous.eval();
     const auto* result = contiguous.data<float>();
-    nlohmann::json rows = nlohmann::json::array();
+    tyloi::Metadata::Array rows;
     for (std::size_t row = 0; row < input.slots.size(); ++row) {
-        auto values = nlohmann::json::array();
+        tyloi::Metadata::Array values;
         for (std::size_t column = 0; column < input.candidates.size(); ++column) {
             const auto value = result[row * input.candidates.size() + column];
             if (!std::isfinite(value))
@@ -451,20 +453,21 @@ nlohmann::json Engine::evaluate(const nlohmann::json& document) {
     }
     auto sorted = timings;
     std::sort(sorted.begin(), sorted.end());
-    return {{"backend", backend_name},
-            {"native_runtime", true},
-            {"logits", std::move(rows)},
-            {"candidate_ids", input.candidates},
-            {"fused_projections", m.fused},
-            {"weight_format", m.format},
-            {"output_tokens", 0},
-            {"forward_wall_ms", timings},
-            {"forward_wall_median_ms", sorted[sorted.size() / 2]},
-            {"benchmark_wall_ms", elapsed_ms(wall_start)},
-            {"packed_gemm_calls_per_forward", m.packed_calls},
-            {"packed_embedding_rows_per_forward", m.packed_embedding_rows},
-            {"bf16_gemm_calls_per_forward", m.bf16_calls},
-            {"fp32_candidate_gemm_calls_per_forward", 1}};
+    return tyloi::Metadata{{"backend", backend_name},
+                          {"native_runtime", true},
+                          {"logits", std::move(rows)},
+                          {"candidate_ids", input.candidates},
+                          {"fused_projections", m.fused},
+                          {"weight_format", m.format},
+                          {"output_tokens", 0},
+                          {"forward_wall_ms", timings},
+                          {"forward_wall_median_ms", sorted[sorted.size() / 2]},
+                          {"benchmark_wall_ms", elapsed_ms(wall_start)},
+                          {"packed_gemm_calls_per_forward", m.packed_calls},
+                          {"packed_embedding_rows_per_forward", m.packed_embedding_rows},
+                          {"bf16_gemm_calls_per_forward", m.bf16_calls},
+                          {"fp32_candidate_gemm_calls_per_forward", 1}}
+        .dump();
 }
 
 } // namespace mfq::models::lfm3::d1

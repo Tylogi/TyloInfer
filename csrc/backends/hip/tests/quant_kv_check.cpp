@@ -6,7 +6,7 @@
 #include <stdexcept>
 namespace mfq::cuda::tests {
 std::vector<mfq_tensor_backend::Tensor>
-quant_kv_check(const std::string& op, const std::vector<mfq_tensor_backend::Tensor>& a, const nlohmann::json& p) {
+quant_kv_check(const std::string& op, const std::vector<mfq_tensor_backend::Tensor>& a, const tyloi::Metadata& p) {
     using namespace mfq_tensor_backend;
     if (op == "turbo_kv_encode") {
         auto input = a.at(0);
@@ -14,12 +14,13 @@ quant_kv_check(const std::string& op, const std::vector<mfq_tensor_backend::Tens
             input = input.to(kBFloat16);
         if (p.value("legacy_cast", false))
             input = input.to(kFloat32);
-        auto packed = mfq::cuda::cuda_kv_encode(input, p.at("bits"), p.value("value", false));
+        auto packed = mfq::cuda::cuda_kv_encode(input, p.at("bits").get<int>(), p.value("value", false));
         return {p.value("benchmark_only", false) ? packed : packed.to(kInt64)};
     }
     if (op == "turbo_kv_decode") {
         const auto dtype = p.value("bf16", false) ? kBFloat16 : p.value("half", false) ? kFloat16 : kFloat32;
-        auto output = mfq::cuda::cuda_kv_decode(a.at(0), p.at("dimension"), p.at("bits"), p.value("value", false),
+        auto output = mfq::cuda::cuda_kv_decode(a.at(0), p.at("dimension").get<int>(), p.at("bits").get<int>(),
+                                                p.value("value", false),
                                                 p.value("legacy_cast", false) ? kFloat32 : dtype);
         return {output.to(dtype)};
     }
@@ -44,7 +45,8 @@ quant_kv_check(const std::string& op, const std::vector<mfq_tensor_backend::Tens
     }
     if (op == "turbo_kv_paged") {
         const auto tensor = [&](size_t index) { return index < a.size() ? a[index] : Tensor{}; };
-        const int chunks = p.at("chunks"), page_size = p.at("page_size"), chunk_pages = p.at("chunk_pages");
+        const int chunks = p.at("chunks").get<int>(), page_size = p.at("page_size").get<int>(),
+                  chunk_pages = p.at("chunk_pages").get<int>();
         TYLOINFER_RUNTIME_CHECK(chunks > 0 && page_size > 0 && chunk_pages > 0, "invalid paged KV test geometry");
         const int heads = int(a.at(1).size(1));
         struct Buffers {

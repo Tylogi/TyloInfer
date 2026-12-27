@@ -66,13 +66,16 @@ std::vector<segment> prune_whitespace_segments(const std::vector<segment>& segme
 namespace autoparser {
 
 // Apply a template with the given parameters, returning the rendered string (empty on failure)
-std::string apply_template(const common_chat_template& tmpl, const template_params& params);
+template <class Value>
+std::string apply_template(const common_chat_template& tmpl, const template_params<Value>& params);
 
 // Factorized differential comparison function
 // Takes base params and a single modifier lambda to create variant B
 // Returns compare_variants_result containing diff and both outputs, or std::nullopt on failure
+template <class Value>
 std::optional<compare_variants_result> compare_variants(const common_chat_template& tmpl,
-                                                        const template_params& params_A,
-                                                        const std::function<void(template_params&)>& params_modifier);
+                                                        const template_params<Value>& params_A,
+                                                        const std::function<void(template_params<Value>&)>&
+                                                            params_modifier);
 
 } // namespace autoparser

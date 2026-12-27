@@ -14,8 +14,6 @@
 #include "engine/weights/source/source.h"
 #include "engine/weights/source/read.h"
 #include "engine/weights/memory.h"
-#include <nlohmann/json.hpp>
-
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -69,7 +67,7 @@ std::size_t resident_reservation(const std::vector<Layer>& layers) {
         }
     return total;
 }
-const std::unordered_map<std::string, std::string>& metadata(const tyloi::source::Source& source) {
+const StringMetadata& metadata(const tyloi::source::Source& source) {
     return source.metadata();
 }
 const std::string& dtype(const tyloi::source::Source& source, const std::string& name) {
@@ -78,7 +76,7 @@ const std::string& dtype(const tyloi::source::Source& source, const std::string&
 std::uint64_t extent(const tyloi::source::Source& source, const std::string& name) {
     return tyloi::require_tensor(source, name).nbytes;
 }
-std::vector<std::int64_t> shape(const tyloi::source::Source& source, const std::string& name, nlohmann::json& shapes) {
+std::vector<std::int64_t> shape(const tyloi::source::Source& source, const std::string& name, tyloi::Metadata& shapes) {
     const auto& tensor = tyloi::require_tensor(source, name);
     if (tensor.shape)
         return *tensor.shape;
@@ -86,7 +84,7 @@ std::vector<std::int64_t> shape(const tyloi::source::Source& source, const std::
         const auto found = source.metadata().find("tensor_shapes");
         if (found == source.metadata().end())
             throw std::runtime_error("missing tensor shape: " + name);
-        shapes = nlohmann::json::parse(found->second);
+        shapes = tyloi::Metadata::parse(found->second);
     }
     if (!shapes.contains(name))
         throw std::runtime_error("missing tensor shape: " + name);
@@ -94,7 +92,7 @@ std::vector<std::int64_t> shape(const tyloi::source::Source& source, const std::
 }
 void prepared(const tyloi::source::Source&, const std::string&) {}
 
-std::optional<Projection::Rotation> rotation(const tyloi::source::Source& source, const nlohmann::json& layouts,
+std::optional<Projection::Rotation> rotation(const tyloi::source::Source& source, const tyloi::Metadata& layouts,
                                              const std::string& name) {
     if (const auto* transforms = source.hadamard_transforms()) {
         const auto found = transforms->find(name);

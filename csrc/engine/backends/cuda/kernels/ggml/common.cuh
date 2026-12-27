@@ -10,14 +10,18 @@
 #include <mutex>
 
 #if defined(GGML_USE_HIP)
+#include "vendors/hip.h"
 #define GGML_COMMON_DECL_HIP
 #define GGML_COMMON_IMPL_HIP
 #else
 #define GGML_COMMON_DECL_CUDA
 #define GGML_COMMON_IMPL_CUDA
 #if defined(GGML_USE_MUSA)
+#include "vendors/musa.h"
 #define GGML_COMMON_DECL_MUSA
 #define GGML_COMMON_IMPL_MUSA
+#else
+#include "vendors/cuda.h"
 #endif
 #endif
 #include "ggml-common.h"
@@ -31,14 +35,6 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-
-#if defined(GGML_USE_HIP)
-#include "vendors/hip.h"
-#elif defined(GGML_USE_MUSA)
-#include "vendors/musa.h"
-#else
-#include "vendors/cuda.h"
-#endif // defined(GGML_USE_HIP)
 
 #define STRINGIZE_IMPL(...) #__VA_ARGS__
 #define STRINGIZE(...) STRINGIZE_IMPL(__VA_ARGS__)

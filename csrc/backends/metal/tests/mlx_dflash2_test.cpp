@@ -6,8 +6,8 @@
 #include "mlx_qwen35_causal_lm.h"
 #include "grammar_fixture.h"
 #include "engine/generation/mtp/policy.h"
+#include "engine/weights/source/metadata.h"
 #include <mlx/io.h>
-#include <nlohmann/json.hpp>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -37,7 +37,7 @@ int main() {
         }
 
         std::filesystem::create_directories(directory);
-        nlohmann::json config{{"model_type", "qwen3"},
+        tyloi::Metadata config{{"model_type", "qwen3"},
                               {"hidden_size", 64},
                               {"vocab_size", 1024},
                               {"num_hidden_layers", 1},
@@ -47,11 +47,11 @@ int main() {
                               {"head_dim", 64},
                               {"sliding_window", 16},
                               {"rms_norm_eps", 1e-6},
-                              {"rope_parameters", {{"rope_theta", 10000}}}};
-        config["dflash_config"] = {{"block_size", 8},        {"conv_group_size", 16}, {"conv_kernel_size", 2},
+                              {"rope_parameters", tyloi::Metadata{{"rope_theta", 10000}}}};
+        config["dflash_config"] = tyloi::Metadata{{"block_size", 8},        {"conv_group_size", 16}, {"conv_kernel_size", 2},
                                    {"mask_token_id", 1023},  {"selector_rank", 32},   {"selector_top_k", 16},
-                                   {"target_layer_ids", {0}}};
-        std::ofstream(directory / "config.json") << config;
+                                   {"target_layer_ids", tyloi::Metadata::Array{0}}};
+        std::ofstream(directory / "config.json") << config.dump();
         std::unordered_map<std::string, array> weights;
         const auto dense = [&](const std::string& name, Shape shape, float value = 0.f) {
             weights.emplace(name, full(shape, value, bfloat16));

@@ -15,6 +15,8 @@
 namespace tyloi::engine {
 namespace {
 
+using json = nlohmann::ordered_json;
+
 common_reasoning_format reasoning_format(ReasoningFormat format) {
     switch (format) {
     case ReasoningFormat::None:

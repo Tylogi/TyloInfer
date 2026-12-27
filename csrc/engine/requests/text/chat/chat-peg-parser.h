@@ -110,43 +110,43 @@ class common_chat_peg_builder : public common_peg_parser_builder {
     // call_id_key: JSON key for string call ID (e.g., "id")
     // gen_call_id_key: JSON key for generated integer call ID (e.g., "tool_call_id")
     // parameters_order: order in which JSON fields should be parsed
-    common_peg_parser standard_json_tools(const std::string& section_start, const std::string& section_end,
-                                          const nlohmann::ordered_json& tools, bool parallel_tool_calls,
-                                          bool force_tool_calls, const std::string& name_key = "",
-                                          const std::string& args_key = "", bool array_wrapped = false,
-                                          bool function_is_key = false, const std::string& call_id_key = "",
-                                          const std::string& gen_call_id_key = "",
-                                          const std::vector<std::string>& parameters_order = {},
-                                          bool accept_openai_wrapper = false);
+    template <class Value>
+    common_peg_parser
+    standard_json_tools(const std::string& section_start, const std::string& section_end, const Value& tools,
+                        bool parallel_tool_calls, bool force_tool_calls, const std::string& name_key = "",
+                        const std::string& args_key = "", bool array_wrapped = false, bool function_is_key = false,
+                        const std::string& call_id_key = "", const std::string& gen_call_id_key = "",
+                        const std::vector<std::string>& parameters_order = {}, bool accept_openai_wrapper = false);
 
     // Legacy-compatible helper for building XML/tagged style tool calls
     // Used by tests and manual parsers
-    common_peg_parser standard_constructed_tools(const std::map<std::string, std::string>& markers,
-                                                 const nlohmann::ordered_json& tools, bool parallel_tool_calls,
-                                                 bool force_tool_calls);
+    template <class Value>
+    common_peg_parser standard_constructed_tools(const std::map<std::string, std::string>& markers, const Value& tools,
+                                                 bool parallel_tool_calls, bool force_tool_calls);
 
     // Helper for Python-style function call format: name(arg1="value1", arg2=123)
     // Used by LFM2 and similar templates
-    common_peg_parser python_style_tool_calls(const nlohmann::ordered_json& tools, bool parallel_tool_calls,
-                                              bool allow_json_literals);
+    template <class Value>
+    common_peg_parser python_style_tool_calls(const Value& tools, bool parallel_tool_calls, bool allow_json_literals);
 
   private:
     // Python values plus JSON true/false/null.
     common_peg_parser python_or_json_value();
 
     // Implementation helpers for standard_json_tools — one per JSON tool call layout mode
-    common_peg_parser build_json_tools_function_is_key(const nlohmann::ordered_json& tools, const std::string& args_key,
+    template <class Value>
+    common_peg_parser build_json_tools_function_is_key(const Value& tools, const std::string& args_key,
                                                        const std::string& effective_args_key,
                                                        const std::string& call_id_key,
                                                        const std::string& gen_call_id_key);
 
-    common_peg_parser build_json_tools_nested_keys(const nlohmann::ordered_json& tools,
-                                                   const std::string& effective_name_key,
+    template <class Value>
+    common_peg_parser build_json_tools_nested_keys(const Value& tools, const std::string& effective_name_key,
                                                    const std::string& effective_args_key,
                                                    const std::string& call_id_key, const std::string& gen_call_id_key);
 
-    common_peg_parser build_json_tools_flat_keys(const nlohmann::ordered_json& tools,
-                                                 const std::string& effective_name_key,
+    template <class Value>
+    common_peg_parser build_json_tools_flat_keys(const Value& tools, const std::string& effective_name_key,
                                                  const std::string& effective_args_key, const std::string& call_id_key,
                                                  const std::string& gen_call_id_key,
                                                  const std::vector<std::string>& parameters_order,

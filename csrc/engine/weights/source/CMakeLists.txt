@@ -1,5 +1,9 @@
 add_library(mfq-weight-source STATIC
     source.h
+    checkpoint_identity.cpp
+    ../moe/profile.cpp
+    ../moe/residency/startup_profile.cpp
+    ../moe/residency/flash_next_expert_profile.cpp
     read.cpp
     read.h
     owned.cpp
@@ -39,8 +43,8 @@ add_library(mfq-weight-source STATIC
 add_library(mfq::weight-source ALIAS mfq-weight-source)
 target_include_directories(mfq-weight-source PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(mfq-weight-source PUBLIC mfq-formats mfq-io mfq-quant-readers
-    PRIVATE mfq-json mfq-ggml mfq-host-memory)
-target_compile_features(mfq-weight-source PUBLIC cxx_std_17)
+    PRIVATE mfq-ggml mfq-host-memory)
+target_compile_features(mfq-weight-source PUBLIC cxx_std_17 PRIVATE cxx_std_20)
 set_target_properties(mfq-weight-source PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
     target_compile_options(mfq-weight-source PRIVATE /EHsc)

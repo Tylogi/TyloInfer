@@ -9,6 +9,7 @@
 #include "engine/generation/mtp/generation.h"
 #include "engine/models/qwen4/predictor.h"
 
+#include "engine/models/lfm3/config.h"
 #include "engine/models/lfm3/serving.h"
 #include "engine/models/common/target_taps.h"
 #include "engine/models/qwen4/runtime_family.h"
@@ -72,6 +73,15 @@ void check_deterministic_mode() {
 }
 void check_probes() {
     using namespace tyloi;
+    for (const auto* bad :
+         {"null", "{}", R"({"model_type":null,"architectures":["D1Model"]})",
+          R"({"model_type":"lfm3_vl","architectures":{}})", R"({"model_type":"lfm3_vl","architectures":[42]})"}) {
+        try {
+            (void)models::lfm3::Config::from_json(bad);
+            throw std::runtime_error("invalid D1 identity accepted");
+        } catch (const std::invalid_argument&) {
+        }
+    }
     const auto dir = std::filesystem::temp_directory_path() /
                      ("tyloi-d1-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     struct ProbeGuard {

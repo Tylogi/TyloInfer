@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -280,7 +280,7 @@ int main() try {
         ck(cudaGraphExecDestroy(executable));
         ck(cudaGraphDestroy(graph));
     }
-    std::cout << nlohmann::json({{"exact_cases", cases}, {"changing_graph_replays", 3}}).dump() << std::endl;
+    std::cout << tyloi::Metadata({{"exact_cases", cases}, {"changing_graph_replays", 3}}).dump() << std::endl;
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << std::endl;

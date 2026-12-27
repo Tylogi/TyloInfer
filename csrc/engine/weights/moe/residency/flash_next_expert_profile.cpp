@@ -1,4 +1,12 @@
+#include "flash_next_expert_profile.h"
+
+#include <iterator>
+
+namespace tyloi::weights {
+namespace {
+
 // Strata data/expert-profile.bin (MIT). Each entry is layer * 512 + expert, in ranked order.
+constexpr std::uint16_t flash_next_ranks[]{
     14624, 23737, 24306, 17013, 22604, 16348, 15822, 1656, 14205, 13935, 8821, 22632, 8026, 12479, 13626, 2010,
     23784, 4287, 23208, 16594, 20073, 20670, 6516, 22101, 16109, 15868, 14146, 15846, 23898, 15379, 7906, 11881,
     7187, 5434, 16098, 20616, 2043, 5743, 12930, 8634, 2032, 16826, 22741, 7399, 9542, 23260, 15465, 20355,
@@ -1535,3 +1543,11 @@
     7165, 8189, 9213, 10749, 12285, 13309, 15357, 16381, 17405, 18941, 20477, 21501, 23037, 2558, 4094, 5630,
     6142, 7166, 7678, 8702, 10750, 11774, 13822, 14334, 15358, 19966, 22014, 24574, 511, 1023, 3071, 3583,
     4607, 5631, 7679, 8191, 9215, 9727, 10239, 12799, 13823, 15871, 16383, 17919, 22015, 23551, 24063, 24575,
+};
+static_assert(std::size(flash_next_ranks) == 48 * 512);
+
+} // namespace
+
+std::span<const std::uint16_t> flash_next_expert_profile() noexcept { return flash_next_ranks; }
+
+} // namespace tyloi::weights

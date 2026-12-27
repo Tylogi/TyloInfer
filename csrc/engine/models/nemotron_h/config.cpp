@@ -1,6 +1,6 @@
 #include "config.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <limits>
@@ -10,12 +10,12 @@
 namespace tyloi::models::nemotron_h {
 namespace {
 
-using json = nlohmann::json;
+using json = tyloi::Metadata;
 
 const json& text_section(const json& root) {
     for (const char* key : {"llm_config", "text_config"}) {
         const auto found = root.find(key);
-        if (found == root.end())
+        if (found == nullptr)
             continue;
         if (!found->is_object())
             throw std::runtime_error(std::string("Nemotron-H model config ") + key + " must be an object");
@@ -45,7 +45,7 @@ double number(const json& value, const char* name) {
 
 std::int64_t integer(const json& object, const char* name, std::int64_t fallback) {
     const auto found = object.find(name);
-    if (found == object.end() || found->is_null())
+    if (found == nullptr || found->is_null())
         return fallback;
     if (!found->is_number_integer())
         throw std::runtime_error(std::string("Nemotron-H config ") + name + " must be an integer");
@@ -54,7 +54,7 @@ std::int64_t integer(const json& object, const char* name, std::int64_t fallback
 
 std::vector<std::string> strings(const json& object, const char* name) {
     const auto found = object.find(name);
-    if (found == object.end())
+    if (found == nullptr)
         throw std::runtime_error(std::string("Nemotron-H config requires ") + name);
     if (!found->is_array())
         throw std::runtime_error(std::string("Nemotron-H config ") + name + " must be an array");
@@ -90,7 +90,7 @@ std::string_view Config::mixer_name(MixerKind kind) {
 }
 
 Config Config::from_json(std::string_view payload, const ModelGraph&) {
-    const auto document = json::parse(payload.begin(), payload.end(), nullptr, false);
+    const auto document = json::try_parse(payload);
     if (!document.is_object())
         throw std::runtime_error("Nemotron-H model config must be an object");
     const auto& text = text_section(document);
@@ -197,14 +197,14 @@ Config Config::from_json(std::string_view payload, const ModelGraph&) {
         if (config.ssm_state_size % 32 != 0)
             throw std::runtime_error("Nemotron-H ssm_state_size must be a multiple of 32");
         const auto limit = text.find("time_step_limit");
-        if (limit == text.end()) {
+        if (limit == nullptr) {
             config.time_step_limit_lo = 0.0;
             config.time_step_limit_hi = std::numeric_limits<double>::infinity();
         } else {
-            if (!limit->is_array() || limit->size() != 2)
+            if (!limit->is_array() || limit->elements().size() != 2)
                 throw std::runtime_error("Nemotron-H config requires time_step_limit [low, high]");
-            config.time_step_limit_lo = number((*limit)[0], "time_step_limit[0]");
-            config.time_step_limit_hi = number((*limit)[1], "time_step_limit[1]");
+            config.time_step_limit_lo = number(limit->at(0), "time_step_limit[0]");
+            config.time_step_limit_hi = number(limit->at(1), "time_step_limit[1]");
         }
         if (!(config.time_step_limit_lo <= config.time_step_limit_hi))
             throw std::runtime_error("Nemotron-H time_step_limit low must not exceed high");

@@ -1,6 +1,6 @@
 #pragma once
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 #include <cuda_runtime_api.h>
 #include <array>
 #include <memory>

@@ -4,6 +4,7 @@
 #include "engine/weights/encoding/tq/rows.h"
 #include "engine/weights/source/read.h"
 
+#include <nlohmann/json.hpp>
 #include <array>
 #include <cstring>
 #include <stdexcept>
@@ -118,7 +119,6 @@ void stored_shape(const ModelSource& source, const TensorMetadata& tensor, json&
         throw std::invalid_argument("Dense tensor shape differs from payload");
     record["shape"] = shape;
 }
-} // namespace
 
 void analyze(const ModelSource& source, json& inspection) {
     auto& warnings = inspection["warnings"] = json::array();
@@ -142,5 +142,42 @@ void analyze(const ModelSource& source, json& inspection) {
             warnings.push_back(tensor.name + ": " + e.what());
         }
     }
+}
+} // namespace
+
+std::string inspect(const ModelSource& source, const std::string& config, std::optional<InspectionOptions> options) {
+    auto result = json::parse(inspect_config(source, config));
+    for (const auto& tensor : source.tensors()) {
+        if (tensor.name.starts_with("__mfq_asset__/"))
+            continue;
+        auto& record = result["tensors"][tensor.name];
+        record = {{"dtype", tensor.dtype}, {"nbytes", tensor.nbytes}};
+        if (tensor.shape)
+            record["shape"] = *tensor.shape;
+    }
+    if (options) {
+        if (options->analysis)
+            analyze(source, result);
+        auto& records = result.at("tensors");
+        result["tensor_count"] = records.size();
+        if (!options->include_tensors) {
+            if (options->limit) {
+                auto page = json::object();
+                for (auto& [name, record] : records.items()) {
+                    if (options->offset) {
+                        --options->offset;
+                        continue;
+                    }
+                    if (page.size() == *options->limit)
+                        break;
+                    page[name] = std::move(record);
+                }
+                records = std::move(page);
+            } else {
+                result.erase("tensors");
+            }
+        }
+    }
+    return result.dump();
 }
 } // namespace tyloi::host

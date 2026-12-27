@@ -5,7 +5,7 @@
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/source/source.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <cmath>
 #include <climits>
@@ -70,7 +70,7 @@ void MlxGgufWeight::configure_hadamard(const tyloi::source::Source& model, const
             throw std::invalid_argument("GGUF Hadamard descriptors are missing");
         return;
     }
-    const auto rotations = nlohmann::json::parse(found->second);
+    const auto rotations = tyloi::Metadata::parse(found->second);
     if (!rotations.contains(name))
         return;
     const auto& entry = rotations.at(name);

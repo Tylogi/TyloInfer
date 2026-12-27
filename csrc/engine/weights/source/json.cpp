@@ -1,7 +1,5 @@
 #include "engine/weights/source/json.h"
 
-#include <nlohmann/json.hpp>
-
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -49,10 +47,10 @@ std::string read_text(const std::filesystem::path& path) {
     return result;
 }
 
-nlohmann::json parse_json(std::string_view payload, const std::filesystem::path& path) {
+Metadata parse_json(std::string_view payload, const std::filesystem::path& path) {
     try {
-        return nlohmann::json::parse(payload.begin(), payload.end());
-    } catch (const nlohmann::json::exception& error) {
+        return Metadata::parse(payload);
+    } catch (const std::exception& error) {
         throw std::runtime_error("invalid JSON in " + path.string() + ": " + error.what());
     }
 }

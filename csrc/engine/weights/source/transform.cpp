@@ -1,6 +1,6 @@
 #include "transform.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <climits>
@@ -26,7 +26,7 @@ std::optional<HadamardTransform> hadamard(const Source& source, std::string_view
                 throw std::invalid_argument("GGUF Hadamard descriptors are missing");
             return std::nullopt;
         }
-        const auto transforms = nlohmann::json::parse(found->second);
+        const auto transforms = tyloi::Metadata::parse(found->second);
         if (!transforms.contains(name))
             return std::nullopt;
         result.block_size = transforms.at(name).at("block_size").get<std::int64_t>();

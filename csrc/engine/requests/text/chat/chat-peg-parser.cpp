@@ -417,9 +417,10 @@ void common_chat_peg_mapper::map(const common_peg_ast_node& node) {
     }
 }
 
+template <class Value>
 common_peg_parser common_chat_peg_builder::standard_constructed_tools(const std::map<std::string, std::string>& markers,
-                                                                      const ordered_json& tools,
-                                                                      bool parallel_tool_calls, bool force_tool_calls) {
+                                                                      const Value& tools, bool parallel_tool_calls,
+                                                                      bool force_tool_calls) {
     if (!tools.is_array() || tools.empty()) {
         return eps();
     }
@@ -509,7 +510,8 @@ common_peg_parser common_chat_peg_builder::python_or_json_value() {
 
 // Python-style tool calls: name(arg1="value1", arg2=123)
 // Used only by LFM2 for now, so we don't merge it into autoparser
-common_peg_parser common_chat_peg_builder::python_style_tool_calls(const ordered_json& tools, bool parallel_tool_calls,
+template <class Value>
+common_peg_parser common_chat_peg_builder::python_style_tool_calls(const Value& tools, bool parallel_tool_calls,
                                                                    bool allow_json_literals) {
     if (!tools.is_array() || tools.empty()) {
         return eps();
@@ -577,7 +579,8 @@ static std::pair<std::string, std::string> parse_key_spec(const std::string& key
 }
 
 // Mode 1: function_is_key — parse {"function_name": {...}}
-common_peg_parser common_chat_peg_builder::build_json_tools_function_is_key(const ordered_json& tools,
+template <class Value>
+common_peg_parser common_chat_peg_builder::build_json_tools_function_is_key(const Value& tools,
                                                                             const std::string& args_key,
                                                                             const std::string& effective_args_key,
                                                                             const std::string& call_id_key,
@@ -645,7 +648,8 @@ common_peg_parser common_chat_peg_builder::build_json_tools_function_is_key(cons
 }
 
 // Mode 2: Nested keys (dot notation like "function.name")
-common_peg_parser common_chat_peg_builder::build_json_tools_nested_keys(const ordered_json& tools,
+template <class Value>
+common_peg_parser common_chat_peg_builder::build_json_tools_nested_keys(const Value& tools,
                                                                         const std::string& effective_name_key,
                                                                         const std::string& effective_args_key,
                                                                         const std::string& call_id_key,
@@ -708,8 +712,9 @@ common_peg_parser common_chat_peg_builder::build_json_tools_nested_keys(const or
 }
 
 // Mode 3: Flat keys with optional ID fields and parameter ordering
+template <class Value>
 common_peg_parser common_chat_peg_builder::build_json_tools_flat_keys(
-    const ordered_json& tools, const std::string& effective_name_key, const std::string& effective_args_key,
+    const Value& tools, const std::string& effective_name_key, const std::string& effective_args_key,
     const std::string& call_id_key, const std::string& gen_call_id_key,
     const std::vector<std::string>& parameters_order, bool accept_openai_wrapper) {
 
@@ -823,10 +828,11 @@ common_peg_parser common_chat_peg_builder::optspace(const std::string& tag) {
     return parser;
 }
 
+template <class Value>
 common_peg_parser common_chat_peg_builder::standard_json_tools(
-    const std::string& section_start, const std::string& section_end, const ordered_json& tools,
-    bool parallel_tool_calls, bool force_tool_calls, const std::string& name_key, const std::string& args_key,
-    bool array_wrapped, bool function_is_key, const std::string& call_id_key, const std::string& gen_call_id_key,
+    const std::string& section_start, const std::string& section_end, const Value& tools, bool parallel_tool_calls,
+    bool force_tool_calls, const std::string& name_key, const std::string& args_key, bool array_wrapped,
+    bool function_is_key, const std::string& call_id_key, const std::string& gen_call_id_key,
     const std::vector<std::string>& parameters_order, bool accept_openai_wrapper) {
     if (!tools.is_array() || tools.empty()) {
         return eps();
@@ -1007,3 +1013,13 @@ void common_chat_peg_gemma4_mapper::visit(const common_peg_ast_arena& arena, com
         visit(arena, child_id);
     }
 }
+
+template common_peg_parser
+common_chat_peg_builder::standard_constructed_tools(const std::map<std::string, std::string>&, const ordered_json&,
+                                                    bool, bool);
+template common_peg_parser common_chat_peg_builder::python_style_tool_calls(const ordered_json&, bool, bool);
+template common_peg_parser common_chat_peg_builder::standard_json_tools(const std::string&, const std::string&,
+                                                                        const ordered_json&, bool, bool,
+                                                                        const std::string&, const std::string&, bool,
+                                                                        bool, const std::string&, const std::string&,
+                                                                        const std::vector<std::string>&, bool);

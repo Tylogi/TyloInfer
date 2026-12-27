@@ -1,4 +1,4 @@
-add_library(tyloinfer-d1-kernels STATIC input.cpp vision.cpp engine.cu)
+add_library(tyloinfer-d1-kernels STATIC config.cpp input.cpp vision.cpp engine.cu)
 target_include_directories(tyloinfer-d1-kernels PRIVATE ${PROJECT_SOURCE_DIR})
 target_include_directories(tyloinfer-d1-kernels PUBLIC
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor

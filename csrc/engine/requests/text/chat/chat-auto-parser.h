@@ -4,7 +4,6 @@
 #include "common.h"
 #include "jinja/caps.h"
 #include "peg-parser.h"
-#include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <optional>
@@ -12,19 +11,17 @@
 #include <utility>
 #include <vector>
 
-using json = nlohmann::ordered_json;
-
 class common_chat_peg_builder;
 
 // ============================================================================
 // Parameters for template application (low-level, used by diff analysis)
 // ============================================================================
-struct template_params {
-    json messages;
-    json tools;
+template <class Value> struct template_params {
+    Value messages;
+    Value tools;
     bool add_generation_prompt = false;
     bool enable_thinking = true;
-    std::optional<json> extra_context = std::nullopt;
+    std::optional<Value> extra_context = std::nullopt;
 };
 
 struct diff_split {
@@ -51,11 +48,11 @@ namespace autoparser {
 // High-level params for parser generation
 // ============================================================================
 
-struct generation_params {
-    json messages;
-    json tools;
+template <class Value> struct generation_params {
+    Value messages;
+    Value tools;
     common_chat_tool_choice tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
-    json json_schema;
+    Value json_schema;
     bool parallel_tool_calls = true;
     common_reasoning_format reasoning_format = COMMON_REASONING_FORMAT_AUTO;
     bool stream = true;
@@ -65,7 +62,7 @@ struct generation_params {
     common_chat_msg continue_msg;
     bool enable_thinking = true;
     std::chrono::system_clock::time_point now = std::chrono::system_clock::now();
-    json extra_context;
+    Value extra_context;
     bool add_bos = false;
     bool add_eos = false;
     bool is_inference = true;
@@ -222,16 +219,7 @@ struct tool_id_analysis {
 struct analyze_content;
 struct analyze_reasoning;
 
-struct parser_build_context {
-    common_chat_peg_builder& p;
-    const generation_params& inputs;
-    common_peg_parser reasoning_parser;
-    bool extracting_reasoning = false;
-    const analyze_reasoning* reasoning = nullptr;
-    const analyze_content* content = nullptr;
-
-    parser_build_context(common_chat_peg_builder& p, const generation_params& inputs);
-};
+struct parser_build_context;
 
 // ============================================================================
 // Base class for analyzers with parser building
@@ -393,7 +381,8 @@ struct autoparser {
     void analyze_template(const common_chat_template& tmpl);
 
     // Build the PEG parser for this template
-    common_peg_arena build_parser(const generation_params& inputs, const std::string& generation_prompt) const;
+    template <class Value>
+    common_peg_arena build_parser(const generation_params<Value>& inputs, const std::string& generation_prompt) const;
 
   private:
     // Collect tokens from entire analysis to preserve
@@ -406,9 +395,13 @@ struct autoparser {
 
 class peg_generator {
   public:
-    static common_chat_params generate_parser(const common_chat_template& tmpl, const struct generation_params& inputs);
+    template <class Value>
+    static common_chat_params generate_parser(const common_chat_template& tmpl,
+                                              const struct generation_params<Value>& inputs);
 
-    static common_chat_params generate_parser(const common_chat_template& tmpl, const struct generation_params& inputs,
+    template <class Value>
+    static common_chat_params generate_parser(const common_chat_template& tmpl,
+                                              const struct generation_params<Value>& inputs,
                                               const autoparser& autoparser);
 };
 

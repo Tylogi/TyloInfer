@@ -314,8 +314,9 @@ namespace autoparser {
 
 static const std::string ERR_TMPL = "#**ERROR**#";
 
-std::string apply_template(const common_chat_template& tmpl, const template_params& params) {
-    generation_params tmpl_params;
+template <class Value>
+std::string apply_template(const common_chat_template& tmpl, const template_params<Value>& params) {
+    generation_params<Value> tmpl_params;
     tmpl_params.messages = params.messages;
     tmpl_params.tools = params.tools;
     tmpl_params.add_generation_prompt = params.add_generation_prompt;
@@ -334,11 +335,12 @@ std::string apply_template(const common_chat_template& tmpl, const template_para
     }
 }
 
-std::optional<compare_variants_result> compare_variants(const common_chat_template& tmpl,
-                                                        const template_params& params_A,
-                                                        const std::function<void(template_params&)>& params_modifier) {
+template <class Value>
+std::optional<compare_variants_result> compare_variants(
+    const common_chat_template& tmpl, const template_params<Value>& params_A,
+    const std::function<void(template_params<Value>&)>& params_modifier) {
     // Create variant B by copying A
-    template_params params_B = params_A;
+    template_params<Value> params_B = params_A;
 
     // Apply modifier to create variant B
     if (params_modifier) {
@@ -362,5 +364,10 @@ std::optional<compare_variants_result> compare_variants(const common_chat_templa
 
     return result;
 }
+
+template std::string apply_template<json>(const common_chat_template&, const template_params<json>&);
+template std::optional<compare_variants_result> compare_variants<json>(
+    const common_chat_template&, const template_params<json>&,
+    const std::function<void(template_params<json>&)>&);
 
 } // namespace autoparser

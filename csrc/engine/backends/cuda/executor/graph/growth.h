@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/tensor/tensor.h"
+#include "engine/tensor/types.h"
 
 #include <algorithm>
 #include <limits>

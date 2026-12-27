@@ -1,4 +1,5 @@
 #include "mlx_tq.h"
+#include "engine/weights/source/metadata.h"
 #include "mlx_tensor.h"
 #include "mfq_container.h"
 #include "qwen35_model.h"
@@ -21,7 +22,6 @@
 #include "qwen4_ops.h"
 
 #include <mlx/mlx.h>
-#include <nlohmann/json.hpp>
 #include <chrono>
 #include <algorithm>
 #include <cmath>
@@ -104,7 +104,7 @@ static void chained(const Weight& weight, const array& input, const std::vector<
         const auto built = std::chrono::steady_clock::now();
         source.eval();
         const auto end = std::chrono::steady_clock::now();
-        std::cout << nlohmann::json{{"name", name},
+        std::cout << tyloi::Metadata{{"name", name},
                                     {"implementation", implementation},
                                     {"chained", true},
                                     {"repeat", repeat},
@@ -113,7 +113,7 @@ static void chained(const Weight& weight, const array& input, const std::vector<
                                     {"eval_ms",
                                      std::chrono::duration<double, std::milli>(end - built).count() / schedule.size()},
                                     {"boundary",
-                                     "dependent projections plus identical input-feedback operations; one final wait"}}
+                                     "dependent projections plus identical input-feedback operations; one final wait"}}.dump()
                   << std::endl;
     }
 }
@@ -2119,8 +2119,7 @@ static void check_topk(bool benchmark = false) {
                     const auto started = std::chrono::steady_clock::now();
                     output.eval();
                     std::cout
-                        << nlohmann::
-                               json{{"kind", "router_metadata_screen"},
+                        << tyloi::Metadata{{"kind", "router_metadata_screen"},
                                     {"rows", rows},
                                     {"route_groups", groups},
                                     {"repeat", repeat},
@@ -2129,7 +2128,7 @@ static void check_topk(bool benchmark = false) {
                                                            .count() /
                                                        64},
                                     {"boundary",
-                                     "64 dependent top-k operations plus identical scalar feedback; one final wait"}}
+                                     "64 dependent top-k operations plus identical scalar feedback; one final wait"}}.dump()
                         << std::endl;
                 }
         }
@@ -2671,14 +2670,14 @@ static void paired(const RoutedBenchmarkCall& weight, const array& input, const 
         const auto begin = std::chrono::steady_clock::now();
         for (const auto& ids : schedule)
             weight.routed_matmul(input, ids).eval();
-        std::cout << nlohmann::json{{"name", name},
+        std::cout << tyloi::Metadata{{"name", name},
                                     {"implementation", implementation},
                                     {"repeat", repeat},
                                     {"ms",
                                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin)
                                              .count() /
                                          schedule.size()},
-                                    {"boundary", "native graph+dispatch+GPU completion"}}
+                                    {"boundary", "native graph+dispatch+GPU completion"}}.dump()
                   << std::endl;
     }
     chained(weight, input, schedule, width, name, implementation);
@@ -2688,14 +2687,14 @@ static void paired(const RoutedBenchmarkCall& weight, const array& input, const 
             outputs.push_back(weight.routed_matmul(input, ids));
         const auto begin = std::chrono::steady_clock::now();
         eval(outputs);
-        std::cout << nlohmann::json{{"name", name},
+        std::cout << tyloi::Metadata{{"name", name},
                                     {"implementation", implementation},
                                     {"queued", true},
                                     {"repeat", repeat},
                                     {"eval_ms",
                                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin)
                                              .count() /
-                                         schedule.size()}}
+                                         schedule.size()}}.dump()
                   << std::endl;
     }
 }
@@ -3393,7 +3392,7 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
-        auto byte_counts = nlohmann::json::parse(model.header().extra_json.at("benchmark_expert_bytes"));
+        auto byte_counts = tyloi::Metadata::parse(model.header().extra_json.at("benchmark_expert_bytes"));
         for (const auto architecture : {"qwen", "deepseek"}) {
             for (const auto projection : {"gate", "up", "down"}) {
                 std::string name = std::string(architecture) + "." + projection;
@@ -3435,14 +3434,14 @@ int main(int argc, char** argv) {
                         const auto start = std::chrono::steady_clock::now();
                         for (auto& ids : schedule)
                             old.routed_matmul(old_x, ids).eval();
-                        std::cout << nlohmann::json{{"name", name},
+                        std::cout << tyloi::Metadata{{"name", name},
                                                     {"baseline", baseline_name},
                                                     {"repeat", repeat},
                                                     {"ms", std::chrono::duration<double, std::milli>(
                                                                std::chrono::steady_clock::now() - start)
                                                                    .count() /
                                                                schedule.size()},
-                                                    {"boundary", "native graph+dispatch+GPU completion"}}
+                                                    {"boundary", "native graph+dispatch+GPU completion"}}.dump()
                                   << std::endl;
                     }
                     chained(old, old_x, schedule, op.input_size(), name, baseline_name);
@@ -3452,14 +3451,14 @@ int main(int argc, char** argv) {
                             results.push_back(old.routed_matmul(old_x, ids));
                         const auto start = std::chrono::steady_clock::now();
                         eval(results);
-                        std::cout << nlohmann::json{{"name", name},
+                        std::cout << tyloi::Metadata{{"name", name},
                                                     {"baseline", baseline_name},
                                                     {"queued", true},
                                                     {"repeat", repeat},
                                                     {"eval_ms", std::chrono::duration<double, std::milli>(
                                                                     std::chrono::steady_clock::now() - start)
                                                                         .count() /
-                                                                    schedule.size()}}
+                                                                    schedule.size()}}.dump()
                                   << std::endl;
                     }
                     if (std::string(projection) == "gate") {
@@ -3488,7 +3487,7 @@ int main(int argc, char** argv) {
                         schedule.size();
                     const double bytes = selected_bytes / schedule.size();
                     std::cout
-                        << nlohmann::json{{"name", name},
+                        << tyloi::Metadata{{"name", name},
                                           {"ms", ms},
                                           {"gb_s", bytes / ms / 1e6},
                                           {"repeat", repeat},
@@ -3497,7 +3496,7 @@ int main(int argc, char** argv) {
                                           {"build_ms", build_ms / schedule.size()},
                                           {"boundary", "native graph+dispatch+GPU completion"},
                                           {"bytes_definition",
-                                           "unique packed words+descriptors+scales touched; not hardware traffic"}}
+                                           "unique packed words+descriptors+scales touched; not hardware traffic"}}.dump()
                         << '\n';
                 }
                 chained(op, x, schedule, op.input_size(), name, "TQ");
@@ -3525,7 +3524,7 @@ int main(int argc, char** argv) {
                     const auto built = std::chrono::steady_clock::now();
                     eval(queued);
                     const auto end = std::chrono::steady_clock::now();
-                    std::cout << nlohmann::json{{"name", name},
+                    std::cout << tyloi::Metadata{{"name", name},
                                                 {"queued", true},
                                                 {"repeat", repeat},
                                                 {"build_ms",
@@ -3533,7 +3532,7 @@ int main(int argc, char** argv) {
                                                      schedule.size()},
                                                 {"eval_ms",
                                                  std::chrono::duration<double, std::milli>(end - built).count() /
-                                                     schedule.size()}}
+                                                 schedule.size()}}.dump()
                               << '\n';
                 }
                 if (std::string(projection) == "gate") {

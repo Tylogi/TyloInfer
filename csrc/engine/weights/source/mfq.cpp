@@ -2,7 +2,7 @@
 #include "engine/io/path.h"
 #include "engine/weights/encoding/error.h"
 #include "engine/weights/encoding/tensor_dtype.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cctype>
@@ -158,12 +158,12 @@ File read(const std::filesystem::path& requested) {
         }
         const auto assets = result.header.metadata.find("runtime_assets");
         if (assets != result.header.metadata.end() && assets->second.find(kTinferAssetPrefix) != std::string::npos) {
-            auto manifest = nlohmann::json::parse(assets->second);
+            auto manifest = tyloi::Metadata::parse(assets->second);
             if (manifest.is_object() && manifest.contains("assets") && manifest["assets"].is_object())
-                for (auto& asset : manifest["assets"].items())
-                    if (asset.value().is_object() && asset.value().contains("record") &&
-                        asset.value()["record"].is_string())
-                        asset.value()["record"] = canonical_asset_name(asset.value()["record"].get<std::string>());
+                for (auto& [name, asset] : manifest["assets"].fields())
+                    if (asset.is_object() && asset.contains("record") &&
+                        asset["record"].is_string())
+                        asset["record"] = canonical_asset_name(asset["record"].get<std::string>());
             assets->second = manifest.dump();
         }
     }

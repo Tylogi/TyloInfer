@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/ops/attention/attention.h"
+#include "engine/tensor/indexing.h"
 
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include "engine/backends/cuda/ops/attention/kv/paged.h"

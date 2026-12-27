@@ -23,7 +23,6 @@ typedef uint32_t ggml_half2;
 
 #define GGML_COMMON_DECL
 #elif defined(GGML_COMMON_DECL_METAL)
-#include <metal_stdlib>
 
 typedef half  ggml_half;
 typedef half2 ggml_half2;
@@ -33,11 +32,6 @@ typedef half2 ggml_half2;
 
 #define GGML_COMMON_DECL
 #elif defined(GGML_COMMON_DECL_CUDA)
-#if defined(GGML_COMMON_DECL_MUSA)
-#include <musa_fp16.h>
-#else
-#include <cuda_fp16.h>
-#endif
 #include <cstdint>
 
 typedef half  ggml_half;
@@ -48,7 +42,6 @@ typedef half2 ggml_half2;
 
 #define GGML_COMMON_DECL
 #elif defined(GGML_COMMON_DECL_HIP)
-#include <hip/hip_fp16.h>
 #include <cstdint>
 
 typedef half  ggml_half;
@@ -59,7 +52,6 @@ typedef half2 ggml_half2;
 
 #define GGML_COMMON_DECL
 #elif defined(GGML_COMMON_DECL_SYCL)
-#include <sycl/half_type.hpp>
 #include <cstdint>
 
 typedef sycl::half  ggml_half;
@@ -481,7 +473,6 @@ static_assert(sizeof(block_iq4_xs) == sizeof(ggml_half) + sizeof(uint16_t) + QK_
 
 #define GGML_COMMON_IMPL
 #elif defined(GGML_COMMON_IMPL_METAL)
-#include <metal_stdlib>
 
 #define GGML_TABLE_BEGIN(type, name, size) static const constant type name[size] = {
 #define GGML_TABLE_END() };

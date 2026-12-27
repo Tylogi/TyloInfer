@@ -2,7 +2,7 @@
 #include "gguf.h"
 #include "ggml-quants.h"
 #include "tyloinfer/gguf_model_source.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cctype>
@@ -15,7 +15,7 @@
 namespace {
 using namespace tyloi::metal;
 using namespace mlx::core;
-using nlohmann::json;
+using json = tyloi::Metadata;
 
 void require(bool ok, const char* message) {
     if (!ok)
@@ -52,10 +52,11 @@ json config() {
         {"model_type", "deepseek_v41"},
         {"eos_token_id", 1},
         {"image_token_id", 255},
-        {"quantization_config",
-         {{"quant_method", "fp8"}, {"weight_block_size", {32, 32}}, {"scale_fmt", "ue8m0"}, {"expert_dtype", "fp4"}}},
-        {"text_config",
-         {{"model_type", "deepseek_v41_text"},
+        {"quantization_config", json{{"quant_method", "fp8"},
+                                      {"weight_block_size", json::Array{32, 32}},
+                                      {"scale_fmt", "ue8m0"},
+                                      {"expert_dtype", "fp4"}}},
+        {"text_config", json{{"model_type", "deepseek_v41_text"},
           {"vocab_size", 256},
           {"hidden_size", 256},
           {"moe_intermediate_size", 256},
@@ -71,7 +72,7 @@ json config() {
           {"rms_norm_eps", 1e-6},
           {"max_position_embeddings", 256},
           {"rope_theta", 10000},
-          {"rope_scaling", {{"rope_type", "yarn"}, {"factor", 1}, {"original_max_position_embeddings", 256}}},
+          {"rope_scaling", json{{"rope_type", "yarn"}, {"factor", 1}, {"original_max_position_embeddings", 256}}},
           {"n_routed_experts", 4},
           {"n_shared_experts", 1},
           {"num_experts_per_tok", 2},
@@ -81,10 +82,10 @@ json config() {
           {"routed_scaling_factor", 1.5},
           {"swiglu_limit", .7},
           {"sliding_window", 16},
-          {"compress_ratios", {2, 1, 0}},
+          {"compress_ratios", json::Array{2, 1, 0}},
           {"compress_rope_theta", 160000},
-          {"kv_source_layer_ids", {0, 1}},
-          {"index_source_layer_ids", {0, 1}},
+          {"kv_source_layer_ids", json::Array{0, 1}},
+          {"index_source_layer_ids", json::Array{0, 1}},
           {"index_n_heads", 2},
           {"index_head_dim", 128},
           {"index_topk", 16},
@@ -94,8 +95,8 @@ json config() {
           {"hc_mult", 4},
           {"hc_sinkhorn_iters", 20},
           {"hc_eps", 1e-6},
-          {"engram_layer_ids", {0}},
-          {"engram_num_embeddings", {8}},
+          {"engram_layer_ids", json::Array{0}},
+          {"engram_num_embeddings", json::Array{8}},
           {"engram_max_ngram_size", 2},
           {"engram_vocab_size", 3},
           {"engram_n_heads", 2},
@@ -105,12 +106,11 @@ json config() {
           {"num_nextn_predict_layers", 1},
           {"dspark_block_size", 5},
           {"dspark_noise_token_id", 0},
-          {"dspark_target_layer_ids", {1}},
+          {"dspark_target_layer_ids", json::Array{1}},
           {"dspark_markov_rank", 16},
           {"dspark_n_routed_experts", 4},
           {"dspark_num_experts_per_tok", 2}}},
-        {"vision_config",
-         {{"model_type", "deepseek_v41_vision"},
+        {"vision_config", json{{"model_type", "deepseek_v41_vision"},
           {"num_hidden_layers", 1},
           {"hidden_size", 8},
           {"num_attention_heads", 1},
@@ -251,8 +251,10 @@ void write_fixture(const std::filesystem::path& path, const std::filesystem::pat
     const auto directory = path.parent_path() / "external-tables";
     std::filesystem::create_directory(directory);
     const json header{
-        {"layers.0.engram.embed.weight", {{"dtype", "F8_E4M3"}, {"shape", {8, 256}}, {"data_offsets", {0, 2048}}}},
-        {"layers.0.engram.embed.scale", {{"dtype", "F8_E8M0"}, {"shape", {8, 8}}, {"data_offsets", {2048, 2112}}}}};
+        {"layers.0.engram.embed.weight", json{{"dtype", "F8_E4M3"}, {"shape", json::Array{8, 256}},
+                                               {"data_offsets", json::Array{0, 2048}}}},
+        {"layers.0.engram.embed.scale", json{{"dtype", "F8_E8M0"}, {"shape", json::Array{8, 8}},
+                                              {"data_offsets", json::Array{2048, 2112}}}}};
     auto encoded = header.dump();
     encoded.append((8 - encoded.size() % 8) % 8, ' ');
     std::ofstream output(directory / "engram.safetensors", std::ios::binary);
@@ -267,10 +269,10 @@ void write_fixture(const std::filesystem::path& path, const std::filesystem::pat
         output.put(123);
     output.close();
     std::ofstream index(directory / "model.safetensors.index.json");
-    index << json{{"weight_map",
-                   {{"layers.0.engram.embed.weight", "engram.safetensors"},
-                    {"layers.0.engram.embed.scale", "engram.safetensors"},
-                    {"layers.0.ffn.gate.weight", "not-downloaded.safetensors"}}}};
+    const json weight_map{{"layers.0.engram.embed.weight", "engram.safetensors"},
+                          {"layers.0.engram.embed.scale", "engram.safetensors"},
+                          {"layers.0.ffn.gate.weight", "not-downloaded.safetensors"}};
+    index << json{{"weight_map", weight_map}}.dump();
 }
 
 void close(array a, array b) {
@@ -305,7 +307,7 @@ int main() {
             rejected = true;
         }
         require(rejected, "external Engram replaced an embedded table");
-        std::ofstream(root / "external-tables" / "config.json") << config();
+        std::ofstream(root / "external-tables" / "config.json") << config().dump();
         std::ifstream original(root / "external.gguf", std::ios::binary);
         const std::vector<char> bytes((std::istreambuf_iterator<char>(original)), std::istreambuf_iterator<char>());
         const std::size_t boundaries[]{0, 37, bytes.size() / 2 + 3, bytes.size()};

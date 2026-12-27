@@ -25,19 +25,30 @@ static void foreach_function(const json& tools, const std::function<void(const j
 
 namespace autoparser {
 
-parser_build_context::parser_build_context(common_chat_peg_builder& p, const generation_params& inputs)
-    : p(p), inputs(inputs), reasoning_parser(p.eps()) {}
+struct parser_build_context {
+    common_chat_peg_builder& p;
+    const generation_params<json>& inputs;
+    common_peg_parser reasoning_parser;
+    bool extracting_reasoning = false;
+    const analyze_reasoning* reasoning = nullptr;
+    const analyze_content* content = nullptr;
 
+    parser_build_context(common_chat_peg_builder& p, const generation_params<json>& inputs)
+        : p(p), inputs(inputs), reasoning_parser(p.eps()) {}
+};
+
+template <class Value>
 common_chat_params peg_generator::generate_parser(const common_chat_template& tmpl,
-                                                  const struct generation_params& inputs) {
+                                                  const struct generation_params<Value>& inputs) {
     // Run differential analysis to extract template structure
     struct autoparser autoparser;
     autoparser.analyze_template(tmpl);
     return generate_parser(tmpl, inputs, autoparser);
 }
 
+template <class Value>
 common_chat_params peg_generator::generate_parser(const common_chat_template& tmpl,
-                                                  const struct generation_params& inputs,
+                                                  const struct generation_params<Value>& inputs,
                                                   const autoparser& autoparser) {
     // Create the result structure
     common_chat_params data;
@@ -112,7 +123,9 @@ common_chat_params peg_generator::generate_parser(const common_chat_template& tm
     return data;
 }
 
-common_peg_arena autoparser::build_parser(const generation_params& inputs, const std::string& generation_prompt) const {
+template <class Value>
+common_peg_arena autoparser::build_parser(const generation_params<Value>& inputs,
+                                          const std::string& generation_prompt) const {
     if (!analysis_complete) {
         throw std::invalid_argument(
             "Cannot call build_parser on autoparser without performing analysis first, call analyze_template(...)");
@@ -498,5 +511,11 @@ common_peg_parser analyze_tools::build_tool_parser_tag_tagged(parser_build_conte
     auto content_before_tools = trigger_marker.empty() ? p.eps() : p.until(trigger_marker);
     return ctx.reasoning_parser + p.optional(p.content(content_before_tools)) + tool_calls + p.end();
 }
+
+template common_chat_params peg_generator::generate_parser<json>(
+    const common_chat_template&, const generation_params<json>&);
+template common_chat_params peg_generator::generate_parser<json>(
+    const common_chat_template&, const generation_params<json>&, const autoparser&);
+template common_peg_arena autoparser::build_parser<json>(const generation_params<json>&, const std::string&) const;
 
 } // namespace autoparser

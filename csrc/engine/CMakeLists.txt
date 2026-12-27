@@ -1,14 +1,7 @@
-# Keep storage and load accounting separate from DenseTensor numerical operations.
-add_library(mfq-tensor STATIC tensor/tensor.cpp tensor/views.cpp tensor/dense.cpp weights/memory.cpp)
+add_library(mfq-tensor STATIC tensor/tensor.cpp tensor/views.cpp tensor/dense.cpp)
 add_library(mfq::tensor ALIAS mfq-tensor)
 target_include_directories(mfq-tensor PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(mfq-tensor PUBLIC cxx_std_20)
-target_compile_definitions(mfq-tensor PRIVATE
-    TYLOINFER_HAS_CUDA=$<BOOL:${TYLOINFER_BUILD_CUDA_ENGINE}>
-    TYLOINFER_HAS_METAL=$<BOOL:${TYLOINFER_BUILD_METAL_RUNTIME}>)
-if(TYLOINFER_BUILD_METAL_RUNTIME)
-    target_link_libraries(mfq-tensor PRIVATE mfq-mlx)
-endif()
 set_target_properties(mfq-tensor PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(mfq-plugin-loader OBJECT plugins/loader.cpp)
@@ -20,6 +13,8 @@ set_target_properties(mfq-plugin-loader PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(mfq-engine STATIC
     config.cpp
+    weights/memory.cpp
+    ops/tensor.cpp
     ops/storage.cpp
     ops/math.cpp
     ops/projection.cpp
@@ -40,6 +35,7 @@ add_library(mfq-engine STATIC
     generation/prefill/prefill.cpp
     generation/prefill/preparation.cpp
     generation/mtp/metrics.cpp
+    generation/mtp/policy.cpp
     generation/mtp/generation.cpp
     generation/mtp/sampling.cpp
     models/prepare.cpp
@@ -56,6 +52,7 @@ add_library(mfq-engine STATIC
     models/hy4_flash/session_codec.cpp
     models/deepseek_v41/axial_patch_vision.cpp
     models/common/attention.cpp
+    models/common/qwen4/config.cpp
     models/common/loader.cpp
     models/common/load.cpp
     models/common/ffn.cpp
