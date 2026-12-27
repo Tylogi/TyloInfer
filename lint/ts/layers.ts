@@ -1,6 +1,14 @@
 import { dirname, relative, resolve, sep } from 'node:path';
 import { AST_NODE_TYPES, ESLintUtils, type TSESTree } from '@typescript-eslint/utils';
 
+const tooling = new Set([
+  'lint',
+  'packaging',
+  'scripts',
+  'Makefile',
+  '.editorconfig',
+  '.prettierignore',
+]);
 const forbidden: Record<string, string[]> = {
   shared: ['web', 'plugins', 'desktop', 'server'],
   server: ['web', 'plugins', 'desktop'],
@@ -21,16 +29,19 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
     type: 'problem',
     schema: [],
     messages: {
-      layer: '{{from}} cannot import {{to}}. Put shared code in shared/.',
+      layer: '{{from}} cannot import {{to}}.',
       webServerValue:
-        'web cannot import runtime values from server. Use `import type` or move shared code to shared/.',
+        'web cannot import runtime values from server. Use `import type` or move shared code to app/shared/.',
     },
   },
   create(context) {
     const services = ESLintUtils.getParserServices(context);
     const root = context.languageOptions.parserOptions.tsconfigRootDir;
     if (typeof root !== 'string') return {};
-    const layer = (file: string) => relative(root, file).split(sep)[0] ?? '';
+    const layer = (file: string) => {
+      const [top = '', sub = ''] = relative(root, file).split(sep);
+      return top === 'app' && Object.hasOwn(forbidden, sub) ? sub : top;
+    };
     const from = layer(context.filename);
 
     function targetLayer(source: TSESTree.Node): string {
@@ -51,7 +62,8 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
       if (!source) return;
       const to = targetLayer(source);
       if (!to) return;
-      if (forbidden[from]?.includes(to)) {
+      const rootTool = to !== 'package.json' && /\.(?:[cm]?[jt]sx?|json|ya?ml)$/.test(to);
+      if (rootTool || tooling.has(to) || forbidden[from]?.includes(to)) {
         context.report({ node: source, messageId: 'layer', data: { from, to } });
       } else if (from === 'web' && to === 'server' && !typeOnly) {
         context.report({ node: source, messageId: 'webServerValue' });

@@ -6,9 +6,10 @@ import { isBuiltin } from 'node:module';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import app from '../package.json' with { type: 'json' };
+import app from '../../package.json' with { type: 'json' };
 import { privacyPatch } from './dsh-privacy.ts';
 
+const dist = new URL('../../dist/', import.meta.url);
 const root = fileURLToPath(new URL('.', import.meta.url));
 const dsbot = process.argv.includes('--dsbot');
 const output = new URL(dsbot ? './dist/dsbot/' : './dist/dsh/', import.meta.url);
@@ -29,7 +30,7 @@ const isPackagedServerSource = (source: string) => {
 const isRuntimeJsOrAsset = (source: string) => !source.endsWith('.d.ts');
 
 function scanPluginDependencies(patterns: readonly string[]): Record<string, string> {
-  const distDir = fileURLToPath(new URL('../dist', import.meta.url));
+  const distDir = fileURLToPath(dist);
   const dependencies: Record<string, string> = {};
   for (const pattern of patterns) {
     const files = globSync(pattern, { cwd: distDir })
@@ -225,23 +226,22 @@ await writeFile(
   `window.__ModuleLoader__.load({ id: ${JSON.stringify(manifest.name)}, factory(require) {\nconst React = require('react');\n${portal}${chunks[0]!.code}\nreturn TyloInferClient;\n} });\n`,
 );
 
-await cp(new URL('../dist/plugins/host/', import.meta.url), new URL('lib/host/', output), {
+await cp(new URL('plugins/host/', dist), new URL('lib/host/', output), {
   recursive: true,
 });
-await cp(
-  new URL('../dist/shared/inference/', import.meta.url),
-  new URL('shared/inference/', output),
-  { recursive: true, filter: isRuntimeJsOrAsset },
-);
-await cp(new URL('../dist/shared/net/', import.meta.url), new URL('shared/net/', output), {
+await cp(new URL('shared/inference/', dist), new URL('shared/inference/', output), {
   recursive: true,
   filter: isRuntimeJsOrAsset,
 });
-await cp(new URL('../dist/shared/views/', import.meta.url), new URL('shared/views/', output), {
+await cp(new URL('shared/net/', dist), new URL('shared/net/', output), {
   recursive: true,
   filter: isRuntimeJsOrAsset,
 });
-await cp(new URL('../dist/server/', import.meta.url), new URL('server/', output), {
+await cp(new URL('shared/views/', dist), new URL('shared/views/', output), {
+  recursive: true,
+  filter: isRuntimeJsOrAsset,
+});
+await cp(new URL('server/', dist), new URL('server/', output), {
   recursive: true,
   filter: isPackagedServerSource,
 });

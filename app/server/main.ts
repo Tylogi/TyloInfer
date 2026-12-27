@@ -123,7 +123,7 @@ export async function main(args = process.argv.slice(2)) {
 
 if (import.meta.main === undefined)
   throw new Error(
-    'This Node.js version lacks import.meta.main. Check engines.node in app/package.json.',
+    'This Node.js version lacks import.meta.main. Check engines.node in package.json.',
   );
 
 if (import.meta.main)

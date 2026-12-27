@@ -58,7 +58,7 @@ const isWindows = process.platform === 'win32';
 const page = !app.isPackaged && process.argv.includes('--dev') ? DEV_PAGE : STUDIO_PAGE;
 const pageUrl = new URL(page);
 
-const resourceDir = app.isPackaged ? process.resourcesPath : path.join(appDir, '..', '..', '..');
+const resourceDir = app.isPackaged ? process.resourcesPath : path.join(appDir, '../../../app');
 const webUiDir = app.isPackaged
   ? path.join(resourceDir, 'web-ui')
   : path.join(resourceDir, 'web', 'dist');
@@ -66,7 +66,7 @@ const webUiDir = app.isPackaged
 function getServerVersion() {
   const manifest = JSON.parse(
     fs.readFileSync(
-      path.join(app.isPackaged ? app.getAppPath() : resourceDir, 'package.json'),
+      path.join(app.isPackaged ? app.getAppPath() : path.dirname(resourceDir), 'package.json'),
       'utf8',
     ),
   ) as {

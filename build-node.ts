@@ -1,26 +1,28 @@
 import { cpSync, rmSync } from 'node:fs';
 import ts from 'typescript';
+import type tsconfig from './tsconfig.json';
 
 // Only the Node entry points and their imports belong in the desktop and plugin packages.
 const config = ts.readConfigFile('tsconfig.json', (file) => ts.sys.readFile(file));
 if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, '\n'));
+const project = config.config as typeof tsconfig;
 const { fileNames, options, errors } = ts.parseJsonConfigFileContent(
   {
-    ...config.config,
+    ...project,
     include: [
-      'server/**/*.ts',
-      'desktop/**/*.mts',
-      'desktop/**/*.cts',
-      'plugins/host/*.ts',
-      'shared/inference/**/*.ts',
+      'app/server/**/*.ts',
+      'app/desktop/**/*.mts',
+      'app/desktop/**/*.cts',
+      'app/plugins/host/*.ts',
+      'app/shared/inference/**/*.ts',
     ],
-    exclude: [...config.config.exclude, '**/tests', '**/*.test.*'],
+    exclude: [...project.exclude, '**/tests', '**/*.test.*'],
   },
   ts.sys,
   process.cwd(),
   {
     noEmit: false,
-    rootDir: process.cwd(),
+    rootDir: 'app',
     declaration: true,
     rewriteRelativeImportExtensions: true,
   },
@@ -41,5 +43,5 @@ if (diagnostics.length) {
   );
   process.exitCode = 1;
 } else {
-  cpSync('shared/inference/voice', 'dist/shared/inference/voice', { recursive: true });
+  cpSync('app/shared/inference/voice', 'dist/shared/inference/voice', { recursive: true });
 }

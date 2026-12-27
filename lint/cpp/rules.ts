@@ -1,0 +1,265 @@
+// Graph paths are relative to csrc/, independent of the checkout and platform.
+export interface Edge {
+  file: string;
+  line: number;
+  target: string;
+  kind: 'local' | 'external' | 'sdk' | 'standard';
+}
+export type Graph = Map<string, Edge[]>;
+export interface Diagnostic {
+  rule: 'C1' | 'C2' | 'C3' | 'C4' | 'C5';
+  file: string;
+  line: number;
+  summary: string;
+  evidence?: string[];
+  value?: number;
+  details?: string[];
+}
+
+export const unitPattern = /\.(?:c|cc|cpp|cu|m|mm)$/;
+export const headerPattern = /\.(?:h|hpp|cuh|inc)$/;
+export const cmakePattern = /(?:^|\/)CMakeLists\.txt$|\.cmake$/i;
+
+export function isSource(file: string): boolean {
+  return unitPattern.test(file) || headerPattern.test(file);
+}
+
+// Shared CMake target include directories for scans without a compilation database.
+export const includeRoots = [
+  'components/tokenizer/chat',
+  'components/tokenizer/include',
+  'components/protocol',
+  'components/json',
+  'engine/requests/text',
+  'transport/include',
+];
+
+const modules = [
+  /^engine\/requests\/(?:text|media)\//,
+  /^engine\/backends\/[^/]+\//,
+  /^transport\/protocol\//,
+  /^(?:engine|optimizations|components|backends)\/[^/]+\//,
+  /^[^/]+\//,
+];
+
+export function moduleOf(file: string): string {
+  for (const pattern of modules) {
+    const match = pattern.exec(file);
+    if (match) return match[0].slice(0, -1);
+  }
+  return 'csrc';
+}
+
+const json = /(?:^|\/)nlohmann\/json[^/]*\.hpp$/;
+const http = /(?:^|\/)httplib\.h$/;
+const mlx = /^(?:mlx\/|fmt\/|metal-cpp\/)/;
+const jsonConsumers = [
+  /^(?:host|transport|tests|tools)\/.*\.cpp$/,
+  /^engine\/(?!(?:tensor|ops|scheduler|plugins)\/).*\.cpp$/,
+];
+const sdk = {
+  cuda: /^(?:(?:cuda|cublas|cudnn|cufft|curand|cusparse|cusolver|nvrtc|nccl)[^/]*\.h|(?:mma|vector_types|math_constants)\.h|(?:cuda|cub|thrust)\/)/,
+  hip: /^(?:hip|hipblas|rocblas|rocprim)\//,
+  metal: /^(?:Metal\w*\/|metal_stdlib$|Foundation\/|QuartzCore\/)/,
+  media: /^AVFoundation\//,
+};
+
+export function classify(name: string): Exclude<Edge['kind'], 'local'> {
+  if (Object.values(sdk).some((pattern) => pattern.test(name))) return 'sdk';
+  if (json.test(name) || http.test(name) || mlx.test(name)) return 'external';
+  if (
+    basic.test(name) ||
+    /^[a-z][a-z0-9_]*$/.test(name) ||
+    /^(?:assert|complex|ctype|errno|fenv|iso646|locale|math|setjmp|signal|stdarg|stdatomic|stdio|stdlib|string|tgmath|threads|time|uchar|wchar|wctype)\.h$/.test(
+      name,
+    )
+  )
+    return 'standard';
+  return 'external';
+}
+
+export const budgets = [
+  { pattern: /(?:^|\/)jinja\/runtime\.h$/, limit: 20 },
+  { pattern: /(?:^|\/)peg-parser\.h$/, limit: 20 },
+  { pattern: /(?:^|\/)nlohmann\/json\.hpp$/, canonical: 'nlohmann/json.hpp', limit: 45 },
+  { pattern: /(?:^|\/)fp8_blob\.h$/, limit: 30 },
+];
+
+export const firstPartyPattern =
+  /^(?:engine|apps|commands|host|transport|plugins|optimizations|tools|tests)\//;
+const publicRequests =
+  /^engine\/requests\/(?:chat|capabilities|sampling|media|decision|constraint|request|result|progress)\.h$/;
+const text = /^engine\/requests\/text\/|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
+const backend = /^engine\/backends\/[^/]+\//;
+const basic =
+  /^(?:cstddef|cstdint|cstdbool|climits|cfloat|stddef\.h|stdint\.h|stdbool\.h|limits\.h|float\.h|inttypes\.h|cinttypes)$/;
+const types = 'engine/tensor/types.h';
+const httpSource = 'transport/src/http.cpp';
+
+// A matching deny wins, and all applicable allow lists must hold.
+type Direction = { from: RegExp; allow?: RegExp; deny?: RegExp };
+const directions: Direction[] = [
+  {
+    from: /^(?:apps|commands)\//,
+    allow: /^(?:apps\/|commands\/|host\/|transport\/include\/|engine\/[^/]+\.h$)/,
+  },
+  { from: /^commands\//, deny: /^apps\// },
+  {
+    from: /^host\//,
+    allow:
+      /^(?:host\/|transport\/include\/|engine\/(?:[^/]+\.h$|models\/source\/|memory\/host\.h$))/,
+  },
+  {
+    from: /^transport\//,
+    allow:
+      /^(?:transport\/|engine\/(?:engine\.h$|requests\/(?:chat|capabilities|sampling|media|decision|request|result)\.h$))/,
+  },
+  {
+    from: /^transport\/src\/(?:http|stdio)\.cpp$/,
+    allow: /^(?:transport\/(?:include\/transport\.h$|protocol\/)|engine\/engine\.h$)/,
+  },
+  {
+    from: /^transport\/protocol\/.*\.cpp$/,
+    allow: /^(?:transport\/protocol\/|engine\/engine\.h$)/,
+  },
+  { from: /^transport\/include\/transport\.h$/, allow: /^transport\/protocol\/profile\.h$/ },
+  {
+    from: /^transport\/protocol\/profile\.h$/,
+    allow: /^engine\/requests\/(?:capabilities|sampling)\.h$/,
+  },
+  { from: /^transport\/protocol\//, deny: /^transport\/(?:include|src)\// },
+  { from: /^transport\/(?!.*\.cpp$)/, deny: /^engine\/engine\.h$/ },
+  {
+    from: /^engine\//,
+    allow: /^(?:engine|plugins)\//,
+  },
+  { from: /^engine\/(?!plugins\/)/, deny: /^plugins\// },
+  { from: /^engine\/(?:weights|models)\//, deny: backend },
+  { from: /^engine\/(?!requests\/)/, deny: text },
+  {
+    from: /^engine\/requests\/(?:processor|output|tokenizer|emitter|policy)\.h$/,
+    allow: publicRequests,
+  },
+  {
+    from: /^engine\/(?:tensor|memory|io)\//,
+    allow: /^engine\/(?:(?:tensor|memory|io)\/|(?:error|metrics)\.h$)/,
+  },
+  {
+    from: /^engine\/tensor\/(?:tensor|dense|views)\.cpp$/,
+    allow: /^engine\/(?:tensor\/tensor|error)\.h$/,
+  },
+  {
+    from: /^engine\/tensor\/encoding\//,
+    allow: /^engine\/tensor\/(?:types\.h$|tensor\.h$|encoding\/)/,
+  },
+  { from: /^engine\/requests\//, deny: /^engine\/(?:models|weights|backends)\// },
+  { from: /^engine\/requests\/media\/.*\.(?:cpp|mm)$/, allow: /^engine\/requests\/media\// },
+  {
+    from: /^engine\/requests\/media\/.*\.(?:h|hpp|cuh)$/,
+    allow: /^engine\/(?:requests\/media\.h|tensor\/types\.h)$/,
+  },
+  {
+    from: /^engine\/requests\/text\//,
+    allow: /^engine\/(?:requests\/(?!media\/)|tensor\/encoding\/ggml\/)/,
+  },
+  { from: /^plugins\//, allow: /^plugins\// },
+  { from: /^optimizations\//, allow: /^(?:plugins|optimizations)\// },
+];
+
+function forbiddenLocal(file: string, target: string): boolean {
+  for (const { from, allow, deny } of directions) {
+    if (!from.test(file)) continue;
+    if (deny?.test(target) || (allow && !allow.test(target))) return true;
+  }
+  if (file.startsWith('optimizations/') && target.startsWith('optimizations/'))
+    return moduleOf(file) !== moduleOf(target);
+  if (
+    file.startsWith('engine/tensor/encoding/') &&
+    headerPattern.test(file) &&
+    target.startsWith('engine/tensor/encoding/') &&
+    target !== 'engine/tensor/encoding/encoded.h'
+  )
+    return file.split('/')[3] !== target.split('/')[3];
+  if (publicRequests.test(file))
+    return (
+      !publicRequests.test(target) &&
+      !/^engine\/(?:metrics|generation\/mtp\/metrics|error)\.h$/.test(target)
+    );
+
+  return (
+    file.startsWith('engine/requests/') &&
+    !text.test(file) &&
+    headerPattern.test(file) &&
+    text.test(target)
+  );
+}
+
+export function forbiddenEdge({ file, target, kind }: Edge): boolean {
+  // A vendored nlohmann header and a fetched one have the same consumers.
+  if (json.test(target)) return !jsonConsumers.some((pattern) => pattern.test(file));
+  if (http.test(target)) return file !== httpSource;
+  if (kind === 'local') return forbiddenLocal(file, target);
+  if (kind === 'sdk') {
+    if (file.startsWith('optimizations/')) return false;
+    if (sdk.media.test(target)) return !/^engine\/requests\/media\/.*\.mm$/.test(file);
+    const device = sdk.cuda.test(target) ? 'cuda' : sdk.hip.test(target) ? 'hip' : 'metal';
+    return !file.startsWith('engine/backends/' + device + '/');
+  }
+  if (kind !== 'external') return false;
+  if (mlx.test(target)) return !file.startsWith('engine/backends/metal/');
+  return (
+    publicRequests.test(file) ||
+    /^(?:apps|commands|plugins|optimizations|transport\/include)\//.test(file)
+  );
+}
+
+type Isolation = { from: RegExp; forbidden: (edge: Edge) => boolean };
+export const isolation: Isolation[] = [
+  { from: /^(?:engine|transport|host)\//, forbidden: ({ target }) => json.test(target) },
+  {
+    from: /^engine\/(?!backends\/[^/]+\/|requests\/text\/)/,
+    forbidden: ({ kind, target }) => kind === 'sdk' || mlx.test(target) || target === 'fstream',
+  },
+  { from: /^engine\/requests\/(?!text\/)/, forbidden: ({ target }) => text.test(target) },
+  {
+    from: /^transport\//,
+    forbidden: ({ target }) =>
+      text.test(target) || /^engine\/(?:engine|requests\/processor)\.h$/.test(target),
+  },
+  {
+    from: /^engine\/tensor\/types\.h$/,
+    forbidden: ({ target, kind }) =>
+      kind !== 'standard' || !['array', 'cstddef', 'cstdint'].includes(target),
+  },
+  {
+    from: /^engine\/tensor\/tensor\.h$/,
+    forbidden: ({ target, kind }) => kind !== 'standard' && target !== types,
+  },
+  {
+    from: /^plugins\//,
+    forbidden: ({ target, kind }) => kind !== 'standard' || !basic.test(target),
+  },
+];
+
+export function leaksHttp(file: string, target: string): boolean {
+  return file !== httpSource && http.test(target);
+}
+
+export const hygieneRules = {
+  engineHeaderMaxLines: 500,
+  kernelDirectory: /^engine\/backends\/[^/]+\/kernels\//,
+  headerLimits: new Map([
+    [types, 150],
+    ['engine/tensor/tensor.h', 300],
+  ]),
+  constants: /^\s*(?:0x[0-9a-f]+|\d+)(?:\s*,\s*(?:0x[0-9a-f]+|\d+))*\s*,?\s*$/i,
+  controlledInc: [
+    'components/agention-gyro/codebook_f16.inc',
+    'engine/tensor/encoding/gyro/codebook_f16.inc',
+  ],
+  backendPattern: backend,
+  cmakeRoot: 'cmake/',
+  floating: /\$|\/refs\/heads\/|\/(?:main|master|HEAD)(?:[./]|$)/i,
+  archive: /^https?:\/\/\S+(?:\.(?:zip|tgz|tar(?:\.\w+)?)|\/(?:tar\.gz|zip)\/\S+)$/i,
+  hash: /^SHA256=[0-9a-f]{64}$/i,
+};

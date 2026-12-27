@@ -3,8 +3,8 @@ import { defineConfig } from 'vitest/config';
 import { fileURLToPath } from 'node:url';
 
 export default defineConfig({
-  root: fileURLToPath(new URL('./web/', import.meta.url)),
-  resolve: { alias: { '@shared': fileURLToPath(new URL('./shared', import.meta.url)) } },
+  root: fileURLToPath(new URL('./app/web/', import.meta.url)),
+  resolve: { alias: { '@shared': fileURLToPath(new URL('./app/shared', import.meta.url)) } },
   plugins: [react()],
   test: {
     environment: 'jsdom',
@@ -24,7 +24,7 @@ export default defineConfig({
       },
       {
         extends: true,
-        root: fileURLToPath(new URL('./shared', import.meta.url)),
+        root: fileURLToPath(new URL('./app/shared', import.meta.url)),
         test: {
           name: 'shared',
           setupFiles: ['./tests/setup.ts'],

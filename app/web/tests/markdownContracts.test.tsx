@@ -21,7 +21,9 @@ it('GFM 表格和删除线正常显示，代码中的公式保持原文', () => 
 });
 
 it('保留富文本依赖及公式样式入口', () => {
-  const pkg = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../package.json'), 'utf8'));
+  const pkg = JSON.parse(
+    readFileSync(resolve(import.meta.dirname, '../../../package.json'), 'utf8'),
+  );
   for (const dependency of ['dompurify', 'katex', 'marked']) {
     expect(pkg.dependencies[dependency]).toBeTruthy();
   }

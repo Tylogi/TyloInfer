@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { availableParallelism, totalmem } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -74,24 +82,41 @@ export function isDirectory(path: string): boolean {
   return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 }
 
-function findEnvKey(env: NodeJS.ProcessEnv, name: string, caseInsensitive: boolean): string | undefined {
+function findEnvKey(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  caseInsensitive: boolean,
+): string | undefined {
   if (!caseInsensitive) return Object.hasOwn(env, name) ? name : undefined;
   const upper = name.toUpperCase();
-  return Object.keys(env).find(key => key.toUpperCase() === upper);
+  return Object.keys(env).find((key) => key.toUpperCase() === upper);
 }
 
-export function getEnv(env: NodeJS.ProcessEnv, name: string, caseInsensitive = process.platform === 'win32'): string | undefined {
+export function getEnv(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  caseInsensitive = process.platform === 'win32',
+): string | undefined {
   const key = findEnvKey(env, name, caseInsensitive);
   return key ? env[key] : undefined;
 }
 
-export function setEnv(env: NodeJS.ProcessEnv, name: string, value: string, caseInsensitive = process.platform === 'win32'): void {
+export function setEnv(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  value: string,
+  caseInsensitive = process.platform === 'win32',
+): void {
   const existing = findEnvKey(env, name, caseInsensitive);
   if (existing && existing !== name) delete env[existing];
   env[existing ?? name] = value;
 }
 
-export function deleteEnv(env: NodeJS.ProcessEnv, name: string, caseInsensitive = process.platform === 'win32'): void {
+export function deleteEnv(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  caseInsensitive = process.platform === 'win32',
+): void {
   if (!caseInsensitive) {
     delete env[name];
     return;
@@ -102,17 +127,25 @@ export function deleteEnv(env: NodeJS.ProcessEnv, name: string, caseInsensitive 
   }
 }
 
-export function resolveSigningIdentity(env: NodeJS.ProcessEnv, caseInsensitive = process.platform === 'win32'): string {
-  return getEnv(env, 'TYLOINFER_RELEASE_SIGNING_IDENTITY', caseInsensitive)
-    || getEnv(env, 'APPLE_SIGNING_IDENTITY', caseInsensitive)
-    || '-';
+export function resolveSigningIdentity(
+  env: NodeJS.ProcessEnv,
+  caseInsensitive = process.platform === 'win32',
+): string {
+  return (
+    getEnv(env, 'TYLOINFER_RELEASE_SIGNING_IDENTITY', caseInsensitive) ||
+    getEnv(env, 'APPLE_SIGNING_IDENTITY', caseInsensitive) ||
+    '-'
+  );
 }
 
 export function isDeveloperSigning(identity: string): boolean {
   return Boolean(identity && identity !== '-');
 }
 
-export function parseArguments(args: readonly string[], platform: NodeJS.Platform = process.platform): ParsedArguments {
+export function parseArguments(
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): ParsedArguments {
   const { values } = parseArgs({
     args: [...args],
     options: {
@@ -125,9 +158,12 @@ export function parseArguments(args: readonly string[], platform: NodeJS.Platfor
   if (values.help) return { help: true };
   const app = values.app;
   const clean = values.clean ?? false;
-  const target = values.target ?? ({ darwin: 'macos', win32: 'windows' } as Record<string, string | undefined>)[platform];
+  const target =
+    values.target ??
+    ({ darwin: 'macos', win32: 'windows' } as Record<string, string | undefined>)[platform];
   if (app !== 'studio' && app !== 'agent') throw new Error('--app must be studio or agent');
-  if (target !== 'macos' && target !== 'windows') throw new Error('--target must be macos or windows');
+  if (target !== 'macos' && target !== 'windows')
+    throw new Error('--target must be macos or windows');
   return { app, target, clean };
 }
 
@@ -148,8 +184,9 @@ export function createContext(
   const nativeTarget = 'tyloi-engine';
   const hostTarget = 'tyloi-host';
   const cpus = availableParallelism();
-  const jobs = getEnv(env, 'TYLOINFER_RELEASE_JOBS', windows)
-    || String(windows ? Math.max(1, Math.min(cpus, Math.floor(totalmem() / (5 * 1024 ** 3)))) : cpus);
+  const jobs =
+    getEnv(env, 'TYLOINFER_RELEASE_JOBS', windows) ||
+    String(windows ? Math.max(1, Math.min(cpus, Math.floor(totalmem() / (5 * 1024 ** 3)))) : cpus);
   const outputOverride = getEnv(env, 'TYLOINFER_RELEASE_OUTPUT_DIR', windows);
 
   return {
@@ -174,7 +211,8 @@ export function createContext(
     hostSidecar: join(windows ? windowsRuntime : sidecars, `${hostTarget}${suffix}`),
     deploymentTarget: getEnv(env, 'TYLOINFER_RELEASE_MACOS_DEPLOYMENT_TARGET', windows) ?? '26.2',
     signingIdentity: resolveSigningIdentity(env, windows),
-    cudaArchitectures: getEnv(env, 'TYLOINFER_RELEASE_CUDA_ARCHITECTURES', windows) || WINDOWS_CUDA_ARCHITECTURES,
+    cudaArchitectures:
+      getEnv(env, 'TYLOINFER_RELEASE_CUDA_ARCHITECTURES', windows) || WINDOWS_CUDA_ARCHITECTURES,
     jobs,
   };
 }
@@ -185,11 +223,15 @@ export function resolveBuildVersion(baseVersion: string, cwd = PROJECT_DIR): str
     return result.status === 0 ? result.stdout.trim() : '';
   }
   const modified = Boolean(git('status', '--porcelain', '--untracked-files=normal'));
-  if (!modified && git('tag', '--points-at', 'HEAD').split(/\r?\n/).includes(`v${baseVersion}`)) return baseVersion;
+  if (!modified && git('tag', '--points-at', 'HEAD').split(/\r?\n/).includes(`v${baseVersion}`))
+    return baseVersion;
   return `${baseVersion}+dev.${git('rev-parse', '--short=8', 'HEAD') || 'local'}${modified ? '.modified' : ''}`;
 }
 
-export function run([command, ...args]: readonly [string, ...string[]], { cwd, env, capture = false }: RunOptions = {}): string {
+export function run(
+  [command, ...args]: readonly [string, ...string[]],
+  { cwd, env, capture = false }: RunOptions = {},
+): string {
   let executable = command;
   let finalArgs = args;
   if (command === 'pnpm' && process.platform === 'win32') {
@@ -206,20 +248,34 @@ export function run([command, ...args]: readonly [string, ...string[]], { cwd, e
   const display = [executable, ...finalArgs].join(' ');
   if (result.error) throw new Error(`could not run ${display}: ${result.error.message}`);
   if (result.status !== 0) {
-    const details = [result.stdout, result.stderr].map(part => part?.trim()).filter(Boolean).join('\n');
-    throw new Error(`command failed (${result.status ?? result.signal}): ${display}${details ? '\n' + details : ''}`);
+    const details = [result.stdout, result.stderr]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join('\n');
+    throw new Error(
+      `command failed (${result.status ?? result.signal}): ${display}${details ? '\n' + details : ''}`,
+    );
   }
   return capture ? result.stdout.trim() : '';
 }
 
 export function powerShell(script: string, env: NodeJS.ProcessEnv, capture = false): string {
-  return run([
-    'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-    `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`,
-  ], { env, capture });
+  return run(
+    [
+      'powershell.exe',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`,
+    ],
+    { env, capture },
+  );
 }
 
-export function findCommand(name: string, context: Pick<ReleaseContext, 'windows' | 'env'>): string | undefined {
+export function findCommand(
+  name: string,
+  context: Pick<ReleaseContext, 'windows' | 'env'>,
+): string | undefined {
   if (context.windows) {
     const pathValue = getEnv(context.env, 'PATH', true) ?? '';
     for (const entry of pathValue.split(';').filter(Boolean)) {
@@ -235,11 +291,15 @@ export function findCommand(name: string, context: Pick<ReleaseContext, 'windows
   return result.status === 0 ? result.stdout.trim() : undefined;
 }
 
-export function prependPath(env: NodeJS.ProcessEnv, directory: string, windows = process.platform === 'win32'): void {
+export function prependPath(
+  env: NodeJS.ProcessEnv,
+  directory: string,
+  windows = process.platform === 'win32',
+): void {
   if (!isDirectory(directory)) return;
   const sep = windows ? ';' : delimiter;
   const current = getEnv(env, 'PATH', windows) ?? '';
-  const entries = current.split(sep).filter(entry => entry && entry !== directory);
+  const entries = current.split(sep).filter((entry) => entry && entry !== directory);
   setEnv(env, 'PATH', [directory, ...entries].join(sep), windows);
 }
 
@@ -262,11 +322,14 @@ function requireSupportedNode(version: string): void {
 // Older Node releases silently skip every CLI guarded by import.meta.main.
 if (import.meta.main === undefined) requireSupportedNode(process.versions.node);
 
-export function verifyNodeDistribution(version = process.versions.node, execPath = process.execPath): string {
+export function verifyNodeDistribution(
+  version = process.versions.node,
+  execPath = process.execPath,
+): string {
   requireSupportedNode(version);
   const bin = dirname(execPath);
-  const license = [join(bin, 'LICENSE'), join(bin, '..', 'LICENSE')].find(
-    path => statSync(path, { throwIfNoEntry: false })?.isFile(),
+  const license = [join(bin, 'LICENSE'), join(bin, '..', 'LICENSE')].find((path) =>
+    statSync(path, { throwIfNoEntry: false })?.isFile(),
   );
   if (!license) throw new Error('Use the official Node.js archive including its LICENSE.');
   return license;
@@ -283,7 +346,7 @@ export function checkCudaTargets(architectures: string, gpuCodes: string): void 
   if (missing.length) {
     throw new Error(
       `nvcc cannot generate ${missing.join(', ')}. Select a newer CUDA Toolkit or set ` +
-      'TYLOINFER_RELEASE_CUDA_ARCHITECTURES to the targets supported by this release.',
+        'TYLOINFER_RELEASE_CUDA_ARCHITECTURES to the targets supported by this release.',
     );
   }
 }
@@ -297,30 +360,50 @@ export function preflight(context: ReleaseContext): { cudaRoot?: string } {
     throw new Error('this release target requires native Apple Silicon macOS');
   }
 
-  const commands = windows ? [
-    'cmake.exe', 'ninja.exe', 'pnpm.cmd', 'powershell.exe', 'cl.exe', 'nvcc.exe',
-    ...(context.app === 'studio' ? ['makensis.exe'] : []),
-  ] : ['cmake', 'ninja', 'pnpm', 'codesign', 'hdiutil', 'install_name_tool', 'lipo', 'xcrun'];
+  const commands = windows
+    ? [
+        'cmake.exe',
+        'ninja.exe',
+        'pnpm.cmd',
+        'powershell.exe',
+        'cl.exe',
+        'nvcc.exe',
+        ...(context.app === 'studio' ? ['makensis.exe'] : []),
+      ]
+    : ['cmake', 'ninja', 'pnpm', 'codesign', 'hdiutil', 'install_name_tool', 'lipo', 'xcrun'];
   for (const name of commands) {
-    if (!findCommand(name, context)) throw new Error(`${name} is required on PATH; prepare the build toolchain`);
+    if (!findCommand(name, context))
+      throw new Error(`${name} is required on PATH; prepare the build toolchain`);
   }
   if (!windows) {
-    for (const shader of ['metal', 'metallib']) run(['xcrun', '--find', shader], { env, capture: true });
+    for (const shader of ['metal', 'metallib'])
+      run(['xcrun', '--find', shader], { env, capture: true });
     return {};
   }
 
   const cudaEnv = getEnv(env, 'CUDA_PATH', true);
   const cudaRoot = cudaEnv && resolve(cudaEnv);
   const nvcc = cudaRoot && join(cudaRoot, 'bin', 'nvcc.exe');
-  if (!nvcc || !isFile(nvcc)) throw new Error('set CUDA_PATH to the CUDA Toolkit to package (must contain bin/nvcc.exe)');
+  if (!nvcc || !isFile(nvcc))
+    throw new Error('set CUDA_PATH to the CUDA Toolkit to package (must contain bin/nvcc.exe)');
   const configuredNvcc = findCommand('nvcc.exe', context);
-  if (!configuredNvcc || realpathSync(configuredNvcc).toLowerCase() !== realpathSync(nvcc).toLowerCase()) {
-    throw new Error('nvcc on PATH must match CUDA_PATH; select one CUDA Toolkit in the build terminal');
+  if (
+    !configuredNvcc ||
+    realpathSync(configuredNvcc).toLowerCase() !== realpathSync(nvcc).toLowerCase()
+  ) {
+    throw new Error(
+      'nvcc on PATH must match CUDA_PATH; select one CUDA Toolkit in the build terminal',
+    );
   }
-  checkCudaTargets(context.cudaArchitectures, run([nvcc, '--list-gpu-code'], { env, capture: true }));
+  checkCudaTargets(
+    context.cudaArchitectures,
+    run([nvcc, '--list-gpu-code'], { env, capture: true }),
+  );
   const vcRedist = getEnv(env, 'VCToolsRedistDir', true);
   if (!vcRedist || !isDirectory(join(vcRedist, 'x64'))) {
-    throw new Error('VCToolsRedistDir must point to the MSVC redistributables; use an x64 VS developer terminal');
+    throw new Error(
+      'VCToolsRedistDir must point to the MSVC redistributables; use an x64 VS developer terminal',
+    );
   }
   return { cudaRoot };
 }
@@ -388,7 +471,10 @@ export function signBinary(
 ): void {
   const hardened = isDeveloperSigning(identity);
   const args = [
-    'codesign', '--force', '--sign', identity,
+    'codesign',
+    '--force',
+    '--sign',
+    identity,
     ...(hardened ? ['--options', 'runtime', '--timestamp'] : []),
     ...(hardened && entitlements ? ['--entitlements', entitlements] : []),
     path,

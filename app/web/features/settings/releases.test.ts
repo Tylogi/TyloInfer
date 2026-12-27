@@ -1,6 +1,6 @@
 import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { version } from '../../../package.json';
+import { version } from '../../../../package.json';
 import {
   browserUpdateStatus,
   cachedBrowserStatus,

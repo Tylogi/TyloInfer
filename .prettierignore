@@ -1,0 +1,10 @@
+/*/
+!app/
+!lint/
+!packaging/
+!scripts/
+**/node_modules/
+**/build/
+**/dist/
+app/plugins/lib/
+app/web/artifacts/

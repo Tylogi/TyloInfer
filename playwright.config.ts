@@ -1,11 +1,8 @@
 import { defineConfig } from '@playwright/test';
-import { fileURLToPath } from 'node:url';
-
-const app = fileURLToPath(new URL('./', import.meta.url));
 
 export default defineConfig({
-  testDir: './web/e2e',
-  outputDir: './web/artifacts/playwright',
+  testDir: './app/web/e2e',
+  outputDir: './app/web/artifacts/playwright',
   fullyParallel: false,
   workers: 1,
   timeout: 30_000,
@@ -30,7 +27,6 @@ export default defineConfig({
     },
   ],
   webServer: {
-    cwd: app,
     command: 'pnpm run preview:studio --host 127.0.0.1 --port 5187 --strictPort',
     url: 'http://127.0.0.1:5187',
     reuseExistingServer: false,

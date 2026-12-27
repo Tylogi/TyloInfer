@@ -6,31 +6,32 @@
   "packageManager": "pnpm@11.28.5",
   "files": [],
   "scripts": {
-    "dev:server": "node server/main.ts",
+    "dev:server": "node app/server/main.ts",
     "build:server": "pnpm build:node",
     "check:server": "pnpm typecheck",
-    "test:server": "node --test server/tests/*.test.ts",
+    "test:server": "node --test app/server/tests/*.test.ts",
     "dev:studio": "vite",
     "build:studio": "vite build",
     "preview:studio": "vite preview",
     "check:studio": "pnpm typecheck",
     "test:studio": "vitest run",
     "test:e2e:studio": "playwright test",
-    "package": "node ../packaging/build.ts",
+    "package": "node packaging/build.ts",
     "package:studio": "pnpm run package --app studio",
     "package:agent": "pnpm run package --app agent",
-    "build:plugins": "pnpm build:node && node plugins/build.ts",
-    "build:dsbot": "pnpm build:node && node plugins/build.ts --dsbot",
+    "build:plugins": "pnpm build:node && node app/plugins/build.ts",
+    "build:dsbot": "pnpm build:node && node app/plugins/build.ts --dsbot",
     "typecheck:plugins": "pnpm typecheck",
     "test:plugins": "pnpm build:plugins && pnpm test:plugins:built",
-    "test:plugins:built": "node --test plugins/host/tests/*.test.ts plugins/client/tests/*.test.ts",
+    "test:plugins:built": "node --test app/plugins/host/tests/*.test.ts app/plugins/client/tests/*.test.ts",
     "build": "pnpm build:studio && pnpm build:plugins",
     "typecheck": "tsc --noEmit",
     "test": "pnpm build:plugins && pnpm test:built",
-    "test:lint": "node --test lint/*.test.mts",
+    "test:lint": "node --test lint/ts/*.test.mts lint/cpp/*.test.mts",
+    "lint:cpp-deps": "node lint/cpp/check.ts --baseline lint/cpp/baseline.json",
     "test:built": "pnpm test:lint && pnpm test:server && pnpm test:studio && pnpm test:plugins:built && pnpm test:electron",
     "build:node": "node build-node.ts",
-    "test:electron": "node --test \"desktop/**/*.test.mts\"",
+    "test:electron": "node --test \"app/desktop/**/*.test.mts\"",
     "electron:studio": "pnpm build:node && electron dist/desktop/studio/main.mjs --dev",
     "lint": "eslint",
     "lint:fix": "eslint --fix",
@@ -110,12 +111,12 @@
   },
   "imports": {
     "#plugin-host/*": {
-      "types": "./plugins/host/*.ts",
-      "default": "./plugins/dist/dsh/lib/host/*.js"
+      "types": "./app/plugins/host/*.ts",
+      "default": "./app/plugins/dist/dsh/lib/host/*.js"
     },
     "#plugin-shared/*": {
-      "types": "./shared/*.ts",
-      "default": "./plugins/dist/dsh/shared/*.js"
+      "types": "./app/shared/*.ts",
+      "default": "./app/plugins/dist/dsh/shared/*.js"
     },
     "#manifest": "./package.json"
   }

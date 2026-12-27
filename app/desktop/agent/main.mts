@@ -9,7 +9,7 @@ import { configureDesktopData, packagedRuntime, engineEnvironment } from '../../
 const appId = 'com.tylogi.tyloinfer.agent';
 const agentDirectory = app.isPackaged
   ? import.meta.dirname
-  : join(import.meta.dirname, '../../../desktop/agent');
+  : join(import.meta.dirname, '../../../app/desktop/agent');
 const startingPage = pathToFileURL(join(agentDirectory, 'ui', 'index.html')).href;
 const resourceDir = app.isPackaged ? process.resourcesPath : join(agentDirectory, '../..');
 let host: ReturnType<typeof startHost> | undefined;

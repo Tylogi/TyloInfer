@@ -19,7 +19,7 @@
     "allowImportingTsExtensions": true,
     "paths": {
       "@shared/*": [
-        "./shared/*"
+        "./app/shared/*"
       ]
     },
     "types": [
@@ -27,12 +27,12 @@
       "vite/client",
       "@testing-library/jest-dom"
     ],
-    "rootDir": "..",
+    "rootDir": ".",
     "outDir": "dist",
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "noUncheckedIndexedAccess": true
   },
-  "include": ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
-  "exclude": ["**/dist", "**/node_modules", "plugins/lib", "web/artifacts"]
+  "include": ["*.ts", "*.mts", "*.cts", "app", "lint", "packaging", "scripts"],
+  "exclude": ["**/dist", "**/node_modules", "**/build", "app/plugins/lib", "app/web/artifacts"]
 }

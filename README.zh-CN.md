@@ -88,7 +88,7 @@ make package studio
 # 打包独立的 Electron Agent
 make package agent
 
-pnpm --dir app test
+pnpm test
 make test engine
 ```
 

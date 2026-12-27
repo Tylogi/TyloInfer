@@ -9,7 +9,7 @@ import { installLoopNotice } from './loop-notice.ts';
 
 // Cordis declares FiberState.ACTIVE as a compile-time enum, not a JS export.
 const ACTIVE_STATE = 2;
-const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+const manifest = JSON.parse(readFileSync(new URL(import.meta.resolve('#manifest')), 'utf8'));
 const runtimeVersion = process.env.TYLOINFER_DSH_VERSION;
 const dshVersion =
   typeof runtimeVersion === 'string' &&

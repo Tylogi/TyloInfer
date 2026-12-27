@@ -1,33 +1,28 @@
 // Inspect compiled JS imports and install locked runtime dependencies.
-import { copyFileSync, globSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createRequire, isBuiltin } from 'node:module';
+import {
+  copyFileSync,
+  globSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
-import app from '../../app/package.json' with { type: 'json' };
-import { APP_DIR, run } from '../lib/host.ts';
+import ts from 'typescript';
+import { parse, stringify } from 'yaml';
+import app from '../../package.json' with { type: 'json' };
+import { PROJECT_DIR, run } from '../lib/host.ts';
 
-interface YamlModule {
-  parse(source: string): unknown;
-  stringify(value: unknown): string;
-}
-
-interface TypeScriptPreProcess {
-  preProcessFile(
-    sourceText: string,
-    readImportFiles?: boolean,
-    detectJavaScriptImports?: boolean,
-  ): { importedFiles: { fileName: string }[] };
-}
-
-const appRequire = createRequire(new URL('../../app/package.json', import.meta.url));
-const { parse, stringify } = appRequire('yaml') as YamlModule;
-const ts = appRequire('typescript') as TypeScriptPreProcess;
-
-const APP_DIST = join(APP_DIR, 'dist');
+const APP_DIST = join(PROJECT_DIR, 'dist');
 export const AGENT_PROFILE_BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] as const;
 
 type AppDependencyName = keyof typeof app.dependencies;
 type LockedDependency = { specifier: string; version: string };
-type WorkspaceLock = { importers: Record<string, { dependencies?: Record<string, LockedDependency> }> };
+type WorkspaceLock = {
+  importers: Record<string, { dependencies?: Record<string, LockedDependency> }>;
+};
 
 function packageNameFromSpecifier(specifier: string): string {
   const parts = specifier.split('/');
@@ -55,8 +50,8 @@ export function collectRuntimeDependencies({
   const dependencies: Record<string, string> = {};
   for (const pattern of patterns) {
     const files = globSync(pattern, { cwd: distDir })
-      .map(file => file.split(sep).join('/'))
-      .filter(file => !exclude.some(rule => rule.test(file)));
+      .map((file) => file.split(sep).join('/'))
+      .filter((file) => !exclude.some((rule) => rule.test(file)));
     if (!files.length) throw new Error(`No compiled files for ${pattern}`);
     for (const file of files) {
       const source = readFileSync(join(distDir, file), 'utf8');
@@ -87,18 +82,22 @@ export function agentBootDependencies(distDir = APP_DIST): Record<string, string
 
 export function collectLocalModuleGraph(
   entries: readonly string[],
-  { allowedExternal = [], distDir = APP_DIST }: { allowedExternal?: readonly string[]; distDir?: string } = {},
+  {
+    allowedExternal = [],
+    distDir = APP_DIST,
+  }: { allowedExternal?: readonly string[]; distDir?: string } = {},
 ): string[] {
   const root = resolve(distDir);
   const allowed = new Set(allowedExternal);
   const visited = new Set<string>();
-  const queue = entries.map(entry => posix.normalize(entry.split(sep).join('/')));
+  const queue = entries.map((entry) => posix.normalize(entry.split(sep).join('/')));
 
   while (queue.length > 0) {
     const current = queue.shift()!;
     if (visited.has(current)) continue;
     const fullPath = resolve(root, current);
-    if (!fullPath.startsWith(root + sep)) throw new Error(`Local module escapes dist root: ${current}`);
+    if (!fullPath.startsWith(root + sep))
+      throw new Error(`Local module escapes dist root: ${current}`);
     if (!statSync(fullPath, { throwIfNoEntry: false })?.isFile()) {
       throw new Error(`Missing compiled module: ${current}`);
     }
@@ -116,7 +115,8 @@ export function collectLocalModuleGraph(
         continue;
       }
       const pkg = packageNameFromSpecifier(fileName);
-      if (!allowed.has(pkg)) throw new Error(`Unexpected external import ${fileName} in ${current}`);
+      if (!allowed.has(pkg))
+        throw new Error(`Unexpected external import ${fileName} in ${current}`);
     }
   }
 
@@ -128,11 +128,17 @@ export function stageDependencies(
   dependencies: Record<string, string>,
   env: NodeJS.ProcessEnv,
 ): void {
-  const lock = parse(readFileSync(new URL('../../app/pnpm-lock.yaml', import.meta.url), 'utf8')) as WorkspaceLock;
+  const lock = parse(
+    readFileSync(new URL('../../pnpm-lock.yaml', import.meta.url), 'utf8'),
+  ) as WorkspaceLock;
   const locked: Record<string, LockedDependency> = {};
   for (const [name, version] of Object.entries(dependencies)) {
     const entry = lock.importers['.']?.dependencies?.[name];
-    if (!entry || entry.specifier !== version || version !== app.dependencies[name as AppDependencyName]) {
+    if (
+      !entry ||
+      entry.specifier !== version ||
+      version !== app.dependencies[name as AppDependencyName]
+    ) {
       throw new Error(`Stale app lockfile for ${name}`);
     }
     locked[name] = entry;
@@ -148,10 +154,21 @@ export function stageDependencies(
   lock.importers = { '.': { dependencies: locked } };
   writeFileSync(join(directory, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   writeFileSync(join(directory, 'pnpm-lock.yaml'), stringify(lock));
-  copyFileSync(new URL('../../app/pnpm-workspace.yaml', import.meta.url), join(directory, 'pnpm-workspace.yaml'));
+  copyFileSync(
+    new URL('../../pnpm-workspace.yaml', import.meta.url),
+    join(directory, 'pnpm-workspace.yaml'),
+  );
 
   run(
-    ['pnpm', '--config.node-linker=hoisted', '--config.package-import-method=copy', 'install', '--prod', '--frozen-lockfile', '--ignore-scripts'],
+    [
+      'pnpm',
+      '--config.node-linker=hoisted',
+      '--config.package-import-method=copy',
+      'install',
+      '--prod',
+      '--frozen-lockfile',
+      '--ignore-scripts',
+    ],
     { cwd: directory, env },
   );
 

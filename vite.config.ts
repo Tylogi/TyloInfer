@@ -1,13 +1,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { version } from './package.json';
 
-// The frontend toolchain and version live in app/package.json, so the Studio
-// target names its own root, assets and output instead of relying on the cwd.
-const webRoot = new URL('./web/', import.meta.url);
-const { version } = JSON.parse(readFileSync(new URL('../package.json', webRoot), 'utf8'));
+const webRoot = new URL('./app/web/', import.meta.url);
 
 function git(...args: string[]) {
   try {

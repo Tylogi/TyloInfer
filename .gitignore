@@ -6,6 +6,10 @@ node_modules/
 *.tsbuildinfo
 .pnpm-store/
 .eslintcache
+/playwright-report/
+/test-results/
+/vite.config.js
+/vite.config.d.ts
 
 # ---- Editors and OS ----
 .idea/

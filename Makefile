@@ -1,4 +1,4 @@
-# Shortcuts for native builds, the app workspace and desktop packaging.
+# Shortcuts for native builds, the JS/TS workspace and desktop packaging.
 # Options and targets are documented in docs/guide/build.md.
 
 BUILD_DIR  ?= build
@@ -69,19 +69,19 @@ endif
 # A named part makes make build <part> build just that part.
 build: $(or $(filter $(PARTS),$(MAKECMDGOALS)),$(PARTS))
 
-server: app/node_modules/.modules.yaml
-	cd app && pnpm build:server
+server: node_modules/.modules.yaml
+	pnpm build:server
 
 dev: engine server ui
 
-app/node_modules/.modules.yaml: app/pnpm-lock.yaml app/pnpm-workspace.yaml app/package.json
-app/node_modules/.modules.yaml app/node_modules/.bin/dsh:
-	cd app && pnpm install --frozen-lockfile --prod=false
+node_modules/.modules.yaml: pnpm-lock.yaml pnpm-workspace.yaml package.json
+node_modules/.modules.yaml node_modules/.bin/dsh:
+	pnpm install --frozen-lockfile --prod=false
 
-ui: app/node_modules/.modules.yaml
-	cd app && pnpm build:studio
+ui: node_modules/.modules.yaml
+	pnpm build:studio
 
-package: app/node_modules/.modules.yaml
+package: node_modules/.modules.yaml
 	node packaging/build.ts --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
 
 ifneq ($(filter agent,$(MAKECMDGOALS)),)
@@ -89,12 +89,12 @@ serve: export TYLOINFER_RUNTIME := $(abspath $(BUILD_DIR)/$(TARGET)$(EXE))
 serve: $(if $(wildcard $(BUILD_DIR)/$(TARGET)$(EXE)),,engine) app/plugins/dist/dsh/package.json
 	node scripts/serve-agent.mjs
 
-app/plugins/dist/dsh/package.json: app/package.json $(wildcard app/plugins/*.ts app/plugins/*.yml app/plugins/host/*.ts app/plugins/client/*) | app/node_modules/.bin/dsh
-	cd app && pnpm build:plugins
+app/plugins/dist/dsh/package.json: package.json tsconfig.json build-node.ts $(wildcard app/plugins/*.ts app/plugins/*.yml app/plugins/host/*.ts app/plugins/client/*) | node_modules/.bin/dsh
+	pnpm build:plugins
 else
 # Studio uses the existing make build output.
 serve:
-	node app/dist/server/main.js --runtime "$(abspath $(BUILD_DIR)/$(TARGET)$(EXE))" --web app/web/dist
+	node dist/server/main.js --runtime "$(abspath $(BUILD_DIR)/$(TARGET)$(EXE))" --web app/web/dist
 endif
 
 # make test engine runs the native tests: the full build covers every test
@@ -119,6 +119,7 @@ ifneq ($(filter-out 0 1 false true,$(CHECK)),)
 $(error Invalid CHECK='$(CHECK)'; expected 1/true or 0/false)
 endif
 
+CPP_COMMANDS := $(wildcard $(BUILD_DIR)/compile_commands.json)
 # run-clang-tidy ORs separate regexes. Keep R inside the first-party filter.
 CPP_LINT_EXCLUDE := third_party/|components/(json|http|ggml)/|components/tokenizer/src/unicode-data\.cpp$$|.*\.cu$$
 CPP_LINT_FILTER := ^$(if $(R),(?=.*(?:$(value R)))).*/csrc/(?!$(CPP_LINT_EXCLUDE))
@@ -128,12 +129,14 @@ CPP_FORMAT_EXCLUDES := ':(exclude,glob)csrc/third_party/**' ':(exclude,glob)csrc
 	':(exclude,glob)csrc/components/http/**' ':(exclude,glob)csrc/components/ggml/**' \
 	':(exclude,glob)csrc/components/tokenizer/src/unicode-data.cpp'
 
-check lint: $(if $(filter ts,$(QUALITY_PARTS)),app/node_modules/.modules.yaml) $(if $(filter cpp,$(QUALITY_PARTS)),configure)
+check lint: $(if $(filter ts,$(QUALITY_PARTS)),node_modules/.modules.yaml)
 ifneq ($(filter ts,$(QUALITY_PARTS)),)
-	cd app && $(if $(filter check,$@),pnpm format:check && pnpm typecheck && )pnpm lint
+	$(if $(filter check,$@),pnpm format:check && pnpm typecheck && )pnpm lint
 endif
 ifneq ($(filter cpp,$(QUALITY_PARTS)),)
 	$(if $(filter check,$@),$(MAKE) format cpp CHECK=1)
+	node lint/cpp/check.ts --baseline lint/cpp/baseline.json $(if $(CPP_COMMANDS),--compile-commands "$(CPP_COMMANDS)")
+	$(MAKE) configure
 	@command -v "$(RUN_CLANG_TIDY)" >/dev/null || { echo "Missing $(RUN_CLANG_TIDY) on PATH" >&2; exit 1; }
 	@command -v "$(CLANG_TIDY)" >/dev/null || { echo "Missing $(CLANG_TIDY) on PATH" >&2; exit 1; }
 	$(RUN_CLANG_TIDY) -p $(BUILD_DIR) -j $(JOBS) -clang-tidy-binary $(CLANG_TIDY) \
@@ -148,8 +151,8 @@ format:
 	$(MAKE) format cpp || status=$$?; \
 	exit $$status
 else ifeq ($(QUALITY_PARTS),ts)
-format: app/node_modules/.modules.yaml
-	cd app && pnpm $(if $(filter 1 true,$(CHECK)),format:check,format)
+format: node_modules/.modules.yaml
+	pnpm $(if $(filter 1 true,$(CHECK)),format:check,format)
 else
 format:
 	@command -v "$(CLANG_FORMAT)" >/dev/null || { echo "Missing $(CLANG_FORMAT) on PATH" >&2; exit 1; }

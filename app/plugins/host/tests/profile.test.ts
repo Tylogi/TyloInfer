@@ -12,7 +12,9 @@ test('the plugin manifest includes lazy imports and excludes client-only depende
   const plugin = JSON.parse(
     await readFile(new URL('../../dist/dsh/package.json', import.meta.url), 'utf8'),
   );
-  const app = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8'));
+  const app = JSON.parse(
+    await readFile(new URL('../../../../package.json', import.meta.url), 'utf8'),
+  );
   for (const name of [
     'pdfjs-dist',
     'fflate',
@@ -29,13 +31,13 @@ test(
   'official DSH boots with the engine plugin and releases the catalog on exit',
   { timeout: 45000 },
   async () => {
-    const app = resolve(import.meta.dirname, '../../..');
+    const root = resolve(import.meta.dirname, '../../../..');
     const directory = await mkdtemp(join(tmpdir(), 'tylo-dsh-profile-'));
     const home = join(directory, 'home');
     const data = join(directory, 'data');
     let host: ReturnType<typeof startHost> | undefined;
     try {
-      const manifest = JSON.parse(await readFile(join(app, 'package.json'), 'utf8'));
+      const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       const dependencies = agentBootDependencies();
       dependencies['@tyloinfer/dsh-plugin'] = manifest.version;
       await writeFile(
@@ -47,8 +49,8 @@ test(
         await mkdir(dirname(link), { recursive: true });
         await symlink(
           name === '@tyloinfer/dsh-plugin'
-            ? join(app, 'plugins/dist/dsh')
-            : join(app, 'node_modules', name),
+            ? join(root, 'app/plugins/dist/dsh')
+            : join(root, 'node_modules', name),
           link,
           'junction',
         );
@@ -57,7 +59,7 @@ test(
         process.execPath,
         join(directory, process.platform === 'win32' ? 'node.exe' : 'node'),
       );
-      await copyFile(join(app, 'dist/desktop/agent/boot.mjs'), join(directory, 'boot.mjs'));
+      await copyFile(join(root, 'dist/desktop/agent/boot.mjs'), join(directory, 'boot.mjs'));
       await mkdir(home, { recursive: true });
       const overrides = Object.keys(reportingPlugins).map((id) => ({ id, disabled: false }));
       await writeFile(join(home, 'cordis.patch.yml'), JSON.stringify(overrides));

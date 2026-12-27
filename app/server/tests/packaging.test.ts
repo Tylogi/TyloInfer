@@ -224,7 +224,7 @@ test('bundled DSH sends images inline without a file upload or tracking identifi
 });
 
 test('Node distribution version check matches app engines.node', () => {
-  const manifest = createRequire(import.meta.url)('../../package.json');
+  const manifest = createRequire(import.meta.url)('../../../package.json');
   assert.equal(NODE_RANGE, manifest.engines.node);
   for (const ok of ['24.22.3', 'v24.22.4', '24.23.0', '26.13.1', '26.14.0', '27.0.0']) {
     assert.equal(isSupportedNodeVersion(ok), true, ok);
@@ -372,7 +372,7 @@ test('Electron copies runtime dependencies for both products', async (t) => {
     const output = join(root, 'out', name);
     await mkdir(dir, { recursive: true });
     await cp(
-      join(import.meta.dirname, '../../node_modules/fflate'),
+      join(import.meta.dirname, '../../../node_modules/fflate'),
       join(dir, 'node_modules/fflate'),
       { recursive: true, dereference: true },
     );

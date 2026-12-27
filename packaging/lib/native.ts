@@ -1,12 +1,28 @@
 import { createHash } from 'node:crypto';
 import fs, {
-  accessSync, chmodSync, constants, copyFileSync, mkdirSync,
-  readdirSync, readFileSync, realpathSync, statSync, writeFileSync,
+  accessSync,
+  chmodSync,
+  constants,
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
 } from 'node:fs';
 import { join, parse, resolve } from 'node:path';
 import { engineEnvironment } from '../../app/shared/desktop.ts';
 import {
-  deleteEnv, getEnv, isDirectory, isFile, powerShell, PROJECT_DIR, run, setEnv, signBinary,
+  deleteEnv,
+  getEnv,
+  isDirectory,
+  isFile,
+  powerShell,
+  PROJECT_DIR,
+  run,
+  setEnv,
+  signBinary,
   type ReleaseContext,
 } from './host.ts';
 
@@ -16,7 +32,7 @@ function readJson<T>(path: string): T {
 
 function matchingFiles(directory: string, pattern: RegExp): string[] {
   return isDirectory(directory)
-    ? readdirSync(directory).filter(name => pattern.test(name) && isFile(join(directory, name)))
+    ? readdirSync(directory).filter((name) => pattern.test(name) && isFile(join(directory, name)))
     : [];
 }
 
@@ -35,7 +51,9 @@ export function cudaHostOption(flag: string): string {
 }
 
 function shellQuote(value: string): string {
-  return /^[\w@%+=:,./-]+$/.test(value) ? value : "'" + value.replaceAll("'", () => "'\"'\"'") + "'";
+  return /^[\w@%+=:,./-]+$/.test(value)
+    ? value
+    : "'" + value.replaceAll("'", () => "'\"'\"'") + "'";
 }
 
 function realPathOrResolved(path: string): string {
@@ -55,20 +73,33 @@ export function createNativeCompilerEnv(context: ReleaseContext): NodeJS.Process
   if (windows) {
     native.push('/experimental:deterministic');
     const userProfile = getEnv(env, 'USERPROFILE', true);
-    for (const [source, target] of [[PROJECT_DIR, '/mfq-src'], [userProfile, '/mfq-build/home']] as const) {
+    for (const [source, target] of [
+      [PROJECT_DIR, '/mfq-src'],
+      [userProfile, '/mfq-build/home'],
+    ] as const) {
       if (!source) continue;
       const short = powerShell(
-        "if ([IO.Directory]::Exists($env:TYLOINFER_SHORT_PATH)) { (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:TYLOINFER_SHORT_PATH).ShortPath }",
+        'if ([IO.Directory]::Exists($env:TYLOINFER_SHORT_PATH)) { (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:TYLOINFER_SHORT_PATH).ShortPath }',
         { ...env, TYLOINFER_SHORT_PATH: source },
         true,
       );
-      for (const spelling of new Set([source, source.replaceAll('\\', '/'), short, short.replaceAll('\\', '/')])) {
+      for (const spelling of new Set([
+        source,
+        source.replaceAll('\\', '/'),
+        short,
+        short.replaceAll('\\', '/'),
+      ])) {
         if (spelling) native.push(`/pathmap:${spelling}=${target}`);
       }
     }
     const existingCuda = getEnv(env, 'CUDAFLAGS', true);
-    setEnv(env, 'CUDAFLAGS', [existingCuda, ...native.map(cudaHostOption)].filter(Boolean).join(' '), true);
-    native = native.map(flag => `"${flag}"`);
+    setEnv(
+      env,
+      'CUDAFLAGS',
+      [existingCuda, ...native.map(cudaHostOption)].filter(Boolean).join(' '),
+      true,
+    );
+    native = native.map((flag) => `"${flag}"`);
     for (const name of ['CFLAGS', 'CXXFLAGS'] as const) {
       const base = getEnv(env, name, true);
       setEnv(env, name, [base, ...native].filter(Boolean).join(' ').trim(), true);
@@ -77,7 +108,10 @@ export function createNativeCompilerEnv(context: ReleaseContext): NodeJS.Process
   }
 
   deleteEnv(env, 'TYLOINFER_MLX_ROOT', false);
-  for (const [source, target] of [[env.HOME, '/mfq-build/home'], [PROJECT_DIR, '/mfq-src']] as const) {
+  for (const [source, target] of [
+    [env.HOME, '/mfq-build/home'],
+    [PROJECT_DIR, '/mfq-src'],
+  ] as const) {
     if (!source) continue;
     const resolved = realPathOrResolved(source);
     if (resolved === parse(resolved).root) throw new Error('refusing to remap the filesystem root');
@@ -86,7 +120,11 @@ export function createNativeCompilerEnv(context: ReleaseContext): NodeJS.Process
     }
   }
   const objective = env.OBJCXXFLAGS || env.CXXFLAGS;
-  for (const [name, base] of [['CFLAGS', env.CFLAGS], ['CXXFLAGS', env.CXXFLAGS], ['OBJCXXFLAGS', objective]] as const) {
+  for (const [name, base] of [
+    ['CFLAGS', env.CFLAGS],
+    ['CXXFLAGS', env.CXXFLAGS],
+    ['OBJCXXFLAGS', objective],
+  ] as const) {
     env[name] = [base, ...native].filter(Boolean).join(' ').trim();
   }
   return env;
@@ -96,36 +134,56 @@ export function buildNative(context: ReleaseContext, cudaRoot?: string): void {
   const { windows, nativeBuild, hostTarget } = context;
   const env = createNativeCompilerEnv(context);
 
-  const options = windows ? [
-    `-DCMAKE_CUDA_FLAGS=${getEnv(env, 'CUDAFLAGS', true) ?? ''}`,
-    `-DCMAKE_CUDA_COMPILER=${join(cudaRoot!, 'bin', 'nvcc.exe')}`,
-    `-DCMAKE_CUDA_ARCHITECTURES=${context.cudaArchitectures}`,
-    `-DTYLOINFER_CUDA_ARCHITECTURES=${context.cudaArchitectures}`,
-    '-DTYLOINFER_BUILD_METAL_RUNTIME=OFF',
-    '-DTYLOINFER_BUILD_CUDA_ENGINE=ON',
-  ] : [
-    `-DCMAKE_OBJCXX_FLAGS=${env.OBJCXXFLAGS ?? ''}`,
-    '-DCMAKE_OSX_ARCHITECTURES=arm64',
-    `-DCMAKE_OSX_DEPLOYMENT_TARGET=${context.deploymentTarget}`,
-    '-DTYLOINFER_BUILD_METAL_RUNTIME=ON',
-    '-DTYLOINFER_BUILD_PRECOMPILED_METAL=ON',
-    '-DTYLOINFER_MLX_ROOT:PATH=',
-    '-DTYLOINFER_MLX_METALLIB_DEFAULT:STRING=',
-  ];
+  const options = windows
+    ? [
+        `-DCMAKE_CUDA_FLAGS=${getEnv(env, 'CUDAFLAGS', true) ?? ''}`,
+        `-DCMAKE_CUDA_COMPILER=${join(cudaRoot!, 'bin', 'nvcc.exe')}`,
+        `-DCMAKE_CUDA_ARCHITECTURES=${context.cudaArchitectures}`,
+        `-DTYLOINFER_CUDA_ARCHITECTURES=${context.cudaArchitectures}`,
+        '-DTYLOINFER_BUILD_METAL_RUNTIME=OFF',
+        '-DTYLOINFER_BUILD_CUDA_ENGINE=ON',
+      ]
+    : [
+        `-DCMAKE_OBJCXX_FLAGS=${env.OBJCXXFLAGS ?? ''}`,
+        '-DCMAKE_OSX_ARCHITECTURES=arm64',
+        `-DCMAKE_OSX_DEPLOYMENT_TARGET=${context.deploymentTarget}`,
+        '-DTYLOINFER_BUILD_METAL_RUNTIME=ON',
+        '-DTYLOINFER_BUILD_PRECOMPILED_METAL=ON',
+        '-DTYLOINFER_MLX_ROOT:PATH=',
+        '-DTYLOINFER_MLX_METALLIB_DEFAULT:STRING=',
+      ];
 
-  run([
-    'cmake', '-S', join(PROJECT_DIR, 'csrc'), '-B', nativeBuild, '-G', 'Ninja',
-    '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
-    // Refresh CFLAGS and CXXFLAGS from the environment without replacing CMake's MSVC defaults (/EHsc).
-    '-UCMAKE_C_FLAGS', '-UCMAKE_CXX_FLAGS',
-    '-DTYLOINFER_BUILD_TRANSPORT=ON', ...options,
-  ], { env });
-  run(['cmake', '--build', nativeBuild, '--target', hostTarget, '--parallel', context.jobs], { env });
+  run(
+    [
+      'cmake',
+      '-S',
+      join(PROJECT_DIR, 'csrc'),
+      '-B',
+      nativeBuild,
+      '-G',
+      'Ninja',
+      '-DCMAKE_BUILD_TYPE=Release',
+      '-DBUILD_TESTING=OFF',
+      // Refresh CFLAGS and CXXFLAGS from the environment without replacing CMake's MSVC defaults (/EHsc).
+      '-UCMAKE_C_FLAGS',
+      '-UCMAKE_CXX_FLAGS',
+      '-DTYLOINFER_BUILD_TRANSPORT=ON',
+      ...options,
+    ],
+    { env },
+  );
+  run(['cmake', '--build', nativeBuild, '--target', hostTarget, '--parallel', context.jobs], {
+    env,
+  });
 }
 
 export function macLibraries(context: Pick<ReleaseContext, 'nativeBuild'>): string[] {
   const libraries = ['libmlx.dylib', 'libmfq_avfoundation_video.dylib'];
-  if (statSync(join(context.nativeBuild, 'metal/lib/libjaccl.dylib'), { throwIfNoEntry: false })?.isFile()) {
+  if (
+    statSync(join(context.nativeBuild, 'metal/lib/libjaccl.dylib'), {
+      throwIfNoEntry: false,
+    })?.isFile()
+  ) {
     libraries.push('libjaccl.dylib');
   }
   return libraries;
@@ -143,7 +201,8 @@ export function selfTestMetal(
 }
 
 export function stageWindowsRuntime(context: ReleaseContext, cudaRoot: string): void {
-  const { nativeBuild, nativeTarget, hostTarget, windowsRuntime, sidecar, hostSidecar, env } = context;
+  const { nativeBuild, nativeTarget, hostTarget, windowsRuntime, sidecar, hostSidecar, env } =
+    context;
   const executable = join(nativeBuild, `${nativeTarget}.exe`);
   const host = join(nativeBuild, `${hostTarget}.exe`);
   if (!isFile(executable)) throw new Error(`native build did not create ${executable}`);
@@ -153,9 +212,11 @@ export function stageWindowsRuntime(context: ReleaseContext, cudaRoot: string): 
   copyMatching(nativeBuild, windowsRuntime, /\.dll$/i);
 
   const cudaLibraries = [/^cudart64_.*\.dll$/i, /^cublas64_.*\.dll$/i, /^cublasLt64_.*\.dll$/i];
-  const runtime = [join(cudaRoot, 'bin', 'x64'), join(cudaRoot, 'bin')]
-    .find(path => matchingFiles(path, cudaLibraries[0]!).length > 0);
-  if (!runtime) throw new Error(`the CUDA Toolkit runtime DLL directory is missing from ${cudaRoot}`);
+  const runtime = [join(cudaRoot, 'bin', 'x64'), join(cudaRoot, 'bin')].find(
+    (path) => matchingFiles(path, cudaLibraries[0]!).length > 0,
+  );
+  if (!runtime)
+    throw new Error(`the CUDA Toolkit runtime DLL directory is missing from ${cudaRoot}`);
   for (const pattern of cudaLibraries) {
     copyMatching(runtime, windowsRuntime, pattern);
     if (!matchingFiles(windowsRuntime, pattern).length) {
@@ -165,20 +226,30 @@ export function stageWindowsRuntime(context: ReleaseContext, cudaRoot: string): 
 
   const vcRedist = getEnv(env, 'VCToolsRedistDir', true)!;
   const redist = join(vcRedist, 'x64');
-  const redistributables = readdirSync(redist).filter(name => isDirectory(join(redist, name)));
-  const crt = redistributables.find(name => /^Microsoft\.VC\d+\.CRT$/i.test(name));
+  const redistributables = readdirSync(redist).filter((name) => isDirectory(join(redist, name)));
+  const crt = redistributables.find((name) => /^Microsoft\.VC\d+\.CRT$/i.test(name));
   if (!crt) throw new Error(`the Visual C++ x64 CRT redistributable is missing from ${redist}`);
   copyMatching(join(redist, crt), windowsRuntime, /\.dll$/i);
-  for (const name of redistributables.filter(name => /^Microsoft\.VC\d+\.OpenMP$/i.test(name))) {
+  for (const name of redistributables.filter((name) => /^Microsoft\.VC\d+\.OpenMP$/i.test(name))) {
     copyMatching(join(redist, name), windowsRuntime, /\.dll$/i);
   }
-  if (!isFile(join(windowsRuntime, 'tyloi-runtime.dll'))) throw new Error('Missing staged tyloi-runtime.dll');
+  if (!isFile(join(windowsRuntime, 'tyloi-runtime.dll')))
+    throw new Error('Missing staged tyloi-runtime.dll');
   // Check the staged binaries before parallel tests race their first launch on Windows.
   run([hostSidecar, '--help'], { env, capture: true });
 }
 
 export function stageMacRuntime(context: ReleaseContext): void {
-  const { env, nativeBuild, hostTarget, sidecar, hostSidecar, frameworks, resources, signingIdentity } = context;
+  const {
+    env,
+    nativeBuild,
+    hostTarget,
+    sidecar,
+    hostSidecar,
+    frameworks,
+    resources,
+    signingIdentity,
+  } = context;
   const backend = join(nativeBuild, 'metal');
   const executable = join(backend, 'tyloi-engine');
   const host = join(backend, hostTarget);
@@ -218,7 +289,7 @@ export function stageMacRuntime(context: ReleaseContext): void {
   for (const binary of [sidecar, hostSidecar]) {
     run(['install_name_tool', '-add_rpath', '@executable_path/../Frameworks', binary], { env });
   }
-  for (const binary of [...libs.map(name => join(frameworks, name)), sidecar, hostSidecar]) {
+  for (const binary of [...libs.map((name) => join(frameworks, name)), sidecar, hostSidecar]) {
     signBinary(binary, signingIdentity, env);
   }
   for (const binary of [sidecar, hostSidecar]) {
