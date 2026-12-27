@@ -13,6 +13,7 @@
 #include "engine/error.h"
 #include "transport/protocol/protocol.h"
 #include "transport/src/media.h"
+#include <nlohmann/json.hpp>
 #include <limits>
 #include <array>
 #include <atomic>
@@ -28,6 +29,7 @@
 #include <vector>
 using namespace tyloi::engine;
 using namespace std::chrono_literals;
+using tyloi::protocol::json;
 
 std::string base64(const void* data, std::size_t size) {
     static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -167,7 +169,7 @@ struct FakeEngine final : ScheduledEngine {
                 if (work.request.token_ids == std::vector<int64_t>{60} ||
                     work.request.token_ids == std::vector<int64_t>{61} ||
                     work.request.token_ids == std::vector<int64_t>{62}) {
-                    common_chat_msg_diff diff;
+                    tyloi::engine::ChatMessageDiff diff;
                     const auto marker = work.request.token_ids.front();
                     diff.content_delta.assign(
                         marker == 60 ? (work.steps == 2 ? 2000 : 6000) : (marker == 61 ? 1024 : 8192), 'x');
@@ -306,6 +308,39 @@ void test_token_count_contract() {
     const auto counted = token_count_json(TokenCount{2100, 2048});
     assert(counted["prompt_tokens"] == 2100 && counted["context_size"] == 2048);
     assert(counted["tokenization"] == "raw-no-special-tokens");
+}
+
+void test_chat_input_contract() {
+    auto body = json::parse(R"({
+        "messages": [
+            {"role":"user","content":[{"type":"text","text":"weather"},{"type":"media_marker","text":"<image>"}]},
+            {"role":"assistant","reasoning_content":"check","task":{"id":2},
+             "tool_calls":[{"id":"c","type":"function","function":{"name":"weather","arguments":{"city":"LA"}}}]}
+        ],
+        "tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object"}}}],
+        "tool_choice":"required","reasoning_format":"deepseek-legacy","add_generation_prompt":false
+    })");
+    const auto request = tyloi::protocol::parse_input(body, true, {});
+    assert(request.chat_input && request.chat_input->reasoning_format == ReasoningFormat::DeepSeekLegacy);
+    const auto& inputs = request.chat_input->template_inputs;
+    assert(inputs.reasoning_format == ReasoningFormat::DeepSeekLegacy &&
+           inputs.tool_choice == ChatToolChoice::Required);
+    assert(inputs.tools.at(0).parameters == R"({"type":"object"})");
+    const auto& parts = inputs.messages.at(0).content_parts;
+    assert(parts.at(0).text == "weather" && parts.at(1).type == "media_marker" && parts.at(1).text == "<image>");
+    const auto& reply = inputs.messages.at(1);
+    assert(reply.reasoning_content == "check" && reply.extra_fields.at("task") == R"({"id":2})");
+    const auto& call = reply.tool_calls.at(0);
+    assert(call.id == "c" && call.name == "weather" && call.arguments == R"({"city":"LA"})");
+    for (const auto& [value, expected] :
+         std::vector<std::pair<json, ChatContinuation>>{{true, ChatContinuation::Auto},
+                                                        {"reasoning_content", ChatContinuation::Reasoning},
+                                                        {"content", ChatContinuation::Content},
+                                                        {false, ChatContinuation::None}}) {
+        body["continue_final_message"] = value;
+        const auto parsed = tyloi::protocol::parse_input(body, true, {});
+        assert(parsed.chat_input && parsed.chat_input->template_inputs.continue_final_message == expected);
+    }
 }
 
 void test_benchmark_input_contract() {
@@ -704,7 +739,7 @@ int main() {
             else
                 message[key] = Json{{"bad", 1}};
             try {
-                render_dsml(architecture, Json::array({message}), options);
+                render_dsml(architecture, Json::array({message}).dump(), options.dump());
                 assert(false);
             } catch (const std::invalid_argument& error) {
                 assert(std::string(error.what()).find(key) != std::string::npos);
@@ -717,6 +752,7 @@ int main() {
     test_live_decode_rate();
     test_live_request_metrics();
     test_probability_contract();
+    test_chat_input_contract();
     test_benchmark_input_contract();
     test_cached_video_media_contract();
     test_decision_media_contract();

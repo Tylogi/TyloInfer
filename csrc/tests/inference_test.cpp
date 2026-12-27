@@ -1,9 +1,11 @@
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/models/prepare.h"
 #include "engine/requests/output.h"
+#include "engine/requests/tokenizer.h"
 #include "engine/requests/policy.h"
-#include "engine/requests/text/chat/chat-peg-parser.h"
+#include "engine/requests/text/tests/parser.h"
 #include <cassert>
+#include <utility>
 int main() {
     using namespace tyloi::engine;
     using tyloi::models::stop_token_ids;
@@ -112,6 +114,10 @@ int main() {
         InferenceOutput grouped(request, &tokenizer, "grouped");
         InferenceOutput serial(request, &tokenizer, "serial");
         const auto window = grouped.append({0, 1, 2});
+        auto preview = grouped;
+        preview.append({0});
+        preview.finish();
+        assert(preview.result.text == "abca" && !grouped.stopped());
         const auto stop = grouped.append({3, 4, 7});
         for (const auto token : {0, 1, 2, 3})
             serial.append({token});
@@ -128,14 +134,22 @@ int main() {
         assert(grouped.result.finish_reason == "stop" && grouped.result.completion_tokens == 4);
     };
     check_stream(chat);
-    chat.chat_parser.parser = build_chat_peg_parser(
-        [](common_chat_peg_builder& parser) { return parser.content(parser.rest()) + parser.end(); });
+    chat.chat_parser = tyloi::test::content_parser();
     check_stream(chat);
     chat.stops.clear();
-    chat.chat_parser.parser = build_chat_peg_parser([](common_chat_peg_builder& parser) {
-        return parser.tool_open(parser.tool_name(parser.literal("record")) + "[ARGS]") +
-               parser.tool_args(parser.rest()) + parser.end();
-    });
+    chat.chat_parser = tyloi::test::reasoning_parser();
+    InferenceOutput reasoning(chat, &tokenizer, "reasoning");
+    const auto thought = reasoning.append({0, 1});
+    assert(thought.diffs.size() == 2);
+    assert(thought.diffs[0].reasoning_content_delta == "a" && thought.diffs[0].content_delta.empty());
+    assert(thought.diffs[1].content_delta == "b" && thought.diffs[1].reasoning_content_delta.empty());
+    auto continued = std::move(reasoning);
+    const auto answer = continued.append({2, 7});
+    assert(answer.diffs.size() == 1 && answer.diffs[0].content_delta == "c");
+    assert(continued.finish().diffs.empty());
+    assert(continued.result.text == "bc" && continued.result.reasoning_text == "a");
+
+    chat.chat_parser = tyloi::test::tool_parser();
     chat.sampling.max_tokens = 1;
     InferenceOutput truncated(chat, &tokenizer, "truncated-tool");
     truncated.append({8});
@@ -154,8 +168,13 @@ int main() {
     }
 
     InferenceOutput complete(chat, &tokenizer, "completed-tool");
-    complete.append({9, 7});
-    complete.finish();
+    assert(complete.append({9, 7}).diffs.empty());
+    const auto tail = complete.finish();
+    assert(tail.diffs.size() == 1 && tail.diffs.front().tool_call_index == 0);
+    const auto& call = tail.diffs.front().tool_call_delta;
+    assert(call.name == "record" && call.id == "call_completed-tool_0");
+    assert(call.arguments == R"({"body":"complete"})");
+    assert(complete.finish().diffs.empty());
     assert(complete.result.finish_reason == "tool_calls" && complete.result.tool_calls.size() == 1);
     assert(complete.result.tool_calls.front().name == "record");
     assert(complete.result.tool_calls.front().arguments == R"({"body":"complete"})");

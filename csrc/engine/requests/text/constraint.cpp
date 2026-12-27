@@ -1,11 +1,8 @@
-#include "constraint.h"
+#include "parser.h"
+#include "chat/chat.h"
 
-#include "tokenizer.h"
-
-#include "chat.h"
-#include "chat/common.h"
-#include "mfq_grammar.h"
-#include "mfq_text.h"
+#include "../tokenizer.h"
+#include "src/mfq_grammar.h"
 
 #include <cmath>
 #include <cstdint>
@@ -141,6 +138,12 @@ MfqTokenConstraintPtr make_chat_token_constraint(const MfqTokenizer& tokenizer, 
     if (params.grammar.empty())
         return {};
     return std::make_shared<MfqTokenConstraint>(std::make_shared<GrammarConstraint>(tokenizer, params));
+}
+
+MfqTokenConstraintPtr make_grammar_constraint(const MfqTokenizer& tokenizer, const std::string& grammar) {
+    common_chat_params params;
+    params.grammar = grammar;
+    return make_chat_token_constraint(tokenizer, params);
 }
 
 } // namespace tyloi::engine

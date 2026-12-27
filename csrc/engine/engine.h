@@ -1,6 +1,7 @@
 #pragma once
 
 #include "models/metadata.h"
+#include "requests/capabilities.h"
 #include "requests/request.h"
 #include "requests/result.h"
 #include "requests/progress.h"

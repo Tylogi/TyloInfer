@@ -1,12 +1,15 @@
 #pragma once
 
-#include "mfq_text.h"
-
 #include <cstdint>
 #include <string>
 #include <vector>
 
+struct mfq_text_context;
+struct mfq_text_vocab;
+
 namespace tyloi::engine {
+
+std::string engram_token_key(const std::string& raw, bool byte_level);
 
 class MfqTokenizer {
   public:

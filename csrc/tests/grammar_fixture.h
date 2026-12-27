@@ -1,6 +1,5 @@
 #pragma once
 
-#include "chat.h"
 #include "gguf.h"
 #include "engine/requests/constraint.h"
 #include "engine/requests/tokenizer.h"
@@ -43,9 +42,7 @@ inline MfqTokenConstraintPtr grammar_constraint(int vocab, const std::string& gr
     if (!tokenizer) {
         tokenizer = std::make_unique<tyloi::engine::MfqTokenizer>(tokenizer_bytes(vocab));
     }
-    common_chat_params params;
-    params.grammar = grammar;
-    return tyloi::engine::make_chat_token_constraint(*tokenizer, params);
+    return tyloi::engine::make_grammar_constraint(*tokenizer, grammar);
 }
 
 } // namespace tyloi::test

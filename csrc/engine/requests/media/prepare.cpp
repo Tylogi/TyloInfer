@@ -1,13 +1,13 @@
 #include "prepare.h"
-#include "engine/io/path.h"
-#include "engine/state/session/prefix_blocks.h"
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <map>
 #include <stdexcept>
 
 namespace tyloi::media {
 namespace fs = std::filesystem;
+
 namespace {
 void require(bool ok, const char* message) {
     if (!ok)
@@ -119,21 +119,24 @@ std::vector<float> Input::audio() const {
     return samples;
 }
 
-Output::Output(const fs::path& path, const std::string& token) {
+Output::Output(const fs::path& path, const std::string& token) : file(std::make_unique<std::ofstream>()) {
     require(token.size() == 64 && token.find_first_not_of("0123456789abcdef") == std::string::npos,
             "Invalid media token");
     require(fs::is_regular_file(fs::symlink_status(path)) && !fs::file_size(path) && fs::hard_link_count(path) == 1,
             "Expected a private empty media file");
-    file.exceptions(std::ios::badbit | std::ios::failbit);
-    file.open(path, std::ios::binary);
+    file->exceptions(std::ios::badbit | std::ios::failbit);
+    file->open(path, std::ios::binary);
     char header[64]{};
     std::copy(tensor_file_magic.begin(), tensor_file_magic.end(), header);
     for (size_t i = 0; i < 32; ++i)
         header[tensor_file_magic.size() + i] = char(std::stoi(token.substr(2 * i, 2), nullptr, 16));
-    file.write(header, 64);
+    file->write(header, 64);
     auto utf8 = path.u8string();
-    tensors = {{"binary_file", {{"path", std::string(utf8.begin(), utf8.end())}, {"token", token}}}};
+    binary_file.path = std::string(utf8.begin(), utf8.end());
+    binary_file.token = token;
 }
+
+Output::~Output() = default;
 
 void Output::write(const std::string& name, std::vector<int64_t> shape, const char* dtype, const void* data,
                    size_t count, size_t item_size) {
@@ -143,14 +146,14 @@ void Output::write(const std::string& name, std::vector<int64_t> shape, const ch
         expected *= dim;
     }
     require(count == expected, "Media tensor size mismatch");
-    auto pos = size_t(file.tellp()), bytes = count * item_size;
+    auto pos = size_t(file->tellp()), bytes = count * item_size;
     const auto pad = (64 - pos % 64) % 64;
     require(pos + pad + bytes <= (2ull << 30), "Media tensors exceed 2 GiB");
     char padding[64]{};
-    file.write(padding, pad);
+    file->write(padding, pad);
     if (bytes)
-        file.write(static_cast<const char*>(data), bytes);
-    tensors[name] = {{"dtype", dtype}, {"shape", std::move(shape)}, {"data_offset", pos + pad}, {"data_length", bytes}};
+        file->write(static_cast<const char*>(data), bytes);
+    tensors[name] = {dtype, std::move(shape), pos + pad, bytes};
 }
 
 #define ADD_TENSOR(T, name)                                                                                            \
@@ -163,17 +166,9 @@ ADD_TENSOR(int64_t, "int64")
 ADD_TENSOR(uint8_t, "uint8")
 #undef ADD_TENSOR
 
-void Output::record_video(const Input& input, std::span<const float> pixels) {
-    if (!video_references)
-        return;
-    video_hashes.push_back(input.cached_hash.empty()
-                               ? cache::block_hash_hex(cache::sha256(pixels.data(), pixels.size_bytes()))
-                               : input.cached_hash);
-}
-
 void Output::finish() {
-    tensors["binary_file"]["size"] = size_t(file.tellp());
-    file.close();
+    binary_file.size = size_t(file->tellp());
+    file->close();
 }
 
 namespace {
@@ -235,102 +230,85 @@ void validate(const Processor& processor, const std::string& type, size_t count)
 }
 } // namespace
 
-Json plan(const Json& request) {
-    const auto& processor = processor_for(request.at("processor").get_ref<const std::string&>());
-    const auto& inputs = request.at("inputs");
-    require(inputs.is_array() && !inputs.empty() && inputs.size() <= 64, "Invalid media count");
-    for (const auto& text : request.at("texts")) {
-        const auto& value = text.get_ref<const std::string&>();
+PlanResult plan(const PlanRequest& request) {
+    const auto& processor = processor_for(request.processor);
+    require(!request.inputs.empty() && request.inputs.size() <= 64, "Invalid media count");
+    for (const auto& value : request.texts) {
         for (const auto marker : processor.reserved)
             require(value.find(marker) == std::string::npos, "Media placeholder tokens cannot be supplied as text");
     }
-    Json result = {{"separator", processor.separator}};
-    const auto index = request.find("video_index");
-    const bool validate_only = request.value("validate_only", false);
-    if (index != request.end()) {
-        require(index->is_number_integer() && index->get<uint64_t>() < inputs.size(), "Invalid video index");
-        require(inputs[index->get<size_t>()].at("type") == "video_url", "video_index must point to a video input");
+    PlanResult result{processor.separator, std::nullopt};
+    if (request.video_index) {
+        require(*request.video_index < request.inputs.size(), "Invalid video index");
+        require(request.inputs[*request.video_index].type == "video_url", "video_index must point to a video input");
     }
-    for (size_t input_index = 0; input_index < inputs.size(); ++input_index) {
-        const auto& item = inputs[input_index];
-        const auto type = item.at("type").get<std::string>();
-        validate(processor, type, inputs.size());
-        require(item.at("role") != "system" || processor.system_image, "Unsupported system media");
-        if (type != "video_url")
+    for (size_t input_index = 0; input_index < request.inputs.size(); ++input_index) {
+        const auto& item = request.inputs[input_index];
+        validate(processor, item.type, request.inputs.size());
+        require(item.role != "system" || processor.system_image, "Unsupported system media");
+        if (item.type != "video_url")
             continue;
-        require(item.at("role") == "user", "Video requires a user message");
-        if (validate_only)
+        require(item.role == "user", "Video requires a user message");
+        if (request.validate_only)
             continue;
-        if (index != request.end() && input_index != index->get<size_t>())
+        if (request.video_index && input_index != *request.video_index)
             continue;
-        require(!result.contains("indices"), "Multiple videos require video_index");
-        const double fps = request.at("fps");
-        const auto times = request.at("times").get<std::vector<double>>();
+        require(!result.indices, "Multiple videos require video_index");
+        const double fps = request.fps;
+        const auto& times = request.times;
         require(std::isfinite(fps) && fps > 0 && !times.empty() && times.size() <= INT32_MAX &&
                     std::all_of(times.begin(), times.end(), [](double t) { return std::isfinite(t); }),
                 "Invalid video timestamps");
-        result["indices"] = processor.frames(times, fps);
+        result.indices = processor.frames(times, fps);
     }
     return result;
 }
 
-Json prepare(const Json& request) {
-    auto dir = fs::canonical(path_from_utf8(request.at("directory").get<std::string>()));
+PrepareResult prepare(PrepareRequest request) {
+    auto dir = fs::canonical(request.directory);
     require(dir.filename().string().starts_with("tylo-media-") &&
                 dir.parent_path() == fs::canonical(fs::temp_directory_path()),
             "Invalid media directory");
-    const auto& processor = processor_for(request.at("processor").get_ref<const std::string&>());
-    std::vector<Input> inputs;
+    const auto& processor = processor_for(request.processor);
+    auto& inputs = request.inputs;
+    require(!inputs.empty(), "Missing media input");
+    require(inputs.size() <= 64, "Invalid media count");
     std::vector<std::string> video_refs;
-    for (const auto& item : request.at("inputs")) {
-        auto path = dir / (std::to_string(inputs.size()) + ".raw");
-        require(inputs.size() < 64, "Invalid media count");
-        Input input{item.at("type").get<std::string>(), path};
-        if (item.contains("cached_hash")) {
-            input.cached_hash = item.at("cached_hash").get<std::string>();
-            require(processor.video_references && input.type == "video_url" && input.cached_hash.size() == 64 &&
-                        input.cached_hash.find_first_not_of("0123456789abcdef") == std::string::npos,
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        auto& input = inputs[i];
+        input.path = dir / (std::to_string(i) + ".raw");
+        if (input.cached_hash) {
+            require(processor.video_references && input.type == "video_url" && input.cached_hash->size() == 64 &&
+                        input.cached_hash->find_first_not_of("0123456789abcdef") == std::string::npos,
                     "Invalid cached video digest");
         } else {
-            require(fs::is_regular_file(fs::symlink_status(path)), "Invalid media input");
+            require(fs::is_regular_file(fs::symlink_status(input.path)), "Invalid media input");
         }
         if (input.type == "video_url")
-            video_refs.push_back(input.cached_hash);
-        if (input.type == "input_audio") {
-            input.fixed_floor = item.value("fixed_floor", false);
-        } else {
-            input.width = item.at("width");
-            input.height = item.at("height");
+            video_refs.push_back(input.cached_hash.value_or(""));
+        if (input.type != "input_audio") {
             pixels(input.width, input.height);
-            input.fps = item.value("fps", 1.);
-            input.duration = item.value("duration", 0.);
-            input.indices = item.value("indices", std::vector<int>{0});
-            input.timestamps = item.value("timestamps", std::vector<double>{0});
             require(input.indices.size() && input.indices.size() <= 2048 &&
                         input.timestamps.size() == input.indices.size() && std::isfinite(input.fps) && input.fps > 0,
                     "Invalid frame metadata");
-            if (!input.cached_hash.empty()) {
+            if (input.cached_hash) {
                 require(input.indices.front() >= 0 &&
                             std::adjacent_find(input.indices.begin(), input.indices.end(), std::greater_equal<int>()) ==
                                 input.indices.end(),
                         "Invalid cached video frame indices");
             }
         }
-        inputs.push_back(std::move(input));
     }
-    require(!inputs.empty(), "Missing media input");
-    Output out(dir / "mfq-multimodal-input.bin", request.at("token").get<std::string>());
+    Output out(dir / "mfq-multimodal-input.bin", request.token);
     out.video_references = processor.video_references;
     for (const auto& input : inputs)
         validate(processor, input.type, inputs.size());
     processor.prepare(inputs, out);
     out.finish();
     require(out.placeholders.size() == inputs.size(), "Incorrect media placeholder count");
-    if (std::any_of(video_refs.begin(), video_refs.end(), [](const auto& hash) { return !hash.empty(); }))
-        out.tensors["cached_video_hashes"] = std::move(video_refs);
-    Json result = {{"media", std::move(out.tensors)}, {"placeholders", std::move(out.placeholders)}};
-    if (!out.video_hashes.empty())
-        result["video_hashes"] = std::move(out.video_hashes);
-    return result;
+    if (!std::any_of(video_refs.begin(), video_refs.end(), [](const auto& hash) { return !hash.empty(); }))
+        video_refs.clear();
+    return {std::move(out.binary_file), std::move(out.tensors),      std::move(out.processor),
+            std::move(video_refs),      std::move(out.placeholders), std::move(out.video_hashes)};
 }
 } // namespace tyloi::media

@@ -1,5 +1,7 @@
 #include "engine/requests/dsml.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -1052,8 +1054,10 @@ std::string normalize_architecture(const std::string& value) {
 
 } // namespace
 
-std::string render_dsml(const std::string& architecture, const nlohmann::ordered_json& messages,
-                        const nlohmann::ordered_json& options) {
+std::string render_dsml(const std::string& architecture, const std::string& messages_json,
+                        const std::string& options_json) {
+    const json messages = json::parse(messages_json);
+    const json options = json::parse(options_json);
     if (!messages.is_array())
         throw std::invalid_argument("messages must be a JSON array");
     std::vector<json> message_list;

@@ -337,7 +337,7 @@ void grid(const Family& family, const std::vector<Input>& inputs, Output& output
             video_tokens += rows / (kMerge * kMerge);
             require(video_tokens <= family.max_video_tokens, "Video exceeds the decision model token limit");
         }
-        if (input.cached_hash.empty()) {
+        if (!input.cached_hash) {
             require(rows <= (kMaxFloats - pixels.size()) / columns, "Media tensors exceed 2 GiB");
             pixels.reserve(pixels.size() + rows * columns);
             const auto frame = [&](size_t i) {
@@ -374,7 +374,7 @@ void grid(const Family& family, const std::vector<Input>& inputs, Output& output
         output.add("image_grid_thw", {int64_t(image_grids.size() / 3), 3}, image_grids);
     if (!video_grids.empty())
         output.add("video_grid_thw", {int64_t(video_grids.size() / 3), 3}, video_grids);
-    output.tensors["processor"] = "grid_vision";
+    output.processor = "grid_vision";
 }
 
 } // namespace

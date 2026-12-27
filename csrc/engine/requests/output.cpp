@@ -1,9 +1,12 @@
 #include "output.h"
 
 #include "emitter.h"
+#include "tokenizer.h"
+#include "text/chat_adapter.h"
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace tyloi::engine {
@@ -29,77 +32,89 @@ void InferenceMetrics::mark_token(std::size_t tokens) {
     last_token = now;
 }
 
+struct InferenceOutput::ParserState {
+    ParserState(const InferenceRequest& request, const MfqTokenizer& tokenizer, std::string request_id)
+        : tokenizer(tokenizer), emitter(request.stops), id(std::move(request_id)) {
+        if (request.chat && request.chat_parser && needs_chat_parser(*request.chat_parser))
+            stream.emplace(request.chat_parser);
+    }
+
+    const MfqTokenizer& tokenizer;
+    TextEmitter emitter;
+    std::optional<ChatStream> stream;
+    std::string id;
+    std::string generated;
+
+    void parse(bool partial, InferenceResult& result, TokenOutput& output);
+};
+
 InferenceOutput::InferenceOutput(const InferenceRequest& request, const MfqTokenizer* tokenizer, std::string request_id)
-    : request_(request), tokenizer_(tokenizer), id_(std::move(request_id)), emitter_(request.stops) {
-    if (tokenizer_ && request_.chat && request_.chat_parser.is_continuation && !request_.chat_parser.echo)
-        message_ = common_chat_parse("", true, request_.chat_parser);
+    : request_(&request) {
+    if (tokenizer)
+        parser_ = std::make_unique<ParserState>(request, *tokenizer, std::move(request_id));
 }
+
+InferenceOutput::~InferenceOutput() = default;
+// Speculative decoding previews a token without advancing the live stream.
+InferenceOutput::InferenceOutput(const InferenceOutput& other)
+    : poll_cancellation(other.poll_cancellation), result(other.result), metrics(other.metrics),
+      cleanup_failure(other.cleanup_failure), request_(other.request_),
+      parser_(other.parser_ ? std::make_unique<ParserState>(*other.parser_) : nullptr), stopped_(other.stopped_),
+      finished_(other.finished_) {}
+
+InferenceOutput::InferenceOutput(InferenceOutput&&) noexcept = default;
+InferenceOutput& InferenceOutput::operator=(InferenceOutput&&) noexcept = default;
 
 bool InferenceOutput::stopped() const noexcept {
-    return stopped_ || result.cancelled || result.completion_tokens >= request_.sampling.max_tokens;
+    return stopped_ || result.cancelled || result.completion_tokens >= request_->sampling.max_tokens;
 }
 
-void InferenceOutput::parse(std::string piece, bool partial, TokenOutput& output) {
-    if (!tokenizer_)
-        return;
+void InferenceOutput::ParserState::parse(bool partial, InferenceResult& result, TokenOutput& output) {
+    auto piece = emitter.take();
     // With no grammar or assistant prefix the parser only copies the input.
-    const auto& parser = request_.chat_parser;
-    if (!request_.chat ||
-        (parser.parser.empty() && parser.generation_prompt.empty() &&
-         parser.format == COMMON_CHAT_FORMAT_CONTENT_ONLY && !parser.is_continuation && !parser.debug)) {
+    if (!stream) {
         result.text += piece;
         if (!piece.empty()) {
-            common_chat_msg_diff diff;
+            ChatMessageDiff diff;
             diff.content_delta = std::move(piece);
             output.diffs.push_back(std::move(diff));
         }
         return;
     }
-    generated_ += piece;
-    auto parsed = common_chat_parse(generated_, partial, request_.chat_parser);
-    if (parsed.empty())
-        return;
-    if (partial)
-        parsed.tool_calls.clear();
-    parsed.set_tool_call_ids(tool_ids_, [&] { return "call_" + id_ + "_" + std::to_string(tool_ids_.size()); });
-    auto diffs = common_chat_msg_diff::compute_diffs(message_, parsed);
-    output.diffs.insert(output.diffs.end(), std::make_move_iterator(diffs.begin()),
-                        std::make_move_iterator(diffs.end()));
-    message_ = std::move(parsed);
-    result.text = message_.content;
-    result.reasoning_text = message_.reasoning_content;
-    result.tool_calls = message_.tool_calls;
+    generated += piece;
+    stream->parse(generated, partial, id, result, output);
 }
 
 TokenOutput InferenceOutput::append(const std::vector<std::int64_t>& tokens) {
     TokenOutput output;
-    const bool group = request_.chat && tokens.size() > 1 && !request_.chat_parser.parser.empty();
+    const bool group = parser_ && parser_->stream && tokens.size() > 1 && parser_->stream->grouped();
     bool pending = false;
     for (auto token : tokens) {
         if (stopped())
             break;
         ++result.completion_tokens;
         output.token_ids.push_back(token);
-        if (tokenizer_ ? tokenizer_->is_eog(token) : request_.stop_token_ids.contains(token)) {
+        if (parser_ ? parser_->tokenizer.is_eog(token) : request_->stop_token_ids.contains(token)) {
             stopped_ = true;
             result.finish_reason = "stop";
             break;
         }
-        if (!tokenizer_)
+        if (!parser_)
             continue;
-        emitter_.append(tokenizer_->piece(token, request_.preserved_tokens.count(token)));
+        auto& emitter = parser_->emitter;
+        emitter.append(parser_->tokenizer.piece(token, request_->preserved_tokens.count(token)));
         if (group)
             pending = true;
         else
-            parse(emitter_.take(), true, output);
-        if (emitter_.stopped()) {
+            parser_->parse(true, result, output);
+        if (emitter.stopped()) {
             stopped_ = true;
             result.finish_reason = "stop";
         }
     }
     // A speculative window publishes a single delta. Stop checks still run per token.
     if (pending)
-        parse(emitter_.take(), true, output);
+        parser_->parse(true, result, output);
     metrics.mark_token(output.token_ids.size());
     return output;
 }
@@ -114,11 +129,13 @@ TokenOutput InferenceOutput::finish() {
         result.finish_reason = "cancelled";
         return output;
     }
-    if (!emitter_.stopped())
-        emitter_.flush();
-    const bool exhausted = !stopped_ && result.completion_tokens >= request_.sampling.max_tokens;
-    // A token-limited response can end inside a tool's JSON arguments.
-    parse(emitter_.take(), exhausted, output);
+    const bool exhausted = !stopped_ && result.completion_tokens >= request_->sampling.max_tokens;
+    if (parser_) {
+        if (!parser_->emitter.stopped())
+            parser_->emitter.flush();
+        // A token-limited response can end inside a tool's JSON arguments.
+        parser_->parse(exhausted, result, output);
+    }
     if (exhausted)
         result.finish_reason = "length";
     else if (!result.tool_calls.empty())

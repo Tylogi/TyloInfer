@@ -2,6 +2,7 @@
 
 #include "engine/models/source/model.h"
 #include "engine/tensor/tensor.h"
+#include "engine/requests/decision.h"
 
 #include <array>
 #include <cstddef>
@@ -26,22 +27,6 @@ inline std::size_t decision_asset_limit(std::string_view name) {
         return decision_readout_limit;
     return std::numeric_limits<std::size_t>::max();
 }
-
-enum class DecisionAttention { causal, bidirectional, prefix_bidirectional };
-
-struct DecisionSpec {
-    std::vector<std::string> codes;
-    std::vector<std::int64_t> token_ids;
-    DecisionAttention attention = DecisionAttention::causal;
-    double temperature = 1.0;
-    std::array<double, 3> primitive_temperatures{1.0, 1.0, 1.0};
-    std::vector<std::pair<std::size_t, double>> question_temperatures;
-    std::optional<std::size_t> max_tokens;
-    bool vocabulary_readout = false;
-    bool question_header = false;
-
-    double temperature_for(std::string_view primitive, std::size_t questions) const;
-};
 
 std::optional<DecisionSpec> decision_spec(const ModelSource& source);
 struct DecisionMatrix {

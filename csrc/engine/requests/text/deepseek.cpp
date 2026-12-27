@@ -1,5 +1,4 @@
-#include "input.h"
-#include "engine/models/prepare.h"
+#include "media.h"
 #include "engine/requests/request.h"
 #include "engine/requests/tokenizer.h"
 
@@ -7,10 +6,7 @@
 #include <cctype>
 #include <utility>
 
-namespace tyloi::models::deepseek_v4 {
-using engine::InferenceInputError;
-using engine::InferenceInputErrorCode;
-using engine::MfqTokenizer;
+namespace tyloi::engine::deepseek {
 
 namespace {
 std::string normalized_identity(std::string value) {
@@ -76,7 +72,7 @@ DeepseekImageBlock deepseek_v41_image_block(std::int64_t height, std::int64_t wi
 
 void prepare_media(const MfqTokenizer& tokenizer, std::int32_t vocabulary, std::vector<std::int64_t>& prompt,
                    MfqMultimodalInput& media, bool v41) {
-    const std::int64_t placeholder = special_token(tokenizer, "<｜deepseek_image｜>");
+    const std::int64_t placeholder = tokenizer.special_token_id("<｜deepseek_image｜>");
     const std::int64_t images = media.pixel_shape.at(0);
     std::vector<std::int64_t> expanded;
     expanded.reserve(prompt.size() + static_cast<std::size_t>(images) * (v41 ? 1024 : 384));
@@ -115,8 +111,8 @@ void prepare_media(const MfqTokenizer& tokenizer, std::int32_t vocabulary, std::
     prompt = std::move(expanded);
 }
 
-void prepare_prefix(const std::string& model_type, const MfqTokenizer& tokenizer, const engine::InferenceInput& input,
-                    engine::InferenceRequest& work) {
+void prepare_prefix(const std::string& model_type, const MfqTokenizer& tokenizer, const InferenceInput& input,
+                    InferenceRequest& work) {
     if (input.chat && input.chat_input && normalized_identity(model_type).rfind("deepseek_v4", 0) == 0 &&
         input.chat_input->template_inputs.add_generation_prompt) {
         const std::string marker = work.sampling.enable_thinking ? "<think>" : "</think>";
@@ -128,4 +124,4 @@ void prepare_prefix(const std::string& model_type, const MfqTokenizer& tokenizer
     }
 }
 
-} // namespace tyloi::models::deepseek_v4
+} // namespace tyloi::engine::deepseek

@@ -1,22 +1,18 @@
-#include "input.h"
-#include "engine/models/prepare.h"
+#include "media.h"
 #include "engine/requests/request.h"
 #include "engine/requests/tokenizer.h"
 
 #include <algorithm>
 
-namespace tyloi::models::minicpmo45 {
-using engine::InferenceInputError;
-using engine::InferenceInputErrorCode;
-using engine::MfqTokenizer;
+namespace tyloi::engine::minicpm {
 
 void prepare_media(const MfqTokenizer& tokenizer, const std::vector<std::int64_t>& prompt, MfqMultimodalInput& media) {
     media.image_bounds.clear();
     if (!media.pixel_shape.empty()) {
-        const auto image_start = special_token(tokenizer, "<image>");
-        const auto image_end = special_token(tokenizer, "</image>");
-        const auto slice_start = special_token(tokenizer, "<slice>");
-        const auto slice_end = special_token(tokenizer, "</slice>");
+        const auto image_start = tokenizer.special_token_id("<image>");
+        const auto image_end = tokenizer.special_token_id("</image>");
+        const auto slice_start = tokenizer.special_token_id("<slice>");
+        const auto slice_end = tokenizer.special_token_id("</slice>");
         for (std::size_t index = 0; index < prompt.size(); ++index) {
             const auto token = prompt[index];
             if (token != image_start && token != slice_start)
@@ -52,8 +48,8 @@ void prepare_media(const MfqTokenizer& tokenizer, const std::vector<std::int64_t
             const auto after_convolution = (length - 1) / 2 + 1;
             pooled_lengths.push_back((after_convolution - 5) / 5 + 1);
         }
-        const auto audio_start = special_token(tokenizer, "<|audio_start|>");
-        const auto audio_end = special_token(tokenizer, "<|audio_end|>");
+        const auto audio_start = tokenizer.special_token_id("<|audio_start|>");
+        const auto audio_end = tokenizer.special_token_id("<|audio_end|>");
         for (std::size_t index = 0; index < prompt.size(); ++index) {
             if (prompt[index] != audio_start)
                 continue;
@@ -116,4 +112,4 @@ void prepare_duplex_step(const MfqTokenizer& tokenizer, const std::string& text,
     }
 }
 
-} // namespace tyloi::models::minicpmo45
+} // namespace tyloi::engine::minicpm

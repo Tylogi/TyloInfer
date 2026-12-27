@@ -29,6 +29,87 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using nlohmann::json;
 
+media::PlanRequest media_plan_request(const json& params) {
+    const auto& values = params.at("inputs");
+    if (!values.is_array() || values.empty() || values.size() > 64)
+        throw std::runtime_error("Invalid media count");
+
+    media::PlanRequest request;
+    request.processor = params.at("processor").get_ref<const std::string&>();
+    request.inputs.reserve(values.size());
+    for (const auto& value : values)
+        request.inputs.push_back({value.at("type").get<std::string>(), value.at("role").get<std::string>()});
+    for (const auto& text : params.at("texts"))
+        request.texts.push_back(text.get_ref<const std::string&>());
+
+    if (const auto index = params.find("video_index"); index != params.end()) {
+        if (!index->is_number_integer() || index->get<uint64_t>() >= values.size())
+            throw std::runtime_error("Invalid video index");
+        request.video_index = index->get<std::size_t>();
+    }
+    request.validate_only = params.value("validate_only", false);
+    if (params.contains("fps"))
+        request.fps = params.at("fps").get<double>();
+    if (params.contains("times"))
+        request.times = params.at("times").get<std::vector<double>>();
+    return request;
+}
+
+json media_plan_json(const media::PlanResult& result) {
+    json response = {{"separator", result.separator}};
+    if (result.indices)
+        response["indices"] = *result.indices;
+    return response;
+}
+
+media::PrepareRequest media_prepare_request(const json& params) {
+    media::PrepareRequest request;
+    request.directory = path_from_utf8(params.at("directory").get<std::string>());
+    request.processor = params.at("processor").get_ref<const std::string&>();
+    request.token = params.at("token").get_ref<const std::string&>();
+    const auto& inputs = params.at("inputs");
+    if (!inputs.is_array() || inputs.size() > 64)
+        throw std::runtime_error("Invalid media count");
+    request.inputs.reserve(inputs.size());
+    for (const auto& value : inputs) {
+        auto& input = request.inputs.emplace_back();
+        input.type = value.at("type").get<std::string>();
+        if (value.contains("cached_hash"))
+            input.cached_hash = value.at("cached_hash").get<std::string>();
+        if (input.type == "input_audio") {
+            input.fixed_floor = value.value("fixed_floor", false);
+        } else {
+            input.width = value.at("width").get<int>();
+            input.height = value.at("height").get<int>();
+            input.fps = value.value("fps", 1.);
+            input.duration = value.value("duration", 0.);
+            input.indices = value.value("indices", std::vector<int>{0});
+            input.timestamps = value.value("timestamps", std::vector<double>{0});
+        }
+    }
+    return request;
+}
+
+json media_prepare_json(media::PrepareResult result) {
+    json media = {
+        {"binary_file",
+         {{"path", result.binary_file.path}, {"token", result.binary_file.token}, {"size", result.binary_file.size}}},
+        {"processor", std::move(result.processor)},
+    };
+    for (const auto& [name, tensor] : result.tensors)
+        media[name] = {{"dtype", tensor.dtype},
+                       {"shape", tensor.shape},
+                       {"data_offset", tensor.data_offset},
+                       {"data_length", tensor.data_length}};
+    if (!result.cached_video_hashes.empty())
+        media["cached_video_hashes"] = std::move(result.cached_video_hashes);
+
+    json response = {{"media", std::move(media)}, {"placeholders", std::move(result.placeholders)}};
+    if (!result.video_hashes.empty())
+        response["video_hashes"] = std::move(result.video_hashes);
+    return response;
+}
+
 // Cache browsing also works after the worker has been unloaded. Keep control
 // tokens visible here without changing normal generation's decoding policy.
 json decode_cache(const json& params) {
@@ -37,12 +118,12 @@ json decode_cache(const json& params) {
         throw std::invalid_argument("Invalid cache token list");
     const auto source = open_model_source(path_from_utf8(params.at("path").get<std::string>()));
     const auto processor = engine::TextProcessor::load(*source, "", 0, "");
-    const auto& tokenizer = processor->tokenizer();
+    const auto vocabulary = processor->vocab_size();
     std::string text;
     for (const auto& id : ids) {
-        if (!id.is_number_integer() || id < 0 || id >= tokenizer.vocab_size())
+        if (!id.is_number_integer() || id < 0 || id >= vocabulary)
             throw std::invalid_argument("Cache token is outside the vocabulary");
-        text += tokenizer.piece(id.get<int64_t>(), true);
+        text += processor->decode_token(id.get<int64_t>(), true);
         if (text.size() > (8u << 20))
             throw std::length_error("Cache text exceeds 8 MiB");
     }
@@ -429,9 +510,9 @@ class Host {
             const auto& [id, op, params, bytes] = request;
             try {
                 if (op == "model.plan_media")
-                    reply(id, media::plan(params));
+                    reply(id, media_plan_json(media::plan(media_plan_request(params))));
                 else if (op == "model.prepare")
-                    reply(id, media::prepare(params));
+                    reply(id, media_prepare_json(media::prepare(media_prepare_request(params))));
                 else if (op == "model.decode_tokens")
                     reply(id, decode_cache(params));
                 else

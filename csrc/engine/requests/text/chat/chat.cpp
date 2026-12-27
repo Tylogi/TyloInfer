@@ -359,19 +359,6 @@ struct common_chat_templates {
     std::unique_ptr<common_chat_template> template_tool_use;
 };
 
-common_chat_tool_choice common_chat_tool_choice_parse_oaicompat(const std::string& tool_choice) {
-    if (tool_choice == "auto") {
-        return COMMON_CHAT_TOOL_CHOICE_AUTO;
-    }
-    if (tool_choice == "none") {
-        return COMMON_CHAT_TOOL_CHOICE_NONE;
-    }
-    if (tool_choice == "required") {
-        return COMMON_CHAT_TOOL_CHOICE_REQUIRED;
-    }
-    throw std::invalid_argument("Invalid tool_choice: " + tool_choice);
-}
-
 bool common_chat_templates_support_enable_thinking(const common_chat_templates* chat_templates) {
     common_chat_templates_inputs inputs;
     inputs.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
@@ -385,112 +372,6 @@ bool common_chat_templates_support_enable_thinking(const common_chat_templates* 
 
     auto params = common_chat_templates_apply(chat_templates, inputs);
     return params.supports_thinking;
-}
-
-std::vector<common_chat_msg> common_chat_msgs_parse_oaicompat(const json& messages) {
-    std::vector<common_chat_msg> msgs;
-
-    try {
-        if (!messages.is_array()) {
-            throw std::invalid_argument("Expected 'messages' to be an array, got " + messages.dump());
-        }
-
-        for (const auto& message : messages) {
-            if (!message.is_object()) {
-                throw std::invalid_argument("Expected 'message' to be an object, got " + message.dump());
-            }
-
-            common_chat_msg msg;
-            if (!message.contains("role")) {
-                throw std::invalid_argument("Missing 'role' in message: " + message.dump());
-            }
-            msg.role = message.at("role");
-
-            auto has_content = message.contains("content");
-            auto has_tool_calls = message.contains("tool_calls");
-            if (has_content) {
-                const auto& content = message.at("content");
-                if (content.is_string()) {
-                    msg.content = content;
-                } else if (content.is_array()) {
-                    for (const auto& part : content) {
-                        if (!part.contains("type")) {
-                            throw std::invalid_argument("Missing content part type: " + part.dump());
-                        }
-                        const auto& type = part.at("type");
-                        if (type != "text" && type != "media_marker") {
-                            throw std::invalid_argument("Unsupported content part type: " + type.dump());
-                        }
-                        common_chat_msg_content_part msg_part;
-                        msg_part.type = type;
-                        msg_part.text = part.at("text");
-                        msg.content_parts.push_back(msg_part);
-                    }
-                } else if (!content.is_null()) {
-                    throw std::invalid_argument("Invalid 'content' type: expected string or array, got " +
-                                                content.dump() +
-                                                " (ref: https://github.com/ggml-org/llama.cpp/issues/8367)");
-                }
-            }
-            if (has_tool_calls) {
-                for (const auto& tool_call : message.at("tool_calls")) {
-                    common_chat_tool_call tc;
-                    if (!tool_call.contains("type")) {
-                        throw std::invalid_argument("Missing tool call type: " + tool_call.dump());
-                    }
-                    const auto& type = tool_call.at("type");
-                    if (type != "function") {
-                        throw std::invalid_argument("Unsupported tool call type: " + tool_call.dump());
-                    }
-                    if (!tool_call.contains("function")) {
-                        throw std::invalid_argument("Missing tool call function: " + tool_call.dump());
-                    }
-                    const auto& fc = tool_call.at("function");
-                    if (!fc.contains("name")) {
-                        throw std::invalid_argument("Missing tool call name: " + tool_call.dump());
-                    }
-                    tc.name = fc.at("name");
-                    const auto& args = fc.at("arguments");
-                    if (args.is_string()) {
-                        tc.arguments = args;
-                    } else {
-                        tc.arguments = args.dump();
-                    }
-                    if (tool_call.contains("id")) {
-                        tc.id = tool_call.at("id");
-                    }
-                    msg.tool_calls.push_back(tc);
-                }
-            }
-            if (!has_content && !has_tool_calls) {
-                throw std::invalid_argument(
-                    "Expected 'content' or 'tool_calls' (ref: https://github.com/ggml-org/llama.cpp/issues/8367 & "
-                    "https://github.com/ggml-org/llama.cpp/issues/12279)");
-            }
-            if (message.contains("reasoning_content")) {
-                msg.reasoning_content = message.at("reasoning_content");
-            }
-            if (message.contains("name")) {
-                msg.tool_name = message.at("name");
-            }
-            if (message.contains("tool_call_id")) {
-                msg.tool_call_id = message.at("tool_call_id");
-            }
-            for (const char* key : {"task", "tools", "response_format"}) {
-                if (message.contains(key)) {
-                    msg.extra_fields[key] = message.at(key).dump();
-                }
-            }
-
-            msgs.push_back(msg);
-        }
-    } catch (const std::exception& e) {
-        // @ngxson : disable otherwise it's bloating the API response
-        // printf("%s\n", std::string("; messages = ") + messages.dump(2));
-        throw std::runtime_error("Failed to parse messages: " + std::string(e.what()));
-    }
-
-    return msgs;
 }
 
 static json render_message_to_json(const std::vector<common_chat_msg>& msgs, const jinja::caps& c) {
@@ -551,57 +432,6 @@ json common_chat_tools_to_json_oaicompat(const std::vector<common_chat_tool>& to
         });
     }
     return result;
-}
-
-std::vector<common_chat_tool> common_chat_tools_parse_oaicompat(const json& tools) {
-    std::vector<common_chat_tool> result;
-
-    try {
-        if (!tools.is_null()) {
-            if (!tools.is_array()) {
-                throw std::invalid_argument("Expected 'tools' to be an array, got " + tools.dump());
-            }
-            for (const auto& tool : tools) {
-                if (!tool.contains("type")) {
-                    throw std::invalid_argument("Missing tool type: " + tool.dump());
-                }
-                const auto& type = tool.at("type");
-                if (!type.is_string() || type != "function") {
-                    throw std::invalid_argument("Unsupported tool type: " + tool.dump());
-                }
-                if (!tool.contains("function")) {
-                    throw std::invalid_argument("Missing tool function: " + tool.dump());
-                }
-
-                const auto& function = tool.at("function");
-                result.push_back({
-                    /* .name = */ function.at("name"),
-                    /* .description = */ function.value("description", ""),
-                    /* .parameters = */ function.value("parameters", json::object()).dump(),
-                });
-            }
-        }
-    } catch (const std::exception& e) {
-        throw std::runtime_error("Failed to parse tools: " + std::string(e.what()) + "; tools = " + tools.dump(2));
-    }
-
-    return result;
-}
-
-common_chat_continuation common_chat_continuation_parse(const nlohmann::ordered_json& value) {
-    if (value.is_boolean() && value.get<bool>()) {
-        return COMMON_CHAT_CONTINUATION_AUTO;
-    }
-    if (value.is_string()) {
-        auto value_str = value.get<std::string>();
-        if (value_str == "reasoning_content") {
-            return COMMON_CHAT_CONTINUATION_REASONING;
-        }
-        if (value_str == "content") {
-            return COMMON_CHAT_CONTINUATION_CONTENT;
-        }
-    }
-    return COMMON_CHAT_CONTINUATION_NONE;
 }
 
 bool common_chat_verify_template(const std::string& tmpl, bool use_jinja) {
@@ -851,22 +681,6 @@ const char* common_reasoning_format_name(common_reasoning_format format) {
     default:
         throw std::runtime_error("Unknown reasoning format");
     }
-}
-
-common_reasoning_format common_reasoning_format_from_name(const std::string& format) {
-    if (format == "none") {
-        return COMMON_REASONING_FORMAT_NONE;
-    }
-    if (format == "auto") {
-        return COMMON_REASONING_FORMAT_AUTO;
-    }
-    if (format == "deepseek") {
-        return COMMON_REASONING_FORMAT_DEEPSEEK;
-    }
-    if (format == "deepseek-legacy") {
-        return COMMON_REASONING_FORMAT_DEEPSEEK_LEGACY;
-    }
-    throw std::runtime_error("Unknown reasoning format: " + format);
 }
 
 static void foreach_function(const json& tools, const std::function<void(const json&)>& fn) {

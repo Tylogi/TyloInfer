@@ -1,28 +1,22 @@
 #include "engine/requests/hf_tokenizer.h"
 
 #include "engine/tensor/encoding/ggml/include/gguf.h"
-#include "engine/requests/tokenizer.h"
+#include "engine/requests/token_type.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 
 namespace tyloi::engine {
 namespace {
 
 using Json = nlohmann::json;
-constexpr std::string_view definition_asset = "__mfq_asset__/hf/tokenizer.json";
-constexpr std::string_view settings_asset = "__mfq_asset__/hf/tokenizer_config.json";
-constexpr std::string_view generation_asset = "__mfq_asset__/hf/generation_config.json";
-constexpr std::string_view template_asset = "__mfq_asset__/hf/chat_template.jinja";
 constexpr int maximum_vocabulary = 1 << 20;
 
-Json read_json(const source::Source& source, std::string_view name) {
-    if (!source.has_asset(name))
-        return Json::object();
-    const auto bytes = source.read_asset(name);
+Json read_json(const std::vector<std::byte>& bytes) {
     const auto* first = reinterpret_cast<const char*>(bytes.data());
     if (bytes.empty())
         throw std::invalid_argument("empty HF tokenizer asset");
@@ -112,7 +106,8 @@ bool has_template(const Json& value) {
     return value.is_string() && value.get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos;
 }
 
-void set_templates(gguf_context* metadata, const source::Source& source, const Json& settings) {
+void set_templates(gguf_context* metadata, const std::optional<std::vector<std::byte>>& template_source,
+                   const Json& settings) {
     const auto& configured = field(settings, "chat_template");
     if (has_template(configured)) {
         gguf_set_val_str(metadata, "tokenizer.chat_template", configured.get_ref<const std::string&>().c_str());
@@ -124,11 +119,10 @@ void set_templates(gguf_context* metadata, const source::Source& source, const J
                 key == "default" ? std::string("tokenizer.chat_template") : "tokenizer.chat_template." + key;
             gguf_set_val_str(metadata, name.c_str(), value.c_str());
         }
-    } else if (source.has_asset(template_asset)) {
-        const auto bytes = source.read_asset(template_asset);
-        if (bytes.empty())
+    } else if (template_source) {
+        if (template_source->empty())
             throw std::invalid_argument("empty HF chat template");
-        const std::string value(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        const std::string value(reinterpret_cast<const char*>(template_source->data()), template_source->size());
         if (value.find_first_not_of(" \t\r\n") == std::string::npos)
             throw std::invalid_argument("empty HF chat template");
         gguf_set_val_str(metadata, "tokenizer.chat_template", value.c_str());
@@ -145,18 +139,11 @@ void set_strings(gguf_context* metadata, const char* key, const std::vector<std:
 
 } // namespace
 
-bool has_embedded_hf_tokenizer(const source::Source& source) noexcept {
-    return source.has_asset(kModelConfigAsset) && source.has_asset(definition_asset) &&
-           source.has_asset(settings_asset);
-}
-
-std::vector<std::uint8_t> hf_tokenizer_gguf(const source::Source& source) {
-    if (!has_embedded_hf_tokenizer(source))
-        throw std::invalid_argument("incomplete embedded HF tokenizer");
-    const auto config = read_json(source, kModelConfigAsset);
-    const auto definition = read_json(source, definition_asset);
-    const auto settings = read_json(source, settings_asset);
-    const auto generation = read_json(source, generation_asset);
+std::vector<std::uint8_t> hf_tokenizer_gguf(const HfTokenizerAssets& assets) {
+    const auto config = read_json(assets.config);
+    const auto definition = read_json(assets.definition);
+    const auto settings = read_json(assets.settings);
+    const auto generation = assets.generation ? read_json(*assets.generation) : Json::object();
     const auto& text = field(config, "text_config");
     const auto& model = definition.at("model");
     const auto& vocab = model.at("vocab");
@@ -274,7 +261,7 @@ std::vector<std::uint8_t> hf_tokenizer_gguf(const source::Source& source) {
     const auto& eos_setting = field(settings, "add_eos_token");
     if (eos_setting.is_boolean())
         gguf_set_val_bool(metadata.get(), "tokenizer.ggml.add_eos_token", eos_setting.get<bool>());
-    set_templates(metadata.get(), source, settings);
+    set_templates(metadata.get(), assets.template_source, settings);
 
     std::vector<std::uint8_t> result(gguf_get_meta_size(metadata.get()));
     gguf_get_meta_data(metadata.get(), result.data());

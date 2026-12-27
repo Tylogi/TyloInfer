@@ -371,14 +371,17 @@ await test('C4 checks CMake placement, literal archives, SHA256 and duplicate li
   assert.equal(issues.find((d) => d.summary.includes('under csrc/cmake'))?.line, 2);
 });
 
-await test('C3 and C5 follow the request -> chat -> Jinja and PEG paths via CMake include roots', (t) => {
+await test('C3 and C5 distinguish public chat DTOs from the private Jinja and PEG headers', (t) => {
   const { scan, write } = fixture(t, {
     'engine/requests/request.h': '#include "chat.h"',
+    'engine/requests/chat.h': '#include <string>',
     'engine/requests/text/chat/chat.h': '#include "jinja/runtime.h"\n#include "peg-parser.h"',
     'engine/requests/text/chat/jinja/runtime.h': '',
     'engine/requests/text/chat/peg-parser.h': '',
   });
   for (let i = 0; i < 21; i++) write('tests/u' + i + '.cpp', '#include "requests/request.h"');
+  assert.deepEqual(scan(0).diagnostics, []);
+  write('engine/requests/request.h', '#include "text/chat/chat.h"');
   const { diagnostics } = scan(1);
   for (const name of ['jinja/runtime.h', 'peg-parser.h']) {
     const header = 'engine/requests/text/chat/' + name;

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -36,25 +35,6 @@ template <typename TokenText> std::string tokenizer_identity_bytes(std::int64_t 
     return bytes;
 }
 
-inline void validate_tokenizer_identity(std::string_view format, std::string_view reference,
-                                        std::string_view candidate) {
-    if (format.empty() || reference.empty()) {
-        throw std::runtime_error("logits manifest lacks tokenizer identity; regenerate the reference");
-    }
-    if (format != tokenizer_identity_format) {
-        throw std::runtime_error("unsupported logits tokenizer identity format");
-    }
-    const auto is_digest = [](std::string_view value) {
-        return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char c) {
-                   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-               });
-    };
-    if (!is_digest(reference) || !is_digest(candidate)) {
-        throw std::runtime_error("invalid logits tokenizer identity SHA-256");
-    }
-    if (reference != candidate) {
-        throw std::runtime_error("KLD reference/model tokenizer mapping mismatch");
-    }
-}
+void validate_tokenizer_identity(std::string_view format, std::string_view reference, std::string_view candidate);
 
 } // namespace tyloi

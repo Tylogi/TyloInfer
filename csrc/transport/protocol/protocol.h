@@ -3,9 +3,8 @@
 #include "profile.h"
 #include "engine/engine.h"
 
+#include "engine/requests/chat.h"
 #include "engine/requests/request.h"
-#include "engine/requests/processor.h"
-#include "chat.h"
 #include <nlohmann/json.hpp>
 
 #include <atomic>
@@ -22,6 +21,8 @@
 #include <vector>
 
 namespace tyloi::protocol {
+
+using json = nlohmann::ordered_json;
 
 class ApiError final : public std::runtime_error {
   public:
@@ -125,9 +126,9 @@ json runtime_generation_event(const std::string& event, const std::string& reque
                               const std::string& model);
 json runtime_generation_result(const std::string& request_id, int64_t created, const std::string& model,
                                const CompletionResult& result, json usage, json metrics);
-json chat_diff_json(const common_chat_msg_diff& diff);
+json chat_diff_json(const tyloi::engine::ChatMessageDiff& diff);
 /** Engines emit complete tool-call id/name per delta; only arguments stream incrementally. */
-void apply_tool_call_delta(std::vector<common_chat_tool_call>& calls, const common_chat_msg_diff& diff);
+void apply_tool_call_delta(std::vector<tyloi::engine::ChatToolCall>& calls, const tyloi::engine::ChatMessageDiff& diff);
 /** Append-only fragment of a complete identity value; nullopt when the identity changed beyond its prefix. */
 std::optional<std::string> identity_fragment(std::string& previous, const std::string& value);
 MfqMultimodalInput parse_mfq_vision(const json& value);
@@ -143,7 +144,7 @@ class CompletionStream {
     CompletionStream(const engine::ScheduledEngine& engine, RequestWork work, std::string id);
     CompletionStream(std::shared_ptr<engine::Output> request, bool streaming, std::function<void()> cancel);
     ~CompletionStream();
-    std::optional<std::vector<common_chat_msg_diff>> next();
+    std::optional<std::vector<tyloi::engine::ChatMessageDiff>> next();
     void cancel();
     json progress() const;
     CompletionResult result;

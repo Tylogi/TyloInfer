@@ -3,7 +3,15 @@
 
 find_package(Threads REQUIRED)
 
+find_program(TYLOINFER_NODE_EXECUTABLE node REQUIRED)
+set(_normalizer "${TYLOINFER_REPOSITORY_ROOT}/scripts/engram_normalization.mjs")
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/engram_normalization.inc"
+    COMMAND "${TYLOINFER_NODE_EXECUTABLE}" "${_normalizer}" "${CMAKE_CURRENT_BINARY_DIR}/engram_normalization.inc"
+    DEPENDS "${_normalizer}" VERBATIM)
+
 add_library(mfq-tokenizer STATIC
+    "${CMAKE_CURRENT_BINARY_DIR}/engram_normalization.inc"
+    engram.cpp
     include/mfq_text.h
     src/mfq_text.cpp
     src/mfq_vocab.cpp
@@ -42,8 +50,9 @@ add_library(mfq-text-runtime ALIAS mfq-tokenizer)
 target_include_directories(mfq-tokenizer
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/chat
     PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/chat
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 # GGML logging macros share a header with unused static tensor helpers.
@@ -59,8 +68,6 @@ set_target_properties(mfq-tokenizer PROPERTIES
 )
 if(MSVC)
     set_source_files_properties(src/unicode-data.cpp PROPERTIES COMPILE_OPTIONS /w)
-    # Public chat/Jinja headers contain UTF-8 literals, so consumers must use
-    # the same encoding even when the Windows system code page is not UTF-8.
     target_compile_options(mfq-tokenizer
         PUBLIC
             "$<$<COMPILE_LANGUAGE:CXX>:/utf-8>"

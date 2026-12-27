@@ -10,6 +10,10 @@
 #include <utility>
 #include <vector>
 
+namespace tyloi::engine {
+class ScheduledEngine;
+}
+
 struct MfqHttpRuntimeTransportConfig : MfqRuntimeTransportConfig {
     std::string host = "127.0.0.1";
     int port = 8080;

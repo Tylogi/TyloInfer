@@ -1,6 +1,6 @@
 #include "engine/models/source/generated_assets.h"
 
-#include "engine/requests/text/src/unicode.h"
+#include "engine/requests/tokenizer.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -151,63 +151,6 @@ class NumpyPcg64 {
     }
 };
 
-std::string engram_token_key(const std::string& raw, bool byte_level) {
-    std::string decoded;
-    if (byte_level) {
-        try {
-            for (auto cp : unicode_cpts_from_utf8(raw))
-                decoded += static_cast<char>(unicode_utf8_to_byte(unicode_cpt_to_utf8(cp)));
-        } catch (const std::out_of_range&) {
-            decoded = raw; // Added tokens can be outside the byte alphabet.
-        }
-    } else
-        decoded = raw;
-
-    struct Entry {
-        std::uint32_t code;
-        const char* normalized;
-    };
-    static constexpr Entry table[] = {
-#include "engram_normalization.inc"
-    };
-    std::string folded;
-    for (auto cp : unicode_cpts_from_utf8(decoded)) {
-        if (cp == 0xfffd)
-            return raw;
-        const auto* found = std::ranges::lower_bound(table, cp, {}, &Entry::code);
-        if (found != std::end(table) && found->code == cp)
-            folded += found->normalized;
-        else
-            folded += unicode_cpt_to_utf8(cp);
-    }
-    std::string key;
-    bool pending_space = false;
-    bool only_spaces = !folded.empty();
-    for (auto cp : unicode_cpts_from_utf8(folded)) {
-        if (cp == ' ' || cp == 9 || cp == 10 || cp == 13) {
-            pending_space = true;
-            continue;
-        }
-        only_spaces = false;
-        if (pending_space && !key.empty())
-            key += ' ';
-        pending_space = false;
-        key += unicode_cpt_to_utf8(cp);
-    }
-    if (only_spaces)
-        return " ";
-    const auto points = unicode_cpts_from_utf8(key);
-    std::size_t begin = 0, end = points.size();
-    while (begin < end && unicode_cpt_flags_from_cpt(points[begin]).is_whitespace)
-        ++begin;
-    while (end > begin && unicode_cpt_flags_from_cpt(points[end - 1]).is_whitespace)
-        --end;
-    key.clear();
-    for (auto index = begin; index < end; ++index)
-        key += points[index] == 0xe000 ? " " : unicode_cpt_to_utf8(points[index]);
-    return key.empty() ? decoded : key;
-}
-
 std::vector<std::string> engram_tokenizer_vocabulary(const json& tokenizer) {
     if (!tokenizer.is_object())
         throw std::invalid_argument("invalid HF tokenizer definition");
@@ -350,7 +293,7 @@ std::vector<std::byte> deepseek_v41_engram_asset(std::string_view text_config, s
     std::vector<std::int32_t> token_map(static_cast<std::size_t>(vocabulary));
     std::unordered_map<std::string, std::int32_t> compressed_ids;
     for (std::size_t id = 0; id < tokens.size(); ++id) {
-        auto key = engram_token_key(tokens[id], decoder == "ByteLevel");
+        auto key = engine::engram_token_key(tokens[id], decoder == "ByteLevel");
         const auto [found, inserted] =
             compressed_ids.emplace(std::move(key), static_cast<std::int32_t>(compressed_ids.size()));
         static_cast<void>(inserted);

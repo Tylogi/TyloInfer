@@ -54,8 +54,6 @@ add_library(mfq-engine STATIC
     models/session/ram_session.cpp
     models/deepseek_v41/session_codec.cpp
     models/hy4_flash/session_codec.cpp
-    models/deepseek_v4/input.cpp
-    models/minicpmo45/input.cpp
     models/deepseek_v41/axial_patch_vision.cpp
     models/common/attention.cpp
     models/common/loader.cpp
@@ -84,13 +82,19 @@ add_library(mfq-engine STATIC
     models/qwen35/predictor.cpp
     models/qwen4_exp/config.cpp
     models/qwen4/config.cpp
-    requests/constraint.cpp
+    requests/text/constraint.cpp
     requests/emitter.cpp
     requests/output.cpp
     requests/policy.cpp
     requests/processor.cpp
     requests/tokenizer.cpp
-    requests/hf_tokenizer.cpp
+    models/source/tokenizer.cpp
+    requests/text/hf_tokenizer.cpp
+    requests/text/chat_adapter.cpp
+    requests/text/deepseek.cpp
+    requests/text/minicpm.cpp
+    requests/progress.cpp
+    requests/media.cpp
     scheduler/scheduler.cpp
     scheduler/request.cpp
     state/session/paged.cpp
@@ -127,9 +131,6 @@ target_include_directories(mfq-engine
     PUBLIC
         ${PROJECT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/requests/text
-        ${CMAKE_CURRENT_SOURCE_DIR}/requests/text/src
 )
 target_compile_features(mfq-engine PUBLIC cxx_std_20)
 target_link_libraries(mfq-engine PRIVATE mfq-host-memory Threads::Threads mfq-plugin-loader mfq::json)
@@ -144,4 +145,4 @@ target_link_libraries(mfq-engine PUBLIC
 )
 set_target_properties(mfq-engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-target_link_libraries(mfq-engine PUBLIC mfq-tokenizer)
+target_link_libraries(mfq-engine PRIVATE mfq-tokenizer)

@@ -1,3 +1,4 @@
+#include "engine/requests/capabilities.h"
 #include "engine/requests/media/profile.h"
 
 #include <stdexcept>

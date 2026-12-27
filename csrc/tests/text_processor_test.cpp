@@ -3,7 +3,8 @@
 #include "engine/requests/policy.h"
 #include "engine/models/source/decision.h"
 #include "engine/tensor/encoding/ggml/include/gguf.h"
-#include "mfq_text.h"
+#include "engine/requests/token_type.h"
+#include "engine/requests/tokenizer.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -187,7 +188,7 @@ int main() try {
         request.chat = true;
         request.sampling.max_tokens = 1;
         auto& inputs = request.chat_input.emplace().template_inputs;
-        inputs.messages = {common_chat_msg{"user", "question"}};
+        inputs.messages.emplace_back("user", "question");
         inputs.enable_thinking = enabled;
         if (explicit_effort)
             inputs.chat_template_kwargs["reasoning_effort"] = explicit_effort;
@@ -237,8 +238,8 @@ int main() try {
         bool rejected = false;
         try {
             (void)recurrent.prepare(input, 1024);
-        } catch (const std::invalid_argument&) {
-            rejected = true;
+        } catch (const InferenceInputError& error) {
+            rejected = error.code == InferenceInputErrorCode::Invalid && error.field == "json_schema";
         }
         require(rejected, "oversized grammar was not rejected as invalid input");
         chat.template_inputs.json_schema = R"({"type":"string","minLength":1,"maxLength":2000})";
@@ -280,11 +281,9 @@ int main() try {
         input.chat = true;
         input.prefix_cache_enabled = cache;
         input.sampling.max_tokens = 1;
-        input.chat_input.emplace();
-        input.chat_input->template_inputs.messages = {
-            common_chat_msg{"system", "Keep this context across requests."},
-            common_chat_msg{"user", user},
-        };
+        auto& messages = input.chat_input.emplace().template_inputs.messages;
+        messages.emplace_back("system", "Keep this context across requests.");
+        messages.emplace_back("user", user);
         return recurrent.prepare(std::move(input), 1024);
     };
     const auto first = prepare("How many?");
@@ -317,7 +316,7 @@ int main() try {
         require(processor.count_tokens(prompt) == processor.tokenizer().tokenize(prompt, false, false).size(),
                 "token count differs from raw scoring tokenization");
     require(processor.count_tokens("<s>") > 1, "token count parsed a special token");
-    for (const std::string prompt : {std::string(), std::string(262145, 'a')}) {
+    for (const std::string& prompt : {std::string(), std::string(262145, 'a')}) {
         bool rejected = false;
         try {
             (void)processor.count_tokens(prompt);

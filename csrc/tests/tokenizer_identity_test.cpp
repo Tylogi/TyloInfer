@@ -1,3 +1,4 @@
+#include "engine/requests/token_type.h"
 #include "engine/requests/tokenizer_identity.h"
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 

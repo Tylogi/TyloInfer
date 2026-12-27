@@ -1,7 +1,9 @@
 #pragma once
 
-#include "engine/engine.h"
+#include "engine/requests/capabilities.h"
+#include "engine/requests/sampling.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 

@@ -5,6 +5,8 @@
 // Portions derived from ggml-org/llama.cpp.
 // SPDX-License-Identifier: MIT
 
+#include "../../token_type.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -28,16 +30,6 @@ enum mfq_text_vocab_type {
     TYLOINFER_TEXT_VOCAB_TYPE_UGM = 4,
     TYLOINFER_TEXT_VOCAB_TYPE_RWKV = 5,
     TYLOINFER_TEXT_VOCAB_TYPE_PLAMO2 = 6,
-};
-
-enum mfq_text_token_type {
-    TYLOINFER_TEXT_TOKEN_TYPE_UNDEFINED = 0,
-    TYLOINFER_TEXT_TOKEN_TYPE_NORMAL = 1,
-    TYLOINFER_TEXT_TOKEN_TYPE_UNKNOWN = 2,
-    TYLOINFER_TEXT_TOKEN_TYPE_CONTROL = 3,
-    TYLOINFER_TEXT_TOKEN_TYPE_USER_DEFINED = 4,
-    TYLOINFER_TEXT_TOKEN_TYPE_UNUSED = 5,
-    TYLOINFER_TEXT_TOKEN_TYPE_BYTE = 6,
 };
 
 enum mfq_text_token_attr {

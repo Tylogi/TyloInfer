@@ -26,8 +26,6 @@ export function isSource(file: string): boolean {
 
 // Shared CMake target include directories for scans without a compilation database.
 export const includeRoots = [
-  'engine/requests/text',
-  'engine/requests/text/chat',
   'engine/requests/text/include',
   'engine/requests/text/src',
   'engine/tensor/encoding/ggml/include',

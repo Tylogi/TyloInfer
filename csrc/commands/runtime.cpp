@@ -22,7 +22,6 @@
 #include "engine/models/source/decision.h"
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_config.h"
-#include "engine/requests/hf_tokenizer.h"
 #include "transport/include/transport.h"
 #include <nlohmann/json.hpp>
 
@@ -292,7 +291,7 @@ int run_transport_runtime(RuntimeOptions& options) {
         source = tyloi::open_model_source(model_path, options.gguf_companions);
         if (!source->has_asset(tyloi::kModelConfigAsset) ||
             (!source->has_asset(tyloi::kTokenizerGgufAsset) && options.tokenizer_model.empty() &&
-             !tyloi::engine::has_embedded_hf_tokenizer(*source))) {
+             !tyloi::models::has_embedded_hf_tokenizer(*source))) {
             throw std::runtime_error("model runtime requires model config and a supported tokenizer");
         }
     }

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#include "chat.h"
+#include "../chat/chat.h"
 #include "gguf.h"
 #include "mfq_text.h"
 #include "mfq_grammar.h"
 #include "unicode.h"
-#include "jinja/parser.h"
+#include "../chat/jinja/parser.h"
 
 #include <cmath>
 #include <cstdio>

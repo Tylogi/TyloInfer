@@ -3,7 +3,6 @@
 #include "engine/requests/dsml.h"
 
 #include <nlohmann/json.hpp>
-#include "chat.h"
 #include "engine/generation/mtp/metrics.h"
 
 #include <algorithm>
@@ -79,15 +78,199 @@ static bool request_enable_thinking(const json& body, bool fallback) {
     return fallback;
 }
 
-static common_reasoning_format request_reasoning_format(const json& body) {
+static tyloi::engine::ReasoningFormat reasoning_format_from_name(const std::string& format) {
+    if (format == "none") {
+        return tyloi::engine::ReasoningFormat::None;
+    }
+    if (format == "auto") {
+        return tyloi::engine::ReasoningFormat::Auto;
+    }
+    if (format == "deepseek") {
+        return tyloi::engine::ReasoningFormat::DeepSeek;
+    }
+    if (format == "deepseek-legacy") {
+        return tyloi::engine::ReasoningFormat::DeepSeekLegacy;
+    }
+    throw std::runtime_error("Unknown reasoning format: " + format);
+}
+
+static tyloi::engine::ChatToolChoice chat_tool_choice_parse(const std::string& tool_choice) {
+    if (tool_choice == "auto") {
+        return tyloi::engine::ChatToolChoice::Auto;
+    }
+    if (tool_choice == "none") {
+        return tyloi::engine::ChatToolChoice::None;
+    }
+    if (tool_choice == "required") {
+        return tyloi::engine::ChatToolChoice::Required;
+    }
+    throw std::invalid_argument("Invalid tool_choice: " + tool_choice);
+}
+
+static std::vector<tyloi::engine::ChatMessage> chat_messages_parse(const json& messages) {
+    std::vector<tyloi::engine::ChatMessage> msgs;
+
+    try {
+        if (!messages.is_array()) {
+            throw std::invalid_argument("Expected 'messages' to be an array, got " + messages.dump());
+        }
+
+        for (const auto& message : messages) {
+            if (!message.is_object()) {
+                throw std::invalid_argument("Expected 'message' to be an object, got " + message.dump());
+            }
+
+            tyloi::engine::ChatMessage msg;
+            if (!message.contains("role")) {
+                throw std::invalid_argument("Missing 'role' in message: " + message.dump());
+            }
+            msg.role = message.at("role");
+
+            const auto has_content = message.contains("content");
+            const auto has_tool_calls = message.contains("tool_calls");
+            if (has_content) {
+                const auto& content = message.at("content");
+                if (content.is_string()) {
+                    msg.content = content;
+                } else if (content.is_array()) {
+                    for (const auto& part : content) {
+                        if (!part.contains("type")) {
+                            throw std::invalid_argument("Missing content part type: " + part.dump());
+                        }
+                        const auto& type = part.at("type");
+                        if (type != "text" && type != "media_marker") {
+                            throw std::invalid_argument("Unsupported content part type: " + type.dump());
+                        }
+                        tyloi::engine::ChatContentPart msg_part;
+                        msg_part.type = type;
+                        msg_part.text = part.at("text");
+                        msg.content_parts.push_back(std::move(msg_part));
+                    }
+                } else if (!content.is_null()) {
+                    throw std::invalid_argument("Invalid 'content' type: expected string or array, got " +
+                                                content.dump() +
+                                                " (ref: https://github.com/ggml-org/llama.cpp/issues/8367)");
+                }
+            }
+            if (has_tool_calls) {
+                for (const auto& tool_call : message.at("tool_calls")) {
+                    tyloi::engine::ChatToolCall tc;
+                    if (!tool_call.contains("type")) {
+                        throw std::invalid_argument("Missing tool call type: " + tool_call.dump());
+                    }
+                    const auto& type = tool_call.at("type");
+                    if (type != "function") {
+                        throw std::invalid_argument("Unsupported tool call type: " + tool_call.dump());
+                    }
+                    if (!tool_call.contains("function")) {
+                        throw std::invalid_argument("Missing tool call function: " + tool_call.dump());
+                    }
+                    const auto& function = tool_call.at("function");
+                    if (!function.contains("name")) {
+                        throw std::invalid_argument("Missing tool call name: " + tool_call.dump());
+                    }
+                    tc.name = function.at("name");
+                    const auto& arguments = function.at("arguments");
+                    if (arguments.is_string()) {
+                        tc.arguments = arguments;
+                    } else {
+                        tc.arguments = arguments.dump();
+                    }
+                    if (tool_call.contains("id")) {
+                        tc.id = tool_call.at("id");
+                    }
+                    msg.tool_calls.push_back(std::move(tc));
+                }
+            }
+            if (!has_content && !has_tool_calls) {
+                throw std::invalid_argument(
+                    "Expected 'content' or 'tool_calls' (ref: https://github.com/ggml-org/llama.cpp/issues/8367 & "
+                    "https://github.com/ggml-org/llama.cpp/issues/12279)");
+            }
+            if (message.contains("reasoning_content")) {
+                msg.reasoning_content = message.at("reasoning_content");
+            }
+            if (message.contains("name")) {
+                msg.tool_name = message.at("name");
+            }
+            if (message.contains("tool_call_id")) {
+                msg.tool_call_id = message.at("tool_call_id");
+            }
+            for (const char* key : {"task", "tools", "response_format"}) {
+                if (message.contains(key)) {
+                    msg.extra_fields[key] = message.at(key).dump();
+                }
+            }
+
+            msgs.push_back(std::move(msg));
+        }
+    } catch (const std::exception& error) {
+        throw std::runtime_error("Failed to parse messages: " + std::string(error.what()));
+    }
+
+    return msgs;
+}
+
+static std::vector<tyloi::engine::ChatTool> chat_tools_parse(const json& tools) {
+    std::vector<tyloi::engine::ChatTool> result;
+
+    try {
+        if (!tools.is_null()) {
+            if (!tools.is_array()) {
+                throw std::invalid_argument("Expected 'tools' to be an array, got " + tools.dump());
+            }
+            for (const auto& tool : tools) {
+                if (!tool.contains("type")) {
+                    throw std::invalid_argument("Missing tool type: " + tool.dump());
+                }
+                const auto& type = tool.at("type");
+                if (!type.is_string() || type != "function") {
+                    throw std::invalid_argument("Unsupported tool type: " + tool.dump());
+                }
+                if (!tool.contains("function")) {
+                    throw std::invalid_argument("Missing tool function: " + tool.dump());
+                }
+
+                const auto& function = tool.at("function");
+                result.push_back({
+                    /* .name = */ function.at("name"),
+                    /* .description = */ function.value("description", ""),
+                    /* .parameters = */ function.value("parameters", json::object()).dump(),
+                });
+            }
+        }
+    } catch (const std::exception& error) {
+        throw std::runtime_error("Failed to parse tools: " + std::string(error.what()) + "; tools = " + tools.dump(2));
+    }
+
+    return result;
+}
+
+static tyloi::engine::ChatContinuation chat_continuation_parse(const json& value) {
+    if (value.is_boolean() && value.get<bool>()) {
+        return tyloi::engine::ChatContinuation::Auto;
+    }
+    if (value.is_string()) {
+        const auto value_str = value.get<std::string>();
+        if (value_str == "reasoning_content") {
+            return tyloi::engine::ChatContinuation::Reasoning;
+        }
+        if (value_str == "content") {
+            return tyloi::engine::ChatContinuation::Content;
+        }
+    }
+    return tyloi::engine::ChatContinuation::None;
+}
+
+static tyloi::engine::ReasoningFormat request_reasoning_format(const json& body) {
     if (!body.contains("reasoning_format") || body["reasoning_format"].is_null()) {
-        return COMMON_REASONING_FORMAT_AUTO;
+        return tyloi::engine::ReasoningFormat::Auto;
     }
     if (!body["reasoning_format"].is_string()) {
         throw ApiError(400, "invalid_request_error", "reasoning_format must be a string", "reasoning_format");
     }
     try {
-        return common_reasoning_format_from_name(body["reasoning_format"].get<std::string>());
+        return reasoning_format_from_name(body["reasoning_format"].get<std::string>());
     } catch (const std::exception& error) {
         throw ApiError(400, "invalid_request_error", error.what(), "reasoning_format");
     }
@@ -174,11 +357,11 @@ static tyloi::engine::ChatInput parse_chat_input(const json& body, bool enable_t
         return result;
 
     try {
-        inputs.messages = common_chat_msgs_parse_oaicompat(body["messages"]);
+        inputs.messages = chat_messages_parse(body["messages"]);
         if (body.contains("continue_final_message") && !body["continue_final_message"].is_null()) {
-            inputs.continue_final_message = common_chat_continuation_parse(body["continue_final_message"]);
+            inputs.continue_final_message = chat_continuation_parse(body["continue_final_message"]);
         }
-        if (inputs.continue_final_message != COMMON_CHAT_CONTINUATION_NONE && inputs.add_generation_prompt) {
+        if (inputs.continue_final_message != tyloi::engine::ChatContinuation::None && inputs.add_generation_prompt) {
             throw ApiError(400, "invalid_request_error",
                            "add_generation_prompt and continue_final_message "
                            "cannot both be enabled",
@@ -188,12 +371,12 @@ static tyloi::engine::ChatInput parse_chat_input(const json& body, bool enable_t
             result.parallel_tool_calls = boolean_field(body, "parallel_tool_calls", false);
         }
         if (body.contains("tools") && !body["tools"].is_null()) {
-            inputs.tools = common_chat_tools_parse_oaicompat(body["tools"]);
+            inputs.tools = chat_tools_parse(body["tools"]);
         }
         const json tool_choice =
             body.contains("tool_choice") && !body["tool_choice"].is_null() ? body["tool_choice"] : json("auto");
         if (tool_choice.is_string()) {
-            inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(tool_choice.get<std::string>());
+            inputs.tool_choice = chat_tool_choice_parse(tool_choice.get<std::string>());
         } else if (tool_choice.is_object()) {
             if (!tool_choice.contains("type") || tool_choice["type"] != "function" ||
                 !tool_choice.contains("function") || !tool_choice["function"].is_object() ||
@@ -204,18 +387,18 @@ static tyloi::engine::ChatInput parse_chat_input(const json& body, bool enable_t
             const std::string selected_name = tool_choice["function"]["name"];
             const auto selected =
                 std::find_if(inputs.tools.begin(), inputs.tools.end(),
-                             [&](const common_chat_tool& tool) { return tool.name == selected_name; });
+                             [&](const tyloi::engine::ChatTool& tool) { return tool.name == selected_name; });
             if (selected == inputs.tools.end()) {
                 throw ApiError(400, "invalid_request_error", "named tool_choice does not match any supplied tool",
                                "tool_choice");
             }
             inputs.tools = {*selected};
-            inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+            inputs.tool_choice = tyloi::engine::ChatToolChoice::Required;
         } else {
             throw ApiError(400, "invalid_request_error", "tool_choice must be a string or function selector object",
                            "tool_choice");
         }
-        if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED && inputs.tools.empty()) {
+        if (inputs.tool_choice == tyloi::engine::ChatToolChoice::Required && inputs.tools.empty()) {
             throw ApiError(400, "invalid_request_error", "tool_choice required needs at least one tool", "tool_choice");
         }
         if (body.contains("chat_template_kwargs") && !body["chat_template_kwargs"].is_null()) {
@@ -396,7 +579,7 @@ json runtime_generate_body(const json& params, const std::string& model_type) {
             options["parallelToolCalls"] = boolean_field(params, "parallel_tool_calls", false);
         if (params.contains("response_format"))
             options["responseFormat"] = params["response_format"];
-        body["mfq_preformatted_prompt"] = engine::render_dsml(model_type, input["messages"], options);
+        body["mfq_preformatted_prompt"] = engine::render_dsml(model_type, input["messages"].dump(), options.dump());
     }
     if (input.contains("benchmark_prompt_tokens")) {
         body["mfq_benchmark_prompt_tokens"] = input["benchmark_prompt_tokens"];
@@ -609,7 +792,7 @@ RequestInput parse_input(const json& body, bool chat, const MfqSamplingParams& d
     return work;
 }
 
-static json chat_tool_calls_json(const std::vector<common_chat_tool_call>& tool_calls);
+static json chat_tool_calls_json(const std::vector<tyloi::engine::ChatToolCall>& tool_calls);
 
 json runtime_generation_event(const std::string& event, const std::string& request_id, int64_t created,
                               const std::string& model) {
@@ -641,7 +824,7 @@ json runtime_generation_result(const std::string& request_id, int64_t created, c
     };
 }
 
-json chat_diff_json(const common_chat_msg_diff& diff) {
+json chat_diff_json(const tyloi::engine::ChatMessageDiff& diff) {
     json delta = json::object();
     if (!diff.reasoning_content_delta.empty()) {
         delta["reasoning_content"] = diff.reasoning_content_delta;
@@ -670,7 +853,8 @@ json chat_diff_json(const common_chat_msg_diff& diff) {
     return delta;
 }
 
-void apply_tool_call_delta(std::vector<common_chat_tool_call>& calls, const common_chat_msg_diff& diff) {
+void apply_tool_call_delta(std::vector<tyloi::engine::ChatToolCall>& calls,
+                           const tyloi::engine::ChatMessageDiff& diff) {
     if (calls.size() <= diff.tool_call_index)
         calls.resize(diff.tool_call_index + 1);
     auto& call = calls[diff.tool_call_index];
@@ -691,7 +875,7 @@ std::optional<std::string> identity_fragment(std::string& previous, const std::s
     return fragment;
 }
 
-static json chat_tool_calls_json(const std::vector<common_chat_tool_call>& tool_calls) {
+static json chat_tool_calls_json(const std::vector<tyloi::engine::ChatToolCall>& tool_calls) {
     json out = json::array();
     for (const auto& tool_call : tool_calls) {
         out.push_back({
@@ -787,10 +971,10 @@ void throw_request_failure(const engine::Failed& failure) {
     throw ApiError(500, failure.code, failure.message);
 }
 
-std::optional<std::vector<common_chat_msg_diff>> CompletionStream::next() {
+std::optional<std::vector<tyloi::engine::ChatMessageDiff>> CompletionStream::next() {
     if (terminal_)
         return {};
-    std::vector<common_chat_msg_diff> diffs;
+    std::vector<tyloi::engine::ChatMessageDiff> diffs;
     for (auto& event : request_->wait_for(std::chrono::milliseconds(100))) {
         std::visit(
             [&](auto& data) {

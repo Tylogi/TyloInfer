@@ -139,7 +139,7 @@ void minicpm_mel(const std::vector<Input>& inputs, Output& output) {
     const auto& input = inputs.front();
     const auto features = mel(input.audio(), input.fixed_floor);
     output.add("features", {80, int64_t(features.size() / 80)}, features);
-    output.tensors["processor"] = "minicpmo";
+    output.processor = "minicpmo";
     output.placeholders.emplace_back();
 }
 
@@ -264,7 +264,7 @@ void minicpm(const std::vector<Input>& inputs, Output& output) {
         output.add("audio_features", {int64_t(audio.size()), 80, int64_t(max_frames)}, padded);
         output.add("audio_lengths", {int64_t(audio.size())}, lengths);
     }
-    output.tensors["processor"] = "minicpmo";
+    output.processor = "minicpmo";
 }
 
 } // namespace tyloi::media
