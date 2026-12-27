@@ -1,6 +1,7 @@
-import type { ApiErrorBody } from '@shared/types/api';
-import { ApiError } from '@shared/types/ApiError';
-export { ApiError } from '@shared/types/ApiError';
+import { isHttpUrl } from '@contracts/rules/network';
+import type { ApiErrorBody } from '@contracts/api';
+import { ApiError } from '@contracts/api/error';
+export { ApiError } from '@contracts/api/error';
 
 let apiBaseUrl = '';
 let apiToken = '';
@@ -54,11 +55,7 @@ export function browserServiceUrl(): string {
   if (browserUrlOverride !== undefined) return browserUrlOverride;
   try {
     const value = localStorage.getItem(BROWSER_SERVICE_KEY) ?? '';
-    if (!value) return '';
-    const url = new URL(value);
-    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
-      ? value
-      : '';
+    return isHttpUrl(value) && URL.canParse(value) ? value : '';
   } catch {
     return '';
   }

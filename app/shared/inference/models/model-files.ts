@@ -54,7 +54,7 @@ export async function tqManifest(entry: FileEntry, parts?: string[], removable =
     throw new ServerError(409, 'model_shard_missing', 'TQ shard list no longer matches this model');
   for (const path of checked ?? []) {
     if (removable && isSharedTable(basename(path))) continue;
-    const info = await lstat(path).catch((error) => {
+    const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
         throw new ServerError(409, 'model_shard_missing', 'One or more TQ shards are missing');
       throw error;
@@ -66,12 +66,8 @@ export async function tqManifest(entry: FileEntry, parts?: string[], removable =
   return files;
 }
 
-export interface FileEntry {
-  path: string;
-  bytes: number;
-  modified: number;
-  inode: number;
-}
+import type { FileEntry } from '../../../contracts/api/native.ts';
+export type { FileEntry } from '../../../contracts/api/native.ts';
 
 export function storageUnavailable(error: unknown) {
   const code = (error as NodeJS.ErrnoException)?.code;
@@ -157,7 +153,7 @@ async function collect(
     const item =
       part === path
         ? info
-        : await lstat(part).catch((error) => {
+        : await lstat(part).catch((error: NodeJS.ErrnoException) => {
             if (error.code === 'ENOENT')
               throw new ServerError(
                 409,
@@ -201,7 +197,7 @@ export async function checkpoint(path: string) {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       canonical = base + tq.extension;
-      info = await lstat(canonical).catch((error) => {
+      info = await lstat(canonical).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;
         throw new ServerError(409, 'model_shard_missing', 'Missing first TQ shard');
       });

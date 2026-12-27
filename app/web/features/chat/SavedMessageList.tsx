@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
-import type { Message, ResponseResource } from '@shared/types/api';
+import type { Message, ResponseResource } from '@contracts/api';
 import { Icon } from '@shared/ui/display';
-import { formatNumber } from '@shared/formatters';
+import { formatNumber } from '@contracts/format/numbers';
 import { displayPrefillMetric, preferPositiveMetric } from '@shared/features/runtime/metrics';
 import { DocumentPartView, MediaPartView } from './MessageMedia';
 import { isMediaPart, textParts } from './messageParts';

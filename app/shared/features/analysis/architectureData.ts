@@ -1,5 +1,5 @@
 import type { Translate } from '@shared/presentation';
-import type { CheckpointAnalysis } from '@shared/types/api';
+import type { CheckpointAnalysis } from '@contracts/api';
 import {
   activationLabel,
   parameterLabel,

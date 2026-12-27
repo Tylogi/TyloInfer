@@ -1,4 +1,4 @@
-import type { GenerationPresetResource } from '@shared/types/api';
+import type { GenerationPresetResource } from '@contracts/api';
 import type { Preset } from '../../../../server/sessions/types';
 import { request } from '../client';
 import { presetView } from '../sessionViews';

@@ -1,13 +1,14 @@
 import type { SharedSwitchProps } from '../../presentation';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import type { OptimizationServices } from '../../types/contracts/optimizations';
+import type { OptimizationServices } from '@contracts/services';
 import { OptimizationPackagesView } from './OptimizationPackagesView';
 
 vi.mock('../../presentation', () => ({
   useSharedDisplay: () => ({
     Switch: ({ label, checked, disabled, onCheckedChange }: SharedSwitchProps) => (
       <button
+        type="button"
         role="switch"
         aria-label={label}
         aria-checked={checked}
@@ -20,7 +21,7 @@ vi.mock('../../presentation', () => ({
   }),
 }));
 const tr = (zh: string) => zh;
-function services(): OptimizationServices {
+function services(): OptimizationServices<AbortSignal> {
   return {
     optimizations: vi.fn().mockResolvedValue({
       backend: 'cuda',

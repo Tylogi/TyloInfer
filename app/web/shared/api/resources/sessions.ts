@@ -6,7 +6,7 @@ import type {
   SessionArchive,
   Message,
   ResponseResource,
-} from '@shared/types/api';
+} from '@contracts/api';
 import type {
   SessionSummary,
   StoredMessage,

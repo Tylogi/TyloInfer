@@ -1,11 +1,8 @@
 import { useMemo, useState } from 'react';
-import type { OfficialModelInfo } from '@shared/types/api';
+import type { OfficialModelInfo } from '@contracts/api';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
-import {
-  groupRecommendations,
-  recommendationManufacturers,
-  repositoryLabel,
-} from '@shared/features/models/recommendedModels';
+import { recommendationManufacturers, repositoryLabel } from '@contracts/catalog/recommended';
+import { groupRecommendations } from '@shared/features/models/recommendedModels';
 
 interface RecommendedModelsViewProps {
   models: OfficialModelInfo[];

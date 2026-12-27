@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useSettings } from '../settings/SettingsProvider';
 import { Icon, ScreenHeader, SectionLabel, EmptyPanel } from '@shared/ui/display';
-import { errorMessage } from '@shared/formatters';
+import { errorMessage } from '@contracts/format/numbers';
 import { runtimeModelNames } from '@shared/features/runtime/modelSelection';
 import {
   ServingStatisticsPanel,

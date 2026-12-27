@@ -3,7 +3,7 @@ import { itemAt } from '../../shared/tests/itemAt.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { jobsApi } from '../shared/api/resources/jobs';
 import { useJobStore } from './jobStore';
-import type { JobResource, JobEventResource } from '@shared/types/api';
+import type { JobResource, JobEventResource } from '@contracts/api';
 
 const mockJob1: JobResource = {
   id: 'job-1',
@@ -144,7 +144,7 @@ describe('jobStore 后台任务状态管理', () => {
     expect(useJobStore.getState().activeJobIds).toEqual([]);
   });
 
-  it('streamJobEvents 处理高频 SSE 事件与终态回调', async () => {
+  it('streamJobEvents 处理高频 SSE 事件与终态回调', () => {
     useJobStore.getState().setJobs([mockJob1]);
 
     let eventCallback: ((event: JobEventResource) => void) | undefined;

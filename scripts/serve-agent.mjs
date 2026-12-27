@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_PORT, LOOPBACK_HOST } from '../app/contracts/rules/network.ts';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -37,7 +38,7 @@ const { ctx, shutdown } = await runProfile({
   environment: loadLayeredEnv('dsh'),
   profile,
   patchFiles: [],
-  args: ['--host', '127.0.0.1', '--port', '8092'],
+  args: ['--host', LOOPBACK_HOST, '--port', String(DEFAULT_AGENT_PORT)],
 });
 // Cordis inlines FiberState.ACTIVE as 2.
 if (

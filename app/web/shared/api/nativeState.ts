@@ -1,8 +1,8 @@
 import { apiConnectionRevision, request } from './client';
 import { modelObjects, type ModelDescription, type ModelStatus } from './resources/modelObjects';
-import type { Hardware } from '../../../shared/inference/hardware';
+import type { Hardware } from '@contracts/api/native';
 import { SharedRead } from '@shared/inference/wait';
-import { RuntimeCapabilityCache } from '@shared/views/runtimeViews';
+import { RuntimeCapabilityCache } from '@shared/inference/runtime-capability-cache';
 
 const capabilities = new RuntimeCapabilityCache();
 let scope = -1;

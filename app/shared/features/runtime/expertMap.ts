@@ -1,4 +1,4 @@
-import type { ServingStatistics } from '../../types/contracts/serving';
+import type { ServingStatistics } from '@contracts/api/serving';
 
 export type ExpertRow = NonNullable<ServingStatistics['activity'][number]['experts']>[number] & {
   model: string;

@@ -1,17 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { AliasServices } from '@contracts/services';
+import { useEffectEvent, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSharedDisplay } from '@shared/presentation';
-import { modelAliasPattern } from '@shared/inference/models/alias';
-import { errorMessage } from '@shared/formatters';
+import { modelAliasPattern } from '@contracts/format/model-aliases';
+import { errorMessage } from '@contracts/format/numbers';
 
 interface ModelAliasMappingViewProps {
   models: string[];
   selectedModel: string;
-  services: {
-    modelAliases(): Promise<{ aliases: Record<string, string> }>;
-    configureModelAliases(
-      aliases: Record<string, string>,
-    ): Promise<{ aliases: Record<string, string> } | null>;
-  };
+  services: AliasServices;
   connectionScope: () => () => boolean;
   notify: (message: string) => void;
   writeBlocked?: boolean;
@@ -33,25 +29,30 @@ export function ModelAliasMappingView({
   const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const applied = useRef<Record<string, string>>({});
+  const [applied, setApplied] = useState<Record<string, string>>({});
   const trigger = useRef<HTMLButtonElement>(null);
   function accept(result: { aliases: Record<string, string> }) {
-    applied.current = result.aliases;
+    setApplied(result.aliases);
     setAliases(result.aliases);
     setReady(true);
   }
   const modelKey = JSON.stringify(models);
-  useEffect(() => {
-    let disposed = false;
+  const [source, setSource] = useState(modelKey);
+  if (source !== modelKey) {
+    setSource(modelKey);
     setReady(false);
     setError('');
-    void services
-      .modelAliases()
+  }
+  const readAliases = useEffectEvent(() => services.modelAliases());
+  const failed = useEffectEvent((cause: unknown) => setError(errorMessage(cause, tr)));
+  useEffect(() => {
+    let disposed = false;
+    void readAliases()
       .then((result) => {
         if (!disposed) accept(result);
       })
       .catch((cause) => {
-        if (!disposed) setError(errorMessage(cause, tr));
+        if (!disposed) failed(cause);
       });
     return () => {
       disposed = true;
@@ -66,7 +67,7 @@ export function ModelAliasMappingView({
       new Set(normalized.map(([, alias]) => alias)).size !== normalized.length ||
       normalized.some(([, alias]) => models.includes(alias));
     if (invalid || duplicate) {
-      setAliases(applied.current);
+      setAliases(applied);
       setError(
         invalid
           ? tr(
@@ -114,7 +115,7 @@ export function ModelAliasMappingView({
   return (
     <>
       <strong title={selectedModel}>
-        {applied.current[selectedModel] || selectedModel || tr('尚未加载', 'Not loaded')}
+        {applied[selectedModel] || selectedModel || tr('尚未加载', 'Not loaded')}
       </strong>
       <button
         ref={trigger}

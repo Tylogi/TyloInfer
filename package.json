@@ -10,11 +10,12 @@
     "build:server": "pnpm build:node",
     "check:server": "pnpm typecheck",
     "test:server": "node --test app/server/tests/*.test.ts",
+    "test:contracts": "vitest run --project contracts",
     "dev:studio": "vite",
     "build:studio": "vite build",
     "preview:studio": "vite preview",
     "check:studio": "pnpm typecheck",
-    "test:studio": "vitest run",
+    "test:studio": "vitest run --project web --project shared",
     "test:e2e:studio": "playwright test",
     "package": "node packaging/build.ts",
     "package:studio": "pnpm run package --app studio",
@@ -25,11 +26,11 @@
     "test:plugins": "pnpm build:plugins && pnpm test:plugins:built",
     "test:plugins:built": "node --test app/plugins/host/tests/*.test.ts app/plugins/client/tests/*.test.ts",
     "build": "pnpm build:studio && pnpm build:plugins",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.contracts.json --noEmit",
     "test": "pnpm build:plugins && pnpm test:built",
     "test:lint": "node --test lint/ts/*.test.mts lint/cpp/*.test.mts",
     "lint:cpp-deps": "node lint/cpp/check.ts --baseline lint/cpp/baseline.json",
-    "test:built": "pnpm test:lint && pnpm test:server && pnpm test:studio && pnpm test:plugins:built && pnpm test:electron",
+    "test:built": "pnpm test:lint && pnpm test:server && pnpm test:contracts && pnpm test:studio && pnpm test:plugins:built && pnpm test:electron",
     "build:node": "node build-node.ts",
     "test:electron": "node --test \"app/desktop/**/*.test.mts\"",
     "electron:studio": "pnpm build:node && electron dist/desktop/studio/main.mjs --dev",
@@ -117,6 +118,10 @@
     "#plugin-shared/*": {
       "types": "./app/shared/*.ts",
       "default": "./app/plugins/dist/dsh/shared/*.js"
+    },
+    "#plugin-contracts/*": {
+      "types": "./app/contracts/*.ts",
+      "default": "./app/plugins/dist/dsh/contracts/*.js"
     },
     "#manifest": "./package.json"
   }

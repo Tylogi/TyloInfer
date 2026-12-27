@@ -1,11 +1,11 @@
 import { itemAt } from '../../tests/itemAt.ts';
 import { expect, it } from 'vitest';
-import type { ModelCacheProfile } from '@shared/types/api';
+import type { ModelCacheProfile } from '@contracts/api';
 import {
   contextCacheEstimate,
   streamingCacheEstimate,
   quantizedCacheProfile,
-} from '@shared/features/models/cacheData';
+} from '@contracts/rules/memory';
 
 it('uses the same INT8 payload and sliding capacity as the relative attention planner', () => {
   const source: ModelCacheProfile = {

@@ -6,7 +6,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type Context,
 } from 'react';
@@ -14,12 +13,13 @@ import { useMatch } from 'react-router';
 import { STUDIO_PATHS } from '../../navigation';
 import { sessionsApi } from '../../shared/api/resources/sessions';
 import { runtimeApi } from '../../shared/api/resources/runtime';
-import type { ContentPart, Session, SessionMode } from '@shared/types/api';
+import type { ContentPart, Session, SessionMode } from '@contracts/api';
 import { studioConfirm } from '../../studio';
 import { useRuntime } from '../../app/RuntimeProvider';
-import { errorMessage } from '@shared/formatters';
+import { errorMessage } from '@contracts/format/numbers';
 import { useSettings } from '../settings/SettingsProvider';
 import { useConversationSessions } from './hooks/useConversationSessions';
+import { useConnectionScope } from '../../app/useConnectionScope';
 import { useChatGeneration } from './hooks/useChatGeneration';
 import {
   ChatAttachmentsProvider,
@@ -44,11 +44,13 @@ function useChatDomain() {
     },
   });
   const conversation = useConversationSessions(true, isGenerationBusy(generationPhase));
-  const { active, activeId, activeIdRef, setSessions, setMessages, setError, setActiveId } =
+  const { active, activeId, isActiveSession, setSessions, setMessages, setError, setActiveId } =
     conversation;
   const { tr } = useSettings();
+  const connectionScope = useConnectionScope();
   const runtimeContext = useRuntime();
   const { connectionRevision, refreshRuntime, voiceComponent } = runtimeContext;
+  const voiceOutputReady = voiceComponent?.ready;
   const inference = useChatInference(active?.mode ?? 'text');
   const voice = useVoiceConversation(
     activeId,
@@ -57,45 +59,49 @@ function useChatDomain() {
     inference.selectedModel,
   );
   useEffect(() => {
-    const controller = voice.voiceRef.current;
+    const controller = voice.getVoiceController();
     if (controller && !controller.active)
       void controller.setFullDuplex(active?.mode === 'full_duplex');
-  }, [active?.mode, connectionRevision, voice.voiceRef]);
+  }, [active?.mode, connectionRevision, voice]);
   const attachments = useChatAttachmentActions();
   const attachmentError = useChatAttachmentError();
-  const [operationBusy, setBusy] = useState(false);
+  const operationKey = `${activeId ?? ''}:${connectionRevision}`;
+  const [operationState, setOperationState] = useState({ key: operationKey, busy: false });
+  const operationBusy = operationState.key === operationKey && operationState.busy;
+  const setBusy = useCallback(
+    (busy: boolean) => {
+      setOperationState({ key: operationKey, busy });
+    },
+    [operationKey],
+  );
   const [voiceComponentBusy, setVoiceComponentBusy] = useState(false);
-  const revisionRef = useRef(connectionRevision);
-  revisionRef.current = connectionRevision;
   const busy = operationBusy || isGenerationBusy(generationPhase);
   const recoveryNeeded = generation.getSnapshot().recoveryNeeded;
   useEffect(() => {
     generation.reset();
-    setBusy(false);
   }, [activeId, connectionRevision, generation]);
   useEffect(() => {
     if (attachmentError) setError(attachmentError);
   }, [attachmentError, setError]);
 
-  const inferenceRef = useRef(inference);
-  inferenceRef.current = inference;
-  const voiceRef = voice.voiceRef;
+  const getVoiceController = voice.getVoiceController;
   const setVoiceMessages = voice.setVoiceMessages;
-  const trRef = useRef(tr);
-  trRef.current = tr;
 
-  const realtimeSessionConfig = useCallback((sessionId: string) => {
-    const value = inferenceRef.current.effectiveSettings;
-    return {
-      sessionId,
-      model: inferenceRef.current.selectedModel,
-      systemPrompt: value.systemPrompt.trim(),
-      temperature: value.temperature,
-      topP: value.topP,
-      topK: value.topK,
-      repetitionPenalty: value.repetitionPenalty,
-    };
-  }, []);
+  const realtimeSessionConfig = useCallback(
+    (sessionId: string) => {
+      const value = inference.effectiveSettings;
+      return {
+        sessionId,
+        model: inference.selectedModel,
+        systemPrompt: value.systemPrompt.trim(),
+        temperature: value.temperature,
+        topP: value.topP,
+        topK: value.topK,
+        repetitionPenalty: value.repetitionPenalty,
+      };
+    },
+    [inference],
+  );
 
   const generate = useCallback(
     async (
@@ -106,12 +112,11 @@ function useChatDomain() {
       onAccepted?: () => void,
     ) => {
       if (
-        activeIdRef.current !== session.id ||
+        !isActiveSession(session.id) ||
         isGenerationBusy(generation.getPhase()) ||
         generation.getSnapshot().recoveryNeeded
       )
         return;
-      const inference = inferenceRef.current;
       if (!inference.availableModelNames.includes(inference.selectedModel)) return;
       setError(null);
       if (optimistic)
@@ -144,19 +149,19 @@ function useChatDomain() {
       );
       void refreshRuntime();
     },
-    [activeIdRef, generation, refreshRuntime, setError, setMessages],
+    [inference, isActiveSession, generation, refreshRuntime, setError, setMessages],
   );
 
   const send = useCallback(
     async (text: string, accepted: () => void) => {
       if (!active || !conversation.conversationReady || busy || recoveryNeeded) return;
-      const revision = connectionRevision;
-      const isCurrent = () => activeIdRef.current === active.id && revisionRef.current === revision;
+      const isConnectionCurrent = connectionScope();
+      const isCurrent = () => isActiveSession(active.id) && isConnectionCurrent();
       setBusy(true);
       setError(null);
-      const controller = voiceRef.current;
+      const controller = getVoiceController();
       const resumeCapture = Boolean(controller?.capturing);
-      const currentInference = inferenceRef.current;
+      const currentInference = inference;
       try {
         if (
           active.mode !== 'text' &&
@@ -214,14 +219,16 @@ function useChatDomain() {
       conversation.conversationReady,
       busy,
       recoveryNeeded,
-      connectionRevision,
       attachments,
-      activeIdRef,
-      voiceRef,
+      isActiveSession,
+      getVoiceController,
+      connectionScope,
+      inference,
       setVoiceMessages,
       realtimeSessionConfig,
       generate,
       setError,
+      setBusy,
     ],
   );
 
@@ -231,6 +238,15 @@ function useChatDomain() {
     generate,
     setBusy,
   });
+  const voiceView = useMemo(
+    () => ({
+      voiceMessages: voice.voiceMessages,
+      setVoiceMessages: voice.setVoiceMessages,
+      voiceState: voice.voiceState,
+      liveVoice: voice.liveVoice,
+    }),
+    [voice.voiceMessages, voice.setVoiceMessages, voice.voiceState, voice.liveVoice],
+  );
   const conversationView = useMemo(
     () => ({
       transitioning: conversation.transitioning,
@@ -258,55 +274,62 @@ function useChatDomain() {
     ],
   );
 
+  const {
+    sessions: conversationSessions,
+    transitioning: conversationTransitioning,
+    deleteSession: deleteConversationSession,
+    deleteAllSessions,
+  } = conversation;
+
   const deleteConversation = useCallback(
     async (id: string) => {
-      const session = conversation.sessions.find((item) => item.id === id);
-      if (!session || busy || conversation.transitioning) return;
-      const title = session.title || trRef.current('未命名会话', 'Untitled chat');
+      const session = conversationSessions.find((item) => item.id === id);
+      if (!session || busy || conversationTransitioning) return;
+      const title = session.title || tr('未命名会话', 'Untitled chat');
       if (
         !(await studioConfirm(
-          trRef.current(
-            `删除对话“${title}”？此操作无法撤销。`,
-            `Delete "${title}"? This cannot be undone.`,
-          ),
+          tr(`删除对话“${title}”？此操作无法撤销。`, `Delete "${title}"? This cannot be undone.`),
         ))
       )
         return;
-      if (await conversation.deleteSession(id)) {
+      if (await deleteConversationSession(id)) {
         setVoiceMessages((current) => current.filter((message) => message.sessionId !== id));
       }
     },
     [
-      conversation.sessions,
-      conversation.transitioning,
-      conversation.deleteSession,
+      conversationSessions,
+      conversationTransitioning,
+      deleteConversationSession,
       busy,
       setVoiceMessages,
+      tr,
     ],
   );
 
   const deleteAllConversations = useCallback(async () => {
-    if (busy || conversation.transitioning || !conversation.sessions.length) return;
-    const revision = revisionRef.current;
+    if (busy || conversationTransitioning || !conversationSessions.length) return;
+    const isConnectionCurrent = connectionScope();
     if (
       !(await studioConfirm(
-        trRef.current(
+        tr(
           '删除此服务中的全部对话？包括消息与未发送的草稿，此操作无法撤销。',
           'Delete all conversations on this server, including messages and unsent drafts? This cannot be undone.',
         ),
       )) ||
-      revision !== revisionRef.current
+      !isConnectionCurrent()
     )
       return;
-    const deleted = new Set(await conversation.deleteAllSessions());
+    const deleted = new Set(await deleteAllSessions());
     if (deleted.size)
       setVoiceMessages((current) => current.filter((message) => !deleted.has(message.sessionId)));
   }, [
+    conversationSessions,
+    conversationTransitioning,
+    deleteAllSessions,
     busy,
-    conversation.transitioning,
-    conversation.sessions.length,
-    conversation.deleteAllSessions,
+    connectionScope,
     setVoiceMessages,
+    tr,
   ]);
 
   const clearActiveConversation = useCallback(async () => {
@@ -314,14 +337,14 @@ function useChatDomain() {
       !active ||
       busy ||
       recoveryNeeded ||
-      !(await studioConfirm(trRef.current('清空当前对话？', 'Clear this conversation?')))
+      !(await studioConfirm(tr('清空当前对话？', 'Clear this conversation?')))
     )
       return;
     setBusy(true);
     try {
       const replacement = await sessionsApi.createSession(undefined, active.mode);
       await sessionsApi.deleteSession(active.id);
-      if (activeIdRef.current !== active.id) return;
+      if (!isActiveSession(active.id)) return;
       setSessions((current) => [
         replacement,
         ...current.filter((session) => session.id !== active.id),
@@ -337,11 +360,13 @@ function useChatDomain() {
     active,
     busy,
     recoveryNeeded,
-    activeIdRef,
+    isActiveSession,
+    tr,
     setSessions,
     setVoiceMessages,
     setActiveId,
     setError,
+    setBusy,
   ]);
 
   const selectInteractionMode = useCallback(
@@ -349,7 +374,7 @@ function useChatDomain() {
       if (!active || busy || active.mode === mode) return;
       setBusy(true);
       try {
-        await voiceRef.current?.stop();
+        await getVoiceController()?.stop();
         const updated = await sessionsApi.updateSession(active.id, { mode });
         setSessions((current) =>
           current.map((session) => (session.id === updated.id ? updated : session)),
@@ -360,22 +385,23 @@ function useChatDomain() {
         setBusy(false);
       }
     },
-    [active, busy, voiceRef, setSessions, setError],
+    [active, busy, getVoiceController, setSessions, setError, setBusy],
   );
 
   const toggleVoice = useCallback(async () => {
-    if (!active || active.mode === 'text' || !inferenceRef.current.realtimeAvailable || busy)
-      return;
-    await voiceRef.current?.toggleCapture(realtimeSessionConfig(active.id)).catch((cause) => {
-      setError(errorMessage(cause));
-    });
-  }, [active, busy, voiceRef, realtimeSessionConfig, setError]);
+    if (!active || active.mode === 'text' || !inference.realtimeAvailable || busy) return;
+    await getVoiceController()
+      ?.toggleCapture(realtimeSessionConfig(active.id))
+      .catch((cause) => {
+        setError(errorMessage(cause));
+      });
+  }, [active, busy, getVoiceController, inference, realtimeSessionConfig, setError]);
 
   const installOrEnableVoiceOutput = useCallback(async () => {
     if (voiceComponentBusy) return;
     setVoiceComponentBusy(true);
     try {
-      if (voiceComponent?.ready) {
+      if (voiceOutputReady) {
         const result = await runtimeApi.activateVoiceOutputComponent();
         if (!result.active)
           throw new Error(result.error || result.reason || 'Voice output activation failed');
@@ -386,13 +412,13 @@ function useChatDomain() {
     } finally {
       setVoiceComponentBusy(false);
     }
-  }, [voiceComponentBusy, voiceComponent?.ready, refreshRuntime, setError]);
+  }, [voiceComponentBusy, voiceOutputReady, refreshRuntime, setError]);
 
   return useMemo(
     () => ({
       conversation: conversationView,
       inference,
-      voice,
+      voice: voiceView,
       messageActions,
       generation,
       generationPhase,
@@ -410,7 +436,7 @@ function useChatDomain() {
     [
       conversationView,
       inference,
-      voice,
+      voiceView,
       messageActions,
       generation,
       generationPhase,
@@ -428,18 +454,17 @@ function useChatDomain() {
   );
 }
 
-const ChatContext: Context<ReturnType<typeof useChatDomain> | null> =
-  import.meta.hot?.data?.chatContext ??
-  createContext<ReturnType<typeof useChatDomain> | null>(null);
-if (import.meta.hot?.data) import.meta.hot.data.chatContext = ChatContext;
+type ChatDomain = ReturnType<typeof useChatDomain>;
+const hotData = import.meta.hot?.data as { chatContext?: Context<ChatDomain | null> } | undefined;
+const ChatContext: Context<ChatDomain | null> =
+  hotData?.chatContext ?? createContext<ChatDomain | null>(null);
+if (hotData) hotData.chatContext = ChatContext;
 
 export function ChatProvider({ children }: ChildrenProps) {
   // Start Chat on first visit, then keep active generations alive across navigation.
   const onChatPage = useMatch(STUDIO_PATHS.chat) !== null;
   const [visited, setVisited] = useState(onChatPage);
-  useEffect(() => {
-    if (onChatPage) setVisited(true);
-  }, [onChatPage]);
+  if (onChatPage && !visited) setVisited(true);
   if (!onChatPage && !visited) return children;
 
   return (

@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useSharedDisplay } from '@shared/presentation';
 import { SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
-import type { ModelArtifact, RuntimeInstance } from '@shared/types/api';
-import type { ModelDraftSelection } from '@shared/types/catalog';
+import type { ModelArtifact, RuntimeInstance } from '@contracts/api';
+import type { ModelDraftSelection } from '@contracts/api/load';
 import { draftSelectionFromValue, draftSelectionValue } from './draftSelection';
 
 export const flashNextDraft = {

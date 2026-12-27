@@ -1,8 +1,8 @@
 import { itemAt } from '../../shared/tests/itemAt.ts';
 
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { summarizeInspection } from '../../shared/inference/models/analysis';
-import type { ModelDescription } from '../../shared/inference/models/types';
+import type { ModelDescription } from '../../contracts/api/native.ts';
 
 const createdAt = '2026-09-23T00:00:00Z';
 const model = 'Studio Test Model';
@@ -109,6 +109,22 @@ interface MockOptions {
   waitForCancel?: boolean;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function postData(request: Request): Record<string, unknown> {
+  const raw = request.postData();
+  if (!raw) return {};
+  const parsed: unknown = JSON.parse(raw);
+  return isRecord(parsed) ? parsed : {};
+}
+
+function arrayField(value: Record<string, unknown>, key: string): unknown[] {
+  const field = value[key];
+  return Array.isArray(field) ? field : [];
+}
+
 export async function mockStudioServer(page: Page, options: MockOptions = {}) {
   const state = {
     writes: [] as { path: string; body: Record<string, unknown> }[],
@@ -157,7 +173,7 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
       req.headers()['content-type']?.includes('application/json') &&
       req.postData()
     )
-      state.writes.push({ path, body: req.postDataJSON() });
+      state.writes.push({ path, body: postData(req) });
     state.requests.push(`${method} ${path}`);
     const json = (value: unknown) => route.fulfill({ json: value });
     if (path === '/api/server')
@@ -167,7 +183,7 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
         listener: { host: '127.0.0.1', port: 8090 },
       });
     if (path === '/api/server/policy') {
-      if (method === 'PUT') Object.assign(policy, req.postDataJSON());
+      if (method === 'PUT') Object.assign(policy, postData(req));
       return json(policy);
     }
     if (path === '/api/server/listener') return json(req.postDataJSON());
@@ -191,11 +207,10 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
       const item = models.find((m) => m.id === decodeURIComponent(itemAt(match, 1)));
       const op = match[2];
       if (op === 'load-plan') {
-        const settings = req.postDataJSON();
-        const maxContext =
-          settings.kvVramPreallocated === false
-            ? 131072
-            : (30 - (settings.reservePercent ?? 10)) * 2048;
+        const settings = postData(req);
+        const reservePercent = settings.reservePercent;
+        const reserve = typeof reservePercent === 'number' ? reservePercent : 10;
+        const maxContext = settings.kvVramPreallocated === false ? 131072 : (30 - reserve) * 2048;
         return json({
           maxContext,
           contextSize: settings.contextSize ?? maxContext,
@@ -215,7 +230,7 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
       if (item) {
         if (!op) return json(item);
         if (op === 'configuration' || op === 'load') {
-          Object.assign(item.settings, req.postDataJSON());
+          Object.assign(item.settings, postData(req));
           if (op === 'load') item.state = 'loaded';
           return json(item);
         }
@@ -288,7 +303,9 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
     }
     if (path === '/api/sessions/session-1/generate' && method === 'POST') {
       state.submissions++;
-      const { requestId, messages: inputs } = req.postDataJSON();
+      const body = postData(req);
+      const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+      const inputs = arrayField(body, 'messages');
       if (options.waitForCancel)
         await new Promise<void>((resolve) => {
           releasePending = resolve;
@@ -300,7 +317,11 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
       messages = cancelled
         ? []
         : [
-            { ...inputs[0], id: 'question-' + state.submissions, createdAt },
+            {
+              ...(isRecord(inputs[0]) ? inputs[0] : {}),
+              id: 'question-' + state.submissions,
+              createdAt,
+            },
             { role: 'assistant', id, content, createdAt },
           ];
       const request = {

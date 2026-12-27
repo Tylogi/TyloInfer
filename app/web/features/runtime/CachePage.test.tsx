@@ -3,7 +3,7 @@ import { TooltipProvider } from '../../shared/ui/Tooltip';
 import { act, fireEvent, render as baseRender, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { CachePage } from './CachePage';
-import type { RuntimeStatus } from '@shared/types/contracts/runtime';
+import type { RuntimeStatus } from '@contracts/api/runtime';
 
 function render(ui: ReactElement) {
   return baseRender(ui, { wrapper: TooltipProvider });
@@ -119,8 +119,9 @@ it('locks cache cleanup while confirmation is pending and only clears its model'
   expect(state.confirm).toHaveBeenCalledTimes(1);
   expect(button).toBeDisabled();
   expect(state.clearRuntimeCache).not.toHaveBeenCalled();
-  await act(async () => {
+  await act(() => {
     confirm(true);
+    return Promise.resolve();
   });
   await waitFor(() => {
     expect(state.success).toHaveBeenCalledTimes(1);
@@ -146,8 +147,9 @@ it('does not clear a different service after a delayed confirmation', async () =
   fireEvent.click(screen.getByRole('button', { name: 'Clear this model’s prefix cache' }));
   state.connectionRevision = 1;
   view.rerender(<CachePage />);
-  await act(async () => {
+  await act(() => {
     confirm(true);
+    return Promise.resolve();
   });
   expect(state.clearRuntimeCache).not.toHaveBeenCalled();
   expect(state.success).not.toHaveBeenCalled();
@@ -176,8 +178,9 @@ it('unlocks the new server’s cache controls while an old confirmation is still
   };
   view.rerender(<CachePage />);
   expect(screen.getByRole('button', { name: 'Clear this model’s prefix cache' })).toBeEnabled();
-  await act(async () => {
+  await act(() => {
     confirm(true);
+    return Promise.resolve();
   });
   expect(state.clearRuntimeCache).not.toHaveBeenCalled();
 });
@@ -201,8 +204,9 @@ it('does not report stale cleanup errors after leaving resources', async () => {
     expect(state.clearRuntimeCache).toHaveBeenCalledOnce();
   });
   view.unmount();
-  await act(async () => {
+  await act(() => {
     reject(new Error('Old service disconnected'));
+    return Promise.resolve();
   });
   expect(state.error).not.toHaveBeenCalled();
   expect(state.refreshRuntime).not.toHaveBeenCalled();

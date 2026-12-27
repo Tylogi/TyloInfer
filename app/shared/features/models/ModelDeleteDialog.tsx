@@ -1,6 +1,6 @@
 import { useSharedDisplay } from '@shared/presentation';
-import { formatNumber } from '@shared/formatters';
-import type { ModelCatalogProps } from '@shared/types/catalog';
+import { formatNumber } from '@contracts/format/numbers';
+import type { ModelCatalogProps } from '@shared/features/models/catalog';
 import '@shared/features/models/model-delete.css';
 
 export function ModelDeleteDialog({ catalog }: ModelCatalogProps) {

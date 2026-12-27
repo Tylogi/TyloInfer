@@ -1,4 +1,4 @@
-import type { RepositorySource } from '@shared/types/models-api';
+import type { RepositorySource } from '@contracts/services';
 
 import { request } from '../client';
 import * as native from '../nativeModels';
@@ -10,7 +10,7 @@ import type {
   ModelLoadPlan,
   ModelLoadPlanQuery,
   DownloadDirectoryStatus,
-} from '@shared/types/models';
+} from '@contracts/api/load';
 
 export type {
   ModelLoadContextSettings,
@@ -82,4 +82,4 @@ export const modelsApi = {
   hubModelInfo: catalog.hubModelInfo,
 };
 
-export type { QsaCacheMode } from '@shared/types/models';
+export type { QsaCacheMode } from '@contracts/api/load';

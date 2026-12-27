@@ -4,8 +4,8 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
-import type { CacheProfile, LoadOptions } from '../../shared/inference/models/types.ts';
+import { KvBudget } from '../../contracts/rules/kv.ts';
+import type { CacheProfile, LoadOptions } from '../../contracts/api/native.ts';
 
 interface Budget {
   indexerBytes: number;
@@ -45,14 +45,14 @@ const fixtures = new Map(
 
 // Stable key: object property order must not matter.
 function caseKey(input: OracleCase): string {
-  return JSON.stringify(input, (_key, value) =>
+  return JSON.stringify(input, (_key, value: unknown) =>
     value !== null && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort())
       : value,
   );
 }
 
-async function oracle(cases: OracleCase[]): Promise<OracleResult[]> {
+function oracle(cases: OracleCase[]): OracleResult[] {
   return cases.map((input) => {
     const result = fixtures.get(caseKey(input));
     assert.ok(result !== undefined, `missing fixture for ${JSON.stringify(input)}`);
@@ -108,8 +108,8 @@ function compare(input: OracleCase, expected: OracleResult): void {
   }
 }
 
-async function compareCases(cases: OracleCase[]): Promise<void> {
-  const results = await oracle(cases);
+function compareCases(cases: OracleCase[]): void {
+  const results = oracle(cases);
   assert.equal(results.length, cases.length);
   cases.forEach((input, index) => {
     compare(input, results[index]!);
@@ -206,12 +206,12 @@ const profile: CacheProfile = {
   ],
 };
 
-test('KV interpolation matches the Python curve at anchors, boundaries and intermediate contexts', async () => {
+void test('KV interpolation matches the Python curve at anchors, boundaries and intermediate contexts', () => {
   const contexts = [
     0, 1, 65536, 131071, 131072, 131073, 196608, 262143, 262144, 262145, 524288, 1048575, 1048576,
     2097152,
   ];
-  const expected = await oracle(contexts.map((context) => ({ operation: 'fraction', context })));
+  const expected = oracle(contexts.map((context) => ({ operation: 'fraction', context })));
   const budget = new KvBudget({}, null);
   contexts.forEach((context, index) => {
     const result = itemAt(expected, index);
@@ -224,7 +224,7 @@ test('KV interpolation matches the Python curve at anchors, boundaries and inter
   });
 });
 
-test('KV tier byte budgets match Python with automatic, exact-fit and overprovisioned GPU capacity', async () => {
+void test('KV tier byte budgets match Python with automatic, exact-fit and overprovisioned GPU capacity', () => {
   const cases: OracleCase[] = [0, 1, 65536, 131072, 196608, 262144, 524288, 1048576].flatMap(
     (context) => [
       { operation: 'tier', context, indexer: 8193, raw: 123456789 },
@@ -234,10 +234,10 @@ test('KV tier byte budgets match Python with automatic, exact-fit and overprovis
     ],
   );
   cases.push({ operation: 'tier', context: 4096, indexer: 8193, raw: 123456789, gpu: 8192 });
-  await compareCases(cases);
+  compareCases(cases);
 });
 
-test('QSA precision modes match Python across block tails, batch tails and SSD placement', async () => {
+void test('QSA precision modes match Python across block tails, batch tails and SSD placement', () => {
   const cases: OracleCase[] = [];
   for (const mode of ['auto', 'fp16', 'affine8', 'tq4'] as const) {
     for (const context of [1, 4, 7, 2047, 2048, 2049, 32769, 131072]) {
@@ -251,10 +251,10 @@ test('QSA precision modes match Python across block tails, batch tails and SSD p
         });
     }
   }
-  await compareCases(cases);
+  compareCases(cases);
 });
 
-test('QSA padded head dimensions, explicit layer schedules and predictor layers match Python', async () => {
+void test('QSA padded head dimensions, explicit layer schedules and predictor layers match Python', () => {
   const cases: OracleCase[] = [];
   for (const head_dim of [64, 128, 256, 257, 512, 513, 1024]) {
     for (const num_key_value_heads of [1, 3])
@@ -293,10 +293,10 @@ test('QSA padded head dimensions, explicit layer schedules and predictor layers 
       });
     }
   }
-  await compareCases(cases);
+  compareCases(cases);
 });
 
-test('indexed attention consumes the same block budget as a full QSA layer', () => {
+void test('indexed attention consumes the same block budget as a full QSA layer', () => {
   const estimate = (kind: string) =>
     new KvBudget(
       inspection({
@@ -311,7 +311,7 @@ test('indexed attention consumes the same block budget as a full QSA layer', () 
   );
 });
 
-test('dense QSA uses its explicit shared cache, while private cache is charged once per layer', async () => {
+void test('dense QSA uses its explicit shared cache, while private cache is charged once per layer', () => {
   const cases: OracleCase[] = [];
   for (const model_type of ['qwen4_exp', 'qwen4', 'qwen4_text']) {
     for (const dense of [undefined, 0, 64 * 2 ** 20]) {
@@ -329,10 +329,10 @@ test('dense QSA uses its explicit shared cache, while private cache is charged o
       });
     }
   }
-  await compareCases(cases);
+  compareCases(cases);
 });
 
-test('QSA fails for absent layout, unsupported geometry and a GPU budget below staging requirements', async () => {
+void test('QSA fails for absent layout, unsupported geometry and a GPU budget below staging requirements', () => {
   const cases: OracleCase[] = [
     {
       operation: 'qsa',
@@ -374,17 +374,17 @@ test('QSA fails for absent layout, unsupported geometry and a GPU budget below s
       settings: { kvGpuBudgetBytes: 1 },
     },
   ];
-  await compareCases(cases);
+  compareCases(cases);
   const baseline: OracleCase = {
     operation: 'qsa',
     context: 131072,
     mode: 'tq4',
     inspection: inspection(),
   };
-  const expected = itemAt(await oracle([baseline]), 0);
+  const expected = itemAt(oracle([baseline]), 0);
   assert.equal(expected.error, undefined);
   const required = (expected.value as Budget).gpuBudgetBytes;
-  await compareCases(
+  compareCases(
     [required - 1, required, required + 65536].map((kvGpuBudgetBytes) => ({
       ...baseline,
       settings: { kvGpuBudgetBytes },
@@ -392,7 +392,7 @@ test('QSA fails for absent layout, unsupported geometry and a GPU budget below s
   );
 });
 
-test('checkpoint KV capacity matches Python for placement, fractional quantization and context rounding', async () => {
+void test('checkpoint KV capacity matches Python for placement, fractional quantization and context rounding', () => {
   const cases: OracleCase[] = [];
   for (const context of [0, 1, 7, 4097, 131072, 524288]) {
     for (const kvPlacement of ['auto', 'auto_ssd', 'ram', 'vram'] as const) {
@@ -412,10 +412,10 @@ test('checkpoint KV capacity matches Python for placement, fractional quantizati
         settings: { kvPlacement, kvAllocation: 'dynamic' },
       });
   }
-  await compareCases(cases);
+  compareCases(cases);
 });
 
-test('checkpoint budgets reject unsupported dynamic placement, missing profiles and insufficient GPU capacity', async () => {
+void test('checkpoint budgets reject unsupported dynamic placement, missing profiles and insufficient GPU capacity', () => {
   const missingGeometry = structuredClone(profile);
   delete itemAt(missingGeometry.components, 0).head_dimension;
   const cases: OracleCase[] = [
@@ -451,17 +451,17 @@ test('checkpoint budgets reject unsupported dynamic placement, missing profiles 
       settings: { kvAllocation: 'dynamic', kvPlacement: 'auto', kvGpuBudgetBytes: 1 },
     },
   ];
-  await compareCases(cases);
+  compareCases(cases);
   const baseline: OracleCase = {
     operation: 'checkpoint',
     context: 4097,
     profile,
     settings: { kvPlacement: 'vram' },
   };
-  const expected = itemAt(await oracle([baseline]), 0);
+  const expected = itemAt(oracle([baseline]), 0);
   assert.equal(expected.error, undefined);
   const { indexerBytes, rawBytes } = expected.value as Budget;
-  await compareCases([
+  compareCases([
     { ...baseline, settings: { kvPlacement: 'auto', kvGpuBudgetBytes: indexerBytes } },
     {
       ...baseline,

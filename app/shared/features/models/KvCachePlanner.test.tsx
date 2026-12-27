@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import type { ModelCacheProfile } from '@shared/types/api';
+import type { ModelCacheProfile } from '@contracts/api';
 import {
   cacheUsageBytes,
   estimateCacheBytes,

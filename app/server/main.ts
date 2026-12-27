@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { dataPaths } from '../shared/inference/data-dir.ts';
 import { InferenceService } from '../shared/inference/service.ts';
 import { Sessions } from './sessions/sessions.ts';
+import { DEFAULT_SERVER_PORT, LOOPBACK_HOST } from '../contracts/rules/network.ts';
 import { Api } from './api/server.ts';
 
 export async function main(args = process.argv.slice(2)) {
@@ -102,8 +103,8 @@ export async function main(args = process.argv.slice(2)) {
       webDirectory: values.web,
     });
     const listener = database.getSetting('listener', {
-      host: '127.0.0.1',
-      port: 11435,
+      host: LOOPBACK_HOST,
+      port: DEFAULT_SERVER_PORT,
     });
     const address = await api.listen(
       values.host ?? listener.host,

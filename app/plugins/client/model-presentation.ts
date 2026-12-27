@@ -1,7 +1,8 @@
-import { loadJobProgress } from '../../shared/views/loadProgress.ts';
-import type { JobProgress } from '@shared/types/api';
-import type { LoadOptions, ModelDescription } from './model-api.ts';
-import type { LoadContextDefaults } from '@shared/types/load-context';
+import { isKvBits } from '@contracts/rules/kv';
+import { loadJobProgress } from '../../contracts/format/load-progress.ts';
+import type { JobProgress } from '@contracts/api';
+import type { LoadOptions, ModelDescription } from '../../contracts/api/native.ts';
+import type { LoadContextDefaults } from '@contracts/rules/load-context';
 
 export function loadContext(settings: LoadOptions = {}): LoadContextDefaults {
   return {
@@ -10,25 +11,31 @@ export function loadContext(settings: LoadOptions = {}): LoadContextDefaults {
     ssd_kv: settings.kvPlacement === 'auto_ssd',
     ram_preallocated: settings.kvRamPreallocated ?? true,
     vram_preallocated: settings.kvVramPreallocated ?? false,
-    reserve_percent: settings.reservePercent ?? 10,
-    kv_allocation: settings.kvAllocation,
+    reserve_percent:
+      settings.reservePercent === 5 || settings.reservePercent === 20
+        ? settings.reservePercent
+        : 10,
+    kv_allocation:
+      settings.kvAllocation === 'safe' || settings.kvAllocation === 'streaming'
+        ? settings.kvAllocation
+        : undefined,
     deterministic: settings.deterministic,
     qsa_mode:
       settings.qsaMode === 'auto'
         ? 'adaptive'
-        : settings.qsaMode === 'legacy'
+        : settings.qsaMode === 'legacy' || settings.qsaMode === 'fp16'
           ? undefined
           : settings.qsaMode,
     kv_quantization: {
       enabled: true,
-      bits: settings.kvQuantizationBits || 8,
+      bits: isKvBits(settings.kvQuantizationBits) ? settings.kvQuantizationBits : 8,
       algorithm: 'turboquant',
     },
     continuous_batching: settings.maxConcurrentRequests ?? 4,
     jev_weights: settings.streamLayerWeights === false ? 'vram' : 'stream',
     jev_priority: settings.jevPriority,
     yarn_enabled: settings.yarn,
-  } as LoadContextDefaults;
+  };
 }
 
 export function loadingJob(model: ModelDescription): JobProgress {

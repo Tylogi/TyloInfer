@@ -1,17 +1,25 @@
-import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useNavigate } from 'react-router';
 import { activeInstanceFor } from '@shared/features/models/ModelLoadProgress';
-import { nativeLoadPolicy } from '@shared/views/nativeViews';
+import { nativeLoadPolicy } from '@contracts/format/native';
 import { modelsApi } from '../../shared/api/resources/models';
 import { operationList } from '../../shared/api/operations';
 import { invalidateNativeState } from '../../shared/api/nativeState';
 import { ApiError } from '../../shared/api/client';
-import type { ModelArtifact, ModelDeletionPlan, ModelDirectoryList } from '@shared/types/api';
-import type { ModelDraftSelection } from '@shared/types/catalog';
+import type { ModelArtifact, ModelDeletionPlan, ModelDirectoryList } from '@contracts/api';
+import type { ModelDraftSelection } from '@contracts/api/load';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useSettings } from '../settings/SettingsProvider';
-import { errorMessage } from '@shared/formatters';
+import { errorMessage } from '@contracts/format/numbers';
 import { isStudio, selectLocalModelDirectory } from '../../studio';
 import { STUDIO_PATHS, labPath } from '../../navigation';
 import { toast } from '../../stores/toastStore';
@@ -47,10 +55,17 @@ export function useModelCatalog() {
   const connectionScope = useConnectionScope();
   const jobs = useJobStore((state) => state.jobs);
   const { tr } = useSettings();
+  const translate = useRef(tr);
+  useEffect(() => {
+    translate.current = tr;
+  }, [tr]);
   const navigate = useNavigate();
   const [listing, setListing] = useState<{ artifacts?: ModelArtifact[]; error?: string }>({});
-  const artifacts = listing.artifacts ?? [];
+  const artifacts = useMemo(() => listing.artifacts ?? [], [listing.artifacts]);
   const artifactRequest = useRef(0);
+  const invalidateArtifactRequest = useCallback(() => {
+    ++artifactRequest.current;
+  }, []);
   const [busy, setBusy] = useState(false);
   const [pendingLoadId, setPendingLoadId] = useState<string | null>(null);
   const [modelDeletion, setModelDeletion] = useState<ModelDeletionPlan | null>(null);
@@ -58,9 +73,12 @@ export function useModelCatalog() {
   const [finishingLoads, setFinishingLoads] = useState(new Map<string, string>());
   const observedActiveLoadJobIds = useRef(new Set<string>());
   const reportedFailedJobIds = useRef(new Set<string>());
-  const reportError = (cause: unknown) => {
-    toast.error(errorMessage(cause, tr));
-  };
+  const reportError = useCallback(
+    (cause: unknown) => {
+      toast.error(errorMessage(cause, translate.current));
+    },
+    [translate],
+  );
   const [modelFilter, setModelFilter] = useState('');
   const [settingsModel, setSettingsModel] = useState<string | null>(null);
   const [loadPreferences, setLoadPreferences] = useState<Record<string, LoadPreferences>>({});
@@ -154,27 +172,30 @@ export function useModelCatalog() {
     setSettingsModel(null);
     setLoadPreferences({});
   }, [connectionRevision]);
-  async function readArtifacts(refresh = false) {
-    const current = connectionScope();
-    const request = ++artifactRequest.current;
-    try {
-      const items = await modelsApi.modelArtifacts(refresh, true);
-      if (!current() || request !== artifactRequest.current) return;
-      setListing({ artifacts: items });
-      return items;
-    } catch (cause) {
-      if (!current() || request !== artifactRequest.current) return;
-      setListing((previous) => ({ ...previous, error: errorMessage(cause, tr) }));
-    }
-  }
+  const readArtifacts = useCallback(
+    async (refresh = false) => {
+      const current = connectionScope();
+      const request = ++artifactRequest.current;
+      try {
+        const items = await modelsApi.modelArtifacts(refresh, true);
+        if (!current() || request !== artifactRequest.current) return;
+        setListing({ artifacts: items });
+        return items;
+      } catch (cause) {
+        if (!current() || request !== artifactRequest.current) return;
+        setListing((previous) => ({ ...previous, error: errorMessage(cause, translate.current) }));
+      }
+    },
+    [connectionScope, translate],
+  );
   useEffect(() => {
     if (!ready) return;
     void refreshRuntime(true);
     void readArtifacts();
     return () => {
-      ++artifactRequest.current;
+      invalidateArtifactRequest();
     };
-  }, [ready, connectionRevision, refreshRuntime]);
+  }, [ready, connectionRevision, invalidateArtifactRequest, readArtifacts, refreshRuntime]);
   useLayoutEffect(() => {
     observedActiveLoadJobIds.current.clear();
     setFinishingLoads(new Map());
@@ -230,15 +251,15 @@ export function useModelCatalog() {
         reportedFailedJobIds.current.add(job.id);
         toast.error(
           job.status === 'interrupted'
-            ? tr(
+            ? translate.current(
                 '模型加载已中断，请重新加载。',
                 'Model loading was interrupted. Please load the model again.',
               )
-            : errorMessage(new ApiError(400, { error: job.error! }), tr),
+            : errorMessage(new ApiError(400, { error: job.error! }), translate.current),
         );
       }
     }
-  }, [jobs, instances, refreshRuntime, connectionScope]);
+  }, [jobs, instances, refreshRuntime, connectionScope, reportError, translate]);
   const filteredArtifacts = useMemo(
     () =>
       artifacts.filter((item) =>
@@ -323,7 +344,7 @@ export function useModelCatalog() {
       const job = operationList().find((item) => item.id === operation_id);
       if (job) addJob(job);
       setModelBrowserOpen(false);
-      navigate(STUDIO_PATHS.models);
+      void navigate(STUDIO_PATHS.models);
       await refreshRuntime(false);
       if (current()) setSelectedModel(artifact.name);
     } finally {
@@ -388,7 +409,7 @@ export function useModelCatalog() {
       }
     }
     setModelBrowserOpen(false);
-    navigate(STUDIO_PATHS.models);
+    void navigate(STUDIO_PATHS.models);
     await refreshRuntime(false);
     if (!current()) return;
     if (artifact && !artifact.gguf_companion_required) setSelectedModel(artifact.name);
@@ -561,7 +582,7 @@ export function useModelCatalog() {
     try {
       await modelsApi.unloadModel(id, force);
       if (!current()) return false;
-      navigate(STUDIO_PATHS.models);
+      void navigate(STUDIO_PATHS.models);
       await refreshRuntime(false);
       return true;
     } catch (cause) {

@@ -1,7 +1,7 @@
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import { Icon } from '../../ui/display';
-import { formatNumber } from '../../formatters';
-import type { ServingStatistics } from '../../types/contracts/serving';
+import { formatNumber } from '@contracts/format/numbers';
+import type { ServingStatistics } from '@contracts/api/serving';
 import { usePresentation } from '../../presentation';
 import { liveThroughput } from './liveThroughput';
 import { appendThroughputSample, emptyThroughputHistory } from './throughputHistory';
@@ -23,14 +23,19 @@ export function LiveThroughputPanel({ data, model, error }: LiveThroughputPanelP
   const key = `${data?.started_at ?? ''}:${model ?? ''}`;
   const value = liveThroughput(data, model);
   const [history, setHistory] = useState(emptyThroughputHistory);
-  useEffect(() => {
-    if (!data) return;
-    const value = liveThroughput(data, model);
-    const at = data.sampled_at ?? Date.now() / 1000;
-    setHistory((previous) =>
-      appendThroughputSample(previous, key, at, value, Boolean(error || value.stale)),
+  const [last, setLast] = useState<LiveThroughputPanelProps>({});
+  if (data && (last.data !== data || last.model !== model || last.error !== error)) {
+    setLast({ data, model, error });
+    setHistory(
+      appendThroughputSample(
+        history,
+        key,
+        data.sampled_at ?? data.started_at,
+        value,
+        Boolean(error || value.stale),
+      ),
     );
-  }, [data, model, key, error]);
+  }
   const samples = history.key === key ? history.samples : [];
   const traces = history.key === key ? history.traces : [];
   const run = history.key === key ? history.run : emptyThroughputHistory().run;

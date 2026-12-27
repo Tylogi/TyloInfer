@@ -1,5 +1,5 @@
 import type { PageProps } from './client';
-import type { ServingStatistics } from '@shared/types/contracts/runtime';
+import type { ServingStatistics } from '@contracts/api/runtime';
 import type { ServingReader } from '@shared/features/runtime/useServingFeed';
 import { OverviewModels, OverviewEndpoints } from '@shared/features/runtime/OverviewPanels';
 import { runtimeModelNames } from '@shared/features/runtime/modelSelection';

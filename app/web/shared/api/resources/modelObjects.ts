@@ -1,6 +1,5 @@
-import type { Model } from '../../../../shared/inference/models/model';
-import type { Models, ModelProfile, RemoteNode } from '../../../../shared/inference/models/models';
-import type { FileEntry } from '../../../../shared/inference/models/model-files';
+import type { ModelProfile, RemoteNode, FileEntry, EngineLogEntry } from '@contracts/api/native';
+import type { RpcValues, CoreValues } from '@contracts/rpc/schema';
 import { request } from '../client';
 import type {
   LoadOptions,
@@ -13,7 +12,7 @@ import type {
   CacheInventory,
   LoadPlan,
   ModelAnalysis,
-} from '../../../../shared/inference/models/types';
+} from '@contracts/api/native';
 export type {
   LoadOptions,
   ModelDescription,
@@ -25,7 +24,7 @@ export type {
   CacheInventory,
   LoadPlan,
   ModelAnalysis,
-} from '../../../../shared/inference/models/types';
+} from '@contracts/api/native';
 
 export type { RemoteNode };
 
@@ -120,7 +119,7 @@ export const modelObjects = {
   async files(id: string) {
     return (await request<{ files: FileEntry[] }>(`${endpoint(id)}/files`)).files;
   },
-  deletion(id: string): ReturnType<Model['deletion']> {
+  deletion(id: string): Promise<RpcValues['models/deletion']> {
     return request(`${endpoint(id)}/deletion`);
   },
   remove(id: string, token: string): Promise<{ deleted: string }> {
@@ -140,14 +139,14 @@ export const modelObjects = {
     });
   },
   async logs(id: string) {
-    return (await request<{ logs: ReturnType<Model['logs']> }>(`${endpoint(id)}/logs`)).logs;
+    return (await request<{ logs: EngineLogEntry[] }>(`${endpoint(id)}/logs`)).logs;
   },
   resources(): Promise<ModelResources> {
     return request('/api/resources');
   },
   async metrics(model?: string) {
     return (
-      await request<{ metrics: ReturnType<Models['metrics']> }>(
+      await request<CoreValues['metrics']>(
         `/api/metrics${model ? `?model=${encodeURIComponent(model)}` : ''}`,
       )
     ).metrics;
@@ -167,7 +166,7 @@ export const modelObjects = {
     return request(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
   async aliases() {
-    return (await request<{ aliases: ReturnType<Models['aliases']> }>('/api/aliases')).aliases;
+    return (await request<CoreValues['aliases']>('/api/aliases')).aliases;
   },
   setAlias(alias: string, model: string): Promise<unknown> {
     return request(`/api/aliases/${encodeURIComponent(alias)}`, {
@@ -179,7 +178,7 @@ export const modelObjects = {
     return request(`/api/aliases/${encodeURIComponent(alias)}`, { method: 'DELETE' });
   },
   async profiles() {
-    return (await request<{ profiles: ReturnType<Models['profiles']> }>('/api/profiles')).profiles;
+    return (await request<CoreValues['profiles']>('/api/profiles')).profiles;
   },
   saveProfile(profile: ModelProfile): Promise<{ id: string }> {
     return request('/api/profiles', { method: 'POST', body: JSON.stringify(profile) });

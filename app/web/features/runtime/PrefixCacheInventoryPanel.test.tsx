@@ -3,8 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest';
 import { PrefixCacheInventoryPanel } from './PrefixCacheInventoryPanel';
 import { ApiError } from '../../shared/api/client';
-import { readPrefixPages } from '@shared/views/cacheViews';
-import type { CacheInventory, ModelDescription } from '../../../shared/inference/models/types';
+import { readPrefixPages } from '@shared/readPrefixPages';
+import type { CacheInventory, ModelDescription } from '@contracts/api/native';
 import { toast } from '../../stores/toastStore';
 
 const api = vi.hoisted(() => ({
@@ -149,8 +149,9 @@ it('does not restore purged cache groups when an older refresh resolves last', a
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
   await screen.findByText('No SSD caches');
-  await act(async () => {
+  await act(() => {
     resolve(inventory);
+    return Promise.resolve();
   });
   expect(screen.queryByText('Qwen-Test')).not.toBeInTheDocument();
   expect(screen.getByText('No SSD caches')).toBeInTheDocument();
@@ -171,8 +172,9 @@ it('does not report an older refresh failure after a newer successful refresh', 
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   await screen.findByText('No SSD caches');
-  await act(async () => {
+  await act(() => {
     reject(new Error('old refresh failed'));
+    return Promise.resolve();
   });
   expect(screen.queryByText('old refresh failed')).not.toBeInTheDocument();
 });
@@ -227,8 +229,9 @@ it('cannot purge caches after a pending confirmation outlives the page', async (
   await screen.findByText('Qwen-Test');
   fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
   view.unmount();
-  await act(async () => {
+  await act(() => {
     confirm(true);
+    return Promise.resolve();
   });
   expect(api.purge).not.toHaveBeenCalled();
 });
@@ -258,8 +261,9 @@ it('keeps other cache groups inspectable when clearing cancels an in-flight prev
     expect(screen.queryByText('Qwen-Test')).not.toBeInTheDocument();
   });
   expect(screen.getByRole('button', { name: 'Inspect' })).toBeEnabled();
-  await act(async () => {
+  await act(() => {
     resolve(inventory);
+    return Promise.resolve();
   });
   expect(screen.queryByRole('button', { name: 'View text' })).not.toBeInTheDocument();
 });
@@ -294,8 +298,9 @@ it('ignores an old inspection result after switching to a different server', asy
   state.connectionRevision = 1;
   api.entries.mockResolvedValue({ ...inventory, data: [] });
   view.rerender(<PrefixCacheInventoryPanel />);
-  await act(async () => {
+  await act(() => {
     resolve(inventory);
+    return Promise.resolve();
   });
   expect(screen.queryByRole('button', { name: 'View text' })).not.toBeInTheDocument();
   expect(screen.queryByText('Qwen-Test')).not.toBeInTheDocument();
@@ -313,8 +318,9 @@ it('never displays cached text retrieved from a previous server', async () => {
   state.connectionRevision = 1;
   api.entries.mockResolvedValue({ ...inventory, data: [] });
   view.rerender(<PrefixCacheInventoryPanel />);
-  await act(async () => {
+  await act(() => {
     resolve(response);
+    return Promise.resolve();
   });
   expect(screen.queryByText('Old server text')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'View text' })).not.toBeInTheDocument();
@@ -342,15 +348,16 @@ it('keeps the new server usable while discarding an old clear confirmation', asy
   await waitFor(() => {
     expect(api.purge).toHaveBeenCalledExactlyOnceWith('new');
   });
-  await act(async () => {
+  await act(() => {
     confirm(true);
+    return Promise.resolve();
   });
   expect(api.purge).toHaveBeenCalledExactlyOnceWith('new');
 });
 
 it('aborts a pending prefix decode when the panel unmounts', async () => {
   api.text.mockImplementationOnce(
-    (_namespace, _block, _offset, signal) =>
+    (_namespace: string, _block: string, _offset: number | undefined, signal: AbortSignal) =>
       new Promise((_resolve, reject) =>
         signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))),
       ),
@@ -359,7 +366,7 @@ it('aborts a pending prefix decode when the panel unmounts', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Inspect' }));
   fireEvent.click(await screen.findByRole('button', { name: 'View text' }));
   await waitFor(() => expect(api.text).toHaveBeenCalledTimes(1));
-  const signal = itemAt(api.text.mock.calls, 0)[3];
+  const signal = itemAt(api.text.mock.calls, 0)[3] as AbortSignal;
   view.unmount();
   expect(signal.aborted).toBe(true);
   expect(toast.error).not.toHaveBeenCalled();

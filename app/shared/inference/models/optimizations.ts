@@ -1,3 +1,4 @@
+import { isRecord } from '../../../contracts/api/protocol.ts';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -5,7 +6,7 @@ import { mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { ServerError } from '../errors.ts';
-import type { OptimizationJob } from '../../types/contracts/optimizations.ts';
+import type { OptimizationJob } from '../../../contracts/api/optimizations.ts';
 import type { ModelsOptions } from './models.ts';
 
 interface Asset {
@@ -37,7 +38,7 @@ async function download(
   url: string,
   limit: number,
   signal: AbortSignal,
-  consume: (chunk: Uint8Array) => Promise<void>,
+  consume: (chunk: Uint8Array) => void | Promise<void>,
 ) {
   const response = await fetch(url, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]),
@@ -87,7 +88,7 @@ export class Optimizations {
   private available = new Map<string, Manifest>();
   private job?: OptimizationJob;
   private installing?: Promise<void>;
-  private info?: { backend: string; abi: number; cuda_runtime_major: number };
+  private info?: { backend: string; abi?: number; cuda_runtime_major?: number };
 
   constructor(options: ModelsOptions, inUse: (id: string) => boolean = () => false) {
     this.options = options;
@@ -125,9 +126,13 @@ export class Optimizations {
     return { loaded, busy: loaded || pending };
   }
 
-  private compatible(item: Manifest) {
+  private compatible(item: Manifest | Record<string, unknown>) {
     return (
       this.info?.backend === 'cuda' &&
+      typeof item.abi === 'number' &&
+      typeof item.cuda_runtime_major === 'number' &&
+      typeof item.architecture === 'string' &&
+      typeof item.id === 'string' &&
       item.schema === 1 &&
       item.backend === 'cuda' &&
       item.abi === this.info.abi &&
@@ -155,7 +160,14 @@ export class Optimizations {
             env: { ...process.env, ...runtimeEnvironment },
           },
         );
-        this.info = JSON.parse(stdout);
+        const info: unknown = JSON.parse(stdout);
+        if (!isRecord(info) || typeof info.backend !== 'string') throw new Error('Invalid backend');
+        this.info = {
+          backend: info.backend,
+          abi: typeof info.abi === 'number' ? info.abi : undefined,
+          cuda_runtime_major:
+            typeof info.cuda_runtime_major === 'number' ? info.cuda_runtime_major : undefined,
+        };
       } catch {
         throw new ServerError(
           503,
@@ -173,12 +185,13 @@ export class Optimizations {
           catalog,
           2 ** 20,
           AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(15000)]),
-          async (chunk) => {
+          (chunk) => {
             chunks.push(chunk);
           },
         );
-        const incoming = JSON.parse(Buffer.concat(chunks).toString());
+        const incoming: unknown = JSON.parse(Buffer.concat(chunks).toString());
         if (
+          !isRecord(incoming) ||
           incoming.schema !== 1 ||
           !Array.isArray(incoming.packages) ||
           incoming.packages.length > 128
@@ -202,11 +215,13 @@ export class Optimizations {
         catalog_error = 'Catalog unavailable';
       }
     }
-    const installed = new Map<string, Manifest>();
-    const folders = await readdir(this.base, { withFileTypes: true }).catch((error) => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    });
+    const installed = new Map<string, { version: string; compatible: boolean }>();
+    const folders = await readdir(this.base, { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      },
+    );
     for (const folder of folders) {
       const id = folder.name;
       if (!validId(id) || !folder.isDirectory()) continue;
@@ -218,8 +233,9 @@ export class Optimizations {
           !lstatSync(join(this.base, id, library(id))).isFile()
         )
           continue;
-        const metadata = JSON.parse(await readFile(path, 'utf8'));
-        if (metadata.id === id && typeof metadata.version === 'string') installed.set(id, metadata);
+        const metadata: unknown = JSON.parse(await readFile(path, 'utf8'));
+        if (isRecord(metadata) && metadata.id === id && typeof metadata.version === 'string')
+          installed.set(id, { version: metadata.version, compatible: this.compatible(metadata) });
       } catch {
         continue;
       }
@@ -233,7 +249,7 @@ export class Optimizations {
         installed_version: local?.version,
         available_version: update?.version,
         enabled: !!local && !existsSync(join(this.base, id, '.disabled')),
-        compatible: !local || this.compatible(local),
+        compatible: !local || local.compatible,
         ...this.usage(id),
         download_bytes: update && validateFiles(update),
       };

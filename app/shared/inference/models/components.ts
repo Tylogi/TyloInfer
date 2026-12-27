@@ -1,4 +1,4 @@
-import type { GgufDetails } from './types.ts';
+import type { GgufDetails } from '../../../contracts/api/native.ts';
 
 export function modelComponents(
   inspection: Record<string, unknown>,

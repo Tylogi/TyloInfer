@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import {
   CheckCircleIcon,
   InfoIcon,
@@ -6,7 +6,7 @@ import {
   WarningIcon,
   XIcon,
 } from '@phosphor-icons/react';
-import type { ToastItemData } from '@shared/types/toast';
+import type { ToastItemData } from '@contracts/api/toast';
 
 export interface ToastItemProps {
   toast: ToastItemData;
@@ -20,16 +20,16 @@ export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: T
   const { id, revision, type, message, title, duration } = toast;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const remainingTimeRef = useRef(duration ?? 0);
-  const startTimeRef = useRef(Date.now());
+  const startTimeRef = useRef(0);
   const hoveredRef = useRef(false);
 
-  const startTimer = () => {
+  const startTimer = useCallback(() => {
     if (!duration || duration <= 0) return;
     startTimeRef.current = Date.now();
     timerRef.current = setTimeout(() => {
       onDismiss(id, revision);
     }, remainingTimeRef.current);
-  };
+  }, [duration, id, onDismiss, revision]);
 
   const clearTimer = () => {
     if (timerRef.current) {
@@ -44,7 +44,7 @@ export function ToastItem({ toast, onDismiss, dismissLabel = '关闭通知' }: T
     return () => {
       clearTimer();
     };
-  }, [id, revision, duration, onDismiss]);
+  }, [duration, startTimer]);
 
   const handleMouseEnter = () => {
     if (hoveredRef.current) return;

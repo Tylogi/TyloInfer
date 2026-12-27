@@ -1,16 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import type { OptimizationServices } from '@contracts/services';
+import { useEffectEvent, useEffect, useRef, useState } from 'react';
 import { Icon, SectionLabel, SettingRow, TMPanel } from '../../ui/display';
 import { useSharedDisplay } from '../../presentation';
 
-import type {
-  OptimizationServices,
-  OptimizationCatalog,
-  OptimizationJob,
-} from '../../types/contracts/optimizations';
+import type { OptimizationCatalog, OptimizationJob } from '@contracts/api/optimizations';
 const terminal = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
 
 interface OptimizationPackagesViewProps {
-  services: OptimizationServices;
+  services: OptimizationServices<AbortSignal>;
   tr: (zh: string, en: string) => string;
   disabled?: boolean;
   mode?: 'manage' | 'download';
@@ -37,13 +34,21 @@ export function OptimizationPackagesView({
   const downloading = mode === 'download';
   const items = catalog?.data?.filter((item) => downloading || item.installed) ?? [];
 
-  useEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
+  const [source, setSource] = useState({ services, mode });
+  if (source.services !== services || source.mode !== mode) {
+    setSource({ services, mode });
     setCatalog(null);
+    setBusy(false);
     setError('');
     setJob(null);
     setNotice('');
+  }
+  const loadError = useEffectEvent(() =>
+    tr('未能读取优化包列表，请重试。', 'Could not load optimization packages. Please retry.'),
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
     pending.current = false;
     void services
       .optimizations(downloading, controller.signal)
@@ -55,14 +60,7 @@ export function OptimizationPackagesView({
       })
       .catch((cause) => {
         if (!controller.signal.aborted)
-          setError(
-            cause instanceof Error
-              ? cause.message
-              : tr(
-                  '未能读取优化包列表，请重试。',
-                  'Could not load optimization packages. Please retry.',
-                ),
-          );
+          setError(cause instanceof Error ? cause.message : loadError());
       });
     return () => {
       controller.abort();

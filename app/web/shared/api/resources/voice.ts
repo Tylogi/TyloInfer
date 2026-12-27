@@ -1,4 +1,4 @@
-import type { Download } from '@shared/types/contracts/downloads';
+import type { Download } from '@contracts/api/downloads';
 import { request } from '../client';
 
 export interface VoiceStatus {

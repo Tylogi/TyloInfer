@@ -1,3 +1,4 @@
+import { isRecord } from '../../contracts/api/protocol.ts';
 import type { NativeHost, HostFrame } from './native-host.ts';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +16,8 @@ type Frame = Partial<LoadProgress> & {
   error?: JsonObject;
 };
 
-export type EngineLogEntry = { time: string; message: string };
+import type { EngineLogEntry } from '../../contracts/api/native.ts';
+export type { EngineLogEntry } from '../../contracts/api/native.ts';
 export interface EngineOptions {
   command: string;
   managed?: {
@@ -741,8 +743,8 @@ export class Realtime {
           );
         if (frame.type !== 'event')
           throw new ServerError(502, 'runtime_protocol', 'Invalid realtime event');
-        const value = typeof frame.data === 'string' ? JSON.parse(frame.data) : frame.data;
-        if (!value || typeof value !== 'object' || Array.isArray(value))
+        const value: unknown = typeof frame.data === 'string' ? JSON.parse(frame.data) : frame.data;
+        if (!isRecord(value))
           throw new ServerError(502, 'runtime_protocol', 'Invalid realtime event payload');
         yield value;
       }

@@ -1,12 +1,16 @@
 import { itemAt } from '../../shared/tests/itemAt.ts';
 import { ApiListenerControls } from '@shared/features/connections/ApiListenerControls';
 import * as fixture from '../../plugins/client/tests/page-fixtures';
-import type { JobProgress, ModelArtifact } from '@shared/types/api';
-import type { Operation } from '../../plugins/host/operations';
+import type { JobProgress, ModelArtifact } from '@contracts/api';
+import type { Operation } from '@contracts/rpc/outcomes';
 import type { PageProps } from '../../plugins/client/client';
-import type { ModelDescription } from '@shared/inference/models/types';
-import type { Hardware } from '@shared/inference/hardware';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import type {
+  CacheInventory,
+  Hardware,
+  LoadOptions,
+  ModelDescription,
+} from '@contracts/api/native';
+import { render, renderHook, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { SharedPresenters } from '../../plugins/client/shared-presenters';
 import { OverviewContent, ResourcesContent, LogsContent } from '../../plugins/client/runtime-pages';
@@ -17,10 +21,11 @@ import { ModelsContent } from '../../plugins/client/models-page';
 import { ServiceContent } from '../../plugins/client/service-page';
 import { ModelLoadProgress } from '../../shared/features/models/ModelLoadProgress';
 import { summarizeInspection } from '@shared/inference/models/analysis';
-import { artifactView, analysisView } from '../../shared/views/nativeViews';
-import { statusView, instanceView } from '../../shared/views/runtimeViews';
-import { resourceView, servingView } from '../../shared/views/telemetry';
+import { artifactView, analysisView } from '@contracts/format/native';
+import { statusView, instanceView } from '@contracts/format/runtime';
+import { resourceView, servingView } from '@contracts/format/telemetry';
 import { loadingJob } from '../../plugins/client/model-presentation';
+import { CacheBrowser } from '../../plugins/client/cache-inventory';
 
 const { tr } = fixture.page;
 const GiB = 2 ** 30;
@@ -113,13 +118,13 @@ function LogPanel(props: PageProps) {
 beforeAll(() => {
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
     configurable: true,
-    value() {
+    value(this: HTMLDialogElement) {
       this.setAttribute('open', '');
     },
   });
   Object.defineProperty(HTMLDialogElement.prototype, 'close', {
     configurable: true,
-    value() {
+    value(this: HTMLDialogElement) {
       this.removeAttribute('open');
     },
   });
@@ -178,16 +183,17 @@ it('renders resource budgets and monitored GPU utilization', () => {
         models={[model]}
         api={{
           ...fixture.api,
-          cacheEntries: async () => ({
-            entries: [],
-            namespaces: [],
-            count: 0,
-            bytes: 0,
-            matched: 0,
-            offset: 0,
-            limit: 500,
-            textSearchUnavailable: false,
-          }),
+          cacheEntries: () =>
+            Promise.resolve({
+              entries: [],
+              namespaces: [],
+              count: 0,
+              bytes: 0,
+              matched: 0,
+              offset: 0,
+              limit: 500,
+              textSearchUnavailable: false,
+            }),
         }}
         selectedModel="sample"
       />,
@@ -200,10 +206,12 @@ it('renders resource budgets and monitored GPU utilization', () => {
 });
 
 it('reads analysis using the selected model ID and renders the full workspace', async () => {
-  const call = vi.fn(async (_channel, _method, payload) => ({
-    ok: true as const,
-    value: payload.resource === 'analysis' ? analysisView(model, inspection) : catalog,
-  }));
+  const call = vi.fn((_channel: string, _method: string, payload: Record<string, unknown>) =>
+    Promise.resolve({
+      ok: true as const,
+      value: payload.resource === 'analysis' ? analysisView(model, inspection) : catalog,
+    }),
+  );
   const api = createPageApi({ rpc: { call } });
   const data = await api.page('analysis', { analysis: { model: 'sample' } });
   expect(call).toHaveBeenCalledWith(
@@ -283,8 +291,8 @@ it('renders native request metrics in the accepted log panel', async () => {
         api={{
           ...fixture.api,
           read: vi.fn().mockResolvedValue({ metrics: [row] }),
-          jobs: async () => [],
-          logs: async () => ({ logs: [] }),
+          jobs: () => Promise.resolve([]),
+          logs: () => Promise.resolve({ logs: [] }),
         }}
       />,
     ),
@@ -296,6 +304,84 @@ it('renders native request metrics in the accepted log panel', async () => {
   expect(screen.getByText('64 tok/s')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: /64 tok\/s/ }));
   expect(screen.getByText('64 tok/s · 1,000 ms')).toBeVisible();
+});
+
+it('converts native metric timestamps to seconds before applying the selected range', async () => {
+  const updatedAt = Date.parse('2026-12-28T00:00:00.500Z');
+  const metrics = ['2026-12-27T22:00:00.500Z', '2026-12-26T00:00:00Z', 'invalid'].map(
+    (createdAt, id) => ({ id, modelId: model.id, createdAt }),
+  );
+  const api = {
+    ...fixture.api,
+    read: vi.fn().mockResolvedValue({ metrics }),
+    logs: vi.fn().mockResolvedValue({ logs: [] }),
+    jobs: vi.fn().mockResolvedValue([]),
+  };
+  const { result } = renderHook(() => useLogHistory(api, [model], false, 0));
+  await waitFor(() => expect(result.current.requests).toHaveLength(3));
+  expect(result.current.requests[0]?.request?.completed_at).toBe(updatedAt / 1000 - 7200);
+  expect(result.current.requests[2]?.request?.completed_at).toBeUndefined();
+  const history = { ...result.current, updatedAt };
+  const view = render(wrap(<LogsContent {...fixture.page} history={history} models={[model]} />));
+  fireEvent.click(screen.getByRole('tab', { name: /Requests/ }));
+  const range = screen.getByRole('combobox', { name: 'Time' });
+  expect(view.container.querySelectorAll('.log-request-record')).toHaveLength(1);
+  fireEvent.change(range, { target: { value: '1' } });
+  expect(screen.getByText('No matching records')).toBeVisible();
+  fireEvent.change(range, { target: { value: '168' } });
+  expect(view.container.querySelectorAll('.log-request-record')).toHaveLength(2);
+});
+
+it('only restarts an in-flight log read when the model IDs change', async () => {
+  const pending = Promise.withResolvers<{ logs: [] }>();
+  const logs = vi.fn<typeof fixture.api.logs>().mockReturnValue(pending.promise);
+  const api = {
+    ...fixture.api,
+    logs,
+    read: vi.fn().mockResolvedValue({ metrics: [] }),
+    jobs: vi.fn().mockResolvedValue([]),
+  };
+  const view = renderHook((models: ModelDescription[]) => useLogHistory(api, models, false, 0), {
+    initialProps: [model],
+  });
+  const original = logs.mock.calls[0]?.[1];
+  view.rerender([{ ...model }]);
+  expect(logs).toHaveBeenCalledTimes(1);
+  expect(original?.aborted).toBe(false);
+  view.rerender([{ ...model, id: 'other' }]);
+  expect(logs).toHaveBeenCalledTimes(2);
+  expect(original?.aborted).toBe(true);
+  pending.resolve({ logs: [] });
+  await waitFor(() => expect(view.result.current.refreshKey).toBe(0));
+});
+
+it('keeps cache reads alive for equivalent model arrays and refresh explicitly rereads them', async () => {
+  const page: CacheInventory = {
+    bytes: 0,
+    count: 0,
+    namespaces: [],
+    entries: [],
+    matched: 0,
+    offset: 0,
+    limit: 500,
+    textSearchUnavailable: false,
+  };
+  const pending = Promise.withResolvers<CacheInventory>();
+  const cacheEntries = vi
+    .fn<typeof fixture.api.cacheEntries>()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue(page);
+  const read = vi.fn().mockResolvedValue({ effectiveCacheDirectory: '/cache' });
+  const api = { ...fixture.api, cacheEntries, read };
+  const view = render(wrap(<CacheBrowser {...fixture.page} models={[model]} api={api} />));
+  const original = cacheEntries.mock.calls[0]?.[2];
+  view.rerender(wrap(<CacheBrowser {...fixture.page} models={[{ ...model }]} api={api} />));
+  expect(cacheEntries).toHaveBeenCalledTimes(1);
+  expect(original?.aborted).toBe(false);
+  pending.resolve(page);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await waitFor(() => expect(cacheEntries).toHaveBeenCalledTimes(2));
 });
 
 it('uses the shared service controls and sends MTP policy changes to the runtime', async () => {
@@ -432,14 +518,16 @@ it('clears manual context and KV overrides when the plugin returns to automatic'
     qsa_cache_supported: false,
     sparse_attention: false,
   };
-  const configure = vi.fn().mockResolvedValue(true);
+  const configure = vi
+    .fn<(id: string, settings: LoadOptions) => Promise<ModelDescription | null>>()
+    .mockResolvedValue(unloaded);
   render(
     wrap(
       <ModelsContent
         {...fixture.page}
         state={{ ...fixture.state, models: [unloaded] }}
         actions={{ ...fixture.actions, configure }}
-        api={{ ...fixture.api, cacheProfile: async () => null }}
+        api={{ ...fixture.api, cacheProfile: () => Promise.resolve(null) }}
         refresh={vi.fn()}
         tr={tr}
         directoryOpen={false}
@@ -484,7 +572,7 @@ it('applies residency to a loaded plugin instance without losing its context', a
         {...fixture.page}
         state={{ ...fixture.state, models: [loaded] }}
         actions={{ ...fixture.actions, configure }}
-        api={{ ...fixture.api, cacheProfile: async () => null }}
+        api={{ ...fixture.api, cacheProfile: () => Promise.resolve(null) }}
         refresh={refresh}
         tr={tr}
         directoryOpen={false}
@@ -539,7 +627,7 @@ it('retains loading options when toggling the draft on a loaded model', async ()
         {...fixture.page}
         state={{ ...fixture.state, models: [loaded] }}
         actions={{ ...fixture.actions, configure }}
-        api={{ ...fixture.api, cacheProfile: async () => null }}
+        api={{ ...fixture.api, cacheProfile: () => Promise.resolve(null) }}
         values={data}
       />,
     ),
@@ -564,14 +652,16 @@ it.each([false, true])(
       jev_weight_policy: structured,
       qsa_cache_supported: true,
     };
-    const load = vi.fn().mockResolvedValue(true);
+    const load = vi
+      .fn<(id: string, settings?: LoadOptions) => Promise<ModelDescription | null>>()
+      .mockResolvedValue(unloaded);
     render(
       wrap(
         <ModelsContent
           {...fixture.page}
           state={{ ...fixture.state, models: [unloaded] }}
           actions={{ ...fixture.actions, load }}
-          api={{ ...fixture.api, cacheProfile: async () => null }}
+          api={{ ...fixture.api, cacheProfile: () => Promise.resolve(null) }}
           values={{
             ...values,
             catalog: { value: { directory: '', data: [artifact] } },
@@ -589,6 +679,7 @@ it.each([false, true])(
     });
     const [id, settings] = itemAt(load.mock.calls, 0);
     expect(id).toBe('sample');
+    if (!settings) throw new Error('Expected load settings');
     if (structured) expect(settings.streamLayerWeights).toBe(true);
     else {
       expect(settings.draftEnabled).not.toBe(false);
@@ -625,7 +716,7 @@ it('classifies separate native MTP heads and loads them without retaining a prev
         {...fixture.page}
         state={{ ...fixture.state, models: [unloaded, headModel] }}
         actions={{ ...fixture.actions, load }}
-        api={{ ...fixture.api, cacheProfile: async () => null }}
+        api={{ ...fixture.api, cacheProfile: () => Promise.resolve(null) }}
         values={{
           ...values,
           catalog: { value: { directory: '', data: [catalogModel, head] } },
@@ -663,7 +754,7 @@ it.each([false, true])(
           {...fixture.page}
           state={{ ...fixture.state, models: [{ ...model, state: 'unloaded' }] }}
           actions={{ ...fixture.actions, load }}
-          api={{ ...fixture.api, cacheProfile: async () => null }}
+          api={{ ...fixture.api, cacheProfile: () => Promise.resolve(null) }}
           values={{ ...values, instances: { value: { data: [] } } }}
         />,
       ),
@@ -720,7 +811,7 @@ it('switches from native MTP to an external draft and submits once from the dial
         {...fixture.page}
         state={{ ...fixture.state, models: [unloaded] }}
         actions={{ ...fixture.actions, load }}
-        api={{ ...fixture.api, cacheProfile: async () => null }}
+        api={{ ...fixture.api, cacheProfile: () => Promise.resolve(null) }}
         values={{
           ...values,
           catalog: { value: { directory: '', data: [main, head, draft] } },
@@ -762,7 +853,7 @@ it.each([false, true])('changes the saved CUDA deterministic mode from %s', asyn
         {...fixture.page}
         state={{ ...fixture.state, models: [unloaded] }}
         actions={{ ...fixture.actions, configure }}
-        api={{ ...fixture.api, cacheProfile: async () => null }}
+        api={{ ...fixture.api, cacheProfile: () => Promise.resolve(null) }}
         refresh={vi.fn()}
         tr={tr}
         directoryOpen={false}
@@ -801,7 +892,7 @@ it.each(['save', 'load'])(
           {...fixture.page}
           state={{ ...fixture.state, models: [unloaded] }}
           actions={{ ...fixture.actions, load, configure }}
-          api={{ ...fixture.api, cacheProfile: async () => null }}
+          api={{ ...fixture.api, cacheProfile: () => Promise.resolve(null) }}
           values={{ ...values, instances: { value: { data: [] } } }}
         />,
       ),
@@ -840,7 +931,7 @@ it('queues DFlash2 and opens the downloads progress tab', async () => {
       <ModelsContent
         {...fixture.page}
         state={{ ...fixture.state, models: [{ ...model, state: 'unloaded' }] }}
-        api={{ ...fixture.api, downloadDraft, cacheProfile: async () => null }}
+        api={{ ...fixture.api, downloadDraft, cacheProfile: () => Promise.resolve(null) }}
         go={go}
         values={{
           ...values,
@@ -877,8 +968,8 @@ it('retains job history, time filters, export confirmation and archive actions',
         api={{
           ...fixture.api,
           read: vi.fn().mockResolvedValue({ metrics: [] }),
-          logs: async () => ({ logs: [] }),
-          jobs: async () => [job],
+          logs: () => Promise.resolve({ logs: [] }),
+          jobs: () => Promise.resolve([job]),
           archiveJob,
         }}
       />,

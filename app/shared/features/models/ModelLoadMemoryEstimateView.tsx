@@ -1,12 +1,9 @@
 import { useEffect, useState } from 'react';
-import type { ModelArtifact, ModelCacheProfile, RuntimeStatus } from '@shared/types/api';
-import { formatNumber } from '@shared/formatters';
+import type { ModelArtifact, ModelCacheProfile, RuntimeStatus } from '@contracts/api';
+import { formatNumber } from '@contracts/format/numbers';
 import { useSharedDisplay } from '@shared/presentation';
-import {
-  availableLoadMemory,
-  estimateLoadMemory,
-} from '@shared/features/models/loadMemoryEstimate';
-import type { LoadContextDefaults } from '@shared/types/load-context';
+import { availableLoadMemory, estimateLoadMemory } from '@contracts/rules/memory';
+import type { LoadContextDefaults } from '@contracts/rules/load-context';
 
 function gib(bytes: number | null) {
   return bytes == null ? '—' : `${formatNumber(bytes / 2 ** 30, 1)} GiB`;
@@ -43,10 +40,7 @@ export function ModelLoadMemoryEstimateView({
   const key = selected ? `${selected.id}:${selected.modified_at}:${selected.total_bytes}` : '';
   useEffect(() => {
     onSparseChange?.(null);
-    if (!selected) {
-      setSelectedId('');
-      return;
-    }
+    if (!selected) return;
     const controller = new AbortController();
     let active = true;
     void readProfile(selected.id, controller.signal)
@@ -65,7 +59,7 @@ export function ModelLoadMemoryEstimateView({
       active = false;
       controller.abort();
     };
-  }, [selected?.id, key, readProfile]);
+  }, [key, onSparseChange, readProfile, selected]);
   const available = availableLoadMemory(runtime, deviceIds);
   const loading = !!selected && data?.key !== key;
   const estimate =

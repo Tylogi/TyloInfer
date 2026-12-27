@@ -7,12 +7,12 @@ import type {
   HubModelInfo,
   HubSystemProfile,
   OfficialModelList,
-} from '@shared/types/api';
+} from '@contracts/api';
 import { modelsApi } from '../../shared/api/resources/models';
 import { jobsApi } from '../../shared/api/resources/jobs';
 import { ModelBrowser } from './ModelBrowser';
 import { useJobStore } from '../../stores/jobStore';
-import { serverCapabilities } from '../../app/serverCapabilities';
+import { serverCapabilities } from '@contracts/api/capabilities';
 
 // Curated repository selection has separate coverage. These tests supply
 // synthetic repositories to exercise downloads, metadata and cache reuse.
@@ -98,9 +98,12 @@ it('resolves a native repository and submits a download without keyword search r
     expect.objectContaining({
       repo_id: 'owner/native',
       revision: 'main',
-      include: expect.arrayContaining(['Engram/native.tq']),
     }),
   );
+  const nativePayload = itemAt(vi.mocked(jobsApi.createJob).mock.calls, 0)[1] as {
+    include: string[];
+  };
+  expect(nativePayload.include).toContain('Engram/native.tq');
   expect(modelsApi.browseHubModels).not.toHaveBeenCalled();
   expect(modelsApi.downloadReuse).toHaveBeenCalledOnce();
   expect(onError).not.toHaveBeenCalled();
@@ -177,11 +180,12 @@ it.each([3, 60])(
         'download.modelscope',
         expect.objectContaining({
           destination: 'models/modelscope/owner/first',
-          include: expect.arrayContaining([table]),
         }),
       );
     });
-    const include = itemAt(vi.mocked(jobsApi.createJob).mock.calls, 0)[1].include as string[];
+    const include = (itemAt(vi.mocked(jobsApi.createJob).mock.calls, 0)[1] as { include: string[] })
+      .include;
+    expect(include).toContain(table);
     expect(include[0]).toMatch(/^Q3\//);
   },
 );
@@ -362,8 +366,9 @@ it('clears previous-directory reuse immediately and ignores late responses', asy
   });
   view.rerender(<ModelBrowser {...props} downloadDirectory="/new" />);
   expect(await screen.findByText('Download needed 70.0 GiB')).toBeInTheDocument();
-  await act(async () => {
+  await act(() => {
     resolveOld({ reusable_files: { [tableA]: 25 * 2 ** 30 } });
+    return Promise.resolve();
   });
   expect(screen.queryByText(/Engram reusable/)).not.toBeInTheDocument();
 });
@@ -425,20 +430,22 @@ it('automatically selects the faster measured source without overriding a manual
       { provider: 'modelscope', repo_id: hf.repo_id, bytes_per_second: 100 },
     ],
   });
-  vi.mocked(modelsApi.hubModelInfo).mockImplementation(async (provider, repo_id, revision) => ({
-    provider,
-    repo_id,
-    revision: revision || 'master',
-    downloads: 0,
-    likes: 0,
-    total_bytes: 42,
-    files: [],
-    tags: [],
-    architectures: [],
-    modalities: [],
-    gated: false,
-    variants: first.variants,
-  }));
+  vi.mocked(modelsApi.hubModelInfo).mockImplementation((provider, repo_id, revision) =>
+    Promise.resolve({
+      provider,
+      repo_id,
+      revision: revision || 'master',
+      downloads: 0,
+      likes: 0,
+      total_bytes: 42,
+      files: [],
+      tags: [],
+      architectures: [],
+      modalities: [],
+      gated: false,
+      variants: first.variants,
+    }),
+  );
   render(
     <ModelBrowser
       tab="official"
@@ -455,7 +462,7 @@ it('automatically selects the faster measured source without overriding a manual
   fireEvent.change(screen.getByRole('combobox', { name: 'Download source' }), {
     target: { value: '0' },
   });
-  await act(async () => {});
+  await act(() => Promise.resolve());
   expect(screen.getByRole('combobox', { name: 'Download source' })).toHaveValue('0');
   expect(modelsApi.probeDownloadSources).toHaveBeenCalledTimes(1);
 });
@@ -636,21 +643,23 @@ it('keeps one MTP property with the selected source metadata after repeated sour
     available: true,
   });
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(data);
-  vi.mocked(modelsApi.hubModelInfo).mockImplementation(async (provider, repo_id, revision) => ({
-    provider,
-    repo_id,
-    revision: revision || 'master',
-    mtp_supported: provider === 'modelscope',
-    downloads: 0,
-    likes: 0,
-    total_bytes: 42,
-    files: [],
-    tags: [],
-    architectures: [],
-    modalities: [],
-    gated: false,
-    variants: first.variants,
-  }));
+  vi.mocked(modelsApi.hubModelInfo).mockImplementation((provider, repo_id, revision) =>
+    Promise.resolve({
+      provider,
+      repo_id,
+      revision: revision || 'master',
+      mtp_supported: provider === 'modelscope',
+      downloads: 0,
+      likes: 0,
+      total_bytes: 42,
+      files: [],
+      tags: [],
+      architectures: [],
+      modalities: [],
+      gated: false,
+      variants: first.variants,
+    }),
+  );
   const view = render(
     <ModelBrowser
       tab="official"
@@ -662,10 +671,11 @@ it('keeps one MTP property with the selected source metadata after repeated sour
   );
   await screen.findByText('first-S4');
   for (let index = 0; index < 8; index += 1) {
-    await act(async () => {
+    await act(() => {
       fireEvent.change(screen.getByRole('combobox', { name: 'Download source' }), {
         target: { value: index % 2 === 0 ? '1' : '0' },
       });
+      return Promise.resolve();
     });
     expect(view.container.querySelectorAll('.model-mtp-support')).toHaveLength(1);
     expect(view.container.querySelectorAll('.kv-cache-planner')).toHaveLength(1);
@@ -731,7 +741,10 @@ it('uses the same nine-cell layout for third-party models', async () => {
   fireEvent.change(screen.getByPlaceholderText('模型名称、owner/repo 或仓库链接'), {
     target: { value: 'owner/model' },
   });
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: '查找' })));
+  await act(() => {
+    fireEvent.click(screen.getByRole('button', { name: '查找' }));
+    return Promise.resolve();
+  });
   expect(
     [...view.container.querySelectorAll('.model-metadata-grid > div > dt')].map(
       (item) => item.textContent,
@@ -894,7 +907,10 @@ it('refreshes a renamed repository into one card with both current sources', asy
   await screen.findByText('first-S4');
   selectRepository('second');
   expect(screen.getByRole('button', { name: oldRepo })).toBeInTheDocument();
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })));
+  await act(() => {
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    return Promise.resolve();
+  });
   expect(screen.queryByRole('button', { name: oldRepo })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: currentRepo })).toBeInTheDocument();
   expect(
@@ -965,7 +981,7 @@ it('does not discard a source detail request when the catalog is updated', async
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1000);
   });
-  await act(async () => {
+  await act(() => {
     finish({
       provider: 'huggingface',
       repo_id: alternate.repo_id,
@@ -980,6 +996,7 @@ it('does not discard a source detail request when the catalog is updated', async
       gated: false,
       variants: [{ ...itemAt(initial.data[0].variants, 0), label: 'Alternate S4' }],
     });
+    return Promise.resolve();
   });
   expect(screen.getByRole('combobox', { name: 'Download source' })).toHaveValue('1');
   expect(screen.getByText('Alternate S4')).toBeInTheDocument();

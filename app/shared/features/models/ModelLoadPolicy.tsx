@@ -1,6 +1,6 @@
 import { useSharedDisplay } from '@shared/presentation';
 import { TMPanel, SettingRow } from '@shared/ui/display';
-import type { ModelCatalogProps } from '@shared/types/catalog';
+import type { ModelCatalogProps } from '@shared/features/models/catalog';
 
 export function ModelLoadPolicy({ catalog }: ModelCatalogProps) {
   const { tr, Switch } = useSharedDisplay();

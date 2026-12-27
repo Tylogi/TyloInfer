@@ -1,33 +1,12 @@
+import { isHardware } from '../../contracts/api/native.ts';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cpus, freemem, totalmem } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
-export interface Hardware {
-  backend?: 'cuda' | 'metal' | 'hip' | 'cpu';
-  sample_age_ms?: number;
-  sequence?: number;
-  stale?: boolean;
-  engines?: number;
-  cudaWorkspace?: { managedKvBytes: number; stagingBytes: number };
-  cpuName: string | null;
-  cpuCores: number | null;
-  memoryArchitecture: 'unified' | 'discrete' | 'unknown';
-  host: {
-    totalBytes: number | null;
-    availableBytes: number | null;
-    commitLimitBytes?: number | null;
-    commitAvailableBytes?: number | null;
-  };
-  devices: {
-    id: string;
-    name: string;
-    totalBytes: number | null;
-    availableBytes: number | null;
-    unified: boolean;
-  }[];
-}
+import type { Hardware } from '../../contracts/api/native.ts';
+export type { Hardware } from '../../contracts/api/native.ts';
 
 // The standalone HIP executable supports this query without loading a model.
 // Custom transports have no device-probe contract.
@@ -50,8 +29,8 @@ export async function standaloneHardware(
           timeout: 5000,
         },
       );
-      const sample = JSON.parse(stdout);
-      if (sample?.host && Array.isArray(sample.devices)) return sample;
+      const sample: unknown = JSON.parse(stdout);
+      if (isHardware(sample)) return sample;
     } catch {
       // Older binaries do not implement --hardware-json.
     }

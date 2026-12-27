@@ -3,10 +3,10 @@ import type {
   PrefixCacheInventory,
   PrefixCacheText,
   PrefixCacheFilters,
-} from '@shared/types/runtime';
+} from '@contracts/api/runtime-settings';
 import { ListToolbar } from '@shared/ui/ListToolbar';
 import { Icon, SectionLabel, TMPanel } from '@shared/ui/display';
-import { formatBytes, formatNumber } from '@shared/formatters';
+import { formatBytes, formatNumber } from '@contracts/format/numbers';
 export const defaultCacheFilters: PrefixCacheFilters = {
   query: '',
   search_in: 'all',

@@ -1,5 +1,5 @@
 import { Icon, type IconName } from '@shared/ui/display';
-import type { HubSystemProfile } from '@shared/types/api';
+import type { HubSystemProfile } from '@contracts/api';
 
 const vendors: Partial<Record<HubSystemProfile['backend'], { name: string; icon: IconName }>> = {
   metal: { name: 'Apple', icon: 'apple' },

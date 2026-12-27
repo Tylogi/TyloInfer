@@ -1,10 +1,10 @@
-import type { StreamRequest } from '@shared/types/api';
+import type { StreamRequest } from '@contracts/api';
 import { ApiError, apiUrl, authorizedHeaders, errorFromResponse } from './client';
 import { readEventStream } from './eventStream';
 import { validateResponseFrame, type ResponseFrame } from './responseProtocol';
 import { selectModel } from './nativeState';
 import { inputMessage } from './sessionViews';
-import { record, text } from './nativeViews';
+import { record, text } from '@contracts/format/native';
 import { generationOptions } from './nativeSampling';
 
 export async function streamResponse(

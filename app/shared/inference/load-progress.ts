@@ -1,8 +1,5 @@
-export interface LoadProgress {
-  completed: number;
-  total: number;
-  phase?: 'experts';
-}
+import type { LoadProgress } from '../../contracts/api/native.ts';
+export type { LoadProgress } from '../../contracts/api/native.ts';
 
 // A phase can report the same position twice, at one layer's exit and the
 // next layer's entry. Neither duplicates nor ordinary logs extend the wait.

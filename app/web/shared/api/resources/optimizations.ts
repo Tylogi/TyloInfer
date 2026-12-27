@@ -1,9 +1,9 @@
-import type { OptimizationServices } from '@shared/types/contracts/optimizations';
+import type { OptimizationServices } from '@contracts/services';
 import { request } from '../client';
 
 const endpoint = (id: string) => `/api/optimizations/${encodeURIComponent(id)}`;
 
-export const optimizationApi: OptimizationServices = {
+export const optimizationApi: OptimizationServices<AbortSignal> = {
   optimizations: (refresh, signal) => request(`/api/optimizations?refresh=${refresh}`, { signal }),
   optimizationJob: (id, signal) => request(endpoint(id), { signal }),
   configureOptimization: (id, enabled, signal) =>

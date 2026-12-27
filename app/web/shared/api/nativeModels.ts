@@ -1,25 +1,26 @@
+import { defaultContextSize } from '@contracts/rules/load-context';
+import { normalizeNativeLoad } from '@shared/normalizeNativeLoad';
 import type {
   CheckpointAnalysis,
   ModelArtifact,
   ModelCacheProfile,
   ModelDeletionPlan,
-} from '@shared/types/api';
+} from '@contracts/api';
 import type {
   ModelLoadPlan,
   ModelLoadPlanQuery,
   ModelLoadContextSettings,
-} from '@shared/types/models';
-import { nativeKvPrecisions } from '../../../shared/inference/models/cache-profile';
+} from '@contracts/api/load';
+import { nativeKvPrecisions, kvBackend, QSA_PRECISIONS } from '@contracts/rules/kv';
 import { modelObjects, type LoadOptions } from './resources/modelObjects';
 import {
   analysisView,
   artifactView,
   nativeLoadSettings,
-  normalizeNativeLoad,
   nativeCacheProfile,
   numeric,
   record,
-} from './nativeViews';
+} from '@contracts/format/native';
 import { cached, hardware, selectModel, invalidateNativeState } from './nativeState';
 import { operationList, startOperation } from './operations';
 import { ApiError, apiConnectionRevision, assertApiConnection } from './client';
@@ -89,7 +90,7 @@ async function loadMetadata(id: string, signal?: AbortSignal) {
       typeof inspection.default_context_size === 'number'
         ? inspection.default_context_size
         : undefined,
-    cuda: (await hardware()).backend === 'cuda',
+    backend: kvBackend((await hardware()).backend),
   };
 }
 
@@ -102,7 +103,7 @@ export async function nativeLoadOptions(
   return normalizeNativeLoad(
     options,
     details,
-    details.cuda,
+    details.backend,
     () => cached('components', () => modelObjects.list(false, true)),
     (id) => cached(`files:${id}`, () => modelObjects.files(id)),
   );
@@ -132,13 +133,13 @@ export async function modelLoadPlan(
   const precisions = nativeKvPrecisions(
     details.architecture,
     details.structured_decisions,
-    details.cuda,
+    details.backend,
   );
   return {
     context_size: plan.contextSize,
-    max_context: plan.maxContext ?? 32768,
+    max_context: plan.maxContext ?? defaultContextSize(),
     precision: plan.precision,
-    precisions: plan.cacheMode === 'legacy' ? precisions : [8, 4],
+    precisions: plan.cacheMode === 'legacy' ? precisions : [...QSA_PRECISIONS],
     usable: plan.usable,
     reason: plan.reason as ModelLoadPlan['reason'],
   };
@@ -188,10 +189,18 @@ export async function saveModelSettings(
   invalidateNativeState();
   return result;
 }
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function canonicalJson(value: unknown) {
-  return JSON.stringify(value, (key, item) => {
-    if (Array.isArray(item)) return key === 'companionPaths' ? [...item].sort() : item;
-    if (!item || typeof item !== 'object') return item;
+  return JSON.stringify(value, (key, item: unknown) => {
+    if (isUnknownArray(item)) return key === 'companionPaths' ? [...item].sort() : item;
+    if (!isRecord(item)) return item;
     return Object.fromEntries(
       Object.keys(item)
         .sort()

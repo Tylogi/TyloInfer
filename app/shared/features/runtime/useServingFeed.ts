@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ServingStatistics } from '../../types/contracts/runtime';
+import type { ServingStatistics } from '@contracts/api/runtime';
 
 export type ServingReader = (
   scope: ServingStatistics['scope'],

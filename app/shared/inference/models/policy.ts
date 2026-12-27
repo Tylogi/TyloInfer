@@ -3,18 +3,11 @@ import { isAbsolute } from 'node:path';
 import type { Engine } from '../engine.ts';
 import type { Models } from './models.ts';
 import type { Model } from './model.ts';
-import type { LoadOptions } from './types.ts';
+import type { LoadOptions } from '../../../contracts/api/native.ts';
 import { ServerError } from '../errors.ts';
 
-export interface RuntimePolicy {
-  mtpEnabled: boolean;
-  residentBytes: number | null;
-  weightBytes: number | null;
-  prefixHotBytes: number | null;
-  prefixRamBytes: number | null;
-  prefixDiskBytes: number | null;
-  cacheDirectory: string | null;
-}
+import type { RuntimePolicy } from '../../../contracts/api/native.ts';
+export type { RuntimePolicy } from '../../../contracts/api/native.ts';
 
 interface CacheRestore {
   model: Model;

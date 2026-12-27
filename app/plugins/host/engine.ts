@@ -14,25 +14,11 @@ import type {
 } from '@deepseek-ai/dsh-llm';
 import type { Model } from '../../shared/inference/models/model.ts';
 import type { Models } from '../../shared/inference/models/models.ts';
-import type {
-  GenerationOptions,
-  Message,
-  MessagePart,
-  ToolCall,
-} from '../../shared/inference/types.ts';
+import type { Message, MessagePart, ToolCall } from '../../shared/inference/types.ts';
 
 export const PROVIDER = 'tyloinfer-engine';
-export type GenerationDefaults = Pick<
-  GenerationOptions,
-  | 'maxTokens'
-  | 'temperature'
-  | 'topP'
-  | 'topK'
-  | 'presencePenalty'
-  | 'frequencyPenalty'
-  | 'repetitionPenalty'
-  | 'seed'
-> & { reasoningEffort?: string };
+import type { GenerationDefaults } from '../../contracts/api/native.ts';
+export type { GenerationDefaults } from '../../contracts/api/native.ts';
 const repeatNotices = new Set(['repeat-tool-reminder', 'tyloinfer-tool-notice']);
 type ImageRef = ImageBlock['attachment'];
 type ReadImage = (

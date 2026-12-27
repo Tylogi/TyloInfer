@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { mediaApi } from '../../../shared/api/resources/media';
-import type { ContentPart } from '@shared/types/api';
+import type { ContentPart } from '@contracts/api';
 import {
   isTextDocument,
   MAX_DOCUMENT_BYTES,
@@ -9,25 +9,35 @@ import {
   type PendingAttachment,
 } from '../attachments';
 
+function revokePreviews(items: PendingAttachment[]) {
+  for (const item of items) {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  }
+}
+
 export function useChatAttachments(
   sessionId: string | null,
   connectionRevision: number,
   onError: (message: string) => void,
 ) {
+  const attachmentKey = `${sessionId ?? ''}:${connectionRevision}`;
+  const [source, setSource] = useState(attachmentKey);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  if (source !== attachmentKey) {
+    setSource(attachmentKey);
+    setAttachments([]);
+  }
   const latest = useRef(attachments);
-  latest.current = attachments;
+  useEffect(() => () => revokePreviews(latest.current), [attachmentKey]);
+  useEffect(() => {
+    latest.current = attachments;
+  }, [attachments]);
+
   const clearAttachments = useCallback(() => {
-    latest.current.forEach((item) => {
-      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-    });
+    revokePreviews(latest.current);
     latest.current = [];
     setAttachments([]);
   }, []);
-  useEffect(() => {
-    clearAttachments();
-    return clearAttachments;
-  }, [sessionId, connectionRevision, clearAttachments]);
 
   const selectAttachments = useCallback(
     (files: ArrayLike<File> | null) => {

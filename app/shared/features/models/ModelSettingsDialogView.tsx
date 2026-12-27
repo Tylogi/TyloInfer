@@ -1,24 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { SettingRow } from '@shared/ui/display';
-import { errorMessage } from '@shared/formatters';
-import type { SharedRuntimeApi } from '@shared/types/runtime-api';
+import { errorMessage } from '@contracts/format/numbers';
+import type { SharedRuntimeApi } from '@contracts/services';
 import { useSharedDisplay, useSharedJobStore } from '@shared/presentation';
 import { activeInstanceFor, modelLoadState } from '@shared/features/models/ModelLoadProgress';
 
 import { ModelLoadPolicy } from '@shared/features/models/ModelLoadPolicy';
 import { ggufShard } from '@shared/inference/models/gguf-shard';
 
-import type { ModelCatalog } from '@shared/types/catalog';
+import type { ModelCatalog } from '@shared/features/models/catalog';
 
 interface ModelSettingsDialogViewProps {
   catalog: ModelCatalog;
   refreshRuntime: () => Promise<unknown>;
   connectionScope: () => () => boolean;
   configureInstance: (
-    ...args: Parameters<SharedRuntimeApi['configureInstance']>
-  ) => Promise<Awaited<ReturnType<SharedRuntimeApi['configureInstance']>> | null>;
+    ...args: Parameters<SharedRuntimeApi<AbortSignal>['configureInstance']>
+  ) => Promise<Awaited<ReturnType<SharedRuntimeApi<AbortSignal>['configureInstance']>> | null>;
   renderContext: (modelName: string) => ReactNode;
   renderLoadContext: () => ReactNode;
   apiEndpoint?: string;
@@ -46,12 +46,6 @@ export function ModelSettingsDialogView({
   dflash2,
 }: ModelSettingsDialogViewProps) {
   const { tr, Dialog, Switch } = useSharedDisplay();
-  const [section, setSection] = useState('context');
-  const [pinned, setPinned] = useState(false);
-  const [ttl, setTtl] = useState<number | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState('');
   const artifact = catalog.artifacts.find((model) => model.id === catalog.settingsModel);
   const name = artifact?.name;
   const defaultSection = artifact?.structured_decisions ? 'residency' : 'context';
@@ -59,16 +53,14 @@ export function ModelSettingsDialogView({
   const jobs = useSharedJobStore((state) => state.jobs);
   const load = artifact && modelLoadState(jobs, catalog, artifact, instance);
   const loaded = instance?.state === 'ready' || instance?.state === 'busy';
-  const wasLoaded = useRef(false);
-  if (loaded) wasLoaded.current = true;
-  useEffect(() => {
-    setSection(defaultSection);
-    setSaving(false);
-    setSaved(false);
-    setError('');
-    setPinned(instance?.pinned ?? false);
-    setTtl(instance?.idle_ttl_seconds ?? null);
-  }, [artifact?.id, instance?.id, catalog.connectionRevision, defaultSection]);
+  const [section, setSection] = useState(defaultSection);
+  const [pinned, setPinned] = useState(instance?.pinned ?? false);
+  const [ttl, setTtl] = useState<number | null>(instance?.idle_ttl_seconds ?? null);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
+  const [wasLoadedInitially] = useState(loaded);
+  const loadedView = loaded || wasLoadedInitially;
   if (!name) return null;
 
   /** Apply residency changes only when the connected service supports instance mutation. */
@@ -98,11 +90,7 @@ export function ModelSettingsDialogView({
       open
       title={artifact?.format === 'gguf' ? (ggufShard(name)?.stem ?? name) : name}
       closeLabel={tr('关闭模型设置', 'Close model settings')}
-      className={
-        loaded || wasLoaded.current
-          ? 'model-settings-dialog'
-          : 'model-settings-dialog model-load-dialog'
-      }
+      className={loadedView ? 'model-settings-dialog' : 'model-settings-dialog model-load-dialog'}
       returnFocusRef={catalog.modelSettingsTriggerRef}
       onOpenChange={(open) => {
         if (!open) catalog.setSettingsModel(null);
@@ -169,7 +157,7 @@ export function ModelSettingsDialogView({
           aria-labelledby="model-settings-tab-context"
           hidden={section !== 'context'}
         >
-          {loaded || wasLoaded.current ? (
+          {loadedView ? (
             <>
               <p className="configuration-effect">
                 {tr(
@@ -189,7 +177,7 @@ export function ModelSettingsDialogView({
           aria-labelledby="model-settings-tab-residency"
           hidden={section !== 'residency'}
         >
-          {loaded || wasLoaded.current ? (
+          {loadedView ? (
             <>
               <p className="configuration-effect" role="status">
                 {tr(
@@ -271,7 +259,7 @@ export function ModelSettingsDialogView({
             </>
           )}
         </section>
-        {!loaded && !wasLoaded.current && artifact && (
+        {!loadedView && artifact && (
           <div className="model-settings-actions">
             {onSave && (
               <button

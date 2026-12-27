@@ -1,4 +1,4 @@
-import type { JobProgress, RuntimeInstance, RuntimeModel } from '@shared/types/api';
+import type { JobProgress, RuntimeInstance, RuntimeModel } from '@contracts/api';
 
 /** Return whether an adapted runtime state can accept inference requests. */
 export function isRuntimeReady(state: string | null | undefined): boolean {

@@ -1,4 +1,4 @@
-import { isLoopbackHost, normalizeHost } from '../../shared/net/listener.ts';
+import { isLoopbackHost, normalizeHost, LOOPBACK_HOST } from '../../contracts/rules/network.ts';
 import manifest from '#manifest' with { type: 'json' };
 import Fastify, {
   type FastifyInstance,
@@ -85,7 +85,7 @@ export class Api {
   #binding?: Promise<{ host: string; port: number }>;
   #closing?: Promise<void>;
   #server?: FastifyInstance;
-  #host = '127.0.0.1';
+  #host: string = LOOPBACK_HOST;
   #port = 0;
 
   constructor(options: ApiOptions) {
@@ -267,7 +267,7 @@ export class Api {
     return origin;
   }
 
-  private async handshake(this: void, request: FastifyRequest) {
+  private handshake(this: void, request: FastifyRequest) {
     if (!request.ws || request.http.url.search)
       throw new ServerError(404, 'not_found', 'Realtime route not found');
     const protocols = (request.headers['sec-websocket-protocol'] ?? '')
@@ -278,6 +278,7 @@ export class Api {
     const credential = protocols.find((protocol) => protocol.startsWith('auth.'));
     if (credential)
       request.headers.authorization = `Bearer ${Buffer.from(credential.slice(5), 'base64url').toString('utf8')}`;
+    return Promise.resolve();
   }
 
   private async realtime(socket: WebSocket, id: string): Promise<void> {
@@ -353,7 +354,7 @@ export class Api {
     }
   }
 
-  private async begin(request: FastifyRequest, reply: FastifyReply) {
+  private begin(request: FastifyRequest, reply: FastifyReply) {
     try {
       request.http = new HttpRequest(request, reply);
     } catch {
@@ -369,13 +370,17 @@ export class Api {
       reply.raw.setHeader('access-control-allow-origin', origin);
       reply.raw.setHeader('vary', 'origin');
     }
-    if (request.method === 'OPTIONS') return;
-    if (request.headers['x-tyloinfer-server'] && request.headers['x-tyloinfer-server'] !== this.id)
+    if (
+      request.method !== 'OPTIONS' &&
+      request.headers['x-tyloinfer-server'] &&
+      request.headers['x-tyloinfer-server'] !== this.id
+    )
       throw new ServerError(
         409,
         'server_changed',
         'The Server identity changed. Reconnect before sending another request.',
       );
+    return Promise.resolve();
   }
 
   private async fail(error: unknown, request: FastifyRequest, reply: FastifyReply) {
@@ -453,7 +458,7 @@ export class Api {
         // Studio also sends a JSON content type on bodyless actions such as cancel and delete.
         if (body.length === 0) done(null, undefined);
         else if (request.routeOptions.url === '/v1/messages') {
-          parseJson(request, body, (error, value) => {
+          void parseJson(request, body, (error, value) => {
             if (!error) {
               try {
                 restoreToolInputs(value, body);
@@ -465,24 +470,25 @@ export class Api {
             }
             done(error, value);
           });
-        } else parseJson(request, body, done);
+        } else void parseJson(request, body, done);
       },
     );
     app.addHook('onRequest', this.begin.bind(this));
     app.setErrorHandler(this.fail.bind(this));
-    app.options('*', async (_request, reply) => {
+    app.options('*', (_request, reply) => {
       reply.code(204).headers({
         'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'access-control-allow-headers':
           'authorization, content-type, x-file-name, x-tyloinfer-server, x-tyloinfer-session-id, x-tyloinfer-output-budget, last-event-id, x-api-key, anthropic-version',
       });
+      return reply.send();
     });
     app.setNotFoundHandler(async ({ http, method }) => {
       if (method === 'GET' && (await this.static(http))) return;
       throw new ServerError(404, 'not_found', 'Route not found');
     });
 
-    app.get('/health', async () => ({
+    app.get('/health', () => ({
       status: 'ok',
       server: this.id,
       version: manifest.version,
@@ -490,14 +496,17 @@ export class Api {
     }));
     this.serverRoutes(app);
     this.modelRoutes(app);
-    app.register(async (group) => {
+    app.register((group, _options, done) => {
       this.sessionRoutes(group);
+      done();
     });
-    app.register(async (group) => {
+    app.register((group, _options, done) => {
       this.mediaRoutes(group);
+      done();
     });
-    app.register(async (group) => {
+    app.register((group, _options, done) => {
       this.downloadRoutes(group);
+      done();
     });
   }
 
@@ -613,8 +622,8 @@ export class Api {
         models: await models.discover(string(body.directory, 'directory')),
       };
     });
-    app.get('/api/models/configuration', read, async () => models.configuration());
-    app.put('/api/models/configuration', write, async ({ body: input }) =>
+    app.get('/api/models/configuration', read, () => models.configuration());
+    app.put('/api/models/configuration', write, ({ body: input }) =>
       models.configure(object(input)),
     );
     app.post<Id>('/api/models/:id/generate', generate, ({ http, params }) =>
@@ -737,17 +746,17 @@ export class Api {
       );
     });
 
-    app.get('/api/aliases', read, async () => ({ aliases: models.aliases() }));
+    app.get('/api/aliases', read, () => ({ aliases: models.aliases() }));
     app.put<Id>('/api/aliases/:id', write, async ({ params: { id }, body: input }) => {
       const body = object(input, ['model']);
       await models.setAlias(id, string(body.model, 'model'));
       return { alias: id, model: body.model };
     });
-    app.delete<Id>('/api/aliases/:id', write, async ({ params: { id } }) => {
+    app.delete<Id>('/api/aliases/:id', write, ({ params: { id } }) => {
       models.removeAlias(id);
       return { deleted: id };
     });
-    app.get('/api/profiles', read, async () => ({ profiles: models.profiles() }));
+    app.get('/api/profiles', read, () => ({ profiles: models.profiles() }));
     app.post('/api/profiles', write, async ({ body }, reply) => {
       reply.code(201);
       return this.saveProfile(body);
@@ -755,7 +764,7 @@ export class Api {
     app.put<Id>('/api/profiles/:id', write, ({ body, params }) =>
       this.saveProfile(body, params.id),
     );
-    app.delete<Id>('/api/profiles/:id', write, async ({ params: { id } }) => {
+    app.delete<Id>('/api/profiles/:id', write, ({ params: { id } }) => {
       models.deleteProfile(id);
       return { deleted: id };
     });
@@ -767,7 +776,7 @@ export class Api {
     const admin = { onRequest: this.auth.authorize('admin') };
     const downloadAccess = { onRequest: this.auth.authorize('downloads') };
 
-    app.get('/api/server', read, async () => {
+    app.get('/api/server', read, () => {
       const configured = this.configuredAddress;
       return {
         id: this.id,
@@ -780,25 +789,25 @@ export class Api {
         authenticationEnvironment: this.auth.environment,
       };
     });
-    app.get('/api/server/policy', read, async () => models.policy.snapshot());
+    app.get('/api/server/policy', read, () => models.policy.snapshot());
     app.put('/api/server/policy', admin, ({ body }) =>
       this.track(models.policy.configure(object(body))),
     );
     app.get('/api/directories', admin, async ({ http }) =>
       this.#directories.browse(http.url.searchParams.get('path') ?? undefined),
     );
-    app.post('/api/directories/open', admin, async ({ body: input }) => {
+    app.post('/api/directories/open', admin, ({ body: input }) => {
       const body = object(input, ['path']);
       return this.#directories.open(string(body.path, 'path'));
     });
-    app.put('/api/server/authentication', admin, async ({ body: input }) => {
+    app.put('/api/server/authentication', admin, ({ body: input }) => {
       const body = object(input, ['enabled', 'apiKey']);
       if (typeof body.enabled !== 'boolean')
         throw new ServerError(400, 'invalid_authentication', 'enabled must be boolean');
       return this.configureAuthentication(body.enabled, body.apiKey);
     });
     app.put('/api/server/listener', admin, ({ body }) => this.saveListener(body));
-    app.get('/api/keys', admin, async () => ({ keys: this.auth.list() }));
+    app.get('/api/keys', admin, () => ({ keys: this.auth.list() }));
     app.post('/api/keys', admin, async ({ body: input }, reply) => {
       const body = object(input, ['name', 'scopes', 'expiresAt']);
       if (!Array.isArray(body.scopes) || body.scopes.some((value) => typeof value !== 'string'))
@@ -810,39 +819,35 @@ export class Api {
         body.expiresAt === undefined ? undefined : string(body.expiresAt, 'expiresAt', 64),
       );
     });
-    app.delete<Id>('/api/keys/:id', admin, async ({ params: { id } }) => {
+    app.delete<Id>('/api/keys/:id', admin, ({ params: { id } }) => {
       this.auth.revoke(id);
       return { deleted: id };
     });
-    app.post<Id>('/api/keys/:id/rotate', admin, async ({ params: { id } }) => this.auth.rotate(id));
+    app.post<Id>('/api/keys/:id/rotate', admin, ({ params: { id } }) => this.auth.rotate(id));
 
     app.get('/api/optimizations', admin, async ({ http }) =>
       models.optimizations.list(http.url.searchParams.get('refresh') === 'true'),
     );
-    app.get<Id>('/api/optimizations/:id', admin, async ({ params: { id } }) =>
+    app.get<Id>('/api/optimizations/:id', admin, ({ params: { id } }) =>
       models.optimizations.status(id),
     );
-    app.post<Id>(
-      '/api/optimizations/:id',
-      admin,
-      async ({ params: { id }, body: input }, reply) => {
-        const body = object(input, ['version']);
-        reply.code(202);
-        return models.optimizations.install(id, string(body.version, 'version', 128));
-      },
-    );
-    app.put<Id>('/api/optimizations/:id', admin, async ({ params: { id }, body: input }) => {
+    app.post<Id>('/api/optimizations/:id', admin, ({ params: { id }, body: input }, reply) => {
+      const body = object(input, ['version']);
+      reply.code(202);
+      return models.optimizations.install(id, string(body.version, 'version', 128));
+    });
+    app.put<Id>('/api/optimizations/:id', admin, ({ params: { id }, body: input }) => {
       const body = object(input, ['enabled']);
       if (typeof body.enabled !== 'boolean')
         throw new ServerError(400, 'invalid_setting', 'enabled must be boolean');
       return models.optimizations.configure(id, body.enabled);
     });
-    app.get('/api/hardware', read, async () => {
+    app.get('/api/hardware', read, () => {
       if (!this.#options.hardware)
         throw new ServerError(503, 'hardware_unavailable', 'Hardware probing is unavailable');
       return this.#options.hardware();
     });
-    app.get('/api/voice', read, async () => this.voice.status());
+    app.get('/api/voice', read, () => this.voice.status());
     app.post('/api/voice/download', downloadAccess, async ({ body: input }, reply) => {
       object(input, []);
       reply.code(202);
@@ -854,23 +859,23 @@ export class Api {
         nodes: await models.listNodes(http.url.searchParams.get('refresh') === 'true'),
       };
     });
-    app.put<Id>('/api/nodes/:id', admin, async ({ params: { id }, body: input }) => {
+    app.put<Id>('/api/nodes/:id', admin, ({ params: { id }, body: input }) => {
       const body = object(input, ['name', 'url', 'enabled', 'keyEnvironment', 'models']);
       return models.saveNode({ ...body, id } as Parameters<Models['saveNode']>[0]);
     });
-    app.delete<Id>('/api/nodes/:id', admin, async ({ params: { id } }) => {
+    app.delete<Id>('/api/nodes/:id', admin, ({ params: { id } }) => {
       models.removeNode(id);
       return { deleted: id };
     });
-    app.get('/api/resources/monitor', read, async () => this.#monitor.sample());
-    app.get('/api/resources', read, async () => models.resources());
-    app.get('/api/metrics/summary', read, async ({ http }) => {
+    app.get('/api/resources/monitor', read, () => this.#monitor.sample());
+    app.get('/api/resources', read, () => models.resources());
+    app.get('/api/metrics/summary', read, ({ http }) => {
       const since =
         http.url.searchParams.get('since') ??
         (http.url.searchParams.get('scope') === 'session' ? this.#startedAt : undefined);
       return { ...models.metricTotals(since), sessionStartedAt: this.#startedAt };
     });
-    app.get('/api/metrics', read, async ({ http }) => {
+    app.get('/api/metrics', read, ({ http }) => {
       return {
         metrics: models.metrics(
           http.url.searchParams.get('model') ?? undefined,
@@ -884,7 +889,7 @@ export class Api {
     const { sessions } = this.#options;
     app.addHook('onRequest', this.auth.authorize('sessions'));
 
-    app.get('/api/sessions', async ({ http }) => {
+    app.get('/api/sessions', ({ http }) => {
       return {
         sessions: sessions.list({
           limit: this.queryInt(http, 'limit', 100),
@@ -915,8 +920,8 @@ export class Api {
       },
       ({ http, params }) => this.track(this.#generation.session(http, params.id)),
     );
-    app.get<Id>('/api/sessions/:id', async ({ params: { id } }) => sessions.get(id).snapshot());
-    app.patch<Id>('/api/sessions/:id', async ({ params: { id }, body: input }) =>
+    app.get<Id>('/api/sessions/:id', ({ params: { id } }) => sessions.get(id).snapshot());
+    app.patch<Id>('/api/sessions/:id', ({ params: { id }, body: input }) =>
       sessions.get(id).update(object(input, ['title', 'metadata'])),
     );
     app.delete<Id>('/api/sessions/:id', async ({ params: { id } }) => {
@@ -926,19 +931,19 @@ export class Api {
       await this.closeContexts(modelIds, id);
       return { deleted: id };
     });
-    app.get<Id>('/api/sessions/:id/messages', async ({ params: { id } }) => ({
+    app.get<Id>('/api/sessions/:id/messages', ({ params: { id } }) => ({
       messages: sessions.get(id).messages(),
     }));
-    app.post<Id>('/api/sessions/:id/messages', async ({ params: { id }, body: input }) => {
+    app.post<Id>('/api/sessions/:id/messages', ({ params: { id }, body: input }) => {
       const body = object(input, ['messages', 'expectedRevision']);
       return sessions
         .get(id)
         .append(messages(body.messages), integer(body.expectedRevision, 'expectedRevision'));
     });
-    app.get<Id>('/api/sessions/:id/requests', async ({ params: { id } }) => ({
+    app.get<Id>('/api/sessions/:id/requests', ({ params: { id } }) => ({
       requests: sessions.get(id).requests(),
     }));
-    app.post<Id>('/api/sessions/:id/fork', async ({ params: { id }, body: input }, reply) => {
+    app.post<Id>('/api/sessions/:id/fork', ({ params: { id }, body: input }, reply) => {
       const session = sessions.get(id);
       const body = object(input, ['messageId', 'title', 'expectedRevision']);
       reply.code(201);
@@ -963,33 +968,31 @@ export class Api {
       await this.closeContexts(modelIds, id);
       return snapshot;
     });
-    app.post<Id>('/api/sessions/:id/archive', async ({ params: { id } }) =>
-      sessions.get(id).archive(),
-    );
-    app.get<Id>('/api/sessions/:id/export', async ({ params: { id }, http }) =>
+    app.post<Id>('/api/sessions/:id/archive', ({ params: { id } }) => sessions.get(id).archive());
+    app.get<Id>('/api/sessions/:id/export', ({ params: { id }, http }) =>
       this.track(sessions.get(id).export(http.signal)),
     );
-    app.get<RequestId>('/api/sessions/:id/requests/:requestId', async ({ params }) =>
+    app.get<RequestId>('/api/sessions/:id/requests/:requestId', ({ params }) =>
       sessions.get(params.id).request(params.requestId),
     );
-    app.post<RequestId>('/api/sessions/:id/requests/:requestId/cancel', async ({ params }) =>
+    app.post<RequestId>('/api/sessions/:id/requests/:requestId/cancel', ({ params }) =>
       sessions.get(params.id).cancel(params.requestId),
     );
-    app.get('/api/presets', async () => ({ presets: sessions.presets.list() }));
+    app.get('/api/presets', () => ({ presets: sessions.presets.list() }));
     app.post('/api/presets', async ({ body: input }, reply) => {
       reply.code(201);
       return sessions.presets.create(
         object(input) as Parameters<typeof sessions.presets.create>[0],
       );
     });
-    app.put<Id>('/api/presets/:id', async ({ params: { id }, body: input }) => {
+    app.put<Id>('/api/presets/:id', ({ params: { id }, body: input }) => {
       const body = object(input, ['name', 'model', 'systemPrompt', 'options', 'metadata']);
       return sessions.presets.update(id, {
         ...body,
         name: string(body.name, 'name'),
       });
     });
-    app.delete<Id>('/api/presets/:id', async ({ params: { id } }) => {
+    app.delete<Id>('/api/presets/:id', ({ params: { id } }) => {
       sessions.presets.delete(id);
       return { deleted: id };
     });
@@ -998,7 +1001,7 @@ export class Api {
   private mediaRoutes(app: FastifyInstance): void {
     const { media } = this.#options;
     app.addHook('onRequest', this.auth.authorize('media'));
-    app.register(async (uploads) => {
+    app.register((uploads, _options, done) => {
       uploads.removeAllContentTypeParsers();
       uploads.addContentTypeParser('*', (_request, stream, done) => {
         done(null, stream);
@@ -1023,8 +1026,9 @@ export class Api {
           ),
         );
       });
+      done();
     });
-    app.get<Id>('/api/media/:id/metadata', async ({ params }) => media.get(params.id));
+    app.get<Id>('/api/media/:id/metadata', ({ params }) => media.get(params.id));
     app.get<Id>('/api/media/:id', async ({ params, http }, reply) => {
       const info = media.get(params.id);
       const handle = await this.track(media.open(params.id, http.signal));
@@ -1043,14 +1047,14 @@ export class Api {
         media.extractDocument(string(body.mediaId, 'mediaId'), { signal: http.signal }),
       );
     });
-    app.get<Id>('/api/documents/:id', async ({ params: { id } }) => media.documents.get(id));
+    app.get<Id>('/api/documents/:id', ({ params: { id } }) => media.documents.get(id));
   }
 
   private downloadRoutes(app: FastifyInstance): void {
     const { downloads, hub } = this.#options;
     app.addHook('onRequest', this.auth.authorize('downloads'));
 
-    app.get('/api/downloads', async ({ http }) => {
+    app.get('/api/downloads', ({ http }) => {
       return {
         downloads: downloads.list({
           limit: this.queryInt(http, 'limit', 100),
@@ -1067,18 +1071,18 @@ export class Api {
         files: await downloads.reuse(await this.downloadInput(input)),
       };
     });
-    app.put('/api/downloads/storage', async ({ body: input }) => {
+    app.put('/api/downloads/storage', ({ body: input }) => {
       const body = object(input, ['evictPrefixCache']);
       return { directory: downloads.configureStorage(body.evictPrefixCache as boolean) };
     });
-    app.get('/api/downloads/directory', async () => ({ directory: downloads.directory() }));
-    app.put('/api/downloads/directory', async ({ body: input }) => {
+    app.get('/api/downloads/directory', () => ({ directory: downloads.directory() }));
+    app.put('/api/downloads/directory', ({ body: input }) => {
       const body = object(input, ['path']);
       downloads.setDirectory(string(body.path, 'path'));
       return { directory: downloads.directory() };
     });
-    app.get<Id>('/api/downloads/:id', async ({ params: { id } }) => downloads.get(id).snapshot());
-    app.delete<Id>('/api/downloads/:id', async ({ params: { id } }) => {
+    app.get<Id>('/api/downloads/:id', ({ params: { id } }) => downloads.get(id).snapshot());
+    app.delete<Id>('/api/downloads/:id', ({ params: { id } }) => {
       downloads.remove(id);
       return { deleted: id };
     });
@@ -1098,7 +1102,7 @@ export class Api {
       } else return { events: download.events(after) };
     });
 
-    app.post('/api/hub/resolve', async ({ body: input }) => {
+    app.post('/api/hub/resolve', ({ body: input }) => {
       const body = object(input, ['reference', 'provider']);
       return hub.resolve(
         string(body.reference, 'reference'),
@@ -1108,7 +1112,7 @@ export class Api {
     app.get('/api/hub/official', async ({ http }) =>
       hub.official(http.url.searchParams.get('refresh') === 'true'),
     );
-    app.get('/api/hub/official/local', async () => hub.officialLocal());
+    app.get('/api/hub/official/local', () => hub.officialLocal());
     app.post('/api/hub/probe', async ({ body: input }) => {
       const body = object(input, ['provider', 'repository', 'revision', 'paths']);
       if (

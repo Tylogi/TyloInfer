@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { ModelCacheProfile, RuntimeInstance } from '@shared/types/api';
+import type { ModelCacheProfile, RuntimeInstance } from '@contracts/api';
 import { QsaKvOffloadPanel } from './QsaKvOffloadPanel';
 
 const state = vi.hoisted(() => ({ language: 'en' }));

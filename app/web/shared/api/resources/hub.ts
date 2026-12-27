@@ -4,7 +4,7 @@ import type {
   HubReference,
   HubSummary,
   OfficialModels,
-} from '@shared/types/contracts/hub';
+} from '@contracts/api/hub';
 import { request } from '../client';
 
 interface SearchOptions {

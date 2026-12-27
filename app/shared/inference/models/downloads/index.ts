@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Database } from '../../db/database.ts';
 import { ServerError, errorMessage } from '../../errors.ts';
-import type { HubFile } from '../hub-types.ts';
+import type { HubFile } from '../../../../contracts/api/hub.ts';
 
 import type {
   DownloadStatus,
@@ -149,7 +149,9 @@ export class Downloads {
             file.sha256
           ) {
             const hash = createHash('sha256');
-            for await (const chunk of handle.createReadStream({ autoClose: false }))
+            for await (const chunk of handle.createReadStream({
+              autoClose: false,
+            }) as AsyncIterable<Uint8Array>)
               hash.update(chunk);
             reusable = hash.digest('hex') === file.sha256.toLowerCase();
             if (reusable) bytes = info.size;
@@ -948,7 +950,7 @@ export class Download {
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const input = handle.createReadStream({ signal, autoClose: false });
-      for await (const chunk of input) hash.update(chunk);
+      for await (const chunk of input as AsyncIterable<Uint8Array>) hash.update(chunk);
       return hash.digest('hex');
     } finally {
       await handle.close();

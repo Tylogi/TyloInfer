@@ -1,4 +1,4 @@
-import type { Download, DownloadEvent, DownloadRequest } from '@shared/types/contracts/downloads';
+import type { Download, DownloadEvent, DownloadRequest } from '@contracts/api/downloads';
 import { apiUrl, authorizedHeaders, errorFromResponse, request } from '../client';
 import { readEventStream } from '../eventStream';
 

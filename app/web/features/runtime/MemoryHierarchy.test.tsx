@@ -87,7 +87,7 @@ it('shows eight separate VRAM, RAM and SSD tiers without treating unknown RAM te
   expect(container.querySelector('[data-storage="vram"]')).not.toBeInTheDocument();
   expect(screen.queryByText('RAM-streamed weights or copies')).not.toBeInTheDocument();
 });
-import type { RuntimeInstance } from '@shared/types/api';
+import type { RuntimeInstance } from '@contracts/api';
 
 it.each([false, true])(
   'accounts for RAM embeddings and streamed Jev weights in both panels (detailed=%s)',

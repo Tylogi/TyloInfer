@@ -1,6 +1,6 @@
 import { SectionLabel, TMPanel } from '@shared/ui/display';
-import { formatNumber } from '@shared/formatters';
-import type { RuntimeResources, RuntimeStatus } from '@shared/types/api';
+import { formatNumber } from '@contracts/format/numbers';
+import type { RuntimeResources, RuntimeStatus } from '@contracts/api';
 import { hasSeparateVram } from '@shared/features/runtime/memoryArchitecture';
 
 function rate(value: number | null | undefined): string {

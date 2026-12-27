@@ -31,6 +31,6 @@ it('applies theme and language immediately without changing inference preference
   expect(screen.getByRole('button', { name: '深色' })).toHaveAttribute('aria-pressed', 'true');
   fireEvent.click(screen.getByRole('button', { name: '自动明暗' }));
   fireEvent.click(screen.getByRole('button', { name: '自动语言' }));
-  const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY)!);
+  const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY)!) as Record<string, unknown>;
   expect(saved).toMatchObject({ theme: 'system', language: 'system', temperature: 0.37 });
 });

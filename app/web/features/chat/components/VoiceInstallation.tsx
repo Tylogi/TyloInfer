@@ -5,7 +5,7 @@ import { useConnectionScope } from '../../../app/useConnectionScope';
 import { voiceApi, type VoiceStatus } from '../../../shared/api/resources/voice';
 import { useDownloadStore } from '../../../stores/downloadStore';
 import { useSettings } from '../../settings/SettingsProvider';
-import { errorMessage, formatBytes } from '@shared/formatters';
+import { errorMessage, formatBytes } from '@contracts/format/numbers';
 
 export function VoiceInstallation() {
   const { connectionRevision, refreshRuntime } = useRuntime();
@@ -16,12 +16,16 @@ export function VoiceInstallation() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+  const [source, setSource] = useState({ connectionRevision, retry });
+  if (source.connectionRevision !== connectionRevision || source.retry !== retry) {
+    setSource({ connectionRevision, retry });
     setStatus(null);
     setError('');
     setBusy(false);
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
         const value = await voiceApi.status(controller.signal);
@@ -50,7 +54,7 @@ export function VoiceInstallation() {
       const download = await voiceApi.download();
       if (!current()) return;
       useDownloadStore.getState().addDownload(download);
-      navigate('/model-hub?tab=downloads');
+      void navigate('/model-hub?tab=downloads');
     } catch (cause) {
       if (current()) setError(errorMessage(cause));
     } finally {

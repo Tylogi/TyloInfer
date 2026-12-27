@@ -4,8 +4,8 @@ import {
   modelLoadMetrics,
   ModelLoadProgressView,
 } from '@shared/features/models/ModelLoadProgressView';
-import type { JobProgress, ModelArtifact, RuntimeInstance } from '@shared/types/api';
-import type { ModelCatalog } from '@shared/types/catalog';
+import type { JobProgress, ModelArtifact, RuntimeInstance } from '@contracts/api';
+import type { ModelCatalog } from '@shared/features/models/catalog';
 
 export function activeInstanceFor(instances: readonly RuntimeInstance[] | undefined, id?: string) {
   return instances?.find((item) => (item.artifact_id ?? item.id) === id && item.state !== 'failed');

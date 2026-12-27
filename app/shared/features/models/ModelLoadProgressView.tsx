@@ -1,4 +1,4 @@
-import type { JobProgress } from '@shared/types/api';
+import type { JobProgress } from '@contracts/api';
 import { isNativePhaseLoad, nativeLoadPhase } from '@shared/features/jobs/jobProgress';
 import '@shared/features/models/model-load-progress.css';
 

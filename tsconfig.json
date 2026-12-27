@@ -7,26 +7,15 @@
     "forceConsistentCasingInFileNames": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": [
-      "ESNext.Array",
-      "ESNext.Disposable",
-      "ES2024",
-      "DOM",
-      "DOM.Iterable"
-    ],
+    "lib": ["ESNext.Array", "ESNext.Disposable", "ES2024", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "paths": {
-      "@shared/*": [
-        "./app/shared/*"
-      ]
+      "@contracts/*": ["./app/contracts/*"],
+      "@shared/*": ["./app/shared/*"]
     },
-    "types": [
-      "node",
-      "vite/client",
-      "@testing-library/jest-dom"
-    ],
+    "types": ["node", "vite/client", "@testing-library/jest-dom"],
     "rootDir": ".",
     "outDir": "dist",
     "verbatimModuleSyntax": true,

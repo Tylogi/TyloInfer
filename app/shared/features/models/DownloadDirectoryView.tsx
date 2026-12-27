@@ -1,4 +1,4 @@
-import type { DownloadDirectoryStatus } from '@shared/types/models';
+import type { DownloadDirectoryStatus } from '@contracts/api/load';
 import type { MouseEventHandler } from 'react';
 import { Icon } from '@shared/ui/display';
 import { useSharedDisplay } from '@shared/presentation';

@@ -10,6 +10,7 @@ const { fileNames, options, errors } = ts.parseJsonConfigFileContent(
   {
     ...project,
     include: [
+      'app/contracts/**/*.ts',
       'app/server/**/*.ts',
       'app/desktop/**/*.mts',
       'app/desktop/**/*.cts',

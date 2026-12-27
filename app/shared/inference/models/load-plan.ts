@@ -1,6 +1,6 @@
 import { freemem, totalmem } from 'node:os';
 import { ServerError } from '../errors.ts';
-import { nativeKvPrecisions } from './cache-profile.ts';
+import { nativeKvPrecisions, kvBackend } from '../../../contracts/rules/kv.ts';
 import { checkpointFile } from './model-files.ts';
 import type { Hardware } from '../hardware.ts';
 import {
@@ -9,8 +9,8 @@ import {
   rawKvRowBytes,
   validateKvSettings,
   type KvTierBudget,
-} from './kv-budget.ts';
-import type { CacheProfile, LoadOptions, LoadPlan } from './types.ts';
+} from '../../../contracts/rules/kv.ts';
+import type { CacheProfile, LoadOptions, LoadPlan } from '../../../contracts/api/native.ts';
 
 export class LoadPlanner {
   private inspection: Record<string, unknown>;
@@ -79,8 +79,7 @@ export class LoadPlanner {
       text = this.object(config.text_config ?? config),
       budget = new KvBudget(this.inspection, profile);
     const safe = settings.kvAllocation === 'safe';
-    if ((safe || settings.kvAllocation === 'streaming') && !this.cuda)
-      throw new ServerError(422, 'kv_allocation_unsupported', 'Safe and streaming KV require CUDA');
+    const backend = kvBackend(this.hardware.backend, this.cuda);
     const slots = safe ? (settings.maxConcurrentRequests ?? 4) : 1;
     if (safe) {
       const sparse =
@@ -102,19 +101,13 @@ export class LoadPlanner {
     if (
       mode === 'legacy' &&
       settings.kvQuantizationBits === undefined &&
-      nativeKvPrecisions(kind, decision, this.cuda).includes(8) &&
+      nativeKvPrecisions(kind, decision, backend).includes(8) &&
       (!settings.qsaMode || settings.qsaMode === 'legacy') &&
       ((settings.automaticContext && profile?.packed_kv_group) ||
         ((settings.automaticContext || this.rawInt8) && packed))
     )
       settings = { ...settings, kvQuantizationBits: 8 };
-    validateKvSettings(kind, settings, this.cuda, decision);
-    if (!this.cuda && mode !== 'legacy')
-      throw new ServerError(
-        422,
-        'qsa_cache_unsupported',
-        'Encoded QSA cache requires a CUDA runtime',
-      );
+    validateKvSettings(kind, settings, backend, decision);
     // Validate layout before searching: missing metadata is not a low-memory result.
     if (mode !== 'legacy') budget.qsa(1, { ...settings, kvGpuBudgetBytes: undefined }, mode);
     const nativeMaximum = this.number(profile?.max_context ?? text.max_position_embeddings);

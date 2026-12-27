@@ -4,7 +4,7 @@ import type {
   AnalysisExpert,
   AnalysisTensor,
   CheckpointAnalysis,
-} from '@shared/types/api';
+} from '@contracts/api';
 
 export interface AnalysisProps {
   analysis: CheckpointAnalysis;

@@ -1,7 +1,7 @@
 import { itemAt } from '../../tests/itemAt.ts';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import type { ServingStatistics, ServingRequestActivity } from '../../types/contracts/serving';
+import type { ServingStatistics, ServingRequestActivity } from '@contracts/api/serving';
 import { LiveThroughputPanel } from './LiveThroughputPanel';
 import { ExpertHeatmap } from './ExpertHeatmap';
 import { liveThroughput } from './liveThroughput';

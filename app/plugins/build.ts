@@ -64,9 +64,8 @@ const manifest = {
   engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
   dependencies: scanPluginDependencies([
     'plugins/host/**/*.js',
+    'contracts/**/*.js',
     'shared/inference/**/*.js',
-    'shared/views/**/*.js',
-    'shared/net/**/*.js',
     'server/**/*.js',
   ]),
   imports: { '#manifest': './package.json' },
@@ -176,7 +175,11 @@ const result = await build({
         ) {
           throw new Error(`Shared presentation imports an application service: ${source}`);
         }
-        if (/^[@\w][^:]*$/.test(source) && !source.startsWith('@shared/')) {
+        if (
+          /^[@\w][^:]*$/.test(source) &&
+          !source.startsWith('@contracts/') &&
+          !source.startsWith('@shared/')
+        ) {
           // Shared presentation uses this workspace's dependencies, not Studio's installation.
           return (
             (await this.resolve(source, clientEntry, { skipSelf: true })) ??
@@ -203,7 +206,12 @@ const result = await build({
     __TYLOINFER_DSBOT__: JSON.stringify(dsbot),
   },
   esbuild: { jsx: 'transform' },
-  resolve: { alias: { '@shared': fileURLToPath(new URL('../shared', import.meta.url)) } },
+  resolve: {
+    alias: {
+      '@contracts': fileURLToPath(new URL('../contracts', import.meta.url)),
+      '@shared': fileURLToPath(new URL('../shared', import.meta.url)),
+    },
+  },
   build: {
     write: false,
     minify: false,
@@ -229,15 +237,10 @@ await writeFile(
 await cp(new URL('plugins/host/', dist), new URL('lib/host/', output), {
   recursive: true,
 });
+await cp(new URL('contracts/', dist), new URL('contracts/', output), {
+  recursive: true,
+});
 await cp(new URL('shared/inference/', dist), new URL('shared/inference/', output), {
-  recursive: true,
-  filter: isRuntimeJsOrAsset,
-});
-await cp(new URL('shared/net/', dist), new URL('shared/net/', output), {
-  recursive: true,
-  filter: isRuntimeJsOrAsset,
-});
-await cp(new URL('shared/views/', dist), new URL('shared/views/', output), {
   recursive: true,
   filter: isRuntimeJsOrAsset,
 });

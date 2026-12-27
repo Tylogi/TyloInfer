@@ -1,7 +1,7 @@
 import { ServerError } from './errors.ts';
 import type { RealtimeAdapter } from './models/models.ts';
 import type { NativeHost } from './native-host.ts';
-import type { NativeRuntimeStatus } from './models/types.ts';
+import type { NativeRuntimeStatus } from '../../contracts/api/native.ts';
 
 export const SAMPLE_RATE_IN = 16_000;
 const SAMPLE_RATE_OUT = 24_000;

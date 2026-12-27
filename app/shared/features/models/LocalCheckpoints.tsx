@@ -1,23 +1,20 @@
-import { useEffect, useId, useState, type CSSProperties } from 'react';
+import { useId, useState, type CSSProperties } from 'react';
 import { useSharedDisplay, useSharedJobStore } from '@shared/presentation';
 import { ListToolbar } from '@shared/ui/ListToolbar';
 import { Icon, SectionLabel, TMPanel, EmptyPanel } from '@shared/ui/display';
-import type { ModelCatalog } from '@shared/types/catalog';
+import type { ModelCatalog } from '@shared/features/models/catalog';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { modelLoadState } from '@shared/features/models/ModelLoadProgress';
 import { ModelLoadProgressView } from '@shared/features/models/ModelLoadProgressView';
-import { formatNumber } from '@shared/formatters';
+import { formatNumber } from '@contracts/format/numbers';
 import { ModelPressureBars } from '@shared/features/models/ModelMemoryPressure';
 import {
   availableResidentMemory,
   hasSeparateVram,
 } from '@shared/features/runtime/memoryArchitecture';
 import { ModelDeleteDialog } from '@shared/features/models/ModelDeleteDialog';
-import {
-  availableLoadPools,
-  estimateModelWeights,
-} from '@shared/features/models/loadMemoryEstimate';
-import { serverCapabilities } from '@shared/types/server-capabilities';
+import { availableLoadPools, estimateModelWeights } from '@contracts/rules/memory';
+import { serverCapabilities } from '@contracts/api/capabilities';
 import { groupCheckpoints } from '@shared/features/models/checkpointGroups';
 import { ggufShard } from '@shared/inference/models/gguf-shard';
 
@@ -64,15 +61,29 @@ export function LocalCheckpoints({
   const [architecture, setArchitecture] = useState('all');
   const [format, setFormat] = useState('all');
   const [sort, setSort] = useState('recent');
-  const [companions, setCompanions] = useState<Record<string, string>>({});
+  const [companions, setCompanions] = useState<{
+    revision: number;
+    values: Record<string, string>;
+  }>({
+    revision: catalog.connectionRevision,
+    values: {},
+  });
   const headingId = useId();
   const isComponent = (item: (typeof artifacts)[number]) =>
     !!item.asset_kind && item.asset_kind !== 'model';
   const components = artifacts.filter(isComponent).length;
   const modelCount = artifacts.length - components;
-  useEffect(() => {
-    setCompanions({});
-  }, [catalog.connectionRevision]);
+  const companionValues =
+    companions.revision === catalog.connectionRevision ? companions.values : {};
+  const updateCompanion = (id: string, value: string) => {
+    setCompanions((previous) => ({
+      revision: catalog.connectionRevision,
+      values: {
+        ...(previous.revision === catalog.connectionRevision ? previous.values : {}),
+        [id]: value,
+      },
+    }));
+  };
   const activeInstances = new Map(
     instances
       .filter((item) => item.state !== 'failed')
@@ -261,7 +272,7 @@ export function LocalCheckpoints({
                     </h4>
                     {group.artifacts.map((item) => {
                       const component = isComponent(item);
-                      const companion = companions[item.id]?.trim();
+                      const companion = companionValues[item.id]?.trim();
                       const isCompanionId = artifacts.some(
                         (candidate) => candidate.id === companion,
                       );
@@ -431,10 +442,7 @@ export function LocalCheckpoints({
                                     disabled={busy || loading}
                                     value={isCompanionId ? companion : ''}
                                     onChange={(event) => {
-                                      setCompanions((previous) => ({
-                                        ...previous,
-                                        [item.id]: event.target.value,
-                                      }));
+                                      updateCompanion(item.id, event.target.value);
                                     }}
                                   >
                                     <option value="">
@@ -468,17 +476,14 @@ export function LocalCheckpoints({
                                     value={
                                       companionMode === 'both' && isCompanionId
                                         ? ''
-                                        : (companions[item.id] ?? '')
+                                        : (companionValues[item.id] ?? '')
                                     }
                                     placeholder={tr(
                                       '服务端的 GGUF/TQ/MFQ 表文件或 Engram 文件夹',
                                       'Server-side GGUF/TQ/MFQ table file or Engram folder',
                                     )}
                                     onChange={(event) => {
-                                      setCompanions((previous) => ({
-                                        ...previous,
-                                        [item.id]: event.target.value,
-                                      }));
+                                      updateCompanion(item.id, event.target.value);
                                     }}
                                   />
                                 )}
@@ -595,7 +600,7 @@ export function LocalCheckpoints({
                                         busy ||
                                         !item.loadable ||
                                         (item.gguf_companion_required &&
-                                          !companions[item.id]?.trim())
+                                          !companionValues[item.id]?.trim())
                                       }
                                       title={
                                         !item.loadable
@@ -610,8 +615,10 @@ export function LocalCheckpoints({
                                             : undefined
                                       }
                                       onClick={() =>
-                                        void (companions[item.id]?.trim()
-                                          ? loadArtifact(item.id, [companions[item.id]!.trim()])
+                                        void (companionValues[item.id]?.trim()
+                                          ? loadArtifact(item.id, [
+                                              companionValues[item.id]!.trim(),
+                                            ])
                                           : loadArtifact(item.id))
                                       }
                                       type="button"

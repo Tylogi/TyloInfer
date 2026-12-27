@@ -1,4 +1,4 @@
-import type { JobProgress, RuntimeInstance, RuntimeStatus } from '@shared/types/api';
+import type { JobProgress, RuntimeInstance, RuntimeStatus } from '@contracts/api';
 
 export function resolveRuntimeHero(
   runtime: RuntimeStatus | null | undefined,

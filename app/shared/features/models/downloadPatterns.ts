@@ -1,4 +1,4 @@
-import type { HubModelVariant } from '@shared/types/api';
+import type { HubModelVariant } from '@contracts/api';
 
 const SUPPORT_FILES = [
   '*.json',

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { launchOptions, profileFor } from '../../shared/inference/models/launch.ts';
-import { cacheProfile } from '../../shared/inference/models/cache-profile.ts';
+import { cacheProfile } from '../../contracts/rules/cache-profile.ts';
 
 const model = { id: 'sample', name: 'sample', source: 'local' as const, bytes: 0 };
 const config = {
@@ -21,7 +21,7 @@ const config = {
   mtp_num_hidden_layers: 2,
 };
 
-test('native model metadata and directory config yield the same KV profile without Python', async (t) => {
+await test('native model metadata and directory config yield the same KV profile without Python', async (t) => {
   const path = await mkdtemp(join(tmpdir(), 'tylo-profile-'));
   t.after(() => rm(path, { recursive: true, force: true }));
   await writeFile(join(path, 'config.json'), JSON.stringify({ text_config: config }));
@@ -39,7 +39,7 @@ test('native model metadata and directory config yield the same KV profile witho
   await assert.rejects(profileFor({ ...model, path }, {}), { status: 422 });
 });
 
-test('QSA index allocation differs between Metal and CUDA', () => {
+await test('QSA index allocation differs between Metal and CUDA', () => {
   const qsa = {
     ...config,
     model_type: 'qwen4_moe',
@@ -78,7 +78,7 @@ test('QSA index allocation differs between Metal and CUDA', () => {
   assert.equal(cuda.components[0]?.max_read_rows_per_token, 128);
 });
 
-test('loop attention budgets accept the native layer list and the legacy recurrent pattern', () => {
+await test('loop attention budgets accept the native layer list and the legacy recurrent pattern', () => {
   const loop = { ...config, model_type: 'sensenova_loop' };
   const layers = {
     ...loop,
@@ -95,7 +95,7 @@ test('loop attention budgets accept the native layer list and the legacy recurre
   assert.equal(cacheProfile({ ...loop, layer_types: ['full_attention'] }, [], true), null);
 });
 
-test('compressed attention and invalid geometries', () => {
+await test('compressed attention and invalid geometries', () => {
   const deepseek = {
     ...config,
     model_type: 'deepseek_v4',
@@ -124,7 +124,7 @@ test('compressed attention and invalid geometries', () => {
     assert.equal(cacheProfile(invalid, [], false), null);
 });
 
-test('Metal and CUDA use a bundled tokenizer only when present in a safetensors directory', async (t) => {
+await test('Metal and CUDA use a bundled tokenizer only when present in a safetensors directory', async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tylo-resources-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'lib'));
@@ -146,7 +146,7 @@ test('Metal and CUDA use a bundled tokenizer only when present in a safetensors 
   ]);
 });
 
-test('GGUF files and parts leave tokenizer selection to the engine', async () => {
+await test('GGUF files and parts leave tokenizer selection to the engine', async () => {
   for (const path of ['sample.gguf', 'sample-00001-of-00002.gguf', 'sample.gguf.part-1-of-2']) {
     const gguf = { ...model, path, format: 'gguf' as const };
     assert.deepEqual((await launchOptions(gguf, 'tyloi-cuda')).arguments, [], path);
@@ -154,7 +154,7 @@ test('GGUF files and parts leave tokenizer selection to the engine', async () =>
   }
 });
 
-test('cache sizing uses the numerical profile', async () => {
+await test('cache sizing uses the numerical profile', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-profile-'));
   try {
     await writeFile(
@@ -208,7 +208,7 @@ test('cache sizing uses the numerical profile', async () => {
   }
 });
 
-test('decision profiles reuse the layer streaming estimate for buffers, tables and readout', async () => {
+await test('decision profiles reuse the layer streaming estimate for buffers, tables and readout', async () => {
   const record = {
     id: 'decision',
     name: 'decision',

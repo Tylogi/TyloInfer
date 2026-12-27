@@ -22,5 +22,9 @@ export function AudioClip({ audioId }: AudioClipProps) {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [audioId]);
-  return url ? <audio className="message-audio" controls preload="metadata" src={url} /> : null;
+  return url ? (
+    <audio className="message-audio" controls preload="metadata" src={url}>
+      <track kind="captions" src="data:text/vtt,WEBVTT" srcLang="en" label="Captions" />
+    </audio>
+  ) : null;
 }

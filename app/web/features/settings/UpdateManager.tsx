@@ -68,7 +68,9 @@ export function useStudioUpdates(onError: (message: string) => void) {
   const operation = useRef(false);
   const attempted = useRef(new Set<string>());
   const automaticCheck = useRef(true);
-  automaticCheck.current = status?.automatic_check ?? true;
+  useEffect(() => {
+    automaticCheck.current = status?.automatic_check ?? true;
+  }, [status?.automatic_check]);
   const loadStatus = useCallback(
     (force: boolean) => (isStudio() ? studioUpdateStatus(force) : browserUpdateStatus(force)),
     [],
@@ -162,28 +164,31 @@ export function useStudioUpdates(onError: (message: string) => void) {
     }
   }
 
-  async function download(tag: string) {
-    if (operation.current) return;
-    operation.current = true;
-    setBusy(`download:${tag}`);
-    const poll = window.setInterval(() => {
-      void studioUpdateProgress()
-        .then(setProgress)
-        .catch(() => undefined);
-    }, 400);
-    try {
-      setProgress(await studioUpdateProgress());
-      await downloadStudioVersion(tag);
-      setStatus(await studioUpdateStatus(false));
-    } catch (cause) {
-      onError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      window.clearInterval(poll);
-      setProgress(null);
-      setBusy(null);
-      operation.current = false;
-    }
-  }
+  const download = useCallback(
+    async (tag: string) => {
+      if (operation.current) return;
+      operation.current = true;
+      setBusy(`download:${tag}`);
+      const poll = window.setInterval(() => {
+        void studioUpdateProgress()
+          .then(setProgress)
+          .catch(() => undefined);
+      }, 400);
+      try {
+        setProgress(await studioUpdateProgress());
+        await downloadStudioVersion(tag);
+        setStatus(await studioUpdateStatus(false));
+      } catch (cause) {
+        onError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        window.clearInterval(poll);
+        setProgress(null);
+        setBusy(null);
+        operation.current = false;
+      }
+    },
+    [onError],
+  );
 
   async function install(version: string, tr: Translate) {
     if (operation.current) return;
@@ -244,7 +249,7 @@ export function useStudioUpdates(onError: (message: string) => void) {
       return;
     attempted.current.add(latest.tag);
     void download(latest.tag);
-  }, [status, busy]);
+  }, [status, busy, download]);
 
   return {
     busy,
@@ -265,12 +270,12 @@ const unavailableStudioUpdates: StudioUpdates = {
   busy: null,
   progress: null,
   status: null,
-  download: async () => undefined,
-  install: async () => undefined,
-  refresh: async () => undefined,
-  remove: async () => undefined,
-  setAutomatic: async () => undefined,
-  setAutomaticDownload: async () => undefined,
+  download: () => Promise.resolve(),
+  install: () => Promise.resolve(),
+  refresh: () => Promise.resolve(),
+  remove: () => Promise.resolve(),
+  setAutomatic: () => Promise.resolve(),
+  setAutomaticDownload: () => Promise.resolve(),
 };
 
 const StudioUpdatesContext = createContext<StudioUpdates>(unavailableStudioUpdates);
@@ -293,6 +298,7 @@ interface ReleaseNotesProps {
 }
 
 function ReleaseNotes({ notes, tr }: ReleaseNotesProps) {
+  const root = useRef<HTMLDivElement>(null);
   const html = useMemo(
     () =>
       DOMPurify.sanitize(marked.parse(notes, { async: false }), {
@@ -301,17 +307,28 @@ function ReleaseNotes({ notes, tr }: ReleaseNotesProps) {
       }),
     [notes],
   );
+  useEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    const openLink = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const link = target.closest('a');
+      if (!link) return;
+      event.preventDefault();
+      void openStudioExternal(link.href).catch((cause) => toast.error(String(cause)));
+    };
+    element.addEventListener('click', openLink);
+    return () => {
+      element.removeEventListener('click', openLink);
+    };
+  }, []);
   return notes.trim() ? (
     <div
+      ref={root}
       className="release-notes"
       // eslint-disable-next-line react-dom/no-dangerously-set-innerhtml -- DOMPurify sanitizes the rendered Markdown above.
       dangerouslySetInnerHTML={{ __html: html }}
-      onClick={(event) => {
-        const link = (event.target as HTMLElement).closest('a');
-        if (!link) return;
-        event.preventDefault();
-        void openStudioExternal(link.href).catch((cause) => toast.error(String(cause)));
-      }}
     />
   ) : (
     <p className="version-note">

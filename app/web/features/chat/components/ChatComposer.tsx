@@ -1,6 +1,6 @@
 import { useRef, type FormEvent, type ReactNode } from 'react';
 import { Icon } from '@shared/ui/display';
-import { formatNumber } from '@shared/formatters';
+import { formatNumber } from '@contracts/format/numbers';
 import { VideoWithFirstFrame } from '../MessageMedia';
 import { useChatAttachmentActions, useChatAttachmentList } from '../ChatAttachmentsProvider';
 import { isGenerationBusy, type GenerationPhase } from '../state/generationController';

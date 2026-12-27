@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cacheProfile } from '../../shared/inference/models/cache-profile.ts';
-import { KvBudget } from '../../shared/inference/models/kv-budget.ts';
+import { cacheProfile } from '../../contracts/rules/cache-profile.ts';
+import { KvBudget } from '../../contracts/rules/kv.ts';
 import { LoadPlanner } from '../../shared/inference/models/load-plan.ts';
-import type { CacheProfile } from '../../shared/inference/models/types.ts';
+import type { CacheProfile } from '../../contracts/api/native.ts';
 import type { Hardware } from '../../shared/inference/hardware.ts';
 
 const profile: CacheProfile = {
@@ -46,7 +46,7 @@ const hardware: Hardware = {
 const [gpu] = hardware.devices;
 assert.ok(gpu);
 
-test('an expired device sample cannot determine the next model size', () => {
+void test('an expired device sample cannot determine the next model size', () => {
   const planner = new LoadPlanner(inspection, profile, { ...hardware, stale: true }, true, null);
   assert.throws(() => planner.plan({ automaticContext: true }), {
     status: 503,
@@ -75,7 +75,7 @@ const qsaInspection = {
   },
 };
 
-test('streamed layer plans budget reusable buffers while keeping resident loads unchanged', () => {
+void test('streamed layer plans budget reusable buffers while keeping resident loads unchanged', () => {
   const GiB = 2 ** 30;
   const model = {
     ...inspection,
@@ -128,7 +128,7 @@ test('streamed layer plans budget reusable buffers while keeping resident loads 
   );
 });
 
-test('automatic CUDA context fits the RAM tier and the global GPU share independently', () => {
+void test('automatic CUDA context fits the RAM tier and the global GPU share independently', () => {
   const device = { ...hardware, host: { totalBytes: 1000, availableBytes: 1000 } };
   const planner = new LoadPlanner(inspection, profile, device, true);
   const plan = planner.plan({
@@ -153,7 +153,7 @@ test('automatic CUDA context fits the RAM tier and the global GPU share independ
   );
 });
 
-test('QSA automatic context uses exact SSD images, block tails and volume headroom', () => {
+void test('QSA automatic context uses exact SSD images, block tails and volume headroom', () => {
   const settings = {
     automaticContext: true,
     qsaMode: 'affine8' as const,
@@ -179,7 +179,7 @@ test('QSA automatic context uses exact SSD images, block tails and volume headro
   );
 });
 
-test('QSA automatic context checks host working memory and unified GPU plus RAM residency', () => {
+void test('QSA automatic context checks host working memory and unified GPU plus RAM residency', () => {
   const settings = { automaticContext: true, qsaMode: 'tq4' as const, reservePercent: 0 };
   const tier = new KvBudget(qsaInspection, profile).qsa(8192, settings, 'tq4');
   const device = {
@@ -210,7 +210,7 @@ test('QSA automatic context checks host working memory and unified GPU plus RAM 
   );
 });
 
-test('QSA estimates leave automatic runtime limits open and retain explicit limits', () => {
+void test('QSA estimates leave automatic runtime limits open and retain explicit limits', () => {
   const planner = new LoadPlanner(qsaInspection, profile, hardware, true);
   const settings = { contextSize: 8192, qsaMode: 'affine8' as const, maxConcurrentRequests: 4 };
   const automatic = planner.plan(settings);
@@ -232,7 +232,7 @@ test('QSA estimates leave automatic runtime limits open and retain explicit limi
   );
 });
 
-test('legacy SSD distinguishes preallocated RAM from RAM that may release all cold blocks', () => {
+void test('legacy SSD distinguishes preallocated RAM from RAM that may release all cold blocks', () => {
   const settings = {
     contextSize: 10000,
     kvPlacement: 'auto_ssd' as const,
@@ -255,7 +255,7 @@ test('legacy SSD distinguishes preallocated RAM from RAM that may release all co
   assert.equal(dynamicRam.reason, 'kv_ssd_insufficient');
 });
 
-test('the native RAM limit uses available host memory when a requested SSD cap exceeds it', () => {
+void test('the native RAM limit uses available host memory when a requested SSD cap exceeds it', () => {
   const limited = { ...hardware, host: { totalBytes: 2000, availableBytes: 2000 } };
   const plan = new LoadPlanner(inspection, profile, limited, true, 17000).plan({
     contextSize: 10000,
@@ -270,7 +270,7 @@ test('the native RAM limit uses available host memory when a requested SSD cap e
   assert.equal(plan.ssdCapacityBytes, 7000);
 });
 
-test('legacy automatic context finds the later feasible region of the nonmonotone GPU curve', () => {
+void test('legacy automatic context finds the later feasible region of the nonmonotone GPU curve', () => {
   const large = { ...profile, max_context: 300000 };
   const memory = {
     ...hardware,
@@ -293,7 +293,7 @@ test('legacy automatic context finds the later feasible region of the nonmonoton
   );
 });
 
-test('curved-budget interval pruning allows cold RAM to spill to SSD', () => {
+void test('curved-budget interval pruning allows cold RAM to spill to SSD', () => {
   const large = { ...profile, max_context: 300000 };
   const memory = {
     ...hardware,
@@ -308,7 +308,7 @@ test('curved-budget interval pruning allows cold RAM to spill to SSD', () => {
   assert.equal(plan.ssdCapacityBytes, plan.ramRequiredBytes);
 });
 
-test('safe CUDA budgets all contexts without duplicating weights or streamed tables', () => {
+void test('safe CUDA budgets all contexts without duplicating weights or streamed tables', () => {
   const planner = new LoadPlanner(
     {
       ...inspection,
@@ -334,7 +334,7 @@ test('safe CUDA budgets all contexts without duplicating weights or streamed tab
   assert.equal(planner.plan({ kvAllocation: 'streaming', maxConcurrentRequests: 4 }).kvBytes, 1000);
 });
 
-test('automatic context only selects TurboQuant for GQA, leaving QSA precision to the QSA cache', () => {
+void test('automatic context only selects TurboQuant for GQA, leaving QSA precision to the QSA cache', () => {
   const component = {
     ...rawKv,
     group: 'GQA',
@@ -391,7 +391,7 @@ test('automatic context only selects TurboQuant for GQA, leaving QSA precision t
   assert.equal(noLayout.plan({ automaticContext: true }).settings.qsaMode, undefined);
 });
 
-test('packed latent KV keeps device state out of host spill and aligns partial GPU blocks', () => {
+void test('packed latent KV keeps device state out of host spill and aligns partial GPU blocks', () => {
   const config = {
     model_type: 'hy_v4_flash',
     max_position_embeddings: 4096,
@@ -456,7 +456,7 @@ test('packed latent KV keeps device state out of host spill and aligns partial G
   assert.equal(larger.ramRequiredBytes, 2 * 4096 * stream(6));
 });
 
-test('MoE counts GPU experts once and streams only checkpoint-backed overflow', () => {
+void test('MoE counts GPU experts once and streams only checkpoint-backed overflow', () => {
   const GiB = 2 ** 30;
   const memory = {
     ...hardware,
@@ -495,7 +495,7 @@ test('MoE counts GPU experts once and streams only checkpoint-backed overflow', 
   assert.equal(resident.plan(settings).usable, true);
 });
 
-test('discrete MoE plans reserve offloaded experts before fitting KV and prefix cache into RAM', () => {
+void test('discrete MoE plans reserve offloaded experts before fitting KV and prefix cache into RAM', () => {
   const GiB = 2 ** 30;
   const model = {
     ...inspection,
@@ -555,7 +555,7 @@ test('discrete MoE plans reserve offloaded experts before fitting KV and prefix 
   assert.equal(shared.plan({ ...settings, automaticContext: true }).contextSize, 6144);
 });
 
-test('explicit CUDA workspace reserves are respected without changing planner defaults', () => {
+void test('explicit CUDA workspace reserves are respected without changing planner defaults', () => {
   const small = { ...hardware, devices: [{ ...gpu, availableBytes: 512 * 1024 ** 2 }] };
   const plan = (reserve?: string) =>
     new LoadPlanner(inspection, profile, small, true, null, {
@@ -568,7 +568,7 @@ test('explicit CUDA workspace reserves are respected without changing planner de
     assert.throws(() => plan(invalid), { code: 'invalid_configuration' });
 });
 
-test('native workspace floors follow the KV allocator and explicit worker settings', () => {
+void test('native workspace floors follow the KV allocator and explicit worker settings', () => {
   const GiB = 2 ** 30;
   const machine = {
     ...hardware,

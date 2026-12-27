@@ -1,4 +1,4 @@
-import type { RuntimeMetricSnapshot, RuntimeRequestMetrics } from '@shared/types/api';
+import type { RuntimeMetricSnapshot, RuntimeRequestMetrics } from '@contracts/api';
 
 export interface RequestLogRecord {
   key: string;

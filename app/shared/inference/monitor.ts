@@ -13,12 +13,8 @@ function cpuTime() {
   );
 }
 
-export interface ResourceSample {
-  sampledAt: number;
-  intervalMs: number;
-  cpuPercent: number | null;
-  gpuPercent: Record<string, number>;
-}
+import type { ResourceSample } from '../../contracts/api/native.ts';
+export type { ResourceSample } from '../../contracts/api/native.ts';
 
 export class ResourceMonitor {
   private previous = cpuTime();

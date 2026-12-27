@@ -1,9 +1,10 @@
 import { useSharedDisplay } from '../../presentation';
 import { useId, useState } from 'react';
 import { CaretRightIcon } from '@phosphor-icons/react';
-import { formatNumber } from '@shared/formatters';
-import type { ModelCacheProfile, RuntimeInstance } from '@shared/types/api';
-import { streamingCacheEstimate } from '@shared/features/models/cacheData';
+import { formatNumber } from '@contracts/format/numbers';
+import type { ModelCacheProfile, RuntimeInstance } from '@contracts/api';
+import { MIN_MANUAL_CONTEXT } from '@contracts/rules/load-context';
+import { streamingCacheEstimate } from '@contracts/rules/memory';
 
 interface Props {
   model: RuntimeInstance;
@@ -179,7 +180,9 @@ export function QsaKvOffloadPanel({
               aria-label={tr('最大上下文', 'Maximum context')}
             >
               <strong>
-                {Number.isSafeInteger(context) && context >= 512 ? formatNumber(context) : '—'}
+                {Number.isSafeInteger(context) && context >= MIN_MANUAL_CONTEXT
+                  ? formatNumber(context)
+                  : '—'}
               </strong>
               <span>tokens</span>
             </div>

@@ -5,8 +5,8 @@ import type {
   ModelAnalysisExpert,
   ModelAnalysisGraph,
   ModelAnalysisTensor,
-} from '../../inference/models/types';
-import { formatBytes, formatNumber } from '../../formatters';
+} from '@contracts/api/native';
+import { formatBytes, formatNumber } from '@contracts/format/numbers';
 import { averagePrecision, expertPrecision, layerPrecision, precisionColor } from './analysis-data';
 const bpw = (value: number | null | undefined) =>
   value == null || !Number.isFinite(value) ? '—' : `${value.toFixed(3)} bpw`;
@@ -88,7 +88,6 @@ function ExpertMap({ experts, projection, title, tr }: ExpertMapProps) {
   const [cell, setCell] = useState({ row: 0, column: 0 });
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
-    setCell({ row: 0, column: 0 });
     const context = canvas.current?.getContext('2d');
     if (!context || !canvas.current) return;
     context.clearRect(0, 0, canvas.current.width, canvas.current.height);
@@ -105,7 +104,9 @@ function ExpertMap({ experts, projection, title, tr }: ExpertMapProps) {
     }
   }, [points, layers, columns, cellWidth, cellHeight]);
   if (!points.size) return null;
-  const selected = points.get(`${layers[cell.row]}:${columns[cell.column]}`),
+  const row = Math.min(cell.row, Math.max(0, layers.length - 1));
+  const column = Math.min(cell.column, Math.max(0, columns.length - 1));
+  const selected = points.get(`${layers[row]}:${columns[column]}`),
     average = averagePrecision([...points.values()]);
   return (
     <section className="precision-chart expert-heatmap">
@@ -196,7 +197,7 @@ function ExpertMap({ experts, projection, title, tr }: ExpertMapProps) {
       </div>
       <div className="chart-readout" aria-live="polite">
         <strong>
-          L{layers[cell.row]} · E{columns[cell.column]}
+          L{layers[row]} · E{columns[column]}
         </strong>
         <span>{bpw(selected?.bitsPerWeight)}</span>
         {selected && (
@@ -351,6 +352,7 @@ export function ModelAnalysisView({ analysis, tr }: ModelAnalysisViewProps) {
               className="analysis-tabs"
             >
               <button
+                type="button"
                 role="tab"
                 aria-selected={tab === 'experts'}
                 onClick={() => {
@@ -360,6 +362,7 @@ export function ModelAnalysisView({ analysis, tr }: ModelAnalysisViewProps) {
                 {tr('专家', 'Experts')}
               </button>
               <button
+                type="button"
                 role="tab"
                 aria-selected={tab === 'layers'}
                 onClick={() => {
@@ -500,6 +503,7 @@ export function ModelAnalysisView({ analysis, tr }: ModelAnalysisViewProps) {
             </div>
             <div className="analysis-pagination">
               <button
+                type="button"
                 disabled={!offset}
                 onClick={() => {
                   setOffset((value) => Math.max(0, value - 100));
@@ -512,6 +516,7 @@ export function ModelAnalysisView({ analysis, tr }: ModelAnalysisViewProps) {
                 {matching.length}
               </span>
               <button
+                type="button"
                 disabled={offset + 100 >= matching.length}
                 onClick={() => {
                   setOffset((value) => value + 100);

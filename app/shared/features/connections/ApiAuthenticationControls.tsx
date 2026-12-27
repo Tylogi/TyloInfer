@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { SettingRow } from '@shared/ui/display';
-import { errorMessage } from '@shared/formatters';
+import { errorMessage } from '@contracts/format/numbers';
 import type { Translate } from '@shared/presentation';
 
 interface Props {
@@ -23,9 +23,11 @@ export function ApiAuthenticationControls({ policy, disabled, configure, tr }: P
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const pending = useRef(false);
-  useLayoutEffect(() => {
+  const [saved, setSaved] = useState(policy?.enabled);
+  if (saved !== policy?.enabled) {
+    setSaved(policy?.enabled);
     setSelection(undefined);
-  }, [policy?.enabled]);
+  }
   const blocked = disabled || !policy || policy.environment || saving;
   const changed = enabled !== policy?.enabled || (enabled && key !== '' && key !== issued);
 

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { Dispatch, SetStateAction } from 'react';
-import type { Message, ResponseResource, Session } from '@shared/types/api';
+import type { Message, ResponseResource, Session } from '@contracts/api';
 
 type Responses = Record<string, ResponseResource>;
 

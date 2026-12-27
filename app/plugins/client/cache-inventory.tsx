@@ -1,16 +1,17 @@
 import type { PageProps } from './client';
-import type { PrefixCacheInventory, PrefixCacheText } from '@shared/types/runtime';
-import { useEffect, useRef, useState } from 'react';
+import type { PrefixCacheInventory, PrefixCacheText } from '@contracts/api/runtime-settings';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   defaultCacheFilters,
   PrefixCacheInventoryView,
 } from '@shared/features/runtime/PrefixCacheInventoryView';
-import { prefixInventory, readPrefixPages } from '@shared/views/cacheViews';
+import { readPrefixPages } from '@shared/readPrefixPages';
+import { prefixInventory } from '@contracts/format/cache';
 import { ConfirmationDialog } from './shared-primitives';
 
 export function CacheBrowser({ api, models, write, tr, refreshKey }: PageProps) {
-  const localModels = models.filter((item) => item.source === 'local');
-  const identity = localModels.map((item) => `${item.id}:${item.state}`).join(',');
+  const localModels = useMemo(() => models.filter((item) => item.source === 'local'), [models]);
+  const identity = JSON.stringify(localModels.map((item) => `${item.id}:${item.state}`).sort());
   const owners = useRef(new Map<string, string>());
   const [filters, setFilters] = useState(defaultCacheFilters);
   const [selected, setSelected] = useState<string | null>(null);
@@ -30,8 +31,13 @@ export function CacheBrowser({ api, models, write, tr, refreshKey }: PageProps) 
   >(null);
   const [revision, setRevision] = useState(0);
   const key = JSON.stringify(filters);
+  const latest = useRef({ localModels, filters });
+  useLayoutEffect(() => {
+    latest.current = { localModels, filters };
+  }, [localModels, filters]);
   useEffect(() => {
     const controller = new AbortController();
+    const { localModels, filters } = latest.current;
     async function list(namespace: string | undefined, filter: typeof defaultCacheFilters) {
       const pages = await readPrefixPages(
         localModels,

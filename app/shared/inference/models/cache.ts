@@ -4,7 +4,7 @@ import { join, toNamespacedPath } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { ServerError } from '../errors.ts';
-import type { CacheEntry, CacheInventory, CacheQuery } from './types.ts';
+import type { CacheEntry, CacheInventory, CacheQuery } from '../../../contracts/api/native.ts';
 
 const hash = /^[a-f0-9]{64}$/;
 const zero = '0'.repeat(64);
@@ -267,7 +267,7 @@ export class ModelCache {
     const groups = new Map<string, Map<string, Block>>();
     for (const block of blocks) {
       let group = groups.get(block.namespace);
-      if (!group) groups.set(block.namespace, (group = new Map()));
+      if (!group) groups.set(block.namespace, (group = new Map<string, Block>()));
       group.set(block.id, block);
     }
     const namespaces = [...groups.keys()];

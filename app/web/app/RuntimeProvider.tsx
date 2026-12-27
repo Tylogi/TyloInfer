@@ -33,7 +33,7 @@ import type {
   RuntimeCapabilities,
   RealtimeCapabilities,
   VoiceOutputComponentStatus,
-} from '@shared/types/api';
+} from '@contracts/api';
 import {
   studioStatus,
   studioCredential,
@@ -42,7 +42,7 @@ import {
   type StudioStatus,
 } from '../studio';
 import { isRuntimeReady, runtimeSelectionNames } from '@shared/features/runtime/modelSelection';
-import { errorMessage } from '@shared/formatters';
+import { errorMessage } from '@contracts/format/numbers';
 import { useJobStore } from '../stores/jobStore';
 
 interface RuntimeContextValue {
@@ -95,7 +95,7 @@ export function RuntimeProvider({ children }: ChildrenProps) {
   const [authenticationRequired, setAuthenticationRequired] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  const [jobStreamErrors, setJobStreamErrors] = useState<Record<string, string>>({});
+  const [streamErrors, setJobStreamErrors] = useState<Record<string, string>>({});
   const [connectionRevision, setConnectionRevision] = useState(0);
   const [reloadingInstances, setReloadingInstances] = useState<Record<string, number>>({});
   const reloads = useRef(new Set<string>());
@@ -103,14 +103,24 @@ export function RuntimeProvider({ children }: ChildrenProps) {
   const requestVersion = useRef(0);
   const jobRequestVersion = useRef(0);
   const initializationVersion = useRef(0);
+  const connectionRevisionRef = useRef(connectionRevision);
+  useEffect(() => {
+    connectionRevisionRef.current = connectionRevision;
+  }, [connectionRevision]);
   const selectedRef = useRef(selectedModel);
-  selectedRef.current = selectedModel;
   const transientRuntime = useRef(false);
-  transientRuntime.current = Boolean(
-    runtime?.reloading ||
-    runtime?.runtime_state === 'loading' ||
-    instances.some((instance) => instance.state === 'loading' || instance.state === 'unloading'),
-  );
+  const invalidateRequests = useCallback(() => {
+    ++requestVersion.current;
+    ++initializationVersion.current;
+  }, []);
+  useEffect(() => {
+    selectedRef.current = selectedModel;
+    transientRuntime.current = Boolean(
+      runtime?.reloading ||
+      runtime?.runtime_state === 'loading' ||
+      instances.some((instance) => instance.state === 'loading' || instance.state === 'unloading'),
+    );
+  }, [instances, runtime, selectedModel]);
 
   const requireAuthentication = useCallback(() => {
     ++requestVersion.current;
@@ -252,10 +262,62 @@ export function RuntimeProvider({ children }: ChildrenProps) {
     [],
   );
 
-  const reloadService = useCallback(async () => {
+  const initialize = useCallback(() => {
     const version = ++initializationVersion.current;
     ++requestVersion.current;
     ++jobRequestVersion.current;
+    return studioStatus()
+      .then(async (status) => {
+        if (!mounted.current || version !== initializationVersion.current) return false;
+        setStudio(status);
+        if (
+          status?.connection === 'incompatible' ||
+          status?.connection === 'confirmation_required'
+        ) {
+          setConnectionError(status.connection_error ?? null);
+          setLoading(false);
+          return false;
+        }
+        if (status?.config.mode === 'local' && !status.reachable) {
+          await startLocalStudio();
+          status = await studioStatus();
+        }
+        if (status && !status.reachable)
+          throw new Error(
+            status.connection_error || 'The server is not ready. Refresh and try again.',
+          );
+        const token = status ? await studioCredential().catch(() => '') : getApiToken();
+        if (!mounted.current || version !== initializationVersion.current) return false;
+        setApiBaseUrl(status?.service_url ?? browserServiceUrl());
+        setApiServerInstance(status?.server?.server ?? '');
+        setApiToken(token);
+        setStudio(status);
+        setSelectedModel('');
+        selectedRef.current = '';
+        useJobStore.getState().setJobs([]);
+        setInstances([]);
+        setModels([]);
+        setRuntime(null);
+        setCapabilities(null);
+        setRealtime(null);
+        setVoiceComponent(null);
+        setConnectionRevision((current) => current + 1);
+        const refreshed = await refreshRuntime();
+        if (mounted.current && version === initializationVersion.current && refreshed)
+          setReady(true);
+        return refreshed && mounted.current && version === initializationVersion.current;
+      })
+      .catch((cause: unknown) => {
+        if (mounted.current && version === initializationVersion.current) {
+          if (cause instanceof ApiError && cause.status === 401) requireAuthentication();
+          else setConnectionError(errorMessage(cause));
+          setLoading(false);
+        }
+        return false;
+      });
+  }, [refreshRuntime, requireAuthentication]);
+
+  const reloadService = useCallback(() => {
     setReady(false);
     setLoading(true);
     setConnectionError(null);
@@ -264,51 +326,8 @@ export function RuntimeProvider({ children }: ChildrenProps) {
     reloads.current.clear();
     setReloadingInstances({});
     useJobStore.getState().clearJobStreams();
-    try {
-      let status = await studioStatus();
-      if (!mounted.current || version !== initializationVersion.current) return false;
-      setStudio(status);
-      if (status?.connection === 'incompatible' || status?.connection === 'confirmation_required') {
-        setConnectionError(status.connection_error ?? null);
-        setLoading(false);
-        return false;
-      }
-      if (status?.config.mode === 'local' && !status.reachable) {
-        await startLocalStudio();
-        status = await studioStatus();
-      }
-      if (status && !status.reachable)
-        throw new Error(
-          status.connection_error || 'The server is not ready. Refresh and try again.',
-        );
-      const token = status ? await studioCredential().catch(() => '') : getApiToken();
-      if (!mounted.current || version !== initializationVersion.current) return false;
-      setApiBaseUrl(status?.service_url ?? browserServiceUrl());
-      setApiServerInstance(status?.server?.server ?? '');
-      setApiToken(token);
-      setStudio(status);
-      setSelectedModel('');
-      selectedRef.current = '';
-      useJobStore.getState().setJobs([]);
-      setInstances([]);
-      setModels([]);
-      setRuntime(null);
-      setCapabilities(null);
-      setRealtime(null);
-      setVoiceComponent(null);
-      setConnectionRevision((current) => current + 1);
-      const refreshed = await refreshRuntime();
-      if (mounted.current && version === initializationVersion.current && refreshed) setReady(true);
-      return refreshed && mounted.current && version === initializationVersion.current;
-    } catch (cause) {
-      if (mounted.current && version === initializationVersion.current) {
-        if (cause instanceof ApiError && cause.status === 401) requireAuthentication();
-        else setConnectionError(errorMessage(cause));
-        setLoading(false);
-      }
-      return false;
-    }
-  }, [refreshRuntime, requireAuthentication]);
+    return initialize();
+  }, [initialize]);
 
   const connectExistingServer = useCallback(async () => {
     if (!studio?.server) return false;
@@ -333,13 +352,12 @@ export function RuntimeProvider({ children }: ChildrenProps) {
 
   useEffect(() => {
     mounted.current = true;
-    void reloadService();
+    void initialize();
     return () => {
       mounted.current = false;
-      ++requestVersion.current;
-      ++initializationVersion.current;
+      invalidateRequests();
     };
-  }, [reloadService]);
+  }, [initialize, invalidateRequests]);
 
   useEffect(() => {
     if (ready && selectedModel) void refreshRuntime();
@@ -368,12 +386,11 @@ export function RuntimeProvider({ children }: ChildrenProps) {
   useEffect(() => {
     if (!ready) return;
     retryJobStreams();
-    const active = new Set(activeJobIds ? activeJobIds.split(',') : []);
-    setJobStreamErrors((current) => {
-      if (Object.keys(current).every((id) => active.has(id))) return current;
-      return Object.fromEntries(Object.entries(current).filter(([id]) => active.has(id)));
-    });
   }, [ready, activeJobIds, connectionRevision, retryJobStreams]);
+  const jobStreamErrors = useMemo(() => {
+    const active = new Set(activeJobIds ? activeJobIds.split(',') : []);
+    return Object.fromEntries(Object.entries(streamErrors).filter(([id]) => active.has(id)));
+  }, [streamErrors, activeJobIds]);
   useEffect(() => {
     return () => {
       useJobStore.getState().clearJobStreams();
@@ -430,15 +447,16 @@ export function RuntimeProvider({ children }: ChildrenProps) {
     };
   }, [ready, connectionRevision, refreshRuntime, retryJobStreams]);
 
-  const addJob = useMemo(() => {
-    const version = initializationVersion.current;
-    return (job: JobResource) => {
-      if (mounted.current && version === initializationVersion.current) {
+  const addJob = useCallback(
+    (job: JobResource) => {
+      const revision = connectionRevision;
+      if (mounted.current && revision === connectionRevisionRef.current) {
         ++jobRequestVersion.current;
         useJobStore.getState().addJob(job);
       }
-    };
-  }, [connectionRevision]);
+    },
+    [connectionRevision],
+  );
   const value = useMemo(
     () => ({
       runtime,

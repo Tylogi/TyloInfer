@@ -1,6 +1,6 @@
-import { memoryPolicyView, memoryPolicyPatch } from '@shared/views/policyViews';
-import type { RuntimeMemoryPolicy } from '@shared/types/runtime';
-import type { RuntimePolicy } from '../../../shared/inference/models/policy';
+import { memoryPolicyView, memoryPolicyPatch } from '@contracts/format/policy';
+import type { RuntimeMemoryPolicy } from '@contracts/api/runtime-settings';
+import type { RuntimePolicy } from '@contracts/api/native';
 import { request } from './client';
 import { cached, hardware, nativeModels, nativeStatus, invalidateNativeState } from './nativeState';
 import { startOperation } from './operations';
@@ -23,8 +23,8 @@ export async function memoryPolicy(): Promise<RuntimeMemoryPolicy> {
   );
   return memoryPolicyView(policy, h, current);
 }
-export async function configureMemoryPolicy(value: Partial<RuntimeMemoryPolicy>) {
+export function configureMemoryPolicy(value: Partial<RuntimeMemoryPolicy>) {
   const next = memoryPolicyPatch(value);
   const job = startOperation('runtime.memory.configure', value, () => configureServerPolicy(next));
-  return { operation_id: job.id };
+  return Promise.resolve({ operation_id: job.id });
 }

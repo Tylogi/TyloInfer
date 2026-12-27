@@ -1,20 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { GenerationController, type GenerationCallbacks } from '../state/generationController';
 
 export function useChatGeneration(callbacks: GenerationCallbacks) {
-  const callbacksRef = useRef(callbacks);
-  callbacksRef.current = callbacks;
-  const [controller] = useState(
-    () =>
-      new GenerationController({
-        onSynchronized: (value) => {
-          callbacksRef.current.onSynchronized(value);
-        },
-        onSessionState: (sessionId, state, revision) => {
-          callbacksRef.current.onSessionState(sessionId, state, revision);
-        },
-      }),
-  );
+  const [controller] = useState(() => new GenerationController(callbacks));
+  useEffect(() => {
+    controller.setCallbacks(callbacks);
+  }, [callbacks, controller]);
   const phase = useSyncExternalStore(controller.subscribe, controller.getPhase);
   useEffect(
     () => () => {
@@ -22,5 +13,5 @@ export function useChatGeneration(callbacks: GenerationCallbacks) {
     },
     [controller],
   );
-  return { controller, phase };
+  return useMemo(() => ({ controller, phase }), [controller, phase]);
 }

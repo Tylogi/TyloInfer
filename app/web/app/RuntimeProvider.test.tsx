@@ -1,11 +1,12 @@
 import { itemAt } from '../../shared/tests/itemAt.ts';
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runtimeApi } from '../shared/api/resources/runtime';
 import { jobsApi } from '../shared/api/resources/jobs';
 import { ApiError, setApiToken } from '../shared/api/client';
-import type { JobEventResource, JobResource, RuntimeInstance } from '@shared/types/api';
+import type { JobEventResource, JobResource, RuntimeInstance } from '@contracts/api';
 import { connectExistingStudio, startLocalStudio, studioCredential, studioStatus } from '../studio';
 import { useJobStore } from '../stores/jobStore';
 import { RuntimeProvider, useRuntime } from './RuntimeProvider';
@@ -24,7 +25,9 @@ vi.mock('../features/settings/SettingsProvider', () => ({
 
 function RuntimeFixture() {
   const runtime = useRuntime();
-  capturedRuntime = runtime;
+  useEffect(() => {
+    capturedRuntime = runtime;
+  }, [runtime]);
   return (
     <>
       <span data-testid="ready">{String(runtime.ready)}</span>
@@ -338,7 +341,7 @@ describe('RuntimeProvider 故障状态', () => {
       undefined,
     );
     expect(screen.getByTestId('reloading')).toHaveTextContent('"instance-a":8192');
-    await act(async () => {
+    act(() => {
       finish({ ...activeJob, id: 'context-reload', kind: 'runtime.context' });
     });
     await waitFor(() => {
@@ -397,7 +400,7 @@ describe('RuntimeProvider 故障状态', () => {
         await capturedRuntime.refreshRuntime();
       });
       expect(useJobStore.getState().jobs).toEqual([]);
-      await act(async () => {
+      act(() => {
         resolve([finished]);
       });
       expect(useJobStore.getState().jobs).toEqual([]);
@@ -517,7 +520,7 @@ describe('RuntimeProvider 故障状态', () => {
     });
     expect(screen.getByTestId('reloading')).toHaveTextContent('{}');
     const calls = vi.mocked(runtimeApi.runtimeInstances).mock.calls.length;
-    await act(async () => {
+    act(() => {
       finish({ ...activeJob, id: 'old-context-reload', kind: 'runtime.context' });
     });
     expect(runtimeApi.runtimeInstances).toHaveBeenCalledTimes(calls);

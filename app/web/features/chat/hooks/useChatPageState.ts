@@ -18,9 +18,11 @@ export function useChatPageState() {
   );
   const scroll = useChatAutoScroll(activeId, true);
 
-  useEffect(() => {
+  const [editSession, setEditSession] = useState(activeId);
+  if (editSession !== activeId) {
+    setEditSession(activeId);
     setEditDraft(null);
-  }, [activeId]);
+  }
   useEffect(() => {
     const viewport = window.matchMedia('(max-width: 680px)');
     const close = () => {
@@ -54,7 +56,7 @@ export function useChatPageState() {
   }
 
   function chooseModelDirectory() {
-    navigate('/models');
+    void navigate('/models');
   }
 
   function selectModel(value: string) {

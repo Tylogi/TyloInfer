@@ -1,26 +1,71 @@
 import type { PageProps } from './client';
-import type { DownloadRequest, Download } from '@shared/types/contracts/downloads';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import type { DownloadRequest, Download } from '@contracts/api/downloads';
+import type { Resources } from '@contracts/rpc/schema';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ModelBrowserView } from '@shared/features/models/ModelBrowserView.tsx';
 import { DownloadQueueView, isActiveDownload } from '@shared/features/models/DownloadQueueView.tsx';
 import { Icon } from '@shared/ui/display.tsx';
-import { formatBytes } from '@shared/formatters.ts';
+import { formatBytes } from '@contracts/format/numbers';
 import { CoreError } from './page-kit.tsx';
 import { ConfirmationDialog } from './shared-primitives.tsx';
 import { SharedPresenters } from './shared-presenters.tsx';
 import { downloadServices } from './download-services';
-import { downloadJob } from '@shared/catalog/downloadPresentation';
+import { downloadJob } from '@contracts/catalog/downloads';
 import { OptimizationPackagesView } from '@shared/features/connections/OptimizationPackagesView';
+
+type DownloadUpdate = Download[] | ((current: Download[]) => Download[]);
+type DownloadLocation = Resources['download_directory']['directory'];
+interface PendingConfirmation {
+  refreshKey: number;
+  request: DownloadRequest;
+  resolve: (value: Download | null) => void;
+}
 
 export function DownloadsContent({ values, api, tr, refreshKey, write, initialTab }: PageProps) {
   const [tab, setTab] = useState(initialTab);
   const [error, setError] = useState('');
-  const [downloads, setDownloads] = useState(values.downloads?.value?.downloads ?? []);
+  const downloadSource = values.downloads?.value?.downloads;
+  const [downloadOverride, setDownloadOverride] = useState<{
+    source: Download[] | undefined;
+    value: Download[];
+  } | null>(null);
+  const downloads =
+    downloadOverride !== null && downloadOverride.source === downloadSource
+      ? downloadOverride.value
+      : (downloadSource ?? []);
+  const setDownloads = useCallback(
+    (update: DownloadUpdate) => {
+      setDownloadOverride((previous) => {
+        const current =
+          previous !== null && previous.source === downloadSource
+            ? previous.value
+            : (downloadSource ?? []);
+        return {
+          source: downloadSource,
+          value: typeof update === 'function' ? update(current) : update,
+        };
+      });
+    },
+    [downloadSource],
+  );
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<DownloadRequest | null>(null);
-  const [location, setLocation] = useState(values.download_directory?.value?.directory ?? null);
+  const [pendingConfirmation, setPendingConfirmation] = useState<PendingConfirmation | null>(null);
+  const currentConfirmation =
+    pendingConfirmation?.refreshKey === refreshKey ? pendingConfirmation : null;
+  const confirmation = currentConfirmation?.request ?? null;
+  const locationSource = values.download_directory?.value?.directory ?? null;
+  const [locationOverride, setLocationOverride] = useState<{
+    source: DownloadLocation | null;
+    value: DownloadLocation | null;
+  } | null>(null);
+  const location =
+    locationOverride !== null && locationOverride.source === locationSource
+      ? locationOverride.value
+      : locationSource;
+  function setLocation(value: DownloadLocation | null) {
+    setLocationOverride({ source: locationSource, value });
+  }
   const [directoryInput, setDirectoryInput] = useState('');
-  const pending = useRef<((value: Download | null) => void) | null>(null);
   const alive = useRef(true);
   const blocked = Boolean(busy || write.busy || write.unknown);
   const { run } = write;
@@ -34,18 +79,18 @@ export function DownloadsContent({ values, api, tr, refreshKey, write, initialTa
     alive.current = true;
     return () => {
       alive.current = false;
-      pending.current?.(null);
     };
   }, []);
   useEffect(() => {
-    if (values.downloads?.value) setDownloads(values.downloads.value.downloads);
-    if (values.download_directory?.value) setLocation(values.download_directory.value.directory);
-  }, [values.downloads?.value, values.download_directory?.value]);
-  useEffect(() => {
-    pending.current?.(null);
-    pending.current = null;
-    setConfirmation(null);
-  }, [refreshKey]);
+    if (pendingConfirmation && pendingConfirmation.refreshKey !== refreshKey)
+      pendingConfirmation.resolve(null);
+  }, [pendingConfirmation, refreshKey]);
+  useEffect(
+    () => () => {
+      pendingConfirmation?.resolve(null);
+    },
+    [pendingConfirmation],
+  );
   const jobs = downloads.map(downloadJob);
   const activeIds = jobs
     .filter(isActiveDownload)
@@ -71,22 +116,24 @@ export function DownloadsContent({ values, api, tr, refreshKey, write, initialTa
       clearInterval(timer);
       controller.abort();
     };
-  }, [api, activeIds]);
+  }, [api, activeIds, setDownloads]);
+  const requestConfirmation = useCallback(
+    (request: DownloadRequest) =>
+      new Promise<Download | null>((resolve) => {
+        setPendingConfirmation((current) => {
+          if (current?.refreshKey === refreshKey) {
+            resolve(null);
+            return current;
+          }
+          current?.resolve(null);
+          return { refreshKey, request, resolve };
+        });
+      }),
+    [refreshKey],
+  );
   const services = useMemo(
-    () =>
-      downloadServices(
-        api,
-        (request) =>
-          new Promise((resolve) => {
-            if (pending.current) {
-              resolve(null);
-              return;
-            }
-            pending.current = resolve;
-            setConfirmation(request);
-          }),
-      ),
-    [api],
+    () => downloadServices(api, requestConfirmation),
+    [api, requestConfirmation],
   );
   async function act(id: string, action: 'retry' | 'cancel' | 'delete') {
     if (blocked) return;
@@ -111,13 +158,13 @@ export function DownloadsContent({ values, api, tr, refreshKey, write, initialTa
     }
   }
   function cancelConfirmation() {
-    pending.current?.(null);
-    pending.current = null;
-    setConfirmation(null);
+    currentConfirmation?.resolve(null);
+    setPendingConfirmation(null);
   }
   async function submit() {
-    const resolve = pending.current;
-    if (!resolve || !confirmation || blocked) return;
+    const pending = currentConfirmation;
+    if (!pending || !confirmation || blocked) return;
+    const resolve = pending.resolve;
     setBusy('create');
     try {
       const download = await run(() => api.download(confirmation));
@@ -130,10 +177,9 @@ export function DownloadsContent({ values, api, tr, refreshKey, write, initialTa
       if (alive.current) setError(cause instanceof Error ? cause.message : String(cause));
       resolve(null);
     } finally {
-      pending.current = null;
+      setPendingConfirmation(null);
       if (alive.current) {
         setBusy(null);
-        setConfirmation(null);
       }
     }
   }

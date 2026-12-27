@@ -1,9 +1,10 @@
-import { prefixInventory, readPrefixPages } from '@shared/views/cacheViews';
+import { readPrefixPages } from '@shared/readPrefixPages';
+import { prefixInventory } from '@contracts/format/cache';
 import type {
   PrefixCacheInventory,
   PrefixCacheFilters,
   PrefixCacheText,
-} from '@shared/types/runtime';
+} from '@contracts/api/runtime-settings';
 import { modelObjects } from './resources/modelObjects';
 import { nativeModels } from './nativeState';
 import { apiConnectionRevision, assertApiConnection } from './client';

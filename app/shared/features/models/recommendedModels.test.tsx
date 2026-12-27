@@ -1,14 +1,10 @@
 import { itemAt } from '../../tests/itemAt.ts';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import {
-  recommendedCatalog,
-  groupRecommendations,
-  recommendationManufacturers,
-  repositoryLabel,
-} from './recommendedModels';
+import { recommendationManufacturers, repositoryLabel } from '@contracts/catalog/recommended';
+import { recommendedCatalog, groupRecommendations } from './recommendedModels';
 import { RecommendedModelsView } from './RecommendedModelsView';
-import type { OfficialModelInfo } from '@shared/types/api';
+import type { OfficialModelInfo } from '@contracts/api';
 
 const tr = (_zh: string, en: string) => en;
 const tq: OfficialModelInfo = {
@@ -72,18 +68,15 @@ it('keeps six models and orders each manufacturer by parameter count', () => {
 
 it('selects a repository without mixing files or provider mirrors from another publisher', () => {
   const models = recommendedCatalog([tq]);
-  const onSelect = vi.fn();
+  const onSelect = vi.fn<(model: OfficialModelInfo) => void>();
   render(<RecommendedModelsView models={models} selected={tq.id} onSelect={onSelect} tr={tr} />);
   expect(screen.getByText('Official TQ')).toBeVisible();
   fireEvent.click(
     screen.getByRole('button', { name: /Gyro · agentionai\/Qwen4-35B-A3B-Gyro-GGUF/ }),
   );
-  expect(onSelect).toHaveBeenCalledWith(
-    expect.objectContaining({
-      selected_source: expect.objectContaining({ repo_id: 'agentionai/Qwen4-35B-A3B-Gyro-GGUF' }),
-      variants: [],
-    }),
-  );
+  const selected = onSelect.mock.calls[0]?.[0];
+  expect(selected?.selected_source.repo_id).toBe('agentionai/Qwen4-35B-A3B-Gyro-GGUF');
+  expect(selected?.variants).toEqual([]);
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Inkling' } });
   expect(screen.queryByText('Qwen4-35B-A3B')).not.toBeInTheDocument();
   expect(screen.getByText('Inkling-2-Mini')).toBeVisible();

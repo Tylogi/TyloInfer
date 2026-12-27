@@ -1,14 +1,15 @@
-import { applyModelAliases, modelAliasMap } from '@shared/views/modelAliases';
-import type { InstancePolicy, ListenerChange } from '@shared/types/runtime-api';
-import { visionInputs } from '@shared/inference/media/capabilities';
-import { servingView, resourceView } from '@shared/views/telemetry';
+import { applyModelAliases } from '@shared/applyModelAliases';
+import { modelAliasMap } from '@contracts/format/model-aliases';
+import type { InstancePolicy, ListenerChange } from '@contracts/services';
+import { visionInputs } from '@contracts/rules/capabilities';
+import { servingView, resourceView } from '@contracts/format/telemetry';
 import type {
   RuntimeCapabilities,
   RuntimeInstance,
   RuntimeStatus,
   RuntimeResources,
   ServingStatistics,
-} from '@shared/types/api';
+} from '@contracts/api';
 import { request, apiConnectionRevision, assertApiConnection } from './client';
 import {
   hardware,
@@ -18,8 +19,8 @@ import {
   invalidateNativeState,
 } from './nativeState';
 import { modelObjects } from './resources/modelObjects';
-import { hasRuntime, instanceView, selectRuntime, statusView } from './runtimeViews';
-import { record, text } from './nativeViews';
+import { hasRuntime, instanceView, selectRuntime, statusView } from '@contracts/format/runtime';
+import { record, text } from '@contracts/format/native';
 import { serverPolicy } from './nativePolicy';
 
 export async function runtimeInstances(): Promise<RuntimeInstance[]> {
@@ -91,7 +92,7 @@ export async function servingStatistics(
   const statuses = await Promise.all(
     (await nativeModels()).filter((m) => m.state === 'loaded').map((m) => nativeStatus(m.id)),
   );
-  return servingView(totals, statuses, scope, String(totals.sessionStartedAt));
+  return servingView(totals, statuses, scope, String(totals.sessionStartedAt), Date.now() / 1000);
 }
 export async function runtimeListener() {
   const s = await request<{

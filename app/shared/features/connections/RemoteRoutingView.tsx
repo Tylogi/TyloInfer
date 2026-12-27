@@ -1,15 +1,10 @@
-import type { RemoteNodeInput } from '@shared/types/contracts/connections';
-import { useSharedDisplay } from '../../presentation';
-import { useEffect, useState, type FormEvent } from 'react';
-import type { RemoteNode } from '@shared/types/api';
-import { SectionLabel, TMPanel } from '@shared/ui/display';
-import { errorMessage, formatNumber } from '@shared/formatters';
+import type { RemoteNodeServices } from '@contracts/services';
 
-export interface RemoteNodeServices {
-  remoteNodes(refresh?: boolean): Promise<RemoteNode[]>;
-  createRemoteNode(request: RemoteNodeInput): Promise<unknown>;
-  deleteRemoteNode(id: string): Promise<unknown>;
-}
+import { useSharedDisplay } from '../../presentation';
+import { useEffectEvent, useEffect, useState, type FormEvent } from 'react';
+import type { RemoteNode } from '@contracts/api';
+import { SectionLabel, TMPanel } from '@shared/ui/display';
+import { errorMessage, formatNumber } from '@contracts/format/numbers';
 
 interface RemoteRoutingViewProps {
   ready: boolean;
@@ -34,19 +29,23 @@ export function RemoteRoutingView({
   const [nodes, setNodes] = useState<RemoteNode[]>([]);
   const [nodeDraft, setNodeDraft] = useState({ name: '', url: '', api_key_env: '' });
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
+  const [revision, setRevision] = useState(connectionRevision);
+  if (revision !== connectionRevision) {
+    setRevision(connectionRevision);
     setBusy(false);
+    setNodes([]);
+  }
+  const readNodes = useEffectEvent(() => services.remoteNodes(autoRefresh));
+  const report = useEffectEvent((cause: unknown) => reportError(errorMessage(cause, tr)));
+  useEffect(() => {
     if (!ready) return;
     let disposed = false;
-    void services
-      .remoteNodes(autoRefresh)
+    void readNodes()
       .then((nodes) => {
         if (!disposed) setNodes(nodes);
       })
       .catch((cause) => {
-        if (!disposed) {
-          reportError(errorMessage(cause, tr));
-        }
+        if (!disposed) report(cause);
       });
     return () => {
       disposed = true;

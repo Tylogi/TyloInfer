@@ -1,17 +1,25 @@
+import { KV_BITS, isKvBits } from '@contracts/rules/kv';
 import { useSharedDisplay } from '../../presentation';
 import { useId, useState } from 'react';
 import { CaretRightIcon } from '@phosphor-icons/react';
 import { CompactSelect } from '@shared/ui/CompactSelect';
-import type { KvQuantizationSettings } from '@shared/types/runtime';
+import type { KvQuantizationSettings } from '@contracts/api/runtime-settings';
 
 interface Props {
   supported: boolean;
+  precisions?: readonly number[];
   disabled: boolean;
   settings: KvQuantizationSettings;
   onChange: (value: KvQuantizationSettings) => void;
 }
 
-export function KvQuantizationPanel({ supported, disabled, settings, onChange }: Props) {
+export function KvQuantizationPanel({
+  supported,
+  disabled,
+  settings,
+  onChange,
+  precisions = KV_BITS,
+}: Props) {
   const { tr } = useSharedDisplay();
   const contentId = useId();
   const [expanded, setExpanded] = useState(false);
@@ -67,13 +75,11 @@ export function KvQuantizationPanel({ supported, disabled, settings, onChange }:
               value={settings.bits}
               disabled={!supported || disabled}
               onChange={(event) => {
-                onChange({
-                  ...settings,
-                  bits: Number(event.target.value) as KvQuantizationSettings['bits'],
-                });
+                const bits = Number(event.target.value);
+                if (isKvBits(bits)) onChange({ ...settings, bits });
               }}
             >
-              {[2, 2.5, 3, 3.5, 4, 6, 8].map((bits) => (
+              {precisions.map((bits) => (
                 <option key={bits} value={bits}>
                   {bits} bit
                 </option>

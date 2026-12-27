@@ -28,8 +28,16 @@ export function NotFoundPage() {
           <button
             className="failure-page-secondary"
             onClick={() => {
-              if (window.history.state?.idx > 0) navigate(-1);
-              else navigate('/');
+              const state: unknown = window.history.state;
+              const index =
+                state &&
+                typeof state === 'object' &&
+                'idx' in state &&
+                typeof state.idx === 'number'
+                  ? state.idx
+                  : 0;
+              if (index > 0) void navigate(-1);
+              else void navigate('/');
             }}
             type="button"
           >

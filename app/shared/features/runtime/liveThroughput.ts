@@ -1,4 +1,4 @@
-import type { ServingStatistics } from '../../types/contracts/serving';
+import type { ServingStatistics } from '@contracts/api/serving';
 
 const rate = (value?: number | null) =>
   value != null && Number.isFinite(value) && value >= 0 ? value : null;

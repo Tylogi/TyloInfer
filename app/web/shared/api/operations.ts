@@ -1,5 +1,5 @@
-import { loadJobProgress, type LoadProgress } from '@shared/views/loadProgress';
-import type { JobResource } from '@shared/types/api';
+import { loadJobProgress, type LoadProgress } from '@contracts/format/load-progress';
+import type { JobResource } from '@contracts/api';
 import { ApiError, apiConnectionRevision } from './client';
 import { invalidateNativeState } from './nativeState';
 

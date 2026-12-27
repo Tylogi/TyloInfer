@@ -12,7 +12,8 @@ import { useChatInference } from '../features/chat/hooks/useChatInference';
 import { ChatToolbar } from '../features/chat/components/ChatToolbar';
 import { useConversationSelector } from '../features/chat/state/conversationStore';
 import { DOCUMENT_ACCEPT } from '../features/chat/attachments';
-import type { Message, RuntimeCapabilities, RuntimeInstance } from '@shared/types/api';
+import type { Message, RuntimeCapabilities, RuntimeInstance } from '@contracts/api';
+import type { GenerationSettings } from '../features/settings/configuration';
 import type { PendingAttachment } from '../features/chat/attachments';
 
 vi.mock('../app/RuntimeProvider', () => ({ useRuntime: vi.fn() }));
@@ -26,7 +27,7 @@ vi.mock('../stores/jobStore', () => ({
 
 let runtime: ReturnType<typeof useRuntime>;
 let settings: ReturnType<typeof useSettings>['settings'];
-const updateSettings = vi.fn();
+const updateSettings = vi.fn<(patch: Partial<GenerationSettings>) => void>();
 const selectInteractionMode = vi.fn();
 
 function capabilities(

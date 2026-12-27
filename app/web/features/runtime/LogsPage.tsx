@@ -1,13 +1,13 @@
-import { text } from '@shared/views/nativeViews';
+import { text } from '@contracts/format/native';
 import { useRef, useState } from 'react';
 import { LogUpdateControl } from '@shared/features/runtime/LogUpdateControl';
 import { jobsApi } from '../../shared/api/resources/jobs';
-import type { JobResource } from '@shared/types/api';
+import type { JobResource } from '@contracts/api';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useSettings } from '../settings/SettingsProvider';
 import { Icon, ScreenHeader, TMPanel } from '@shared/ui/display';
-import { errorMessage, formatNumber } from '@shared/formatters';
+import { errorMessage, formatNumber } from '@contracts/format/numbers';
 import { isTerminalJob } from '../jobs/jobSchema';
 import { studioConfirm } from '../../studio';
 import { toast } from '../../stores/toastStore';
@@ -80,9 +80,7 @@ function LogConsole() {
       sourceNames.set(id, `${tr('历史实例', 'Past instance')} · ${id.slice(0, 8)}`);
   });
   const search = query.trim().toLocaleLowerCase();
-  const cutoff = range
-    ? (paused ? (history.updatedAt ?? Date.now()) : Date.now()) - Number(range) * 3600000
-    : 0;
+  const cutoff = range ? (history.updatedAt ?? 0) - Number(range) * 3600000 : 0;
   const inRange = (time: string | number) =>
     (typeof time === 'number' ? time * 1000 : Date.parse(time)) >= cutoff;
   const matches = (value: unknown) =>

@@ -1,7 +1,8 @@
+import { useState } from 'react';
 import { Icon, MetricTile, SectionLabel, TMPanel } from '@shared/ui/display';
 import { ArrowDownLeftIcon, ArrowUpRightIcon } from '@phosphor-icons/react';
-import { formatDuration, formatNumber } from '@shared/formatters';
-import type { RuntimeStatus, ServingStatistics } from '@shared/types/contracts/runtime';
+import { formatDuration, formatNumber } from '@contracts/format/numbers';
+import type { RuntimeStatus, ServingStatistics } from '@contracts/api/runtime';
 import { useSharedDisplay } from '@shared/presentation';
 import '@shared/features/runtime/serving.css';
 import { LiveThroughputPanel } from '@shared/features/runtime/LiveThroughputPanel';
@@ -169,7 +170,10 @@ type ServingTotalsPanelProps = StatisticsProps & { runtime: RuntimeStatus | null
 
 export function ServingTotalsPanel({ data, scope, runtime, model }: ServingTotalsPanelProps) {
   const { tr } = useSharedDisplay();
-  const uptime = data ? Math.max(0, Date.now() / 1000 - data.started_at) : runtime?.uptime_seconds;
+  const [mountedAt] = useState(() => Date.now() / 1000);
+  const uptime = data
+    ? Math.max(0, (data.sampled_at ?? mountedAt) - data.started_at)
+    : runtime?.uptime_seconds;
   const active =
     data?.activity
       .filter((item) => !model || item.model === model)

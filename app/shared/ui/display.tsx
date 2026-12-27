@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { formatNumber } from '@shared/formatters';
+import { formatNumber } from '@contracts/format/numbers';
 import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
 
 export type ModelMonogramState = 'idle' | 'loading' | 'unloading' | 'ready' | 'failed';

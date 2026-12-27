@@ -1,7 +1,7 @@
 import { render, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { ModelLibrarySummary } from '@shared/features/models/ModelLibrarySummary';
-import type { ModelArtifact, RuntimeInstance } from '@shared/types/api';
+import type { ModelArtifact, RuntimeInstance } from '@contracts/api';
 it('counts model identities rather than companion assets or duplicate ready instances', () => {
   const artifacts = [
     {

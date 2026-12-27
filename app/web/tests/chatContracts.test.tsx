@@ -11,7 +11,13 @@ import { GenerationController } from '../features/chat/state/generationControlle
 import { DEFAULT_SETTINGS } from '../features/settings/configuration';
 import { sessionsApi } from '../shared/api/resources/sessions';
 import { mediaApi } from '../shared/api/resources/media';
-import type { Message, Session, StreamRequest, ResponseResource } from '@shared/types/api';
+import type { Message, Session, StreamRequest, ResponseResource } from '@contracts/api';
+
+type StartGeneration = (
+  sessionId: string,
+  request: StreamRequest,
+  onAccepted?: () => void,
+) => Promise<void>;
 
 const mocks = vi.hoisted(() => ({
   runtime: {
@@ -26,7 +32,7 @@ const mocks = vi.hoisted(() => ({
     setSelectedModel: vi.fn(),
     refreshRuntime: vi.fn(),
   },
-  start: vi.fn(),
+  start: vi.fn<StartGeneration>(),
   reset: vi.fn(),
   prompt: '',
   excludeReasoning: false,
@@ -133,8 +139,9 @@ it('清空先创建再删除，成功后才切换并清空历史', async () => {
     expect(sessionsApi.createSession).toHaveBeenCalledWith(undefined, session.mode);
   });
   expect(sessionsApi.deleteSession).not.toHaveBeenCalled();
-  await act(async () => {
+  await act(() => {
     created.resolve(replacement);
+    return Promise.resolve();
   });
   expect(sessionsApi.deleteSession).toHaveBeenCalledWith(session.id);
   expect(useConversationStore.getState().activeId).toBe(session.id);
@@ -177,11 +184,11 @@ it.each([
       expect.objectContaining({
         expected_revision: 7,
         system_prompt: prompt.trim(),
-        sampling: expect.objectContaining({ max_tokens: 65536 }),
         input: [{ type: 'text', text: 'hello' }],
       }),
       expect.any(Function),
     );
+    expect(itemAt(mocks.start.mock.calls, 0)[1].sampling.max_tokens).toBe(65536);
     expect(useConversationStore.getState().messages).toEqual([
       previous,
       expect.objectContaining({
@@ -192,7 +199,7 @@ it.each([
     ]);
     expect(accepted).not.toHaveBeenCalled();
     await act(async () => {
-      itemAt(mocks.start.mock.calls, 0)[2]();
+      itemAt(mocks.start.mock.calls, 0)[2]?.();
       pending.resolve();
       await sending;
     });
@@ -236,7 +243,7 @@ it('图片预览上传后以带尺寸的类型化片段发送，接受后释放�
     { type: 'text', text: 'describe' },
   ]);
   expect(result.current.attachments.getAttachments()).toHaveLength(1);
-  act(() => itemAt(mocks.start.mock.calls, 0)[2]());
+  act(() => itemAt(mocks.start.mock.calls, 0)[2]?.());
   expect(result.current.attachments.getAttachments()).toEqual([]);
   expect(revoke).toHaveBeenCalledWith('blob:preview');
 });
@@ -260,11 +267,12 @@ it('取消请求完成之前保持流连接，完成之后才中止读取', asyn
           );
         }),
       cancel,
-      synchronize: async () => ({
-        session: { ...session, state: 'idle' },
-        messages: [],
-        responses: [],
-      }),
+      synchronize: () =>
+        Promise.resolve({
+          session: { ...session, state: 'idle' },
+          messages: [],
+          responses: [],
+        }),
     },
   );
   const running = controller.start(session.id, { request_id: 'request-a' } as StreamRequest);
@@ -292,9 +300,9 @@ it('同步按请求和输出消息双重定位，不能误认其他回答', asyn
   const controller = new GenerationController(
     { onSynchronized: synchronized, onSessionState: vi.fn() },
     {
-      stream: async () => {},
-      cancel: async () => {},
-      synchronize: async () => history,
+      stream: () => Promise.resolve(),
+      cancel: () => Promise.resolve(),
+      synchronize: () => Promise.resolve(history),
     },
   );
   await controller.start(session.id, { request_id: 'request-a' } as StreamRequest);

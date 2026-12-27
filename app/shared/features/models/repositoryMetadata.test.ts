@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { HubModelInfo, OfficialModelSource } from '@shared/types/api';
-import { RepositoryMetadata } from './repositoryMetadata';
+import type { HubModelInfo, OfficialModelSource } from '@contracts/api';
+import { RepositoryMetadata } from '@shared/repositoryMetadata';
 
 const source = (name: string): OfficialModelSource => ({
   provider: 'huggingface',
@@ -16,11 +16,17 @@ const info = (name: string) =>
     files: [],
     variants: [],
   }) as unknown as HubModelInfo;
+type MetadataLoad = (
+  provider: OfficialModelSource['provider'],
+  repo: string,
+  revision?: string,
+  signal?: AbortSignal,
+) => Promise<HubModelInfo>;
 afterEach(() => vi.useRealTimers());
 
 it('limits background reads, prioritizes selection, and shares pending requests', async () => {
   const finish = new Map<string, (info: HubModelInfo) => void>();
-  const load = vi.fn(
+  const load = vi.fn<MetadataLoad>(
     (_provider, repo) => new Promise<HubModelInfo>((resolve) => finish.set(repo, resolve)),
   );
   const cache = new RepositoryMetadata(load);
@@ -39,7 +45,7 @@ it('limits background reads, prioritizes selection, and shares pending requests'
 
 it('cancels queued work and excludes aborted responses from the cache', async () => {
   const finish: ((info: HubModelInfo) => void)[] = [];
-  const load = vi.fn(
+  const load = vi.fn<MetadataLoad>(
     (_provider, _repo, _revision, _signal) =>
       new Promise<HubModelInfo>((resolve) => finish.push(resolve)),
   );
@@ -49,7 +55,7 @@ it('cancels queued work and excludes aborted responses from the cache', async ()
   const cancelled = expect(selected).rejects.toMatchObject({ name: 'AbortError' });
   cache.cancelPending();
   await cancelled;
-  expect(load.mock.calls.every((call) => call[3].aborted)).toBe(true);
+  expect(load.mock.calls.every((call) => call[3]?.aborted === true)).toBe(true);
   finish.forEach((resolve) => {
     resolve(info('a'));
   });

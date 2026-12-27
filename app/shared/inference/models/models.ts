@@ -1,3 +1,5 @@
+import { isNodeUrl, isNodeId, isNodeName } from '../../../contracts/rules/network.ts';
+import { isRecord } from '../../../contracts/api/protocol.ts';
 import type { EngineLogEntry } from '../engine.ts';
 import type { GenerationEvent } from '../types.ts';
 import type { NativeHost } from '../native-host.ts';
@@ -11,7 +13,11 @@ import { RequestLifetime, waitWithSignal } from '../wait.ts';
 import type { Database } from '../db/database.ts';
 import { errorMessage, ServerError } from '../errors.ts';
 import { Model, mergeLoadSettings, type LoadOptions, type ModelDescription } from './model.ts';
-import { validateLoadOptions } from './load-options.ts';
+import {
+  MAX_CONCURRENT_REQUESTS,
+  supportsYarnArchitecture,
+  validateLoadOptions,
+} from '../../../contracts/rules/load-context.ts';
 import { InputBudget } from './admission.ts';
 import { ModelPolicy } from './policy.ts';
 import type {
@@ -20,7 +26,7 @@ import type {
   ModelsConfiguration,
   ModelResources,
   NativeRuntimeStatus,
-} from './types.ts';
+} from '../../../contracts/api/native.ts';
 import type { Hardware } from '../hardware.ts';
 import {
   checkpoint,
@@ -35,8 +41,10 @@ import {
   validateConfig,
   type FileEntry,
 } from './model-files.ts';
-import { summarizeInspection, supportsYarnArchitecture, type ModelSummary } from './analysis.ts';
-import { modelAliasPattern } from './alias.ts';
+import { summarizeInspection } from './analysis.ts';
+import type { ModelSummary } from '../../../contracts/api/native.ts';
+
+import { modelAliasPattern } from '../../../contracts/format/model-aliases.ts';
 import { modelComponents } from './components.ts';
 import { companionCandidates } from './gguf-companions.ts';
 
@@ -97,22 +105,11 @@ export interface ModelRecord {
   architecture?: string;
 }
 
-export interface RemoteNode {
-  id: string;
-  name: string;
-  url: string;
-  enabled: boolean;
-  keyEnvironment?: string;
-  models?: Record<string, string>;
-  health?: { healthy: boolean; error?: string; checkedAt: string };
-}
+import type { RemoteNode } from '../../../contracts/api/native.ts';
+export type { RemoteNode } from '../../../contracts/api/native.ts';
 
-export interface ModelProfile {
-  id?: string;
-  name: string;
-  modelId: string;
-  options: LoadOptions;
-}
+import type { ModelProfile } from '../../../contracts/api/native.ts';
+export type { ModelProfile } from '../../../contracts/api/native.ts';
 
 function localModelId(path: string) {
   return createHash('sha256')
@@ -225,7 +222,7 @@ export class Models {
       if (value !== undefined && (!Number.isSafeInteger(value) || value < 1))
         throw new ServerError(400, 'invalid_configuration', `${name} must be a positive integer`);
     }
-    if (options.maxRequests !== undefined && options.maxRequests > 32)
+    if (options.maxRequests !== undefined && options.maxRequests > MAX_CONCURRENT_REQUESTS)
       throw new ServerError(400, 'invalid_configuration', 'maxRequests must be 1–32');
     if (
       options.memoryBudgetBytes !== undefined &&
@@ -788,7 +785,7 @@ export class Models {
       preferRemote: true,
       localFallback: true,
     });
-    return { ...settings, maxRequests: Math.min(32, settings.maxRequests) };
+    return { ...settings, maxRequests: Math.min(MAX_CONCURRENT_REQUESTS, settings.maxRequests) };
   }
 
   // Only instantiated workers can own live cache budgets. Take the snapshot
@@ -838,12 +835,12 @@ export class Models {
       if (
         !Number.isSafeInteger(next[key]) ||
         next[key] < 1 ||
-        next[key] > (key === 'maxRequests' ? 32 : 1024)
+        next[key] > (key === 'maxRequests' ? MAX_CONCURRENT_REQUESTS : 1024)
       )
         throw new ServerError(
           400,
           'invalid_configuration',
-          `${key} must be 1–${key === 'maxRequests' ? 32 : 1024}`,
+          `${key} must be 1–${key === 'maxRequests' ? MAX_CONCURRENT_REQUESTS : 1024}`,
         );
     if (
       next.memoryBudgetBytes !== null &&
@@ -1221,21 +1218,13 @@ export class Models {
   }
 
   saveNode(input: RemoteNodeInput): RemoteNode {
-    if (
-      typeof input.name !== 'string' ||
-      !input.name.trim() ||
-      input.name.length > 128 ||
-      typeof input.enabled !== 'boolean'
-    )
+    if (!isNodeName(input.name) || typeof input.enabled !== 'boolean')
       throw new ServerError(
         400,
         'invalid_node',
         'Node requires a name and a boolean enabled setting',
       );
-    if (
-      input.id !== undefined &&
-      (typeof input.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.id))
-    )
+    if (input.id !== undefined && !isNodeId(input.id))
       throw new ServerError(400, 'invalid_node', 'Invalid node ID');
     if (
       input.models !== undefined &&
@@ -1258,13 +1247,7 @@ export class Models {
     } catch {
       throw new ServerError(400, 'invalid_node_url', 'Remote node URL is invalid');
     }
-    if (
-      !['http:', 'https:'].includes(url.protocol) ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash
-    )
+    if (!isNodeUrl(input.url))
       throw new ServerError(
         400,
         'invalid_node_url',
@@ -1373,16 +1356,11 @@ export class Models {
       if (!Array.isArray(items)) throw new Error('Remote model list is invalid');
       if (items.length > 10000) throw new Error('Remote model list is too large');
       const current = new Map<string, ModelRecord>();
-      for (const item of items) {
+      for (const item of items as unknown[]) {
+        if (!isRecord(item)) throw new Error('Remote model identity is invalid');
         // Peers also list their own imports. Only discover checkpoints they serve directly.
-        if (item?.source === 'remote') continue;
-        if (
-          !item ||
-          typeof item.id !== 'string' ||
-          !item.id ||
-          typeof item.name !== 'string' ||
-          !item.name
-        )
+        if (item.source === 'remote') continue;
+        if (typeof item.id !== 'string' || !item.id || typeof item.name !== 'string' || !item.name)
           throw new Error('Remote model identity is invalid');
         const record: ModelRecord = {
           id: createHash('sha256')
@@ -1599,7 +1577,7 @@ export class Models {
     const failures = results.filter((result) => result.status === 'rejected');
     if (failures.length)
       throw new AggregateError(
-        failures.map((result) => result.reason),
+        failures.map((result): unknown => result.reason),
         'Could not close models',
       );
   }

@@ -1,8 +1,8 @@
 import { useSharedDisplay } from '../../presentation';
-import { formatNumber } from '@shared/formatters';
-import type { ModelCacheProfile } from '@shared/types/api';
-import type { KvQuantizationSettings, KvMemorySettings } from '@shared/types/runtime';
-import { contextCacheEstimate, streamingCacheEstimate } from '@shared/features/models/cacheData';
+import { formatNumber } from '@contracts/format/numbers';
+import type { ModelCacheProfile } from '@contracts/api';
+import type { KvQuantizationSettings, KvMemorySettings } from '@contracts/api/runtime-settings';
+import { contextCacheEstimate, streamingCacheEstimate } from '@contracts/rules/memory';
 
 interface Props {
   model: string;

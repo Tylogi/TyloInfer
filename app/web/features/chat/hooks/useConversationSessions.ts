@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { sessionsApi } from '../../../shared/api/resources/sessions';
-import type { SessionMode } from '@shared/types/api';
+import type { SessionMode } from '@contracts/api';
 import { useRuntime } from '../../../app/RuntimeProvider';
-import { errorMessage } from '@shared/formatters';
+import { errorMessage } from '@contracts/format/numbers';
 import { useConversationStore } from '../state/conversationStore';
 import { useDraftStore } from '../state/draftStore';
 
@@ -17,12 +17,38 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
   const setActiveId = useConversationStore((state) => state.setActiveId);
   const setMessages = useConversationStore((state) => state.setMessages);
   const setResponses = useConversationStore((state) => state.setResponses);
-  const [transitioning, setTransitioning] = useState(false);
+  const [transitionState, setTransitionState] = useState({
+    revision: connectionRevision,
+    value: false,
+  });
   const [importRevision, setImportRevision] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{
+    revision: number;
+    value: string | null;
+  }>({ revision: connectionRevision, value: null });
+  const transitioning =
+    transitionState.revision === connectionRevision ? transitionState.value : false;
+  const error = errorState.revision === connectionRevision ? errorState.value : null;
+  const setTransitioning = useCallback(
+    (value: boolean) => {
+      setTransitionState({ revision: connectionRevision, value });
+    },
+    [connectionRevision],
+  );
+  const setError = useCallback(
+    (value: string | null) => {
+      setErrorState({ revision: connectionRevision, value });
+    },
+    [connectionRevision],
+  );
   const version = useRef(0);
-  const activeIdRef = useRef(activeId);
-  activeIdRef.current = activeId;
+  const invalidate = useCallback(() => {
+    ++version.current;
+  }, []);
+  const isActiveSession = useCallback(
+    (id: string) => useConversationStore.getState().activeId === id,
+    [],
+  );
   const active = sessions.find((session) => session.id === activeId) ?? null;
   const modelAvailable =
     models.some((model) => model.id === selectedModel) ||
@@ -44,8 +70,6 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     const store = useConversationStore.getState();
     store.reset();
     const epoch = useConversationStore.getState().epoch;
-    setError(null);
-    setTransitioning(false);
     if (!ready || !enabled) return;
     void sessionsApi
       .listSessions()
@@ -60,9 +84,9 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
         if (request === version.current) setError(errorMessage(cause));
       });
     return () => {
-      ++version.current;
+      invalidate();
     };
-  }, [ready, enabled, connectionRevision, importRevision]);
+  }, [ready, enabled, connectionRevision, importRevision, invalidate, setError, setTransitioning]);
 
   useEffect(() => {
     if (!activeId) return;
@@ -88,7 +112,7 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     return () => {
       controller.abort();
     };
-  }, [activeId, connectionRevision]);
+  }, [activeId, connectionRevision, setError]);
 
   const selectSession = useCallback(
     (id: string) => {
@@ -119,7 +143,7 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
         if (request === version.current) setTransitioning(false);
       }
     },
-    [ready, generationBusy, transitioning, setSessions, setActiveId],
+    [ready, generationBusy, transitioning, setSessions, setActiveId, setError, setTransitioning],
   );
 
   const removeSessions = useCallback(
@@ -163,7 +187,7 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
         if (request === version.current) setTransitioning(false);
       }
     },
-    [generationBusy, transitioning, removeSessions],
+    [generationBusy, transitioning, removeSessions, setError, setTransitioning],
   );
 
   const deleteAllSessions = useCallback(async (): Promise<string[]> => {
@@ -201,7 +225,7 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
       }
     }
     return isCurrent() ? deleted : [];
-  }, [generationBusy, transitioning, removeSessions]);
+  }, [generationBusy, transitioning, removeSessions, setError, setTransitioning]);
 
   const renameSession = useCallback(
     async (id: string, title: string): Promise<boolean> => {
@@ -227,7 +251,7 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
         if (request === version.current) setTransitioning(false);
       }
     },
-    [generationBusy, transitioning, setSessions],
+    [generationBusy, transitioning, setSessions, setError, setTransitioning],
   );
 
   return {
@@ -236,7 +260,7 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
     active,
     activeId,
     setActiveId,
-    activeIdRef,
+    isActiveSession,
     messages,
     setMessages,
     responses,

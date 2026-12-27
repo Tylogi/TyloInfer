@@ -1,7 +1,7 @@
-import { useRef, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { QuestionIcon } from '@phosphor-icons/react';
-import type { RuntimeInstance, RuntimeStatus } from '@shared/types/api';
-import { formatBytes, formatNumber } from '@shared/formatters';
+import type { RuntimeInstance, RuntimeStatus } from '@contracts/api';
+import { formatBytes, formatNumber } from '@contracts/format/numbers';
 import { Icon, TMPanel } from '@shared/ui/display';
 import { useSharedDisplay } from '@shared/presentation';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
@@ -50,21 +50,19 @@ export function MemoryHierarchy({
   const { tr, Tooltip } = useSharedDisplay();
   const separate = hasSeparateVram(runtime);
   const ramOnlyPrefix = separate && runtime?.prefix_cache_hot_tier === 'ram';
-  const loadOrder = useRef({ revision: connectionRevision, ids: [] as string[] });
-  if (loadOrder.current.revision !== connectionRevision) {
-    loadOrder.current = { revision: connectionRevision, ids: [] };
-  }
+  const [order, setOrder] = useState({ revision: connectionRevision, ids: [] as string[] });
   const loaded = instances.filter(
     (item) => item.state === 'ready' || item.state === 'busy' || item.state === 'unloading',
   );
-  [...loaded]
-    .sort((a, b) => (a.started_at || '').localeCompare(b.started_at || ''))
-    .forEach((item) => {
-      if (!loadOrder.current.ids.includes(item.model)) loadOrder.current.ids.push(item.model);
-    });
-  loaded.sort(
-    (a, b) => loadOrder.current.ids.indexOf(a.model) - loadOrder.current.ids.indexOf(b.model),
-  );
+  const ids = order.revision === connectionRevision ? [...order.ids] : [];
+  for (const item of loaded.sort((a, b) =>
+    (a.started_at ?? '').localeCompare(b.started_at ?? ''),
+  )) {
+    if (!ids.includes(item.model)) ids.push(item.model);
+  }
+  if (order.revision !== connectionRevision || ids.length !== order.ids.length)
+    setOrder({ revision: connectionRevision, ids });
+  loaded.sort((a, b) => ids.indexOf(a.model) - ids.indexOf(b.model));
   const value = (item: RuntimeInstance, tier: Tier): number | null => {
     const memory = item.memory;
     if (!memory) return null;

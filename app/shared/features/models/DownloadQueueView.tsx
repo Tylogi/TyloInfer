@@ -1,7 +1,7 @@
-import { text } from '@shared/views/nativeViews';
-import type { JobResource } from '@shared/types/api';
+import { text } from '@contracts/format/native';
+import type { JobResource } from '@contracts/api';
 import { Icon } from '@shared/ui/display';
-import { formatBytes, formatDuration, formatNumber } from '@shared/formatters';
+import { formatBytes, formatDuration, formatNumber } from '@contracts/format/numbers';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import type { DownloadOrigin } from './ModelBrowserView';
 

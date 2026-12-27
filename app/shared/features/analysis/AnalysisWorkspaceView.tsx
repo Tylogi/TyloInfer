@@ -2,7 +2,7 @@ import { AnalysisPanels } from '@shared/features/analysis/AnalysisPanels';
 import { Icon, EmptyPanel } from '@shared/ui/display';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { CompactSelect } from '@shared/ui/CompactSelect';
-import type { CheckpointAnalysis, ModelArtifact } from '@shared/types/api';
+import type { CheckpointAnalysis, ModelArtifact } from '@contracts/api';
 interface AnalysisWorkspaceViewProps {
   models: ModelArtifact[];
   selected: string;

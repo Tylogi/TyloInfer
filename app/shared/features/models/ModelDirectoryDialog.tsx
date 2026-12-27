@@ -1,8 +1,8 @@
 import { Icon } from '@shared/ui/display';
 import { useSharedDisplay } from '@shared/presentation';
-import type { ModelCatalog } from '@shared/types/catalog';
-import { formatBytes } from '@shared/formatters';
-import type { ModelDirectoryEntry } from '@shared/types/contracts/models';
+import type { ModelCatalog } from '@shared/features/models/catalog';
+import { formatBytes } from '@contracts/format/numbers';
+import type { ModelDirectoryEntry } from '@contracts/api/models';
 import { ArrowUpIcon, HardDriveIcon, HouseIcon } from '@phosphor-icons/react';
 import { useEffect, useRef } from 'react';
 

@@ -1,8 +1,8 @@
 import type { Translate } from '@shared/presentation';
 import { Icon, ModelMonogram, SectionLabel, TMPanel } from '@shared/ui/display';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
-import { formatNumber } from '@shared/formatters';
-import type { RuntimeInstance, RuntimeStatus } from '@shared/types/api';
+import { formatNumber } from '@contracts/format/numbers';
+import type { RuntimeInstance, RuntimeStatus } from '@contracts/api';
 
 interface OverviewModelsProps {
   names: string[];

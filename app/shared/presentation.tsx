@@ -1,7 +1,7 @@
 import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
 import type { AriaAttributes, ReactElement, RefObject } from 'react';
-import type { JobProgress } from './types/api';
-import type { LoadContextDefaults } from './types/load-context';
+import type { JobProgress } from '@contracts/api';
+import type { LoadContextDefaults } from '@contracts/rules/load-context';
 
 // What an application must hand to the shared display code: translation, the
 // job snapshot it owns, load-context defaults and the basic controls it uses.

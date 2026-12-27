@@ -1,5 +1,5 @@
 import { modelVendor } from '@shared/ui/ModelVendorMark';
-import type { ModelArtifact } from '@shared/types/api';
+import type { ModelArtifact } from '@contracts/api';
 import { checkpointKey, checkpointModelName } from '@shared/inference/models/checkpoint-name';
 export { checkpointModelName };
 

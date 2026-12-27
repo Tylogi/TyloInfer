@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { ModelsContent } from '../../plugins/client/models-page';
 import { SharedPresenters } from '../../plugins/client/shared-presenters';
 import { summarizeInspection } from '@shared/inference/models/analysis';
-import { artifactView } from '../../shared/views/nativeViews';
+import { artifactView } from '@contracts/format/native';
 
 const dialogMethods = Object.fromEntries(
   ['showModal', 'close'].map((name) => [
@@ -15,13 +15,13 @@ const dialogMethods = Object.fromEntries(
 beforeAll(() => {
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
     configurable: true,
-    value() {
+    value(this: HTMLDialogElement) {
       this.setAttribute('open', '');
     },
   });
   Object.defineProperty(HTMLDialogElement.prototype, 'close', {
     configurable: true,
-    value() {
+    value(this: HTMLDialogElement) {
       this.removeAttribute('open');
     },
   });
@@ -59,7 +59,7 @@ it('uses the complete checkpoint title in the DSH list and dialog without changi
         {...fixture.page}
         state={{ ...fixture.state, models: [model] }}
         actions={{ ...fixture.actions, load }}
-        api={{ ...fixture.api, cacheProfile: async () => null }}
+        api={{ ...fixture.api, cacheProfile: () => Promise.resolve(null) }}
         values={{
           catalog: { value: { directory: '', data: [artifact] } },
           instances: { value: { data: [] } },

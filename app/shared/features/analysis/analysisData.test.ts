@@ -1,6 +1,6 @@
 import { itemAt } from '../../tests/itemAt.ts';
 import { expect, it } from 'vitest';
-import type { AnalysisExpert, AnalysisTensor } from '@shared/types/api';
+import type { AnalysisExpert, AnalysisTensor } from '@contracts/api';
 import {
   analysisCategoryLabel,
   averageBpw,

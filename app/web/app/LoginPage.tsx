@@ -21,6 +21,7 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
   const controller = useRef<AbortController | null>(null);
+  const keyInput = useRef<HTMLInputElement>(null);
   const endpoint = getApiBaseUrl();
 
   useEffect(
@@ -29,6 +30,10 @@ export function LoginPage() {
     },
     [],
   );
+
+  useEffect(() => {
+    keyInput.current?.focus();
+  }, []);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -113,11 +118,11 @@ export function LoginPage() {
           <div className="login-key-field">
             <input
               id="login-api-key"
+              ref={keyInput}
               name="api-key"
               type={visible ? 'text' : 'password'}
               value={key}
               autoComplete="current-password"
-              autoFocus
               spellCheck={false}
               autoCapitalize="none"
               maxLength={512}

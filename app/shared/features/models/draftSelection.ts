@@ -1,5 +1,5 @@
-import type { ModelDraftSelection } from '@shared/types/catalog';
-import type { LoadOptions } from '@shared/inference/models/types';
+import type { ModelDraftSelection } from '@contracts/api/load';
+import type { LoadOptions } from '@contracts/api/native';
 
 export function draftSelectionValue(selection: ModelDraftSelection): string {
   return selection.enabled === false

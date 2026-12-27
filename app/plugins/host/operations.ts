@@ -1,5 +1,5 @@
-import type { JobProgress } from '../../shared/types/contracts/jobs.ts';
-import { loadJobProgress } from '../../shared/views/loadProgress.ts';
+import type { Operation } from '../../contracts/rpc/outcomes.ts';
+import { loadJobProgress } from '../../contracts/format/load-progress.ts';
 import { randomUUID } from 'node:crypto';
 import type { InferenceService } from '../../shared/inference/service.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
@@ -13,12 +13,6 @@ const kinds: Record<string, string> = {
   'policy/configure': 'runtime.memory.configure',
 };
 
-export interface Operation extends JobProgress {
-  created_at: string;
-  updated_at: string;
-  error?: { message: string } | null;
-}
-
 /** Keeps bounded maintenance history without storing prompts or credentials. */
 export class Operations {
   private readonly records = new Map<string, Operation>();
@@ -26,11 +20,7 @@ export class Operations {
   constructor(inference: InferenceService) {
     this.inference = inference;
   }
-  async run<T>(
-    endpoint: string,
-    payload: Record<string, unknown>,
-    work: () => Promise<T>,
-  ): Promise<T> {
+  async run<T>(endpoint: string, modelId: string | undefined, work: () => Promise<T>): Promise<T> {
     const kind = kinds[endpoint];
     if (!kind) return work();
     const now = new Date().toISOString();
@@ -39,7 +29,7 @@ export class Operations {
       kind,
       status: 'running',
       progress: 0,
-      payload: { instance_id: payload.id },
+      payload: { instance_id: modelId },
       created_at: now,
       updated_at: now,
     };

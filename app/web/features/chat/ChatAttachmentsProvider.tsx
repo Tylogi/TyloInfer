@@ -1,6 +1,6 @@
 import type { ChildrenProps } from '@shared/presentation';
 
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useContext, useMemo, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import type { PendingAttachment } from './attachments';
 import { useChatAttachments } from './hooks/useChatAttachments';
@@ -22,7 +22,13 @@ const ErrorContext = createContext<string | null>(null);
 export function ChatAttachmentsProvider({ children }: ChildrenProps) {
   const activeId = useConversationSelector((state) => state.activeId);
   const { connectionRevision } = useRuntime();
+  const errorKey = `${activeId ?? ''}:${connectionRevision}`;
+  const [source, setSource] = useState(errorKey);
   const [error, setError] = useState<string | null>(null);
+  if (source !== errorKey) {
+    setSource(errorKey);
+    setError(null);
+  }
   const {
     attachments,
     getAttachments,
@@ -31,9 +37,6 @@ export function ChatAttachmentsProvider({ children }: ChildrenProps) {
     clearAttachments,
     uploadAttachments,
   } = useChatAttachments(activeId, connectionRevision, setError);
-  useEffect(() => {
-    setError(null);
-  }, [activeId, connectionRevision]);
   const actions = useMemo(
     () => ({
       getAttachments,

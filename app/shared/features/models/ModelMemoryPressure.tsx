@@ -1,7 +1,4 @@
-import {
-  type MemoryPressureOptions,
-  memoryPressureRows,
-} from '@shared/features/models/memoryPressure';
+import { type MemoryPressureOptions, memoryPressureRows } from '@contracts/rules/memory';
 
 type ModelPressureBarsProps = MemoryPressureOptions & {
   showDetails?: boolean;

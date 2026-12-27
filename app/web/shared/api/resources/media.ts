@@ -1,5 +1,22 @@
-import type { MediaResource, DocumentResource } from '@shared/types/api';
+import type { MediaResource, DocumentResource } from '@contracts/api';
 import { request, apiUrl, errorFromResponse, authorizedHeaders } from '../client';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function stringField(value: Record<string, unknown>, key: string): string {
+  const field = value[key];
+  if (typeof field !== 'string') throw new Error('Invalid media response field: ' + key);
+  return field;
+}
+
+function numberField(value: Record<string, unknown>, key: string): number {
+  const field = value[key];
+  if (typeof field !== 'number' || !Number.isFinite(field))
+    throw new Error('Invalid media response field: ' + key);
+  return field;
+}
 
 export const mediaApi = {
   async uploadMedia(file: File, mimeType?: string): Promise<MediaResource> {
@@ -12,10 +29,17 @@ export const mediaApi = {
       body: file,
     });
     if (!response.ok) throw await errorFromResponse(response);
-    const value = await response.json();
+    const raw: unknown = await response.json();
+    if (!isRecord(raw)) throw new Error('Invalid media response');
+    const id = stringField(raw, 'id');
     return {
-      media: { id: value.id, sha256: value.id, mime_type: value.mimeType, byte_size: value.size },
-      created_at: value.createdAt,
+      media: {
+        id,
+        sha256: id,
+        mime_type: stringField(raw, 'mimeType'),
+        byte_size: numberField(raw, 'size'),
+      },
+      created_at: stringField(raw, 'createdAt'),
     };
   },
 

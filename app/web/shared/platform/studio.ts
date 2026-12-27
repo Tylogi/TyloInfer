@@ -5,7 +5,7 @@ import type {
   StudioUpdateStatus,
   StudioUpdateProgress,
   StudioBridge,
-} from '../../../shared/studio.ts';
+} from '@contracts/desktop/studio';
 
 export type {
   StudioRuntimeMode,
@@ -27,7 +27,7 @@ export type {
   DownloadVersionArgs,
   InstalledVersionArgs,
   StudioBridge,
-} from '../../../shared/studio.ts';
+} from '@contracts/desktop/studio';
 
 declare global {
   interface Window {

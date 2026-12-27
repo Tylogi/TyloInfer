@@ -3,7 +3,7 @@ import type {
   AnalysisTensor,
   CheckpointAnalysis,
   ModelArtifact,
-} from '@shared/types/api';
+} from '@contracts/api';
 
 export const analysisArtifacts: [ModelArtifact, ModelArtifact, ModelArtifact] = [
   {

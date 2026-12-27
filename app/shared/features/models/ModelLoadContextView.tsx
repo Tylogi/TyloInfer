@@ -1,11 +1,24 @@
-import { nativeKvPrecisions, usesRelativeKv } from '../../inference/models/cache-profile';
+import {
+  MAX_CONTEXT,
+  isQsaChoice,
+  MIN_MANUAL_CONTEXT,
+  defaultContextSize,
+} from '@contracts/rules/load-context';
+import {
+  nativeKvPrecisions,
+  isKvBits,
+  kvBackend,
+  supportsKvPlacement,
+  supportsQsa,
+  usesRelativeKv,
+} from '@contracts/rules/kv';
 import { useEffect, useState, type ReactNode } from 'react';
 import { SettingRow } from '@shared/ui/display';
 import { useSharedDisplay } from '@shared/presentation';
-import type { LoadContextDefaults } from '@shared/types/load-context';
-import type { RuntimeContextPolicy, KvQuantizationSettings } from '@shared/types/runtime';
-import type { ModelArtifact, RuntimeStatus } from '@shared/types/api';
-import type { QsaCacheMode } from '@shared/types/models';
+import type { LoadContextDefaults } from '@contracts/rules/load-context';
+import type { RuntimeContextPolicy } from '@contracts/api/runtime-settings';
+import type { ModelArtifact, RuntimeStatus } from '@contracts/api';
+
 import '@shared/features/models/model-load-context.css';
 
 /** Shared load controls; allocation and workspace planning stay in the runtime. */
@@ -40,17 +53,21 @@ export function ModelLoadContextView({
   const model = models.length === 1 ? models[0] : undefined;
   const sparse = model?.sparse_attention ?? detectedSparse === true;
   const native = runtime?.source === 'native-instances';
-  const qsa = native && (model?.qsa_cache_supported ?? sparse);
+  const backend = kvBackend(runtime?.backend, true);
+  const spill = native && sparse && supportsKvPlacement(backend, 'auto_ssd');
+  const qsa = native && supportsQsa(backend) && (model?.qsa_cache_supported ?? sparse);
   const manual = !native || model?.manual_kv_settings === true;
   const context = contextDraft ?? (value.context_size == null ? '' : String(value.context_size));
   const yarn = value.yarn_enabled ?? policy?.model_yarn_enabled?.[model?.name ?? ''] === true;
   const maximum =
     (model?.yarn_context_capacity &&
       (yarn ? model.yarn_context_capacity : model.context_capacity)) ||
-    2147483647;
+    MAX_CONTEXT;
   const valid =
     context === '' ||
-    (Number.isSafeInteger(Number(context)) && Number(context) >= 512 && Number(context) <= maximum);
+    (Number.isSafeInteger(Number(context)) &&
+      Number(context) >= MIN_MANUAL_CONTEXT &&
+      Number(context) <= maximum);
   useEffect(() => {
     onReadyChange?.(valid);
   }, [valid, onReadyChange]);
@@ -59,7 +76,7 @@ export function ModelLoadContextView({
   };
   const capacity = model?.context_capacity;
   const configuredLimit = policy?.max_context_size;
-  const modelDefault = model?.default_context_size ?? (sparse ? 262144 : 32768);
+  const modelDefault = model?.default_context_size ?? defaultContextSize(sparse);
   const automaticContext = model
     ? (policy?.model_overrides?.[model.name] ??
       (native
@@ -111,7 +128,7 @@ export function ModelLoadContextView({
           trailing={
             <input
               type="number"
-              min={512}
+              min={MIN_MANUAL_CONTEXT}
               max={maximum}
               step={1}
               placeholder={
@@ -129,7 +146,7 @@ export function ModelLoadContextView({
                 if (
                   text === '' ||
                   (Number.isSafeInteger(Number(text)) &&
-                    Number(text) >= 512 &&
+                    Number(text) >= MIN_MANUAL_CONTEXT &&
                     Number(text) <= maximum)
                 )
                   patch({ context_size: text === '' ? null : Number(text) });
@@ -156,10 +173,11 @@ export function ModelLoadContextView({
                   value={precision}
                   onChange={(event) => {
                     const selected = event.target.value;
+                    const bits = Number(selected);
                     if (selected === 'automatic') {
                       patch({
-                        automatic: native && sparse ? value.automatic : true,
-                        kv_allocation: native && sparse ? value.kv_allocation : undefined,
+                        automatic: spill ? value.automatic : true,
+                        kv_allocation: spill ? value.kv_allocation : undefined,
                         qsa_mode: qsa ? 'affine8' : undefined,
                         kv_quantization: { enabled: true, bits: 8, algorithm: 'turboquant' },
                       });
@@ -167,17 +185,16 @@ export function ModelLoadContextView({
                     }
                     patch({
                       automatic: false,
-                      ssd_kv: value.automatic ? Boolean(native && sparse) : value.ssd_kv,
+                      ssd_kv: spill && (value.automatic || value.ssd_kv),
                       ram_preallocated: true,
-                      ...(qsa
-                        ? { qsa_mode: selected as QsaCacheMode }
-                        : {
-                            kv_quantization: {
-                              enabled: true,
-                              bits: Number(selected) as KvQuantizationSettings['bits'],
-                              algorithm: 'turboquant',
-                            },
-                          }),
+                      ...(qsa && isQsaChoice(selected)
+                        ? { qsa_mode: selected }
+                        : isKvBits(bits)
+                          ? {
+                              qsa_mode: undefined,
+                              kv_quantization: { enabled: true, bits, algorithm: 'turboquant' },
+                            }
+                          : {}),
                     });
                   }}
                 >
@@ -192,7 +209,7 @@ export function ModelLoadContextView({
                     nativeKvPrecisions(
                       native ? model?.architecture : undefined,
                       false,
-                      runtime?.backend === 'cuda',
+                      backend,
                     ).map((bits) => (
                       <option key={bits} value={bits}>
                         {bits} bit
@@ -203,7 +220,7 @@ export function ModelLoadContextView({
               }
             />
           )}
-        {manual && native && sparse && (
+        {manual && spill && (
           <SettingRow
             title={tr('允许使用 SSD', 'Allow SSD spill')}
             detail={tr(

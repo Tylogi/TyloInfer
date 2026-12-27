@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { Icon } from '../../ui/display';
-import { formatNumber } from '../../formatters';
-import type { ServingStatistics } from '../../types/contracts/serving';
+import { formatNumber } from '@contracts/format/numbers';
+import type { ServingStatistics } from '@contracts/api/serving';
 import { usePresentation } from '../../presentation';
 import { expertCells, expertRows, sameExperts, type ExpertCell } from './expertMap';
 

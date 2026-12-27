@@ -1,10 +1,6 @@
+import type { DownloadReuse } from '@contracts/services';
 import { useEffect, useState } from 'react';
-import type { HubDownloadReuseRequest, HubDownloadReuseResponse } from '@shared/types/api';
-
-export interface DownloadReuse {
-  checking: boolean;
-  reusableFiles: Record<string, number>;
-}
+import type { HubDownloadReuseRequest, HubDownloadReuseResponse } from '@contracts/api';
 
 export function useDownloadReuseView(
   payload: HubDownloadReuseRequest | null,

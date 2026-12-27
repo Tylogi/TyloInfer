@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ModelArtifact, RuntimeStatus } from '@shared/types/api';
+import type { ModelArtifact, RuntimeStatus } from '@contracts/api';
 import { runtimeApi, type RuntimeContextPolicy } from '../../shared/api/resources/runtime';
 import type { LoadContextDefaults } from './loadContextDefaults';
 import { ModelLoadMemoryEstimate } from './ModelLoadMemoryEstimate';
@@ -38,7 +38,7 @@ export function ModelLoadContext({
     return () => {
       active = false;
     };
-  }, [model?.id]);
+  }, [model]);
   return (
     <ModelLoadContextView
       value={value}

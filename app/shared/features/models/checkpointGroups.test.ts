@@ -1,6 +1,6 @@
 import { itemAt } from '../../tests/itemAt.ts';
 import { expect, it } from 'vitest';
-import type { ModelArtifact } from '@shared/types/api';
+import type { ModelArtifact } from '@contracts/api';
 import { checkpointModelName, groupCheckpoints } from '@shared/features/models/checkpointGroups';
 
 const artifact = (

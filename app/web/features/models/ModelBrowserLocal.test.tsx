@@ -1,11 +1,9 @@
+import type { ModelBrowserServices } from '@contracts/services';
 import type * as recommendedModelsModule from '@shared/features/models/recommendedModels';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import {
-  ModelBrowserView,
-  type ModelBrowserServices,
-} from '@shared/features/models/ModelBrowserView';
-import type { OfficialModelList } from '@shared/types/api';
+import { ModelBrowserView } from '@shared/features/models/ModelBrowserView';
+import type { OfficialModelList } from '@contracts/api';
 import { useJobStore } from '../../stores/jobStore';
 vi.mock('@shared/features/models/recommendedModels', async (importOriginal) => ({
   ...(await importOriginal<typeof recommendedModelsModule>()),
@@ -55,21 +53,30 @@ function catalog(refreshing = false): OfficialModelList {
 function setup(data = catalog()) {
   const local = vi.fn().mockResolvedValue(data);
   const remote = vi.fn().mockResolvedValue(data);
-  const info = vi.fn().mockImplementation(async (provider, repo_id, revision) => ({
+  const infoImplementation: ModelBrowserServices<AbortSignal>['modelsApi']['hubModelInfo'] = (
     provider,
     repo_id,
     revision,
-    source_url: '',
-    files: [],
-    variants: [],
-    architectures: [],
-    modalities: [],
-    tags: [],
-    formats: [],
-    gated: false,
-  }));
+  ) =>
+    Promise.resolve({
+      provider,
+      repo_id,
+      revision: revision ?? 'main',
+      source_url: '',
+      downloads: 0,
+      likes: 0,
+      total_bytes: 0,
+      files: [],
+      variants: [],
+      architectures: [],
+      modalities: [],
+      tags: [],
+      formats: [],
+      gated: false,
+    });
+  const info = vi.fn(infoImplementation);
   const probe = vi.fn();
-  const services: ModelBrowserServices = {
+  const services: ModelBrowserServices<AbortSignal> = {
     modelsApi: {
       localOfficialHubModels: local,
       officialHubModels: remote,
@@ -185,16 +192,19 @@ it('rereads the local catalog on download state changes, not every progress samp
     created_at: '',
     updated_at: '',
   };
-  await act(async () => {
+  await act(() => {
     useJobStore.getState().setJobs([job]);
+    return Promise.resolve();
   });
   expect(local).toHaveBeenCalledTimes(2);
-  await act(async () => {
+  await act(() => {
     useJobStore.getState().setJobs([{ ...job, progress: 0.5 }]);
+    return Promise.resolve();
   });
   expect(local).toHaveBeenCalledTimes(2);
-  await act(async () => {
+  await act(() => {
     useJobStore.getState().setJobs([{ ...job, status: 'succeeded', progress: 1 }]);
+    return Promise.resolve();
   });
   expect(local).toHaveBeenCalledTimes(3);
   expect(remote).not.toHaveBeenCalled();

@@ -1,4 +1,4 @@
-import type { JobProgress } from '@shared/types/api';
+import type { JobProgress } from '@contracts/api';
 
 /** Identify native loads, which report phases rather than measured completion percentages. */
 export function isNativePhaseLoad(job: JobProgress): boolean {

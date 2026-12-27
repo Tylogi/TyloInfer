@@ -1,5 +1,6 @@
+import type { ModelBrowserServices } from '@contracts/services';
 import type { Translate } from '@shared/presentation';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type {
   HubModelInfo,
@@ -14,19 +15,14 @@ import type {
   OfficialModelInfo,
   OfficialModelList,
   OfficialModelSource,
-} from '@shared/types/api';
+} from '@contracts/api';
 
-import { errorMessage } from '@shared/formatters';
-import type { ModelBrowserServices } from './modelBrowserServices';
-export type { ModelBrowserServices } from './modelBrowserServices';
+import { errorMessage } from '@contracts/format/numbers';
 
 import { BackendBadge } from '@shared/features/models/BackendBadge';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { ModelPressureBars } from '@shared/features/models/ModelMemoryPressure';
-import {
-  variantMemoryPressureRows,
-  type PressureRow,
-} from '@shared/features/models/memoryPressure';
+import { variantMemoryPressureRows, type PressureRow } from '@contracts/rules/memory';
 import { RepositoryFiles } from '@shared/features/models/RepositoryFiles';
 import { CommunityModelBrowserView } from '@shared/features/models/CommunityModelBrowserView';
 import {
@@ -36,12 +32,14 @@ import {
   withCacheMemory,
 } from '@shared/features/models/KvCachePlanner';
 import { useSharedJobStore as useJobStore } from '@shared/presentation';
-import type { DownloadReuse } from '@shared/features/models/useDownloadReuseView';
+import type { DownloadReuse } from '@contracts/services';
 import { downloadPatterns, isSharedEngram } from '@shared/features/models/downloadPatterns';
-import type { ServerCapabilities } from '@shared/types/server-capabilities';
+import type { ServerCapabilities } from '@contracts/api/capabilities';
 import { RecommendedModelsView } from '@shared/features/models/RecommendedModelsView';
-import { recommendedCatalog, repositoryLabel } from '@shared/features/models/recommendedModels';
-import { RepositoryMetadata, repositoryKey } from '@shared/features/models/repositoryMetadata';
+import { recommendedCatalog } from '@shared/features/models/recommendedModels';
+import { repositoryLabel } from '@contracts/catalog/recommended';
+import { repositoryKey } from '@contracts/catalog/repository';
+import { RepositoryMetadata } from '@shared/repositoryMetadata';
 
 /** The download sources this build can submit jobs for; mirrors the server's submittable kinds. */
 const DOWNLOAD_PROVIDERS = ['huggingface', 'modelscope'] as const;
@@ -611,7 +609,7 @@ function VariantList({
 }
 
 type ModelBrowserViewProps = ModelBrowserProps & {
-  services: ModelBrowserServices;
+  services: ModelBrowserServices<AbortSignal>;
   autoLoadCatalog?: boolean;
   autoSearch?: boolean;
   allowSourceProbe?: boolean;
@@ -650,13 +648,38 @@ export function ModelBrowserView({
 }: ModelBrowserViewProps) {
   const { modelsApi, createJob, useDownloadReuse, openExternal: openStudioExternal } = services;
   const [official, setOfficial] = useState<OfficialModelList | null>(null);
-  const [probeApproval, setProbeApproval] = useState('');
+  const [approvals, setApprovals] = useState({
+    revision: actionRevision,
+    probe: '',
+    reuse: { key: '', version: 0 },
+  });
+  const currentApprovals =
+    approvals.revision === actionRevision
+      ? approvals
+      : { revision: actionRevision, probe: '', reuse: { key: '', version: 0 } };
+  const probeApproval = currentApprovals.probe;
+  const reuseApproval = currentApprovals.reuse;
+  const setProbeApproval = (probe: string) => {
+    setApprovals((previous) => ({
+      revision: actionRevision,
+      probe,
+      reuse: previous.revision === actionRevision ? previous.reuse : { key: '', version: 0 },
+    }));
+  };
+  const setReuseApproval = (
+    update: (current: { key: string; version: number }) => { key: string; version: number },
+  ) => {
+    setApprovals((previous) => {
+      const current =
+        previous.revision === actionRevision ? previous.reuse : { key: '', version: 0 };
+      return {
+        revision: actionRevision,
+        probe: previous.revision === actionRevision ? previous.probe : '',
+        reuse: update(current),
+      };
+    });
+  };
   const [probeVersion, setProbeVersion] = useState(0);
-  const [reuseApproval, setReuseApproval] = useState({ key: '', version: 0 });
-  useEffect(() => {
-    setProbeApproval('');
-    setReuseApproval({ key: '', version: 0 });
-  }, [actionRevision]);
   const [officialSelection, setOfficialSelection] = useState<string | null>(
     () => recommendedCatalog([])[0]?.id ?? null,
   );
@@ -668,7 +691,6 @@ export function ModelBrowserView({
     [services.repositoryCache, modelsApi.hubModelInfo],
   );
   const [automaticSource, setAutomaticSource] = useState<OfficialModelSource | null>(null);
-  const [sourceProbing, setSourceProbing] = useState(false);
   const [communityModel, setCommunityModel] = useState<HubModelInfo | null>(null);
   const [officialLoading, setOfficialLoading] = useState(false);
   const [repositoryError, setRepositoryError] = useState('');
@@ -682,8 +704,14 @@ export function ModelBrowserView({
   const catalogTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const catalogController = useRef<AbortController | null>(null);
   const sourceProbeRequest = useRef(0);
+  const sourceProbePending = useRef(false);
   const repositoryController = useRef<AbortController | null>(null);
-  const catalogModels = useMemo(() => recommendedCatalog(official?.data ?? []), [official]);
+  const officialData = official?.data;
+  const catalogModels = useMemo(() => recommendedCatalog(officialData ?? []), [officialData]);
+  const catalogModelsRef = useRef(catalogModels);
+  useEffect(() => {
+    catalogModelsRef.current = catalogModels;
+  }, [catalogModels]);
 
   useEffect(
     () => () => {
@@ -698,8 +726,13 @@ export function ModelBrowserView({
 
   const selectedOfficial = useMemo(
     () => catalogModels.find((item) => item.id === officialSelection) ?? catalogModels[0] ?? null,
-    [official, officialSelection, catalogModels],
+    [officialSelection, catalogModels],
   );
+  const selectedOfficialId = selectedOfficial?.id ?? '';
+  const selectedOfficialRef = useRef(selectedOfficial);
+  useEffect(() => {
+    selectedOfficialRef.current = selectedOfficial;
+  }, [selectedOfficial]);
   const selectedSource =
     selectedOfficial?.sources.find(
       (source) =>
@@ -716,6 +749,48 @@ export function ModelBrowserView({
       .filter((source) => source.available)
       .map((source) => `${source.provider}:${source.repo_id}:${source.revision ?? ''}`)
       .join('|') ?? '';
+  const availableOfficialSources = useMemo(
+    () => selectedOfficial?.sources.filter((source) => source.available) ?? [],
+    [selectedOfficial],
+  );
+  const hasOfficialSource = officialSource !== null;
+  const chooseOfficialSource = useCallback(
+    async (source: OfficialModelSource, automatic = false) => {
+      const request = ++officialRequest.current;
+      repositoryController.current?.abort();
+      const controller = new AbortController();
+      repositoryController.current = controller;
+      if (!automatic) {
+        sourceProbeRequest.current += 1;
+        setRepositoryError('');
+        setOfficialSource(source);
+        setOfficialSourceInfo(null);
+        setOfficialLoading(true);
+      }
+      const key = repositoryKey(source);
+      const cached = repositoryCache.peek(source);
+      if (!source.available) {
+        if (!automatic) setOfficialLoading(false);
+        return;
+      }
+      try {
+        const info = cached ?? (await repositoryCache.read(source));
+        if (request === officialRequest.current) {
+          if (automatic) setAutomaticSource(source);
+          setOfficialSourceInfo(info);
+          setSourceInfoKey(key);
+        }
+      } catch (cause) {
+        if (request === officialRequest.current && !controller.signal.aborted) {
+          if (automatic) setAutomaticSource(null);
+          setRepositoryError(cause instanceof Error ? cause.message : String(cause));
+        }
+      } finally {
+        if (request === officialRequest.current) setOfficialLoading(false);
+      }
+    },
+    [repositoryCache],
+  );
 
   useEffect(() => {
     const request = ++sourceProbeRequest.current;
@@ -724,13 +799,10 @@ export function ModelBrowserView({
       tab === 'official' &&
       allowSourceProbe &&
       (!manualMetadataActions || probeApproval === sourceProbeKey)
-        ? (selectedOfficial?.sources.filter((source) => source.available) ?? [])
+        ? availableOfficialSources
         : [];
-    if (officialSource || sources.length < 2) {
-      setSourceProbing(false);
-      return;
-    }
-    setSourceProbing(true);
+    sourceProbePending.current = !hasOfficialSource && sources.length >= 2;
+    if (hasOfficialSource || sources.length < 2) return;
     void modelsApi
       .probeDownloadSources(
         sources.map(({ provider, repo_id, revision }) => ({ provider, repo_id, revision })),
@@ -746,22 +818,32 @@ export function ModelBrowserView({
         );
         if (source) await chooseOfficialSource(source, true);
       })
-      .catch(() => {})
+      .catch(() => {
+        if (request !== sourceProbeRequest.current) return;
+        sourceProbePending.current = false;
+        const source = selectedOfficialRef.current?.selected_source;
+        if (source) void chooseOfficialSource(source, true);
+      })
       .finally(() => {
-        if (request === sourceProbeRequest.current) setSourceProbing(false);
+        if (request === sourceProbeRequest.current) {
+          sourceProbePending.current = false;
+        }
       });
     return () => {
       controller.abort();
+      sourceProbePending.current = false;
       sourceProbeRequest.current += 1;
     };
   }, [
-    selectedOfficial?.id,
-    sourceProbeKey,
-    officialSource === null,
+    allowSourceProbe,
+    availableOfficialSources,
+    chooseOfficialSource,
+    hasOfficialSource,
+    manualMetadataActions,
+    modelsApi,
     probeApproval,
     probeVersion,
-    manualMetadataActions,
-    allowSourceProbe,
+    sourceProbeKey,
     tab,
   ]);
   const sourceInfoMatches =
@@ -770,6 +852,14 @@ export function ModelBrowserView({
     officialSourceInfo?.repo_id === selectedSource?.repo_id &&
     !!selectedSource &&
     sourceInfoKey === repositoryKey(selectedSource);
+  const sourceInfoMatchesRef = useRef(sourceInfoMatches);
+  const repositoryErrorRef = useRef(repositoryError);
+  useEffect(() => {
+    sourceInfoMatchesRef.current = sourceInfoMatches;
+  }, [sourceInfoMatches]);
+  useEffect(() => {
+    repositoryErrorRef.current = repositoryError;
+  }, [repositoryError]);
   const officialVariants = sourceInfoMatches
     ? officialSourceInfo.variants
     : selectedSource?.provider === selectedOfficial?.selected_source.provider &&
@@ -857,53 +947,63 @@ export function ModelBrowserView({
     reuseRevision,
   );
 
-  async function loadOfficial(refresh = false, localOnly = false) {
-    const request = ++catalogRequest.current;
-    if (catalogTimer.current !== null) clearTimeout(catalogTimer.current);
-    catalogController.current?.abort();
-    const controller = new AbortController();
-    catalogController.current = controller;
-    setCatalogLoading(true);
-    setCatalogError('');
-    async function readCatalog(force: boolean) {
-      try {
-        const catalog = localOnly
-          ? await modelsApi.localOfficialHubModels!(controller.signal)
-          : await modelsApi.officialHubModels(force, controller.signal);
-        if (request !== catalogRequest.current) return;
-        setOfficial(catalog);
-        setOfficialSelection((current) => {
-          const next = recommendedCatalog(catalog.data);
-          if (next.some((item) => item.id === current)) return current;
-          const previous = catalogModels.find((item) => item.id === current)?.selected_source
-            .repo_id;
-          return (
-            next.find((item) => item.sources.some((source) => source.repo_id === previous))?.id ??
-            next[0]?.id ??
-            null
-          );
-        });
-        if (catalog.refreshing) {
-          catalogTimer.current = setTimeout(() => void readCatalog(false), 1000);
+  const loadOfficial = useCallback(
+    async (refresh = false, localOnly = false) => {
+      const request = ++catalogRequest.current;
+      if (catalogTimer.current !== null) clearTimeout(catalogTimer.current);
+      catalogController.current?.abort();
+      const controller = new AbortController();
+      catalogController.current = controller;
+      async function readCatalog(force: boolean) {
+        try {
+          const catalog = localOnly
+            ? await modelsApi.localOfficialHubModels!(controller.signal)
+            : await modelsApi.officialHubModels(force, controller.signal);
+          if (request !== catalogRequest.current) return;
+          setOfficial(catalog);
+          setCatalogError('');
+          setOfficialSelection((current) => {
+            const next = recommendedCatalog(catalog.data);
+            if (next.some((item) => item.id === current)) return current;
+            const previous = catalogModelsRef.current.find((item) => item.id === current)
+              ?.selected_source.repo_id;
+            return (
+              next.find((item) => item.sources.some((source) => source.repo_id === previous))?.id ??
+              next[0]?.id ??
+              null
+            );
+          });
+          if (catalog.refreshing) {
+            catalogTimer.current = setTimeout(() => void readCatalog(false), 1000);
+          }
+        } catch (cause) {
+          if (request === catalogRequest.current && !controller.signal.aborted) {
+            const message = cause instanceof Error ? cause.message : String(cause);
+            setCatalogError(message);
+          }
+        } finally {
+          if (request === catalogRequest.current) setCatalogLoading(false);
         }
-      } catch (cause) {
-        if (request === catalogRequest.current && !controller.signal.aborted) {
-          const message = cause instanceof Error ? cause.message : String(cause);
-          setCatalogError(message);
-        }
-      } finally {
-        if (request === catalogRequest.current) setCatalogLoading(false);
       }
-    }
-    await readCatalog(refresh);
-  }
+      await readCatalog(refresh);
+    },
+    [modelsApi],
+  );
 
   useEffect(() => {
     if (capabilities?.officialCatalog === false) return;
     if (modelsApi.localOfficialHubModels) {
       if (initialLocalStateReady) void loadOfficial(false, true);
     } else if (autoLoadCatalog) void loadOfficial(false);
-  }, [actionRevision, localDownloadRevision, initialLocalStateReady]);
+  }, [
+    actionRevision,
+    autoLoadCatalog,
+    capabilities?.officialCatalog,
+    initialLocalStateReady,
+    loadOfficial,
+    localDownloadRevision,
+    modelsApi.localOfficialHubModels,
+  ]);
   useEffect(() => {
     return () => {
       catalogRequest.current += 1;
@@ -925,62 +1025,25 @@ export function ModelBrowserView({
     setRepositoryError('');
   }
 
+  const hasOfficialData = official !== null || Boolean(catalogError);
   useEffect(() => {
+    const current = selectedOfficialRef.current;
     if (
       tab === 'official' &&
-      (official || catalogError) &&
-      selectedOfficial &&
-      !sourceInfoMatches &&
-      !repositoryError
-    )
-      void chooseOfficialSource(selectedOfficial.selected_source, true);
+      hasOfficialData &&
+      current &&
+      !sourceProbePending.current &&
+      !sourceInfoMatchesRef.current &&
+      !repositoryErrorRef.current
+    ) {
+      const source = selectedOfficialRef.current?.selected_source;
+      if (source) void chooseOfficialSource(source, true);
+    }
     return () => {
       repositoryController.current?.abort();
       officialRequest.current += 1;
     };
-  }, [selectedOfficial?.id, official !== null || Boolean(catalogError), tab, repositoryCache]);
-
-  async function chooseOfficialSource(source: OfficialModelSource, automatic = false) {
-    const request = ++officialRequest.current;
-    repositoryController.current?.abort();
-    const controller = new AbortController();
-    repositoryController.current = controller;
-    setRepositoryError('');
-    if (automatic) setAutomaticSource(source);
-    else {
-      sourceProbeRequest.current += 1;
-      setSourceProbing(false);
-      setOfficialSource(source);
-    }
-    const key = repositoryKey(source);
-    const cached = repositoryCache.peek(source);
-    if (source.available && cached) {
-      setOfficialSourceInfo(cached);
-      setSourceInfoKey(key);
-      setOfficialLoading(false);
-      return;
-    }
-    setOfficialSourceInfo(null);
-    if (!source.available) {
-      setOfficialLoading(false);
-      return;
-    }
-    setOfficialLoading(true);
-    try {
-      const info = await repositoryCache.read(source);
-      if (request === officialRequest.current) {
-        setOfficialSourceInfo(info);
-        setSourceInfoKey(key);
-      }
-    } catch (cause) {
-      if (request === officialRequest.current && !controller.signal.aborted) {
-        if (automatic) setAutomaticSource(null);
-        setRepositoryError(cause instanceof Error ? cause.message : String(cause));
-      }
-    } finally {
-      if (request === officialRequest.current) setOfficialLoading(false);
-    }
-  }
+  }, [chooseOfficialSource, hasOfficialData, selectedOfficialId, tab]);
 
   async function download(
     source: DownloadSource,
@@ -1118,7 +1181,11 @@ export function ModelBrowserView({
                   : undefined
               }
               disabled={catalogLoading || official?.refreshing}
-              onClick={() => void loadOfficial(true)}
+              onClick={() => {
+                setCatalogLoading(true);
+                setCatalogError('');
+                void loadOfficial(true);
+              }}
               type="button"
             >
               {catalogLoading || official?.refreshing
@@ -1268,9 +1335,7 @@ export function ModelBrowserView({
                       }
                     >
                       <option value="auto">
-                        {sourceProbing
-                          ? tr('自动 · 正在测速…', 'Auto · testing speed…')
-                          : `${tr('自动', 'Auto')} · ${selectedSource.provider === 'huggingface' ? 'Hugging Face' : 'ModelScope'}`}
+                        {`${tr('自动', 'Auto')} · ${selectedSource.provider === 'huggingface' ? 'Hugging Face' : 'ModelScope'}`}
                       </option>
                       {selectedOfficial.sources.map((source, index) => (
                         <option
@@ -1294,7 +1359,7 @@ export function ModelBrowserView({
                             1 && (
                             <button
                               type="button"
-                              disabled={sourceProbing || officialLoading}
+                              disabled={officialLoading}
                               onClick={() => {
                                 setOfficialSource(null);
                                 setProbeApproval(sourceProbeKey);

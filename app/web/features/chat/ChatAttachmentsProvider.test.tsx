@@ -79,6 +79,12 @@ it('选择附件时只更新附件订阅者，切会话和切服务释放预览 
   expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
 
   act(() => {
+    useConversationStore.getState().setActiveId('session-a');
+  });
+  expect(actions.getAttachments()).toHaveLength(0);
+  expect(screen.getByText('0')).toBeInTheDocument();
+
+  act(() => {
     actions.selectAttachments([image]);
   });
   runtime.connectionRevision = 2;

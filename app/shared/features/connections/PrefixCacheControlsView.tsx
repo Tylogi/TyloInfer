@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ApiError } from '@shared/types/ApiError';
+import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
+import { ApiError } from '@contracts/api/error';
 import { useSharedDisplay } from '@shared/presentation';
 import { SettingRow } from '@shared/ui/display';
-import { errorMessage, formatNumber } from '@shared/formatters';
+import { errorMessage, formatNumber } from '@contracts/format/numbers';
 import type { MemoryPolicyProps } from './MemoryBudgetControlsView';
 
 interface CacheSettings {
@@ -18,7 +18,10 @@ type PrefixCacheControlsViewProps = MemoryPolicyProps & {
   directoryControl?: ReactNode;
 };
 
-export function PrefixCacheControlsView({
+export function PrefixCacheControlsView(props: PrefixCacheControlsViewProps) {
+  return <PrefixCacheSettings key={props.connectionRevision} {...props} />;
+}
+function PrefixCacheSettings({
   budget,
   runtime,
   jobs,
@@ -50,7 +53,7 @@ export function PrefixCacheControlsView({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [operationId, setOperationId] = useState('');
-  const previous = useRef<CacheSettings | null>(null);
+  const [previous, setPrevious] = useState<CacheSettings | null>(null);
   const pending =
     writeBlocked ||
     jobs.some(
@@ -59,6 +62,7 @@ export function PrefixCacheControlsView({
         ['queued', 'running', 'cancelling'].includes(job.status),
     );
   const operation = jobs.find((job) => job.id === operationId);
+  const failed = useEffectEvent((cause: unknown) => setError(errorMessage(cause, tr)));
   function restore(value: CacheSettings) {
     setApplied(value);
     setManualDirectory(value.prefix_directory != null);
@@ -68,31 +72,23 @@ export function PrefixCacheControlsView({
     setRamManual(value.prefix_ram_limit_bytes != null);
     setRamDraft(String((value.prefix_ram_limit_bytes ?? ramAutomatic) / 2 ** 30));
   }
-  useEffect(() => {
-    setApplied(null);
-    setSaving(false);
-    setError('');
+  const readPolicy = useEffectEvent(() => services.memoryPolicy());
+  if (operation && ['failed', 'cancelled', 'interrupted'].includes(operation.status)) {
     setOperationId('');
-    previous.current = null;
-  }, [connectionRevision]);
-  useEffect(() => {
-    if (operation && ['failed', 'cancelled', 'interrupted'].includes(operation.status)) {
-      if (previous.current) restore(previous.current);
-      setError(
-        operation.error
-          ? errorMessage(new ApiError(400, { error: operation.error }), tr)
-          : tr(
-              '前缀缓存设置未能应用，已恢复原设置。',
-              'Prefix cache settings could not be applied. The previous settings were restored.',
-            ),
-      );
-    }
-  }, [operation?.id, operation?.status]);
+    if (previous) restore(previous);
+    setError(
+      operation.error
+        ? errorMessage(new ApiError(400, { error: operation.error }), tr)
+        : tr(
+            '前缀缓存设置未能应用，已恢复原设置。',
+            'Prefix cache settings could not be applied. The previous settings were restored.',
+          ),
+    );
+  }
   useEffect(() => {
     if (pending) return;
     let disposed = false;
-    void services
-      .memoryPolicy()
+    void readPolicy()
       .then((policy) => {
         if (disposed) return;
         setActual(policy.actual_prefix_directory || '');
@@ -123,12 +119,12 @@ export function PrefixCacheControlsView({
         );
       })
       .catch((cause) => {
-        if (!disposed) setError(errorMessage(cause, tr));
+        if (!disposed) failed(cause);
       });
     return () => {
       disposed = true;
     };
-  }, [pending, connectionRevision, operation?.status]);
+  }, [pending, connectionRevision, operation?.status, budget]);
   const bytes = manualBudget ? Math.round(Number(draft) * 2 ** 30) : null;
   const ramBytes = ramManual ? Math.round(Number(ramDraft) * 2 ** 30) : null;
   const ramValid =
@@ -168,7 +164,7 @@ export function PrefixCacheControlsView({
       const accepted = await services.configureMemoryPolicy(changes);
       if (!current() || !accepted) return;
       submitted = true;
-      previous.current = before;
+      setPrevious(before);
       setApplied(next);
       setOperationId(accepted.operation_id);
       const job = await services.getJob(accepted.operation_id);

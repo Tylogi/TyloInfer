@@ -3,8 +3,9 @@ import {
   availableLoadMemory,
   estimateLoadMemory,
   estimateModelWeights,
-} from '@shared/features/models/loadMemoryEstimate';
-import type { ModelArtifact } from '@shared/types/api';
+} from '@contracts/rules/memory';
+import type { ModelArtifact, ModelCacheProfile } from '@contracts/api';
+import type { LoadContextRuleSettings } from '@contracts/rules/memory';
 
 it('estimates quantized latent KV up to the YaRN limit', () => {
   const model = {
@@ -24,16 +25,17 @@ it('estimates quantized latent KV up to the YaRN limit', () => {
         bytes_per_row: 384,
         minimum_rows: 1,
         tokens_per_row: 1,
+        allocation: 'exact',
       },
     ],
-  };
-  const settings = {
+  } satisfies ModelCacheProfile;
+  const settings: LoadContextRuleSettings = {
     context_size: 4096,
     automatic: false,
     yarn_enabled: true,
-    kv_quantization: { enabled: true, bits: 4 },
+    kv_quantization: { enabled: true, bits: 4, algorithm: 'turboquant' },
   };
-  expect(estimateLoadMemory(model, profile as any, settings as any)).toMatchObject({
+  expect(estimateLoadMemory(model, profile, settings)).toMatchObject({
     context: 2048,
     caches: 2048 * 104,
   });

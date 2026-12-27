@@ -5,7 +5,7 @@ import type { useModelCatalog } from './useModelCatalog';
 import { LocalCheckpoints } from '@shared/features/models/LocalCheckpoints';
 import { ModelLoadPolicy } from '@shared/features/models/ModelLoadPolicy';
 import { ModelSettingsDialogView } from '@shared/features/models/ModelSettingsDialogView';
-import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
+import { DEFAULT_LOAD_CONTEXT } from '@contracts/rules/load-context';
 
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (zh: string) => zh }),

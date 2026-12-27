@@ -1,3 +1,4 @@
+import { isHubRevision, isNodeUrl, isHttpUrl } from '../../../contracts/rules/network.ts';
 import { ServerError } from '../errors.ts';
 import type { Database } from '../db/database.ts';
 
@@ -8,7 +9,7 @@ import type {
   HubModel,
   HubSummary,
   OfficialModels,
-} from './hub-types.ts';
+} from '../../../contracts/api/hub.ts';
 export type {
   HubProvider,
   HubFile,
@@ -16,7 +17,7 @@ export type {
   HubModel,
   HubSummary,
   OfficialModels,
-} from './hub-types.ts';
+} from '../../../contracts/api/hub.ts';
 
 export interface HubOptions {
   huggingfaceEndpoint?: string;
@@ -54,13 +55,7 @@ export class Hub {
     };
     for (const provider of ['huggingface', 'modelscope'] as const) {
       const endpoint = new URL(this.endpoints[provider]);
-      if (
-        !['http:', 'https:'].includes(endpoint.protocol) ||
-        endpoint.username ||
-        endpoint.password ||
-        endpoint.search ||
-        endpoint.hash
-      ) {
+      if (!isNodeUrl(this.endpoints[provider])) {
         throw new ServerError(
           400,
           'invalid_hub_endpoint',
@@ -112,7 +107,7 @@ export class Hub {
         'Use owner/name or a Hugging Face or ModelScope repository URL.',
       );
     }
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
+    if (!isHttpUrl(value))
       throw new ServerError(
         400,
         'invalid_repository',
@@ -353,7 +348,7 @@ export class Hub {
       const gguf = this.object(metadata.gguf);
       const parameterCount = gguf.total ?? this.object(metadata.safetensors).total;
       const config = this.object(metadata.config);
-      const architecture =
+      const architecture: unknown =
         gguf.architecture ??
         config.model_type ??
         (Array.isArray(config.architectures) ? config.architectures[0] : undefined);
@@ -643,7 +638,7 @@ export class Hub {
   }
 
   private revision(value: string): string {
-    if (!value || value.length > 256 || /[\p{ASCII}&&\p{Cc}]/v.test(value))
+    if (!isHubRevision(value))
       throw new ServerError(400, 'invalid_revision', 'The repository revision is invalid.');
     return value;
   }

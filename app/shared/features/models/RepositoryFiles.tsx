@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Icon } from '@shared/ui/display';
 import { DownloadSimpleIcon } from '@phosphor-icons/react';
-import type { HubModelInfo, HubModelVariant } from '@shared/types/api';
+import type { HubModelInfo, HubModelVariant } from '@contracts/api';
 import type { DownloadOrigin } from './ModelBrowserView';
 import { downloadSize, repositoryFileGroups } from '@shared/features/models/repositoryFileGroups';
 

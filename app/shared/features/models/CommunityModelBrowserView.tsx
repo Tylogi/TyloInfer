@@ -1,5 +1,15 @@
+import { isHttpUrl } from '@contracts/rules/network';
+import type { ModelBrowserServices } from '@contracts/services';
 import type { Translate } from '@shared/presentation';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import {
   ArrowDownIcon,
   ArrowSquareOutIcon,
@@ -12,14 +22,13 @@ import {
 } from '@phosphor-icons/react';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
-import type { ModelBrowserServices } from '@shared/features/models/ModelBrowserView';
-import { ApiError } from '@shared/types/ApiError';
-import type { HubModelInfo, HubModelSummary, HubModelVariant } from '@shared/types/api';
+import { ApiError } from '@contracts/api/error';
+import type { HubModelInfo, HubModelSummary, HubModelVariant } from '@contracts/api';
 
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { parseHubReference } from '@shared/features/models/hubReference';
 import { downloadSize as size } from '@shared/features/models/repositoryFileGroups';
-import type { RepositoryMetadata } from '@shared/features/models/repositoryMetadata';
+import type { RepositoryCache } from '@contracts/services';
 import '@shared/features/models/community-model-browser.css';
 
 type Format = 'tq' | 'gguf' | 'mlx';
@@ -31,7 +40,7 @@ const count = (value: number | null | undefined) =>
 interface ModelCardProps {
   model: HubModelInfo;
   tr: Translate;
-  services: ModelBrowserServices;
+  services: ModelBrowserServices<AbortSignal>;
   allowRemoteImages: boolean;
 }
 
@@ -43,8 +52,6 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    setFailed(false);
     void modelsApi
       .hubModelReadme(model, controller.signal)
       .then((result) => {
@@ -59,7 +66,7 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
     return () => {
       controller.abort();
     };
-  }, [model.provider, model.repo_id, model.revision, attempt]);
+  }, [model, modelsApi, attempt]);
   const html = useMemo(() => {
     if (!content) return '';
     const markdown = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
@@ -84,10 +91,7 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
       const base = `${repository}/${attribute === 'src' ? 'resolve' : 'blob'}/${encodeURIComponent(model.revision)}/`;
       try {
         const url = new URL(element.getAttribute(attribute)!, base);
-        if (
-          !['http:', 'https:'].includes(url.protocol) ||
-          (attribute === 'src' && url.protocol !== 'https:')
-        ) {
+        if (!isHttpUrl(url.href) || (attribute === 'src' && url.protocol !== 'https:')) {
           element.removeAttribute(attribute);
           continue;
         }
@@ -122,6 +126,8 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
         <button
           type="button"
           onClick={() => {
+            setLoading(true);
+            setFailed(false);
             setAttempt((value) => value + 1);
           }}
         >
@@ -138,9 +144,18 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
   return (
     <div
       className="community-model-card"
+      role="button"
+      tabIndex={0}
       // eslint-disable-next-line react-dom/no-dangerously-set-innerhtml -- DOMPurify sanitizes the rendered Markdown above.
       dangerouslySetInnerHTML={markup}
       onClick={(event) => {
+        const link = (event.target as HTMLElement).closest('a[href]');
+        if (!link) return;
+        event.preventDefault();
+        void openStudioExternal(link.getAttribute('href')!).catch(() => {});
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
         const link = (event.target as HTMLElement).closest('a[href]');
         if (!link) return;
         event.preventDefault();
@@ -163,10 +178,10 @@ interface CommunityModelBrowserViewProps {
   searchAvailable?: boolean;
   /** Enables the server-provided model card resource. External repository links remain available. */
   readmeAvailable?: boolean;
-  services: ModelBrowserServices;
+  services: ModelBrowserServices<AbortSignal>;
   autoSearch?: boolean;
   allowRemoteImages?: boolean;
-  repositoryCache?: RepositoryMetadata;
+  repositoryCache?: RepositoryCache;
 }
 
 export function CommunityModelBrowserView({
@@ -189,9 +204,10 @@ export function CommunityModelBrowserView({
   const [activated, setActivated] = useState(autoSearch);
   const [provider, setProvider] = useState<HubModelSummary['provider']>('huggingface');
   const [query, setQuery] = useState('');
-  const [formats, setFormats] = useState<Format[]>(() =>
-    backend === 'cuda' || backend === 'hip' ? ['tq', 'gguf'] : allFormats,
-  );
+  const [customFormats, setCustomFormats] = useState<Format[] | null>(null);
+  const backendFormats: Format[] =
+    backend === 'cuda' || backend === 'hip' ? ['tq', 'gguf'] : allFormats;
+  const formats = customFormats ?? backendFormats;
   const [sort, setSort] = useState<Sort>('relevance');
   const [direction, setDirection] = useState<'asc' | 'desc'>('desc');
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -208,39 +224,91 @@ export function CommunityModelBrowserView({
   const searchController = useRef<AbortController | null>(null);
   const detailController = useRef<AbortController | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const formatChosen = useRef(false);
   const callbacks = useRef({ onSelect });
-  callbacks.current = { onSelect };
-
   useEffect(() => {
-    if (!formatChosen.current)
-      setFormats(backend === 'cuda' || backend === 'hip' ? ['tq', 'gguf'] : allFormats);
-  }, [backend]);
+    callbacks.current = { onSelect };
+  }, [onSelect]);
 
-  async function inspect(item: HubModelSummary) {
-    detailController.current?.abort();
-    const controller = new AbortController();
-    detailController.current = controller;
-    setSelected(`${item.provider}:${item.repo_id}`);
-    setInspecting(true);
-    setDetailError(false);
-    setView('overview');
-    setVariantId('');
-    callbacks.current.onSelect(null);
-    try {
-      const source = { provider: item.provider, repo_id: item.repo_id };
-      const info = repositoryCache
-        ? await repositoryCache.read(source)
-        : await modelsApi.hubModelInfo(item.provider, item.repo_id, undefined, controller.signal);
-      if (!controller.signal.aborted) callbacks.current.onSelect(info);
-    } catch {
-      if (!controller.signal.aborted) setDetailError(true);
-    } finally {
-      if (!controller.signal.aborted) setInspecting(false);
-    }
-  }
+  const inspect = useCallback(
+    async (item: HubModelSummary) => {
+      detailController.current?.abort();
+      const controller = new AbortController();
+      detailController.current = controller;
+      setSelected(`${item.provider}:${item.repo_id}`);
+      setInspecting(true);
+      setDetailError(false);
+      setView('overview');
+      setVariantId('');
+      callbacks.current.onSelect(null);
+      try {
+        const source = { provider: item.provider, repo_id: item.repo_id };
+        const info = repositoryCache
+          ? await repositoryCache.read(source)
+          : await modelsApi.hubModelInfo(item.provider, item.repo_id, undefined, controller.signal);
+        if (!controller.signal.aborted) callbacks.current.onSelect(info);
+      } catch {
+        if (!controller.signal.aborted) setDetailError(true);
+      } finally {
+        if (!controller.signal.aborted) setInspecting(false);
+      }
+    },
+    [modelsApi, repositoryCache],
+  );
 
-  async function search(append = false) {
+  const inspectRef = useRef(inspect);
+  const searchState = useRef({
+    searchAvailable,
+    query,
+    provider,
+    nextCursor,
+    loadingMore,
+    formats,
+    sort,
+    direction,
+    modelsApi,
+    repositoryCache,
+  });
+  useEffect(() => {
+    inspectRef.current = inspect;
+  }, [inspect]);
+  useEffect(() => {
+    searchState.current = {
+      searchAvailable,
+      query,
+      provider,
+      nextCursor,
+      loadingMore,
+      formats,
+      sort,
+      direction,
+      modelsApi,
+      repositoryCache,
+    };
+  }, [
+    searchAvailable,
+    query,
+    provider,
+    nextCursor,
+    loadingMore,
+    formats,
+    sort,
+    direction,
+    modelsApi,
+    repositoryCache,
+  ]);
+  const search = useCallback(async (append = false) => {
+    const {
+      searchAvailable,
+      query,
+      provider,
+      nextCursor,
+      loadingMore,
+      formats,
+      sort,
+      direction,
+      modelsApi,
+      repositoryCache,
+    } = searchState.current;
     if (!searchAvailable && !parseHubReference(query.trim(), provider)) return;
     if (append && (!nextCursor || loadingMore)) return;
     if (timer.current) clearTimeout(timer.current);
@@ -298,7 +366,7 @@ export function CommunityModelBrowserView({
           ];
         });
         setNextCursor(found.next_cursor ?? null);
-        if (!append && found.data[0]) void inspect(found.data[0]);
+        if (!append && found.data[0]) void inspectRef.current(found.data[0]);
         repositoryCache?.preload(
           found.data.map(({ provider, repo_id }) => ({ provider, repo_id })),
         );
@@ -318,23 +386,20 @@ export function CommunityModelBrowserView({
         setLoadingMore(false);
       }
     }
-  }
+  }, []);
 
+  const formatsKey = formats.join(',');
   useEffect(() => {
     if (!activated) return;
     searchController.current?.abort();
     detailController.current?.abort();
-    if (!searchAvailable) {
-      setSearching(false);
-      setInspecting(false);
-    }
     if (searchAvailable) timer.current = setTimeout(() => void search(), query.trim() ? 350 : 0);
     return () => {
       if (timer.current) clearTimeout(timer.current);
       searchController.current?.abort();
       detailController.current?.abort();
     };
-  }, [provider, query, formats.join(','), sort, direction, activated, searchAvailable]);
+  }, [provider, query, formatsKey, sort, direction, activated, searchAvailable, search]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -416,8 +481,7 @@ export function CommunityModelBrowserView({
                   type="button"
                   aria-pressed={formats.length === allFormats.length}
                   onClick={() => {
-                    formatChosen.current = true;
-                    setFormats(allFormats);
+                    setCustomFormats(allFormats);
                   }}
                 >
                   {tr('全部', 'All')}
@@ -429,10 +493,11 @@ export function CommunityModelBrowserView({
                       aria-label={item.toUpperCase()}
                       checked={formats.includes(item)}
                       onChange={(event) => {
-                        formatChosen.current = true;
-                        setFormats((current) =>
+                        setCustomFormats((current) =>
                           allFormats.filter((value) =>
-                            value === item ? event.target.checked : current.includes(value),
+                            value === item
+                              ? event.target.checked
+                              : (current ?? formats).includes(value),
                           ),
                         );
                       }}

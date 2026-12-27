@@ -1,7 +1,7 @@
 import { itemAt } from '../../shared/tests/itemAt.ts';
 import * as fixture from '../../plugins/client/tests/page-fixtures';
 import type { PageView, PageValues } from '../../plugins/client/page-api';
-import { artifactView } from '@shared/views/nativeViews';
+import { artifactView } from '@contracts/format/native';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { ModelsContent } from '../../plugins/client/models-page';
@@ -45,8 +45,9 @@ it('blocks a second write until an unknown result has been refreshed and acknowl
     void result.current.run(() => pending.promise);
   });
   rerender(1);
-  await act(async () => {
+  await act(() => {
     pending.reject(new RpcError('tyloinfer/outcome-unknown', 'Timeout'));
+    return Promise.resolve();
   });
   act(() => {
     result.current.acknowledge();
@@ -76,8 +77,9 @@ it('reads the plugin model page on entry and explicit refresh only', async () =>
       await vi.advanceTimersByTimeAsync(15000);
     });
     expect(api.page).toHaveBeenCalledTimes(1);
-    await act(async () => {
+    await act(() => {
       rerender(1);
+      return Promise.resolve();
     });
     expect(api.page).toHaveBeenCalledTimes(2);
   } finally {
@@ -105,8 +107,9 @@ it('ignores a late response after switching models', async () => {
     initialProps: 'first',
   });
   const signal = itemAt(page.mock.calls, 0)[2];
-  await act(async () => {
+  await act(() => {
     rerender('second');
+    return Promise.resolve();
   });
   expect(signal?.aborted).toBe(true);
   expect(page).toHaveBeenLastCalledWith(
@@ -114,28 +117,37 @@ it('ignores a late response after switching models', async () => {
     { status: { model: 'second' } },
     expect.any(AbortSignal),
   );
-  await act(async () => {
+  await act(() => {
     first.resolve({});
+    return Promise.resolve();
   });
   expect(result.current.values.status?.value?.model).toBe('second');
 });
 
 it('shares the catalog across pages and shows it while the next read is pending', async () => {
-  const catalog = { data: [{ id: 'model-id' }] };
-  const next = Promise.withResolvers<object>();
-  const call = vi.fn(async (_channel, _method, payload) => ({
-    ok: true as const,
-    value: payload.resource === 'catalog' ? catalog : {},
-  }));
+  const catalog = { directory: '/models', data: [{ id: 'model-id', name: 'Fixture' }] };
+  const next = Promise.withResolvers<typeof catalog>();
+  const call = vi.fn((_channel: string, _method: string, payload: Record<string, unknown>) =>
+    Promise.resolve({
+      ok: true as const,
+      value:
+        payload.resource === 'catalog'
+          ? catalog
+          : payload.resource === 'status'
+            ? { source: 'native-instances', active_requests: 0, mtp_service_enabled: true }
+            : { data: [] },
+    }),
+  );
   const api = createPageApi({ rpc: { call } });
   let refreshKey = 0;
   const { result, rerender } = renderHook((view: PageView) => usePageRead(api, view, refreshKey), {
     initialProps: 'models',
   });
-  await act(async () => {});
+  await act(() => Promise.resolve());
   expect(result.current.values.catalog?.value).toBe(catalog);
-  await act(async () => {
+  await act(() => {
     rerender('analysis');
+    return Promise.resolve();
   });
   expect(call).toHaveBeenCalledTimes(3);
   expect(result.current.values).toEqual({ catalog: { value: catalog } });
@@ -145,9 +157,10 @@ it('shares the catalog across pages and shows it while the next read is pending'
   rerender('models');
   expect(result.current.loading).toBe(true);
   expect(result.current.values.catalog?.value).toBe(catalog);
-  const updated = { data: [] };
-  await act(async () => {
+  const updated = { directory: '/models', data: [] };
+  await act(() => {
     next.resolve(updated);
+    return Promise.resolve();
   });
   expect(result.current.loading).toBe(false);
   expect(result.current.values.catalog?.value).toBe(updated);
@@ -156,7 +169,7 @@ it('shares the catalog across pages and shows it while the next read is pending'
   refreshKey++;
   rerender('models');
   expect(result.current.values.catalog?.value).toBe(updated);
-  await act(async () => {});
+  await act(() => Promise.resolve());
   expect(result.current.values.catalog?.value).toBe(catalog);
 });
 

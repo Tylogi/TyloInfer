@@ -1,7 +1,7 @@
 import { useSharedDisplay } from '../../presentation';
-import type { RuntimeStatus } from '@shared/types/api';
+import type { RuntimeStatus } from '@contracts/api';
 import { SectionLabel, TMPanel, UsageBar, EmptyPanel, Icon } from '@shared/ui/display';
-import { formatNumber } from '@shared/formatters';
+import { formatNumber } from '@contracts/format/numbers';
 import { hasSeparateVram } from '@shared/features/runtime/memoryArchitecture';
 
 interface PrefixCacheOverviewProps {

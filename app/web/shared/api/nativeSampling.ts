@@ -1,5 +1,5 @@
-import type { SamplingParams } from '@shared/types/api';
-import type { GenerationOptions } from '../../../shared/inference/types';
+import type { SamplingParams } from '@contracts/api';
+import type { GenerationOptions } from '@contracts/api/protocol';
 
 export function generationOptions(s: Partial<SamplingParams>): GenerationOptions {
   return {

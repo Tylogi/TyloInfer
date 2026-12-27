@@ -1,4 +1,11 @@
-import { decisionWeightMemory } from './cache-profile.ts';
+import {
+  storedTensors,
+  record as fields,
+  type ObjectValue as Fields,
+} from '../../../contracts/format/native.ts';
+import { defaultContextSize, yarnLimits } from '../../../contracts/rules/load-context.ts';
+import type { ModelSummary } from '../../../contracts/api/native.ts';
+import { decisionWeightMemory } from '../../../contracts/rules/cache-profile.ts';
 import { modelComponents } from './components.ts';
 
 // The native inspector resolves canonical names and measures quantized rows.
@@ -51,58 +58,8 @@ function labels(name: string): [string, string, number | null] {
   return [category, projection, layer];
 }
 
-type Fields = Record<string, unknown>;
-function fields(value: unknown): Fields {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Fields) : {};
-}
-
-export function storedTensors(inspection: Fields): [string, Fields][] {
-  const storage = fields(inspection.tensors);
-  return Object.entries(storage)
-    .filter(([name]) => {
-      const member = /^(.*\.mlp\.experts\.)\d+\.(.+)$/.exec(name);
-      return !member?.[1] || !member[2] || !Object.hasOwn(storage, member[1] + member[2]);
-    })
-    .map(([name, tensor]) => [name, fields(tensor)]);
-}
-
-export function supportsYarnArchitecture(kind: unknown): boolean {
-  return (
-    typeof kind === 'string' && /^(?:qwen3_5(?:_moe)?|qwen4(?:_exp|_moe)?)(?:_text)?$/.test(kind)
-  );
-}
-
-// Match configure_yarn in the native loader, including nested multimodal RoPE.
-export function yarnLimits(config: Fields, architecture?: unknown) {
-  const text = fields(config.text_config ?? config.language_config ?? config);
-  const kind = text.model_type ?? architecture ?? config.model_type;
-  const params = fields(text.rope_parameters ?? text.rope_scaling);
-  const rope = fields(params.full_attention ?? params);
-  const type = rope.rope_type ?? rope.type ?? 'default';
-  const context =
-    type === 'yarn'
-      ? (rope.original_max_position_embeddings ?? text.max_position_embeddings)
-      : text.max_position_embeddings;
-  const native =
-    typeof context === 'number' && Number.isSafeInteger(context) && context > 0 ? context : null;
-  const factor = rope.factor ?? 4;
-  const maximum = native && typeof factor === 'number' ? Math.floor(native * factor) : 0;
-  const supported =
-    supportsYarnArchitecture(kind) &&
-    (type === 'default' || type === 'yarn') &&
-    native !== null &&
-    maximum > native &&
-    maximum <= 2147483647;
-  return {
-    supported,
-    native,
-    maximum: supported ? maximum : native,
-    factor: supported && typeof factor === 'number' ? factor : 1,
-  };
-}
-
 // Registration only needs storage totals, never per-expert rows or a graph.
-export function summarizeInspection(inspection: Fields, format?: string) {
+export function summarizeInspection(inspection: Fields, format?: string): ModelSummary {
   const config = fields(inspection.config);
   const text = fields(config.text_config ?? config);
   const architecture = text.model_type ?? inspection.architecture;
@@ -147,9 +104,7 @@ export function summarizeInspection(inspection: Fields, format?: string) {
     defaultContextSize:
       typeof inspection.default_context_size === 'number'
         ? inspection.default_context_size
-        : inspection.sparse_attention
-          ? 262144
-          : 32768,
+        : defaultContextSize(inspection.sparse_attention === true),
     sparseAttention: inspection.sparse_attention === true,
     qsaCacheSupported: fields(inspection.qsa_cache_layout).tokens_per_block === 4,
     structuredDecisions: inspection.structured_decisions === true,
@@ -171,10 +126,11 @@ export function summarizeInspection(inspection: Fields, format?: string) {
   };
 }
 
-export type ModelSummary = ReturnType<typeof summarizeInspection>;
-
 function metadata(name: string, record: Record<string, unknown>) {
-  const shape: number[] = Array.isArray(record.shape) ? record.shape : [];
+  const shape: number[] =
+    Array.isArray(record.shape) && record.shape.every((n: unknown) => typeof n === 'number')
+      ? record.shape
+      : [];
   const valid = shape.length > 0 && shape.every((axis) => Number.isSafeInteger(axis) && axis > 0);
   const dtype = typeof record.dtype === 'string' ? record.dtype : undefined;
   const parameters =
@@ -260,7 +216,7 @@ export function analyzeInspection(inspection: Record<string, unknown>) {
   if (typeof config !== 'object' || config === null || Array.isArray(config))
     throw new Error('Model configuration must be an object');
   const source = (inspection.tensors ?? {}) as Record<string, Record<string, unknown>>;
-  const tensors: Record<string, AnalysisTensor> = Object.create(null);
+  const tensors = Object.create(null) as Record<string, AnalysisTensor>;
   const experts: Record<string, unknown>[] = [];
   const warnings = Array.isArray(inspection.warnings) ? [...(inspection.warnings as string[])] : [];
   for (const [name, record] of Object.entries(source)) {

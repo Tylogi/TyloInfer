@@ -31,8 +31,9 @@ export function ChatMessageList({ page }: ChatPageProps) {
     (message) => message.sessionId === activeId,
   );
   const live = generation.getSnapshot().live;
+  const { handleScroll, scrollerRef } = scroll;
   return (
-    <div className="message-scroller" onScroll={scroll.handleScroll} ref={scroll.scrollerRef}>
+    <div className="message-scroller" onScroll={handleScroll} ref={scrollerRef}>
       <div className="message-list">
         {!messages.length && !currentVoiceMessages.length && !live && (
           <div className="welcome">

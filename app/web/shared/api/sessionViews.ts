@@ -4,15 +4,15 @@ import type {
   Session,
   ResponseResource,
   GenerationPresetResource,
-} from '@shared/types/api';
+} from '@contracts/api';
 import type {
   SessionSummary,
   StoredMessage,
   GenerationRecord,
   Preset,
 } from '../../../server/sessions/types';
-import type { Message as NativeMessage, MessagePart } from '../../../shared/inference/types';
-import { record, text } from './nativeViews';
+import type { Message as NativeMessage, MessagePart } from '@contracts/api/protocol';
+import { record, text } from '@contracts/format/native';
 import { samplingView } from './nativeSampling';
 export function sessionView(s: SessionSummary): Session {
   return {
@@ -133,7 +133,11 @@ export function messageView(m: StoredMessage, parent: string | null = null): Mes
   for (const call of m.tool_calls ?? []) {
     let args: Record<string, unknown>;
     try {
-      args = JSON.parse(call.function.arguments);
+      const parsed: unknown = JSON.parse(call.function.arguments);
+      args =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? Object.fromEntries(Object.entries(parsed))
+          : { arguments: call.function.arguments };
     } catch {
       args = { arguments: call.function.arguments };
     }

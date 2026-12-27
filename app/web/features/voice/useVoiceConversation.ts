@@ -7,7 +7,7 @@ import {
   type LiveVoiceOutput,
 } from './history';
 import { useSettings } from '../settings/SettingsProvider';
-import { errorMessage } from '@shared/formatters';
+import { errorMessage } from '@contracts/format/numbers';
 import { resetVoiceLevel, setVoiceLevel } from './voiceLevelStore';
 
 export function useVoiceConversation(
@@ -20,6 +20,15 @@ export function useVoiceConversation(
   const [voiceMessages, setVoiceMessages] = useState<VoiceMessage[]>(loadVoiceHistory);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [liveVoice, setLiveVoice] = useState<LiveVoiceOutput | null>(null);
+  const [scope, setScope] = useState({ activeId, connectionRevision, selectedModel });
+  if (
+    scope.activeId !== activeId ||
+    scope.connectionRevision !== connectionRevision ||
+    scope.selectedModel !== selectedModel
+  ) {
+    setScope({ activeId, connectionRevision, selectedModel });
+    setLiveVoice(null);
+  }
   const voiceRef = useRef<RealtimeAudioController | null>(null);
   const acceptVoiceLevel = useRef(false);
   const voiceClipWrites = useRef(new Map<string, Promise<void>>());
@@ -40,7 +49,6 @@ export function useVoiceConversation(
     acceptVoiceLevel.current = false;
     resetVoiceLevel();
     void voiceRef.current?.stop();
-    setLiveVoice(null);
   }, [activeId, connectionRevision, selectedModel]);
   useEffect(() => {
     const controller = new RealtimeAudioController(
@@ -154,7 +162,7 @@ export function useVoiceConversation(
   }, [connectionRevision]);
   return useMemo(
     () => ({
-      voiceRef,
+      getVoiceController: () => voiceRef.current,
       voiceMessages,
       setVoiceMessages,
       voiceState,

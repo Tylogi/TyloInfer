@@ -2,7 +2,7 @@ import { itemAt } from '../../tests/itemAt.ts';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { RepositoryFiles } from '@shared/features/models/RepositoryFiles';
-import type { HubModelVariant } from '@shared/types/api';
+import type { HubModelVariant } from '@contracts/api';
 
 it('downloads a shard folder as one request and allows multiple file selections', () => {
   const files = Array.from({ length: 6 }, (_, index) => ({

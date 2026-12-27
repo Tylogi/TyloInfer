@@ -1,7 +1,7 @@
 import { request } from './client';
-import { directoryView } from '@shared/views/directories';
-import type { Listing } from '@shared/views/directories';
-export { directoryView } from '@shared/views/directories';
+import { directoryView } from '@contracts/format/directories';
+import type { Listing } from '@contracts/format/directories';
+export { directoryView } from '@contracts/format/directories';
 export async function modelDirectories(
   id?: string | null,
   path?: string | null,

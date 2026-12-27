@@ -3,17 +3,16 @@ import type {
   InjectFace,
   Translate as SlotTranslate,
 } from '@deepseek-ai/dsh-client-ui-slots/client';
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client';
 import type { ILayout } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol';
-import type { GenerationDefaults } from '../host/engine';
+import type { GenerationDefaults, ModelDescription } from '../../contracts/api/native.ts';
 import type {
   ConfigForms,
   SettingsLauncherOwnerProps,
 } from '@deepseek-ai/dsh-client-ui-settings/client';
 import type { ThemeRuntime } from '@deepseek-ai/dsh-client-ui-theme/client';
 import type { Translate } from '@shared/presentation';
-import type { ModelDescription } from './model-api';
-import type { RpcPayload } from './types';
 import type { PageView } from './page-api';
 import type { ModelBrowserTab } from '@shared/features/models/ModelBrowserView';
 import type React from 'react';
@@ -114,7 +113,35 @@ const inferenceIcons = {
   analysis: 'search',
   logs: 'scroll',
 } as const;
-function createBindings(ctx: RpcPayload) {
+
+interface PluginSlots {
+  inject(name: string, callback: () => unknown): unknown;
+  register<P extends object>(
+    options: Record<string, unknown>,
+    component: React.ComponentType<P>,
+  ): unknown;
+}
+
+interface PluginContext {
+  connection: ConnectionHandle;
+  configForms: ConfigForms;
+  effect(effect: () => void | (() => void)): unknown;
+  layout: Pick<ILayout, 'panelInfo'> & {
+    selectPanel(panelId: string | null): void;
+  };
+  locale: {
+    register(namespace: string, dictionary: typeof messages): void | (() => void);
+  };
+  modules: {
+    manifest: { release?: { version?: string } };
+  };
+  on(event: 'theme/change', listener: () => void): () => void;
+  remote: TypertClientRemote;
+  slots: PluginSlots;
+  theme: ThemeRuntime;
+}
+
+function createBindings(ctx: PluginContext) {
   const listeners = new Set<() => void>();
   let view: PageView = 'overview';
   const selection = {
@@ -147,7 +174,7 @@ function createBindings(ctx: RpcPayload) {
   ctx.effect(() => () => {
     listeners.clear();
   });
-  const theme: ThemeRuntime = ctx.theme;
+  const theme = ctx.theme;
   const panelInfo: ILayout['panelInfo'] = ctx.layout.panelInfo;
   const subscribePanelInfo = (listener: () => void) => panelInfo.subscribe(listener);
   return {
@@ -328,7 +355,6 @@ function useInferencePage({
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    setLoadProgress(null);
     async function poll() {
       if (!state.pending) return;
       try {
@@ -347,7 +373,7 @@ function useInferencePage({
     };
   }, [state.pending, pageApi]);
   const loadingModels =
-    loadProgress?.state === 'loading'
+    loadProgress?.id === state.pending && loadProgress.state === 'loading'
       ? [loadProgress]
       : state.models.filter((model) => model.state === 'loading');
   const jobs = loadingModels.map(loadingJob);
@@ -365,19 +391,15 @@ function useInferencePage({
   useEffect(watchModels, [watchModels]);
   useEffect(() => {
     pageElement.current?.scrollTo({ top: 0 });
-    setDirectoryOpen(false);
   }, [view]);
-  useEffect(() => {
-    if (!state.models.some((model) => model.id === selectedModel))
-      setSelectedModel(
-        state.models.find((model) => model.state === 'loaded')?.id || state.models[0]?.id || '',
-      );
-  }, [state.models, selectedModel]);
+  const currentSelectedModel = state.models.some((model) => model.id === selectedModel)
+    ? selectedModel
+    : state.models.find((model) => model.state === 'loaded')?.id || state.models[0]?.id || '';
   const pageModel =
     view === 'analysis'
       ? analysisSelection
       : ['overview', 'resources', 'service'].includes(view)
-        ? selectedModel
+        ? currentSelectedModel
         : '';
   const page = usePageRead(pageApi, view, refreshKey, pageModel);
   const history = useLogHistory(pageApi, state.models, view !== 'logs' || logsPaused, refreshKey);
@@ -407,9 +429,9 @@ function useInferencePage({
       jobs,
       refreshKey,
       refresh,
-      directoryOpen,
+      directoryOpen: directoryOpen && view === 'models',
       onDirectoryChange: setDirectoryOpen,
-      selectedModel,
+      selectedModel: currentSelectedModel,
       selectModel: setSelectedModel,
       loading: page.loading,
       logsPaused,
@@ -481,6 +503,7 @@ function InferencePanel(panel: SlotProps<'panel'>) {
                 {view === 'models' && (
                   <>
                     <button
+                      type="button"
                       onClick={() => {
                         showInference('downloads');
                       }}
@@ -489,6 +512,7 @@ function InferencePanel(panel: SlotProps<'panel'>) {
                       {tr('模型下载', 'Model downloads')}
                     </button>
                     <button
+                      type="button"
                       className="primary"
                       onClick={() => {
                         setDirectoryOpen(true);
@@ -499,8 +523,10 @@ function InferencePanel(panel: SlotProps<'panel'>) {
                     </button>
                   </>
                 )}
-                <button onClick={backToChat}>{t('back')}</button>
-                <button disabled={state.loading || loading} onClick={refresh}>
+                <button type="button" onClick={backToChat}>
+                  {t('back')}
+                </button>
+                <button type="button" disabled={state.loading || loading} onClick={refresh}>
                   <Icon name="refresh" size={14} />
                   {t('refresh')}
                 </button>
@@ -552,7 +578,7 @@ function ThemeControls({
   );
 }
 
-function applyProductShell(ctx: RpcPayload) {
+function applyProductShell(ctx: PluginContext) {
   ctx.effect(() => applyProductIcon(document));
   ctx.slots.inject('sidebar.brand.mark', () =>
     ctx.slots.register({ name: 'sidebar.brand.mark', priority: -100 }, BrandMark),
@@ -593,7 +619,7 @@ export const inject = [
   'modules',
   ...(__TYLOINFER_DSBOT__ ? [] : ['configForms', 'remote', 'remote.session']),
 ];
-export function apply(ctx: RpcPayload) {
+export function apply(ctx: PluginContext) {
   ctx.effect(() => ctx.locale.register(namespace, messages));
   if (!__TYLOINFER_DSBOT__) applyProductShell(ctx);
   ctx.effect(() => {

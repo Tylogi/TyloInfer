@@ -1,7 +1,7 @@
 import type { MouseEvent } from 'react';
 import { Icon } from '@shared/ui/display';
-import { formatBytes } from '@shared/formatters';
-import type { ModelArtifact, RuntimeInstance } from '@shared/types/api';
+import { formatBytes } from '@contracts/format/numbers';
+import type { ModelArtifact, RuntimeInstance } from '@contracts/api';
 interface ModelLibrarySummaryProps {
   artifacts: ModelArtifact[];
   instances: RuntimeInstance[];

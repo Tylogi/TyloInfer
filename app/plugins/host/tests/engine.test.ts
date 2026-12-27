@@ -1,38 +1,274 @@
 import { itemAt } from '../../../shared/tests/itemAt.ts';
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm';
+import {
+  ReasoningEffortId,
+  type ContentBlock,
+  type RequestMessage,
+  type StreamChunk,
+} from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session/types';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type MockFunctionContext, type TestContext } from 'node:test';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ServerError } from '#plugin-shared/inference/errors';
-import { InferenceService } from '#plugin-shared/inference/service';
+import { InferenceService, type InferenceOptions } from '#plugin-shared/inference/service';
+import type { Model } from '#plugin-shared/inference/models/model';
 import { EngineAdapter, PROVIDER } from '#plugin-host/engine';
 import { createRpcHandler } from '#plugin-host/rpc';
 import { PluginService } from '#plugin-host/service';
 import { installLoopNotice } from '#plugin-host/loop-notice';
+import type { Message } from '#plugin-shared/inference/types';
+import type { Hardware } from '#plugin-contracts/api/native';
+import {
+  rpcSchema,
+  studioResources,
+  type StudioValues,
+  type RpcInputs,
+  type RpcMethod,
+  type RpcValues,
+} from '#plugin-contracts/rpc/schema';
+import type { RpcPeer } from '#plugin-host/types';
+import type { RpcResult } from '#plugin-contracts/rpc/outcomes';
+import type { RuntimePolicy } from '#plugin-contracts/api/native';
 
-test('plugin HTTP API shares models, listener changes, and authentication with the owner controls', async (t) => {
+type LoopNotice = (sessionId: string, callId: string | undefined) => string | undefined;
+type Hook = (...args: unknown[]) => unknown;
+type ImageAttachment = Extract<ContentBlock, { type: 'image' }>['attachment'];
+type ProgressData = {
+  phase: string;
+  total: number;
+  completed: number;
+  completed_layers?: number;
+};
+type ToolCallBlock = Extract<ContentBlock, { type: 'tool-call' }>;
+
+function hookStore() {
+  const hooks = new Map<string, Hook>();
+  const on = (key: string, handler: unknown) => {
+    if (typeof handler !== 'function') throw new Error('Expected a hook function');
+    hooks.set(key, (...args) => Reflect.apply(handler, undefined, args));
+  };
+  const emit = (key: string, ...args: unknown[]) => {
+    const handler = hooks.get(key);
+    assert.ok(handler);
+    return handler(...args);
+  };
+  return { on, emit };
+}
+
+type CheckedRpcCall = <K extends RpcMethod>(
+  endpoint: K,
+  payload: RpcInputs[K],
+  signal?: AbortSignal,
+  peer?: RpcPeer,
+) => Promise<RpcResult<RpcValues[K]>>;
+type GenerateMock = MockFunctionContext<Model['generate']>;
+
+function checkedCall(
+  rpc: ReturnType<typeof createRpcHandler>,
+  defaultPeer: RpcPeer,
+): CheckedRpcCall {
+  return async (endpoint, payload, signal, peer = defaultPeer) => {
+    const result = await rpc(endpoint, payload, signal, peer);
+    if (!result.ok) return result;
+    return narrowRpcResult(
+      result,
+      (value): value is RpcValues[typeof endpoint] => rpcSchema[endpoint].result(value, payload),
+      endpoint,
+    );
+  };
+}
+
+function narrowRpcResult<T>(
+  result: RpcResult<RpcValues[RpcMethod]>,
+  guard: (value: unknown) => value is T,
+  endpoint: string,
+): RpcResult<T> {
+  if (!result.ok) return result;
+  if (!guard(result.value)) throw new Error(`Invalid result for ${endpoint}`);
+  return { ok: true, value: result.value };
+}
+
+function generationCall(generate: GenerateMock, index = -1) {
+  const call = generate.calls.at(index);
+  assert.ok(call);
+  const [messages, options = {}] = call.arguments;
+  assert.ok(messages);
+  return { messages, options };
+}
+
+function textContent(message: Message | undefined): string {
+  assert.ok(message);
+  if (typeof message.content !== 'string') throw new Error('Expected text content');
+  return message.content;
+}
+
+function imageUrl(message: Message | undefined): string {
+  assert.ok(message);
+  if (!Array.isArray(message.content)) throw new Error('Expected image content');
+  const part = message.content[0];
+  if (!part?.image_url) throw new Error('Expected an image URL');
+  return part.image_url.url;
+}
+
+function isImageAttachment(value: unknown): value is ImageAttachment {
+  return typeof value === 'object' && value !== null;
+}
+
+function imageAttachment(value: unknown): ImageAttachment {
+  if (!isImageAttachment(value)) throw new Error('Invalid image attachment');
+  return value;
+}
+
+function toolFunctionName(tool: Record<string, unknown> | undefined): string {
+  assert.ok(tool);
+  const fn = tool.function;
+  if (typeof fn !== 'object' || fn === null || !('name' in fn) || typeof fn.name !== 'string')
+    throw new Error('Expected a function tool');
+  return fn.name;
+}
+
+function isProgressData(value: unknown): value is ProgressData {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'phase' in value &&
+    typeof value.phase === 'string' &&
+    'total' in value &&
+    typeof value.total === 'number' &&
+    'completed' in value &&
+    typeof value.completed === 'number'
+  );
+}
+
+function isRequestMessage(value: unknown): value is RequestMessage {
+  if (typeof value !== 'object' || value === null || !('role' in value) || !('content' in value))
+    return false;
+  return true;
+}
+
+function requestMessage(value: unknown): RequestMessage {
+  if (!isRequestMessage(value)) throw new Error('Invalid test request message');
+  return value;
+}
+
+function toolCallPart(argumentsText: string): number {
+  const value: unknown = JSON.parse(argumentsText);
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('part' in value) ||
+    typeof value.part !== 'number'
+  )
+    throw new Error('Invalid tool arguments');
+  return value.part;
+}
+
+function firstBlockEnd(chunks: readonly StreamChunk[]) {
+  const chunk = chunks.find(
+    (item): item is Extract<StreamChunk, { type: 'block-end' }> => item.type === 'block-end',
+  );
+  assert.ok(chunk);
+  return chunk;
+}
+
+function finishReason(chunks: readonly StreamChunk[]) {
+  const chunk = chunks.at(-1);
+  assert.ok(chunk);
+  if (chunk.type !== 'finish') throw new Error('Expected a finish chunk');
+  return chunk.reason;
+}
+
+type StudioReadParams = Omit<RpcInputs['studio/read'], 'resource'>;
+
+async function studioRead<K extends keyof StudioValues>(
+  call: CheckedRpcCall,
+  resource: K,
+  params: StudioReadParams = {},
+  signal?: AbortSignal,
+  peer?: RpcPeer,
+): Promise<RpcResult<StudioValues[K]>> {
+  const result = await call('studio/read', { ...params, resource }, signal, peer);
+  return narrowRpcResult(
+    result,
+    (value): value is StudioValues[K] => studioResources[resource](value),
+    `studio/read:${resource}`,
+  );
+}
+
+type CapabilitiesStatus = StudioValues['status'] & {
+  mtp_available: boolean;
+  vision_available: boolean;
+};
+
+function isCapabilitiesStatus(value: unknown): value is CapabilitiesStatus {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'mtp_available' in value &&
+    typeof value.mtp_available === 'boolean' &&
+    'vision_available' in value &&
+    typeof value.vision_available === 'boolean'
+  );
+}
+
+async function statusRead(
+  call: CheckedRpcCall,
+  model?: string,
+): Promise<RpcResult<CapabilitiesStatus>> {
+  const result = await call('studio/read', { resource: 'status', ...(model ? { model } : {}) });
+  return narrowRpcResult(result, isCapabilitiesStatus, 'studio/read:status');
+}
+
+function isRuntimePolicy(value: unknown): value is RuntimePolicy {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'mtpEnabled' in value &&
+    typeof value.mtpEnabled === 'boolean'
+  );
+}
+
+async function configurePolicy(
+  call: CheckedRpcCall,
+  payload: RpcInputs['policy/configure'],
+  peer?: RpcPeer,
+): Promise<RpcResult<RuntimePolicy>> {
+  const result = await call('policy/configure', payload, undefined, peer);
+  return narrowRpcResult(result, isRuntimePolicy, 'policy/configure');
+}
+
+void test('plugin HTTP API shares models, listener changes, and authentication with the owner controls', async (t) => {
   const f = await fixture(t);
   const service = new PluginService(f.runtime);
   await service.api.listen('127.0.0.1', 0);
-  t.after(() => service.close());
+  t.after(async () => {
+    await service.close();
+  });
   const rpc = createRpcHandler(f.runtime, 'test', 5000, 300000, service);
-  const call = (endpoint: string, payload = {}, peer: any = owner) =>
-    rpc(endpoint, payload, undefined, peer);
-  const info = await call('service/get');
+  const call = checkedCall(rpc, owner);
+  const info = await call('service/get', {});
   assert.equal(info.ok, true);
   if (!info.ok) return;
   const base = info.value.openai_base_url;
   await f.model.load({ contextSize: 512 });
-  const list = await (await fetch(base + '/models')).json();
-  assert.ok(list.data.some((model: any) => model.id === f.model.name));
+  const list: unknown = await (await fetch(base + '/models')).json();
+  assert.ok(
+    typeof list === 'object' && list !== null && 'data' in list && Array.isArray(list.data),
+  );
+  assert.ok(
+    list.data.some(
+      (model: unknown) =>
+        typeof model === 'object' && model !== null && 'id' in model && model.id === f.model.name,
+    ),
+  );
   const enabled = await call('service/authentication', { enabled: true });
   assert.equal(enabled.ok, true);
   if (!enabled.ok) return;
+  assert.ok(enabled.value.token);
   assert.equal((await fetch(base + '/models')).status, 401);
   assert.equal(
     (await fetch(base + '/models', { headers: { Authorization: 'Bearer ' + enabled.value.token } }))
@@ -54,14 +290,20 @@ test('plugin HTTP API shares models, listener changes, and authentication with t
     200,
   );
   assert.equal(
-    (await call('service/authentication', { enabled: false }, { principal: { kind: 'guest' } })).ok,
+    (
+      await call('service/authentication', { enabled: false }, undefined, {
+        principal: { kind: 'guest' },
+      })
+    ).ok,
     false,
   );
   assert.equal((await call('service/authentication', { enabled: false })).ok, true);
   assert.equal((await fetch(base + '/models')).status, 200);
   const occupied = new PluginService(f.runtime);
   await occupied.api.listen('127.0.0.1', 0);
-  t.after(() => occupied.close());
+  t.after(async () => {
+    await occupied.close();
+  });
   assert.equal((await call('service/listen', { host: '0.0.0.0' })).ok, false);
   assert.equal((await call('service/listen', { port: 70000 })).ok, false);
   const nextPort = occupied.api.address.port;
@@ -81,17 +323,17 @@ test('plugin HTTP API shares models, listener changes, and authentication with t
   assert.equal((await fetch(base + '/models')).status, 200);
   await f.model.unload();
   await call('models/load', { id: f.model.id, options: { contextSize: 512 } });
-  const jobs = await call('operations/list');
+  const jobs = await call('operations/list', {});
   assert.equal(jobs.ok, true);
   if (!jobs.ok) return;
   assert.equal(jobs.value.jobs.length, 1);
-  assert.equal(jobs.value.jobs[0].status, 'succeeded');
+  assert.equal(jobs.value.jobs[0]!.status, 'succeeded');
   assert.equal(JSON.stringify(jobs.value).includes(enabled.value.token), false);
-  await call('operations/remove', { id: jobs.value.jobs[0].id, confirmed: true });
+  await call('operations/remove', { id: jobs.value.jobs[0]!.id, confirmed: true });
   assert.equal(f.model.describe().state, 'loaded');
 });
 
-test('plugin startup uses an available port when the saved port is occupied', async (t) => {
+void test('plugin startup uses an available port when the saved port is occupied', async (t) => {
   const f = await fixture(t);
   const occupied = new PluginService(f.runtime);
   const service = new PluginService(f.runtime);
@@ -107,18 +349,19 @@ test('plugin startup uses an available port when the saved port is occupied', as
 });
 
 const owner = { principal: { kind: 'owner' } };
-const hardware = async () => ({
-  backend: 'cuda' as const,
-  cpuName: 'fixture',
-  cpuCores: 1,
-  memoryArchitecture: 'unknown' as const,
-  host: { totalBytes: 2 ** 30, availableBytes: 2 ** 30 },
-  devices: [],
-});
-async function fixture(t: any, ...args: string[]) {
+const hardware = (): Promise<Hardware> =>
+  Promise.resolve({
+    backend: 'cuda' as const,
+    cpuName: 'fixture',
+    cpuCores: 1,
+    memoryArchitecture: 'unknown' as const,
+    host: { totalBytes: 2 ** 30, availableBytes: 2 ** 30 },
+    devices: [],
+  });
+async function fixture(t: TestContext, ...args: string[]) {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-plugin-'));
   let cleaned = 0;
-  const options = {
+  const options: InferenceOptions = {
     directory,
     executable: process.execPath,
     runtimeArguments: [
@@ -139,57 +382,71 @@ async function fixture(t: any, ...args: string[]) {
   const path = join(directory, 'fixture.tq');
   await writeFile(path, 'weights');
   const rpc = createRpcHandler(runtime, 'test');
-  const call = (endpoint: string, payload: any, signal?: AbortSignal, peer: any = owner) =>
-    rpc(endpoint, payload, signal, peer);
+  const call = checkedCall(rpc, owner);
+  const rawCall = (
+    endpoint: string,
+    payload: unknown,
+    signal?: AbortSignal,
+    peer: RpcPeer = owner,
+  ) => rpc(endpoint, payload, signal, peer);
   const model = await runtime.models.register(path);
-  const generate = t.mock.method(model, 'generate').mock;
-  t.mock.method(model, 'prepareInput', async (messages: any) => {
-    return {
-      messages: messages.map((message: any) => ({
+  const generate: MockFunctionContext<Model['generate']> = t.mock.method(model, 'generate').mock;
+  const prepareInput = (messages: Message[]) => {
+    return Promise.resolve({
+      messages: messages.map((message: Message) => ({
         ...message,
         content: Array.isArray(message.content) ? 'prepared image' : message.content,
       })),
-      async cleanup() {
+      cleanup() {
         cleaned++;
+        return Promise.resolve();
       },
-    };
+    });
+  };
+  Reflect.set(model, 'prepareInput', prepareInput);
+  t.after(() => {
+    Reflect.deleteProperty(model, 'prepareInput');
   });
-  return { runtime, options, path, model, call, generate, cleaned: () => cleaned };
+  return { runtime, options, path, model, call, rawCall, generate, cleaned: () => cleaned };
 }
 const request = (model: string, text: string) => ({
   provider: PROVIDER,
   model,
   messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text }] }],
 });
-async function collect(stream: AsyncIterable<any>) {
-  const result = [];
+async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
+  const result: T[] = [];
   for await (const item of stream) result.push(item);
   return result;
 }
 
-test(
+void test(
   'the plugin tracks expert bytes and waits while loading advances',
   { timeout: 10000 },
   async (t) => {
     const f = await fixture(t, '--progressive-load');
     const rpc = createRpcHandler(f.runtime, 'test', 5000, 600);
-    const loading = rpc('models/load', { id: f.model.id, options: {} }, undefined, owner);
+    const call = checkedCall(rpc, owner);
+    const loading = call('models/load', { id: f.model.id, options: {} });
     for (let i = 0; i < 80 && !f.model.describe().loadProgress; i++)
       await new Promise((resolve) => setTimeout(resolve, 10));
-    const jobs = await rpc('operations/list', {}, undefined, owner);
+    const jobs = await call('operations/list', {});
     const loaded = await loading;
     assert.ok(jobs.ok);
-    const data = jobs.value.jobs[0].progress_data;
+    const job = jobs.value.jobs[0];
+    assert.ok(job);
+    const data = job.progress_data;
+    assert.ok(isProgressData(data));
     assert.equal(data.phase, 'experts');
     assert.equal(data.total, 5000);
     assert.equal(data.completed_layers, undefined);
-    assert.equal(jobs.value.jobs[0].progress, data.completed / data.total);
+    assert.equal(job.progress, data.completed / data.total);
     assert.ok(loaded.ok);
     assert.equal(loaded.value.state, 'loaded');
   },
 );
 
-test('aborting Studio analysis cancels the model inspection', async (t) => {
+void test('aborting Studio analysis cancels the model inspection', async (t) => {
   const f = await fixture(t);
   const controller = new AbortController();
   const started = Promise.withResolvers<AbortSignal>();
@@ -216,7 +473,7 @@ for (const [first, second, method] of [
   ['cache_profile', 'analysis', 'analysis'],
 ] as const)
   for (const cancelBoth of [false, true]) {
-    test(
+    void test(
       'Studio shares ' +
         first +
         ' and ' +
@@ -228,10 +485,12 @@ for (const [first, second, method] of [
         const f = await fixture(t);
         if (method === 'capabilities') {
           await f.model.load({ contextSize: 256 });
-          t.mock.method(f.model, 'status', async () => ({
-            ...f.model.describe(),
-            runtime: { instance_id: 'shared' },
-          }));
+          t.mock.method(f.model, 'status', () =>
+            Promise.resolve({
+              ...f.model.describe(),
+              runtime: { instance_id: 'shared' },
+            }),
+          );
         }
         const entered = Promise.withResolvers<AbortSignal>();
         const result = Promise.withResolvers<Record<string, unknown>>();
@@ -242,8 +501,8 @@ for (const [first, second, method] of [
         });
         const a = new AbortController(),
           b = new AbortController();
-        const read = (resource: string, signal: AbortSignal) =>
-          f.call('studio/read', { resource, model: f.model.id }, signal);
+        const read = (resource: keyof StudioValues, signal: AbortSignal) =>
+          studioRead(f.call, resource, { model: f.model.id }, signal);
         const one = read(first, a.signal);
         const shared = await entered.promise;
         const two = read(second, b.signal);
@@ -260,12 +519,12 @@ for (const [first, second, method] of [
     );
   }
 
-test('Studio reads provide complete page data through the owner RPC', async (t) => {
+void test('Studio reads provide complete page data through the owner RPC', async (t) => {
   const f = await fixture(t);
   let inspections = 0;
-  t.mock.method(f.model, 'analysis', async () => {
+  t.mock.method(f.model, 'analysis', () => {
     inspections++;
-    return {
+    return Promise.resolve({
       config: {
         model_type: 'qwen3',
         num_hidden_layers: 2,
@@ -285,85 +544,99 @@ test('Studio reads provide complete page data through the owner RPC', async (t) 
           layer: 0,
         },
       },
-    };
+    });
   });
-  t.mock.method(f.model, 'capabilities', async () => ({ backend: 'cuda', mtp_available: true }));
-  const idle = await f.call('studio/read', { resource: 'status' });
+  t.mock.method(f.model, 'capabilities', () =>
+    Promise.resolve({ backend: 'cuda', mtp_available: true }),
+  );
+  const idle = await studioRead(f.call, 'status');
   assert.equal(idle.ok && idle.value.backend, 'cuda');
-  const catalog = await f.call('studio/read', { resource: 'catalog' });
+  const catalog = await studioRead(f.call, 'catalog');
   assert.equal(catalog.ok, true);
   if (!catalog.ok) return;
-  assert.equal(catalog.value.data[0].id, f.model.id);
-  assert.equal(catalog.value.data[0].tensor_count, 1);
-  assert.equal(catalog.value.data[0].estimated_resident_weight_bytes, 32768);
-  await f.call('studio/read', { resource: 'catalog' });
+  const catalogModel = catalog.value.data[0];
+  assert.ok(catalogModel);
+  assert.equal(catalogModel.id, f.model.id);
+  assert.equal(catalogModel.tensor_count, 1);
+  assert.equal(catalogModel.estimated_resident_weight_bytes, 32768);
+  await studioRead(f.call, 'catalog');
   assert.equal(inspections, 0);
   await f.model.load({ contextSize: 512 });
-  for (const resource of ['status', 'instances', 'serving', 'analysis', 'cache_profile']) {
-    const result = await f.call('studio/read', { resource, model: f.model.id });
-    assert.equal(result.ok, true, resource);
-    if (!result.ok) continue;
-    if (resource === 'status') {
-      assert.equal(result.value.backend, 'cuda');
-      assert.equal(result.value.instance_id, f.model.id);
-    }
-    if (resource === 'instances') {
-      assert.equal(result.value.data[0].state, 'ready');
-      assert.equal(result.value.data[0].model, f.model.describe().name);
-    }
-    if (resource === 'analysis') {
-      assert.equal(result.value.cache_profile.max_context, 32768);
-      assert.equal(result.value.layer_count, 2);
-      assert.equal(result.value.tensors[0].format, 'Q4_K');
-    }
-    if (resource === 'serving')
-      assert.equal(result.value.activity[0].model, f.model.describe().name);
+  const status = await studioRead(f.call, 'status', { model: f.model.id });
+  assert.equal(status.ok, true);
+  if (status.ok) {
+    assert.equal(status.value.backend, 'cuda');
+    assert.equal(status.value.instance_id, f.model.id);
   }
-  const folder = await f.call('studio/read', { resource: 'directory', path: f.options.directory });
+  const instances = await studioRead(f.call, 'instances', { model: f.model.id });
+  assert.equal(instances.ok, true);
+  if (instances.ok) {
+    assert.equal(instances.value.data[0]!.state, 'ready');
+    assert.equal(instances.value.data[0]!.model, f.model.describe().name);
+  }
+  const serving = await studioRead(f.call, 'serving', { model: f.model.id });
+  assert.equal(serving.ok, true);
+  if (serving.ok) assert.equal(serving.value.activity[0]!.model, f.model.describe().name);
+  const analysis = await studioRead(f.call, 'analysis', { model: f.model.id });
+  assert.equal(analysis.ok, true);
+  if (analysis.ok) {
+    assert.ok(analysis.value.cache_profile);
+    assert.equal(analysis.value.cache_profile.max_context, 32768);
+    assert.equal(analysis.value.layer_count, 2);
+    assert.equal(analysis.value.tensors[0]!.format, 'Q4_K');
+  }
+  await studioRead(f.call, 'cache_profile', { model: f.model.id });
+  const folder = await studioRead(f.call, 'directory', { path: f.options.directory });
   assert.partialDeepStrictEqual(folder, { ok: true, value: { files: [{ name: 'fixture.tq' }] } });
   assert.equal(
     (
-      await f.call('studio/read', { resource: 'catalog' }, undefined, {
+      await studioRead(f.call, 'catalog', {}, undefined, {
         principal: { kind: 'guest' },
       })
     ).ok,
     false,
   );
-  assert.equal(
-    (await f.call('studio/read', { resource: 'analysis', model: '../escape' })).ok,
-    false,
-  );
-  const changed = await f.call('policy/configure', { mtpEnabled: false });
+  assert.equal((await studioRead(f.call, 'analysis', { model: '../escape' })).ok, false);
+  const changed = await configurePolicy(f.call, { mtpEnabled: false });
   assert.equal(changed.ok, true);
   assert.equal(f.runtime.models.policy.mtpEnabled, false);
-  const policy = await f.call('studio/read', { resource: 'policy' });
+  const policy = await studioRead(f.call, 'policy');
   if (policy.ok) assert.equal(policy.value.mtpEnabled, false);
-  assert.equal((await f.call('policy/configure', { arbitrary: 1 })).ok, false);
+  assert.equal((await f.rawCall('policy/configure', { arbitrary: 1 })).ok, false);
   assert.equal(
     (
-      await f.call('policy/configure', { mtpEnabled: true }, undefined, {
-        principal: { kind: 'guest' },
-      })
+      await configurePolicy(
+        f.call,
+        { mtpEnabled: true },
+        {
+          principal: { kind: 'guest' },
+        },
+      )
     ).ok,
     false,
   );
 });
 
-test('Studio refreshes capabilities when the same model gets a new worker between polls', async (t) => {
+void test('Studio refreshes capabilities when the same model gets a new worker between polls', async (t) => {
   const f = await fixture(t);
   await f.model.load({ contextSize: 256 });
   let instance = 'one',
     probes = 0;
-  t.mock.method(f.model, 'status', async () => ({
-    ...f.model.describe(),
-    runtime: { instance_id: instance },
-  }));
-  t.mock.method(f.model, 'capabilities', async () => {
+  t.mock.method(f.model, 'status', () =>
+    Promise.resolve({
+      ...f.model.describe(),
+      runtime: { instance_id: instance },
+    }),
+  );
+  t.mock.method(f.model, 'capabilities', () => {
     ++probes;
-    return { mtp_available: instance === 'one', vision_available: instance === 'two' };
+    return Promise.resolve({
+      mtp_available: instance === 'one',
+      vision_available: instance === 'two',
+    });
   });
   const read = async () => {
-    const result = await f.call('studio/read', { resource: 'status', model: f.model.id });
+    const result = await statusRead(f.call, f.model.id);
     assert.ok(result.ok);
     return [result.value.mtp_available, result.value.vision_available];
   };
@@ -376,7 +649,7 @@ test('Studio refreshes capabilities when the same model gets a new worker betwee
   assert.equal(probes, 2);
 });
 
-test('plugin manages models and generates through stdio with HTTP unavailable', async (t) => {
+void test('plugin manages models and generates through stdio with HTTP unavailable', async (t) => {
   t.mock.method(globalThis, 'fetch', () => {
     throw new Error('HTTP must not be used');
   });
@@ -391,7 +664,7 @@ test('plugin manages models and generates through stdio with HTTP unavailable', 
   const info = await adapter.resolveModel(PROVIDER, f.model.id);
   assert.equal(info.context?.contextWindow, 4096);
   assert.equal(info.inputModalities, undefined);
-  const chunks = await collect(
+  const chunks = await collect<StreamChunk>(
     adapter.stream({
       ...request(f.model.id, '你好'),
       maxTokens: 17,
@@ -400,12 +673,12 @@ test('plugin manages models and generates through stdio with HTTP unavailable', 
       sessionId: SessionId('conversation-1'),
     }),
   );
-  assert.deepEqual(chunks.find((chunk) => chunk.type === 'block-end').block, {
+  assert.deepEqual(firstBlockEnd(chunks).block, {
     type: 'text',
     text: '你好',
   });
-  assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'stop' } });
-  const [messages, options] = f.generate.calls[0].arguments;
+  assert.deepEqual(finishReason(chunks), { kind: 'stop' });
+  const { messages, options } = generationCall(f.generate, 0);
   assert.deepEqual(messages[0], { role: 'system', content: 'Be concise' });
   assert.equal(options.maxTokens, 17);
   assert.equal(options.temperature, 0.25);
@@ -416,7 +689,7 @@ test('plugin manages models and generates through stdio with HTTP unavailable', 
   assert.equal(f.model.describe().state, 'unloaded');
 });
 
-test('background title requests do not claim the conversation session', async (t) => {
+void test('background title requests do not claim the conversation session', async (t) => {
   const f = await fixture(t);
   await f.model.load({ contextSize: 4096 });
   const idle = Promise.withResolvers<void>();
@@ -439,29 +712,30 @@ test('background title requests do not claim the conversation session', async (t
   idle.resolve();
   await pending;
   const sessions = Object.fromEntries(
-    f.generate.calls.map(({ arguments: [messages, options] }: any) => [
-      messages[0].content,
-      options.sessionId,
-    ]),
+    f.generate.calls.map((call) => {
+      const [messages, options] = call.arguments;
+      return [textContent(messages[0]), options?.sessionId] as const;
+    }),
   );
   assert.deepEqual(sessions, { Hello: 'conversation-1', Title: undefined });
   assert.equal(title.sessionId, 'conversation-1');
-  assert.equal(f.generate.calls[0]!.arguments[1].prefixCache, undefined);
-  assert.equal(f.generate.calls[1]!.arguments[1].prefixCache, false);
+  assert.equal(generationCall(f.generate, 0).options.prefixCache, undefined);
+  assert.equal(generationCall(f.generate, 1).options.prefixCache, false);
 });
 
-test('a tool reminder is delivered once and never leaks into the next prompt', async (t) => {
+void test('a tool reminder is delivered once and never leaks into the next prompt', async (t) => {
   const f = await fixture(t);
   await f.model.load({ contextSize: 4096 });
   const local = { model: { current: () => ({ provider: PROVIDER }) } };
-  const hooks = new Map();
+  const { on, emit } = hookStore();
   const take = installLoopNotice({
-    on: (key: string, handler: unknown) => hooks.set(key, handler),
+    on,
     get: () => new Map([['local', local]]),
-  });
+  }) as LoopNotice;
   const repeat = () => {
     for (let i = 0; i < 3; ++i)
-      hooks.get('tools/result')(
+      emit(
+        'tools/result',
         {
           agent: local,
           toolStep: {},
@@ -477,26 +751,30 @@ test('a tool reminder is delivered once and never leaks into the next prompt', a
   const adapter = new EngineAdapter(f.runtime.models, undefined, undefined, undefined, take);
   const sessionId = SessionId('local');
   const initial = request(f.model.id, 'Inspect');
-  const history = [
+  const history: RequestMessage[] = [
     ...initial.messages,
-    { role: 'tool', toolCallId: 'result', content: [{ type: 'text', text: 'Done' }] },
+    requestMessage({
+      role: 'tool',
+      toolCallId: 'result',
+      content: [{ type: 'text', text: 'Done' }],
+    }),
   ];
   repeat();
   assert.equal(take('unrelated', 'result'), undefined);
-  await collect(adapter.stream({ ...initial, sessionId, messages: history } as any));
-  assert.match(f.generate.calls[0]!.arguments[0].at(-1).content, /unchanged results/);
+  await collect(adapter.stream({ ...initial, sessionId, messages: history }));
+  assert.match(textContent(generationCall(f.generate, 0).messages.at(-1)), /unchanged results/);
   assert.equal(history.length, 2);
   await collect(adapter.stream({ ...request(f.model.id, 'Read it again'), sessionId }));
-  assert.equal(f.generate.calls[1]!.arguments[0].at(-1).content, 'Read it again');
+  assert.equal(textContent(generationCall(f.generate, 1).messages.at(-1)), 'Read it again');
   repeat();
   assert.equal(take(sessionId, 'different'), undefined);
   assert.equal(take(sessionId, 'result'), undefined);
   repeat();
-  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  emit('agent/status', { agent: local, status: 'idle' });
   assert.equal(take(sessionId, 'result'), undefined);
 });
 
-test('DSH reminders stay on their tool step and do not duplicate local notices', async (t) => {
+void test('DSH reminders stay on their tool step and do not duplicate local notices', async (t) => {
   const f = await fixture(t);
   await f.model.load({ contextSize: 4096 });
   const adapter = new EngineAdapter(
@@ -507,50 +785,55 @@ test('DSH reminders stay on their tool step and do not duplicate local notices',
     (_, id) => id && 'Local reminder',
   );
   const original = request(f.model.id, 'Read');
-  const reminder = {
+  const reminder = requestMessage({
     role: 'user',
     source: { kind: 'repeat-tool-reminder', form: 'notice' },
     content: [{ type: 'text', text: 'DSH reminder' }],
-  };
-  const history = [
+  });
+  const history: RequestMessage[] = [
     ...original.messages,
-    { role: 'tool', toolCallId: 'result', content: [{ type: 'text', text: 'Data' }] },
+    requestMessage({
+      role: 'tool',
+      toolCallId: 'result',
+      content: [{ type: 'text', text: 'Data' }],
+    }),
     reminder,
   ];
-  const send = (messages: unknown[]) =>
-    collect(adapter.stream({ ...original, sessionId: 'local', messages } as any));
+  const send = (messages: RequestMessage[]) =>
+    collect(adapter.stream({ ...original, sessionId: SessionId('local'), messages }));
   await send(history);
   assert.deepEqual(
-    f.generate.calls[0]!.arguments[0].map((message: any) => message.content),
+    generationCall(f.generate, 0).messages.map((message) => message.content),
     ['Read', 'Data', 'DSH reminder'],
   );
-  const context = {
+  const context = requestMessage({
     ...reminder,
     source: { kind: 'context', form: 'notice' },
     content: [{ type: 'text', text: 'Context' }],
-  };
+  });
   await send([...history, ...request(f.model.id, 'Read again').messages, context]);
   assert.deepEqual(
-    f.generate.calls[1]!.arguments[0].map((message: any) => message.content),
+    generationCall(f.generate, 1).messages.map((message) => message.content),
     ['Read', 'Data', 'Read again', 'Context'],
   );
 });
 
-test('only unchanged tool cycles notify the local agent, with bounded reminders', () => {
-  const hooks = new Map();
+void test('only unchanged tool cycles notify the local agent, with bounded reminders', () => {
+  const { on, emit } = hookStore();
   const notices: string[] = [];
   const local = { model: { current: () => ({ provider: PROVIDER }) } };
   const other = { model: { current: () => ({ provider: 'other' }) } };
   const take = installLoopNotice({
-    on: (key: string, handler: unknown) => hooks.set(key, handler),
+    on,
     get: () =>
       new Map([
         ['local', local],
         ['other', other],
       ]),
-  });
+  }) as LoopNotice;
   const call = (name: string, result: number, agent = local, toolStep = {}, file = 'a') => {
-    hooks.get('tools/result')(
+    emit(
+      'tools/result',
       {
         agent,
         toolStep,
@@ -580,25 +863,25 @@ test('only unchanged tool cycles notify the local agent, with bounded reminders'
   assert.equal(notices.length, 1);
   assert.match(notices[0]!, /unchanged results/);
   assert.equal(take('local', 'call'), undefined);
-  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  emit('agent/status', { agent: local, status: 'idle' });
   call('test', 2);
   call('test', 2);
   assert.equal(notices.length, 1);
   call('test', 2);
   assert.equal(notices.length, 2);
-  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  emit('agent/status', { agent: local, status: 'idle' });
   for (let i = 0; i < 3; i++) {
     call('edit', 1, local, {}, String(i));
     call('test', 2);
   }
   assert.equal(notices.length, 2);
-  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  emit('agent/status', { agent: local, status: 'idle' });
   for (let i = 0; i < 5; i++) {
     call('edit', 1);
     call('test', i);
   }
   assert.equal(notices.length, 2);
-  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  emit('agent/status', { agent: local, status: 'idle' });
   for (let i = 0; i < 3; i++) {
     if (i === 1) call('read', i);
     call('edit', 1);
@@ -611,7 +894,7 @@ test('only unchanged tool cycles notify the local agent, with bounded reminders'
   assert.equal(notices.length, 4);
   for (let i = 0; i < 30; i++) call('test', 2);
   assert.equal(notices.length, 4);
-  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  emit('agent/status', { agent: local, status: 'idle' });
   call('test', 2);
   call('test', 2);
   call('read', 3);
@@ -619,7 +902,7 @@ test('only unchanged tool cycles notify the local agent, with bounded reminders'
   assert.equal(notices.length, 4);
   call('test', 2);
   assert.equal(notices.length, 5);
-  hooks.get('agent/status')({ agent: local, status: 'idle' });
+  emit('agent/status', { agent: local, status: 'idle' });
   call('edit', 1);
   call('test', 2);
   call('edit', 1);
@@ -631,7 +914,7 @@ test('only unchanged tool cycles notify the local agent, with bounded reminders'
   assert.equal(notices.length, 6);
 });
 
-test('DSH selects an advertised effort instead of inserting another default row', async (t) => {
+void test('DSH selects an advertised effort instead of inserting another default row', async (t) => {
   const f = await fixture(t);
   const runtime = {
     sampling_defaults: { enable_thinking: true },
@@ -640,7 +923,7 @@ test('DSH selects an advertised effort instead of inserting another default row'
       reasoning_effort: { values: ['high'] },
     },
   };
-  t.mock.method(f.model, 'status', async () => ({ runtime }));
+  t.mock.method(f.model, 'status', () => Promise.resolve({ runtime }));
   const adapter = new EngineAdapter(f.runtime.models);
   const info = await adapter.resolveModel(PROVIDER, f.model.id);
   assert.equal(info.reasoning?.defaultEffort, 'on');
@@ -652,7 +935,7 @@ test('DSH selects an advertised effort instead of inserting another default row'
   assert.equal((await adapter.resolveModel(PROVIDER, f.model.id)).reasoning?.defaultEffort, 'off');
 });
 
-test('DSH exposes only supported Thinking controls and passes per-model generation settings to the engine', async (t) => {
+void test('DSH exposes only supported Thinking controls and passes per-model generation settings to the engine', async (t) => {
   const f = await fixture(t);
   const defaults = {
     reasoningEffort: 'high',
@@ -666,14 +949,16 @@ test('DSH exposes only supported Thinking controls and passes per-model generati
     id === f.model.id ? defaults : {},
   );
   assert.equal((await adapter.resolveModel(PROVIDER, f.model.id)).reasoning, undefined);
-  t.mock.method(f.model, 'status', async () => ({
-    runtime: {
-      chat_template_capabilities: {
-        thinking: { supported: true },
-        reasoning_effort: { values: ['high', 'max'] },
+  t.mock.method(f.model, 'status', () =>
+    Promise.resolve({
+      runtime: {
+        chat_template_capabilities: {
+          thinking: { supported: true },
+          reasoning_effort: { values: ['high', 'max'] },
+        },
       },
-    },
-  }));
+    }),
+  );
   const info = await adapter.resolveModel(PROVIDER, f.model.id);
   assert.deepEqual(
     info.reasoning?.efforts.map((e) => e.id),
@@ -691,7 +976,7 @@ test('DSH exposes only supported Thinking controls and passes per-model generati
       reasoningEffort: info.reasoning?.defaultEffort,
     }),
   );
-  const options = f.generate.calls[0].arguments[1];
+  const { options } = generationCall(f.generate, 0);
   assert.deepEqual(options.template, { enable_thinking: true, reasoning_effort: 'high' });
   assert.equal(options.temperature, 0.6);
   assert.equal(options.maxTokens, 128);
@@ -704,7 +989,7 @@ test('DSH exposes only supported Thinking controls and passes per-model generati
         maxTokens: 16,
       }),
     );
-    const options = f.generate.calls.at(-1).arguments[1];
+    const { options } = generationCall(f.generate);
     assert.deepEqual(
       options.template,
       effort === 'max'
@@ -719,7 +1004,7 @@ test('DSH exposes only supported Thinking controls and passes per-model generati
   }
 });
 
-test('engine adapter preserves reasoning, tool fragments, token usage and tool history', async (t) => {
+void test('engine adapter preserves reasoning, tool fragments, token usage and tool history', async (t) => {
   const f = await fixture(t);
   const adapter = new EngineAdapter(f.runtime.models);
   const chunks = await collect(
@@ -739,27 +1024,38 @@ test('engine adapter preserves reasoning, tool fragments, token usage and tool h
     { type: 'reasoning', text: 'Thinking' },
     { type: 'tool-call', id: 'call-1', name: 'weather', arguments: '{"city":"上海"}' },
   ]);
-  assert.deepEqual(chunks.find((chunk) => chunk.type === 'usage').usage, {
+  const usage = chunks.find(
+    (chunk): chunk is Extract<StreamChunk, { type: 'usage' }> => chunk.type === 'usage',
+  );
+  assert.ok(usage);
+  assert.deepEqual(usage.usage, {
     inputTokens: 1,
     outputTokens: 3,
     totalTokens: 5,
     cacheReadTokens: 1,
   });
-  assert.deepEqual(chunks.at(-1).reason, { kind: 'tool-calls' });
-  assert.equal(f.generate.calls[0].arguments[1].tools[0].function.name, 'weather');
-  const history: any = [
-    { role: 'assistant', content: blocks },
-    { role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: '晴天' }] },
+  assert.deepEqual(finishReason(chunks), { kind: 'tool-calls' });
+  assert.equal(toolFunctionName(generationCall(f.generate, 0).options.tools?.[0]), 'weather');
+  const history: RequestMessage[] = [
+    requestMessage({ role: 'assistant', content: blocks }),
+    requestMessage({
+      role: 'tool',
+      toolCallId: 'call-1',
+      content: [{ type: 'text', text: '晴天' }],
+    }),
   ];
   await collect(adapter.stream({ provider: PROVIDER, model: f.model.id, messages: history }));
-  const [messages] = f.generate.calls[1].arguments;
-  assert.equal(messages[0].reasoning_content, 'Thinking');
-  assert.equal(messages[0].tool_calls[0].function.arguments, '{"city":"上海"}');
-  assert.equal(messages[1].tool_call_id, 'call-1');
+  const { messages } = generationCall(f.generate, 1);
+  const assistant = messages[0];
+  assert.ok(assistant);
+  assert.equal(assistant.reasoning_content, 'Thinking');
+  assert.ok(assistant.tool_calls?.[0]);
+  assert.equal(assistant.tool_calls[0].function.arguments, '{"city":"上海"}');
+  assert.equal(messages[1]?.tool_call_id, 'call-1');
   const limited = await collect(adapter.stream(request(f.model.id, 'fixture:length')));
-  assert.deepEqual(limited.at(-1).reason, { kind: 'max-tokens' });
+  assert.deepEqual(finishReason(limited), { kind: 'max-tokens' });
   const truncated = await collect(adapter.stream(request(f.model.id, 'fixture:truncated-tool')));
-  assert.deepEqual(truncated.at(-1).reason, { kind: 'max-tokens' });
+  assert.deepEqual(finishReason(truncated), { kind: 'max-tokens' });
   await assert.rejects(collect(adapter.stream(request(f.model.id, 'fixture:canceled'))), {
     name: 'AbortError',
   });
@@ -773,7 +1069,7 @@ test('engine adapter preserves reasoning, tool fragments, token usage and tool h
   });
 });
 
-test('tool calls reach the agent only after the whole batch validates', async (t) => {
+void test('tool calls reach the agent only after the whole batch validates', async (t) => {
   const f = await fixture(t);
   const adapter = new EngineAdapter(f.runtime.models);
   for (const kind of [
@@ -785,40 +1081,47 @@ test('tool calls reach the agent only after the whole batch validates', async (t
     'invalid-tool-type',
     'failed-finish',
   ]) {
-    const chunks: Awaited<ReturnType<typeof collect>> = [];
+    const chunks: StreamChunk[] = [];
     const consume = async () => {
       for await (const chunk of adapter.stream(request(f.model.id, 'fixture:' + kind)))
         chunks.push(chunk);
     };
     if (kind === 'truncated-tool') {
       await consume();
-      assert.equal(chunks.at(-1).reason.kind, 'max-tokens');
+      assert.equal(finishReason(chunks).kind, 'max-tokens');
     } else await assert.rejects(consume());
     assert.ok(
       !chunks.some(
         (c) =>
-          c.blockType === 'tool-call' ||
+          (c.type === 'block-start' && c.blockType === 'tool-call') ||
           c.type === 'tool-call-delta' ||
-          c.block?.type === 'tool-call',
+          (c.type === 'block-end' && c.block.type === 'tool-call'),
       ),
       kind,
     );
     assert.equal(f.model.describe().activeRequests, 0);
   }
-  const retry = await collect(adapter.stream(request(f.model.id, 'fixture:parallel-tools')));
-  const calls = retry.filter((c) => c.type === 'block-end').map((c) => c.block);
+  const retry = await collect<StreamChunk>(
+    adapter.stream(request(f.model.id, 'fixture:parallel-tools')),
+  );
+  const calls = retry
+    .filter(
+      (chunk): chunk is Extract<StreamChunk, { type: 'block-end' }> & { block: ToolCallBlock } =>
+        chunk.type === 'block-end' && chunk.block.type === 'tool-call',
+    )
+    .map((chunk) => chunk.block);
   assert.deepEqual(
-    calls.map((c) => [c.id, JSON.parse(c.arguments).part]),
+    calls.map((c) => [c.id, toolCallPart(c.arguments)]),
     [
       ['read-1', 1],
       ['read-2', 2],
     ],
   );
-  assert.equal(retry.at(-1).reason.kind, 'tool-calls');
+  assert.equal(finishReason(retry).kind, 'tool-calls');
 });
 
 for (const action of ['cancel', 'forced unload']) {
-  test(`${action} between chunks stops buffered text and tool calls`, async (t) => {
+  void test(`${action} between chunks stops buffered text and tool calls`, async (t) => {
     const f = await fixture(t);
     const adapter = new EngineAdapter(f.runtime.models);
     for (const [input, blockType] of [
@@ -845,7 +1148,7 @@ for (const action of ['cancel', 'forced unload']) {
   });
 }
 
-test('cancelling after a tool block closes suppresses the buffered finish', async (t) => {
+void test('cancelling after a tool block closes suppresses the buffered finish', async (t) => {
   const f = await fixture(t);
   const adapter = new EngineAdapter(f.runtime.models);
   const controller = new AbortController();
@@ -867,7 +1170,7 @@ test('cancelling after a tool block closes suppresses the buffered finish', asyn
   }
 });
 
-test('cancelling a pending model lookup or attachment read does not wait for the provider', async (t) => {
+void test('cancelling a pending model lookup or attachment read does not wait for the provider', async (t) => {
   const f = await fixture(t);
   for (const step of ['status', 'image']) {
     const started = Promise.withResolvers<void>();
@@ -893,7 +1196,12 @@ test('cancelling a pending model lookup or attachment read does not wait for the
               messages: [
                 {
                   role: 'user',
-                  content: [{ type: 'image', attachment: { mediaType: 'image/png' } as any }],
+                  content: [
+                    {
+                      type: 'image',
+                      attachment: imageAttachment({ mediaType: 'image/png' }),
+                    },
+                  ],
                 },
               ],
             })
@@ -913,12 +1221,12 @@ test('cancelling a pending model lookup or attachment read does not wait for the
   }
 });
 
-test('image input reads the DSH attachment and cancellation releases the model', async (t) => {
+void test('image input reads the DSH attachment and cancellation releases the model', async (t) => {
   const f = await fixture(t, '--fixture-vision');
-  const attachment: any = { id: 'image', mediaType: 'image/png' };
-  const adapter = new EngineAdapter(f.runtime.models, async (ref) => {
+  const attachment = imageAttachment({ id: 'image', mediaType: 'image/png' });
+  const adapter = new EngineAdapter(f.runtime.models, (ref) => {
     assert.equal(ref, attachment);
-    return { ref, data: Buffer.from('fixture-image') };
+    return Promise.resolve({ ref, data: Buffer.from('fixture-image') });
   });
   await collect(
     adapter.stream({
@@ -928,7 +1236,7 @@ test('image input reads the DSH attachment and cancellation releases the model',
     }),
   );
   assert.equal(
-    f.generate.calls[0].arguments[0][0].content[0].image_url.url,
+    imageUrl(generationCall(f.generate, 0).messages[0]),
     'data:image/png;base64,' + Buffer.from('fixture-image').toString('base64'),
   );
   const controller = new AbortController();
@@ -945,7 +1253,7 @@ test('image input reads the DSH attachment and cancellation releases the model',
   assert.equal(f.cleaned(), 3);
 });
 
-test(
+void test(
   'cancelling a plugin load preview stops the pending inspection',
   { timeout: 5000 },
   async (t) => {
@@ -975,7 +1283,7 @@ test(
   },
 );
 
-test('RPC rejects untrusted, invalid and canceled requests without writes', async (t) => {
+void test('RPC rejects untrusted, invalid and canceled requests without writes', async (t) => {
   const f = await fixture(t);
   for (const peer of [undefined, {}, { principal: { kind: 'guest' } }]) {
     const result = await createRpcHandler(f.runtime, 'test')(
@@ -987,13 +1295,14 @@ test('RPC rejects untrusted, invalid and canceled requests without writes', asyn
     assert.equal(result.ok, false);
     if (!result.ok) assert.equal(result.error.code, 'tyloinfer/forbidden');
   }
-  for (const [endpoint, payload] of [
+  const invalidCalls: readonly [string, unknown][] = [
     ['models/load', { id: f.model.id, options: { unsupported: true } }],
     ['models/register', { path: '../escape' }],
     ['server/listener', { host: '127.0.0.1', port: 8090, confirmed: true }],
     ['core/read', { resource: '__proto__' }],
-  ]) {
-    const result = await f.call(endpoint as string, payload);
+  ];
+  for (const [endpoint, payload] of invalidCalls) {
+    const result = await f.rawCall(endpoint, payload);
     assert.equal(result.ok, false);
     if (!result.ok) assert.equal(result.error.code, 'tyloinfer/bad-request');
   }
@@ -1003,7 +1312,7 @@ test('RPC rejects untrusted, invalid and canceled requests without writes', asyn
   assert.equal(f.generate.callCount(), 0);
 });
 
-test('RPC preserves uncertain writes and runtime locks survive until cleanup', async (t) => {
+void test('RPC preserves uncertain writes and runtime locks survive until cleanup', async (t) => {
   const f = await fixture(t);
   await assert.rejects(InferenceService.open(f.options), { code: 'data_directory_locked' });
   const original = f.runtime.models.discover.bind(f.runtime.models);
@@ -1043,31 +1352,34 @@ test('RPC preserves uncertain writes and runtime locks survive until cleanup', a
   }
 });
 
-test('download RPC resolves selected Hub files before checking reuse or downloading', async (t) => {
+void test('download RPC resolves selected Hub files before checking reuse or downloading', async (t) => {
   const f = await fixture(t);
   const data = Buffer.from('fixture weights');
-  t.mock.method(f.runtime.hub, 'files', async () => [
-    {
-      path: 'weights.tq',
-      size: data.length,
-      sha256: createHash('sha256').update(data).digest('hex'),
-      url: 'https://huggingface.co/fixture/model/resolve/main/weights.tq',
-    },
-  ]);
-  t.mock.method(
-    globalThis,
-    'fetch',
-    async () => new Response(data, { headers: { 'content-length': String(data.length) } }),
+  t.mock.method(f.runtime.hub, 'files', () =>
+    Promise.resolve([
+      {
+        path: 'weights.tq',
+        size: data.length,
+        sha256: createHash('sha256').update(data).digest('hex'),
+        url: 'https://huggingface.co/fixture/model/resolve/main/weights.tq',
+      },
+    ]),
+  );
+  t.mock.method(globalThis, 'fetch', () =>
+    Promise.resolve(new Response(data, { headers: { 'content-length': String(data.length) } })),
   );
   const input = {
     provider: 'huggingface',
     repository: 'fixture/model',
     directory: 'selected',
     files: ['weights.tq'],
-  };
+  } satisfies RpcInputs['downloads/create'];
   const invalid = await f.call('downloads/create', { ...input, files: ['missing.tq'] });
   assert.equal(invalid.ok, false);
-  if (!invalid.ok) assert.equal(invalid.error.details.core_error.code, 'file_not_found');
+  if (!invalid.ok) {
+    assert.ok(invalid.error.details.core_error);
+    assert.equal(invalid.error.details.core_error.code, 'file_not_found');
+  }
   assert.equal(f.runtime.downloads.list().length, 0);
   const created = await f.call('downloads/create', input);
   assert.equal(created.ok, true);

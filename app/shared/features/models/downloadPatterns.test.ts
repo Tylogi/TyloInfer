@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { HubModelVariant } from '@shared/types/api';
+import type { HubModelVariant } from '@contracts/api';
 import { downloadPatterns, isSharedEngram } from '@shared/features/models/downloadPatterns';
 
 function variant(files: string[]): HubModelVariant {

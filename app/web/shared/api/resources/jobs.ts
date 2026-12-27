@@ -3,19 +3,15 @@ import type {
   JobEventResource,
   JobKindResource,
   RuntimeLogEntry,
-} from '@shared/types/api';
-import type { DownloadEvent } from '@shared/types/contracts/downloads';
+} from '@contracts/api';
+import type { DownloadEvent } from '@contracts/api/downloads';
 import { downloadsApi } from './downloads';
 import { getOperation, operationList, removeOperation } from '../operations';
 import { apiConnectionRevision, assertApiConnection, request } from '../client';
 import { hubApi } from './hub';
 
-import {
-  downloadJob,
-  downloadTarget,
-  selectDownloadFiles,
-} from '@shared/catalog/downloadPresentation';
-export { downloadJob, selectDownloadFiles } from '@shared/catalog/downloadPresentation';
+import { downloadJob, downloadTarget, selectDownloadFiles } from '@contracts/catalog/downloads';
+export { downloadJob, selectDownloadFiles } from '@contracts/catalog/downloads';
 export const jobsApi = {
   async getJob(this: void, id: string): Promise<JobResource> {
     const revision = apiConnectionRevision();
@@ -27,7 +23,7 @@ export const jobsApi = {
   async jobs(limit = 100): Promise<JobResource[]> {
     return [...operationList(), ...(await downloadsApi.list()).map(downloadJob)].slice(-limit);
   },
-  async jobKinds(): Promise<JobKindResource[]> {
+  jobKinds(): JobKindResource[] {
     return ['huggingface', 'modelscope'].map((provider) => ({
       kind: `download.${provider}`,
       payload_schema: {},

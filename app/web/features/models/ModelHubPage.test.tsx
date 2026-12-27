@@ -2,7 +2,7 @@ import type * as recommendedModelsModule from '@shared/features/models/recommend
 import { itemAt } from '../../../shared/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-import type { JobResource, OfficialModelList } from '@shared/types/api';
+import type { JobResource, OfficialModelList } from '@contracts/api';
 import { modelsApi } from '../../shared/api/resources/models';
 import { jobsApi } from '../../shared/api/resources/jobs';
 import { ApiError } from '../../shared/api/client';
@@ -258,12 +258,13 @@ it('shows remaining download disk capacity and refreshes it while mounted', asyn
     .mockResolvedValueOnce(first)
     .mockResolvedValue({ ...first, disk_free_bytes: 150 * 2 ** 30 });
   let view: ReturnType<typeof render>;
-  await act(async () => {
+  await act(() => {
     view = render(
       <MemoryRouter>
         <ModelHubPage />
       </MemoryRouter>,
     );
+    return Promise.resolve();
   });
   expect(screen.getByText('200.0 / 2048.0 GiB')).toBeInTheDocument();
   expect(screen.getByRole('progressbar', { name: 'SSD free space: 9.8%' })).toHaveAttribute(
@@ -300,7 +301,7 @@ it('keeps download controls usable when disk capacity is not reported', async ()
   expect(screen.getByRole('button', { name: 'Change' })).toBeEnabled();
 });
 
-it('filters model-load and quantization jobs, retains downloads across remount and updates live progress', async () => {
+it('filters model-load and quantization jobs, retains downloads across remount and updates live progress', () => {
   useJobStore
     .getState()
     .setJobs([
@@ -423,7 +424,7 @@ it('shows transfer speed and deletes a completed record without touching files',
   expect(jobsApi.deleteJob).toHaveBeenCalledExactlyOnceWith('download-1');
 });
 
-it('updates download ETA from aggregate remaining bytes and hides it after completion', async () => {
+it('updates download ETA from aggregate remaining bytes and hides it after completion', () => {
   useJobStore.getState().setJobs([
     {
       ...download(),
@@ -501,8 +502,9 @@ it('does not put an old download into the active connection after leaving its pa
   });
   fireEvent.click(button);
   view.unmount();
-  await act(async () => {
+  await act(() => {
     finish(download());
+    return Promise.resolve();
   });
   expect(useJobStore.getState().jobs).toEqual([]);
 });

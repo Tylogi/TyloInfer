@@ -1,10 +1,11 @@
+import { isRecord } from '../../../contracts/api/protocol.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Abortable } from 'node:events';
 import { stat, statfs } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Engine, type Realtime } from '../engine.ts';
-import { validateMediaCapabilities, visionInputs } from '../media/capabilities.ts';
+import { validateMediaCapabilities, visionInputs } from '../../../contracts/rules/capabilities.ts';
 import { validateMediaInput } from '../media/validation.ts';
 import { guardObserver, ServerError } from '../errors.ts';
 import { maxInFlightRequests, PreparationQueue } from './admission.ts';
@@ -18,13 +19,18 @@ import { analyzeInspection } from './analysis.ts';
 import { type MediaCache, prepareMedia, type VideoCache } from '../media/prepare.ts';
 import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
-import { validateKvSettings } from './kv-budget.ts';
-import { validateLoadOptions, withoutManualKv } from './load-options.ts';
+import { validateKvSettings, kvBackend } from '../../../contracts/rules/kv.ts';
+import { validateLoadOptions, withoutManualKv } from '../../../contracts/rules/load-context.ts';
 import { LoadPlanner } from './load-plan.ts';
 import { storageUnavailable } from './model-files.ts';
 
-import type { LoadOptions, ModelDescription, ModelStatus, CacheQuery } from './types.ts';
-export type { LoadOptions, ModelDescription } from './types.ts';
+import type {
+  LoadOptions,
+  ModelDescription,
+  ModelStatus,
+  CacheQuery,
+} from '../../../contracts/api/native.ts';
+export type { LoadOptions, ModelDescription } from '../../../contracts/api/native.ts';
 
 type PreparedInput = {
   messages: Message[];
@@ -347,7 +353,7 @@ export class Model {
     }
     signal.throwIfAborted();
     this.assertCurrentCheckpoint(original);
-    const { settings, qsaWorkingSet, estimate, record, companions, cuda } =
+    const { settings, qsaWorkingSet, estimate, record, companions, hardware, cuda } =
       await this.resolveLoadSettings(savedSettings, signal);
     signal.throwIfAborted();
     if (!this.models.options.executable)
@@ -383,7 +389,7 @@ export class Model {
     const relative = validateKvSettings(
       record.summary?.architecture ?? record.architecture,
       settings,
-      cuda,
+      kvBackend(hardware?.backend, cuda),
       record.summary?.structuredDecisions,
     );
     const reservation = this.models.reserve(this.id, settings.residentMemoryBytes);
@@ -1258,7 +1264,8 @@ export class Model {
             redirect: 'error',
           });
           if (!upload.ok) await upload.body?.cancel().catch(() => {});
-          if (!upload.ok || (await upload.json().catch(() => null))?.id !== id)
+          const uploaded: unknown = upload.ok ? await upload.json().catch(() => null) : null;
+          if (!isRecord(uploaded) || uploaded.id !== id)
             throw new ServerError(
               upload.ok ? 502 : upload.status,
               'remote_media_upload_failed',
@@ -1717,10 +1724,10 @@ function generationEvent(raw: Record<string, unknown>): GenerationEvent {
     if (delta.tool_calls !== undefined) {
       if (!Array.isArray(delta.tool_calls))
         throw new ServerError(502, 'generation_protocol', 'Tool call deltas must be an array');
-      for (const call of delta.tool_calls) {
+      for (const call of delta.tool_calls as unknown[]) {
         if (
-          !call ||
-          typeof call !== 'object' ||
+          !isRecord(call) ||
+          typeof call.index !== 'number' ||
           !Number.isSafeInteger(call.index) ||
           call.index < 0 ||
           call.index > 1024
@@ -1730,10 +1737,7 @@ function generationEvent(raw: Record<string, unknown>): GenerationEvent {
           throw new ServerError(502, 'generation_protocol', 'Unsupported tool call type');
         if (call.id !== undefined && typeof call.id !== 'string')
           throw new ServerError(502, 'generation_protocol', 'Tool call ID must be a string');
-        if (
-          call.function !== undefined &&
-          (!call.function || typeof call.function !== 'object' || Array.isArray(call.function))
-        )
+        if (call.function !== undefined && !isRecord(call.function))
           throw new ServerError(502, 'generation_protocol', 'Tool call function must be an object');
         if (call.function)
           for (const key of ['name', 'arguments'])

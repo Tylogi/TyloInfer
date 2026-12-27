@@ -1,5 +1,5 @@
-import type { RuntimeStatus, RuntimeInstance } from '@shared/types/api';
-import { formatBytes } from '@shared/formatters';
+import type { RuntimeStatus, RuntimeInstance } from '@contracts/api';
+import { formatBytes } from '@contracts/format/numbers';
 import { SectionLabel } from '@shared/ui/display';
 import { MemoryHierarchy } from '@shared/features/runtime/MemoryHierarchy';
 import {

@@ -1,8 +1,15 @@
-import { clientOriginForListener, isLoopbackHost } from '@shared/net/listener';
+import {
+  type ListenerHost,
+  LOOPBACK_HOST,
+  isHttpUrl,
+  clientOriginForListener,
+  DEFAULT_STUDIO_PORT,
+  isLoopbackHost,
+} from '@contracts/rules/network';
 import { useEffect, useRef, useState } from 'react';
 import { Icon, ScreenHeader, SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
-import type { RuntimeListener } from '@shared/types/api';
-import { errorMessage } from '@shared/formatters';
+import type { RuntimeListener } from '@contracts/api';
+import { errorMessage } from '@contracts/format/numbers';
 import {
   configureStudio,
   isStudio,
@@ -29,7 +36,7 @@ import { ApiHostControl } from '@shared/features/connections/ApiListenerControls
 import { ApiAuthenticationPanel } from './ApiAuthenticationPanel';
 import { toast } from '../../stores/toastStore';
 import { ServerConnectionPage } from '../../app/ServerConnectionPage';
-import { serverCapabilities } from '../../app/serverCapabilities';
+import { serverCapabilities } from '@contracts/api/capabilities';
 import '@shared/styles/configuration-layout.css';
 
 function browserConfig(): StudioConfig {
@@ -63,6 +70,11 @@ export function ConnectionsPage() {
     studio.connection !== 'confirmation_required';
   const [draft, setDraft] = useState<StudioConfig>(() => studio?.config ?? browserConfig());
   const [listener, setListener] = useState<RuntimeListener>();
+  const [listenerRevision, setListenerRevision] = useState(connectionRevision);
+  if (listenerRevision !== connectionRevision) {
+    setListenerRevision(connectionRevision);
+    setListener(undefined);
+  }
   const listeningPort = listener?.port;
   const configurable = studio ? localEditable : listener?.configurable;
   const [token, setToken] = useState('');
@@ -88,7 +100,6 @@ export function ConnectionsPage() {
       if (studio.reachable) reconnectFailed.current = false;
     }
     let active = true;
-    setListener(undefined);
     void runtimeApi
       .runtimeListener()
       .then((listener) => {
@@ -105,7 +116,7 @@ export function ConnectionsPage() {
     return () => {
       active = false;
     };
-  }, [studio?.connection, connectionRevision]);
+  }, [studio, connectionRevision]);
   useEffect(() => {
     let disposed = false;
     void studioCredential()
@@ -120,12 +131,12 @@ export function ConnectionsPage() {
     return () => {
       disposed = true;
     };
-  }, []);
+  }, [tr]);
   const active = Boolean(studio?.reachable ?? runtime);
   const modelNames = runtimeModelNames(models, instances);
 
   /** Apply connection settings through the launcher or native listener API. */
-  async function apply(draft: StudioConfig, host?: string) {
+  async function apply(draft: StudioConfig, host?: ListenerHost) {
     if (applying.current) return;
     if (
       !host &&
@@ -227,24 +238,18 @@ export function ConnectionsPage() {
       } else {
         let address = draft.remote_url.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
         if (draft.mode === 'local') {
-          address = clientOriginForListener('127.0.0.1', draft.local_service_port);
+          address = clientOriginForListener(LOOPBACK_HOST, draft.local_service_port);
         } else {
-          let parsed: URL;
-          try {
-            parsed = new URL(address);
-          } catch {
+          if (!URL.canParse(address)) {
+            const example = clientOriginForListener(LOOPBACK_HOST, DEFAULT_STUDIO_PORT);
             throw new Error(
               tr(
-                '请输入完整的 HTTP 或 HTTPS 服务地址，例如 http://127.0.0.1:8090。',
-                'Enter a full HTTP or HTTPS service URL, such as http://127.0.0.1:8090.',
+                `请输入完整的 HTTP 或 HTTPS 服务地址，例如 ${example}。`,
+                `Enter a full HTTP or HTTPS service URL, such as ${example}.`,
               ),
             );
           }
-          if (
-            !['http:', 'https:'].includes(parsed.protocol) ||
-            parsed.username ||
-            parsed.password
-          ) {
+          if (!isHttpUrl(address)) {
             throw new Error(
               tr(
                 '请输入不含凭据的 HTTP 或 HTTPS 服务地址',
@@ -549,7 +554,7 @@ export function ConnectionsPage() {
                         );
                       }}
                       type="number"
-                      value={draft?.local_service_port ?? 8090}
+                      value={draft?.local_service_port ?? DEFAULT_STUDIO_PORT}
                     />
                   }
                 />
@@ -571,7 +576,7 @@ export function ConnectionsPage() {
                 )}
               </>
             )}
-            <ApiAuthenticationPanel />
+            <ApiAuthenticationPanel key={connectionRevision} />
           </div>
           {applyState && applyState.text !== studio?.connection_error && (
             <p className="server-apply-state" role={applyState.error ? 'alert' : 'status'}>

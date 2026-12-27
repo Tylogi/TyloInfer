@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { mediaApi } from '../../shared/api/resources/media';
-import type { ContentPart } from '@shared/types/api';
-import { formatNumber } from '@shared/formatters';
+import type { ContentPart } from '@contracts/api';
+import { formatNumber } from '@contracts/format/numbers';
 
 interface VideoWithFirstFrameProps {
   className?: string;
@@ -16,13 +16,13 @@ export function VideoWithFirstFrame({
   muted = false,
   src,
 }: VideoWithFirstFrameProps) {
-  const [poster, setPoster] = useState<string | null>(null);
+  const [poster, setPoster] = useState<{ src: string; url: string }>();
 
   useEffect(() => {
     const video = document.createElement('video');
     let cancelled = false;
     let posterUrl: string | null = null;
-    setPoster(null);
+
     video.muted = true;
     video.playsInline = true;
     video.preload = 'auto';
@@ -38,7 +38,7 @@ export function VideoWithFirstFrame({
         (blob) => {
           if (cancelled || !blob) return;
           posterUrl = URL.createObjectURL(blob);
-          setPoster(posterUrl);
+          setPoster({ src, url: posterUrl });
         },
         'image/jpeg',
         0.85,
@@ -62,10 +62,12 @@ export function VideoWithFirstFrame({
       controls={controls}
       muted={muted}
       playsInline
-      poster={poster ?? undefined}
+      poster={poster?.src === src ? poster.url : undefined}
       preload="metadata"
       src={src}
-    />
+    >
+      <track kind="captions" src="data:text/vtt,WEBVTT" srcLang="en" label="Captions" />
+    </video>
   );
 }
 
@@ -74,14 +76,15 @@ interface MediaPartViewProps {
 }
 
 export function MediaPartView({ part }: MediaPartViewProps) {
+  return <MediaContent key={part.media.id} part={part} />;
+}
+function MediaContent({ part }: MediaPartViewProps) {
   const [src, setSrc] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     let objectUrl: string | null = null;
-    setSrc(null);
-    setLoadFailed(false);
     const load = async () => {
       if (!part.media.inline) return mediaApi.fetchMedia(part.media.id, controller.signal);
       const raw = atob(part.media.inline.data);
@@ -93,6 +96,7 @@ export function MediaPartView({ part }: MediaPartViewProps) {
       .then((blob) => {
         if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(blob);
+        setLoadFailed(false);
         setSrc(objectUrl);
       })
       .catch((error: unknown) => {
@@ -105,7 +109,7 @@ export function MediaPartView({ part }: MediaPartViewProps) {
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [part.media.id, part.media.inline?.data, part.media.mime_type]);
+  }, [part.media.id, part.media.inline, part.media.inline?.data, part.media.mime_type]);
 
   if (loadFailed) {
     return (
@@ -121,14 +125,16 @@ export function MediaPartView({ part }: MediaPartViewProps) {
       </span>
     );
   if (part.type === 'image') {
-    return (
-      <img alt="Attached image" className="message-media media-image" loading="lazy" src={src} />
-    );
+    return <img alt="Attachment" className="message-media media-image" loading="lazy" src={src} />;
   }
   if (part.type === 'video') {
     return <VideoWithFirstFrame className="message-media media-video" controls src={src} />;
   }
-  return <audio className="message-audio" controls preload="metadata" src={src} />;
+  return (
+    <audio className="message-audio" controls preload="metadata" src={src}>
+      <track kind="captions" src="data:text/vtt,WEBVTT" srcLang="en" label="Captions" />
+    </audio>
+  );
 }
 
 interface DocumentPartViewProps {

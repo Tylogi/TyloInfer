@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { memoryPressureRows, type PressureSystem } from '@shared/features/models/memoryPressure';
+import { memoryPressureRows, type PressureSystem } from '@contracts/rules/memory';
 
 const system: PressureSystem = {
   memory_pools: [

@@ -1,8 +1,8 @@
 import { Icon, TMPanel, ModelMonogram } from '@shared/ui/display';
-import { formatNumber, formatDuration } from '@shared/formatters';
+import { formatNumber, formatDuration } from '@contracts/format/numbers';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
-import type { RuntimeStatus } from '@shared/types/api';
+import type { RuntimeStatus } from '@contracts/api';
 import type { resolveRuntimeHero } from './runtimeHeroState';
 
 export function RuntimeHeroView({

@@ -1,7 +1,7 @@
 import { useSettings } from '../../settings/SettingsProvider';
 import { useConversationSelector } from '../state/conversationStore';
 import { Icon } from '@shared/ui/display';
-import { formatNumber } from '@shared/formatters';
+import { formatNumber } from '@contracts/format/numbers';
 import type { ChatPageProps } from '../hooks/useChatPageState';
 import { ModelVendorMark } from '@shared/ui/ModelVendorMark';
 import { useRef, useState } from 'react';

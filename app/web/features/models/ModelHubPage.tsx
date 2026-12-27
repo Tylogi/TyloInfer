@@ -1,5 +1,5 @@
 import { type CSSProperties, useEffect, useRef, useState } from 'react';
-import type { JobResource } from '@shared/types/api';
+import type { JobResource } from '@contracts/api';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { toast } from '../../stores/toastStore';
@@ -14,7 +14,7 @@ import {
   isModelDownload,
 } from './DownloadQueue';
 import { DownloadDirectoryControl } from './DownloadDirectoryControl';
-import { serverCapabilities } from '../../app/serverCapabilities';
+import { serverCapabilities } from '@contracts/api/capabilities';
 import { useSearchParams } from 'react-router';
 import { OptimizationPackages } from '../connections/OptimizationPackages';
 

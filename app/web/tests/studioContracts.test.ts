@@ -43,7 +43,7 @@ function readStyles(path = join(sourceRoot, 'styles.css')): string {
 
 const APP = readSources('App.tsx', 'app', 'features', 'ui');
 const APP_ENTRY = readSources('App.tsx');
-const API = readSources('shared/api', 'types');
+const API = readSources('shared/api', '../contracts/api');
 const MAIN = readSources('main.tsx');
 const STYLES = readStyles();
 

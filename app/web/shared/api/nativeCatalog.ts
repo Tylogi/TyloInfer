@@ -1,21 +1,21 @@
-import type { BrowseHubOptions, SearchHubOptions } from '@shared/types/models-api';
-import type { DownloadDirectoryStatus } from '@shared/types/models';
+import type { BrowseHubOptions, SearchHubOptions } from '@contracts/services';
+import type { DownloadDirectoryStatus } from '@contracts/api/load';
 import type {
   HubModelInfo,
   OfficialModelList,
   HubDownloadReuseRequest,
   HubDownloadReuseResponse,
-} from '@shared/types/api';
-import type { HubProvider } from '@shared/types/contracts/hub';
-import { recommendedCatalog, groupRecommendations } from '@shared/catalog/recommendedModels';
-import { RepositoryMetadata } from '@shared/catalog/repositoryMetadata';
+} from '@contracts/api';
+import type { HubProvider } from '@contracts/api/hub';
+import { recommendedCatalog, groupRecommendations } from '@contracts/catalog/recommended';
+import { RepositoryMetadata } from '@shared/repositoryMetadata';
 import { hubApi } from './resources/hub';
 import { downloadsApi } from './resources/downloads';
 import { hardware } from './nativeState';
 import { request } from './client';
 const metadata = new RepositoryMetadata(hubApi.get);
-export { hubSummary, hubInfo } from '@shared/catalog/presentation';
-import { hubSummary, hubInfo, officialCatalog } from '@shared/catalog/presentation';
+export { hubSummary, hubInfo } from '@contracts/catalog/repository';
+import { hubSummary, hubInfo, officialCatalog } from '@contracts/catalog/repository';
 export async function hubModelInfo(
   provider: HubProvider,
   repoId: string,
@@ -23,7 +23,7 @@ export async function hubModelInfo(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const result = await metadata.read({ provider, repository: repoId, revision });
+  const result = await metadata.read({ provider, repo_id: repoId, revision });
   signal?.throwIfAborted();
   return hubInfo(result);
 }
@@ -38,7 +38,7 @@ export async function resolveHubModel(
 export async function browseHubModels(
   provider: HubProvider,
   query: string,
-  options: BrowseHubOptions,
+  options: BrowseHubOptions<AbortSignal>,
 ) {
   const result = await hubApi.search(provider, query, {
     format: options.formats.length === 1 ? options.formats[0] : undefined,
@@ -61,7 +61,7 @@ export async function browseHubModels(
 export async function searchHubModels(
   provider: HubProvider,
   query: string,
-  options: SearchHubOptions = {},
+  options: SearchHubOptions<AbortSignal> = {},
 ) {
   const r = await hubApi.search(provider, query, {
     format: options.format === 'all' ? undefined : options.format,
@@ -136,6 +136,12 @@ export async function officialHubModels(
     (a, b) => a.parameters - b.parameters,
   );
   const sources = groups.flatMap((g) => [...g.gguf, ...g.tq]);
-  metadata.preload(sources);
+  metadata.preload(
+    sources.map(({ provider, repository, revision }) => ({
+      provider,
+      repo_id: repository,
+      revision,
+    })),
+  );
   return officialCatalog(catalog, h);
 }

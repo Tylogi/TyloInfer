@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { errorMessage } from '@shared/formatters';
+import { useEffect, useEffectEvent, useState } from 'react';
+import { errorMessage } from '@contracts/format/numbers';
+import { useConnectionScope } from '../../app/useConnectionScope';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { runtimeApi } from '../../shared/api/resources/runtime';
 import { InferencePolicyView } from '@shared/features/connections/InferencePolicyView';
@@ -7,16 +8,18 @@ import { toast } from '../../stores/toastStore';
 import { useSettings } from '../settings/SettingsProvider';
 
 export function InferencePolicyPanel() {
-  const { ready, refreshRuntime, connectionRevision } = useRuntime();
+  const { ready, connectionRevision } = useRuntime();
+  return <PolicySettings key={connectionRevision + ':' + String(ready)} />;
+}
+function PolicySettings() {
+  const { ready, refreshRuntime } = useRuntime();
   const { settings, updateSettings, tr } = useSettings();
   const [busy, setBusy] = useState(false);
   const [enabled, setEnabled] = useState<boolean>();
-  const revision = useRef(connectionRevision);
-  revision.current = connectionRevision;
+  const connectionScope = useConnectionScope();
+  const reportFailure = useEffectEvent((cause: unknown) => toast.error(errorMessage(cause, tr)));
   useEffect(() => {
     let disposed = false;
-    setBusy(false);
-    setEnabled(undefined);
     if (ready)
       void runtimeApi
         .inferencePolicy()
@@ -24,28 +27,27 @@ export function InferencePolicyPanel() {
           if (!disposed) setEnabled(policy.mtp_enabled);
         })
         .catch((cause) => {
-          if (!disposed) toast.error(errorMessage(cause, tr));
+          if (!disposed) reportFailure(cause);
         });
     return () => {
       disposed = true;
     };
-  }, [ready, connectionRevision]);
+  }, [ready]);
 
   async function changeMtp(next: boolean) {
     if (busy || !ready || typeof enabled !== 'boolean') return;
-    const currentRevision = connectionRevision;
+    const current = connectionScope();
     setBusy(true);
     try {
       const policy = await runtimeApi.configureInferencePolicy(next);
-      if (revision.current !== currentRevision) return;
+      if (!current()) return;
       setEnabled(policy.mtp_enabled);
       await refreshRuntime();
-      if (revision.current === currentRevision)
-        toast.success(tr('服务 MTP 设置已保存', 'Service MTP setting saved'));
+      if (current()) toast.success(tr('服务 MTP 设置已保存', 'Service MTP setting saved'));
     } catch (cause) {
-      if (revision.current === currentRevision) toast.error(errorMessage(cause, tr));
+      if (current()) toast.error(errorMessage(cause, tr));
     } finally {
-      if (revision.current === currentRevision) setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 

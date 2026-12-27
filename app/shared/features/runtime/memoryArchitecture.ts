@@ -1,4 +1,4 @@
-import type { RuntimeStatus, RuntimeMemoryResources, RuntimeInstance } from '@shared/types/api';
+import type { RuntimeStatus, RuntimeMemoryResources, RuntimeInstance } from '@contracts/api';
 
 export function gpuMemoryGroups(
   runtime: RuntimeStatus | null | undefined,

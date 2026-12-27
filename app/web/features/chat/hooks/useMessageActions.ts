@@ -1,9 +1,9 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { sessionsApi } from '../../../shared/api/resources/sessions';
-import type { ContentPart, Message, Session } from '@shared/types/api';
+import type { ContentPart, Message, Session } from '@contracts/api';
 import { textParts, isMediaPart } from '../messageParts';
 import type { useConversationSessions } from './useConversationSessions';
-import { errorMessage } from '@shared/formatters';
+import { errorMessage } from '@contracts/format/numbers';
 
 interface MessageActionOptions {
   conversation: ReturnType<typeof useConversationSessions>;
@@ -26,11 +26,12 @@ export function useMessageActions({
   setBusy,
 }: MessageActionOptions) {
   const latest = useRef({ conversation, blocked, generate, setBusy });
-  latest.current = { conversation, blocked, generate, setBusy };
+  useEffect(() => {
+    latest.current = { conversation, blocked, generate, setBusy };
+  }, [conversation, blocked, generate, setBusy]);
 
   return useMemo(() => {
-    const current = (sessionId: string) =>
-      latest.current.conversation.activeIdRef.current === sessionId;
+    const current = (sessionId: string) => latest.current.conversation.isActiveSession(sessionId);
 
     async function saveEdit(
       message: Message,

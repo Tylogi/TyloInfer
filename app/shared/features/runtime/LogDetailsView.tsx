@@ -1,7 +1,7 @@
 import { useSharedDisplay } from '../../presentation';
 import type { ReactNode } from 'react';
-import type { RuntimeRequestMetrics } from '@shared/types/api';
-import { formatNumber } from '@shared/formatters';
+import type { RuntimeRequestMetrics } from '@contracts/api';
+import { formatNumber } from '@contracts/format/numbers';
 import { Icon } from '@shared/ui/display';
 import { displayPrefillMetric, preferPositiveMetric } from '@shared/features/runtime/metrics';
 

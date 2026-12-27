@@ -1,4 +1,4 @@
-import { yarnLimits } from '../../../../shared/inference/models/analysis';
+import { yarnLimits, defaultContextSize } from '@contracts/rules/load-context';
 import type {
   RuntimeStatus,
   RuntimeModel,
@@ -7,7 +7,7 @@ import type {
   RealtimeCapabilities,
   VoiceOutputComponentStatus,
   JobResource,
-} from '@shared/types/api';
+} from '@contracts/api';
 import { request } from '../client';
 import * as native from '../nativeRuntime';
 import * as cache from '../nativeCache';
@@ -15,7 +15,7 @@ import { voiceApi } from './voice';
 import { modelObjects } from './modelObjects';
 import { nativeModels, selectModel, invalidateNativeState } from '../nativeState';
 import { startOperation } from '../operations';
-import { loadOptions, record, numeric } from '../nativeViews';
+import { loadOptions, record, numeric } from '@contracts/format/native';
 import { inspect, nativeLoadOptions } from '../nativeModels';
 import * as policy from '../nativePolicy';
 
@@ -33,7 +33,7 @@ import type {
   PrefixCacheInventory,
   PrefixCacheFilters,
   PrefixCacheText,
-} from '@shared/types/runtime';
+} from '@contracts/api/runtime-settings';
 
 export type {
   RuntimeMemoryPolicy,
@@ -197,7 +197,7 @@ export const runtimeApi = {
       nativeModels(),
     ]);
     return {
-      fallback_context_size: configuration.defaults.contextSize ?? 32768,
+      fallback_context_size: configuration.defaults.contextSize ?? defaultContextSize(),
       max_context_size: configuration.defaults.maxContextSize ?? null,
       model_overrides: Object.fromEntries(
         models.filter((m) => m.settings.contextSize).map((m) => [m.name, m.settings.contextSize!]),

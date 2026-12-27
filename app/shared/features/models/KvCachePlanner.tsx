@@ -1,10 +1,7 @@
+import { defaultContextSize } from '@contracts/rules/load-context';
 import type { Translate } from '@shared/presentation';
 import { Fragment, useState } from 'react';
-import type {
-  HubModelVariant,
-  ModelCacheProfile,
-  ModelConfigurationStatus,
-} from '@shared/types/api';
+import type { HubModelVariant, ModelCacheProfile, ModelConfigurationStatus } from '@contracts/api';
 import { CaretDownIcon } from '@phosphor-icons/react';
 import {
   cacheBreakdown,
@@ -12,10 +9,10 @@ import {
   cacheUsageBytes,
   estimateCacheBytes,
   kvOnlyProfile,
-} from '@shared/features/models/cacheData';
-import type { CacheBreakdown } from '@shared/features/models/cacheData';
+} from '@contracts/rules/memory';
+import type { CacheBreakdown } from '@contracts/rules/memory';
 
-export { cacheUsageBytes, estimateCacheBytes } from '@shared/features/models/cacheData';
+export { cacheUsageBytes, estimateCacheBytes } from '@contracts/rules/memory';
 
 function memoryLabel(bytes: number): string {
   return bytes < 2 ** 30
@@ -127,7 +124,7 @@ export function KvCachePlanner({
   const valid =
     !!profile && Number.isSafeInteger(context) && context >= 1 && context <= profile.max_context;
   const preview = profile && valid ? estimateCacheBytes(profile, context) : null;
-  const end = profile?.max_context ?? 32768;
+  const end = profile?.max_context ?? defaultContextSize();
   const start = Math.min(1024, 2 ** Math.floor(Math.log2(valid ? context : end)), end);
   const logStart = Math.log2(start);
   const logSpan = Math.max(1, Math.log2(end) - logStart);

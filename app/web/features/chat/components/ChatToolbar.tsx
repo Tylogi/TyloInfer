@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { SessionMode } from '@shared/types/api';
+import type { SessionMode } from '@contracts/api';
 import { useChat } from '../ChatProvider';
 import { useConversationSelector } from '../state/conversationStore';
 import { useVoiceLevel } from '../../voice/voiceLevelStore';

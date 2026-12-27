@@ -1,14 +1,14 @@
-import { isLoopbackHost } from '@shared/net/listener';
+import { isLoopbackHost, LISTENER_HOSTS, type ListenerHost } from '@contracts/rules/network';
 import { useSharedDisplay, type Translate } from '@shared/presentation';
-import type { ListenerChange } from '@shared/types/runtime-api';
-import { useEffect, useState } from 'react';
+import type { ListenerChange } from '@contracts/services';
+import { useState } from 'react';
 import { SettingRow } from '@shared/ui/display';
 import { ApiAuthenticationControls } from './ApiAuthenticationControls';
 
 interface HostProps {
   listener: { host: string; configuredHost?: string; hostOverride?: string };
   disabled: boolean;
-  changeHost: (host: string) => void;
+  changeHost: (host: ListenerHost) => void;
   tr: Translate;
 }
 
@@ -42,7 +42,7 @@ export function ApiHostControl({ listener, disabled, changeHost, tr }: HostProps
           checked={external}
           disabled={disabled}
           onCheckedChange={(checked) => {
-            changeHost(checked ? '0.0.0.0' : '127.0.0.1');
+            changeHost(checked ? LISTENER_HOSTS[1] : LISTENER_HOSTS[0]);
           }}
         />
       }
@@ -76,13 +76,15 @@ export function ApiListenerControls({
   tr,
 }: ApiListenerControlsProps) {
   const saved = value?.configuredPort ?? value?.port;
-  const [port, setPort] = useState('');
+  const [port, setPort] = useState(String(saved ?? ''));
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState(''),
     [error, setError] = useState('');
-  useEffect(() => {
+  const [previous, setPrevious] = useState(saved);
+  if (previous !== saved) {
+    setPrevious(saved);
     setPort(String(saved ?? ''));
-  }, [saved]);
+  }
   const blocked = disabled || busy || !value;
   const valid = Number.isInteger(Number(port)) && Number(port) >= 1 && Number(port) <= 65535;
   async function apply(change: ListenerChange, retained: string | undefined) {
@@ -105,7 +107,7 @@ export function ApiListenerControls({
       setBusy(false);
     }
   }
-  function applyHost(host: string) {
+  function applyHost(host: ListenerHost) {
     void apply(
       { host },
       host === value?.host

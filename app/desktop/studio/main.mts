@@ -41,7 +41,7 @@ import type {
   CredentialArgs,
   OpenExternalArgs,
   StudioConfig,
-} from '../../shared/studio.ts';
+} from '../../contracts/desktop/studio.ts';
 
 const APP_IDENTIFIER = 'com.tylogi.tyloinfer';
 const STUDIO_PAGE = 'tyloinfer://studio/';
@@ -136,7 +136,7 @@ function isStudioPage(value: string) {
 }
 
 function handle<T>(name: string, handler: (args: T, window: BrowserWindow) => unknown) {
-  ipcMain.handle(name, async (event, args: unknown) => {
+  ipcMain.handle(name, (event, args: unknown) => {
     const window = mainWindow;
     const contents = window?.webContents;
     const frame = event.senderFrame;

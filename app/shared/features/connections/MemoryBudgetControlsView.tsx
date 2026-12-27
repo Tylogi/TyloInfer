@@ -1,23 +1,15 @@
+import type { MemoryPolicyServices } from '@contracts/services';
 import { useSharedDisplay } from '../../presentation';
-import type { JobResource, RuntimeStatus } from '@shared/types/api';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { RuntimeMemoryPolicy } from '@shared/types/runtime';
-import { ApiError } from '@shared/types/ApiError';
+import type { JobResource, RuntimeStatus } from '@contracts/api';
+import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
+import type { RuntimeMemoryPolicy } from '@contracts/api/runtime-settings';
+import { ApiError } from '@contracts/api/error';
 import { SettingRow } from '@shared/ui/display';
-import { errorMessage } from '@shared/formatters';
+import { errorMessage } from '@contracts/format/numbers';
 import {
   hasSeparateVram,
   residentMemoryCapacity,
 } from '@shared/features/runtime/memoryArchitecture';
-
-export interface MemoryPolicyServices {
-  memoryPolicy(): Promise<RuntimeMemoryPolicy>;
-  configureMemoryPolicy(request: Partial<RuntimeMemoryPolicy>): Promise<{
-    operation_id: string;
-    status?: string;
-  } | null>;
-  getJob(id: string): Promise<JobResource>;
-}
 
 export interface MemoryPolicyProps {
   runtime?: RuntimeStatus | null;
@@ -59,7 +51,7 @@ export function MemoryBudgetControlsView({
   const [available, setAvailable] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const applied = useRef<RuntimeMemoryPolicy | null>(null);
+  const [applied, setApplied] = useState<RuntimeMemoryPolicy | null>(null);
   const [operationId, setOperationId] = useState('');
   const pending =
     writeBlocked ||
@@ -69,19 +61,19 @@ export function MemoryBudgetControlsView({
         ['queued', 'running', 'cancelling'].includes(job.status),
     );
   const operation = jobs.find((job) => job.id === operationId);
-  useEffect(() => {
-    if (operation && ['failed', 'cancelled', 'interrupted'].includes(operation.status)) {
-      restore();
-      setError(
-        operation.error
-          ? errorMessage(new ApiError(400, { error: operation.error }), tr)
-          : tr(
-              '预算未能应用，已恢复原设置。',
-              'The budget could not be applied. The previous settings were restored.',
-            ),
-      );
-    }
-  }, [operation?.id, operation?.status]);
+  const readPolicy = useEffectEvent(() => services.memoryPolicy());
+  if (operation && ['failed', 'cancelled', 'interrupted'].includes(operation.status)) {
+    setOperationId('');
+    restore();
+    setError(
+      operation.error
+        ? errorMessage(new ApiError(400, { error: operation.error }), tr)
+        : tr(
+            '预算未能应用，已恢复原设置。',
+            'The budget could not be applied. The previous settings were restored.',
+          ),
+    );
+  }
   const separate = hasSeparateVram(runtime);
   const ramOnlyPrefix = separate && runtime?.prefix_cache_hot_tier === 'ram';
   const totalLabel = separate
@@ -98,7 +90,7 @@ export function MemoryBudgetControlsView({
     totalAutomatic ??
     (separate ? (runtime?.device_memory_total_bytes ?? runtime?.device_total_bytes) : null);
   const automaticTotal =
-    applied.current?.total_limit_bytes != null
+    applied?.total_limit_bytes != null
       ? automaticPreview
       : runtime?.runtime_memory_budget_mode === 'explicit'
         ? (automaticPreview ?? totalDetected)
@@ -106,11 +98,10 @@ export function MemoryBudgetControlsView({
   useEffect(() => {
     if (pending) return;
     let disposed = false;
-    void services
-      .memoryPolicy()
+    void readPolicy()
       .then((policy) => {
         if (disposed) return;
-        applied.current = policy;
+        setApplied(policy);
         setModelManual(policy.model_limit_bytes != null);
         setTotalManual(policy.total_limit_bytes != null);
         setTotalDetected(policy.effective_total_limit_bytes ?? null);
@@ -132,11 +123,10 @@ export function MemoryBudgetControlsView({
     };
   }, [pending, operation?.id, operation?.status]);
   useEffect(() => {
-    if (totalManual || !available || applied.current?.total_limit_bytes == null) return;
+    if (totalManual || !available || applied?.total_limit_bytes == null) return;
     let disposed = false;
     const current = connectionScope();
-    void services
-      .memoryPolicy()
+    void readPolicy()
       .then((policy) => {
         if (!disposed && current()) setTotalAutomatic(policy.automatic_total_limit_bytes ?? null);
       })
@@ -144,9 +134,9 @@ export function MemoryBudgetControlsView({
     return () => {
       disposed = true;
     };
-  }, [totalManual, available, connectionScope]);
+  }, [totalManual, available, connectionScope, applied?.total_limit_bytes]);
   function restore() {
-    const policy = applied.current;
+    const policy = applied;
     if (!policy) return;
     setTotalManual(policy.total_limit_bytes != null);
     setModelManual(policy.model_limit_bytes != null);
@@ -234,13 +224,13 @@ export function MemoryBudgetControlsView({
                 if (validBudget(draft, min === 0)) return;
                 const bytes =
                   label === totalLabel
-                    ? (applied.current?.total_limit_bytes ?? effectiveTotal)
+                    ? (applied?.total_limit_bytes ?? effectiveTotal)
                     : label === modelLabel
-                      ? applied.current?.model_limit_bytes
-                      : applied.current?.prefix_limit_bytes;
+                      ? applied?.model_limit_bytes
+                      : applied?.prefix_limit_bytes;
                 setDraft(
                   bytes != null
-                    ? label === totalLabel && applied.current?.total_limit_bytes == null
+                    ? label === totalLabel && applied?.total_limit_bytes == null
                       ? (bytes / 2 ** 30).toFixed(1)
                       : String(bytes / 2 ** 30)
                     : min === 0

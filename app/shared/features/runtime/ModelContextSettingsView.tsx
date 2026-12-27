@@ -1,36 +1,43 @@
-import { text } from '@shared/views/nativeViews';
+import {
+  kvBackend,
+  supportsKvPlacement,
+  requiresPreallocation,
+  nativeKvPrecisions,
+} from '@contracts/rules/kv';
+import { MAX_CONTEXT, MIN_MANUAL_CONTEXT, defaultContextSize } from '@contracts/rules/load-context';
+import { text } from '@contracts/format/native';
 import { useSharedDisplay } from '../../presentation';
-import { useEffect, useRef, useState } from 'react';
-import type { SharedRuntimeContext } from '../../types/services';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import type { SharedRuntimeContext } from '@contracts/services';
 
-import { ApiError } from '@shared/types/ApiError';
+import { ApiError } from '@contracts/api/error';
 import { SettingRow } from '@shared/ui/display';
-import { errorMessage, formatNumber } from '@shared/formatters';
-import type { SharedToast } from '../../types/services';
-import type { JobResource } from '@shared/types/api';
-import type { SharedRuntimeApi } from '../../types/runtime-api';
+import { errorMessage, formatNumber } from '@contracts/format/numbers';
+import type { SharedToast } from '@contracts/services';
+import type { JobResource } from '@contracts/api';
+import type { SharedRuntimeApi } from '@contracts/services';
 import type {
   RuntimeContextPolicy,
   YarnContextInfo,
   KvQuantizationSettings,
   KvMemorySettings,
-} from '../../types/runtime';
-import type { RuntimeInstance } from '@shared/types/api';
+} from '@contracts/api/runtime-settings';
+import type { RuntimeInstance } from '@contracts/api';
 import { CompactSelect } from '@shared/ui/CompactSelect';
 import { QsaKvOffloadPanel } from '@shared/features/connections/QsaKvOffloadPanel';
 import { KvQuantizationPanel } from '@shared/features/connections/KvQuantizationPanel';
 import { ModelContextSummary } from '@shared/features/runtime/ModelContextSummary';
 import { hasSeparateVram } from '@shared/features/runtime/memoryArchitecture';
-import { contextCacheEstimate, quantizedCacheProfile } from '@shared/features/models/cacheData';
-import type { UseModelCacheProfiles } from '../../types/services';
+import { contextCacheEstimate, quantizedCacheProfile } from '@contracts/rules/memory';
+import type { UseModelCacheProfiles } from '@contracts/services';
 
 export interface ContextSettingsServices {
   runtimeApi: Pick<
-    SharedRuntimeApi,
+    SharedRuntimeApi<AbortSignal>,
     'yarnContextInfo' | 'contextPolicy' | 'reloadGlobalContextCap'
   > & {
     configureContextPolicy(
-      request: Parameters<SharedRuntimeApi['configureContextPolicy']>[0],
+      request: Parameters<SharedRuntimeApi<AbortSignal>['configureContextPolicy']>[0],
     ): Promise<RuntimeContextPolicy | null>;
   };
   connectionScope: () => () => boolean;
@@ -48,7 +55,10 @@ interface ModelContextSettingsViewProps {
   allowGlobalReload?: boolean;
 }
 
-export function ModelContextSettingsView({
+export function ModelContextSettingsView(props: ModelContextSettingsViewProps) {
+  return <ContextSettings key={props.runtimeState.connectionRevision} {...props} />;
+}
+function ContextSettings({
   scope = 'all',
   modelName,
   runtimeState,
@@ -90,7 +100,7 @@ export function ModelContextSettingsView({
   const [reloadingGlobal, setReloadingGlobal] = useState(false);
   const [globalOperationId, setGlobalOperationId] = useState('');
   const [error, setError] = useState('');
-  const seenInstances = useRef<Record<string, RuntimeInstance>>({});
+  const [seenInstances, setSeenInstances] = useState<Record<string, RuntimeInstance>>({});
   const handledFailures = useRef(new Set<string>());
   const contextJobs = jobs.filter((job) => job.kind === 'runtime.context.configure');
   const globalJob = contextJobs.find((job) => job.id === globalOperationId);
@@ -103,17 +113,26 @@ export function ModelContextSettingsView({
     .map((job) => `${job.id}:${job.status}`)
     .sort()
     .join('|');
+  const contextJobsKey = contextJobs
+    .map((job) => `${job.id}:${job.status}:${job.error?.code ?? ''}:${text(job.result?.model)}`)
+    .sort()
+    .join('|');
   const loaded = instances.filter(
     (item) =>
       (item.state === 'ready' || item.state === 'busy') &&
       (scope !== 'model' || item.model === modelName),
   );
-  for (const item of loaded) seenInstances.current[item.id] = item;
+  if (loaded.some((item) => seenInstances[item.id]?.model !== item.model)) {
+    setSeenInstances({
+      ...seenInstances,
+      ...Object.fromEntries(loaded.map((item) => [item.id, item])),
+    });
+  }
   const models = [...loaded];
   for (const job of contextJobs.filter((job) =>
     ['queued', 'running', 'cancelling'].includes(job.status),
   )) {
-    const previous = seenInstances.current[text(job.payload.instance_id)];
+    const previous = seenInstances[text(job.payload.instance_id)];
     if (previous && !models.some((item) => item.model === previous.model)) models.push(previous);
   }
   const item =
@@ -123,9 +142,15 @@ export function ModelContextSettingsView({
         ? models.find((model) => model.model === modelName)
         : (models.find((model) => model.model === selected) ?? models[0]);
   const loadedIds = loaded
-    .map((model) => model.id)
+    .map((model) => `${model.id}:${model.model}`)
     .sort()
     .join('|');
+  const readModels = useEffectEvent(() =>
+    loaded.map(({ id, model }) => ({ model, info: runtimeApi.yarnContextInfo(id) })),
+  );
+  const readPolicy = useEffectEvent(() => runtimeApi.contextPolicy());
+  const readJobs = useEffectEvent(() => contextJobs);
+  const failure = useEffectEvent((cause: unknown) => setError(errorMessage(cause, tr)));
   const { cacheProfiles, cacheErrors } = useModelCacheProfiles(
     scope === 'global' ? [] : models.map((model) => model.model),
   );
@@ -133,25 +158,24 @@ export function ModelContextSettingsView({
     if (!ready || scope === 'global') return;
     let disposed = false;
     void Promise.allSettled(
-      loaded.map(async (model) => {
-        const info = await runtimeApi.yarnContextInfo(model.id);
-        if (!disposed) setYarnInfo((current) => ({ ...current, [model.model]: info }));
+      readModels().map(async ({ model, info }) => {
+        const value = await info;
+        if (!disposed) setYarnInfo((current) => ({ ...current, [model]: value }));
       }),
     );
     return () => {
       disposed = true;
     };
-  }, [ready, loadedIds, connectionRevision, terminalVersion, scope]);
+  }, [connectionRevision, loadedIds, ready, scope, terminalVersion]);
   useEffect(() => {
     if (!ready) return;
     let disposed = false;
-    void runtimeApi
-      .contextPolicy()
+    void readPolicy()
       .then((value) => {
         if (disposed) return;
         setPolicy(value);
         setError('');
-        const rejected = contextJobs.filter(
+        const rejected = readJobs().filter(
           (job) =>
             job.status === 'failed' &&
             !handledFailures.current.has(job.id) &&
@@ -169,9 +193,7 @@ export function ModelContextSettingsView({
         );
         const names = new Set(
           rejected.map(
-            (job) =>
-              seenInstances.current[text(job.payload.instance_id)]?.model ||
-              text(job.result?.model),
+            (job) => seenInstances[text(job.payload.instance_id)]?.model || text(job.result?.model),
           ),
         );
         function withoutRejected<T>(draft: Record<string, T>): Record<string, T> {
@@ -189,36 +211,12 @@ export function ModelContextSettingsView({
         }
       })
       .catch((cause) => {
-        if (!disposed) setError(errorMessage(cause, tr));
+        if (!disposed) failure(cause);
       });
     return () => {
       disposed = true;
     };
-  }, [ready, connectionRevision, terminalVersion]);
-  useEffect(() => {
-    setSelected('');
-    setDrafts({});
-    setYarnDrafts({});
-    setStreamDrafts({});
-    setBudgetDrafts({});
-    setRamBudgetDrafts({});
-    setQuantizationDrafts({});
-    setMemoryDrafts({});
-    setYarnInfo({});
-    setWarnings({});
-    setModelErrors({});
-    setPolicy(null);
-    setError('');
-    setSubmitting('');
-    setSaving(false);
-    setCapDraft(null);
-    setSaved(false);
-    setReloadingGlobal(false);
-    setGlobalOperationId('');
-    seenInstances.current = {};
-    handledFailures.current.clear();
-  }, [connectionRevision]);
-
+  }, [connectionRevision, contextJobsKey, ready, terminalVersion, seenInstances]);
   const savedCap = policy?.max_context_size == null ? '' : String(policy.max_context_size);
   const cap = capDraft ?? savedCap;
   const capChanged = policy != null && cap !== savedCap;
@@ -230,7 +228,7 @@ export function ModelContextSettingsView({
     .filter(
       (candidate) =>
         candidate.payload.instance_id === item?.id ||
-        seenInstances.current[String(candidate.payload.instance_id)]?.model === name ||
+        seenInstances[String(candidate.payload.instance_id)]?.model === name ||
         candidate.result?.model === name,
     )
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
@@ -252,11 +250,12 @@ export function ModelContextSettingsView({
     policy?.model_overrides[name] == null ? '' : String(policy.model_overrides[name]);
   const value = drafts[name] ?? savedValue;
   const automaticSize = Math.min(
-    nativeCapacity ?? policy?.fallback_context_size ?? item?.context_size ?? 32768,
+    nativeCapacity ?? policy?.fallback_context_size ?? item?.context_size ?? defaultContextSize(),
     policy?.max_context_size ?? Infinity,
   );
   const previewContext = value === '' ? automaticSize : Number(value);
   const finalContext = Math.min(previewContext, maximum ?? Infinity);
+  const backend = kvBackend(item?.backend ?? runtime?.backend, true);
   const savedQuantization =
     policy?.model_kv_quantization?.[name] ??
     item?.kv_quantization ??
@@ -288,10 +287,12 @@ export function ModelContextSettingsView({
     !separateVram ||
     ramBudgetBytes === null ||
     (Number.isSafeInteger(ramBudgetBytes) && ramBudgetBytes >= 0 && ramBudgetBytes <= 2 ** 50);
-  const validNumber = (text: string, limit = 2147483647) =>
-    Number.isSafeInteger(Number(text)) && Number(text) >= 512 && Number(text) <= limit;
+  const validNumber = (text: string, limit = MAX_CONTEXT) =>
+    Number.isSafeInteger(Number(text)) &&
+    Number(text) >= MIN_MANUAL_CONTEXT &&
+    Number(text) <= limit;
   const valid =
-    value === '' || validNumber(value, maximum != null ? Number.MAX_SAFE_INTEGER : 2147483647);
+    value === '' || validNumber(value, maximum != null ? Number.MAX_SAFE_INTEGER : MAX_CONTEXT);
   const validBudget =
     !item?.qsa_kv_offload_supported ||
     (validRamBudget &&
@@ -459,7 +460,7 @@ export function ModelContextSettingsView({
                     <input
                       className="server-number-input"
                       type="number"
-                      min={512}
+                      min={MIN_MANUAL_CONTEXT}
                       value={cap}
                       disabled={!policy || saving || globalBusy}
                       aria-label={tr('全局上下文上限', 'Global context cap')}
@@ -628,8 +629,8 @@ export function ModelContextSettingsView({
                     <input
                       aria-label={tr(`${name} 最大上下文`, `${name} maximum context`)}
                       className="server-number-input"
-                      min={512}
-                      max={maximum ?? 2147483647}
+                      min={MIN_MANUAL_CONTEXT}
+                      max={maximum ?? MAX_CONTEXT}
                       type="number"
                       value={value}
                       disabled={busy || !policy}
@@ -687,6 +688,11 @@ export function ModelContextSettingsView({
             </div>
             <KvQuantizationPanel
               key={`quantization:${name}`}
+              precisions={nativeKvPrecisions(
+                item.capabilities?.architecture_family ?? runtime?.model_type,
+                item.decisions_available,
+                backend,
+              )}
               supported={item.kv_quantization_supported === true}
               disabled={busy || !policy}
               settings={quantization}
@@ -708,12 +714,14 @@ export function ModelContextSettingsView({
                       value={memory.placement}
                       disabled={busy || !policy}
                       onChange={(event) => {
+                        const placement = event.target.value;
+                        if (!supportsKvPlacement(backend, placement)) return;
                         setMemoryDrafts((draft) => ({
                           ...draft,
                           [name]: {
                             ...memory,
-                            placement: event.target.value as KvMemorySettings['placement'],
-                            allocation: ['ram', 'auto_ssd'].includes(event.target.value)
+                            placement,
+                            allocation: requiresPreallocation(placement)
                               ? 'preallocated'
                               : memory.allocation,
                           },
@@ -723,9 +731,11 @@ export function ModelContextSettingsView({
                       <option value="auto">
                         {tr('自动（不启用 SSD KV）', 'Automatic (without SSD KV)')}
                       </option>
-                      <option value="auto_ssd">
-                        {tr('自动（启用 SSD KV）', 'Automatic (with SSD KV)')}
-                      </option>
+                      {supportsKvPlacement(backend, 'auto_ssd') && (
+                        <option value="auto_ssd">
+                          {tr('自动（启用 SSD KV）', 'Automatic (with SSD KV)')}
+                        </option>
+                      )}
                       <option value="vram">{tr('全显存', 'VRAM only')}</option>
                       <option value="ram">{tr('全内存', 'RAM only')}</option>
                     </CompactSelect>
@@ -755,10 +765,7 @@ export function ModelContextSettingsView({
                       <option value="preallocated">
                         {tr('预分配（默认）', 'Preallocated (default)')}
                       </option>
-                      <option
-                        value="dynamic"
-                        disabled={['ram', 'auto_ssd'].includes(memory.placement)}
-                      >
+                      <option value="dynamic" disabled={requiresPreallocation(memory.placement)}>
                         {tr('动态（实验性）', 'Dynamic (experimental)')}
                       </option>
                     </CompactSelect>

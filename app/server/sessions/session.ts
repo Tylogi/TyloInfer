@@ -1,5 +1,5 @@
-import type { visionInputs } from '../../shared/inference/media/capabilities.ts';
-import { validateMediaCapabilities } from '../../shared/inference/media/capabilities.ts';
+import type { visionInputs } from '../../contracts/rules/capabilities.ts';
+import { validateMediaCapabilities } from '../../contracts/rules/capabilities.ts';
 import { validateMediaInput } from '../../shared/inference/media/validation.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { ServerError, errorMessage, storageFailure } from '../../shared/inference/errors.ts';
@@ -611,10 +611,12 @@ export class Session {
       requestId: row.request_id,
       model: row.model,
       state: row.state,
-      inputMessageIds: JSON.parse(row.input_ids),
-      outputMessageIds: JSON.parse(row.output_ids),
+      inputMessageIds: JSON.parse(row.input_ids) as string[],
+      outputMessageIds: JSON.parse(row.output_ids) as string[],
       ...(row.error === null ? {} : { error: row.error }),
-      ...(row.metrics === null ? {} : { metrics: JSON.parse(row.metrics) }),
+      ...(row.metrics === null
+        ? {}
+        : { metrics: JSON.parse(row.metrics) as GenerationRecord['metrics'] }),
       createdAt: row.created_at,
       ...(row.finished_at === null ? {} : { finishedAt: row.finished_at }),
     };

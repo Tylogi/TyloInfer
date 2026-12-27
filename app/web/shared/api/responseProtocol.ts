@@ -1,4 +1,4 @@
-import type { ApiErrorBody, RealtimeFrame, SessionState } from '@shared/types/api';
+import type { ApiErrorBody, RealtimeFrame, SessionState } from '@contracts/api';
 
 type ResponsePayload =
   | { type: 'session.state'; state: SessionState; revision: number }

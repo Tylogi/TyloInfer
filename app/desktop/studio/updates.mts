@@ -29,7 +29,7 @@ import type {
   StudioReleaseAsset,
   StudioUpdateProgress,
   StudioUpdateStatus,
-} from '../../shared/studio.ts';
+} from '../../contracts/desktop/studio.ts';
 
 type GitHubRelease = {
   tag_name: string;
@@ -59,6 +59,10 @@ const versionPattern = /^(\d+\.\d+\.\d+)(?:\+dev\.[a-z0-9.]+)?$/i;
 const releaseTag = /^(?:v?(\d+\.\d+\.\d+)|studio-v(\d+\.\d+\.\d+)-multimodal-\d{8})$/i;
 const digestPattern = /^[a-f0-9]{64}$/i;
 const timestamp = () => Math.floor(Date.now() / 1000);
+
+function hasErrorCode(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
 
 async function readJson<T>(path: string) {
   try {
@@ -211,7 +215,12 @@ async function downloadRelease(
 
 async function sha256(path: string) {
   const digest = createHash('sha256');
-  for await (const chunk of createReadStream(path)) digest.update(chunk);
+  for await (const chunk of createReadStream(path)) {
+    const value: unknown = chunk as unknown;
+    if (typeof value !== 'string' && !Buffer.isBuffer(value))
+      throw new Error('Release file stream returned an invalid chunk');
+    digest.update(value);
+  }
   return digest.digest('hex');
 }
 
@@ -398,7 +407,7 @@ export function studioUpdateHandlers(
     const path = artifact(directory, release);
     const info = path
       ? await lstat(path).catch((error) => {
-          if (error.code === 'ENOENT') return null;
+          if (hasErrorCode(error, 'ENOENT')) return null;
           throw error;
         })
       : null;
@@ -459,7 +468,7 @@ export function studioUpdateHandlers(
     );
     const latest = releases[0] ?? null;
     const entries = await readdir(versions, { withFileTypes: true }).catch((failure) => {
-      if (failure.code === 'ENOENT') return [];
+      if (hasErrorCode(failure, 'ENOENT')) return [];
       throw failure;
     });
     const installed = (

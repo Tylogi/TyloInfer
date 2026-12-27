@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { ModelStatus } from '../../inference/models/types';
-import { formatBytes } from '../../formatters';
+import type { ModelStatus } from '@contracts/api/native';
+import { formatBytes } from '@contracts/format/numbers';
 import { usePresentation } from '../../presentation';
 import { ExpertHeatmap } from './ExpertHeatmap';
 import { LiveThroughputPanel } from './LiveThroughputPanel';

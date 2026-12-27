@@ -1,9 +1,9 @@
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
 import { ServerError } from '../errors.ts';
-import { cacheProfile, decisionWeightMemory } from './cache-profile.ts';
+import { cacheProfile, decisionWeightMemory } from '../../../contracts/rules/cache-profile.ts';
 import type { ModelRecord } from './models.ts';
-import type { CacheProfile } from './types.ts';
+import type { CacheProfile } from '../../../contracts/api/native.ts';
 
 async function modelDirectory({ path, format }: ModelRecord) {
   if (!path) return;
@@ -55,7 +55,7 @@ export async function launchOptions(
   };
 }
 
-async function directoryConfig(path: string) {
+async function directoryConfig(path: string): Promise<unknown> {
   const file = join(path, 'config.json');
   const info = await stat(file).catch(() => null);
   if (!info?.isFile()) throw new ServerError(422, 'model_adapter', 'Missing model configuration');

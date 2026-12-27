@@ -1,5 +1,5 @@
-import type { RemoteNodeInput } from '@shared/types/contracts/connections';
-import type { RemoteNode } from '@shared/types/api';
+import type { RemoteNodeInput } from '@contracts/api/connections';
+import type { RemoteNode } from '@contracts/api';
 import { modelObjects, type RemoteNode as NativeNode } from './modelObjects';
 const view = (n: NativeNode): RemoteNode => ({
   ...n,

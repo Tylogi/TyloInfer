@@ -1,4 +1,4 @@
-import type { HubModelInfo, HubModelVariant } from '@shared/types/api';
+import type { HubModelInfo, HubModelVariant } from '@contracts/api';
 
 type ModelFile = HubModelInfo['files'][number];
 interface FileGroup {

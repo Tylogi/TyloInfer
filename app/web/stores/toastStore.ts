@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { ToastOptions, ToastType, ToastItemData } from '@shared/types/toast';
+import type { ToastOptions, ToastType, ToastItemData } from '@contracts/api/toast';
 
 export type { ToastType, ToastItemData };
 

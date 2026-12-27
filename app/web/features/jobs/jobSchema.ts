@@ -1,4 +1,4 @@
-import type { JobResource } from '@shared/types/api';
+import type { JobResource } from '@contracts/api';
 
 export const TERMINAL_JOB_STATUSES = new Set<JobResource['status']>([
   'succeeded',

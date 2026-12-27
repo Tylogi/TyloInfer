@@ -1,4 +1,4 @@
-import type { ModelAnalysisExpert, ModelAnalysisTensor } from '../../inference/models/types';
+import type { ModelAnalysisExpert, ModelAnalysisTensor } from '@contracts/api/native';
 export interface Precision {
   parameters: number;
   weightedBits: number;

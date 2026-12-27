@@ -1,15 +1,9 @@
-import { validateMediaCapabilities } from './capabilities.ts';
+import type { MediaInputSummary } from '../../../contracts/api/media.ts';
+import { validateMediaCapabilities } from '../../../contracts/rules/capabilities.ts';
 import { ServerError } from '../errors.ts';
 import { MAX_MEDIA_BYTES } from './media.ts';
 import type { Message, MessagePart } from '../types.ts';
 import type { ModelsOptions } from '../models/models.ts';
-
-export interface MediaInputSummary {
-  images: number;
-  videos: number;
-  audio: number;
-  documents: number;
-}
 
 type MediaKind = keyof MediaInputSummary;
 

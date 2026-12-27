@@ -4,7 +4,8 @@ import { MemoryBudgetControls } from './MemoryBudgetControls';
 import { MemorySettingsPanel } from './MemorySettingsPanel';
 import { ApiError } from '../../shared/api/client';
 import { useJobStore } from '../../stores/jobStore';
-import type { RuntimeStatus } from '@shared/types/api';
+import type { RuntimeStatus } from '@contracts/api';
+import type { JobResource } from '@contracts/api';
 
 const api = vi.hoisted(() => ({
   policy: vi.fn(),
@@ -27,7 +28,7 @@ vi.mock('../settings/SettingsProvider', () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   useJobStore.getState().setJobs([]);
-  api.addJob.mockImplementation((job) => {
+  api.addJob.mockImplementation((job: JobResource) => {
     useJobStore.getState().addJob(job);
   });
   state.runtime = null;

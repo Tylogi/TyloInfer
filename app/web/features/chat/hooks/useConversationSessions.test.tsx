@@ -3,7 +3,7 @@ import { itemAt } from '../../../../shared/tests/itemAt.ts';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { sessionsApi } from '../../../shared/api/resources/sessions';
-import type { Session, Message, RuntimeInstance } from '@shared/types/api';
+import type { Session, Message, RuntimeInstance } from '@contracts/api';
 import { useConversationStore } from '../state/conversationStore';
 import { useDraftStore } from '../state/draftStore';
 import { useConversationSessions } from './useConversationSessions';
@@ -38,11 +38,10 @@ beforeEach(() => {
     model: 'model-b',
   });
   vi.spyOn(sessionsApi, 'deleteSession').mockResolvedValue(undefined);
-  vi.spyOn(sessionsApi, 'updateSession').mockImplementation(async (id, update) => ({
-    ...first,
-    id,
-    ...update,
-  }));
+  vi.spyOn(sessionsApi, 'updateSession').mockImplementation(async (id, update) => {
+    await Promise.resolve();
+    return { ...first, id, ...update };
+  });
 });
 
 it('连接版本变化后丢弃旧列表请求并加载新连接的会话', async () => {
@@ -64,7 +63,7 @@ it('连接版本变化后丢弃旧列表请求并加载新连接的会话', asyn
   await waitFor(() => {
     expect(result.current.activeId).toBe('b');
   });
-  await act(async () => {
+  act(() => {
     resolveOld([first]);
   });
   expect(result.current.sessions).toEqual([second]);
@@ -127,13 +126,13 @@ it('切换会话后迟到的旧历史不能覆盖当前消息', async () => {
   await waitFor(() => {
     expect(result.current.activeId).toBe('a');
   });
-  await act(async () => {
+  act(() => {
     result.current.selectSession('b');
   });
   await waitFor(() => {
     expect(result.current.messages[0]?.id).toBe('b-message');
   });
-  await act(async () => {
+  act(() => {
     resolveOld([{ id: 'a-message', role: 'user', parts: [], parent_id: null, created_at: '' }]);
   });
   expect(result.current.activeId).toBe('b');
@@ -192,7 +191,7 @@ it('没有加载模型也能创建无模型会话并读取旧会话，不修改�
   });
   expect(sessionsApi.createSession).toHaveBeenCalledWith(undefined, 'text');
   expect(result.current.activeId).toBe('unbound');
-  await act(async () => {
+  act(() => {
     result.current.selectSession('b');
   });
   await waitFor(() => {
@@ -219,7 +218,7 @@ it('打开模型已卸载的旧会话后，运行时模型回退不复制或切�
   await waitFor(() => {
     expect(result.current.historyReady).toBe(true);
   });
-  await act(async () => {
+  act(() => {
     result.current.selectSession(old.id);
   });
   await waitFor(() => {

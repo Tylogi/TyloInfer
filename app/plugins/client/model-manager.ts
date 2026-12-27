@@ -1,4 +1,6 @@
-import { createModelApi, RpcError, type LoadOptions, type ModelDescription } from './model-api.ts';
+import { OUTCOME_UNKNOWN } from '../../contracts/rpc/outcomes.ts';
+import type { LoadOptions, ModelDescription } from '../../contracts/api/native.ts';
+import { createModelApi, RpcError } from './model-api.ts';
 import type { RpcConnection } from './types.ts';
 export interface ManagerState {
   models: ModelDescription[];
@@ -97,9 +99,7 @@ export class ModelManager {
       this.publish({
         writeError: error instanceof Error ? error : new Error(String(error)),
         uncertainty:
-          error instanceof RpcError && error.code === 'tyloinfer/outcome-unknown'
-            ? { reviewed: false }
-            : null,
+          error instanceof RpcError && error.code === OUTCOME_UNKNOWN ? { reviewed: false } : null,
       });
       return null;
     } finally {
