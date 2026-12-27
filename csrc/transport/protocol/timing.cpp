@@ -35,13 +35,4 @@ RequestMetricValues request_metric_values(const CompletionResult& result, const 
     return values;
 }
 
-json usage_json(size_t prompt_tokens, int32_t completion_tokens, size_t cached_tokens) {
-    return {
-        {"prompt_tokens", prompt_tokens},
-        {"completion_tokens", completion_tokens},
-        {"total_tokens", prompt_tokens + static_cast<size_t>(completion_tokens)},
-        {"prompt_tokens_details", {{"cached_tokens", std::min(cached_tokens, prompt_tokens)}}},
-    };
-}
-
 } // namespace tyloi::protocol

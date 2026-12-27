@@ -32,7 +32,6 @@ export const includeRoots = [
   'engine/tensor/encoding/ggml/src',
   'engine/backends/cuda/kernels/ggml',
   'engine/backends/metal/ops/gguf/runtime',
-  'transport/protocol',
   'transport/include',
 ];
 

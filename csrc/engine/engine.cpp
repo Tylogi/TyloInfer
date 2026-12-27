@@ -1,4 +1,5 @@
 #include "engine/engine.h"
+#include "engine/plugins/loader.h"
 #include "engine/scheduler/scheduler.h"
 #include "engine/requests/policy.h"
 #include "engine/generation/batch/batch.h"
@@ -35,6 +36,8 @@
 #include <type_traits>
 
 namespace tyloi::engine {
+
+std::vector<std::string> optimization_packages() { return plugins::loaded_packages(); }
 
 inline Metrics resource_metrics(const Metrics& component_metrics, const Metrics& profile_metrics, Metrics memory,
                                 bool streamed_kv, const Metrics& batch_metrics, const Metrics& execution_metrics,

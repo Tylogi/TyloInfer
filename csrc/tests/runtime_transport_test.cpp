@@ -12,7 +12,8 @@
 #endif
 #include "engine/error.h"
 #include "transport/protocol/protocol.h"
-#include "transport/src/media.h"
+#include "transport/protocol/decision.h"
+#include "transport/protocol/multimodal.h"
 #include <nlohmann/json.hpp>
 #include <limits>
 #include <array>
@@ -24,12 +25,23 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 using namespace tyloi::engine;
 using namespace std::chrono_literals;
-using tyloi::protocol::json;
+using json = nlohmann::ordered_json;
+
+json parse_json(std::string_view value) { return json::parse(value); }
+
+std::string generated_text(const json& params, const std::string& model = {}) {
+    return tyloi::protocol::runtime_generate_body(params.dump(), model);
+}
+
+json generated_body(const json& params, const std::string& model = {}) {
+    return parse_json(generated_text(params, model));
+}
 
 std::string base64(const void* data, std::size_t size) {
     static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -290,7 +302,7 @@ void test_decode_timing() {
 }
 void test_token_count_contract() {
     using namespace tyloi::protocol;
-    assert(parse_token_count_request({{"prompt", "raw <s> text"}}).prompt == "raw <s> text");
+    assert(parse_token_count_request(json{{"prompt", "raw <s> text"}}.dump()).prompt == "raw <s> text");
     for (const auto& invalid : std::vector<json>{json::array(),
                                                  json::object(),
                                                  {{"prompt", ""}},
@@ -299,13 +311,13 @@ void test_token_count_contract() {
                                                  {{"prompt", std::string(262145, 'a')}}}) {
         bool rejected = false;
         try {
-            (void)parse_token_count_request(invalid);
+            (void)parse_token_count_request(invalid.dump());
         } catch (const ApiError&) {
             rejected = true;
         }
         assert(rejected);
     }
-    const auto counted = token_count_json(TokenCount{2100, 2048});
+    const auto counted = parse_json(token_count_json(TokenCount{2100, 2048}));
     assert(counted["prompt_tokens"] == 2100 && counted["context_size"] == 2048);
     assert(counted["tokenization"] == "raw-no-special-tokens");
 }
@@ -320,7 +332,7 @@ void test_chat_input_contract() {
         "tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object"}}}],
         "tool_choice":"required","reasoning_format":"deepseek-legacy","add_generation_prompt":false
     })");
-    const auto request = tyloi::protocol::parse_input(body, true, {});
+    const auto request = tyloi::protocol::parse_input(body.dump(), true, {});
     assert(request.chat_input && request.chat_input->reasoning_format == ReasoningFormat::DeepSeekLegacy);
     const auto& inputs = request.chat_input->template_inputs;
     assert(inputs.reasoning_format == ReasoningFormat::DeepSeekLegacy &&
@@ -338,7 +350,7 @@ void test_chat_input_contract() {
                                                         {"content", ChatContinuation::Content},
                                                         {false, ChatContinuation::None}}) {
         body["continue_final_message"] = value;
-        const auto parsed = tyloi::protocol::parse_input(body, true, {});
+        const auto parsed = tyloi::protocol::parse_input(body.dump(), true, {});
         assert(parsed.chat_input && parsed.chat_input->template_inputs.continue_final_message == expected);
     }
 }
@@ -354,66 +366,65 @@ void test_benchmark_input_contract() {
                  {"tools", json::array({{{"type", "function"}, {"function", {{"name", "weather"}}}}})},
                  {"tool_choice", "none"}};
     for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
-        auto prompt = runtime_generate_body(chat, architecture).at("mfq_preformatted_prompt").get<std::string>();
+        auto prompt = generated_body(chat, architecture).at("mfq_preformatted_prompt").get<std::string>();
         assert(prompt.find("weather") == std::string::npos);
         assert(prompt.find("test input") != std::string::npos);
     }
     auto tool_request = chat;
     tool_request["tool_choice"] = "auto";
-    assert(!parse_input(runtime_generate_body(tool_request), true, {}).chat_input->parallel_tool_calls.has_value());
+    assert(!parse_input(generated_text(tool_request), true, {}).chat_input->parallel_tool_calls.has_value());
     tool_request["parallel_tool_calls"] = nullptr;
-    assert(runtime_generate_body(tool_request, "deepseek_v4")
+    assert(generated_body(tool_request, "deepseek_v4")
                .at("mfq_preformatted_prompt")
                .get<std::string>()
                .find("at most one tool") == std::string::npos);
     for (bool parallel : {false, true}) {
         tool_request["parallel_tool_calls"] = parallel;
-        auto parsed = parse_input(runtime_generate_body(tool_request), true, {});
+        auto parsed = parse_input(generated_text(tool_request), true, {});
         assert(parsed.chat_input && parsed.chat_input->parallel_tool_calls == parallel);
         for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
-            auto rendered =
-                runtime_generate_body(tool_request, architecture).at("mfq_preformatted_prompt").get<std::string>();
+            auto rendered = generated_body(tool_request, architecture).at("mfq_preformatted_prompt").get<std::string>();
             assert((rendered.find("at most one tool") != std::string::npos) == !parallel);
         }
     }
     chat["input"]["messages"].push_back(
         {{"role", "assistant"}, {"reasoning_content", "private"}, {"content", "answer"}});
     chat["input"]["messages"].push_back({{"role", "user"}, {"content", "followup"}});
-    auto prompt = runtime_generate_body(chat, "deepseek_v4").at("mfq_preformatted_prompt").get<std::string>();
+    auto prompt = generated_body(chat, "deepseek_v4").at("mfq_preformatted_prompt").get<std::string>();
     assert(prompt.find("private") == std::string::npos && prompt.find("answer") != std::string::npos);
-    assert(runtime_generate_body(params, "deepseek_v4").at("mfq_preformatted_prompt") == "test input");
-    auto body = runtime_generate_body(params);
-    const auto input = parse_input(body, true, {});
+    assert(generated_body(params, "deepseek_v4").at("mfq_preformatted_prompt") == "test input");
+    auto body = generated_body(params);
+    const auto input = parse_input(body.dump(), true, {});
     assert(!input.prefix_cache_enabled && input.benchmark_prompt_tokens == 32);
     body.erase("mfq_benchmark_prompt_tokens");
     body.erase("mfq_prefix_cache_enabled");
-    const auto normal = parse_input(body, true, {});
+    const auto normal = parse_input(body.dump(), true, {});
     assert(normal.prefix_cache_enabled && !normal.benchmark_prompt_tokens);
     const auto defaults = default_sampling_params({});
     assert(defaults.max_tokens == 65536);
-    const auto automatic = parse_input(body, true, defaults);
+    const auto automatic = parse_input(body.dump(), true, defaults);
     assert(automatic.default_output_limit && automatic.sampling.max_tokens == 65536);
-    (void)parse_seed({{"seed", nullptr}});
+    (void)parse_seed(json{{"seed", nullptr}}.dump());
     auto seeded = params;
     for (const auto& seed : std::vector<json>{0, 42, std::numeric_limits<std::uint64_t>::max()}) {
-        assert(parse_seed({{"seed", seed}}) == seed.get<std::uint64_t>());
+        assert(parse_seed(json{{"seed", seed}}.dump()) == seed.get<std::uint64_t>());
         seeded["sampling"]["seed"] = seed;
-        const auto input = parse_input(runtime_generate_body(seeded), true, defaults);
+        const auto input = parse_input(generated_text(seeded), true, defaults);
         assert(input.sampling.seed == seed.get<std::uint64_t>());
     }
     for (const auto& invalid : std::vector<json>{-1, -42, 0.5, true, "1"}) {
-        expect_api_error([&] { (void)parse_seed({{"seed", invalid}}); });
+        expect_api_error([&] { (void)parse_seed(json{{"seed", invalid}}.dump()); });
         seeded["sampling"]["seed"] = invalid;
-        expect_api_error([&] { (void)parse_input(runtime_generate_body(seeded), true, defaults); });
+        expect_api_error([&] { (void)parse_input(generated_text(seeded), true, defaults); });
     }
     auto limited = body;
     limited["max_tokens"] = 8192;
-    assert(!parse_input(limited, true, defaults).default_output_limit);
+    assert(!parse_input(limited.dump(), true, defaults).default_output_limit);
     limited["max_completion_tokens"] = 131072;
-    const auto explicit_limit = parse_input(limited, true, defaults);
+    const auto explicit_limit = parse_input(limited.dump(), true, defaults);
     assert(!explicit_limit.default_output_limit && explicit_limit.sampling.max_tokens == 131072);
     limited["max_completion_tokens"] = nullptr;
-    assert(parse_input(limited, true, defaults).default_output_limit);
+    assert(parse_input(limited.dump(), true, defaults).default_output_limit);
     for (const auto& invalid : std::vector<json>{
              {{"mfq_benchmark_prompt_tokens", 0},
               {"mfq_prefix_cache_enabled", false},
@@ -424,7 +435,7 @@ void test_benchmark_input_contract() {
              {{"mfq_benchmark_prompt_tokens", 32}, {"mfq_prefix_cache_enabled", false}, {"messages", json::array()}}}) {
         bool rejected = false;
         try {
-            parse_input(invalid, true, {});
+            parse_input(invalid.dump(), true, {});
         } catch (const ApiError&) {
             rejected = true;
         }
@@ -436,35 +447,37 @@ void test_cached_video_media_contract() {
     using namespace tyloi::protocol;
     const std::string first_hash(64, 'a');
     const std::string second_hash(64, 'b');
-    const auto uncached = parse_mfq_vision(grid_media(std::nullopt));
+    const auto uncached = parse_mfq_vision(grid_media(std::nullopt).dump());
     assert(uncached.pixel_shape == std::vector<std::int64_t>({5, 4}));
     assert(uncached.cached_video_hashes.empty());
     auto cached = grid_media(std::vector<std::string>{first_hash, ""});
-    const auto parsed = parse_mfq_vision(cached);
+    const auto parsed = parse_mfq_vision(cached.dump());
     assert(parsed.pixel_shape == std::vector<std::int64_t>({3, 4}));
     assert(parsed.pixel_values.size() == 12);
     assert(parsed.cached_video_hashes == std::vector<std::string>({first_hash, ""}));
 
-    const auto all_cached = parse_mfq_vision(grid_media(std::vector<std::string>{first_hash, second_hash}, false));
+    const auto all_cached =
+        parse_mfq_vision(grid_media(std::vector<std::string>{first_hash, second_hash}, false).dump());
     assert(all_cached.pixel_shape == std::vector<std::int64_t>({0, 4}));
     assert(all_cached.pixel_values.empty());
 
     auto wrong_count = grid_media(std::vector<std::string>{first_hash});
-    expect_api_error([&] { (void)parse_mfq_vision(wrong_count); });
+    expect_api_error([&] { (void)parse_mfq_vision(wrong_count.dump()); });
     auto uppercase = grid_media(std::vector<std::string>{std::string(63, 'a') + "A", ""});
-    expect_api_error([&] { (void)parse_mfq_vision(uppercase); });
-    expect_api_error(
-        [&] { (void)parse_mfq_vision({{"processor", "minicpmo"}, {"cached_video_hashes", json::array()}}); });
+    expect_api_error([&] { (void)parse_mfq_vision(uppercase.dump()); });
+    expect_api_error([&] {
+        (void)parse_mfq_vision(json{{"processor", "minicpmo"}, {"cached_video_hashes", json::array()}}.dump());
+    });
 
     auto missing = cached;
     missing.erase("cached_video_hashes");
-    expect_api_error([&] { (void)parse_mfq_vision(missing); });
+    expect_api_error([&] { (void)parse_mfq_vision(missing.dump()); });
     MfqModelCapabilities model;
     model.image_input = model.video_input = model.interleaved_vision = true;
-    const auto accepted = parse_media(cached, true, model);
+    const auto accepted = parse_media(cached.dump(), true, model);
     assert(accepted.cached_video_hashes == parsed.cached_video_hashes);
     model.interleaved_vision = false;
-    expect_api_error([&] { (void)parse_media(cached, true, model); });
+    expect_api_error([&] { (void)parse_media(cached.dump(), true, model); });
 }
 
 void test_decision_media_contract() {
@@ -484,7 +497,7 @@ void test_decision_media_contract() {
     const auto original = body.dump();
     body["mfq_multimodal"] = grid_media(std::nullopt);
     EngineRequest work;
-    const auto parse = [&] { return parse_runtime_decision(work, body, capabilities, parse_d1_decision_request); };
+    const auto parse = [&] { return parse_runtime_decision(work, body.dump(), capabilities, true); };
     expect_api_error(parse);
     body["media_prompt"] = "<image><video><video>";
     auto decision = parse();
@@ -492,9 +505,9 @@ void test_decision_media_contract() {
     assert(work.input.media && work.input.media->pixel_values.size() == 20);
     assert(work.input.prompt == body["media_prompt"].get<std::string>());
     EngineRequest second;
-    (void)parse_runtime_decision(second, json(body), capabilities, parse_decision_request);
+    (void)parse_runtime_decision(second, body.dump(), capabilities, false);
     assert(second.input.media && second.input.media->video_grid.size() == 6);
-    expect_api_error([&] { parse_runtime_decision(second, json(body), {}, parse_decision_request); });
+    expect_api_error([&] { parse_runtime_decision(second, body.dump(), {}, false); });
     body["mfq_multimodal"] = grid_media(std::vector<std::string>{std::string(64, 'a'), ""});
     expect_api_error(parse);
     body.erase("mfq_multimodal");
@@ -504,7 +517,7 @@ void test_decision_media_contract() {
 void test_probability_contract() {
     using namespace tyloi::protocol;
     const auto request =
-        parse_score_request({{"prompt", "Q:\nA:"}, {"continuations", {"A", "B"}}, {"mode", "next_token"}});
+        parse_score_request(json{{"prompt", "Q:\nA:"}, {"continuations", {"A", "B"}}, {"mode", "next_token"}}.dump());
     assert(request.next_token && request.prompt == "Q:\nA:" && request.continuations.size() == 2);
     for (const auto& invalid : std::vector<json>{{{"prompt", ""}, {"continuations", {"A"}}},
                                                  {{"prompt", "x"}, {"continuations", json::array()}},
@@ -514,13 +527,13 @@ void test_probability_contract() {
                                                  {{"prompt", "x"}, {"continuations", {"A"}}, {"temperature", 1}}}) {
         bool rejected = false;
         try {
-            (void)parse_score_request(invalid);
+            (void)parse_score_request(invalid.dump());
         } catch (const ApiError& error) {
             rejected = error.status == 400;
         }
         assert(rejected);
     }
-    const auto result = likelihood_result_json({3, {{{1, 2}, {-1., -2.}, -3.}}});
+    const auto result = parse_json(likelihood_result_json({3, {{{1, 2}, {-1., -2.}, -3.}}}));
     assert(result["log_base"] == "e" && result["scores"][0]["log_likelihood"] == -3);
 }
 
@@ -529,23 +542,23 @@ void test_live_request_metrics() {
     RuntimeRequestMetrics store;
     {
         ActiveRequest first(store), second(store);
-        first.progress("one", {{"generated_tokens", 6}});
-        second.progress("two", {{"processed_tokens", 2048}});
-        auto value = store.snapshot({}, 512, false);
+        first.progress("one", json{{"generated_tokens", 6}}.dump());
+        second.progress("two", json{{"processed_tokens", 2048}}.dump());
+        auto value = parse_json(store.snapshot({}, 512, false));
         assert(value["live_requests"].size() == 2);
         assert(value["live_requests"]["one"]["generated_tokens"] == 6);
         first.complete("one", true, true, 10, {}, {});
-        value = store.snapshot({}, 512, false);
+        value = parse_json(store.snapshot({}, 512, false));
         assert(value["live_requests"].size() == 1);
         assert(value["live_requests"].contains("two"));
     }
-    assert(store.snapshot({}, 512, false)["live_requests"].empty());
+    assert(parse_json(store.snapshot({}, 512, false))["live_requests"].empty());
     FakeEngine engine;
     TestScheduler scheduler(engine);
     CompletionStream completion(scheduler.submit(request(0, 2)), false, [&] { scheduler.cancel_request("0"); });
     while (completion.next()) {
     }
-    assert(completion.progress()["generated_tokens"] == 6);
+    assert(parse_json(completion.progress())["generated_tokens"] == 6);
     assert(completion.metrics.cached_tokens == 16);
 }
 

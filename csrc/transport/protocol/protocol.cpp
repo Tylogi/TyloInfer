@@ -1,47 +1,24 @@
 #include "protocol.h"
-#include "engine/scheduler/admission.h"
-#include "engine/requests/dsml.h"
+#include "decision.h"
+#include "multimodal.h"
+#include "runtime.h"
+#include "engine/engine.h"
 
 #include <nlohmann/json.hpp>
-#include "engine/generation/mtp/metrics.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
-#include <cerrno>
 #include <cctype>
-#include <cmath>
-#include <cstring>
-#include <cstdint>
-#include <cstdlib>
-#include <exception>
-#include <filesystem>
-#include <iomanip>
-#include <fstream>
-#include <iostream>
+#include <chrono>
+#include <iterator>
 #include <limits>
-#include <memory>
-#include <mutex>
 #include <random>
-#include <regex>
-#include <sstream>
-#include <stdexcept>
-#include <string>
-#include <unordered_set>
-#include <utility>
-#include <vector>
-
-#ifdef _WIN32
-#include <windows.h>
-#include <aclapi.h>
-#else
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
+#include <type_traits>
+#include <variant>
 
 namespace tyloi::protocol {
+using json = nlohmann::ordered_json;
 
 int64_t unix_time_seconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
@@ -430,38 +407,24 @@ static std::optional<std::string> request_preformatted_prompt(const json& body) 
     return body["mfq_preformatted_prompt"].get<std::string>();
 }
 
-int64_t integer_field(const json& body, const char* name, int64_t fallback) {
+static int64_t integer_field(const json& body, const char* name, int64_t fallback) {
     if (!body.contains(name) || body[name].is_null())
         return fallback;
     if (!body[name].is_number_integer()) {
         throw ApiError(400, "invalid_request_error", std::string(name) + " must be an integer", name);
     }
+    if (body[name].is_number_unsigned() && body[name].get<uint64_t>() > std::numeric_limits<int64_t>::max())
+        throw ApiError(400, "invalid_request_error", std::string(name) + " is out of range", name);
     return body[name].get<int64_t>();
 }
 
-double number_field(const json& body, const char* name, double fallback) {
+static double number_field(const json& body, const char* name, double fallback) {
     if (!body.contains(name) || body[name].is_null())
         return fallback;
     if (!body[name].is_number()) {
         throw ApiError(400, "invalid_request_error", std::string(name) + " must be a number", name);
     }
     return body[name].get<double>();
-}
-
-json sampling_params_json(const MfqSamplingParams& sampling) {
-    return {
-        {"max_tokens", sampling.max_tokens},
-        {"temperature", sampling.temperature},
-        {"top_k", sampling.top_k},
-        {"top_p", sampling.top_p},
-        {"presence_penalty", sampling.presence_penalty},
-        {"frequency_penalty", sampling.frequency_penalty},
-        {"repetition_penalty", sampling.repetition_penalty},
-        {"enable_thinking", sampling.enable_thinking},
-        {"enable_vision", sampling.enable_vision},
-        {"enable_mtp", sampling.enable_mtp},
-        {"mtp_max_draft_tokens", sampling.mtp_max_draft_tokens},
-    };
 }
 
 static std::vector<std::string> parse_stops(const json& body) {
@@ -497,7 +460,8 @@ bool valid_mfq_session_id(const std::string& session_id) {
            });
 }
 
-tyloi::engine::CountTokens parse_token_count_request(const json& body) {
+tyloi::engine::CountTokens parse_token_count_request(std::string_view encoded) {
+    const auto body = json::parse(encoded);
     if (!body.is_object() || body.size() != 1 || !body.contains("prompt") || !body["prompt"].is_string() ||
         body["prompt"].get_ref<const std::string&>().empty() ||
         body["prompt"].get_ref<const std::string&>().size() > 262144)
@@ -505,13 +469,15 @@ tyloi::engine::CountTokens parse_token_count_request(const json& body) {
     return {body["prompt"].get<std::string>()};
 }
 
-json token_count_json(const tyloi::engine::TokenCount& result) {
-    return {{"prompt_tokens", result.prompt_tokens},
-            {"context_size", result.context_size},
-            {"tokenization", "raw-no-special-tokens"}};
+std::string token_count_json(const tyloi::engine::TokenCount& result) {
+    return json{{"prompt_tokens", result.prompt_tokens},
+                {"context_size", result.context_size},
+                {"tokenization", "raw-no-special-tokens"}}
+        .dump();
 }
 
-tyloi::engine::ScoreText parse_score_request(const json& body) {
+tyloi::engine::ScoreText parse_score_request(std::string_view encoded) {
+    const auto body = json::parse(encoded);
     if (!body.is_object() || !body.contains("prompt") || !body["prompt"].is_string() ||
         body["prompt"].get_ref<const std::string&>().empty() ||
         body["prompt"].get_ref<const std::string&>().size() > 262144 || !body.contains("continuations") ||
@@ -538,19 +504,20 @@ tyloi::engine::ScoreText parse_score_request(const json& body) {
     return request;
 }
 
-json likelihood_result_json(const tyloi::engine::LikelihoodResult& result) {
+std::string likelihood_result_json(const tyloi::engine::LikelihoodResult& result) {
     json scores = json::array();
     for (const auto& score : result.scores)
         scores.push_back({{"token_ids", score.token_ids},
                           {"token_logprobs", score.token_logprobs},
                           {"log_likelihood", score.log_likelihood}});
-    return {{"prompt_tokens", result.prompt_tokens},
-            {"scores", scores},
-            {"log_base", "e"},
-            {"tokenization", "raw-no-special-tokens"}};
+    return json{{"prompt_tokens", result.prompt_tokens},
+                {"scores", scores},
+                {"log_base", "e"},
+                {"tokenization", "raw-no-special-tokens"}}
+        .dump();
 }
 
-json runtime_generate_body(const json& params, const std::string& model_type) {
+static json generation_body(const json& params, const std::string& model_type) {
     if (!params.is_object()) {
         throw ApiError(400, "invalid_request_error", "runtime generation parameters must be a JSON object");
     }
@@ -646,7 +613,7 @@ json runtime_generate_body(const json& params, const std::string& model_type) {
     return body;
 }
 
-uint64_t parse_seed(const json& body) {
+static uint64_t read_seed(const json& body) {
     if (body.contains("seed") && !body["seed"].is_null()) {
         const auto& seed = body.at("seed");
         if (!seed.is_number_integer() || (!seed.is_number_unsigned() && seed.get<int64_t>() < 0)) {
@@ -659,7 +626,7 @@ uint64_t parse_seed(const json& body) {
     }
 }
 
-RequestInput parse_input(const json& body, bool chat, const MfqSamplingParams& defaults) {
+static RequestInput decode_input(const json& body, bool chat, const MfqSamplingParams& defaults) {
     if (!body.is_object())
         throw ApiError(400, "invalid_request_error", "request body must be a JSON object");
     if (integer_field(body, "n", 1) != 1) {
@@ -744,7 +711,7 @@ RequestInput parse_input(const json& body, bool chat, const MfqSamplingParams& d
     if (work.sampling.repetition_penalty <= 0.0 || work.sampling.repetition_penalty > 10.0) {
         throw ApiError(400, "invalid_request_error", "repetition_penalty must be in (0, 10]", "repetition_penalty");
     }
-    work.sampling.seed = parse_seed(body);
+    work.sampling.seed = read_seed(body);
 
     if (chat) {
         work.chat_input = parse_chat_input(body, work.sampling.enable_thinking);
@@ -794,8 +761,8 @@ RequestInput parse_input(const json& body, bool chat, const MfqSamplingParams& d
 
 static json chat_tool_calls_json(const std::vector<tyloi::engine::ChatToolCall>& tool_calls);
 
-json runtime_generation_event(const std::string& event, const std::string& request_id, int64_t created,
-                              const std::string& model) {
+static json runtime_generation_event(const std::string& event, const std::string& request_id, int64_t created,
+                                     const std::string& model) {
     return {
         {"event", event},
         {"request_id", request_id},
@@ -804,8 +771,8 @@ json runtime_generation_event(const std::string& event, const std::string& reque
     };
 }
 
-json runtime_generation_result(const std::string& request_id, int64_t created, const std::string& model,
-                               const CompletionResult& result, json usage, json metrics) {
+static json runtime_generation_result(const std::string& request_id, int64_t created, const std::string& model,
+                                      const CompletionResult& result, json usage, json metrics) {
     json output = {{"text", result.text}};
     if (!result.reasoning_text.empty()) {
         output["reasoning"] = result.reasoning_text;
@@ -824,7 +791,7 @@ json runtime_generation_result(const std::string& request_id, int64_t created, c
     };
 }
 
-json chat_diff_json(const tyloi::engine::ChatMessageDiff& diff) {
+static json chat_diff_json(const tyloi::engine::ChatMessageDiff& diff) {
     json delta = json::object();
     if (!diff.reasoning_content_delta.empty()) {
         delta["reasoning_content"] = diff.reasoning_content_delta;
@@ -853,8 +820,8 @@ json chat_diff_json(const tyloi::engine::ChatMessageDiff& diff) {
     return delta;
 }
 
-void apply_tool_call_delta(std::vector<tyloi::engine::ChatToolCall>& calls,
-                           const tyloi::engine::ChatMessageDiff& diff) {
+static void apply_tool_call_delta(std::vector<tyloi::engine::ChatToolCall>& calls,
+                                  const tyloi::engine::ChatMessageDiff& diff) {
     if (calls.size() <= diff.tool_call_index)
         calls.resize(diff.tool_call_index + 1);
     auto& call = calls[diff.tool_call_index];
@@ -863,16 +830,6 @@ void apply_tool_call_delta(std::vector<tyloi::engine::ChatToolCall>& calls,
     if (!diff.tool_call_delta.name.empty())
         call.name = diff.tool_call_delta.name;
     call.arguments += diff.tool_call_delta.arguments;
-}
-
-std::optional<std::string> identity_fragment(std::string& previous, const std::string& value) {
-    if (value.empty())
-        return std::string{};
-    if (value.compare(0, previous.size(), previous) != 0)
-        return {};
-    auto fragment = value.substr(previous.size());
-    previous = value;
-    return fragment;
 }
 
 static json chat_tool_calls_json(const std::vector<tyloi::engine::ChatToolCall>& tool_calls) {
@@ -968,7 +925,9 @@ void throw_request_failure(const engine::Failed& failure) {
         throw ApiError(409, "prefix_cache_miss", failure.message, "mfq_min_cached_tokens");
     if (failure.code == "resource_exhausted")
         throw ApiError(503, "resource_exhausted", failure.message);
-    throw ApiError(500, failure.code, failure.message);
+    ApiError error(500, failure.code, failure.message);
+    error.retryable = failure.retryable;
+    throw error;
 }
 
 std::optional<std::vector<tyloi::engine::ChatMessageDiff>> CompletionStream::next() {
@@ -1032,17 +991,181 @@ std::optional<std::vector<tyloi::engine::ChatMessageDiff>> CompletionStream::nex
     return diffs;
 }
 
-json CompletionStream::progress() const {
+std::string CompletionStream::progress() const {
     const auto now = std::chrono::steady_clock::now();
     const double elapsed = std::chrono::duration<double>(now - started_).count();
     const double decode = generated_tokens_ ? std::chrono::duration<double>(now - first_token_).count() : 0;
-    return {{"phase", generated_tokens_ ? "generating" : "prefilling"},
-            {"processed_tokens", processed_tokens_},
-            {"generated_tokens", generated_tokens_},
-            {"prefill_tps", prefill_tps_},
-            {"elapsed_seconds", elapsed},
-            {"decode_tps", decode > 0 ? (generated_tokens_ - first_step_tokens_) / decode : 0},
-            {"updated_at", unix_time_seconds()}};
+    return json{{"phase", generated_tokens_ ? "generating" : "prefilling"},
+                {"processed_tokens", processed_tokens_},
+                {"generated_tokens", generated_tokens_},
+                {"prefill_tps", prefill_tps_},
+                {"elapsed_seconds", elapsed},
+                {"decode_tps", decode > 0 ? (generated_tokens_ - first_step_tokens_) / decode : 0},
+                {"updated_at", unix_time_seconds()}}
+        .dump();
+}
+
+static json usage_value(size_t prompt_tokens, int32_t completion_tokens, size_t cached_tokens) {
+    return {
+        {"prompt_tokens", prompt_tokens},
+        {"completion_tokens", completion_tokens},
+        {"total_tokens", prompt_tokens + static_cast<size_t>(completion_tokens)},
+        {"prompt_tokens_details", {{"cached_tokens", std::min(cached_tokens, prompt_tokens)}}},
+    };
+}
+
+std::string usage_json(size_t prompt_tokens, int32_t completion_tokens, size_t cached_tokens) {
+    return usage_value(prompt_tokens, completion_tokens, cached_tokens).dump();
+}
+
+uint64_t parse_seed(std::string_view body) { return read_seed(json::parse(body)); }
+
+std::string runtime_generate_body(std::string_view params, const std::string& model_type) {
+    return generation_body(json::parse(params), model_type).dump();
+}
+
+RequestInput parse_input(std::string_view body, bool chat, const MfqSamplingParams& defaults) {
+    return decode_input(json::parse(body), chat, defaults);
+}
+
+ApiError request_error(std::exception_ptr failure) {
+    try {
+        if (failure)
+            std::rethrow_exception(failure);
+    } catch (const ApiError& error) {
+        return error;
+    } catch (const engine::InferenceInputError& error) {
+        using Code = engine::InferenceInputErrorCode;
+        switch (error.code) {
+        case Code::Unsupported:
+            return {501, "unsupported_parameter", error.what(), error.field};
+        case Code::ContextLength:
+            return {400, "context_length_exceeded", error.what(), error.field};
+        case Code::PrefixCacheMiss:
+            return {409, "prefix_cache_miss", error.what(), error.field};
+        case Code::Invalid:
+            return {400, "invalid_request_error", error.what(), error.field};
+        }
+    } catch (const ResourceExhausted& error) {
+        return {413, "resident_budget_exhausted", error.what()};
+    } catch (const nlohmann::json::exception& error) {
+        return {400, "invalid_request_error", error.what()};
+    } catch (const std::invalid_argument& error) {
+        return {400, "invalid_request_error", error.what()};
+    } catch (const std::exception& error) {
+        return {500, "server_error", error.what()};
+    } catch (...) {
+    }
+    return {500, "server_error", "Unhandled runtime exception"};
+}
+
+std::string error_json(const ApiError& error) {
+    return json{{"code", error.type},          {"message", error.what()},
+                {"status_code", error.status}, {"retryable", error.retryable},
+                {"type", error.type},          {"param", error.param.empty() ? json(nullptr) : json(error.param)}}
+        .dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+std::string decide(Runtime& runtime, std::string_view params, const std::string& id,
+                   const std::function<bool()>& cancelled) {
+    const auto info = runtime.decisions.info();
+    if (!info.decisions)
+        throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
+    engine::EngineRequest work;
+    auto decision = parse_runtime_decision(work, params, runtime.decision_inputs, info.model_type == "lfm3_d1");
+    if (!decision.model.empty() && decision.model != runtime.config.model_name)
+        throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
+    work.id = id;
+    work.decision = std::move(decision.input);
+    if (cancelled && cancelled())
+        throw ApiError(499, "cancelled", "Cancelled before submission");
+    auto output = submit_request(runtime.decisions, std::move(work));
+    auto reads = collect_decisions(*output, cancelled, [&] { runtime.decisions.cancel(id); });
+    return decision_result_json(decision, reads, runtime.config.model_name);
+}
+
+static RequestInput generation_input(const Runtime& runtime, std::string_view params,
+                                     const std::function<bool()>& cancelled) {
+    const auto body = generation_body(json::parse(params), runtime.config.model_type);
+    auto input = decode_input(body, true, runtime.sampling_defaults);
+    if (body.contains("mfq_multimodal"))
+        input.media = parse_media(body.at("mfq_multimodal").dump(), input.sampling.enable_vision, runtime.capabilities);
+    if (cancelled && cancelled())
+        throw ApiError(499, "cancelled", "Cancelled before submission");
+    return input;
+}
+
+Generation::Generation(Runtime& runtime, std::string_view params, const std::string& id,
+                       const std::function<bool()>& cancelled)
+    : Generation(runtime, generation_input(runtime, params, cancelled), id) {
+    if (cancelled && cancelled())
+        cancel();
+}
+
+Generation::Generation(Runtime& runtime, RequestInput input, const std::string& id)
+    : id_(request_id("run-")), model_(runtime.config.model_name), created_(unix_time_seconds()),
+      active_(runtime.metrics), completion_(runtime.engine, std::move(input), id.empty() ? id_ : id) {}
+
+void Generation::cancel() { completion_.cancel(); }
+
+bool Generation::run(const std::function<bool(std::string)>& emit, const std::function<bool()>& disconnected) {
+    auto next_progress = std::chrono::steady_clock::time_point{};
+    bool connected = true;
+    while (auto diffs = completion_.next()) {
+        // Drain through the terminal event even after a failed write. It owns the cleanup acknowledgement.
+        if (!connected)
+            continue;
+        if (disconnected && disconnected()) {
+            connected = false;
+            cancel();
+            continue;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next_progress) {
+            active_.progress(id_, completion_.progress());
+            next_progress = now + std::chrono::milliseconds(250);
+        }
+        if (!streaming())
+            continue;
+        for (const auto& diff : *diffs) {
+            auto delta = chat_diff_json(diff);
+            if (delta.empty())
+                continue;
+            auto event = runtime_generation_event("delta", id_, created_, model_);
+            event["delta"] = std::move(delta);
+            if (!emit(event.dump())) {
+                connected = false;
+                cancel();
+                break;
+            }
+        }
+    }
+    const auto& result = completion_.result;
+    const auto& metrics = completion_.metrics;
+    const auto& sampling = completion_.sampling;
+    const auto tokens = completion_.prompt_tokens;
+    const auto values = request_metric_values(result, metrics);
+    log_request_metrics(id_, true, streaming(), tokens, sampling, result, values);
+    active_.complete(id_, true, streaming(), tokens, result, values);
+    if (!connected)
+        return false;
+    auto performance = json::parse(request_metrics_json(values, sampling, metrics));
+    if (!streaming())
+        return emit(runtime_generation_result(id_, created_, model_, result,
+                                              usage_value(tokens, result.completion_tokens, metrics.cached_tokens),
+                                              std::move(performance))
+                        .dump());
+    auto complete = runtime_generation_event("complete", id_, created_, model_);
+    complete["finish_reason"] = result.finish_reason;
+    complete["metrics"] = std::move(performance);
+    if (!emit(complete.dump()))
+        return false;
+    if (completion_.include_usage) {
+        auto usage = runtime_generation_event("usage", id_, created_, model_);
+        usage["usage"] = usage_value(tokens, result.completion_tokens, metrics.cached_tokens);
+        return emit(usage.dump());
+    }
+    return true;
 }
 
 } // namespace tyloi::protocol

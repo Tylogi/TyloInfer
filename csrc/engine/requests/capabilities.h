@@ -17,6 +17,10 @@ struct MfqModelCapabilities {
     std::string media_processor;
 };
 
+namespace tyloi::media {
+MfqModelCapabilities available_inputs(MfqModelCapabilities loaded, bool multimodal);
+} // namespace tyloi::media
+
 namespace tyloi::engine {
 
 struct ChatTemplateCapabilities {

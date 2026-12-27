@@ -82,6 +82,7 @@ add_library(mfq-engine STATIC
     models/qwen35/predictor.cpp
     models/qwen4_exp/config.cpp
     models/qwen4/config.cpp
+    requests/dsml.cpp
     requests/text/constraint.cpp
     requests/emitter.cpp
     requests/output.cpp

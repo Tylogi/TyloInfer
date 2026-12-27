@@ -1,133 +1,56 @@
+#include "transport/include/transport.h"
+#include "transport/protocol/runtime.h"
+#include "transport/protocol/realtime.h"
 #include "transport/protocol/protocol.h"
-#include "media.h"
-#include "transport/protocol/decision.h"
-#include "transport.h"
-#include "engine/error.h"
-#include "engine/plugins/loader.h"
+#include "engine/engine.h"
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
 
 #include <atomic>
-#include <chrono>
-#include <exception>
 #include <iostream>
-#include <memory>
 #include <mutex>
-#include <stdexcept>
-#include <string>
-#include <unordered_set>
-#include <utility>
 
 namespace {
-
 using namespace tyloi::protocol;
+using json = nlohmann::ordered_json;
+using Request = httplib::Request;
+using Response = httplib::Response;
+using Socket = httplib::ws::WebSocket;
 
-static json error_body(const std::string& message, const std::string& type, const std::string& param = {}) {
-    return {
-        {"error",
-         {
-             {"message", message},
-             {"type", type},
-             {"param", param.empty() ? json(nullptr) : json(param)},
-             {"code", json(nullptr)},
-         }},
-    };
+void respond(Response& response, std::string body, int status = 200) {
+    response.status = status;
+    response.set_content(std::move(body), "application/json; charset=utf-8");
 }
 
-static void set_json(httplib::Response& res, const json& body, int status = 200) {
-    res.status = status;
-    res.set_content(body.dump(), "application/json; charset=utf-8");
-}
+std::string error_body(const ApiError& error) { return R"({"error":)" + error_json(error) + "}"; }
 
-static bool write_sse(httplib::DataSink& sink, const json& value) {
-    const std::string event = "data: " + value.dump() + "\n\n";
-    return sink.write(event.data(), event.size());
-}
-
-static bool authorized(const httplib::Request& req, httplib::Response& res, const std::string& api_key) {
-    if (api_key.empty())
-        return true;
-    const std::string expected = "Bearer " + api_key;
-    if (req.get_header_value("Authorization") == expected)
-        return true;
-    res.set_header("WWW-Authenticate", "Bearer");
-    set_json(res, error_body("invalid API key", "authentication_error"), 401);
-    return false;
-}
-
-static json parse_body(const httplib::Request& req) {
-    try {
-        return json::parse(req.body);
-    } catch (const json::parse_error& error) {
-        throw ApiError(400, "invalid_request_error", std::string("invalid JSON: ") + error.what());
-    }
-}
-
-static void handle_api_error(httplib::Response& res, const ApiError& error) {
-    set_json(res, error_body(error.what(), error.type, error.param), error.status);
-}
-
-static ApiError api_error(const tyloi::engine::InferenceInputError& error) {
-    const char* type = "invalid_request_error";
-    if (error.code == tyloi::engine::InferenceInputErrorCode::Unsupported) {
-        type = "unsupported_parameter";
-    } else if (error.code == tyloi::engine::InferenceInputErrorCode::ContextLength) {
-        type = "context_length_exceeded";
-    }
-    return ApiError(400, type, error.what(), error.field);
+bool write_sse(httplib::DataSink& sink, const std::string& data) {
+    const auto frame = "data: " + data + "\n\n";
+    return sink.write(frame.data(), frame.size());
 }
 
 int run_mfq_http_transport(const MfqHttpRuntimeTransportConfig& config, const tyloi::engine::ScheduledEngine& engine) {
-    const bool duplex = engine.info().duplex;
-    if (config.port < 1 || config.port > 65535) {
+    if (config.port < 1 || config.port > 65535)
         throw std::runtime_error("runtime transport port must be in [1, 65535]");
-    }
 
-    const MfqSamplingParams sampling_defaults = default_sampling_params(config.runtime_profile);
-    const json duplex_sampling_defaults = duplex_profile_json(config.runtime_profile.duplex);
-    const json tts_sampling_defaults = tts_profile_json(config.runtime_profile.tts);
-    const std::string duplex_backend_name = "cuda";
-    const json chat_template_capabilities = chat_template_capabilities_json(engine.chat_template_capabilities());
-    const auto loaded = config.model_capabilities.value_or(engine.info().capabilities);
-    const auto capabilities = tyloi::media::available_inputs(loaded, engine.supports_multimodal_generation());
-    const json model_capabilities = model_capability_profile_json(capabilities);
-    const auto decision_inputs = decision_capabilities(engine.info());
-    const bool vision_supported = loaded.image_input || loaded.video_input;
-
+    Runtime runtime(config, engine, engine);
+    std::atomic<bool> stopping{false}, duplex_active{false};
     httplib::Server server;
-    RuntimeRequestMetrics request_metrics_store;
-    std::atomic<int64_t> active_context{config.max_context};
-    std::atomic<bool> reloading{false};
     std::mutex duplex_gate;
-    std::string duplex_session_id;
-    httplib::ws::WebSocket* duplex_socket = nullptr;
-    bool duplex_backend_started = false;
+    Socket* owner = nullptr;
+    RealtimeSession realtime(config.runtime_profile, config.backend);
+    const auto close_session = [&](Socket* socket, std::string_view expected_id) {
+        std::lock_guard lock(duplex_gate);
+        if (!owner || (socket && socket != owner) || (!expected_id.empty() && expected_id != realtime.id()))
+            return false;
+        auto* previous = std::exchange(owner, nullptr);
+        duplex_active = false;
+        if (!socket && previous->is_open())
+            previous->close(httplib::ws::CloseStatus::Normal, "session closed");
+        return realtime.close(engine, expected_id);
+    };
 
-    const auto duplex_is_active = [&]() {
-        std::lock_guard<std::mutex> lock(duplex_gate);
-        return !duplex_session_id.empty();
-    };
-    const auto stop_duplex_session = [&](const std::string& session_id, bool close_socket) {
-        httplib::ws::WebSocket* socket = nullptr;
-        bool stop_backend = false;
-        {
-            std::lock_guard<std::mutex> lock(duplex_gate);
-            if (duplex_session_id.empty() || duplex_session_id != session_id) {
-                return false;
-            }
-            socket = duplex_socket;
-            stop_backend = duplex_backend_started;
-            duplex_session_id.clear();
-            duplex_socket = nullptr;
-            duplex_backend_started = false;
-        }
-        if (stop_backend)
-            (void)engine.control(tyloi::engine::StopDuplex{});
-        if (close_socket && socket != nullptr && socket->is_open()) {
-            socket->close(httplib::ws::CloseStatus::Normal, "session closed");
-        }
-        return true;
-    };
     server.set_payload_max_length((engine.supports_multimodal_generation() ? 512ULL : 16ULL) * 1024ULL * 1024ULL);
     server.set_read_timeout(300, 0);
     server.set_write_timeout(300, 0);
@@ -139,811 +62,149 @@ int run_mfq_http_transport(const MfqHttpRuntimeTransportConfig& config, const ty
         {"X-Content-Type-Options", "nosniff"},
     });
 
-    server.Options(R"(.*)", [](const httplib::Request&, httplib::Response& res) { res.status = 204; });
+    server.set_pre_routing_handler([&](const Request& req, Response& res) {
+        using Reply = httplib::Server::HandlerResponse;
+        // Probes and CORS preflight carry no credentials. Upgrades use this same gate.
+        if (req.method == "OPTIONS" || (req.method == "GET" && req.path == "/runtime/health") ||
+            config.api_key.empty() || req.get_header_value("Authorization") == "Bearer " + config.api_key)
+            return Reply::Unhandled;
+        res.set_header("WWW-Authenticate", "Bearer");
+        respond(res, error_body({401, "authentication_error", "invalid API key"}), 401);
+        return Reply::Handled;
+    });
+    server.set_exception_handler([](const Request&, Response& res, std::exception_ptr failure) {
+        const auto error = request_error(failure);
+        respond(res, error_body(error), error.status);
+    });
+    server.Options(R"(.*)", [](const Request&, Response& res) { res.status = 204; });
 
-    if (duplex) {
-        server.WebSocket("/runtime/realtime", [&](const httplib::Request& req, httplib::ws::WebSocket& ws) {
-            const std::string expected = "Bearer " + config.api_key;
-            if (!config.api_key.empty() && req.get_header_value("Authorization") != expected) {
-                ws.close(httplib::ws::CloseStatus::PolicyViolation, "authentication failed");
-                return;
-            }
-
-            std::string owned_session;
-            std::unordered_set<int64_t> session_controls;
-            const auto send_event = [&](json event) {
-                event["server_send_ts"] =
-                    std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-                return ws.send(event.dump());
-            };
+    if (runtime.duplex) {
+        server.WebSocket("/runtime/realtime", [&](const Request&, Socket& ws) {
             try {
                 std::string message;
-                while (ws.is_open()) {
-                    const auto read_result = ws.read(message);
-                    if (read_result == httplib::ws::ReadResult::Fail)
+                while (!stopping && ws.is_open()) {
+                    const auto kind = ws.read(message);
+                    if (kind == httplib::ws::ReadResult::Fail)
                         break;
-                    if (read_result != httplib::ws::ReadResult::Text) {
+                    if (kind != httplib::ws::ReadResult::Text)
                         throw ApiError(400, "invalid_request_error", "duplex backend accepts JSON text frames only");
-                    }
-                    json body;
-                    try {
-                        body = json::parse(message);
-                    } catch (const json::parse_error& error) {
-                        throw ApiError(400, "invalid_request_error",
-                                       std::string("invalid duplex JSON: ") + error.what());
-                    }
-                    if (!body.is_object() || !body.contains("type") || !body["type"].is_string()) {
-                        throw ApiError(400, "invalid_request_error", "duplex message requires a string type");
-                    }
-                    const std::string type = body["type"].get<std::string>();
-
-                    if (type == "session.init") {
-                        if (!owned_session.empty()) {
-                            throw ApiError(409, "conflict", "duplex session is already initialized");
-                        }
-                        const json payload = body.value("payload", json::object());
-                        if (!payload.is_object()) {
-                            throw ApiError(400, "invalid_request_error", "session.init payload must be an object");
-                        }
-                        const std::string mode = payload.value("mode", std::string("full_duplex"));
-                        if (mode != "full_duplex") {
-                            throw ApiError(400, "unsupported_operation",
-                                           duplex_backend_name + " duplex backend supports full_duplex only");
-                        }
-
-                        owned_session = request_id("sess-");
-                        {
-                            std::lock_guard<std::mutex> lock(duplex_gate);
-                            if (!duplex_session_id.empty()) {
-                                owned_session.clear();
-                                throw ApiError(409, "conflict",
-                                               "the " + duplex_backend_name + " worker already owns a duplex session");
-                            }
-                            duplex_session_id = owned_session;
-                            duplex_socket = &ws;
-                        }
-
-                        MfqDuplexSessionParams parameters;
-                        const std::string system_prompt = payload.value(
-                            "system_prompt",
-                            config.runtime_profile.duplex.system_prompt.value_or("Streaming Omni Conversation."));
-                        engine.prepare_duplex_session(system_prompt, parameters);
-                        if (payload.contains("reference_audio_features")) {
-                            if (!payload["reference_audio_features"].is_string()) {
-                                throw ApiError(400, "invalid_request_error",
-                                               "reference_audio_features must be base64 float32 Mel data",
-                                               "reference_audio_features");
-                            }
-                            parameters.reference_audio_frames =
-                                static_cast<int32_t>(integer_field(payload, "reference_audio_frames", 0));
-                            parameters.reference_audio_features =
-                                decode_audio_features(payload["reference_audio_features"].get<std::string>(),
-                                                      parameters.reference_audio_frames);
-                        }
-                        session_controls =
-                            std::unordered_set<int64_t>(parameters.special_ids.begin(), parameters.special_ids.end());
-                        const json generation = payload.value("config", json::object());
-                        if (!generation.is_object()) {
-                            throw ApiError(400, "invalid_request_error", "session config must be an object", "config");
-                        }
-                        const auto& duplex_defaults = config.runtime_profile.duplex;
-                        parameters.greedy =
-                            generation.value("decode_mode", duplex_defaults.decode_mode.value_or("sampling")) ==
-                            "greedy";
-                        parameters.temperature =
-                            number_field(generation, "temperature", duplex_defaults.temperature.value_or(0.7));
-                        parameters.top_k = static_cast<int32_t>(
-                            integer_field(generation, "top_k", duplex_defaults.top_k.value_or(100)));
-                        parameters.top_p = number_field(generation, "top_p", duplex_defaults.top_p.value_or(0.8));
-                        parameters.listen_probability_scale = number_field(
-                            generation, "listen_prob_scale", duplex_defaults.listen_prob_scale.value_or(1.0));
-                        parameters.repetition_penalty =
-                            number_field(generation, "text_repetition_penalty",
-                                         duplex_defaults.text_repetition_penalty.value_or(1.05));
-                        parameters.repetition_window = static_cast<int32_t>(
-                            integer_field(generation, "text_repetition_window_size",
-                                          duplex_defaults.text_repetition_window_size.value_or(512)));
-                        parameters.length_penalty =
-                            number_field(generation, "length_penalty", duplex_defaults.length_penalty.value_or(1.0));
-                        parameters.tts_temperature = number_field(generation, "tts_temperature",
-                                                                  config.runtime_profile.tts.temperature.value_or(0.8));
-                        parameters.tts_repetition_penalty =
-                            number_field(generation, "tts_repetition_penalty",
-                                         config.runtime_profile.tts.repetition_penalty.value_or(1.05));
-                        parameters.seed = parse_seed(generation);
-
-                        try {
-                            (void)engine.control(parameters);
-                            std::lock_guard<std::mutex> lock(duplex_gate);
-                            if (duplex_session_id == owned_session) {
-                                duplex_backend_started = true;
-                            }
-                        } catch (...) {
-                            std::lock_guard<std::mutex> lock(duplex_gate);
-                            if (duplex_session_id == owned_session) {
-                                duplex_session_id.clear();
-                                duplex_socket = nullptr;
-                            }
-                            owned_session.clear();
-                            throw;
-                        }
-                        send_event({
-                            {"type", "session.created"},
-                            {"session_id", owned_session},
-                            {"mode", "full_duplex"},
-                            {"metrics", {{"backend", duplex_backend_name}}},
-                        });
-                        continue;
-                    }
-
-                    if (type != "input.append") {
-                        throw ApiError(400, "invalid_request_error", "unsupported duplex message type: " + type);
-                    }
-                    if (owned_session.empty()) {
-                        throw ApiError(409, "conflict", "session.init must precede input.append");
-                    }
-                    const json input = body.value("input", json::object());
-                    if (!input.is_object()) {
-                        throw ApiError(400, "invalid_request_error", "input must be an object", "input");
-                    }
-                    const bool has_audio = input.contains("audio_features");
-                    const bool has_text = input.contains("text");
-                    if (!has_audio && !has_text) {
-                        throw ApiError(400, "invalid_request_error", "input requires audio_features or text", "input");
-                    }
-                    MfqDuplexStepInput step;
-                    if (has_audio) {
-                        if (!input["audio_features"].is_string()) {
-                            throw ApiError(400, "invalid_request_error",
-                                           "input.audio_features must be base64 float32 Mel data", "audio_features");
-                        }
-                        step.audio_frames = static_cast<int32_t>(integer_field(input, "audio_frames", 0));
-                        step.audio_features =
-                            decode_audio_features(input["audio_features"].get<std::string>(), step.audio_frames);
-                        step.audio_prefix_extra_frames = integer_field(input, "audio_prefix_extra_frames", 0);
-                        step.audio_suffix_extra_frames = integer_field(input, "audio_suffix_extra_frames", 0);
-                    }
-                    if (has_text) {
-                        if (!input["text"].is_string() || input["text"].get_ref<const std::string&>().empty()) {
-                            throw ApiError(400, "invalid_request_error", "input.text must be a non-empty string",
-                                           "text");
-                        }
-                        engine.prepare_duplex_step(input["text"].get<std::string>(), step);
-                    }
-                    step.max_new_speak_tokens = static_cast<int32_t>(
-                        integer_field(input, "max_new_speak_tokens",
-                                      config.runtime_profile.duplex.max_new_speak_tokens_per_chunk.value_or(20)));
-                    if (input.contains("force_listen") && !input["force_listen"].is_boolean()) {
-                        throw ApiError(400, "invalid_request_error", "force_listen must be boolean", "force_listen");
-                    }
-                    step.force_listen = input.value("force_listen", false);
-                    if (input.contains("force_speak") && !input["force_speak"].is_boolean()) {
-                        throw ApiError(400, "invalid_request_error", "force_speak must be boolean", "force_speak");
-                    }
-                    step.force_speak = input.value("force_speak", false);
-                    if (step.force_listen && step.force_speak) {
-                        throw ApiError(400, "invalid_request_error",
-                                       "force_listen and force_speak are mutually exclusive");
-                    }
-
-                    const auto result = std::get<MfqDuplexStepResult>(engine.control(step));
-                    const std::string response_id = request_id("resp-");
-                    json metrics = {
-                        {"backend", duplex_backend_name},
-                        {"wall_clock_ms", result.inference_ms},
-                        {"kv_cache_length", result.language_cache_position},
-                        {"audio_cache_length", result.audio_cache_position},
-                        {"tts_cache_length", result.tts_cache_position},
-                        {"audio_chunk_index", result.audio_chunk_index},
-                    };
-
-                    const std::string text_delta = engine.decode_tokens(result.generated_tokens, session_controls);
-                    if (!text_delta.empty()) {
-                        send_event({
-                            {"type", "response.output.delta"},
-                            {"kind", "text"},
-                            {"text", text_delta},
-                            {"session_id", owned_session},
-                            {"response_id", response_id},
-                            {"end_of_turn", result.end_of_turn},
-                            {"metrics", metrics},
-                        });
-                    }
-                    if (!result.audio_tokens.empty() || (result.end_of_turn && !result.is_listen)) {
-                        send_event({
-                            {"type", "response.output.delta"},
-                            {"kind", "audio_tokens"},
-                            {"audio_tokens", result.audio_tokens},
-                            {"session_id", owned_session},
-                            {"response_id", response_id},
-                            {"end_of_turn", result.end_of_turn},
-                            {"force_flush", result.tts_force_flush},
-                            {"metrics", metrics},
-                        });
-                    }
-                    if (result.is_listen) {
-                        send_event({
-                            {"type", "response.output.delta"},
-                            {"kind", "listen"},
-                            {"session_id", owned_session},
-                            {"response_id", response_id},
-                            {"metrics", metrics},
-                        });
-                    }
-                    send_event({
-                        {"type", "response.step.done"},
-                        {"session_id", owned_session},
-                        {"response_id", response_id},
-                        {"end_of_turn", result.end_of_turn},
-                        {"metrics", metrics},
-                    });
+                    std::lock_guard lock(duplex_gate);
+                    if (stopping || !ws.is_open())
+                        break;
+                    if (owner && owner != &ws)
+                        throw ApiError(409, "conflict", "the worker already owns a duplex session");
+                    owner = &ws;
+                    realtime.handle(engine, message, [&](std::string_view data) { return ws.send(std::string(data)); });
+                    duplex_active = realtime.active();
                 }
-            } catch (const tyloi::engine::InferenceInputError& error) {
-                send_event({
-                    {"type", "session.closed"},
-                    {"session_id", owned_session},
-                    {"reason", "invalid_request"},
-                    {"diagnostic", {{"message", error.what()}}},
-                });
+            } catch (...) {
+                const auto error = request_error(std::current_exception());
+                std::lock_guard lock(duplex_gate);
                 if (ws.is_open()) {
-                    ws.close(httplib::ws::CloseStatus::PolicyViolation, "invalid duplex input");
-                }
-            } catch (const std::exception& error) {
-                send_event({
-                    {"type", "session.closed"},
-                    {"session_id", owned_session},
-                    {"reason", "backend_error"},
-                    {"diagnostic", {{"message", error.what()}}},
-                });
-                if (ws.is_open()) {
-                    ws.close(httplib::ws::CloseStatus::InternalError, "duplex backend error");
+                    const auto id = owner == &ws ? realtime.id() : std::string_view{};
+                    ws.send(realtime_session_closed_json(id, error.status < 500 ? "invalid_request" : "backend_error",
+                                                         error.what()));
+                    ws.close(error.status < 500 ? httplib::ws::CloseStatus::PolicyViolation
+                                                : httplib::ws::CloseStatus::InternalError,
+                             "duplex session closed");
                 }
             }
-            if (!owned_session.empty()) {
-                stop_duplex_session(owned_session, false);
-            }
+            close_session(&ws, {});
         });
 
-        server.Post(R"(/runtime/realtime/sessions/([A-Za-z0-9_-]+)/close)",
-                    [&](const httplib::Request& req, httplib::Response& res) {
-                        if (!authorized(req, res, config.api_key))
-                            return;
-                        const std::string session_id = req.matches[1].str();
-                        if (!stop_duplex_session(session_id, true)) {
-                            set_json(res, error_body("duplex session was not found", "not_found"), 404);
-                            return;
-                        }
-                        set_json(res, {
-                                          {"ok", true},
-                                          {"session_id", session_id},
-                                          {"closed", true},
-                                      });
-                    });
+        server.Post(R"(/runtime/realtime/sessions/([A-Za-z0-9_-]+)/close)", [&](const Request& req, Response& res) {
+            const std::string id = req.matches[1].str();
+            if (!close_session(nullptr, id))
+                throw ApiError(404, "not_found", "duplex session was not found");
+            respond(res, json{{"ok", true}, {"session_id", id}, {"closed", true}}.dump());
+        });
     }
 
-    server.Get("/", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        set_json(res, {
-                          {"name", "MFQ C++ HTTP runtime transport"},
-                          {"model", config.model_name},
-                          {"endpoints",
-                           {
-                               "/runtime/generate",
-                               "/runtime/score",
-                               "/runtime/models",
-                               "/runtime/health",
-                               "/runtime/status",
-                               "/runtime/reload",
-                               "/runtime/realtime",
-                               "/runtime/cache/clear",
-                               "/runtime/cache/trim",
-                               "/runtime/cache/budget",
-                               "/runtime/cache/refresh",
-                               "/runtime/memory/budget",
-                               "/runtime/sessions/fork",
-                               "/runtime/sessions/{id}",
-                               "/runtime/sessions/{id}/cancel",
-                           }},
-                      });
-    });
-
-    const auto add_runtime_metrics = [&](json& value) {
-        const auto snapshot = engine.snapshot();
-        const auto& metrics = snapshot.engine;
-        value["runtime_metrics_age_ms"] =
-            std::chrono::duration<double, std::milli>(tyloi::engine::Clock::now() - snapshot.captured).count();
-
-        for (const auto& item : metrics) {
-            value[item.first] = item.second;
-        }
-    };
-    const auto add_session_metrics = [&](json& value) {
-        for (const auto& item : engine.snapshot().session) {
-            value[item.first] = item.second;
-        }
-    };
-
-    server.Get("/runtime/health", [&](const httplib::Request&, httplib::Response& res) {
-        json health = {
-            {"optimization_packages", tyloi::plugins::loaded_packages()},
-            {"status", reloading.load() ? "loading" : (engine.snapshot().status.healthy ? "ok" : "unhealthy")},
-            {"model", config.model_name},
-            {"model_type", config.model_type},
-            {"backend", config.backend},
-            {"max_requests", engine.info().max_requests},
-            {"probability_available", engine.info().probability},
-            {"decisions_available", engine.info().decisions},
-            {"decision_capabilities", model_capability_profile_json(decision_inputs)},
-            {"model_capabilities", model_capabilities},
-            {"vision_supported", vision_supported},
-            {"mtp_supported", capabilities.mtp},
-            {"mtp_available", engine.info().mtp_available},
-            {"vision_enabled_default", sampling_defaults.enable_vision},
-            {"mtp_enabled_default", sampling_defaults.enable_mtp},
-            {"max_context", active_context.load()},
-            {"duplex_available", static_cast<bool>(duplex)},
-            {"duplex_active", duplex_is_active()},
-            {"sampling_defaults", sampling_params_json(sampling_defaults)},
-            {"duplex_sampling_defaults", duplex_sampling_defaults},
-            {"tts_sampling_defaults", tts_sampling_defaults},
-            {"runtime_profile_source", config.runtime_profile.source},
-            {"chat_template_capabilities", chat_template_capabilities},
+    const auto command = [&](std::string_view op) {
+        return [&, op](const Request& req, Response& res) {
+            respond(res, runtime.command(op, req.body.empty() ? std::string_view("{}") : req.body, duplex_active));
         };
-        add_runtime_metrics(health);
-        add_session_metrics(health);
-        write_media_capabilities(health, capabilities);
-        set_json(res, health);
-    });
-
-    server.Get("/runtime/realtime/capabilities", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        set_json(res, {
-                          {"available", static_cast<bool>(duplex)},
-                          {"modes", duplex ? json::array({"audio"}) : json::array()},
-                      });
-    });
-
-    server.Get("/runtime/status", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        json status = request_metrics_store.snapshot(config, active_context.load(), reloading.load());
-        status["sampling_defaults"] = sampling_params_json(sampling_defaults);
-        status["duplex_sampling_defaults"] = duplex_sampling_defaults;
-        status["tts_sampling_defaults"] = tts_sampling_defaults;
-        status["runtime_profile_source"] = config.runtime_profile.source;
-        status["chat_template_capabilities"] = chat_template_capabilities;
-        status["model_capabilities"] = model_capabilities;
-        status["decision_capabilities"] = model_capability_profile_json(decision_inputs);
-        status["vision_supported"] = vision_supported;
-        status["mtp_supported"] = capabilities.mtp;
-        status["mtp_available"] = engine.info().mtp_available;
-        status["vision_enabled_default"] = sampling_defaults.enable_vision;
-        status["mtp_enabled_default"] = sampling_defaults.enable_mtp;
-        status["duplex_available"] = static_cast<bool>(duplex);
-        status["duplex_active"] = duplex_is_active();
-        add_runtime_metrics(status);
-        add_session_metrics(status);
-        write_media_capabilities(status, capabilities);
-        set_json(res, status);
-    });
-
-    server.Post("/runtime/cache/clear", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-
-        try {
-            const size_t released = engine.session({tyloi::engine::SessionCommand::Kind::clear}).count;
-            json result = {
-                {"status", "ok"},
-                {"released_snapshots", released},
-            };
-            add_session_metrics(result);
-            reloading.store(false);
-            set_json(res, result);
-        } catch (const std::exception& error) {
-            reloading.store(false);
-            set_json(res, error_body(error.what(), "server_error"), 500);
-        }
-    });
-
-    server.Post("/runtime/cache/refresh", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        try {
-            json result = {{"status", "ok"},
-                           {"removed_blocks", engine.session({tyloi::engine::SessionCommand::Kind::refresh}).count}};
-            add_session_metrics(result);
-            set_json(res, result);
-        } catch (const std::exception& error) {
-            set_json(res, error_body(error.what(), "server_error"), 500);
-        }
-    });
-    server.Post("/runtime/memory/budget", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        try {
-            const auto body = parse_body(req);
-            const auto bytes = integer_field(body, "target_bytes", 0);
-            if (bytes < 0)
-                throw ApiError(400, "invalid_request_error", "target_bytes must be non-negative");
-            tyloi::engine::SessionCommand command{
-                tyloi::engine::SessionCommand::Kind::memory_budget, {}, {}, static_cast<uint64_t>(bytes)};
-            if (body.contains("weight_target_bytes")) {
-                const auto weight = integer_field(body, "weight_target_bytes", 0);
-                if (weight < 0)
-                    throw ApiError(400, "invalid_request_error", "weight_target_bytes must be non-negative");
-                command.weight_bytes = static_cast<uint64_t>(weight);
-            }
-            json result = {{"status", "ok"}, {"released_bytes", engine.session(command).count}};
-            add_session_metrics(result);
-            set_json(res, result);
-        } catch (const ApiError& error) {
-            handle_api_error(res, error);
-        } catch (const tyloi::ResourceExhausted& error) {
-            set_json(res, error_body(error.what(), "resident_budget_exhausted"), 413);
-        } catch (const std::exception& error) {
-            set_json(res, error_body(error.what(), "server_error"), 500);
-        }
-    });
-
-    server.Post(R"(/runtime/cache/(trim|budget))", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-
-        try {
-            const json body = parse_body(req);
-            if (!body.is_object()) {
-                throw ApiError(400, "invalid_request_error", "request body must be a JSON object");
-            }
-            std::uint64_t target_bytes = 0;
-            if (body.contains("target_bytes")) {
-                if (!body["target_bytes"].is_number_unsigned() &&
-                    !(body["target_bytes"].is_number_integer() && body["target_bytes"].get<std::int64_t>() >= 0)) {
-                    throw ApiError(400, "invalid_request_error", "target_bytes must be a non-negative integer",
-                                   "target_bytes");
-                }
-                target_bytes = body["target_bytes"].get<std::uint64_t>();
-            }
-            const auto kind = req.path == "/runtime/cache/budget" ? tyloi::engine::SessionCommand::Kind::budget
-                                                                  : tyloi::engine::SessionCommand::Kind::trim;
-            tyloi::engine::SessionCommand command{kind, {}, {}, target_bytes};
-            if (kind == tyloi::engine::SessionCommand::Kind::budget && body.contains("disk_target_bytes")) {
-                const auto disk = integer_field(body, "disk_target_bytes", 0);
-                if (disk < 0)
-                    throw ApiError(400, "invalid_request_error", "disk_target_bytes must be non-negative");
-                command.disk_bytes = static_cast<uint64_t>(disk);
-            }
-            if (kind == tyloi::engine::SessionCommand::Kind::budget && body.contains("ram_target_bytes")) {
-                const auto ram = integer_field(body, "ram_target_bytes", 0);
-                if (ram < 0)
-                    throw ApiError(400, "invalid_request_error", "ram_target_bytes must be non-negative");
-                command.ram_bytes = static_cast<uint64_t>(ram);
-            }
-            const auto released = engine.session(command).count;
-            json result = {
-                {"status", "ok"},
-                {"released_bytes", released},
-                {"target_bytes", target_bytes},
-            };
-            add_session_metrics(result);
-            set_json(res, result);
-        } catch (const ApiError& error) {
-            handle_api_error(res, error);
-        } catch (const std::exception& error) {
-            set_json(res, error_body(error.what(), "server_error"), 500);
-        }
-    });
-
-    server.Post(R"(/runtime/sessions/([A-Za-z0-9._:-]{1,128})/cancel)",
-                [&](const httplib::Request& req, httplib::Response& res) {
-                    if (!authorized(req, res, config.api_key))
-                        return;
-                    const std::string session_id = req.matches[1].str();
-                    set_json(res, {
-                                      {"status", "ok"},
-                                      {"cancelled", engine.cancel_session(session_id)},
-                                  });
-                });
-
-    server.Post("/runtime/sessions/fork", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-
-        try {
-            const json body = parse_body(req);
-            const auto read_session_id = [&](const char* field) {
-                if (!body.contains(field) || !body[field].is_string()) {
-                    throw ApiError(400, "invalid_request_error", std::string(field) + " must be a string", field);
-                }
-                auto session_id = body[field].get<std::string>();
-                if (!valid_mfq_session_id(session_id)) {
-                    throw ApiError(400, "invalid_request_error",
-                                   std::string(field) + " must contain 1 to 128 safe identifier bytes", field);
-                }
-                return session_id;
-            };
-            const std::string source_session_id = read_session_id("source_session_id");
-            const std::string target_session_id = read_session_id("target_session_id");
-            if (source_session_id == target_session_id) {
-                throw ApiError(400, "invalid_request_error", "source and target sessions must differ",
-                               "target_session_id");
-            }
-            const size_t copied =
-                engine.session({tyloi::engine::SessionCommand::Kind::fork, source_session_id, target_session_id}).count;
-            set_json(res, {
-                              {"status", "ok"},
-                              {"copied_snapshots", copied},
-                          });
-        } catch (const ApiError& error) {
-            handle_api_error(res, error);
-        } catch (const std::exception& error) {
-            set_json(res, error_body(error.what(), "server_error"), 500);
-        }
-    });
-
-    server.Delete(
-        R"(/runtime/sessions/([A-Za-z0-9._:-]{1,128}))", [&](const httplib::Request& req, httplib::Response& res) {
-            if (!authorized(req, res, config.api_key))
-                return;
-
-            try {
-                const std::string session_id = req.matches[1].str();
-                const size_t released = engine.session({tyloi::engine::SessionCommand::Kind::close, session_id}).count;
-                set_json(res, {
-                                  {"status", "ok"},
-                                  {"released_snapshots", released},
-                              });
-            } catch (const std::exception& error) {
-                set_json(res, error_body(error.what(), "server_error"), 500);
-            }
-        });
-
-    server.Post("/runtime/reload", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        if (!engine.supports_reload()) {
-            set_json(res, error_body("this runtime does not support model reload", "unsupported_operation"), 501);
-            return;
-        }
-
-        const auto finish_reload = [&] { reloading.store(false); };
-        try {
-            const json body = parse_body(req);
-            const int64_t context_size = integer_field(body, "context_size", active_context.load());
-            const int64_t capacity = config.context_capacity > 0 ? config.context_capacity : config.max_context;
-            if (context_size < 1 || (capacity > 0 && context_size > capacity)) {
-                throw ApiError(400, "invalid_request_error", "context_size must be within the model context capacity",
-                               "context_size");
-            }
-            reloading.store(true);
-            const int64_t loaded_context = engine.reload(context_size);
-            if (loaded_context < 1 || (capacity > 0 && loaded_context > capacity)) {
-                throw std::runtime_error("runtime reload returned an invalid context size");
-            }
-            active_context.store(loaded_context);
-            finish_reload();
-            set_json(res, {
-                              {"status", "ok"},
-                              {"model", config.model_name},
-                              {"max_context", loaded_context},
-                              {"context_capacity", capacity},
-                          });
-        } catch (const ApiError& error) {
-            finish_reload();
-            handle_api_error(res, error);
-        } catch (const std::exception& error) {
-            finish_reload();
-            set_json(res, error_body(error.what(), "server_error"), 500);
-        }
-    });
-
-    server.Get("/runtime/models", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        set_json(res, {
-                          {"models", json::array({{
-                                         {"name", config.model_name},
-                                         {"type", config.model_type},
-                                         {"capabilities", model_capabilities},
-                                     }})},
-                      });
-    });
-
-    server.Post("/runtime/count_tokens", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        try {
-            set_json(res, token_count_json(std::get<tyloi::engine::TokenCount>(
-                              engine.control(parse_token_count_request(parse_body(req))))));
-        } catch (const ApiError& error) {
-            handle_api_error(res, error);
-        } catch (const std::invalid_argument& error) {
-            set_json(res, error_body(error.what(), "invalid_request_error"), 400);
-        } catch (const std::exception& error) {
-            set_json(res, error_body(error.what(), "server_error"), 500);
-        }
-    });
-
-    server.Post("/runtime/decide", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        try {
-            const auto info = engine.info();
-            if (!info.decisions)
-                throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
-            auto body = parse_body(req);
-            tyloi::engine::EngineRequest work;
-            auto decision =
-                info.model_type == "lfm3_d1"
-                    ? parse_runtime_decision(work, nlohmann::ordered_json::parse(req.body), decision_inputs,
-                                             parse_d1_decision_request)
-                    : parse_runtime_decision(work, std::move(body), decision_inputs, parse_decision_request);
-            if (!decision.model.empty() && decision.model != config.model_name)
-                throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
-            const auto id = work.id = request_id("decide-");
-            work.decision = std::move(decision.input);
-            auto output = submit_request(engine, std::move(work));
-            res.set_header("X-Request-ID", id);
-            auto reads = collect_decisions(*output, req.is_connection_closed, [&] { engine.cancel(id); });
-            set_json(res, decision_result_json(decision, reads, config.model_name));
-        } catch (const ApiError& error) {
-            handle_api_error(res, error);
-        } catch (const std::invalid_argument& error) {
-            set_json(res, error_body(error.what(), "invalid_request_error"), 400);
-        } catch (const std::exception& error) {
-            set_json(res, error_body(error.what(), "server_error"), 500);
-        }
-    });
-
-    server.Post("/runtime/score", [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        try {
-            if (!engine.info().probability)
-                throw ApiError(501, "probability_unavailable", "probability scoring is unavailable for this model");
-            set_json(res, likelihood_result_json(std::get<tyloi::engine::LikelihoodResult>(
-                              engine.control(parse_score_request(parse_body(req))))));
-        } catch (const ApiError& error) {
-            handle_api_error(res, error);
-        } catch (const std::invalid_argument& error) {
-            set_json(res, error_body(error.what(), "invalid_request_error"), 400);
-        } catch (const std::exception& error) {
-            set_json(res, error_body(error.what(), "server_error"), 500);
-        }
-    });
-
-    auto runtime_generate_handler = [&](const httplib::Request& req, httplib::Response& res) {
-        if (!authorized(req, res, config.api_key))
-            return;
-        try {
-            const json body = runtime_generate_body(parse_body(req), config.model_type);
-            auto input = parse_input(body, true, sampling_defaults);
-            if (body.contains("mfq_multimodal"))
-                input.media = parse_media(body["mfq_multimodal"], input.sampling.enable_vision, capabilities);
-            RequestWork work = std::move(input);
-            const std::string id = request_id("run-");
-            const int64_t created = unix_time_seconds();
-            std::shared_ptr<ActiveRequest> active_request;
-            active_request = std::make_shared<ActiveRequest>(request_metrics_store);
-            auto completion = std::make_shared<CompletionStream>(engine, std::move(work), id);
-
-            if (!completion->streaming()) {
-                auto next_progress = std::chrono::steady_clock::time_point{};
-                while (completion->next()) {
-                    if (req.is_connection_closed()) {
-                        completion->cancel();
-                        return;
-                    }
-                    const auto now = std::chrono::steady_clock::now();
-                    if (now >= next_progress) {
-                        active_request->progress(id, completion->progress());
-                        next_progress = now + std::chrono::milliseconds(250);
-                    }
-                }
-                auto result = std::move(completion->result);
-                auto metrics = completion->metrics;
-                const RequestMetricValues metric_values = request_metric_values(result, metrics);
-                log_request_metrics(id, true, false, completion->prompt_tokens, completion->sampling, result,
-                                    metric_values);
-                active_request->complete(id, true, false, completion->prompt_tokens, result, metric_values);
-                auto performance = request_metric_values_json(metric_values, completion->sampling);
-                add_request_runtime_metrics(performance, metrics);
-                set_json(res, runtime_generation_result(id, created, config.model_name, result,
-                                                        usage_json(completion->prompt_tokens, result.completion_tokens,
-                                                                   metrics.cached_tokens),
-                                                        std::move(performance)));
-                return;
-            }
-
-            res.set_header("Cache-Control", "no-cache");
-            res.set_header("X-Accel-Buffering", "no");
-            res.set_chunked_content_provider(
-                "text/event-stream; charset=utf-8",
-                [id, created, &engine, &config, active_request, completion](size_t offset,
-                                                                            httplib::DataSink& sink) mutable -> bool {
-                    if (offset != 0) {
-                        sink.done();
-                        return false;
-                    }
-                    try {
-                        auto next_progress = std::chrono::steady_clock::time_point{};
-                        while (auto diffs = completion->next()) {
-                            if (!sink.is_writable()) {
-                                completion->cancel();
-                                return false;
-                            }
-                            const auto now = std::chrono::steady_clock::now();
-                            if (now >= next_progress) {
-                                active_request->progress(id, completion->progress());
-                                next_progress = now + std::chrono::milliseconds(250);
-                            }
-                            for (const auto& diff : *diffs) {
-                                json delta = chat_diff_json(diff);
-                                if (delta.empty())
-                                    continue;
-                                auto event = runtime_generation_event("delta", id, created, config.model_name);
-                                event["delta"] = std::move(delta);
-                                if (!write_sse(sink, event)) {
-                                    completion->cancel();
-                                    return false;
-                                }
-                            }
-                        }
-                        auto result = std::move(completion->result);
-                        auto metrics = completion->metrics;
-                        const RequestMetricValues metric_values = request_metric_values(result, metrics);
-                        log_request_metrics(id, true, true, completion->prompt_tokens, completion->sampling, result,
-                                            metric_values);
-                        active_request->complete(id, true, true, completion->prompt_tokens, result, metric_values);
-                        if (!result.client_connected)
-                            return false;
-                        auto complete = runtime_generation_event("complete", id, created, config.model_name);
-                        complete["finish_reason"] = result.finish_reason;
-                        auto performance = request_metric_values_json(metric_values, completion->sampling);
-                        add_request_runtime_metrics(performance, metrics);
-                        complete["metrics"] = std::move(performance);
-                        if (!write_sse(sink, complete))
-                            return false;
-                        if (completion->include_usage) {
-                            auto usage = runtime_generation_event("usage", id, created, config.model_name);
-                            usage["usage"] =
-                                usage_json(completion->prompt_tokens, result.completion_tokens, metrics.cached_tokens);
-                            if (!write_sse(sink, usage))
-                                return false;
-                        }
-                        static constexpr char done[] = "data: [DONE]\n\n";
-                        if (!sink.write(done, sizeof(done) - 1))
-                            return false;
-                    } catch (const ApiError& error) {
-                        write_sse(sink, error_body(error.what(), error.type, error.param));
-                    } catch (const std::exception& error) {
-                        write_sse(sink, error_body(error.what(), "runtime_error"));
-                    }
-                    sink.done();
-                    return false;
-                });
-        } catch (const ApiError& error) {
-            handle_api_error(res, error);
-        } catch (const tyloi::engine::InferenceInputError& error) {
-            handle_api_error(res, api_error(error));
-        } catch (const std::exception& error) {
-            set_json(res, error_body(error.what(), "server_error"), 500);
-        }
     };
+    server.Get("/runtime/health", command("health"));
+    server.Get("/runtime/status", command("status"));
+    server.Get("/runtime/models", command("models"));
+    server.Get("/runtime/realtime/capabilities", command("realtime.capabilities"));
+    server.Post("/runtime/cache/clear", command("cache.clear"));
+    server.Post("/runtime/cache/refresh", command("cache.refresh"));
+    server.Post("/runtime/cache/trim", command("cache.trim"));
+    server.Post("/runtime/cache/budget", command("cache.budget"));
+    server.Post("/runtime/memory/budget", command("memory.budget"));
+    server.Post("/runtime/sessions/fork", command("session.fork"));
+    server.Post("/runtime/reload", command("reload"));
+    server.Post("/runtime/count_tokens", command("count_tokens"));
+    server.Post("/runtime/score", command("score"));
+    server.Post("/runtime/request/cancel", command("request.cancel"));
+    const auto session = [&](std::string_view op) {
+        return [&, op](const Request& req, Response& res) {
+            respond(res, runtime.command(op, json{{"session_id", req.matches[1].str()}}.dump(), duplex_active));
+        };
+    };
+    server.Post(R"(/runtime/sessions/([A-Za-z0-9._:-]{1,128})/cancel)", session("session.cancel"));
+    server.Delete(R"(/runtime/sessions/([A-Za-z0-9._:-]{1,128}))", session("session.close"));
 
-    server.Post("/runtime/generate", runtime_generate_handler);
-
-    server.set_exception_handler([](const httplib::Request&, httplib::Response& res, std::exception_ptr ep) {
-        std::string message = "unhandled server exception";
-        try {
-            if (ep)
-                std::rethrow_exception(ep);
-        } catch (const std::exception& error) {
-            message = error.what();
+    server.Post("/runtime/decide", [&](const Request& req, Response& res) {
+        const auto id = request_id("decide-");
+        res.set_header("X-Request-ID", id);
+        respond(res, decide(runtime, req.body, id, [&] { return stopping.load() || req.is_connection_closed(); }));
+    });
+    server.Post("/runtime/generate", [&](const Request& req, Response& res) {
+        const auto disconnected = [&] { return stopping.load() || req.is_connection_closed(); };
+        auto generation = std::make_shared<Generation>(runtime, req.body, std::string{}, disconnected);
+        res.set_header("X-Request-ID", generation->id());
+        if (!generation->streaming()) {
+            generation->run(
+                [&](std::string data) {
+                    respond(res, std::move(data));
+                    return true;
+                },
+                disconnected);
+            return;
         }
-        set_json(res, error_body(message, "server_error"), 500);
+
+        res.set_header("Cache-Control", "no-cache");
+        res.set_header("X-Accel-Buffering", "no");
+        res.set_chunked_content_provider(
+            "text/event-stream; charset=utf-8", [generation, &stopping](size_t offset, httplib::DataSink& sink) {
+                if (offset)
+                    return false;
+                try {
+                    if (!generation->run([&](const std::string& data) { return write_sse(sink, data); },
+                                         [&] { return stopping.load() || !sink.is_writable(); }))
+                        return false;
+                    if (!write_sse(sink, "[DONE]"))
+                        return false;
+                } catch (...) {
+                    write_sse(sink, error_body(request_error(std::current_exception())));
+                }
+                sink.done();
+                return false;
+            });
+    });
+
+    server.Post("/runtime/shutdown", [&](const Request&, Response& res) {
+        if (stopping.exchange(true))
+            throw ApiError(503, "unavailable", "runtime is stopping");
+        server.stop();
+        engine.cancel_all();
+        close_session(nullptr, {});
+        respond(res, R"({"status":"ok"})");
+    });
+    server.Get("/", [&](const Request&, Response& res) {
+        respond(res,
+                json{{"name", "MFQ C++ HTTP runtime transport"},
+                     {"model", config.model_name},
+                     {"endpoints",
+                      {"/runtime/generate", "/runtime/score", "/runtime/count_tokens", "/runtime/decide",
+                       "/runtime/models", "/runtime/health", "/runtime/status", "/runtime/reload", "/runtime/realtime",
+                       "/runtime/cache/clear", "/runtime/cache/trim", "/runtime/cache/budget", "/runtime/cache/refresh",
+                       "/runtime/memory/budget", "/runtime/sessions/fork", "/runtime/sessions/{id}",
+                       "/runtime/sessions/{id}/cancel", "/runtime/request/cancel", "/runtime/shutdown"}}}
+                    .dump());
     });
 
     if (!server.bind_to_port(config.host, config.port)) {

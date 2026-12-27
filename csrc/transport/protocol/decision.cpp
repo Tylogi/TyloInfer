@@ -1,26 +1,31 @@
 #include "decision.h"
+#include "multimodal.h"
+#include "protocol.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <set>
 #include <string_view>
 
 namespace tyloi::protocol {
+using json = nlohmann::ordered_json;
+
 namespace {
-template <class Json>
-std::string text(const Json& value, const std::string& field, std::size_t maximum, bool nonempty = false) {
-    if (!value.is_string() || value.template get_ref<const std::string&>().size() > maximum ||
-        (nonempty && value.template get_ref<const std::string&>().empty()))
+std::string text(const json& value, const std::string& field, std::size_t maximum, bool nonempty = false) {
+    if (!value.is_string() || value.get_ref<const std::string&>().size() > maximum ||
+        (nonempty && value.get_ref<const std::string&>().empty()))
         throw ApiError(400, "invalid_request_error", "invalid decision text field", field);
-    return value.template get<std::string>();
+    return value.get<std::string>();
 }
-template <class Json> void fields(const Json& value, const std::set<std::string>& allowed, const std::string& parent) {
+void fields(const json& value, const std::set<std::string>& allowed, const std::string& parent) {
     if (!value.is_object())
         throw ApiError(400, "invalid_request_error", "decision parameters must be objects", parent);
     for (const auto& item : value.items())
         if (!allowed.contains(item.key()))
             throw ApiError(400, "invalid_request_error", "unsupported decision parameter", parent + item.key());
 }
-template <class Json> DecisionRequest parse_fields(const Json& body, bool allow_conditional) {
+DecisionRequest parse_fields(const json& body, bool allow_conditional) {
     std::set<std::string> allowed{"model",      "state", "questions", "instructions", "chat_template_kwargs",
                                   "cache_salt", "joint"};
     if (allow_conditional) {
@@ -31,7 +36,7 @@ template <class Json> DecisionRequest parse_fields(const Json& body, bool allow_
     if (!body.contains("state") || !body.contains("questions") || !body["questions"].is_object() ||
         body["questions"].empty() || body["questions"].size() > 64)
         throw ApiError(400, "invalid_request_error", "decisions require a state and 1 to 64 named questions");
-    if (body.contains("joint") && (!body["joint"].is_boolean() || body["joint"].template get<bool>()))
+    if (body.contains("joint") && (!body["joint"].is_boolean() || body["joint"].get<bool>()))
         throw ApiError(400, "invalid_request_error", "joint decisions require a joint-read model", "joint");
     DecisionRequest request;
     if (body.contains("model"))
@@ -43,9 +48,9 @@ template <class Json> DecisionRequest parse_fields(const Json& body, bool allow_
             if (!body[key].is_boolean())
                 throw ApiError(400, "invalid_request_error", "decision switch must be boolean", key);
             if (std::string_view(key) == "full_vocabulary")
-                request.input.full_vocabulary = body[key].template get<bool>();
+                request.input.full_vocabulary = body[key].get<bool>();
             else
-                request.input.prefix_cache = body[key].template get<bool>();
+                request.input.prefix_cache = body[key].get<bool>();
         }
     if (body.contains("chat_template_kwargs")) {
         const auto& kwargs = body["chat_template_kwargs"];
@@ -55,7 +60,7 @@ template <class Json> DecisionRequest parse_fields(const Json& body, bool allow_
         for (const auto& item : kwargs.items())
             request.input.chat_template_kwargs[item.key()] = item.value().dump();
     }
-    auto state = body["state"].is_string() ? body["state"].template get<std::string>() : body["state"].dump();
+    auto state = body["state"].is_string() ? body["state"].get<std::string>() : body["state"].dump();
     if (state.size() > decision_payload_bytes)
         throw ApiError(400, "invalid_request_error", "decision state exceeds the text limit", "state");
     std::string prefix;
@@ -78,12 +83,12 @@ template <class Json> DecisionRequest parse_fields(const Json& body, bool allow_
         read.prompt = prefix;
         read.state = state;
         read.type = descriptor.type;
-        if (question.contains("instructions"))
+        if (question.contains("instructions")) {
             read.instructions = text(question["instructions"], field + "instructions", 65536);
-        if (question.contains("instructions"))
             read.prompt += "Question:\n" + read.instructions + "\n";
+        }
         read.prompt += "Options:\n";
-        const auto criteria = question.value("criteria", Json(nullptr));
+        const auto criteria = question.value("criteria", json(nullptr));
         if (descriptor.type == "choice") {
             if (!criteria.is_object() || criteria.empty() || criteria.size() > 255)
                 throw ApiError(400, "invalid_request_error", "choice requires 1 to 255 named options",
@@ -145,24 +150,51 @@ template <class Json> DecisionRequest parse_fields(const Json& body, bool allow_
     }
     return request;
 }
-} // namespace
 
-DecisionRequest parse_decision_request(const json& body, bool allow_conditional) {
-    return parse_fields(body, allow_conditional);
-}
-
-DecisionRequest parse_d1_decision_request(const nlohmann::ordered_json& body, bool allow_conditional) {
+DecisionRequest parse_json_request(const json& body, bool d1, bool allow_conditional) {
     auto request = parse_fields(body, allow_conditional);
-    if (body.at("state").is_null())
-        throw ApiError(400, "invalid_request_error", "D1 requires a text or JSON state", "state");
-    if (!request.input.chat_template_kwargs.empty())
-        throw ApiError(400, "invalid_request_error", "D1 uses its trained prompt template", "chat_template_kwargs");
-    request.input.model_format_request = body.dump();
+    if (d1) {
+        if (body.at("state").is_null())
+            throw ApiError(400, "invalid_request_error", "D1 requires a text or JSON state", "state");
+        if (!request.input.chat_template_kwargs.empty())
+            throw ApiError(400, "invalid_request_error", "D1 uses its trained prompt template", "chat_template_kwargs");
+        request.input.model_format_request = body.dump();
+    }
     return request;
 }
+} // namespace
 
-json decision_result_json(const DecisionRequest& request, const std::vector<engine::DecisionReadResult>& reads,
-                          const std::string& default_model) {
+DecisionRequest parse_decision_request(std::string_view body, bool allow_conditional) {
+    return parse_json_request(json::parse(body), false, allow_conditional);
+}
+
+DecisionRequest parse_d1_decision_request(std::string_view body, bool allow_conditional) {
+    return parse_json_request(json::parse(body), true, allow_conditional);
+}
+
+DecisionRequest parse_runtime_decision(engine::EngineRequest& work, std::string_view body,
+                                       const MfqModelCapabilities& capabilities, bool d1) {
+    auto value = json::parse(body);
+    if (!value.contains("mfq_multimodal"))
+        return parse_json_request(value, d1, true);
+    if (!value.contains("media_prompt") || !value["media_prompt"].is_string() ||
+        value["media_prompt"].get_ref<const std::string&>().empty())
+        throw ApiError(400, "invalid_request_error", "expected prepared media placeholders", "media_prompt");
+    auto prompt = std::move(value["media_prompt"].get_ref<std::string&>());
+    auto tensors = std::move(value["mfq_multimodal"]);
+    value.erase("media_prompt");
+    value.erase("mfq_multimodal");
+    auto decision = parse_json_request(value, d1, true);
+    if (!tensors.is_object() || !tensors.contains("processor") || tensors["processor"] != "grid_vision" ||
+        tensors.contains("cached_video_hashes"))
+        throw ApiError(400, "invalid_request_error", "expected complete vision grids", "mfq_multimodal");
+    work.input.media = parse_media(tensors.dump(), true, capabilities);
+    work.input.prompt = std::move(prompt);
+    return decision;
+}
+
+std::string decision_result_json(const DecisionRequest& request, const std::vector<engine::DecisionReadResult>& reads,
+                                 const std::string& default_model) {
     if (reads.size() != request.questions.size())
         throw std::runtime_error("decision response read count changed");
     json answers = json::object(), diagnostics = json::object();
@@ -205,25 +237,28 @@ json decision_result_json(const DecisionRequest& request, const std::vector<engi
         tokens += read.prompt_tokens;
         cached += read.cached_tokens;
     }
-    return {{"id", request_id("decision")},
-            {"object", "structured_decision"},
-            {"created", unix_time_seconds()},
-            {"model", request.model.empty() ? default_model : request.model},
-            {"answers", std::move(answers)},
-            {"usage",
-             {{"input_tokens", tokens}, {"output_tokens", 0}, {"input_tokens_details", {{"cached_tokens", cached}}}}},
-            {"diagnostics", std::move(diagnostics)}};
+    return json{
+        {"id", request_id("decision")},
+        {"object", "structured_decision"},
+        {"created", unix_time_seconds()},
+        {"model", request.model.empty() ? default_model : request.model},
+        {"answers", std::move(answers)},
+        {"usage",
+         {{"input_tokens", tokens}, {"output_tokens", 0}, {"input_tokens_details", {{"cached_tokens", cached}}}}},
+        {"diagnostics", std::move(diagnostics)}}
+        .dump();
 }
 
 std::vector<engine::DecisionReadResult> collect_decisions(engine::Output& output,
                                                           const std::function<bool()>& disconnected,
                                                           const std::function<void()>& cancel) {
     std::vector<engine::DecisionReadResult> reads;
+    bool cancelling = false;
     for (;;) {
-        if (disconnected && disconnected()) {
+        if (!cancelling && disconnected && disconnected()) {
+            cancelling = true;
             if (cancel)
                 cancel();
-            throw ApiError(409, "request_cancelled", "decision request was cancelled");
         }
         for (auto& event : output.wait_for(std::chrono::milliseconds(100))) {
             if (auto* read = std::get_if<engine::DecisionReadResult>(&event.data))

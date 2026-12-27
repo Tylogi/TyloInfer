@@ -1,6 +1,19 @@
 #pragma once
 
-#include "protocol.h"
+#include "engine/requests/decision.h"
+
+#include <cstddef>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace tyloi::engine {
+class Output;
+struct EngineRequest;
+} // namespace tyloi::engine
+
+struct MfqModelCapabilities;
 
 namespace tyloi::protocol {
 
@@ -16,10 +29,12 @@ struct DecisionRequest {
     std::vector<DecisionQuestion> questions;
     std::string model;
 };
-DecisionRequest parse_decision_request(const json& body, bool allow_conditional = false);
-DecisionRequest parse_d1_decision_request(const nlohmann::ordered_json& body, bool allow_conditional = false);
-json decision_result_json(const DecisionRequest& request, const std::vector<engine::DecisionReadResult>& reads,
-                          const std::string& default_model);
+DecisionRequest parse_decision_request(std::string_view body, bool allow_conditional = false);
+DecisionRequest parse_d1_decision_request(std::string_view body, bool allow_conditional = false);
+std::string decision_result_json(const DecisionRequest& request, const std::vector<engine::DecisionReadResult>& reads,
+                                 const std::string& default_model);
+DecisionRequest parse_runtime_decision(engine::EngineRequest& work, std::string_view body,
+                                       const MfqModelCapabilities& capabilities, bool d1);
 
 std::vector<engine::DecisionReadResult> collect_decisions(engine::Output& output,
                                                           const std::function<bool()>& disconnected = {},

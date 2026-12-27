@@ -1,11 +1,14 @@
-#include "engine/plugins/loader.h"
-#include "host/ipc.h"
-#include "transport/protocol/protocol.h"
-#include "media.h"
-#include "transport/protocol/decision.h"
-#include "transport.h"
-#include "engine/error.h"
+#include "transport/include/transport.h"
+#include "transport/protocol/realtime.h"
+#include "transport/protocol/runtime.h"
+#include "engine/engine.h"
 
+#include <nlohmann/json.hpp>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <list>
+#include <map>
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
@@ -19,7 +22,6 @@
 #include <string>
 #include <system_error>
 #include <thread>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -29,64 +31,334 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
+namespace tyloi::ipc {
 namespace {
 
-using namespace tyloi::protocol;
+#ifdef _WIN32
+int transfer(int fd, void* data, DWORD size, bool writing, HANDLE interrupt = nullptr) {
+    const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    OVERLAPPED operation{};
+    operation.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!operation.hEvent)
+        return 0;
+    DWORD count = 0;
+    BOOL ok =
+        writing ? WriteFile(handle, data, size, &count, &operation) : ReadFile(handle, data, size, &count, &operation);
+    if (!ok && GetLastError() == ERROR_IO_PENDING) {
+        if (interrupt) {
+            HANDLE events[]{operation.hEvent, interrupt};
+            if (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0)
+                CancelIoEx(handle, &operation);
+        }
+        ok = GetOverlappedResult(handle, &operation, &count, TRUE);
+    }
+    CloseHandle(operation.hEvent);
+    return ok ? static_cast<int>(count) : 0;
+}
+#endif
 
+} // namespace
+
+int receive(int fd, char* buffer, unsigned size) {
+#ifdef _WIN32
+    return transfer(fd, buffer, size, false);
+#else
+    return static_cast<int>(::read(fd, buffer, size));
+#endif
+}
+
+struct Reader::State {
+    explicit State(int input_fd) : fd(input_fd) {
+#ifdef _WIN32
+        if (!wake)
+            throw std::runtime_error("Cannot create IPC interrupt event");
+#endif
+    }
+    ~State() {
+#ifdef _WIN32
+        CloseHandle(wake);
+#endif
+    }
+
+    int fd;
+    std::string buffer;
+#ifdef _WIN32
+    HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+#endif
+};
+
+Reader::Reader(int fd) : state(std::make_unique<State>(fd)) {}
+Reader::~Reader() = default;
+
+void Reader::interrupt() {
+#ifdef _WIN32
+    SetEvent(state->wake);
+#else
+    ::shutdown(state->fd, SHUT_RD);
+#endif
+}
+
+bool Reader::next(std::string& line) {
+    auto& current = *state;
+    std::size_t start = 0;
+    for (;;) {
+        const auto end = current.buffer.find('\n', start);
+        if (end != std::string::npos) {
+            if (end > frame_limit)
+                return false;
+            line.assign(current.buffer, 0, end);
+            current.buffer.erase(0, end + 1);
+            return true;
+        }
+        if (current.buffer.size() > frame_limit)
+            return false;
+        start = current.buffer.size();
+        char bytes[16384];
+#ifdef _WIN32
+        const auto count = transfer(current.fd, bytes, sizeof bytes, false, current.wake);
+#else
+        const auto count = receive(current.fd, bytes, sizeof bytes);
+#endif
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0)
+            return false;
+        current.buffer.append(bytes, static_cast<std::size_t>(count));
+    }
+}
+
+static bool write_frame(int fd, std::string line, [[maybe_unused]] void* wake = nullptr) {
+    if (line.size() > frame_limit)
+        return false;
+    line.push_back('\n');
+    for (std::size_t offset = 0; offset < line.size();) {
+#ifdef _WIN32
+        const auto count = transfer(fd, line.data() + offset, static_cast<DWORD>(line.size() - offset), true, wake);
+#else
+        const auto count = ::write(fd, line.data() + offset, line.size() - offset);
+#endif
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0)
+            return false;
+        offset += static_cast<std::size_t>(count);
+    }
+    return true;
+}
+
+bool write_line(int fd, std::string line) { return write_frame(fd, std::move(line)); }
+
+// The writer owns the only blocking write. One frame per request per turn.
+struct Writer::State {
+    struct Queue {
+        std::deque<std::string> frames;
+        size_t bytes = 0;
+        bool failed = false;
+    };
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::map<std::string, Queue> queues;
+    std::deque<std::string> order;
+    size_t bytes = 0, count = 0;
+    bool stopped = false, overflow = false;
+    int fd;
+#ifdef _WIN32
+    HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+#endif
+    std::thread thread;
+
+    State(int fd, std::function<void()> disconnected)
+        : fd(fd), thread([this, fd, disconnected] {
+              std::unique_lock lock(mutex);
+              for (;;) {
+                  ready.wait(lock, [&] { return stopped || !order.empty(); });
+                  if (stopped) {
+                      if (overflow) {
+                          lock.unlock();
+                          disconnected();
+                      }
+                      return;
+                  }
+                  auto id = std::move(order.front());
+                  order.pop_front();
+                  auto& q = queues.at(id);
+                  auto line = std::move(q.frames.front());
+                  q.frames.pop_front();
+                  q.bytes -= line.size();
+                  bytes -= line.size();
+                  if (!q.frames.empty())
+                      order.push_back(id);
+                  else if (!q.failed)
+                      queues.erase(id);
+                  lock.unlock();
+#ifdef _WIN32
+                  const bool written = write_frame(fd, std::move(line), wake);
+#else
+                  const bool written = write_frame(fd, std::move(line));
+#endif
+                  lock.lock();
+                  if (!written) {
+                      if (stopped && !overflow)
+                          return;
+                      stopped = true;
+                      ready.notify_all();
+                      lock.unlock();
+                      disconnected();
+                      return;
+                  }
+                  --count;
+                  ready.notify_all();
+              }
+          }) {
+    }
+    ~State() {
+        stop();
+#ifdef _WIN32
+        CloseHandle(wake);
+#endif
+    }
+    void flush() {
+        std::unique_lock lock(mutex);
+        // A peer that has stopped reading must not prevent process teardown.
+        while (count && !stopped) {
+            const auto pending = count;
+            if (!ready.wait_for(lock, std::chrono::seconds(3), [&] { return count < pending || stopped; }))
+                break;
+        }
+    }
+    void interrupt() {
+#ifdef _WIN32
+        SetEvent(wake);
+#else
+        ::shutdown(fd, SHUT_WR);
+#endif
+        ready.notify_all();
+    }
+    void stop() {
+        if (!thread.joinable())
+            return;
+        {
+            std::lock_guard lock(mutex);
+            stopped = true;
+        }
+        interrupt();
+        thread.join();
+    }
+    bool send(Frame frame, bool throttle) {
+        auto& line = frame.line;
+        const auto& id = frame.id;
+        const auto& type = frame.type;
+        std::unique_lock lock(mutex);
+        const auto full = [&] {
+            const auto item = queues.find(id);
+            return count >= 4096 || bytes + line.size() > 2 * frame_limit ||
+                   (item != queues.end() &&
+                    (item->second.frames.size() >= 256 || item->second.bytes + line.size() > frame_limit));
+        };
+        // Only an individual producer may pause, never a multiplexed channel reader.
+        if (throttle && full())
+            ready.wait_for(lock, std::chrono::milliseconds(100), [&] { return stopped || !full(); });
+        if (stopped)
+            return false;
+        auto& q = queues[id];
+        const bool terminal = type == "done" || type == "error" || type == "result";
+        if (q.failed) {
+            if (terminal) {
+                q.failed = false;
+                if (q.frames.empty())
+                    queues.erase(id);
+            }
+            return false;
+        }
+        if (line.size() > frame_limit || full()) {
+            if (type.empty() || type == "log" || type == "load_progress" || throttle) {
+                if (q.frames.empty())
+                    queues.erase(id);
+                return false;
+            }
+            if (count >= 4352 || (!terminal && type != "event") || frame.event.starts_with("request.")) {
+                stopped = overflow = true;
+                interrupt();
+                return false;
+            }
+            q.failed = !terminal;
+            using nlohmann::json;
+            json error{
+                {"id", id},
+                {"type", "error"},
+                {"error", json::parse(protocol::error_json({503, "runtime_backpressure", "Output queue full"}))}};
+            if (!frame.instance_id.empty())
+                error["instance_id"] = frame.instance_id;
+            line = error.dump();
+        }
+        if (q.frames.empty())
+            order.push_back(id);
+        q.bytes += line.size();
+        bytes += line.size();
+        ++count;
+        q.frames.push_back(std::move(line));
+        ready.notify_all();
+        return !q.failed;
+    }
+};
+
+Writer::Writer(int fd, std::function<void()> disconnected)
+    : state(std::make_unique<State>(fd, std::move(disconnected))) {}
+Writer::~Writer() = default;
+bool Writer::send(Frame frame, bool throttle) { return state->send(std::move(frame), throttle); }
+void Writer::flush() { state->flush(); }
+void Writer::stop() { state->stop(); }
+} // namespace tyloi::ipc
+
+namespace {
+using namespace tyloi::protocol;
+using json = nlohmann::ordered_json;
+using tyloi::ipc::Frame;
 std::mutex stdio_protocol_mutex;
 int stdio_protocol_fd = -1;
 
-// The worker owns both descriptors for its whole lifetime, including model load.
 struct WorkerChannels {
-    std::mutex control, requests, dispatch_gate;
-    std::map<std::string, std::shared_ptr<std::atomic<bool>>> cancelled;
-    std::function<void(const json&)> dispatch;
-    tyloi::ipc::Writer output{stdio_protocol_fd, [] { std::_Exit(1); }};
-
     tyloi::ipc::Reader control_input{0}, inference_input{stdio_protocol_fd};
     std::atomic<bool> stopping{false};
+    tyloi::ipc::Writer control{0, [this] { stop(); }};
+    tyloi::ipc::Writer output{stdio_protocol_fd, [this] { stop(); }};
+    std::mutex dispatch_gate;
+    std::function<void(const std::string&)> dispatch;
     std::thread listener{[this] {
         try {
-            listen();
+            std::string line;
+            while (!stopping && control_input.next(line)) {
+                std::lock_guard lock(dispatch_gate);
+                if (dispatch)
+                    dispatch(line);
+                else if (json::parse(line).at("op") == "shutdown")
+                    break;
+            }
         } catch (const std::exception& error) {
             std::cerr << error.what() << '\n';
-            std::_Exit(1);
         }
+        stop();
     }};
 
-    ~WorkerChannels() {
-        stopping = true;
-        control_input.interrupt();
-        listener.join();
-        output.stop();
+    void stop() {
+        if (!stopping.exchange(true)) {
+            control_input.interrupt();
+            inference_input.interrupt();
+        }
     }
-
-    void send(const json& frame) {
-        std::lock_guard lock(control);
-        if (!tyloi::ipc::write_line(0, frame.dump()))
-            std::_Exit(1);
+    ~WorkerChannels() {
+        stop();
+        listener.join();
+        control.flush();
+        output.flush();
     }
     void notify(const std::string& id, const char* event) {
-        send({{"id", id}, {"type", "event"}, {"data", {{"event", event}}}});
-    }
-    void listen() {
-        std::string line;
-        while (!stopping && control_input.next(line)) {
-            const auto frame = json::parse(line);
-            if (frame.at("op") == "shutdown") {
-                stopping = true;
-                inference_input.interrupt();
-                return;
-            }
-            std::lock_guard lock(dispatch_gate);
-            if (dispatch)
-                dispatch(frame);
-        }
-        if (!stopping)
-            std::_Exit(1);
+        json value{{"id", id}, {"type", "event"}, {"data", {{"event", event}}}};
+        control.send({value.dump(), id, "event", event, {}});
     }
 };
 std::optional<WorkerChannels> worker;
@@ -117,57 +389,11 @@ bool read_stdin_frame(std::string& line, bool& oversized) {
     }
 }
 
-struct DispatchGuard {
-    ~DispatchGuard() {
-        if (!worker)
-            return;
-        {
-            std::lock_guard lock(worker->dispatch_gate);
-            worker->dispatch = {};
-        }
-        worker->output.flush();
-        worker.reset();
-    }
-};
-
-struct Registration {
-    std::string id;
-    std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false);
-    explicit Registration(const std::string& request) : id(request) {
-        {
-            std::lock_guard lock(worker->requests);
-            worker->cancelled.emplace(id, cancelled);
-        }
-        worker->notify(id, "request.registered");
-    }
-    ~Registration() {
-        {
-            std::lock_guard lock(worker->requests);
-            worker->cancelled.erase(id);
-        }
-        worker->notify(id, "request.released");
-    }
-};
-
-static const char* input_error_type(tyloi::engine::InferenceInputErrorCode code) {
-    if (code == tyloi::engine::InferenceInputErrorCode::Unsupported) {
-        return "unsupported_parameter";
-    }
-    if (code == tyloi::engine::InferenceInputErrorCode::ContextLength) {
-        return "context_length_exceeded";
-    }
-    return "invalid_request_error";
-}
-
-static bool write_stdio_protocol(const json& frame) {
-    if (worker) {
-        if (!frame.contains("id")) {
-            worker->send(frame);
-            return true;
-        }
-        return worker->output.send(frame);
-    }
-    const std::string line = frame.dump() + "\n";
+static bool send_frame(Frame frame, bool control = false, bool throttle = false) {
+    if (worker)
+        return (control ? worker->control : worker->output).send(std::move(frame), throttle);
+    auto& line = frame.line;
+    line.push_back('\n');
     std::lock_guard<std::mutex> lock(stdio_protocol_mutex);
     if (stdio_protocol_fd < 0)
         return false;
@@ -189,6 +415,23 @@ static bool write_stdio_protocol(const json& frame) {
     return true;
 }
 
+void write_stdio_protocol(const json& frame) {
+    send_frame({frame.dump(), {}, frame.at("type").get<std::string>(), {}, {}}, true);
+}
+
+bool reply(const std::string& id, const char* type, std::string_view data = {}, bool control = false,
+           bool throttle = false) {
+    // Protocol payloads are already encoded. Only the outer NDJSON envelope belongs here.
+    std::string line = json{{"id", id}, {"type", type}}.dump();
+    if (!data.empty()) {
+        line.pop_back();
+        line += std::string_view(type) == "error" ? R"(,"error":)" : R"(,"data":)";
+        line += data;
+        line.push_back('}');
+    }
+    return send_frame({std::move(line), id, type, {}, {}}, control, throttle);
+}
+
 class MfqStdioTransport final : public MfqTransport {
   public:
     MfqStdioTransport(MfqRuntimeTransportConfig config, const tyloi::engine::ScheduledEngine* jev)
@@ -196,925 +439,202 @@ class MfqStdioTransport final : public MfqTransport {
 
     int run(const tyloi::engine::ScheduledEngine& engine) override {
         const auto& decisions = jev_ ? *jev_ : engine;
-        const bool duplex = engine.info().duplex;
-        if (stdio_protocol_fd < 0) {
+        if (stdio_protocol_fd < 0)
             throw std::runtime_error("prepare_mfq_stdio_transport must be called before model loading");
-        }
-        const MfqSamplingParams sampling_defaults = default_sampling_params(config_.runtime_profile);
-        const json duplex_sampling_defaults = duplex_profile_json(config_.runtime_profile.duplex);
-        const json tts_sampling_defaults = tts_profile_json(config_.runtime_profile.tts);
-        const json chat_template_capabilities = chat_template_capabilities_json(engine.chat_template_capabilities());
-        const auto loaded = config_.model_capabilities.value_or(engine.info().capabilities);
-        const auto capabilities = tyloi::media::available_inputs(loaded, engine.supports_multimodal_generation());
-        const json model_capabilities = model_capability_profile_json(capabilities);
-        const auto decision_inputs = decision_capabilities(decisions.info());
-        const bool vision_supported = loaded.image_input || loaded.video_input;
-
-        RuntimeRequestMetrics request_metrics_store;
-        std::atomic<int64_t> active_context{config_.max_context};
-        std::atomic<bool> reloading{false};
-        struct RealtimeState {
-            std::string channel_id;
-            std::string session_id;
-            std::unordered_set<int64_t> control_tokens;
-            bool backend_started = false;
-        };
-        std::mutex realtime_gate;
-        RealtimeState realtime;
-        const auto duplex_active = [&] {
-            std::lock_guard<std::mutex> lock(realtime_gate);
-            return !realtime.session_id.empty();
-        };
+        Runtime runtime(config_, engine, decisions);
+        RealtimeSession realtime(config_.runtime_profile, config_.backend);
+        std::atomic<bool> duplex_active{false};
+        std::string channel;
+        std::mutex snapshot_order, requests;
         struct Task {
-            std::thread thread;
-            std::shared_ptr<std::atomic<bool>> done;
-            std::shared_ptr<std::atomic<bool>> submitted;
-            std::string id;
+            std::atomic<bool> cancelled{false}, done{false};
+            std::jthread thread;
         };
-        std::vector<Task> tasks;
-        const auto start_task = [&](const std::string& id, auto run) {
-            auto done = std::make_shared<std::atomic<bool>>(false);
-            auto submitted = std::make_shared<std::atomic<bool>>(false);
-            // Allocate the record before launching the thread. A failed vector
-            // growth must not destroy a joinable thread during stack unwinding.
-            tasks.push_back({{}, done, submitted, id});
-            try {
-                tasks.back().thread = std::thread([run = std::move(run), done, submitted]() mutable {
-                    run(submitted);
-                    submitted->store(true, std::memory_order_release);
-                    submitted->notify_all();
-                    done->store(true, std::memory_order_release);
-                });
-            } catch (const std::system_error&) {
-                tasks.pop_back();
-                throw ApiError(503, "runtime_busy", "Cannot start a request thread");
-            } catch (...) {
-                tasks.pop_back();
-                throw;
-            }
-        };
-
-        const auto send = [](json frame) { return write_stdio_protocol(frame); };
-        const auto send_result = [&](const std::string& id, json data) {
-            return send({
-                {"id", id},
-                {"type", "result"},
-                {"data", std::move(data)},
-            });
-        };
-        const auto send_event = [&](const std::string& id, json data) {
-            return send({
-                {"id", id},
-                {"type", "event"},
-                {"data", std::move(data)},
-            });
-        };
-        const auto send_done = [&](const std::string& id) { return send({{"id", id}, {"type", "done"}}); };
-        const auto send_error = [&](const std::string& id, int status, const std::string& code,
-                                    const std::string& message) {
-            return send({
-                {"id", id},
-                {"type", "error"},
-                {"error",
-                 {
-                     {"code", code},
-                     {"message", message},
-                     {"status_code", status},
-                     {"retryable", status == 429 || status == 502 || status == 503 || status == 504},
-                 }},
-            });
-        };
-        const auto add_runtime_metrics = [&](json& value, bool include_activity = false) {
-            const auto snapshot = engine.snapshot();
-            const auto& metrics = snapshot.engine;
-            value["runtime_metrics_age_ms"] =
-                std::chrono::duration<double, std::milli>(tyloi::engine::Clock::now() - snapshot.captured).count();
-
-            for (const auto& item : metrics) {
-                value[item.first] = item.second;
-            }
-            for (const auto& item : snapshot.session)
-                value[item.first] = item.second;
-            if (!include_activity)
-                return;
-            const auto progress_json = [](const tyloi::engine::RequestActivity& value) {
-                return json{{"id", value.id},
-                            {"phase", value.phase},
-                            {"prompt_tokens", value.prompt_tokens},
-                            {"processed_tokens", value.processed_tokens},
-                            {"generated_tokens", value.generated_tokens},
-                            {"first_step_tokens", value.first_step_tokens},
-                            {"prefill_tps", value.prefill_tps},
-                            {"cached_tokens", value.cached_tokens},
-                            {"decode_tps", value.decode_tps},
-                            {"average_decode_tps", value.average_decode_tps},
-                            {"peak_decode_tps", value.peak_decode_tps},
-                            {"elapsed_seconds", value.elapsed_seconds},
-                            {"updated_at", value.updated_at}};
-            };
-            auto requests = json::array(), experts = json::array();
-            std::size_t queued = 0;
-            for (const auto& progress : snapshot.activity) {
-                queued += progress.phase == "queued";
-                requests.push_back(progress_json(progress));
-            }
-            for (const auto& row : snapshot.experts)
-                experts.push_back({{"id", row.id},
-                                   {"layer", row.layer},
-                                   {"device", row.device},
-                                   {"sampled", row.sampled},
-                                   {"heat", row.heat},
-                                   {"resident", row.resident}});
-            value["activity"] = {
-                {"model", config_.model_name},
-                {"instance_id", config_.model_name},
-                {"state", "loaded"},
-                {"active_requests", snapshot.requests - std::min(snapshot.requests, queued)},
-                {"queued_requests", queued},
-                {"sample_age_seconds", value["runtime_metrics_age_ms"].get<double>() / 1000},
-                {"requests", std::move(requests)},
-                {"experts", std::move(experts)},
-                {"last_request", snapshot.last_request ? progress_json(*snapshot.last_request) : json(nullptr)}};
-        };
-        const auto add_session_metrics = [&](json& value) {
-            for (const auto& item : engine.snapshot().session)
-                value[item.first] = item.second;
-        };
-        const auto health = [&] {
-            json value = {
-                {"optimization_packages", tyloi::plugins::loaded_packages()},
-                {"status", reloading.load() ? "loading" : (engine.snapshot().status.healthy ? "ok" : "unhealthy")},
-                {"model", config_.model_name},
-                {"model_type", config_.model_type},
-                {"backend", config_.backend},
-                {"max_requests", engine.info().max_requests},
-                {"probability_available", engine.info().probability},
-                {"decisions_available", decisions.info().decisions},
-                {"decision_capabilities", model_capability_profile_json(decision_inputs)},
-                {"model_capabilities", model_capabilities},
-                {"vision_supported", vision_supported},
-                {"mtp_supported", capabilities.mtp},
-                {"mtp_available", engine.info().mtp_available},
-                {"vision_enabled_default", sampling_defaults.enable_vision},
-                {"mtp_enabled_default", sampling_defaults.enable_mtp},
-                {"max_context", active_context.load()},
-                {"duplex_available", static_cast<bool>(duplex)},
-                {"duplex_active", duplex_active()},
-                {"sampling_defaults", sampling_params_json(sampling_defaults)},
-                {"duplex_sampling_defaults", duplex_sampling_defaults},
-                {"tts_sampling_defaults", tts_sampling_defaults},
-                {"runtime_profile_source", config_.runtime_profile.source},
-                {"chat_template_capabilities", chat_template_capabilities},
-            };
-            add_runtime_metrics(value);
-            write_media_capabilities(value, capabilities);
-            return value;
-        };
-        const auto status = [&] {
-            json value = request_metrics_store.snapshot(config_, active_context.load(), reloading.load());
-            value["sampling_defaults"] = sampling_params_json(sampling_defaults);
-            value["duplex_sampling_defaults"] = duplex_sampling_defaults;
-            value["tts_sampling_defaults"] = tts_sampling_defaults;
-            value["runtime_profile_source"] = config_.runtime_profile.source;
-            value["chat_template_capabilities"] = chat_template_capabilities;
-            value["model_capabilities"] = model_capabilities;
-            value["decision_capabilities"] = model_capability_profile_json(decision_inputs);
-            value["vision_supported"] = vision_supported;
-            value["mtp_supported"] = capabilities.mtp;
-            value["mtp_available"] = engine.info().mtp_available;
-            value["vision_enabled_default"] = sampling_defaults.enable_vision;
-            value["mtp_enabled_default"] = sampling_defaults.enable_mtp;
-            value["duplex_available"] = static_cast<bool>(duplex);
-            value["duplex_active"] = duplex_active();
-            add_runtime_metrics(value, true);
-            write_media_capabilities(value, capabilities);
-            return value;
-        };
-        // Status reads normally use the host's periodic snapshot. Publish changes
-        // on the same ordered channel as their acknowledgement so a subsequent
-        // budget edit cannot restore the previous limits from a stale snapshot.
-        std::mutex snapshot_order;
-        const auto send_session_result = [&](const std::string& id, json result) {
-            add_session_metrics(result);
-            if (!worker) {
-                send_result(id, std::move(result));
-                return;
-            }
-            std::lock_guard lock(snapshot_order);
-            worker->send({{"id", "@snapshot"}, {"type", "result"}, {"data", status()}});
-            worker->send({{"id", id}, {"type", "result"}, {"data", std::move(result)}});
-        };
-        const auto reap_tasks = [&](bool all) {
-            for (auto item = tasks.begin(); item != tasks.end();) {
-                if (all || item->done->load(std::memory_order_acquire)) {
-                    if (item->thread.joinable())
-                        item->thread.join();
-                    item = tasks.erase(item);
-                } else {
-                    ++item;
-                }
-            }
-        };
-        const auto close_realtime = [&](const std::string& channel_id) {
-            bool stop_backend = false;
-            {
-                std::lock_guard<std::mutex> lock(realtime_gate);
-                if (realtime.channel_id.empty() || (!channel_id.empty() && realtime.channel_id != channel_id)) {
-                    return false;
-                }
-                stop_backend = realtime.backend_started;
-                realtime = {};
-            }
-            if (stop_backend)
-                (void)engine.control(tyloi::engine::StopDuplex{});
+        std::list<Task> tasks;
+        std::map<std::string, Task*> active;
+        const auto mark_cancelled = [&](const std::string& target) {
+            std::lock_guard lock(requests);
+            auto item = active.find(target);
+            if (item == active.end())
+                return false;
+            item->second->cancelled = true;
             return true;
         };
-        const auto emit_realtime = [&](json event) {
-            std::string channel_id;
+        const auto finish = [&](const std::string& id, const char* type, std::string_view data) {
+            // The host may unload the worker or reuse the ID as soon as it sees request.released.
+            reply(id, type, data);
             {
-                std::lock_guard<std::mutex> lock(realtime_gate);
-                channel_id = realtime.channel_id;
+                std::lock_guard lock(requests);
+                active.erase(id);
             }
-            if (channel_id.empty())
-                return false;
-            event["server_send_ts"] =
-                std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-            return send_event(channel_id, event.dump());
+            if (worker)
+                worker->notify(id, "request.released");
+        };
+        const auto start = [&](const std::string& id, bool decision, std::string params) {
+            auto& task = tasks.emplace_back();
+            {
+                std::lock_guard lock(requests);
+                if (!active.emplace(id, &task).second) {
+                    tasks.pop_back();
+                    throw ApiError(409, "duplicate_request", "Duplicate request ID");
+                }
+            }
+            try {
+                if (worker)
+                    worker->notify(id, "request.registered");
+                task.thread = std::jthread([&, id, decision, params = std::move(params)] {
+                    std::string data;
+                    const char* type = decision ? "result" : "done";
+                    try {
+                        const auto cancelled = [&] { return task.cancelled.load(); };
+                        if (decision) {
+                            data = decide(runtime, params, id, cancelled);
+                        } else {
+                            Generation generation(runtime, params, id, cancelled);
+                            if (!generation.run(
+                                    [&](const std::string& event) { return reply(id, "event", event, false, true); }))
+                                throw ApiError(503, "runtime_backpressure", "Output queue full");
+                        }
+                    } catch (...) {
+                        type = "error";
+                        data = error_json(request_error(std::current_exception()));
+                    }
+                    finish(id, type, data);
+                    task.done = true;
+                });
+                return;
+            } catch (const std::system_error&) {
+                finish(id, "error", error_json({503, "runtime_busy", "Cannot start a request thread"}));
+            } catch (...) {
+                finish(id, "error", error_json(request_error(std::current_exception())));
+            }
+            tasks.pop_back();
         };
 
-        const auto shutdown_tasks = [&] {
-            for (const auto& task : tasks)
-                task.submitted->wait(false, std::memory_order_acquire);
-            // A failed scheduler must not prevent the remaining threads from joining.
+        const auto dispatch = [&](const std::string& line, bool control, bool oversized = false) {
+            std::string id;
+            try {
+                if (oversized)
+                    throw ApiError(413, "request_too_large", "stdio frame exceeds 64 MiB");
+                auto request = json::parse(line, nullptr, false);
+                if (!request.is_object() || (request.contains("id") && !request["id"].is_string()))
+                    throw ApiError(400, "backend_protocol_error", "stdio request must be an object with a string id");
+                id = request.value("id", "");
+                if (!request.contains("op") || !request["op"].is_string())
+                    throw ApiError(400, "backend_protocol_error", "stdio request requires a string op");
+                const auto op = request.at("op").get<std::string>();
+                const json params = request.contains("params") ? std::move(request.at("params")) : json::object();
+                if (!params.is_object())
+                    throw ApiError(400, "backend_protocol_error", "stdio params must be an object");
+                if (op == "shutdown") {
+                    if (!id.empty())
+                        reply(id, "result", R"({"status":"ok"})", control);
+                    if (worker)
+                        worker->stop();
+                    return false;
+                }
+                if (op == "request.cancel") {
+                    const auto accepted = runtime.cancel(params.dump(), mark_cancelled);
+                    if (!id.empty()) {
+                        auto ack =
+                            control ? json{{"accepted", accepted}} : json{{"status", "ok"}, {"cancelled", accepted}};
+                        reply(id, "result", ack.dump(), control);
+                    }
+                    return true;
+                }
+                if (id.empty())
+                    throw ApiError(400, "backend_protocol_error", "stdio operation requires an id");
+                if (control && op != "status" && op != "health" && op != "models" && op != "reload" &&
+                    !op.starts_with("cache.") && !op.starts_with("session.") && op != "memory.budget")
+                    throw ApiError(400, "unsupported_operation", "Invalid control operation");
+                if (op == "generate" || op == "decide") {
+                    start(id, op == "decide", params.dump());
+                } else if (op == "realtime.open") {
+                    if (!runtime.duplex)
+                        throw ApiError(501, "unsupported_operation", "this runtime has no realtime backend");
+                    if (params.value("mode", "audio") != "audio")
+                        throw ApiError(400, "unsupported_operation", "stdio realtime supports audio mode only");
+                    if (!channel.empty())
+                        throw ApiError(409, "conflict", "a realtime channel is already open");
+                    channel = id;
+                    reply(id, "result", R"({"status":"ok"})");
+                } else if (op == "realtime.close" || op == "realtime.send") {
+                    if (channel.empty() || params.value("target_id", "") != channel)
+                        throw ApiError(404, "not_found", "realtime channel was not found");
+                    if (op == "realtime.close") {
+                        realtime.close(engine);
+                        duplex_active = false;
+                        reply(std::exchange(channel, {}), "done");
+                        reply(id, "result", R"({"status":"ok"})");
+                    } else {
+                        const auto result =
+                            realtime.handle(engine, params.value("data", ""), [&](std::string_view data) {
+                                return reply(channel, "event", json(data).dump());
+                            });
+                        duplex_active = realtime.active();
+                        reply(id, "result", result);
+                    }
+                } else if (worker && (op.starts_with("cache.") || op == "memory.budget")) {
+                    const auto data = runtime.command(op, params.dump(), duplex_active);
+                    std::lock_guard lock(snapshot_order);
+                    reply("@snapshot", "result", runtime.command("status", "{}", duplex_active), true);
+                    reply(id, "result", data, true);
+                } else {
+                    std::unique_lock lock(snapshot_order, std::defer_lock);
+                    if (control && op == "status")
+                        lock.lock();
+                    reply(id, "result", runtime.command(op, params.dump(), duplex_active), control);
+                }
+            } catch (...) {
+                if (!control)
+                    duplex_active = realtime.active();
+                reply(id, "error", error_json(request_error(std::current_exception())), control);
+            }
+            return true;
+        };
+
+        const auto shutdown = [&] {
+            if (worker) {
+                worker->stop();
+                std::lock_guard lock(worker->dispatch_gate);
+                worker->dispatch = {};
+            }
+            for (auto& task : tasks)
+                task.cancelled = true;
             const auto attempt = [](auto stop) {
                 try {
                     stop();
-                } catch (const std::exception& e) {
-                    std::cerr << e.what() << '\n';
+                } catch (const std::exception& error) {
+                    std::cerr << error.what() << '\n';
                 }
             };
             if (jev_)
                 attempt([&] { jev_->cancel_all(); });
             attempt([&] { engine.cancel_all(); });
-            attempt([&] { close_realtime(""); });
-            reap_tasks(true);
+            attempt([&] { realtime.close(engine); });
+            if (!channel.empty())
+                reply(channel, "done");
+            tasks.clear();
+            worker.reset();
         };
-        DispatchGuard dispatch_guard;
-        struct TaskGuard {
-            decltype(shutdown_tasks)& shutdown;
-            ~TaskGuard() { shutdown(); }
-        } task_guard{shutdown_tasks};
+        struct Guard {
+            decltype(shutdown)& stop;
+            ~Guard() { stop(); }
+        } guard{shutdown};
         if (worker) {
             std::lock_guard lock(worker->dispatch_gate);
-            worker->dispatch = [&](const json& frame) {
-                const auto id = frame.at("id").get<std::string>();
-                const auto op = frame.at("op").get<std::string>();
-                json data;
-                if (op == "request.cancel") {
-                    const auto target = frame.at("params").at("target_id").get<std::string>();
-                    bool accepted = false;
-                    {
-                        std::lock_guard lock(worker->requests);
-                        auto it = worker->cancelled.find(target);
-                        if (it != worker->cancelled.end()) {
-                            *it->second = true;
-                            accepted = true;
-                        }
-                    }
-                    data = {{"accepted", accepted}};
-                    if (accepted) {
-                        try {
-                            engine.cancel_async(target);
-                            if (jev_)
-                                jev_->cancel_async(target);
-                        } catch (const std::exception& e) {
-                            worker->send(
-                                {{"id", id},
-                                 {"type", "error"},
-                                 {"error",
-                                  {{"code", "runtime_cancel_failed"}, {"message", e.what()}, {"status_code", 503}}}});
-                            return;
-                        }
-                    }
-                } else if (op == "health")
-                    data = health();
-                else if (op == "status") {
-                    std::lock_guard lock(snapshot_order);
-                    worker->send({{"id", id}, {"type", "result"}, {"data", status()}});
-                    return;
-                } else
-                    throw std::runtime_error("Unsupported worker control command");
-                worker->send({{"id", id}, {"type", "result"}, {"data", std::move(data)}});
-            };
+            worker->dispatch = [&](const std::string& line) { dispatch(line, true); };
+            write_stdio_protocol({{"type", "ready"}, {"transport", "dual"}});
+        } else {
+            write_stdio_protocol({{"type", "ready"}});
         }
-        if (worker)
-            send({{"type", "ready"}, {"transport", "dual"}});
-        else
-            send({{"type", "ready"}});
-        bool running = true;
         std::string line;
         bool oversized = false;
-        while (running &&
-               (worker ? !worker->stopping && worker->inference_input.next(line) : read_stdin_frame(line, oversized))) {
-            reap_tasks(false);
-            std::string id;
-            std::shared_ptr<Registration> registration;
-            try {
-                if (oversized)
-                    throw ApiError(413, "request_too_large", "stdio frame exceeds 64 MiB");
-                const json request = json::parse(line);
-                if (!request.is_object()) {
-                    throw ApiError(400, "backend_protocol_error", "stdio request must be an object");
-                }
-                if (request.contains("id")) {
-                    if (!request["id"].is_string()) {
-                        throw ApiError(400, "backend_protocol_error", "stdio request id must be a string");
-                    }
-                    id = request["id"].get<std::string>();
-                }
-                if (!request.contains("op") || !request["op"].is_string()) {
-                    throw ApiError(400, "backend_protocol_error", "stdio request requires a string op");
-                }
-                const std::string op = request["op"].get<std::string>();
-                json params = request.value("params", json::object());
-                if (!params.is_object()) {
-                    throw ApiError(400, "backend_protocol_error", "stdio params must be an object");
-                }
-
-                if (worker && (op == "decide" || op == "generate"))
-                    registration = std::make_shared<Registration>(id);
-                if (op == "shutdown") {
-                    if (!id.empty())
-                        send_result(id, {{"status", "ok"}});
-                    running = false;
-                    continue;
-                }
-                if (op == "request.cancel") {
-                    const std::string target = params.value("target_id", std::string());
-                    for (const auto& task : tasks)
-                        if (task.id == target)
-                            task.submitted->wait(false, std::memory_order_acquire);
-                    const bool cancelled = engine.cancel(target) || (jev_ && jev_->cancel(target));
-                    if (!id.empty()) {
-                        send_result(id, {
-                                            {"status", "ok"},
-                                            {"cancelled", cancelled},
-                                        });
-                    }
-                    continue;
-                }
-                if (id.empty()) {
-                    throw ApiError(400, "backend_protocol_error", "stdio operation requires an id");
-                }
-                if (op == "health") {
-                    send_result(id, health());
-                    continue;
-                }
-                if (op == "status") {
-                    send_result(id, status());
-                    continue;
-                }
-                if (op == "models") {
-                    send_result(id, {
-                                        {"models", json::array({{
-                                                       {"name", config_.model_name},
-                                                       {"type", config_.model_type},
-                                                       {"capabilities", model_capabilities},
-                                                   }})},
-                                    });
-                    continue;
-                }
-                if (op == "realtime.capabilities") {
-                    send_result(id, {
-                                        {"available", static_cast<bool>(duplex)},
-                                        {"modes", duplex ? json::array({"audio"}) : json::array()},
-                                    });
-                    continue;
-                }
-                if (op == "session.cancel") {
-                    const std::string session_id = params.value("session_id", std::string());
-                    if (!valid_mfq_session_id(session_id)) {
-                        throw ApiError(400, "invalid_request_error", "session_id must be a safe identifier");
-                    }
-                    const bool cancelled = engine.cancel_session(session_id);
-                    send_result(id, {
-                                        {"status", "ok"},
-                                        {"cancelled", cancelled},
-                                    });
-                    continue;
-                }
-                if (op == "session.fork") {
-
-                    const std::string source = params.value("source_session_id", std::string());
-                    const std::string target = params.value("target_session_id", std::string());
-                    if (!valid_mfq_session_id(source) || !valid_mfq_session_id(target) || source == target) {
-                        throw ApiError(400, "invalid_request_error",
-                                       "source and target session IDs must be distinct safe identifiers");
-                    }
-                    send_result(id,
-                                {
-                                    {"status", "ok"},
-                                    {"copied_snapshots",
-                                     engine.session({tyloi::engine::SessionCommand::Kind::fork, source, target}).count},
-                                });
-                    continue;
-                }
-                if (op == "session.close") {
-
-                    const std::string session_id = params.value("session_id", std::string());
-                    if (!valid_mfq_session_id(session_id)) {
-                        throw ApiError(400, "invalid_request_error", "session_id must be a safe identifier");
-                    }
-                    send_result(id,
-                                {
-                                    {"status", "ok"},
-                                    {"released_snapshots",
-                                     engine.session({tyloi::engine::SessionCommand::Kind::close, session_id}).count},
-                                });
-                    continue;
-                }
-                if (op == "cache.clear") {
-
-                    try {
-                        json result = {
-                            {"status", "ok"},
-                            {"released_snapshots", engine.session({tyloi::engine::SessionCommand::Kind::clear}).count},
-                        };
-                        reloading.store(false);
-                        send_session_result(id, std::move(result));
-                    } catch (...) {
-                        reloading.store(false);
-                        throw;
-                    }
-                    continue;
-                }
-                if (op == "memory.budget") {
-                    const auto bytes = integer_field(params, "target_bytes", 0);
-                    if (bytes < 0)
-                        throw ApiError(400, "invalid_request_error", "target_bytes must be non-negative");
-                    tyloi::engine::SessionCommand command{
-                        tyloi::engine::SessionCommand::Kind::memory_budget, {}, {}, static_cast<uint64_t>(bytes)};
-                    if (params.contains("weight_target_bytes")) {
-                        const auto weight = integer_field(params, "weight_target_bytes", 0);
-                        if (weight < 0)
-                            throw ApiError(400, "invalid_request_error", "weight_target_bytes must be non-negative");
-                        command.weight_bytes = static_cast<uint64_t>(weight);
-                    }
-                    auto result = json{{"status", "ok"}, {"released_bytes", engine.session(command).count}};
-                    send_session_result(id, std::move(result));
-                    continue;
-                }
-                if (op == "cache.refresh") {
-                    json result = {
-                        {"status", "ok"},
-                        {"removed_blocks", engine.session({tyloi::engine::SessionCommand::Kind::refresh}).count}};
-                    send_session_result(id, std::move(result));
-                    continue;
-                }
-                if (op == "cache.trim" || op == "cache.budget") {
-
-                    const int64_t target = integer_field(params, "target_bytes", 0);
-                    if (target < 0) {
-                        throw ApiError(400, "invalid_request_error", "target_bytes must be non-negative");
-                    }
-                    tyloi::engine::SessionCommand command{op == "cache.trim"
-                                                              ? tyloi::engine::SessionCommand::Kind::trim
-                                                              : tyloi::engine::SessionCommand::Kind::budget,
-                                                          {},
-                                                          {},
-                                                          static_cast<uint64_t>(target)};
-                    if (op == "cache.budget" && params.contains("disk_target_bytes")) {
-                        const auto disk = integer_field(params, "disk_target_bytes", 0);
-                        if (disk < 0)
-                            throw ApiError(400, "invalid_request_error", "disk_target_bytes must be non-negative");
-                        command.disk_bytes = static_cast<uint64_t>(disk);
-                    }
-                    if (op == "cache.budget" && params.contains("ram_target_bytes")) {
-                        const auto ram = integer_field(params, "ram_target_bytes", 0);
-                        if (ram < 0)
-                            throw ApiError(400, "invalid_request_error", "ram_target_bytes must be non-negative");
-                        command.ram_bytes = static_cast<uint64_t>(ram);
-                    }
-                    json result = {
-                        {"status", "ok"},
-                        {"released_bytes", engine.session(command).count},
-                        {"target_bytes", target},
-                    };
-                    send_session_result(id, std::move(result));
-                    continue;
-                }
-                if (op == "reload") {
-                    if (!engine.supports_reload()) {
-                        throw ApiError(501, "unsupported_operation", "this runtime does not support model reload");
-                    }
-
-                    try {
-                        const int64_t requested = integer_field(params, "context_size", active_context.load());
-                        const int64_t capacity =
-                            config_.context_capacity > 0 ? config_.context_capacity : config_.max_context;
-                        if (requested < 1 || (capacity > 0 && requested > capacity)) {
-                            throw ApiError(400, "invalid_request_error", "context_size exceeds model capacity");
-                        }
-                        reloading.store(true);
-                        const int64_t loaded = engine.reload(requested);
-                        if (loaded < 1 || (capacity > 0 && loaded > capacity)) {
-                            throw std::runtime_error("runtime reload returned an invalid context size");
-                        }
-                        active_context.store(loaded);
-                        reloading.store(false);
-                        send_result(id, {
-                                            {"status", "ok"},
-                                            {"model", config_.model_name},
-                                            {"max_context", loaded},
-                                            {"context_capacity", capacity},
-                                        });
-                    } catch (...) {
-                        reloading.store(false);
-                        throw;
-                    }
-                    continue;
-                }
-                if (op == "realtime.open") {
-                    if (!duplex) {
-                        throw ApiError(501, "unsupported_operation", "this runtime has no realtime backend");
-                    }
-                    if (params.value("mode", std::string("audio")) != "audio") {
-                        throw ApiError(400, "unsupported_operation", "stdio realtime supports audio mode only");
-                    }
-                    {
-                        std::lock_guard<std::mutex> lock(realtime_gate);
-                        if (!realtime.channel_id.empty()) {
-                            throw ApiError(409, "conflict", "a realtime channel is already open");
-                        }
-                        realtime.channel_id = id;
-                    }
-                    send_result(id, {{"status", "ok"}});
-                    continue;
-                }
-                if (op == "realtime.close") {
-                    const std::string target = params.value("target_id", std::string());
-                    if (!close_realtime(target)) {
-                        throw ApiError(404, "not_found", "realtime channel was not found");
-                    }
-                    send_done(target);
-                    send_result(id, {{"status", "ok"}});
-                    continue;
-                }
-                if (op == "realtime.send") {
-                    const std::string target = params.value("target_id", std::string());
-                    const std::string encoded = params.value("data", std::string());
-                    {
-                        std::lock_guard<std::mutex> lock(realtime_gate);
-                        if (target.empty() || target != realtime.channel_id) {
-                            throw ApiError(404, "not_found", "realtime channel was not found");
-                        }
-                    }
-                    json body;
-                    try {
-                        body = json::parse(encoded);
-                    } catch (const json::parse_error& error) {
-                        throw ApiError(400, "invalid_request_error",
-                                       std::string("invalid realtime JSON: ") + error.what());
-                    }
-                    if (!body.is_object() || !body.contains("type") || !body["type"].is_string()) {
-                        throw ApiError(400, "invalid_request_error", "realtime message requires a string type");
-                    }
-                    const std::string type = body["type"].get<std::string>();
-                    if (type == "session.init") {
-                        {
-                            std::lock_guard<std::mutex> lock(realtime_gate);
-                            if (!realtime.session_id.empty()) {
-                                throw ApiError(409, "conflict", "realtime session is already initialized");
-                            }
-                        }
-                        const json payload = body.value("payload", json::object());
-                        if (!payload.is_object()) {
-                            throw ApiError(400, "invalid_request_error", "session.init payload must be an object");
-                        }
-                        const std::string mode = payload.value("mode", std::string("full_duplex"));
-                        if (mode != "full_duplex") {
-                            throw ApiError(400, "unsupported_operation", "realtime backend supports full_duplex only");
-                        }
-                        MfqDuplexSessionParams parameters;
-                        const std::string system_prompt = payload.value(
-                            "system_prompt",
-                            config_.runtime_profile.duplex.system_prompt.value_or("Streaming Omni Conversation."));
-                        engine.prepare_duplex_session(system_prompt, parameters);
-                        if (payload.contains("reference_audio_features")) {
-                            if (!payload["reference_audio_features"].is_string()) {
-                                throw ApiError(400, "invalid_request_error",
-                                               "reference_audio_features must be base64 float32 data");
-                            }
-                            parameters.reference_audio_frames =
-                                static_cast<int32_t>(integer_field(payload, "reference_audio_frames", 0));
-                            parameters.reference_audio_features =
-                                decode_audio_features(payload["reference_audio_features"].get<std::string>(),
-                                                      parameters.reference_audio_frames);
-                        }
-                        const json generation_config = payload.value("config", json::object());
-                        if (!generation_config.is_object()) {
-                            throw ApiError(400, "invalid_request_error", "session config must be an object");
-                        }
-                        const auto& defaults = config_.runtime_profile.duplex;
-                        parameters.greedy = generation_config.value(
-                                                "decode_mode", defaults.decode_mode.value_or("sampling")) == "greedy";
-                        parameters.temperature =
-                            number_field(generation_config, "temperature", defaults.temperature.value_or(0.7));
-                        parameters.top_k = static_cast<int32_t>(
-                            integer_field(generation_config, "top_k", defaults.top_k.value_or(100)));
-                        parameters.top_p = number_field(generation_config, "top_p", defaults.top_p.value_or(0.8));
-                        parameters.listen_probability_scale = number_field(generation_config, "listen_prob_scale",
-                                                                           defaults.listen_prob_scale.value_or(1.0));
-                        parameters.repetition_penalty = number_field(generation_config, "text_repetition_penalty",
-                                                                     defaults.text_repetition_penalty.value_or(1.05));
-                        parameters.repetition_window =
-                            static_cast<int32_t>(integer_field(generation_config, "text_repetition_window_size",
-                                                               defaults.text_repetition_window_size.value_or(512)));
-                        parameters.length_penalty =
-                            number_field(generation_config, "length_penalty", defaults.length_penalty.value_or(1.0));
-                        parameters.tts_temperature =
-                            number_field(generation_config, "tts_temperature",
-                                         config_.runtime_profile.tts.temperature.value_or(0.8));
-                        parameters.tts_repetition_penalty =
-                            number_field(generation_config, "tts_repetition_penalty",
-                                         config_.runtime_profile.tts.repetition_penalty.value_or(1.05));
-                        parameters.seed = parse_seed(generation_config);
-                        const std::string session_id = request_id("sess-");
-                        {
-                            std::lock_guard<std::mutex> lock(realtime_gate);
-                            realtime.session_id = session_id;
-                            realtime.control_tokens = std::unordered_set<int64_t>(parameters.special_ids.begin(),
-                                                                                  parameters.special_ids.end());
-                        }
-                        try {
-                            (void)engine.control(parameters);
-                            std::lock_guard<std::mutex> lock(realtime_gate);
-                            realtime.backend_started = true;
-                        } catch (...) {
-                            std::lock_guard<std::mutex> lock(realtime_gate);
-                            realtime.session_id.clear();
-                            realtime.control_tokens.clear();
-                            throw;
-                        }
-                        emit_realtime({
-                            {"type", "session.created"},
-                            {"session_id", session_id},
-                            {"mode", "full_duplex"},
-                            {"metrics", {{"backend", "cuda"}}},
-                        });
-                        send_result(id, {{"status", "ok"}});
-                        continue;
-                    }
-                    if (type != "input.append") {
-                        throw ApiError(400, "invalid_request_error", "unsupported realtime message type: " + type);
-                    }
-                    std::string session_id;
-                    std::unordered_set<int64_t> controls;
-                    {
-                        std::lock_guard<std::mutex> lock(realtime_gate);
-                        session_id = realtime.session_id;
-                        controls = realtime.control_tokens;
-                    }
-                    if (session_id.empty()) {
-                        throw ApiError(409, "conflict", "session.init must precede input.append");
-                    }
-                    const json input = body.value("input", json::object());
-                    if (!input.is_object()) {
-                        throw ApiError(400, "invalid_request_error", "input must be an object");
-                    }
-                    const bool has_audio = input.contains("audio_features");
-                    const bool has_text = input.contains("text");
-                    if (!has_audio && !has_text) {
-                        throw ApiError(400, "invalid_request_error", "input requires audio_features or text");
-                    }
-                    MfqDuplexStepInput step;
-                    if (has_audio) {
-                        if (!input["audio_features"].is_string()) {
-                            throw ApiError(400, "invalid_request_error",
-                                           "input.audio_features must be base64 float32 data");
-                        }
-                        step.audio_frames = static_cast<int32_t>(integer_field(input, "audio_frames", 0));
-                        step.audio_features =
-                            decode_audio_features(input["audio_features"].get<std::string>(), step.audio_frames);
-                        step.audio_prefix_extra_frames = integer_field(input, "audio_prefix_extra_frames", 0);
-                        step.audio_suffix_extra_frames = integer_field(input, "audio_suffix_extra_frames", 0);
-                    }
-                    if (has_text) {
-                        if (!input["text"].is_string() || input["text"].get_ref<const std::string&>().empty()) {
-                            throw ApiError(400, "invalid_request_error", "input.text must be a non-empty string");
-                        }
-                        engine.prepare_duplex_step(input["text"].get<std::string>(), step);
-                    }
-                    step.max_new_speak_tokens = static_cast<int32_t>(
-                        integer_field(input, "max_new_speak_tokens",
-                                      config_.runtime_profile.duplex.max_new_speak_tokens_per_chunk.value_or(20)));
-                    step.force_listen = input.value("force_listen", false);
-                    step.force_speak = input.value("force_speak", false);
-                    if (step.force_listen && step.force_speak) {
-                        throw ApiError(400, "invalid_request_error",
-                                       "force_listen and force_speak are mutually exclusive");
-                    }
-                    const auto result = std::get<MfqDuplexStepResult>(engine.control(step));
-                    const std::string response_id = request_id("resp-");
-                    json metrics = {
-                        {"backend", "cuda"},
-                        {"wall_clock_ms", result.inference_ms},
-                        {"kv_cache_length", result.language_cache_position},
-                        {"audio_cache_length", result.audio_cache_position},
-                        {"tts_cache_length", result.tts_cache_position},
-                        {"audio_chunk_index", result.audio_chunk_index},
-                    };
-                    const std::string text_delta = engine.decode_tokens(result.generated_tokens, controls);
-                    if (!text_delta.empty()) {
-                        emit_realtime({
-                            {"type", "response.output.delta"},
-                            {"kind", "text"},
-                            {"text", text_delta},
-                            {"session_id", session_id},
-                            {"response_id", response_id},
-                            {"end_of_turn", result.end_of_turn},
-                            {"metrics", metrics},
-                        });
-                    }
-                    if (!result.audio_tokens.empty() || (result.end_of_turn && !result.is_listen)) {
-                        emit_realtime({
-                            {"type", "response.output.delta"},
-                            {"kind", "audio_tokens"},
-                            {"audio_tokens", result.audio_tokens},
-                            {"session_id", session_id},
-                            {"response_id", response_id},
-                            {"end_of_turn", result.end_of_turn},
-                            {"force_flush", result.tts_force_flush},
-                            {"metrics", metrics},
-                        });
-                    }
-                    if (result.is_listen) {
-                        emit_realtime({
-                            {"type", "response.output.delta"},
-                            {"kind", "listen"},
-                            {"session_id", session_id},
-                            {"response_id", response_id},
-                            {"metrics", metrics},
-                        });
-                    }
-                    emit_realtime({
-                        {"type", "response.step.done"},
-                        {"session_id", session_id},
-                        {"response_id", response_id},
-                        {"end_of_turn", result.end_of_turn},
-                        {"metrics", metrics},
-                    });
-                    send_result(id, {{"status", "ok"}});
-                    continue;
-                }
-                if (op == "count_tokens") {
-                    send_result(id, token_count_json(std::get<tyloi::engine::TokenCount>(
-                                        engine.control(parse_token_count_request(params)))));
-                    continue;
-                }
-                if (op == "decide") {
-                    const auto info = decisions.info();
-                    if (!info.decisions)
-                        throw ApiError(501, "decisions_unavailable", "decision reads are unavailable for this model");
-                    tyloi::engine::EngineRequest work;
-                    auto decision =
-                        info.model_type == "lfm3_d1"
-                            ? parse_runtime_decision(work, std::move(nlohmann::ordered_json::parse(line).at("params")),
-                                                     decision_inputs, parse_d1_decision_request)
-                            : parse_runtime_decision(work, std::move(params), decision_inputs, parse_decision_request);
-                    if (!decision.model.empty() && decision.model != config_.model_name)
-                        throw ApiError(404, "model_not_found", "the requested decision model is not served", "model");
-                    work.id = id;
-                    work.decision = std::move(decision.input);
-                    start_task(id, [&, id, decision = std::move(decision), work = std::move(work),
-                                    registration](const auto& submitted) mutable {
-                        try {
-                            if (registration && *registration->cancelled)
-                                throw ApiError(499, "cancelled", "Cancelled before submission");
-                            auto output = submit_request(decisions, std::move(work));
-                            if (registration && *registration->cancelled)
-                                decisions.cancel(id);
-                            submitted->store(true, std::memory_order_release);
-                            submitted->notify_all();
-                            auto reads = collect_decisions(*output);
-                            send_result(id, decision_result_json(decision, reads, config_.model_name));
-                        } catch (const ApiError& error) {
-                            send_error(id, error.status, error.type, error.what());
-                        } catch (const std::exception& error) {
-                            send_error(id, 500, "server_error", error.what());
-                        }
-                    });
-                    continue;
-                }
-                if (op == "score") {
-                    if (!engine.info().probability)
-                        throw ApiError(501, "probability_unavailable",
-                                       "probability scoring is unavailable for this model");
-                    send_result(id, likelihood_result_json(std::get<tyloi::engine::LikelihoodResult>(
-                                        engine.control(parse_score_request(params)))));
-                    continue;
-                }
-                if (op != "generate") {
-                    throw ApiError(404, "unsupported_operation", "unsupported stdio operation: " + op);
-                }
-                const json body = runtime_generate_body(params, config_.model_type);
-                auto input = parse_input(body, true, sampling_defaults);
-                if (body.contains("mfq_multimodal"))
-                    input.media = parse_media(body["mfq_multimodal"], input.sampling.enable_vision, capabilities);
-                RequestWork work = std::move(input);
-                start_task(id, [&, id, work = std::move(work), registration](const auto& submitted) mutable {
-                    try {
-                        // Admission can wait for a GPU quantum. Keep the
-                        // protocol reader available for concurrent arrivals.
-                        if (registration && *registration->cancelled)
-                            throw ApiError(499, "cancelled", "Cancelled before submission");
-                        auto completion = std::make_shared<CompletionStream>(engine, std::move(work), id);
-                        if (registration && *registration->cancelled)
-                            completion->cancel();
-                        submitted->store(true, std::memory_order_release);
-                        submitted->notify_all();
-                        const std::string response_id = request_id("run-");
-                        const int64_t created = unix_time_seconds();
-                        ActiveRequest active_request(request_metrics_store);
-                        auto next_progress = std::chrono::steady_clock::time_point{};
-                        while (auto diffs = completion->next()) {
-                            const auto now = std::chrono::steady_clock::now();
-                            if (now >= next_progress) {
-                                active_request.progress(response_id, completion->progress());
-                                next_progress = now + std::chrono::milliseconds(250);
-                            }
-                            if (!completion->streaming())
-                                continue;
-                            for (const auto& diff : *diffs) {
-                                json delta = chat_diff_json(diff);
-                                if (delta.empty())
-                                    continue;
-                                auto event =
-                                    runtime_generation_event("delta", response_id, created, config_.model_name);
-                                event["delta"] = std::move(delta);
-                                if (!send_event(id, std::move(event))) {
-                                    completion->cancel();
-                                    break;
-                                }
-                            }
-                        }
-                        auto result = std::move(completion->result);
-                        auto metrics = completion->metrics;
-                        const RequestMetricValues metric_values = request_metric_values(result, metrics);
-                        log_request_metrics(response_id, true, completion->streaming(), completion->prompt_tokens,
-                                            completion->sampling, result, metric_values);
-                        active_request.complete(response_id, true, completion->streaming(), completion->prompt_tokens,
-                                                result, metric_values);
-                        auto performance = request_metric_values_json(metric_values, completion->sampling);
-                        add_request_runtime_metrics(performance, metrics);
-                        if (completion->streaming()) {
-                            auto complete =
-                                runtime_generation_event("complete", response_id, created, config_.model_name);
-                            complete["finish_reason"] = result.finish_reason;
-                            complete["metrics"] = std::move(performance);
-                            send_event(id, std::move(complete));
-                            if (completion->include_usage) {
-                                auto usage =
-                                    runtime_generation_event("usage", response_id, created, config_.model_name);
-                                usage["usage"] = usage_json(completion->prompt_tokens, result.completion_tokens,
-                                                            metrics.cached_tokens);
-                                send_event(id, std::move(usage));
-                            }
-                        } else {
-                            send_event(id, runtime_generation_result(response_id, created, config_.model_name, result,
-                                                                     usage_json(completion->prompt_tokens,
-                                                                                result.completion_tokens,
-                                                                                metrics.cached_tokens),
-                                                                     std::move(performance)));
-                        }
-                        send_done(id);
-                    } catch (const ApiError& error) {
-                        send_error(id, error.status, error.type, error.what());
-                    } catch (const tyloi::engine::InferenceInputError& error) {
-                        send_error(id, 400, input_error_type(error.code), error.what());
-                    } catch (const std::invalid_argument& error) {
-                        send_error(id, 400, "invalid_request_error", error.what());
-                    } catch (const std::exception& error) {
-                        send_error(id, 500, "server_error", error.what());
-                    }
-                });
-            } catch (const ApiError& error) {
-                send_error(id, error.status, error.type, error.what());
-            } catch (const tyloi::engine::InferenceInputError& error) {
-                send_error(id, 400, input_error_type(error.code), error.what());
-            } catch (const tyloi::ResourceExhausted& error) {
-                send_error(id, 413, "resident_budget_exhausted", error.what());
-            } catch (const json::exception& error) {
-                send_error(id, 400, "backend_protocol_error", error.what());
-            } catch (const std::invalid_argument& error) {
-                send_error(id, 400, "invalid_request_error", error.what());
-            } catch (const std::exception& error) {
-                send_error(id, 500, "server_error", error.what());
-            }
+        while (worker ? !worker->stopping && worker->inference_input.next(line) : read_stdin_frame(line, oversized)) {
+            tasks.remove_if([](const Task& task) { return task.done.load(); });
+            if (!dispatch(line, false, oversized))
+                break;
         }
-
-        if (worker && running && !worker->stopping)
-            std::_Exit(1);
         return 0;
     }
 
@@ -1131,7 +651,7 @@ MfqIpcSession::MfqIpcSession() {
 }
 
 MfqIpcSession::~MfqIpcSession() {
-    // Loading can fail before run() installs the dispatch guard.
+    // Loading can fail before run() installs its shutdown guard.
     worker.reset();
 }
 

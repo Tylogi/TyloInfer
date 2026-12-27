@@ -1,8 +1,13 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
+
+namespace tyloi::media {
+bool valid_tensor_header(const std::array<uint8_t, 64>& header, const std::array<uint8_t, 32>& token);
+}
 
 enum class MfqMultimodalProcessor {
     minicpmo,

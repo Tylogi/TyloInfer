@@ -1,10 +1,17 @@
 #include "engine/models/lfm3/serving.h"
 #include "transport/protocol/decision.h"
+#include "transport/protocol/protocol.h"
 #include "engine/engine.h"
 #include "engine/io/path.h"
 
+#include <nlohmann/json.hpp>
+
 #include <cstdlib>
 #include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 int main(int argc, char** argv) {
     const auto* checkpoint = argc > 1 ? argv[1] : std::getenv("TYLOINFER_TEST_D1_MODEL");
@@ -33,7 +40,7 @@ int main(int argc, char** argv) {
                {{"type", "choice"},
                 {"instructions", "Which team should handle this?"},
                 {"criteria", {{"shipping", "Delivery issues"}, {"billing", "Payments and refunds"}}}}}}}};
-        auto decision = tyloi::protocol::parse_d1_decision_request(body);
+        auto decision = tyloi::protocol::parse_d1_decision_request(body.dump());
         if (decision.questions.front().id != "duplicate" ||
             decision.questions.back().options != std::vector<std::string>{"shipping", "billing"})
             throw std::runtime_error("D1 request order changed");
@@ -41,7 +48,7 @@ int main(int argc, char** argv) {
             auto request = body;
             request[field] = std::move(value);
             try {
-                (void)tyloi::protocol::parse_d1_decision_request(request);
+                (void)tyloi::protocol::parse_d1_decision_request(request.dump());
             } catch (const tyloi::protocol::ApiError& error) {
                 if (error.status == 400 && error.param == field)
                     return;
@@ -62,7 +69,7 @@ int main(int argc, char** argv) {
             auto multi = body;
             for (int i = 0; i < 16; ++i)
                 multi["questions"][std::to_string(i)] = body["questions"]["duplicate"];
-            visual.decision = tyloi::protocol::parse_d1_decision_request(multi).input;
+            visual.decision = tyloi::protocol::parse_d1_decision_request(multi.dump()).input;
             visual.input.prompt = "<|vision_start|><|image|><|vision_end|>"
                                   "<0.25 seconds><|vision_start|><|video|><|vision_end|>"
                                   "<1.25 seconds><|vision_start|><|video|><|vision_end|>";
@@ -82,7 +89,8 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("D1 media request lost a decision");
         }
         engine->shutdown();
-        const auto response = tyloi::protocol::decision_result_json(decision, reads, "fixture");
+        const auto response =
+            nlohmann::ordered_json::parse(tyloi::protocol::decision_result_json(decision, reads, "fixture"));
         if (response["answers"].size() != 3 || response["answers"]["priority"]["type"] != "score" ||
             response["answers"]["handling"]["type"] != "choice" || response["answers"]["duplicate"]["type"] != "noul")
             throw std::runtime_error("incorrect d1 decisions");

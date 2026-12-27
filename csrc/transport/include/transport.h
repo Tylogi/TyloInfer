@@ -2,7 +2,9 @@
 
 #include "transport/protocol/profile.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -13,6 +15,54 @@
 namespace tyloi::engine {
 class ScheduledEngine;
 }
+
+namespace tyloi::ipc {
+
+inline constexpr std::size_t frame_limit = 64u << 20;
+
+// A frame is already serialized by the caller. The metadata keeps transport
+// backpressure fair without making this low-level IPC layer depend on JSON.
+struct Frame {
+    std::string line;
+    std::string id;
+    std::string type;
+    std::string event;
+    std::string instance_id;
+};
+
+int receive(int fd, char* buffer, unsigned size);
+bool write_line(int fd, std::string line);
+
+class Reader {
+    struct State;
+    std::unique_ptr<State> state;
+
+  public:
+    explicit Reader(int fd);
+    Reader(const Reader&) = delete;
+    Reader& operator=(const Reader&) = delete;
+    ~Reader();
+
+    void interrupt();
+    bool next(std::string& line);
+};
+
+class Writer {
+    struct State;
+    std::unique_ptr<State> state;
+
+  public:
+    Writer(int fd, std::function<void()> disconnected);
+    Writer(const Writer&) = delete;
+    Writer& operator=(const Writer&) = delete;
+    ~Writer();
+
+    bool send(Frame frame, bool throttle = false);
+    void flush();
+    void stop();
+};
+
+} // namespace tyloi::ipc
 
 struct MfqHttpRuntimeTransportConfig : MfqRuntimeTransportConfig {
     std::string host = "127.0.0.1";

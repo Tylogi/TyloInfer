@@ -1,45 +1,25 @@
 #include "protocol.h"
 
 #include <nlohmann/json.hpp>
-#include "engine/generation/mtp/metrics.h"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
-#include <chrono>
-#include <cerrno>
 #include <cctype>
 #include <cmath>
-#include <cstring>
 #include <cstdint>
-#include <cstdlib>
-#include <exception>
 #include <filesystem>
-#include <iomanip>
 #include <fstream>
-#include <iostream>
 #include <limits>
-#include <memory>
-#include <mutex>
-#include <random>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#include <aclapi.h>
-#else
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
-
 namespace tyloi::protocol {
+using json = nlohmann::ordered_json;
+
 template <typename Value> static void merge_optional(std::optional<Value>& target, const std::optional<Value>& source) {
     if (source)
         target = source;
@@ -154,24 +134,6 @@ MfqModelCapabilityProfile architecture_capability_profile(const std::string& mod
     if (!identity.empty())
         result.family = identity;
     return result;
-}
-json model_capability_profile_json(const MfqModelCapabilityProfile& profile) {
-    return {
-        {"architecture_family", profile.family},
-        {"media_processor", profile.media_processor},
-        {"source", profile.source.empty() ? "architecture-registry:" + profile.family : profile.source},
-        {"features",
-         {
-             {"text", profile.text},
-             {"image_input", profile.image_input},
-             {"video_input", profile.video_input},
-             {"audio_input", profile.audio_input},
-             {"audio_output", profile.audio_output},
-             {"full_duplex", profile.full_duplex},
-             {"mtp", profile.mtp},
-             {"interleaved_vision", profile.interleaved_vision},
-         }},
-    };
 }
 static MfqRuntimeProfile exact_model_runtime_profile(const std::vector<std::string>& identities) {
     MfqRuntimeProfile result;
@@ -368,48 +330,6 @@ static std::vector<std::filesystem::path> profile_sidecar_paths(const std::files
     if (exact != result.front())
         result.push_back(std::move(exact));
     return result;
-}
-json duplex_profile_json(const MfqDuplexSamplingProfile& value) {
-    json result = json::object();
-#define TYLOINFER_SET(field)                                                                                           \
-    if (value.field)                                                                                                   \
-    result[#field] = *value.field
-    TYLOINFER_SET(system_prompt);
-    TYLOINFER_SET(decode_mode);
-    TYLOINFER_SET(temperature);
-    TYLOINFER_SET(top_k);
-    TYLOINFER_SET(top_p);
-    TYLOINFER_SET(text_repetition_penalty);
-    TYLOINFER_SET(text_repetition_window_size);
-    TYLOINFER_SET(length_penalty);
-    TYLOINFER_SET(listen_prob_scale);
-    TYLOINFER_SET(force_listen_count);
-    TYLOINFER_SET(max_new_speak_tokens_per_chunk);
-#undef TYLOINFER_SET
-    return result;
-}
-json tts_profile_json(const MfqTtsSamplingProfile& value) {
-    json result = json::object();
-    if (value.temperature)
-        result["temperature"] = *value.temperature;
-    if (value.repetition_penalty)
-        result["repetition_penalty"] = *value.repetition_penalty;
-    if (value.token2wav_steps)
-        result["token2wav_steps"] = *value.token2wav_steps;
-    return result;
-}
-json chat_template_capabilities_json(const tyloi::engine::ChatTemplateCapabilities& capabilities) {
-    return {
-        {"thinking",
-         {
-             {"supported", capabilities.thinking},
-         }},
-        {"reasoning_effort",
-         {
-             {"supported", !capabilities.reasoning_effort_values.empty()},
-             {"values", capabilities.reasoning_effort_values},
-         }},
-    };
 }
 } // namespace tyloi::protocol
 

@@ -1,33 +1,20 @@
+#include "multimodal.h"
 #include "protocol.h"
 
+#include "engine/engine.h"
 #include <nlohmann/json.hpp>
-#include "engine/generation/mtp/metrics.h"
-#include "engine/requests/media/prepare.h"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
-#include <chrono>
 #include <cerrno>
-#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <cstdint>
-#include <cstdlib>
-#include <exception>
 #include <filesystem>
-#include <iomanip>
-#include <fstream>
-#include <iostream>
 #include <limits>
 #include <memory>
-#include <mutex>
-#include <random>
-#include <regex>
-#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -41,6 +28,8 @@
 #endif
 
 namespace tyloi::protocol {
+using json = nlohmann::ordered_json;
+
 static int base64_digit(unsigned char value) {
     if (value >= 'A' && value <= 'Z')
         return value - 'A';
@@ -223,9 +212,7 @@ class TensorFileReader final {
             close_descriptor();
             throw;
         }
-        const auto& magic = tyloi::media::tensor_file_magic;
-        if (!std::equal(magic.begin(), magic.end(), header.begin()) ||
-            !std::equal(token.begin(), token.end(), header.begin() + magic.size())) {
+        if (!tyloi::media::valid_tensor_header(header, token)) {
             close_descriptor();
             throw ApiError(400, "invalid_request_error", parameter + " header or token does not match", parameter);
         }
@@ -524,7 +511,7 @@ static MfqMultimodalInput parse_grid_vision_multimodal(const json& value, Tensor
     result.cached_video_hashes = std::move(cached_video_hashes);
     return result;
 }
-MfqMultimodalInput parse_mfq_vision(const json& value) {
+static MfqMultimodalInput parse_mfq_vision_value(const json& value) {
     if (!value.is_object()) {
         throw ApiError(400, "invalid_request_error", "mfq_multimodal must be an object", "mfq_multimodal");
     }
@@ -649,6 +636,36 @@ MfqMultimodalInput parse_mfq_vision(const json& value) {
         }
     }
     return result;
+}
+
+MfqMultimodalInput parse_mfq_vision(std::string_view body) { return parse_mfq_vision_value(json::parse(body)); }
+
+static MfqMultimodalInput parse_media_value(const json& value, bool enabled, const MfqModelCapabilities& capabilities) {
+    if (!enabled)
+        throw ApiError(400, "invalid_request_error", "vision is disabled for this request", "enable_vision");
+    if (!capabilities.image_input && !capabilities.video_input && !capabilities.audio_input)
+        throw ApiError(501, "unsupported_parameter", "the loaded model has no native media runtime", "mfq_multimodal");
+    auto input = parse_mfq_vision_value(value);
+    const bool has_video = !input.video_grid.empty();
+    const bool has_image = !input.image_grid.empty() || (!input.pixel_values.empty() && !has_video);
+    if (has_video && !capabilities.video_input)
+        throw ApiError(422, "video_unavailable", "the loaded model does not support video input", "mfq_multimodal");
+    if (has_image && !capabilities.image_input)
+        throw ApiError(422, "image_unavailable", "the loaded model does not support image input", "mfq_multimodal");
+    if (has_video && (has_image || input.video_grid.size() > 3) && !capabilities.interleaved_vision)
+        throw ApiError(422, "mixed_vision_unavailable",
+                       "the loaded model does not support multiple visual inputs with video", "mfq_multimodal");
+    if (!input.audio_features.empty() && !capabilities.audio_input)
+        throw ApiError(422, "audio_unavailable", "the loaded model does not support audio input", "mfq_multimodal");
+    return input;
+}
+
+MfqMultimodalInput parse_media(std::string_view body, bool enabled, const MfqModelCapabilities& capabilities) {
+    return parse_media_value(json::parse(body), enabled, capabilities);
+}
+
+MfqModelCapabilities decision_capabilities(const engine::EngineInfo& info) {
+    return media::available_inputs(info.decision_capabilities, info.decisions);
 }
 std::vector<float> decode_audio_features(const std::string& encoded, int32_t frames) {
     if (frames < 3 || frames > 4096) {
