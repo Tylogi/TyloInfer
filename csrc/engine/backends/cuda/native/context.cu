@@ -5,7 +5,7 @@
 #include "resident_allocations.h"
 #include "vmm.h"
 #include "prefill_allocations.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "process_memory.h"
 #include "engine/memory/operation_timing.h"
 #include <cuda.h>
@@ -36,7 +36,7 @@ namespace tyloi::cuda {
 std::optional<PhysicalDeviceMemoryStats> physical_device_memory_stats(int device) {
 #ifdef _WIN32
     // Adapted from Strata's nvml_device_free (src/core/expert_cache.cpp, MIT;
-    // ../../../third_party/strata.LICENSE). NVML reports the whole card while
+    // LICENSES/Strata-MIT.txt). NVML reports the whole card while
     // CUDA/DXGI can expose this process's allowance under WDDM. A free-memory
     // bound must honor both before admitting revocable expert pages.
     // nvmlMemory_t ABI: NVIDIA NVML API, structnvmlMemory__t.html (v1).

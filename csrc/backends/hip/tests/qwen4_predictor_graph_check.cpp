@@ -4,10 +4,10 @@
 #include "mfq_hip_sampling_ops.h"
 
 namespace mfq::cuda::tests {
-std::vector<Tensor> qwen4_predictor_graph_check(const std::vector<Tensor>& a, const nlohmann::json& p) {
+std::vector<Tensor> qwen4_predictor_graph_check(const std::vector<Tensor>& a, const tyloi::Metadata& p) {
     namespace tb = mfq_tensor_backend;
     CudaExecutionContext execution;
-    auto model = load_causal_lm<Qwen4CausalLm>(execution, p.at("model"), "", 32);
+    auto model = load_causal_lm<Qwen4CausalLm>(execution, p.at("model").get<std::string>(), "", 32);
     auto eager = qwen4_exp::Qwen4ExpMtp::load_if_present(execution, *model.source, model.config);
     auto graph = qwen4_exp::Qwen4ExpMtp::load_if_present(execution, *model.source, model.config);
     TYLOINFER_RUNTIME_CHECK(eager && graph, "predictor graph fixture has no head");

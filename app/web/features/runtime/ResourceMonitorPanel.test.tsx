@@ -1,6 +1,6 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeResources } from '@shared/types/api';
+import type { RuntimeResources } from '@contracts/api';
 import { ResourceMonitorPanel } from './ResourceMonitorPanel';
 
 const mocks = vi.hoisted(() => ({ resources: vi.fn(), ready: true, revision: 0 }));
@@ -10,7 +10,7 @@ vi.mock('../../app/RuntimeProvider', () => ({
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
-vi.mock('../../shared/api/resources/runtime', () => ({
+vi.mock('../../api/resources/runtime', () => ({
   runtimeApi: { runtimeResources: mocks.resources },
 }));
 afterEach(() => {

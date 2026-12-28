@@ -2,8 +2,8 @@ import { act, fireEvent, render as baseRender, screen, within } from '@testing-l
 import type { ReactElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ResourceAllocationPanel } from './ResourceAllocationPanel';
-import type { RuntimeInstance, RuntimeStatus } from '@shared/types/api';
-import { TooltipProvider } from '../../shared/ui/Tooltip';
+import type { RuntimeInstance, RuntimeStatus } from '@contracts/api';
+import { TooltipProvider } from '@ui/primitives/Tooltip';
 
 function render(ui: ReactElement) {
   return baseRender(ui, { wrapper: TooltipProvider });
@@ -203,8 +203,9 @@ it('skips hidden refreshes and coalesces visibility changes while the shared run
     await vi.advanceTimersByTimeAsync(15000);
   });
   expect(state.refreshRuntime).toHaveBeenCalledOnce();
-  await act(async () => {
+  await act(() => {
     resolve(true);
+    return Promise.resolve();
   });
   await act(async () => {
     await vi.advanceTimersByTimeAsync(5000);

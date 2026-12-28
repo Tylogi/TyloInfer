@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/tensor/tensor.h"
+#include "engine/tensor/types.h"
 #include "engine/weights/encoding/fp8/tensor.h"
 #include "engine/weights/source/source.h"
 

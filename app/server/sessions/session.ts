@@ -1,18 +1,17 @@
-import type { visionInputs } from '../../shared/inference/media/capabilities.ts';
-import { validateMediaCapabilities } from '../../shared/inference/media/capabilities.ts';
-import { validateMediaInput } from '../../shared/inference/media/validation.ts';
+import type { visionInputs } from '../../contracts/rules/capabilities.ts';
+import { validateMediaCapabilities } from '../../contracts/rules/capabilities.ts';
+import { validateMediaInput } from '../../inference/media/validation.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { ServerError, errorMessage, storageFailure } from '../../shared/inference/errors.ts';
-import type { Message } from '../../shared/inference/types.ts';
+import { ServerError, errorMessage, storageFailure } from '../../inference/errors.ts';
+import type { Message } from '../../inference/types.ts';
 import type { Sessions, SessionRow } from './sessions.ts';
+import type { BeginGeneration, PreparedGeneration } from './types.ts';
 import type {
-  BeginGeneration,
   GenerationRecord,
-  PreparedGeneration,
-  SessionArchive,
+  SessionStorageArchive,
   SessionSummary,
   StoredMessage,
-} from './types.ts';
+} from '../../contracts/api/sessions.ts';
 import {
   canonical,
   immutable,
@@ -487,7 +486,7 @@ export class Session {
     this.sessions.forget(this.id);
   }
 
-  async export(signal?: AbortSignal): Promise<SessionArchive> {
+  async export(signal?: AbortSignal): Promise<SessionStorageArchive> {
     signal?.throwIfAborted();
     const captured = this.sessions.database.transaction(() => {
       const summary = this.snapshot();
@@ -611,10 +610,12 @@ export class Session {
       requestId: row.request_id,
       model: row.model,
       state: row.state,
-      inputMessageIds: JSON.parse(row.input_ids),
-      outputMessageIds: JSON.parse(row.output_ids),
+      inputMessageIds: JSON.parse(row.input_ids) as string[],
+      outputMessageIds: JSON.parse(row.output_ids) as string[],
       ...(row.error === null ? {} : { error: row.error }),
-      ...(row.metrics === null ? {} : { metrics: JSON.parse(row.metrics) }),
+      ...(row.metrics === null
+        ? {}
+        : { metrics: JSON.parse(row.metrics) as GenerationRecord['metrics'] }),
       createdAt: row.created_at,
       ...(row.finished_at === null ? {} : { finishedAt: row.finished_at }),
     };

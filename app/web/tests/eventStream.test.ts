@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readEventStream } from '../shared/api/eventStream';
+import { readEventStream } from '../api/eventStream';
 
 function eventResponse(text: string, splitBytes = false) {
   const bytes = new TextEncoder().encode(text);

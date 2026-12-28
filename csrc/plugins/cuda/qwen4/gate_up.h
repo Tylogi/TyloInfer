@@ -1,5 +1,5 @@
 #pragma once
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 #include "plugins/cuda/route_group.h"
 #include <cuda_runtime_api.h>
 #include <cstdint>

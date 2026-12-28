@@ -1,6 +1,6 @@
 #pragma once
 #include "../../../warp_sums.cuh"
-// Activation layout follows Strata q8_1_il.cuh (MIT; ../../../third_party/strata.LICENSE).
+// Activation layout follows Strata q8_1_il.cuh (MIT; LICENSES/Strata-MIT.txt).
 // Keep the original per-format dot expression and the current dense reduction tree.
 namespace tyloi::cuda::gguf {
 namespace {

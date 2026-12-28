@@ -1,8 +1,7 @@
-import { setSharedPresentationTestDefault, type Translate } from '@shared/presentation';
+import { setSharedPresentationTestDefault, type Translate } from '@ui/primitives/presentation';
 import { readLoadContext } from '../features/models/loadContextDefaults';
-import { Dialog } from '../shared/ui/Dialog';
-import { Switch } from '../shared/ui/Switch';
-import { Tooltip } from '../shared/ui/Tooltip';
+import { Dialog } from '@ui/primitives/Dialog';
+import { Tooltip } from '@ui/primitives/Tooltip';
 import { useJobStore } from '../stores/jobStore';
 
 // The app roots mount the shared presentation; unit tests that mock
@@ -12,6 +11,7 @@ export function installStudioSharedPresentation(tr: Translate) {
     tr,
     useJobStore: (selector) => useJobStore(selector),
     readLoadContext,
-    primitives: { Dialog, Switch, Tooltip },
+    Dialog,
+    Tooltip,
   });
 }

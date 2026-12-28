@@ -1,5 +1,5 @@
 import { useRuntime } from '../../app/RuntimeProvider';
-import { SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
+import { SectionLabel, SettingRow, TMPanel } from '@ui/primitives/display';
 import { useSettings } from '../settings/SettingsProvider';
 import { PrefixCacheControls } from './PrefixCacheControls';
 

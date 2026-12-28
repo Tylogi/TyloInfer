@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/shared/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
+  <img src="app/ui/assets/tylogi-ai-lab-mark.svg" width="72" alt="Tylogi AI Lab">
 </p>
 
 <h1 align="center">TyloInfer</h1>
@@ -88,7 +88,7 @@ make package studio
 # 打包独立的 Electron Agent
 make package agent
 
-pnpm --dir app test
+pnpm test
 make test engine
 ```
 

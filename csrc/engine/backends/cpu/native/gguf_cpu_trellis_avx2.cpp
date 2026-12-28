@@ -3,8 +3,8 @@
 // Incorporated ggml code: Copyright (c) 2023-2026 The ggml authors.
 // MIT: LICENSES/Strata-MIT.txt and LICENSES/llama.cpp-MIT.txt.
 #include "gguf_cpu_simd.h"
-#include "components/ggml/src/ggml-quants.h"
-#include "components/agention-gyro/gyro_internal.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/gyro/format.h"
 #include <immintrin.h>
 #include <array>
 #include <cstring>
@@ -19,7 +19,7 @@ struct TqAct {
 const int16_t* tq_state_table() {
     static const auto table = [] {
         static const uint16_t codebook[] = {
-#include "components/agention-gyro/codebook_f16.inc"
+#include "engine/tensor/encoding/gyro/codebook_f16.inc"
         };
         std::array<int16_t, 32768 * 4> result{};
         for (uint32_t s = 0; s < 32768; ++s)

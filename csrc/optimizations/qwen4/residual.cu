@@ -1,7 +1,7 @@
 #include "dependent.cuh"
 #include "plugins/cuda/qwen4/residual.h"
 #include "engine/weights/encoding/gguf_quant.h"
-#include "ggml-cuda/common.cuh"
+#include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/dot/dot.cuh"
 #include "engine/backends/cuda/kernels/warp_sums.cuh"

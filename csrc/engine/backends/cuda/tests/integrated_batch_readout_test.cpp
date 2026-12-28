@@ -1,7 +1,7 @@
 // Local graph-shell contract: synthetic identity embeddings/head, no transformer
 // blocks or checkpoint/model loader. Exercises the actual production batch owner.
 #include "execution_fixture.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/models/qwen35/batch.h"
 #include "paged_quantized_attention_rows_cases.h"
 #include "engine/models/qwen4/components.h"
@@ -13,7 +13,7 @@
 #include "engine/ops/residual.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/context.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 #include <iostream>
 #include <cmath>
 #include <cstring>
@@ -349,7 +349,7 @@ template <class Model, class State, class Graph, class Predictor> void contract(
     }
     for (size_t i = 0; i < retained.size(); ++i)
         require(ops::read_integers(retained[i]) == retained_ids[i], "old retained packet mutated");
-    std::cout << nlohmann::json{{"suite", "production_batch_graph_shell"},
+    std::cout << tyloi::Metadata{{"suite", "production_batch_graph_shell"},
                                 {"model", name},
                                 {"checks", checks},
                                 {"rebuilds", rebuilds},

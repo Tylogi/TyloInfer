@@ -1,8 +1,8 @@
-import { DownloadQueueView } from '@shared/features/models/DownloadQueueView';
+import { DownloadQueueView } from '@ui/features/models/DownloadQueueView';
 import { useState } from 'react';
-import type { JobResource } from '@shared/types/api';
-import { jobsApi } from '../../shared/api/resources/jobs';
-import { errorMessage } from '@shared/formatters';
+import type { JobResource } from '@contracts/api';
+import { jobsApi } from '../../api/resources/jobs';
+import { errorMessage } from '@contracts/format/numbers';
 import { useJobStore } from '../../stores/jobStore';
 import { toast } from '../../stores/toastStore';
 import { useSettings } from '../settings/SettingsProvider';
@@ -14,7 +14,7 @@ export {
   isActiveDownload,
   downloadProgress,
   downloadEtaSeconds,
-} from '@shared/features/models/DownloadQueueView';
+} from '@ui/features/models/DownloadQueueView';
 interface DownloadQueueProps {
   jobs: JobResource[];
   onJobCreated: (job: JobResource, origin: DownloadOrigin) => void;

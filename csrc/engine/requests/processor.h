@@ -1,7 +1,7 @@
 #pragma once
 
+#include "capabilities.h"
 #include "request.h"
-#include "tokenizer.h"
 
 #include <cstdint>
 #include <memory>
@@ -20,6 +20,8 @@ struct DecisionSpec;
 }
 
 namespace tyloi::engine {
+
+class MfqTokenizer;
 
 // Engine-owned input preparation: template application, tokenization, and constraints.
 class TextProcessor {
@@ -46,10 +48,12 @@ class TextProcessor {
 
     void prepare_duplex_session(const std::string& system_prompt, MfqDuplexSessionParams& parameters) const;
     void prepare_duplex_step(const std::string& text, MfqDuplexStepInput& step) const;
+    std::string decode_token(std::int64_t token, bool special = false) const;
     std::string decode_tokens(const std::vector<std::int64_t>& tokens,
                               const std::unordered_set<std::int64_t>& excluded = {}) const;
 
   private:
+    void configure_decision(const models::DecisionSpec& decision);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

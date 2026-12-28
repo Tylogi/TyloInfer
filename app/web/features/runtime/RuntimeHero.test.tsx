@@ -1,11 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { RuntimeStatus } from '@shared/types/contracts/runtime';
-import type { JobResource } from '@shared/types/api';
+import type { RuntimeStatus } from '@contracts/api/runtime';
+import type { JobResource } from '@contracts/api';
 import { useJobStore } from '../../stores/jobStore';
 import { RuntimeHero } from './RuntimeHero';
-import { getApiBaseUrl, setApiBaseUrl } from '../../shared/api/client';
+import { getApiBaseUrl, setApiBaseUrl } from '../../api/client';
 
 const state = vi.hoisted(() => ({
   runtime: null as RuntimeStatus | null,

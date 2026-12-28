@@ -1,11 +1,11 @@
 import { useCallback, useMemo } from 'react';
-import { mediaInputError } from '@shared/inference/media/capabilities';
+import { mediaInputError } from '@contracts/rules/capabilities';
 import { useRuntime } from '../../../app/RuntimeProvider';
 import { useSettings } from '../../settings/SettingsProvider';
 import { modeTemplateSettings, type GenerationSettings } from '../../settings/configuration';
 import { DOCUMENT_ACCEPT } from '../attachments';
-import { runtimeModelNames } from '@shared/features/runtime/modelSelection';
-import type { Message, SessionMode, SamplingParams } from '@shared/types/api';
+import { runtimeModelNames } from '@ui/features/runtime/modelSelection';
+import type { Message, SessionMode, SamplingParams } from '@contracts/api';
 import type { PendingAttachment } from '../attachments';
 import { useJobStore } from '../../../stores/jobStore';
 
@@ -147,6 +147,7 @@ export function useChatInference(mode: SessionMode) {
     }),
     [
       runtimeContext,
+      capabilities,
       effectiveSettings,
       sampling,
       thinkingSupported,

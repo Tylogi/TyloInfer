@@ -1,6 +1,6 @@
 #pragma once
 
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/tensor/backend.h"

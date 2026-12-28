@@ -1,7 +1,10 @@
-#include "tokenizer.h"
+#include "tokenizer_identity.h"
+
+#include "mfq_text.h"
 
 #include "ggml.h"
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -152,4 +155,35 @@ MfqTokenizerProbe probe_mfq_tokenizer(const std::vector<uint8_t>& tokenizer_gguf
 MfqTokenizerProbe probe_mfq_tokenizer(const std::string& tokenizer_model, const std::string& text, bool add_special,
                                       bool parse_special) {
     return probe(std::make_unique<tyloi::engine::MfqTokenizer>(tokenizer_model), text, add_special, parse_special);
+}
+
+std::string tyloi::engine::tokenizer_identity_bytes(const MfqTokenizer& tokenizer) {
+    const auto* vocabulary = mfq_text_get_vocab(tokenizer.context());
+    return tyloi::tokenizer_identity_bytes(tokenizer.vocab_size(), [&](std::int64_t id) {
+        const auto* text = mfq_text_vocab_get_text(vocabulary, static_cast<mfq_text_token>(id));
+        if (text == nullptr)
+            throw std::runtime_error("tokenizer has no token text");
+        return std::string(text);
+    });
+}
+
+void tyloi::validate_tokenizer_identity(std::string_view format, std::string_view reference,
+                                        std::string_view candidate) {
+    if (format.empty() || reference.empty()) {
+        throw std::runtime_error("logits manifest lacks tokenizer identity; regenerate the reference");
+    }
+    if (format != tokenizer_identity_format) {
+        throw std::runtime_error("unsupported logits tokenizer identity format");
+    }
+    const auto is_digest = [](std::string_view value) {
+        return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char c) {
+                   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+               });
+    };
+    if (!is_digest(reference) || !is_digest(candidate)) {
+        throw std::runtime_error("invalid logits tokenizer identity SHA-256");
+    }
+    if (reference != candidate) {
+        throw std::runtime_error("KLD reference/model tokenizer mapping mismatch");
+    }
 }

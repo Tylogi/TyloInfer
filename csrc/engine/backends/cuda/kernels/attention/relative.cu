@@ -2,7 +2,7 @@
 #include "window.cuh"
 #include "../reduce.cuh"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <climits>

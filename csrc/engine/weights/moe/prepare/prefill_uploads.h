@@ -8,7 +8,7 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cpu/native/host_copy.h"
 #include "engine/weights/prefetch.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <array>

@@ -1,5 +1,5 @@
 #include "engine/weights/encoding/mx/affine.h"
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cstring>
@@ -38,7 +38,7 @@ std::vector<std::byte> MlxAffineLayout::prefix() const {
     auto checked = *this;
     checked.validate();
     const auto payload =
-        nlohmann::json{{"shape", shape}, {"bits", bits}, {"group_size", group_size}, {"scale_dtype", scale_dtype}}
+        tyloi::Metadata{{"shape", shape}, {"bits", bits}, {"group_size", group_size}, {"scale_dtype", scale_dtype}}
             .dump();
     if (payload.size() > 4088)
         throw std::invalid_argument("MLX affine metadata is too large");
@@ -64,7 +64,7 @@ MlxAffineLayout MlxAffineLayout::parse(const std::byte* bytes, std::size_t size)
     if (size < count)
         throw std::invalid_argument("truncated MLX affine metadata");
     const auto config =
-        nlohmann::json::parse(reinterpret_cast<const char*>(bytes + 8), reinterpret_cast<const char*>(bytes + count));
+        tyloi::Metadata::parse({reinterpret_cast<const char*>(bytes + 8), count - 8});
     MlxAffineLayout result;
     result.shape = config.at("shape").get<std::vector<std::int64_t>>();
     result.bits = config.at("bits").get<int>();

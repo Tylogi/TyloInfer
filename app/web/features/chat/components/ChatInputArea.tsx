@@ -1,7 +1,7 @@
 import { ArrowDownIcon } from '@phosphor-icons/react';
 import { useSettings } from '../../settings/SettingsProvider';
 import { useJobStore } from '../../../stores/jobStore';
-import { formatNumber, errorMessage } from '@shared/formatters';
+import { formatNumber, errorMessage } from '@contracts/format/numbers';
 import { ChatComposer } from './ChatComposer';
 import { ChatToolbar } from './ChatToolbar';
 import type { ChatPageProps } from '../hooks/useChatPageState';

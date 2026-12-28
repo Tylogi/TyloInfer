@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/io/read_span.h"
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 
 #include <cstdint>
 #include <memory>

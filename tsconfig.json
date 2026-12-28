@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "strict": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ESNext.Array", "ESNext.Disposable", "ES2024", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@contracts/*": ["./app/contracts/*"],
+      "@ui/*": ["./app/ui/*"]
+    },
+    "types": ["node", "vite/client", "@testing-library/jest-dom"],
+    "rootDir": ".",
+    "outDir": "dist",
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "noUncheckedIndexedAccess": true
+  },
+  "include": ["*.ts", "*.mts", "*.cts", "app", "lint", "packaging", "scripts"],
+  "exclude": ["**/dist", "**/node_modules", "**/build", "app/plugins/lib", "app/web/artifacts"]
+}

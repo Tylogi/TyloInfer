@@ -1,5 +1,5 @@
 #include "gguf_prefill_fusion_cases.h"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph/row_stage.h"
 #include "engine/backends/cuda/native/stream.h"

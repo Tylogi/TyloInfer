@@ -1,12 +1,12 @@
 // Contiguous-group MMQ adapted from Strata src/prefill/moe_mmq.cu (MIT,
-// ../../../third_party/strata.LICENSE). The kernels/quantizer are llama.cpp's
+// LICENSES/Strata-MIT.txt). The kernels/quantizer are llama.cpp's
 // matching vendored sources. Scratch uses the runtime's budgeted allocator.
 #include "mmq.h"
 #include "engine/backends/cuda/native/env.h"
 #include "tab.h"
 #include "common.cuh"
-#include "components/ggml/src/ggml-cuda/mmq.cuh"
-#include "components/ggml/src/ggml-cuda/quantize.cuh"
+#include "engine/backends/cuda/kernels/ggml/mmq.cuh"
+#include "engine/backends/cuda/kernels/ggml/quantize.cuh"
 #include "engine/backends/cuda/native/context.h"
 #include <algorithm>
 #include <atomic>

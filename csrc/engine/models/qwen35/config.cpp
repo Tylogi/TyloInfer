@@ -1,6 +1,6 @@
 #include "config.h"
 
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,7 @@
 namespace tyloi::models::qwen35 {
 
 Config Config::from_json(std::string_view payload, const ModelGraph& graph) {
-    const auto document = nlohmann::json::parse(payload.begin(), payload.end(), nullptr, false);
+    const auto document = tyloi::Metadata::try_parse(payload);
     if (!document.is_object()) {
         throw std::runtime_error("Qwen model config must be an object");
     }
@@ -86,7 +86,7 @@ Config Config::from_json(std::string_view payload, const ModelGraph& graph) {
         config.loop.emplace(LoopConfig{plan, start, stop, iterations, scale, mhc.at("fixed_identity").get<bool>()});
     }
 
-    const nlohmann::json empty = nlohmann::json::object();
+    const tyloi::Metadata empty = tyloi::Metadata::object();
     const auto& rope_parameters = text.contains("rope_parameters") ? text.at("rope_parameters") : empty;
     if (!rope_parameters.is_object()) {
         throw std::runtime_error("Qwen rope_parameters must be an object");
@@ -97,9 +97,9 @@ Config Config::from_json(std::string_view payload, const ModelGraph& graph) {
     }
 
     const auto& yarn_rope =
-        !full_rope.empty()
+        !full_rope.fields().empty()
             ? full_rope
-            : (!rope_parameters.empty() ? rope_parameters
+            : (!rope_parameters.fields().empty() ? rope_parameters
                                         : (text.contains("rope_scaling") ? text.at("rope_scaling") : empty));
     if (!yarn_rope.is_object())
         throw std::runtime_error("Qwen rope scaling must be an object");

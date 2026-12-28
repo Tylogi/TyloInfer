@@ -1,14 +1,14 @@
-import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { errorMessage } from '@shared/formatters';
-import { DownloadDirectoryView } from '@shared/features/models/DownloadDirectoryView';
+import { type FormEvent, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { errorMessage } from '@contracts/format/numbers';
+import { DownloadDirectoryView } from '@ui/features/models/DownloadDirectoryView';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
-import { modelsApi, type DownloadDirectoryStatus } from '../../shared/api/resources/models';
-import type { ModelDirectoryList } from '@shared/types/api';
+import { modelsApi, type DownloadDirectoryStatus } from '../../api/resources/models';
+import type { ModelDirectoryList } from '@contracts/api';
 import { toast } from '../../stores/toastStore';
 import { useSettings } from '../settings/SettingsProvider';
-import { ModelDirectoryDialog } from '@shared/features/models/ModelDirectoryDialog';
-import { serverCapabilities } from '../../app/serverCapabilities';
+import { ModelDirectoryDialog } from '@ui/features/models/ModelDirectoryDialog';
+import { serverCapabilities } from '@contracts/api/capabilities';
 
 /** Browse the server's download folder and expose cache reclamation only when supported. */
 interface DownloadDirectoryControlProps {
@@ -16,8 +16,12 @@ interface DownloadDirectoryControlProps {
 }
 
 export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirectoryControlProps) {
-  const { tr } = useSettings();
   const { connectionRevision } = useRuntime();
+  return <DirectorySettings key={connectionRevision} onDirectoryChange={onDirectoryChange} />;
+}
+function DirectorySettings({ onDirectoryChange }: DownloadDirectoryControlProps) {
+  const { tr } = useSettings();
+  const reportFailure = useEffectEvent((cause: unknown) => toast.error(errorMessage(cause, tr)));
   const capabilities = serverCapabilities();
   const connectionScope = useConnectionScope();
   const [directory, setDirectory] = useState<string | null>(null);
@@ -35,15 +39,7 @@ export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirector
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    setDirectory(null);
-    setStorage(null);
     onDirectoryChange(undefined);
-    setOpen(false);
-    setBrowser(null);
-    setLoading(false);
-    setSaving(false);
-    setSavingReclaim(false);
-    setError('');
     async function refresh(initial = false) {
       const revision = ++statusRequest.current;
       try {
@@ -55,7 +51,7 @@ export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirector
         }
       } catch (cause) {
         if (!disposed && revision === statusRequest.current) {
-          if (initial) toast.error(errorMessage(cause, tr));
+          if (initial) reportFailure(cause);
         }
       } finally {
         if (!disposed) timer = setTimeout(() => void refresh(), 5000);
@@ -68,7 +64,7 @@ export function DownloadDirectoryControl({ onDirectoryChange }: DownloadDirector
       request.current += 1;
       statusRequest.current += 1;
     };
-  }, [connectionRevision, onDirectoryChange]);
+  }, [onDirectoryChange]);
 
   async function browse(id?: string | null, location?: string | null) {
     const current = connectionScope();

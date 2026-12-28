@@ -1,4 +1,5 @@
 #include "engine/backends/cuda/ops/attention/attention.h"
+#include "engine/tensor/indexing.h"
 
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include "engine/backends/cuda/ops/attention/kv/paged.h"
@@ -9,7 +10,7 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/config.h"
 #include "engine/generation/prefill/budget.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <cmath>

@@ -101,14 +101,16 @@ const customMarked = new Marked({
 
 function useStreamingText(text: string, live: boolean): string {
   const [displayed, setDisplayed] = useState(text);
+  if (!live && displayed !== text) setDisplayed(text);
   const latest = useRef(text);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  latest.current = text;
+  useEffect(() => {
+    latest.current = text;
+  }, [text]);
   useEffect(() => {
     if (!live) {
       if (timer.current !== null) clearTimeout(timer.current);
       timer.current = null;
-      setDisplayed(text);
     } else if (timer.current === null && text !== displayed) {
       timer.current = setTimeout(() => {
         timer.current = null;

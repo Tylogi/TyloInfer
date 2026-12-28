@@ -15,7 +15,7 @@
 #include "engine/tensor/encoding/encoded.h"
 #include "engine/weights/fields.h"
 #include "engine/weights/memory.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <cuda_runtime_api.h>
 

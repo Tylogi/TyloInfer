@@ -1,5 +1,6 @@
 ﻿#include "engine.h"
 #include "engine/backends/cuda/executor/executor.h"
+#include "engine/weights/source/metadata.h"
 #include "engine/io/path.h"
 #include <iostream>
 #include <stdexcept>
@@ -45,11 +46,10 @@ int main(int argc, char** argv) {
         std::string line;
         while (std::getline(std::cin, line)) {
             try {
-                const auto request = nlohmann::json::parse(line);
-                std::cout << engine.evaluate(request).dump() << std::endl;
+                std::cout << engine.evaluate(tyloi::models::lfm3::d1::Request::parse(line)).dump() << std::endl;
                 engine.release();
             } catch (const std::exception& error) {
-                std::cout << nlohmann::json({{"error", error.what()}}).dump() << std::endl;
+                std::cout << tyloi::Metadata{{"error", error.what()}}.dump() << std::endl;
             }
         }
         return 0;

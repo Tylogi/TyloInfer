@@ -1,7 +1,7 @@
 import { ArrowLeftIcon, HouseIcon } from '@phosphor-icons/react';
 import { useNavigate } from 'react-router';
 import { useSettings } from '../features/settings/SettingsProvider';
-import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
+import tyloInferMark from '@ui/assets/tylogi-ai-lab-mark.svg';
 
 export function NotFoundPage() {
   const navigate = useNavigate();
@@ -28,8 +28,16 @@ export function NotFoundPage() {
           <button
             className="failure-page-secondary"
             onClick={() => {
-              if (window.history.state?.idx > 0) navigate(-1);
-              else navigate('/');
+              const state: unknown = window.history.state;
+              const index =
+                state &&
+                typeof state === 'object' &&
+                'idx' in state &&
+                typeof state.idx === 'number'
+                  ? state.idx
+                  : 0;
+              if (index > 0) void navigate(-1);
+              else void navigate('/');
             }}
             type="button"
           >

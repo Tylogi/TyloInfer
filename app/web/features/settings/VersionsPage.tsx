@@ -1,4 +1,4 @@
-import { ScreenHeader } from '@shared/ui/display';
+import { ScreenHeader } from '@ui/primitives/display';
 import { UpdateManager, useStudioUpdateContext } from './UpdateManager';
 import { useSettings } from './SettingsProvider';
 

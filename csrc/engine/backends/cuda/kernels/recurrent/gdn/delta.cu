@@ -13,7 +13,7 @@
 #include "input.cuh"
 #include "raw.h"
 #define GGML_COMMON_DECL_CUDA
-#include "components/ggml/src/ggml-common.h"
+#include "engine/tensor/encoding/ggml/src/ggml-common.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quantize.cuh"
 #include <cuda/atomic>
 #include <atomic>

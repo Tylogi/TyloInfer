@@ -1,6 +1,6 @@
 #include "gguf_cpu_arithmetic_cases.h"
 #include "engine/backends/cpu/native/gguf_cpu_activation.h"
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

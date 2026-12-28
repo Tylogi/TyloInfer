@@ -3,7 +3,7 @@
 #include "mlx_resource_telemetry.h"
 #include "mlx_deepseek_v41_engram.h"
 #include "gguf.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <array>
@@ -110,7 +110,7 @@ std::string tq_payload(int seed, bool columns) {
     return result;
 }
 
-void write_tq_shards(const std::filesystem::path& path, const nlohmann::json& manifest, bool wrong_dtype = false,
+void write_tq_shards(const std::filesystem::path& path, const tyloi::Metadata& manifest, bool wrong_dtype = false,
                      bool physical_alias = false) {
     const std::array<std::string, 2> payloads{tq_payload(1, false), tq_payload(2, true)};
     std::string bytes{"MFQ1", 4};
@@ -138,8 +138,8 @@ void test_tq_shards(const std::filesystem::path& root) {
     using namespace mlx::core;
     using namespace tyloi::metal;
     std::filesystem::create_directories(root);
-    const nlohmann::json manifest = {
-        {"table.weight", {"table.weight.tq_row_shard.00000", "table.weight.tq_row_shard.00001"}}};
+    const tyloi::Metadata manifest = tyloi::Metadata{{
+        "table.weight", tyloi::Metadata::Array{"table.weight.tq_row_shard.00000", "table.weight.tq_row_shard.00001"}}};
     const auto path = root / "rows.mfq";
     write_tq_shards(path, manifest);
     const MfqContainer model(path);
@@ -191,12 +191,13 @@ void test_tq_shards(const std::filesystem::path& root) {
         }
         require(rejected, "TQ logical row bounds are not enforced");
     }
-    const std::vector<nlohmann::json> invalid_manifests{
-        nlohmann::json::array(),
-        {{"table.weight", nlohmann::json::array()}},
-        {{"table.weight", {"table.weight.tq_row_shard.00000", "table.weight.tq_row_shard.00000"}}},
-        {{"table.weight", {"missing"}}},
-        {{"table.weight", {1}}}};
+    const std::vector<tyloi::Metadata> invalid_manifests{
+        tyloi::Metadata(tyloi::Metadata::Array{}),
+        tyloi::Metadata{{"table.weight", tyloi::Metadata::Array{}}},
+        tyloi::Metadata{{"table.weight", tyloi::Metadata::Array{"table.weight.tq_row_shard.00000",
+                                                                 "table.weight.tq_row_shard.00000"}}},
+        tyloi::Metadata{{"table.weight", tyloi::Metadata::Array{"missing"}}},
+        tyloi::Metadata{{"table.weight", tyloi::Metadata::Array{1}}}};
     for (std::size_t index = 0; index < invalid_manifests.size() + 3; ++index) {
         const auto invalid_path = root / ("invalid-" + std::to_string(index) + ".mfq");
         write_tq_shards(invalid_path, index < invalid_manifests.size() ? invalid_manifests[index] : manifest,
@@ -364,13 +365,14 @@ void test_interleaved_mxfp8_rows(const std::filesystem::path& root) {
         auto* tensors = ggml_init({1 << 20, nullptr, false});
         auto* file = gguf_init_empty();
         gguf_set_val_str(file, "general.architecture", "deepseek41");
-        const nlohmann::json config{{"model_type", "deepseek_v41"},
-                                    {"text_config",
-                                     {{"model_type", "deepseek_v41_text"},
-                                      {"hidden_size", 256},
-                                      {"vocab_size", 3},
-                                      {"num_hidden_layers", 2},
-                                      {"engram_layer_ids", nlohmann::json::array()}}}};
+        const tyloi::Metadata config{
+            {"model_type", "deepseek_v41"},
+            {"text_config", tyloi::Metadata{{"model_type", "deepseek_v41_text"},
+                                            {"hidden_size", 256},
+                                            {"vocab_size", 3},
+                                            {"num_hidden_layers", 2},
+                                            {"engram_layer_ids", tyloi::Metadata::Array{}}}},
+        };
         gguf_set_val_str(file, "deepseek41.config", config.dump().c_str());
         gguf_set_val_str(file, "deepseek41.engram.encoding", "e4m3_e8m0_32_row264");
         auto* tensor = ggml_new_tensor_2d(tensors, GGML_TYPE_I8, 264, rows);

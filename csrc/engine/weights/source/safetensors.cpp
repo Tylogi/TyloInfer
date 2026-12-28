@@ -1,8 +1,8 @@
 #include "engine/weights/source/safetensors.h"
 
+#include "engine/weights/source/metadata.h"
 #include "engine/io/path.h"
 #include "engine/weights/source/json.h"
-#include "nlohmann/json.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,8 +22,6 @@
 namespace tyloi {
 namespace {
 
-using json = nlohmann::json;
-
 constexpr std::uint64_t kMaxSafetensorsHeaderBytes = 100'000'000;
 
 std::uint64_t little_u64(const std::array<unsigned char, 8>& bytes) {
@@ -41,14 +39,16 @@ std::uint64_t checked_add(std::uint64_t left, std::uint64_t right) {
     return left + right;
 }
 
-std::vector<std::int64_t> parse_shape(const json& value, const std::string& name) {
+std::vector<std::int64_t> parse_shape(const Metadata& value, const std::string& name) {
     if (!value.is_array()) {
         throw std::runtime_error("Safetensors shape is not an array: " + name);
     }
     std::vector<std::int64_t> result;
-    result.reserve(value.size());
-    for (const auto& dimension : value) {
-        if (!dimension.is_number_integer()) {
+    result.reserve(value.elements().size());
+    for (const auto& dimension : value.elements()) {
+        if (!dimension.is_number_integer() ||
+            (dimension.is_number_unsigned() &&
+             dimension.get<std::uint64_t>() > std::uint64_t(std::numeric_limits<std::int64_t>::max()))) {
             throw std::runtime_error("Safetensors shape has a non-integer dimension: " + name);
         }
         const auto size = dimension.get<std::int64_t>();
@@ -194,12 +194,12 @@ Safetensors::Safetensors(std::filesystem::path requested_root, std::string sourc
     std::vector<std::string> shard_names;
     if (std::filesystem::is_regular_file(index_path)) {
         const auto index = source::parse_json(source::read_text(index_path), index_path);
-        const auto weight_map = index.find("weight_map");
-        if (weight_map == index.end() || !weight_map->is_object() || weight_map->empty()) {
+        const auto* weight_map = index.find("weight_map");
+        if (weight_map == nullptr || !weight_map->is_object() || weight_map->fields().empty()) {
             throw std::runtime_error("Safetensors index requires a non-empty object weight_map: " +
                                      index_path.string());
         }
-        for (const auto& [name, shard] : weight_map->items()) {
+        for (const auto& [name, shard] : weight_map->fields()) {
             if (!source_prefix.empty() && name.rfind(source_prefix, 0) != 0) {
                 continue;
             }
@@ -259,7 +259,7 @@ Safetensors::Safetensors(std::filesystem::path requested_root, std::string sourc
         if (indexed != names_by_shard.end()) {
             names = indexed->second;
         } else {
-            for (const auto& [name, unused] : metadata.items()) {
+            for (const auto& [name, unused] : metadata.fields()) {
                 static_cast<void>(unused);
                 if (name != "__metadata__")
                     names.push_back(name);
@@ -269,20 +269,20 @@ Safetensors::Safetensors(std::filesystem::path requested_root, std::string sourc
             if (!source_prefix.empty() && name.rfind(source_prefix, 0) != 0) {
                 continue;
             }
-            const auto found = metadata.find(name);
-            if (found == metadata.end() || !found->is_object()) {
+            const auto* found = metadata.find(name);
+            if (found == nullptr || !found->is_object()) {
                 throw std::runtime_error("Safetensors index references a missing tensor: " + name);
             }
             const auto dtype = found->find("dtype");
             const auto shape = found->find("shape");
             const auto offsets = found->find("data_offsets");
-            if (dtype == found->end() || !dtype->is_string() || shape == found->end() || offsets == found->end() ||
-                !offsets->is_array() || offsets->size() != 2 || !(*offsets)[0].is_number_unsigned() ||
-                !(*offsets)[1].is_number_unsigned()) {
+            if (dtype == nullptr || !dtype->is_string() || shape == nullptr || offsets == nullptr ||
+                !offsets->is_array() || offsets->elements().size() != 2 || !offsets->at(0).is_number_unsigned() ||
+                !offsets->at(1).is_number_unsigned()) {
                 throw std::runtime_error("invalid Safetensors tensor metadata: " + name);
             }
-            const auto begin = (*offsets)[0].get<std::uint64_t>();
-            const auto end = (*offsets)[1].get<std::uint64_t>();
+            const auto begin = offsets->at(0).get<std::uint64_t>();
+            const auto end = offsets->at(1).get<std::uint64_t>();
             if (end < begin || checked_add(payload_base, end) > size) {
                 throw std::runtime_error("Safetensors tensor range is outside its shard: " + name);
             }

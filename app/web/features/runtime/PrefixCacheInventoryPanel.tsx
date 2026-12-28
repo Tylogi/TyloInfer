@@ -1,27 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffectEvent, useEffect, useRef, useState } from 'react';
 import {
   runtimeApi,
   type PrefixCacheInventory,
   type PrefixCacheText,
   type PrefixCacheFilters,
-} from '../../shared/api/resources/runtime';
-import { PrefixCacheInventoryView } from '@shared/features/runtime/PrefixCacheInventoryView';
+} from '../../api/resources/runtime';
+import {
+  PrefixCacheInventoryView,
+  defaultCacheFilters as defaultFilters,
+} from '@ui/features/runtime/PrefixCacheInventoryView';
 import { useRuntime } from '../../app/RuntimeProvider';
-import { hasSeparateVram } from '@shared/features/runtime/memoryArchitecture';
+import { hasSeparateVram } from '@ui/features/runtime/memoryArchitecture';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useSettings } from '../settings/SettingsProvider';
 
-import { errorMessage, formatBytes, formatNumber } from '@shared/formatters';
-import { studioConfirm } from '../../studio';
+import { errorMessage, formatBytes, formatNumber } from '@contracts/format/numbers';
+import { studioConfirm } from '../../platform/studio';
 import { toast } from '../../stores/toastStore';
-
-const defaultFilters: PrefixCacheFilters = {
-  query: '',
-  search_in: 'all',
-  text_filter: 'all',
-  chain_filter: 'all',
-  sort: 'recent',
-};
 
 export function PrefixCacheInventoryPanel() {
   const { connectionRevision } = useRuntime();
@@ -46,22 +41,20 @@ function CacheInventory() {
   const clearing = useRef(false);
   const sequence = useRef(0);
   const inventorySequence = useRef(0);
-  const refresh = useCallback(
-    async (signal?: AbortSignal) => {
-      const current = connectionScope();
-      const version = ++inventorySequence.current;
-      try {
-        const value = await runtimeApi.prefixCacheEntries(undefined, 0, signal);
-        if (signal?.aborted || !current() || version !== inventorySequence.current) return;
-        setInventory(value);
-        setError('');
-      } catch (cause) {
-        if (!signal?.aborted && current() && version === inventorySequence.current)
-          setError(errorMessage(cause, tr));
-      }
-    },
-    [connectionScope],
-  );
+  async function refresh(signal?: AbortSignal) {
+    const current = connectionScope();
+    const version = ++inventorySequence.current;
+    try {
+      const value = await runtimeApi.prefixCacheEntries(undefined, 0, signal);
+      if (signal?.aborted || !current() || version !== inventorySequence.current) return;
+      setInventory(value);
+      setError('');
+    } catch (cause) {
+      if (!signal?.aborted && current() && version === inventorySequence.current)
+        setError(errorMessage(cause, tr));
+    }
+  }
+  const pollInventory = useEffectEvent(refresh);
   useEffect(() => {
     const controller = new AbortController();
     let pending = false;
@@ -69,7 +62,7 @@ function CacheInventory() {
       if (pending || document.hidden) return;
       pending = true;
       try {
-        await refresh(controller.signal);
+        await pollInventory(controller.signal);
       } finally {
         pending = false;
       }
@@ -86,7 +79,7 @@ function CacheInventory() {
       document.removeEventListener('visibilitychange', poll);
       sequence.current += 1;
     };
-  }, [refresh]);
+  }, []);
   async function inspect(
     namespace: string,
     offset = 0,

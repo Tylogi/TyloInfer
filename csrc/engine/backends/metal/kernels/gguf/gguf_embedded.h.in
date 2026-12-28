@@ -1,5 +1,6 @@
 #pragma once
 static constexpr const char* kGgufDecode = R"GGUFMETAL(
+#include <metal_stdlib>
 #define GGML_COMMON_DECL_METAL
 #define GGML_COMMON_IMPL_METAL
 @TYLOINFER_GGUF_COMMON_SOURCE@

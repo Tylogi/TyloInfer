@@ -1,19 +1,27 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
-import { errorMessage } from '@shared/formatters';
-import { modelsApi } from '../../shared/api/resources/models';
-import type { ModelCacheProfile } from '@shared/types/api';
+import { errorMessage } from '@contracts/format/numbers';
+import { modelsApi } from '../../api/resources/models';
+import type { ModelCacheProfile } from '@contracts/api';
 import { useSettings } from '../settings/SettingsProvider';
 
 export function useModelCacheProfiles(models: string[], enabled = true) {
   const { ready, connectionRevision } = useRuntime();
   const { tr } = useSettings();
+  const unavailable = useEffectEvent(() =>
+    tr('模型缓存结构信息不可用', 'Model cache metadata is unavailable'),
+  );
   const names = JSON.stringify([...new Set(models)].sort());
   const [cacheProfiles, setCacheProfiles] = useState<Record<string, ModelCacheProfile | null>>({});
   const [cacheErrors, setCacheErrors] = useState<Record<string, string>>({});
-  useEffect(() => {
+  const key = ready && enabled ? `${connectionRevision}:${names}` : '';
+  const [source, setSource] = useState(key);
+  if (source !== key) {
+    setSource(key);
     setCacheProfiles({});
     setCacheErrors({});
+  }
+  useEffect(() => {
     if (!ready || !enabled || names === '[]') return;
     const controller = new AbortController();
     void modelsApi
@@ -24,10 +32,7 @@ export function useModelCacheProfiles(models: string[], enabled = true) {
           (JSON.parse(names) as string[]).map(async (name) => {
             try {
               const artifact = artifacts.find((candidate) => candidate.name === name);
-              if (!artifact)
-                throw new Error(
-                  tr('模型缓存结构信息不可用', 'Model cache metadata is unavailable'),
-                );
+              if (!artifact) throw new Error(unavailable());
               const profile = await modelsApi.modelCacheProfile(artifact.id, controller.signal);
               if (!controller.signal.aborted)
                 setCacheProfiles((current) => ({ ...current, [name]: profile }));

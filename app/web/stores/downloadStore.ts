@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Download } from '@shared/types/contracts/downloads';
+import type { Download } from '@contracts/api/downloads';
 
 export interface DownloadState {
   downloads: Download[];

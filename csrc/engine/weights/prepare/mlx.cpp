@@ -5,13 +5,13 @@
 
 namespace tyloi {
 
-MlxAffineBinding mlx_affine_binding(const tyloi::Safetensors& source, const nlohmann::json& quantization,
+MlxAffineBinding mlx_affine_binding(const tyloi::Safetensors& source, const Metadata& quantization,
                                     const tyloi::TensorMetadata& values) {
     if (!quantization.is_object() || values.dtype != "U32" || !values.shape || values.shape->empty() ||
         values.name.size() < 7 || values.name.substr(values.name.size() - 7) != ".weight")
         throw std::invalid_argument("MLX affine weight has no valid quantization configuration: " + values.name);
     const auto module = values.name.substr(0, values.name.size() - 7);
-    const auto config = quantization.contains(module) ? quantization.at(module) : quantization;
+    const auto& config = quantization.contains(module) ? quantization.at(module) : quantization;
     if (!config.is_object() || config.value("mode", std::string("affine")) != "affine")
         throw std::invalid_argument("unsupported MLX quantization mode: " + module);
     MlxAffineBinding binding;

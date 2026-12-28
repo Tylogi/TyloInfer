@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "engine/io/path.h"
+#include "engine/weights/source/metadata.h"
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -33,14 +34,13 @@ int main(int argc, char** argv) {
             weights = assets;
         mfq::models::lfm3::d1::Input input(assets, weights);
         mfq::models::lfm3::d1::Engine engine(input, fused, stream);
-        std::cout << engine.ready().dump() << std::endl;
+        std::cout << engine.ready() << std::endl;
         std::string line;
         while (std::getline(std::cin, line)) {
             try {
-                const auto request = nlohmann::json::parse(line);
-                std::cout << engine.evaluate(request).dump() << std::endl;
+                std::cout << engine.evaluate(line) << std::endl;
             } catch (const std::exception& error) {
-                std::cout << nlohmann::json({{"error", error.what()}}).dump() << std::endl;
+                std::cout << tyloi::Metadata{{"error", error.what()}}.dump() << std::endl;
             }
         }
         return 0;

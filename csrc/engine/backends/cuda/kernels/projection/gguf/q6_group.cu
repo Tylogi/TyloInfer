@@ -1,6 +1,6 @@
 #include "q6_group.h"
 #include "engine/weights/encoding/gguf_quant.h"
-#include "ggml-cuda/common.cuh"
+#include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "decode.cuh"
 #include "dot/dot.cuh"
 #include "quantize.cuh"

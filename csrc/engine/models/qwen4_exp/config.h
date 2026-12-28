@@ -4,16 +4,8 @@
 
 namespace tyloi::models::qwen4_exp {
 
-struct Config : common::Qwen4Config<Config> {
+struct Config : common::Qwen4Config {
     static Config from_json(std::string_view payload);
-
-    static bool validate_family(const std::string& outer_type, const nlohmann::json& text) {
-        constexpr bool dense = false;
-        if ((outer_type != "qwen4_exp" && outer_type != "qwen4_exp_text") ||
-            text.value("model_type", outer_type) != "qwen4_exp_text")
-            throw std::runtime_error("expected a Flash-Next text config");
-        return dense;
-    }
 };
 
 } // namespace tyloi::models::qwen4_exp

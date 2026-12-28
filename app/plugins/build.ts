@@ -6,15 +6,16 @@ import { isBuiltin } from 'node:module';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import app from '../package.json' with { type: 'json' };
+import app from '../../package.json' with { type: 'json' };
 import { privacyPatch } from './dsh-privacy.ts';
 
+const dist = new URL('../../dist/', import.meta.url);
 const root = fileURLToPath(new URL('.', import.meta.url));
 const dsbot = process.argv.includes('--dsbot');
 const output = new URL(dsbot ? './dist/dsbot/' : './dist/dsh/', import.meta.url);
 const clientEntry = fileURLToPath(new URL('./client/client.tsx', import.meta.url));
-const sharedSource = new URL('../shared/', import.meta.url);
-const sharedRoot = fileURLToPath(sharedSource).replaceAll('\\', '/');
+const uiSource = new URL('../ui/', import.meta.url);
+const uiRoot = fileURLToPath(uiSource).replaceAll('\\', '/');
 const productVersion = app.version;
 
 const SERVER_EXCLUDE = [/(?:^|\/)tests(?:\/|$)/, /(?:^|\/)main\.js$/];
@@ -26,10 +27,9 @@ const isPackagedServerSource = (source: string) => {
     !normalized.endsWith('.d.ts')
   );
 };
-const isRuntimeJsOrAsset = (source: string) => !source.endsWith('.d.ts');
 
 function scanPluginDependencies(patterns: readonly string[]): Record<string, string> {
-  const distDir = fileURLToPath(new URL('../dist', import.meta.url));
+  const distDir = fileURLToPath(dist);
   const dependencies: Record<string, string> = {};
   for (const pattern of patterns) {
     const files = globSync(pattern, { cwd: distDir })
@@ -63,14 +63,13 @@ const manifest = {
   engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
   dependencies: scanPluginDependencies([
     'plugins/host/**/*.js',
-    'shared/inference/**/*.js',
-    'shared/views/**/*.js',
-    'shared/net/**/*.js',
+    'contracts/**/*.js',
+    'inference/**/*.js',
     'server/**/*.js',
   ]),
   imports: { '#manifest': './package.json' },
   exports: {
-    '.': { types: './lib/host/index.d.ts', default: './lib/host/index.js' },
+    '.': { types: './lib/index.d.ts', default: './lib/index.js' },
     './client': './lib/client.js',
     './locale/*.json': './host/locale/*.json',
     './package.json': './package.json',
@@ -103,7 +102,7 @@ const STYLE_PATHS = [
   'styles/components.css',
   'styles/lists.css',
   'styles/dialogs.css',
-  'ui/primitives.css',
+  'styles/primitives.css',
   'features/models/model-workbench.css',
   'styles/configuration-layout.css',
   'features/models/model-load-context.css',
@@ -125,7 +124,7 @@ const STYLE_PATHS = [
   'styles/typography.css',
 ] as const;
 
-const discoveredStyles = globSync('**/*.css', { cwd: sharedRoot })
+const discoveredStyles = globSync('**/*.css', { cwd: uiRoot })
   .map((file) => file.split(sep).join('/'))
   .sort();
 const listedStyles = new Set<string>(STYLE_PATHS);
@@ -136,7 +135,7 @@ if (unlistedStyles.length > 0) {
 
 const scopedStyles: string[] = [];
 for (const path of STYLE_PATHS) {
-  const tree = postcss.parse(await readFile(new URL(path, sharedSource), 'utf8'));
+  const tree = postcss.parse(await readFile(new URL(path, uiSource), 'utf8'));
   tree.walkAtRules('import', (rule) => {
     rule.remove();
   });
@@ -159,14 +158,17 @@ const hasReactValueImport = (code: string) =>
 const result = await build({
   configFile: false,
   root,
-  logLevel: 'error',
+  logLevel: 'warn',
   plugins: [
     {
       name: 'tyloinfer-plugin-client-bundle',
       enforce: 'pre',
-      async resolveId(source, importer) {
+      resolveId(source, importer) {
+        if (isBuiltin(source)) this.error(`Node module in plugin client: ${source}`);
+        if (!dsbot && /^(?:react-dom(?:\/|$)|@radix-ui\/)/.test(source))
+          this.error(`Unsupported DSH client dependency: ${source}`);
         if (source === 'tyloinfer:studio-styles') return '\0tyloinfer:studio-styles';
-        if (!importer?.replaceAll('\\', '/').startsWith(sharedRoot)) return;
+        if (!importer?.replaceAll('\\', '/').startsWith(uiRoot)) return;
         if (source.endsWith('.css')) return '\0tyloinfer:empty-style';
         if (
           /(?:SettingsProvider|stores\/jobStore|stores\/toastStore|RuntimeProvider|react-router)|\/api\/(?:client|resources\/)/.test(
@@ -174,13 +176,6 @@ const result = await build({
           )
         ) {
           throw new Error(`Shared presentation imports an application service: ${source}`);
-        }
-        if (/^[@\w][^:]*$/.test(source) && !source.startsWith('@shared/')) {
-          // Shared presentation uses this workspace's dependencies, not Studio's installation.
-          return (
-            (await this.resolve(source, clientEntry, { skipSelf: true })) ??
-            this.error(`Missing plugin dependency: ${source}`)
-          );
         }
       },
       load(id) {
@@ -190,7 +185,7 @@ const result = await build({
       },
       transform(code, id) {
         const path = id.replaceAll('\\', '/');
-        if (path.startsWith(sharedRoot) && path.endsWith('.tsx') && !hasReactValueImport(code)) {
+        if (path.startsWith(uiRoot) && path.endsWith('.tsx') && !hasReactValueImport(code)) {
           return `import React from 'react';\n${code}`;
         }
       },
@@ -202,7 +197,12 @@ const result = await build({
     __TYLOINFER_DSBOT__: JSON.stringify(dsbot),
   },
   esbuild: { jsx: 'transform' },
-  resolve: { alias: { '@shared': fileURLToPath(new URL('../shared', import.meta.url)) } },
+  resolve: {
+    alias: {
+      '@contracts': fileURLToPath(new URL('../contracts', import.meta.url)),
+      '@ui': fileURLToPath(new URL('../ui', import.meta.url)),
+    },
+  },
   build: {
     write: false,
     minify: false,
@@ -225,23 +225,32 @@ await writeFile(
   `window.__ModuleLoader__.load({ id: ${JSON.stringify(manifest.name)}, factory(require) {\nconst React = require('react');\n${portal}${chunks[0]!.code}\nreturn TyloInferClient;\n} });\n`,
 );
 
-await cp(new URL('../dist/plugins/host/', import.meta.url), new URL('lib/host/', output), {
-  recursive: true,
-});
-await cp(
-  new URL('../dist/shared/inference/', import.meta.url),
-  new URL('shared/inference/', output),
-  { recursive: true, filter: isRuntimeJsOrAsset },
+// Compose the HTTP listener at the package entry, outside the DSH host adapter.
+await writeFile(
+  new URL(manifest.exports['.'].default, output),
+  `export { name, inject, Config } from './host/index.js';
+import { startHost } from './host/index.js';
+import { HttpListener } from '../server/listener.js';
+export const apply = startHost.bind(null, HttpListener);
+`,
 );
-await cp(new URL('../dist/shared/net/', import.meta.url), new URL('shared/net/', output), {
+await writeFile(
+  new URL(manifest.exports['.'].types, output),
+  `export { name, inject, Config } from './host/index.js';
+export declare const apply: import('./host/index.js').Apply;
+`,
+);
+
+await cp(new URL('plugins/host/', dist), new URL('lib/host/', output), {
   recursive: true,
-  filter: isRuntimeJsOrAsset,
 });
-await cp(new URL('../dist/shared/views/', import.meta.url), new URL('shared/views/', output), {
+await cp(new URL('contracts/', dist), new URL('contracts/', output), {
   recursive: true,
-  filter: isRuntimeJsOrAsset,
 });
-await cp(new URL('../dist/server/', import.meta.url), new URL('server/', output), {
+await cp(new URL('inference/', dist), new URL('inference/', output), {
+  recursive: true,
+});
+await cp(new URL('server/', dist), new URL('server/', output), {
   recursive: true,
   filter: isPackagedServerSource,
 });

@@ -1,6 +1,6 @@
 #include "legacy_names.h"
 
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cctype>
@@ -16,7 +16,7 @@
 namespace tyloi::models {
 namespace {
 
-using json = nlohmann::json;
+using json = tyloi::Metadata;
 
 std::string identity(std::string_view value) {
     std::string result(value);
@@ -37,7 +37,7 @@ bool qwen35_family(std::string_view architecture, const json& config) {
     const auto config_type = identity(config.value("model_type", std::string{}));
     const json* text = &config;
     const auto found = config.find("text_config");
-    if (found != config.end() && found->is_object())
+    if (found && found->is_object())
         text = &*found;
     const auto text_type = identity(text->value("model_type", std::string{}));
     const auto matches = [](std::string_view value) {
@@ -52,7 +52,7 @@ bool qwen4_family(std::string_view architecture, const json& config) {
     const auto config_type = identity(config.value("model_type", std::string{}));
     const json* text = &config;
     const auto found = config.find("text_config");
-    if (found != config.end() && found->is_object())
+    if (found && found->is_object())
         text = &*found;
     const auto text_type = identity(text->value("model_type", std::string{}));
     const auto matches = [](std::string_view value) { return value == "qwen4" || starts_with(value, "qwen4_"); };
@@ -64,7 +64,7 @@ bool glm5_family(std::string_view architecture, const json& config) {
     const auto config_type = identity(config.value("model_type", std::string{}));
     const json* text = &config;
     const auto found = config.find("text_config");
-    if (found != config.end() && found->is_object())
+    if (found && found->is_object())
         text = &*found;
     const auto text_type = identity(text->value("model_type", std::string{}));
     const auto matches = [](std::string_view value) { return starts_with(value, "glm5_next"); };
@@ -108,10 +108,10 @@ std::int64_t config_integer(const json& config, const char* key, bool vision = f
     const json* object = &config;
     const char* section = vision ? "vision_config" : "text_config";
     const auto nested = config.find(section);
-    if (nested != config.end() && nested->is_object())
+    if (nested && nested->is_object())
         object = &*nested;
     const auto found = object->find(key);
-    return found != object->end() && found->is_number_integer() ? found->get<std::int64_t>() : 0;
+    return found && found->is_number_integer() ? found->get<std::int64_t>() : 0;
 }
 
 void add_alias(Names& result, const std::unordered_set<std::string>& stored_names, std::string canonical,
@@ -468,7 +468,7 @@ void add_glm5_hf_aliases(Names& result, const json& config, const std::unordered
     };
     const auto text_layers = config_integer(config, "num_hidden_layers");
     const json* text = &config;
-    if (const auto nested = config.find("text_config"); nested != config.end() && nested->is_object()) {
+    if (const auto nested = config.find("text_config"); nested && nested->is_object()) {
         text = &*nested;
     }
     const auto layer_types = text->find("layer_types");
@@ -521,9 +521,9 @@ void add_glm5_hf_aliases(Names& result, const json& config, const std::unordered
             continue;
         auto value = std::string(canonical_suffix->second);
         if (stored_suffix == "self_attn.o_proj.weight") {
-            const bool linear = !predictor && layer_types != text->end() && layer_types->is_array() &&
-                                source_layer < static_cast<std::int64_t>(layer_types->size()) &&
-                                (*layer_types)[static_cast<std::size_t>(source_layer)] == "linear_attention";
+            const bool linear = !predictor && layer_types && layer_types->is_array() &&
+                                source_layer < static_cast<std::int64_t>(layer_types->elements().size()) &&
+                                layer_types->at(static_cast<std::size_t>(source_layer)).get<std::string>() == "linear_attention";
             value = linear ? "linear_attention.output.weight" : "attention.output.weight";
         }
         add(std::string(predictor ? "predictor.block." : "model.block.") + std::to_string(layer_index) + "." + value,
@@ -1271,7 +1271,7 @@ Names legacy_names(std::string_view artifact_architecture, std::string_view mode
     json config;
     try {
         config = json::parse(model_config_json);
-    } catch (const json::exception& error) {
+    } catch (const std::exception& error) {
         throw std::invalid_argument(std::string("invalid legacy MFQ model config: ") + error.what());
     }
     if (!config.is_object()) {

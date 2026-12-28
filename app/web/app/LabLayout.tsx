@@ -1,6 +1,6 @@
 import { Outlet, useLocation } from 'react-router';
 import { useSettings } from '../features/settings/SettingsProvider';
-import { ScreenHeader } from '@shared/ui/display';
+import { ScreenHeader } from '@ui/primitives/display';
 
 const tools = [
   {

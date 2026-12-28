@@ -1,8 +1,12 @@
-#include "components/protocol/protocol.h"
+#include "transport/protocol/protocol.h"
+
+#include <nlohmann/json.hpp>
 
 #include <cassert>
 #include <chrono>
 #include <cmath>
+
+using json = nlohmann::ordered_json;
 
 int main() {
     using namespace std::chrono_literals;
@@ -31,12 +35,12 @@ int main() {
     metrics.cached_tokens = 3840;
     const auto cached = tyloi::protocol::request_metric_values(result, metrics);
     assert(cached.cached_tokens == 3840);
-    const auto usage = tyloi::protocol::usage_json(4096, result.completion_tokens, cached.cached_tokens);
+    const auto usage = json::parse(tyloi::protocol::usage_json(4096, result.completion_tokens, cached.cached_tokens));
     assert(usage.at("prompt_tokens") == 4096);
     assert(usage.at("prompt_tokens_details").at("cached_tokens") == 3840);
     assert(usage.at("total_tokens") == 4102);
-    const auto cold = tyloi::protocol::usage_json(4096, result.completion_tokens);
+    const auto cold = json::parse(tyloi::protocol::usage_json(4096, result.completion_tokens));
     assert(cold.at("prompt_tokens_details").at("cached_tokens") == 0);
-    const auto clamped = tyloi::protocol::usage_json(128, 1, 256);
+    const auto clamped = json::parse(tyloi::protocol::usage_json(128, 1, 256));
     assert(clamped.at("prompt_tokens_details").at("cached_tokens") == 128);
 }

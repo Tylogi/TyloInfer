@@ -6,8 +6,6 @@
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/source/json.h"
 #include "engine/weights/source/row_residual.h"
-#include "nlohmann/json.hpp"
-
 #include <limits>
 #include <stdexcept>
 
@@ -34,18 +32,18 @@ class ResidualModelSource final : public ModelSource {
         paths_.push_back(path);
         if (!document.contains("tensors") || !document.at("tensors").is_object())
             throw std::invalid_argument("residual tensors must be an object");
-        for (const auto& item : document.at("tensors").items()) {
-            auto name = item.key();
+        for (const auto& [item_name, item_value] : document.at("tensors").fields()) {
+            auto name = item_name;
             if (!base_->find_tensor(name) && dynamic_cast<const GgufSource*>(base_.get()) != nullptr) {
                 name = gguf_name(name);
             }
             const auto* tensor = base_->find_tensor(name);
             if (!tensor || !tensor->shape || tensor->shape->size() < 2 || !tyloi::gguf::is_quantized(tensor->dtype)) {
-                throw std::invalid_argument("residual target must be an existing GGUF weight tensor: " + item.key());
+                throw std::invalid_argument("residual target must be an existing GGUF weight tensor: " + item_name);
             }
-            if (!item.value().is_string())
-                throw std::invalid_argument("residual target path must be a string: " + item.key());
-            const auto residual_path = path.parent_path() / path_from_utf8(item.value().get<std::string>());
+            if (!item_value.is_string())
+                throw std::invalid_argument("residual target path must be a string: " + item_name);
+            const auto residual_path = path.parent_path() / path_from_utf8(item_value.get<std::string>());
             auto residual = std::make_shared<RowResidualFile>(residual_path);
             std::uint64_t rows = 1;
             for (std::size_t index = 0; index + 1 < tensor->shape->size(); ++index) {
@@ -58,7 +56,7 @@ class ResidualModelSource final : public ModelSource {
             }
             if (rows != residual->row_count() ||
                 tensor->shape->back() != static_cast<std::int64_t>(residual->columns())) {
-                throw std::invalid_argument("residual geometry differs from base tensor: " + item.key());
+                throw std::invalid_argument("residual geometry differs from base tensor: " + item_name);
             }
             if (!residuals_.emplace(name, std::move(residual)).second)
                 throw std::invalid_argument("duplicate residual target after name normalization");

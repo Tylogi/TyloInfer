@@ -6,7 +6,7 @@
 #include "mlx_hyper_connection.h"
 #include "mlx_sparse_attention.h"
 #include "mlx_weight_residency.h"
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 #include "tyloinfer/host_parallel.h"
 
 #include <algorithm>
@@ -24,7 +24,7 @@
 namespace tyloi::metal {
 namespace {
 using namespace mlx::core;
-using json = nlohmann::json;
+using json = tyloi::Metadata;
 constexpr auto engram_weight = "model.associative_memory.embedding.weight";
 
 array axis_slice(const array& input, int axis, int start, int stop) {
@@ -896,8 +896,8 @@ struct DflyDraft {
           target_layers(config.at("dfly_target_kv_layers").get<std::vector<int>>()),
           index_layers(config.at("dfly_target_index_layer").get<std::vector<int>>()) {
         const int count = config.at("dfly_num_hidden_layers").get<int>();
-        if (config.at("dfly_mtp_fusion") != "slot0" || !config.at("dfly_enable_hidden_correction").get<bool>() ||
-            config.at("dfly_target_index_topk") != g.index_budget || max_depth < 1 ||
+        if (config.at("dfly_mtp_fusion").get<std::string>() != "slot0" || !config.at("dfly_enable_hidden_correction").get<bool>() ||
+            config.at("dfly_target_index_topk").get<int>() != g.index_budget || max_depth < 1 ||
             max_depth > kMlxMtpEngineMaximumDraftDepth || mask_id < 0 || mask_id >= g.vocab || local_window < 0 ||
             local_window > g.context || count < 1 || count > 64 || target_layers.size() != std::size_t(count) ||
             index_layers.size() != std::size_t(count))
@@ -1053,7 +1053,7 @@ struct MlxHy4Model::Weights {
             std::ifstream config_file(path.parent_path() / "config.json");
             if (!config_file)
                 throw std::runtime_error("DFly2 requires config.json beside its BF16 safetensors shard");
-            const auto config = json::parse(config_file);
+            const auto config = json::parse(std::string(std::istreambuf_iterator<char>(config_file), {}));
             const auto tensors = load_safetensors(draft_path).first;
             std::vector<array> loaded;
             loaded.reserve(tensors.size());

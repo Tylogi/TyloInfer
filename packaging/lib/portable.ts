@@ -1,11 +1,26 @@
 import { createHash } from 'node:crypto';
 import {
-  createReadStream, mkdirSync, mkdtempSync, readdirSync, readFileSync,
-  realpathSync, renameSync, rmSync, statSync, writeFileSync,
+  createReadStream,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, relative, sep } from 'node:path';
-import { findCommand, isFile, PACKAGING_DIR, powerShell, run, type ReleaseContext } from './host.ts';
+import {
+  findCommand,
+  isFile,
+  PACKAGING_DIR,
+  powerShell,
+  run,
+  type ReleaseContext,
+} from './host.ts';
 import { verifyDesktop } from './desktop.ts';
 
 export const PORTABLE_REQUIRED_FILES = [
@@ -36,12 +51,12 @@ export function portablePayload(unpacked: string): Map<string, string> {
 
 export function nsisString(value: string): string {
   const escaped: Record<string, string> = { $: '$$', '"': '$\\"', '\r': '$\\r', '\n': '$\\n' };
-  return value.replace(/[$"\r\n]/g, character => escaped[character]!);
+  return value.replace(/[$"\r\n]/g, (character) => escaped[character]!);
 }
 
 async function sha256File(path: string): Promise<Buffer> {
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Uint8Array);
   return hash.digest();
 }
 
@@ -82,14 +97,17 @@ export async function buildPortable(context: ReleaseContext, version: string): P
     OUTPUT: nsisString(partial),
     VERSION: version,
     ICON: nsisString(join(PACKAGING_DIR, 'windows', 'icon.ico')),
-    CACHE_CHECKS: PORTABLE_REQUIRED_FILES
-      .map(name => `  IfFileExists "$CachePath\\${nsisString(name.replaceAll('/', '\\'))}" 0 extract`)
-      .join('\n'),
+    CACHE_CHECKS: PORTABLE_REQUIRED_FILES.map(
+      (name) => `  IfFileExists "$CachePath\\${nsisString(name.replaceAll('/', '\\'))}" 0 extract`,
+    ).join('\n'),
     PAYLOAD_ID: payloadId,
     PAYLOAD_FILES: instructions.join('\n'),
   };
   const template = readFileSync(join(PACKAGING_DIR, 'windows', 'standalone.nsi'), 'utf8');
-  writeFileSync(script, template.replace(/@([A-Z_]+)@/g, (marker, name: string) => replacements[name] ?? marker));
+  writeFileSync(
+    script,
+    template.replace(/@([A-Z_]+)@/g, (marker, name: string) => replacements[name] ?? marker),
+  );
 
   console.log(`Packing ${files.size} files into a standalone executable`);
   try {
@@ -113,14 +131,18 @@ export async function buildPortable(context: ReleaseContext, version: string): P
   rmSync(archivePartial, { force: true });
   try {
     // Stream the existing launcher into a ZIP with its stable updater entry name.
-    powerShell(`
+    powerShell(
+      `
       Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
       $zip = [IO.Compression.ZipFile]::Open($env:TYLOINFER_ZIP_OUTPUT, 'Create')
       try {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
           $zip, $env:TYLOINFER_ZIP_SOURCE, 'TyloInfer.exe', 'NoCompression')
       } finally { $zip.Dispose() }
-    `, { ...env, TYLOINFER_ZIP_OUTPUT: archivePartial, TYLOINFER_ZIP_SOURCE: destination }, true);
+    `,
+      { ...env, TYLOINFER_ZIP_OUTPUT: archivePartial, TYLOINFER_ZIP_SOURCE: destination },
+      true,
+    );
     renameSync(archivePartial, archive);
   } finally {
     rmSync(archivePartial, { force: true });

@@ -22,9 +22,8 @@
 #include "engine/models/source/decision.h"
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_config.h"
-#include "engine/requests/hf_tokenizer.h"
 #include "transport/include/transport.h"
-#include "nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -40,12 +39,13 @@
 #include <vector>
 
 namespace tyloi::host {
-nlohmann::json inspect(const ModelSource& source, const std::string& config_path) {
+std::string inspect_config(const ModelSource& source, const std::string& config_path) {
+    const auto config_json = models::config_json(source, config_path);
     nlohmann::json result{{"architecture", source.architecture()},
-                          {"config", nlohmann::json::parse(tyloi::models::config_json(source, config_path))},
+                          {"config", nlohmann::json::parse(config_json)},
                           {"paths", nlohmann::json::array()},
                           {"tensors", nlohmann::json::object()}};
-    const auto defaults = models::context_defaults(result.at("config").dump());
+    const auto defaults = models::context_defaults(config_json);
     result["default_context_size"] = defaults.context_size;
     result["sparse_attention"] = defaults.sparse_attention;
     const auto decision = models::decision_spec(source);
@@ -56,7 +56,7 @@ nlohmann::json inspect(const ModelSource& source, const std::string& config_path
     if (decision)
         result["vision_resident"] = cuda::options::vision_resident();
     const auto& config = result.at("config");
-    if (models::lfm3::d1::matches_model_config(config)) {
+    if (models::lfm3::d1::matches_model_config(config_json)) {
         result["structured_decisions"] = true;
         result["decision_vocabulary_readout"] = true;
         result["vision_resident"] = true;
@@ -66,22 +66,22 @@ nlohmann::json inspect(const ModelSource& source, const std::string& config_path
     const auto kind = type != text.end() && type->is_string() ? type->get<std::string>() : std::string{};
     if (kind == "qwen4" || kind == "qwen4_text" || kind == "qwen4_moe" || kind == "qwen4_moe_text" ||
         kind.starts_with("qwen4_exp")) {
-        result["qsa_cache_layout"] = cuda::qsa_cache_layout();
+        const auto layout = cuda::qsa_cache_layout();
+        result["qsa_cache_layout"] = {{"tokens_per_block", layout.tokens_per_block},
+                                       {"quantize_tokens", layout.quantize_tokens},
+                                       {"gpu_view_bytes", layout.gpu_view_bytes},
+                                       {"host_block_metadata_bytes", layout.host_block_metadata_bytes},
+                                       {"shared_vram_cache_bytes", layout.shared_vram_cache_bytes},
+                                       {"dense_shared_vram_cache_bytes", layout.dense_shared_vram_cache_bytes},
+                                       {"private_vram_cache_bytes_per_layer", layout.private_vram_cache_bytes_per_layer},
+                                       {"graph_query_capacity", layout.graph_query_capacity}};
     }
 #endif
     for (const auto& path : source.source_paths()) {
         const auto value = path.generic_u8string();
         result["paths"].push_back(std::string(value.begin(), value.end()));
     }
-    for (const auto& tensor : source.tensors()) {
-        if (tensor.name.starts_with("__mfq_asset__/"))
-            continue;
-        auto& record = result["tensors"][tensor.name];
-        record = {{"dtype", tensor.dtype}, {"nbytes", tensor.nbytes}};
-        if (tensor.shape)
-            record["shape"] = *tensor.shape;
-    }
-    return result;
+    return result.dump();
 }
 } // namespace tyloi::host
 
@@ -292,7 +292,7 @@ int run_transport_runtime(RuntimeOptions& options) {
         source = tyloi::open_model_source(model_path, options.gguf_companions);
         if (!source->has_asset(tyloi::kModelConfigAsset) ||
             (!source->has_asset(tyloi::kTokenizerGgufAsset) && options.tokenizer_model.empty() &&
-             !tyloi::engine::has_embedded_hf_tokenizer(*source))) {
+             !tyloi::models::has_embedded_hf_tokenizer(*source))) {
             throw std::runtime_error("model runtime requires model config and a supported tokenizer");
         }
     }
@@ -372,9 +372,8 @@ int run_transport_runtime(RuntimeOptions& options) {
 int execute_runtime(RuntimeOptions options, bool managed) {
     return with_command_errors([&]() -> int {
         if (options.inspect_model_json) {
-            const auto result = host::inspect(
-                *open_model_source(path_from_utf8(options.model_path), options.gguf_companions), options.config_path);
-            std::cout << result.dump() << '\n';
+            const auto source = open_model_source(path_from_utf8(options.model_path), options.gguf_companions);
+            std::cout << host::inspect(*source, options.config_path) << '\n';
             return 0;
         }
 #if TYLOINFER_CLI_CUDA

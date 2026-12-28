@@ -1,6 +1,6 @@
 #include "source.h"
 
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <climits>
 #include <cstring>
@@ -17,7 +17,7 @@ std::vector<std::string> row_parts(const tyloi::source::Source& source, std::str
         const auto entry = source.metadata().find(key);
         if (entry == source.metadata().end())
             continue;
-        const auto tables = nlohmann::json::parse(entry->second);
+        const auto tables = tyloi::Metadata::parse(entry->second);
         if (!tables.is_object()) {
             throw std::invalid_argument("invalid TQ row-shard manifest");
         }
@@ -61,7 +61,7 @@ std::vector<std::int64_t> tq_shape(const tyloi::source::Source& source, std::str
         const auto metadata = source.metadata().find(key);
         if (metadata == source.metadata().end())
             continue;
-        const auto shapes = nlohmann::json::parse(metadata->second);
+        const auto shapes = tyloi::Metadata::parse(metadata->second);
         if (!shapes.is_object()) {
             throw std::invalid_argument("invalid TQ shape metadata");
         }
@@ -135,7 +135,7 @@ bool is_tq_table(const tyloi::source::Source& source, std::string_view name) {
         const auto entry = source.metadata().find(key);
         if (entry == source.metadata().end())
             continue;
-        const auto tables = nlohmann::json::parse(entry->second);
+        const auto tables = tyloi::Metadata::parse(entry->second);
         if (!tables.is_object()) {
             throw std::invalid_argument("invalid TQ row-shard manifest");
         }

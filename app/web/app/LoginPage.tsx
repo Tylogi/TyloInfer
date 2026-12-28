@@ -1,16 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { EyeIcon, EyeSlashIcon } from '@phosphor-icons/react';
 import { useSettings } from '../features/settings/SettingsProvider';
-import {
-  ApiError,
-  getApiBaseUrl,
-  getApiToken,
-  setApiToken,
-  verifyApiToken,
-} from '../shared/api/client';
-import { saveStudioCredential } from '../studio';
+import { ApiError, getApiBaseUrl, getApiToken, setApiToken, verifyApiToken } from '../api/client';
+import { saveStudioCredential } from '../platform/studio';
 import { useRuntime } from './RuntimeProvider';
-import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
+import tyloInferMark from '@ui/assets/tylogi-ai-lab-mark.svg';
 
 export function LoginPage() {
   const { tr } = useSettings();
@@ -21,6 +15,7 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
   const controller = useRef<AbortController | null>(null);
+  const keyInput = useRef<HTMLInputElement>(null);
   const endpoint = getApiBaseUrl();
 
   useEffect(
@@ -29,6 +24,10 @@ export function LoginPage() {
     },
     [],
   );
+
+  useEffect(() => {
+    keyInput.current?.focus();
+  }, []);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -113,11 +112,11 @@ export function LoginPage() {
           <div className="login-key-field">
             <input
               id="login-api-key"
+              ref={keyInput}
               name="api-key"
               type={visible ? 'text' : 'password'}
               value={key}
               autoComplete="current-password"
-              autoFocus
               spellCheck={false}
               autoCapitalize="none"
               maxLength={512}

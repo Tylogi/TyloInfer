@@ -1,7 +1,7 @@
 import { useState, type Dispatch, type SetStateAction } from 'react';
-import type { JobResource, RuntimeLogEntry } from '@shared/types/api';
-import { jobsApi } from '../../shared/api/resources/jobs';
-import { errorMessage } from '@shared/formatters';
+import type { JobResource, RuntimeLogEntry } from '@contracts/api';
+import { jobsApi } from '../../api/resources/jobs';
+import { errorMessage } from '@contracts/format/numbers';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useJobStore } from '../../stores/jobStore';
 import { toast } from '../../stores/toastStore';

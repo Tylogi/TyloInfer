@@ -1,6 +1,14 @@
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync,
-  readdirSync, readFileSync, renameSync, rmSync, statSync,
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { APP_DIR, getEnv, isDirectory, isFile, PROJECT_DIR, run } from '../lib/host.ts';
@@ -114,12 +122,20 @@ export function verifyRuntime(directory: string, agent: boolean, env: NodeJS.Pro
     dependencies?: Record<string, string>;
   };
   for (const name of Object.keys(manifest.dependencies ?? {})) {
-    if (!statSync(join(directory, 'node_modules', name, 'package.json'), { throwIfNoEntry: false })?.isFile()) {
+    if (
+      !statSync(join(directory, 'node_modules', name, 'package.json'), {
+        throwIfNoEntry: false,
+      })?.isFile()
+    ) {
       throw new Error(`Missing runtime dependency ${name} in ${directory}`);
     }
   }
   const node = join(directory, process.platform === 'win32' ? 'node.exe' : 'node');
-  run([node, ...(agent ? ['boot.mjs'] : ['dist/main.js', '--help'])], { cwd: directory, env, capture: true });
+  run([node, ...(agent ? ['boot.mjs'] : ['dist/main.js', '--help'])], {
+    cwd: directory,
+    env,
+    capture: true,
+  });
 }
 
 export { APP_DIR };

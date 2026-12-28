@@ -10,7 +10,7 @@
 #include <limits>
 #include <vector>
 #define GGML_COMMON_DECL_CPP
-#include "components/ggml/src/ggml-common.h"
+#include "engine/tensor/encoding/ggml/src/ggml-common.h"
 namespace raw = ::tyloi::cuda::gdn_raw;
 static std::vector<::tyloi::DenseTensor> gdn_cuda_impl(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
                                                        ::tyloi::DenseTensor v, ::tyloi::DenseTensor g,

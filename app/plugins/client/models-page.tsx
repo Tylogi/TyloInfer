@@ -1,31 +1,29 @@
-import type { ModelDescription } from './model-api';
+import { kvBackend } from '@contracts/rules/kv';
+import { normalizeNativeLoad } from '@ui/services/normalizeNativeLoad';
+import type { ModelDescription } from '../../contracts/api/native.ts';
 import type { PageProps } from './client';
-import type { ModelCatalog, ModelDraftSelection } from '@shared/types/catalog';
-import type { ModelDeletionPlan, ModelDirectoryList } from '@shared/types/api';
+import type { ModelCatalog } from '@ui/features/models/catalog';
+import type { ModelDraftSelection } from '@contracts/api/load';
+import type { ModelDeletionPlan, ModelDirectoryList } from '@contracts/api';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { LocalCheckpoints } from '@shared/features/models/LocalCheckpoints';
-import { ModelLibrarySummary } from '@shared/features/models/ModelLibrarySummary';
-import { ModelDirectoryDialog } from '@shared/features/models/ModelDirectoryDialog';
-import { ModelSettingsDialogView } from '@shared/features/models/ModelSettingsDialogView';
-import { ModelLoadContextView } from '@shared/features/models/ModelLoadContextView';
-import { ModelLoadMemoryEstimateView } from '@shared/features/models/ModelLoadMemoryEstimateView';
-import { ModelUnloadDialogView } from '@shared/features/models/ModelUnloadDialogView';
-import { activeInstanceFor, ModelLoadProgress } from '@shared/features/models/ModelLoadProgress';
+import { LocalCheckpoints } from '@ui/features/models/LocalCheckpoints';
+import { ModelLibrarySummary } from '@ui/features/models/ModelLibrarySummary';
+import { ModelDirectoryDialog } from '@ui/features/models/ModelDirectoryDialog';
+import { ModelSettingsDialogView } from '@ui/features/models/ModelSettingsDialogView';
+import { ModelLoadContextView } from '@ui/features/models/ModelLoadContextView';
+import { ModelLoadMemoryEstimateView } from '@ui/features/models/ModelLoadMemoryEstimateView';
+import { ModelUnloadDialogView } from '@ui/features/models/ModelUnloadDialogView';
+import { activeInstanceFor, ModelLoadProgress } from '@ui/features/models/ModelLoadProgress';
 import {
   MtpAccelerationControls,
   flashNextDraft,
-} from '@shared/features/models/MtpAccelerationControls';
-import { draftLoadOptions } from '@shared/features/models/draftSelection';
-import {
-  loadOptions,
-  nativeLoadPolicy,
-  nativeLoadSettings,
-  normalizeNativeLoad,
-} from '@shared/views/nativeViews';
-import { instanceView } from '@shared/views/runtimeViews';
+} from '@ui/features/models/MtpAccelerationControls';
+import { draftLoadOptions } from '@ui/features/models/draftSelection';
+import { loadOptions, nativeLoadPolicy, nativeLoadSettings } from '@contracts/format/native';
+import { instanceView } from '@contracts/format/runtime';
 import { loadContext } from './model-presentation.ts';
 import { CoreError } from './page-kit.tsx';
-import { ConfirmationDialog } from './shared-primitives';
+import { ConfirmationDialog } from './ConfirmationDialog';
 
 export function ModelsContent({
   state,
@@ -108,28 +106,33 @@ export function ModelsContent({
     setDraftChanged(Boolean(draftId));
     setSelection(id);
   }
-  async function browse(directory?: string | null, model?: string) {
-    const revision = ++browseRevision.current;
-    setBrowsing(true);
-    setBrowserError('');
-    try {
-      const value = await (model
-        ? api.modelDirectory(model)
-        : api.directory(directory || undefined));
-      if (revision === browseRevision.current) {
-        setBrowser(value);
-        setPath(value.current_path || '');
+  const browse = useCallback(
+    async (directory?: string | null, model?: string) => {
+      const revision = ++browseRevision.current;
+      setBrowsing(true);
+      setBrowserError('');
+      try {
+        const value = await (model
+          ? api.modelDirectory(model)
+          : api.directory(directory || undefined));
+        if (revision === browseRevision.current) {
+          setBrowser(value);
+          setPath(value.current_path || '');
+        }
+      } catch (cause) {
+        if (revision === browseRevision.current)
+          setBrowserError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        if (revision === browseRevision.current) setBrowsing(false);
       }
-    } catch (cause) {
-      if (revision === browseRevision.current)
-        setBrowserError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      if (revision === browseRevision.current) setBrowsing(false);
-    }
-  }
+    },
+    [api],
+  );
   useEffect(() => {
-    if (directoryOpen && !browser && !browsing) void browse();
-  }, [directoryOpen]);
+    if (!directoryOpen || browser || browsing) return;
+    const task = window.setTimeout(() => void browse(), 0);
+    return () => window.clearTimeout(task);
+  }, [directoryOpen, browser, browsing, browse]);
   async function register(file?: string) {
     const directory = browser?.current_path;
     if (!directory) return;
@@ -158,8 +161,8 @@ export function ModelsContent({
     return normalizeNativeLoad(
       result,
       artifact ?? {},
-      runtime?.backend === 'cuda',
-      async () => state.models,
+      kvBackend(runtime?.backend),
+      () => Promise.resolve(state.models),
       async (id) => (await api.files(id)).files,
     );
   }
@@ -213,13 +216,15 @@ export function ModelsContent({
     setSettingsModel: setSelection,
     modelSettingsTriggerRef: trigger,
     openModelSettings: select,
-    loadArtifact: async (id, paths, draftId) => {
+    loadArtifact: (id, paths, draftId) => {
       select(id, paths, draftId);
+      return Promise.resolve();
     },
-    unloadInstance: async (id) => {
+    unloadInstance: (id) => {
       rememberTrigger();
       setUnload(state.models.find((m) => m.id === id) ?? null);
       setForce(false);
+      return Promise.resolve();
     },
     chooseModelDirectory: async () => {
       rememberTrigger();
@@ -276,7 +281,7 @@ export function ModelsContent({
       await browse(path);
     },
     registerCurrentModelDirectory: async () => register(),
-    openCurrentDirectory: async () => {},
+    openCurrentDirectory: () => Promise.resolve(),
   };
   const renderContext = () => (
     <>
@@ -305,6 +310,7 @@ export function ModelsContent({
       {loaded && (
         <div className="model-settings-actions">
           <button
+            type="button"
             disabled={blocked || !ready || selected.activeRequests > 0}
             onClick={() => {
               setConfirmReload(true);
@@ -325,6 +331,7 @@ export function ModelsContent({
         <div role="alert">
           <p>{tr('请刷新并核实模型状态。', 'Refresh and verify the model state.')}</p>
           <button
+            type="button"
             disabled={!state.uncertainty.reviewed || state.loading}
             onClick={actions.acknowledge}
           >
@@ -362,9 +369,7 @@ export function ModelsContent({
         loadReady={ready}
         onLoad={() => submit(true)}
         onSave={() => submit(false)}
-        refreshRuntime={async () => {
-          refresh();
-        }}
+        refreshRuntime={() => Promise.resolve(refresh())}
         connectionScope={() => {
           const revision = lifetime.current;
           return () => lifetime.current === revision;

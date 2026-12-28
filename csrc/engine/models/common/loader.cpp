@@ -8,7 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 namespace tyloi::models {
 
@@ -24,13 +24,13 @@ std::string configure_yarn(tyloi::ops::YarnScaling& yarn, bool extend, std::stri
     if (extend) {
         if (backbone != "qwen3_5" && backbone != "qwen4_exp" && backbone != "qwen4" && backbone != "qwen4_moe")
             throw std::invalid_argument("YaRN extension requires a Qwen model");
-        auto config = nlohmann::json::parse(definition);
+        auto config = tyloi::Metadata::parse(definition);
         auto& text = config.contains("text_config")       ? config["text_config"]
                      : config.contains("language_config") ? config["language_config"]
                                                           : config;
-        auto rope = text.value("rope_parameters", text.value("rope_scaling", nlohmann::json::object()));
+        auto rope = text.value("rope_parameters", text.value("rope_scaling", tyloi::Metadata::object()));
         if (rope.contains("full_attention"))
-            rope = rope["full_attention"];
+            rope = tyloi::Metadata(rope.at("full_attention"));
         auto native = text.value("max_position_embeddings", int64_t(0));
         const auto kind = rope.value("rope_type", rope.value("type", std::string("default")));
         if (kind == "yarn")

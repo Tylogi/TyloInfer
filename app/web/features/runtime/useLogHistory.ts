@@ -1,23 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
-import { errorMessage } from '@shared/formatters';
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import type { JobResource, RuntimeLogEntry } from '@shared/types/api';
+import { errorMessage } from '@contracts/format/numbers';
+import { runtimeApi } from '../../api/resources/runtime';
+import type { JobResource, RuntimeLogEntry } from '@contracts/api';
 import {
   mergeRequestRecords,
   requestRecords,
   type RequestLogRecord,
-} from '@shared/features/runtime/requestRecords';
+} from '@ui/features/runtime/requestRecords';
 export {
   mergeRequestRecords,
   requestRecords,
   type RequestLogRecord,
-} from '@shared/features/runtime/requestRecords';
+} from '@ui/features/runtime/requestRecords';
 import { useJobStore } from '../../stores/jobStore';
 
 export function useLogHistory(paused: boolean) {
   const { ready, connectionRevision } = useRuntime();
   const jobs = useJobStore((state) => state.jobs);
+  const source = `${ready ? 'ready' : 'not-ready'}:${connectionRevision}`;
   const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
   const [requests, setRequests] = useState<RequestLogRecord[]>([]);
   const [jobSnapshot, setJobSnapshot] = useState<JobResource[]>(jobs);
@@ -25,19 +26,13 @@ export function useLogHistory(paused: boolean) {
   const [error, setError] = useState('');
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [snapshotSource, setSnapshotSource] = useState(source);
+  const snapshotSourceRef = useRef(source);
   const manual = useRef(0);
   const cursor = useRef<{ log?: number; metrics?: string }>({});
   useEffect(() => {
     cursor.current = {};
-    setLogs([]);
-    setRequests([]);
-    setJobSnapshot([]);
-    setError('');
-    setUpdatedAt(null);
   }, [ready, connectionRevision]);
-  useEffect(() => {
-    if (!paused && ready) setJobSnapshot(jobs);
-  }, [jobs, paused, ready]);
   useEffect(() => {
     const forced = manual.current !== refreshVersion;
     manual.current = refreshVersion;
@@ -73,13 +68,24 @@ export function useLogHistory(paused: boolean) {
           runtimeApi.runtimeMetrics(500, controller.signal, cursor.current.metrics),
         ]);
         if (disposed) return;
+        const sameSource = snapshotSourceRef.current === source;
+        snapshotSourceRef.current = source;
+        setSnapshotSource(source);
+        if (!sameSource) {
+          setLogs([]);
+          setRequests([]);
+          setUpdatedAt(null);
+        }
         const [events, metrics] = result;
         if (events.status === 'fulfilled' && events.value.length) {
           cursor.current.log = Math.max(...events.value.map((entry) => entry.sequence));
           setLogs((previous) =>
             [
               ...new Map(
-                [...previous, ...events.value].map((entry) => [entry.sequence, entry]),
+                [...(sameSource ? previous : []), ...events.value].map((entry) => [
+                  entry.sequence,
+                  entry,
+                ]),
               ).values(),
             ]
               .sort((a, b) => b.sequence - a.sequence)
@@ -91,7 +97,9 @@ export function useLogHistory(paused: boolean) {
             a.sequence >= b.sequence ? a : b,
           ).captured_at;
           const next = requestRecords(metrics.value);
-          setRequests((previous) => mergeRequestRecords([...previous, ...next]).slice(0, 500));
+          setRequests((previous) =>
+            mergeRequestRecords([...(sameSource ? previous : []), ...next]).slice(0, 500),
+          );
         }
         setJobSnapshot(useJobStore.getState().jobs);
         setError(
@@ -120,14 +128,15 @@ export function useLogHistory(paused: boolean) {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [ready, connectionRevision, paused, refreshVersion]);
+  }, [ready, connectionRevision, paused, refreshVersion, source]);
+  const current = snapshotSource === source;
   return {
-    logs,
-    requests,
-    jobs: jobSnapshot,
-    loading,
-    error,
-    updatedAt,
+    logs: current ? logs : [],
+    requests: current ? requests : [],
+    jobs: !paused && ready ? jobs : current ? jobSnapshot : [],
+    loading: current ? loading : false,
+    error: current ? error : '',
+    updatedAt: current ? updatedAt : null,
     ready,
     refresh: () => {
       setRefreshVersion((version) => version + 1);

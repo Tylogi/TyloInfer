@@ -1,7 +1,7 @@
-import { itemAt } from '../../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../../contracts/tests/itemAt.ts';
 
 import { beforeEach, expect, it } from 'vitest';
-import type { Message, ResponseResource, Session } from '@shared/types/api';
+import type { Message, ResponseResource, Session } from '@contracts/api';
 import { useConversationStore } from './conversationStore';
 
 const first = { id: 'a', model: 'model-a', title: 'A', mode: 'text', revision: 0 } as Session;

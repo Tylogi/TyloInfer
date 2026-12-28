@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 
 namespace tyloi::engine {
 class GrammarConstraint;
@@ -23,12 +24,10 @@ class MfqTokenConstraint {
 
 using MfqTokenConstraintPtr = std::shared_ptr<MfqTokenConstraint>;
 
-struct common_chat_params;
-
 namespace tyloi::engine {
 
 class MfqTokenizer;
 
-MfqTokenConstraintPtr make_chat_token_constraint(const MfqTokenizer& tokenizer, const common_chat_params& params);
+MfqTokenConstraintPtr make_grammar_constraint(const MfqTokenizer& tokenizer, const std::string& grammar);
 
 } // namespace tyloi::engine

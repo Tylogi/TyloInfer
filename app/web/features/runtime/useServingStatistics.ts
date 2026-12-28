@@ -1,16 +1,20 @@
 import { useEffect, useState } from 'react';
-import { getApiBaseUrl, getApiToken } from '../../shared/api/client';
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import type { ServingStatistics } from '@shared/types/contracts/runtime';
-import { errorMessage } from '@shared/formatters';
+import { getApiBaseUrl, getApiToken } from '../../api/client';
+import { runtimeApi } from '../../api/resources/runtime';
+import type { ServingStatistics } from '@contracts/api/runtime';
+import { errorMessage } from '@contracts/format/numbers';
 
 export function useServingStatistics(
   scope: 'session' | 'alltime',
   revision: number,
   _model?: string,
 ) {
-  const [data, setData] = useState<ServingStatistics | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const source = `${revision}:${scope}`;
+  const [snapshot, setSnapshot] = useState<{
+    source: string;
+    data: ServingStatistics | null;
+    error: string | null;
+  }>({ source, data: null, error: null });
   useEffect(() => {
     let disposed = false;
     let running = false;
@@ -19,8 +23,6 @@ export function useServingStatistics(
     const endpoint = getApiBaseUrl();
     const credential = getApiToken();
     const current = () => !disposed && endpoint === getApiBaseUrl() && credential === getApiToken();
-    setData(null);
-    setError(null);
     async function poll() {
       if (!current() || running || document.hidden) return;
       running = true;
@@ -29,11 +31,15 @@ export function useServingStatistics(
       try {
         const next = await runtimeApi.servingStatistics(scope, controller.signal);
         if (current() && !controller.signal.aborted) {
-          setData(next);
-          setError(null);
+          setSnapshot({ source, data: next, error: null });
         }
       } catch (cause) {
-        if (current() && !controller.signal.aborted) setError(errorMessage(cause));
+        if (current() && !controller.signal.aborted)
+          setSnapshot((previous) => ({
+            source,
+            data: previous.source === source ? previous.data : null,
+            error: errorMessage(cause),
+          }));
       } finally {
         running = false;
         if (current() && !document.hidden) timer = setTimeout(() => void poll(), 500);
@@ -54,6 +60,8 @@ export function useServingStatistics(
       document.removeEventListener('visibilitychange', visible);
       window.removeEventListener('focus', visible);
     };
-  }, [scope, revision]);
-  return { data: data?.scope === scope ? data : null, error };
+  }, [scope, revision, source]);
+  return snapshot.source === source
+    ? { data: snapshot.data?.scope === scope ? snapshot.data : null, error: snapshot.error }
+    : { data: null, error: null };
 }

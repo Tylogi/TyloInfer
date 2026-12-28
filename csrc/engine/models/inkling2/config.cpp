@@ -1,6 +1,6 @@
 #include "config.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -8,7 +8,7 @@
 namespace tyloi::models::inkling2 {
 
 Config Config::from_json(std::string_view payload) {
-    const auto json = nlohmann::json::parse(payload);
+    const auto json = tyloi::Metadata::parse(payload);
     Config result;
     auto& metadata = result.metadata;
     const auto& loop = json.at("loop");

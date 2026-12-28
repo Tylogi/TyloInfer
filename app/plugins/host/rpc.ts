@@ -1,39 +1,96 @@
-import { watchLoadProgress } from '../../shared/inference/load-progress.ts';
-import { waitWithSignal } from '../../shared/inference/wait.ts';
-import { validPayload, fields, id, object } from './validation.js';
+import { watchLoadProgress } from '../../inference/load-progress.ts';
+import { waitWithSignal } from '../../inference/wait.ts';
 import { randomUUID } from 'node:crypto';
-import type { InferenceService } from '../../shared/inference/service.ts';
-import { ServerError } from '../../shared/inference/errors.ts';
-import { coreReads, resolveCoreRead } from './page-reads.js';
-import { resolvePageAction } from './page-actions.js';
-import { resolveMaintenanceCall } from './maintenance-routes.js';
-import { resolveModelAction } from './model-actions.js';
-import { resolveDownloadCall } from './download-routes.js';
-import type { RpcHandler } from './types.js';
-import { resolveStudioRead, studioReads } from './studio-reads.js';
-import { resolveServiceCall, type PluginService } from './service.js';
+import type { InferenceService } from '../../inference/service.ts';
+import { ServerError } from '../../inference/errors.ts';
+import { coreReads } from './page-reads.js';
+import type { Listener, RpcHandler } from './types.js';
+import { studioReads } from './studio-reads.js';
 import { Operations } from './operations.js';
-import type { Model } from '../../shared/inference/models/model.ts';
+import type { Model } from '../../inference/models/model.ts';
 
-type Payload = Parameters<RpcHandler>[1];
+import {
+  isRpcMethod,
+  resolveRpc,
+  rpcSchema,
+  type RpcInputs,
+  type RpcMethod,
+  type RpcValues,
+} from '../../contracts/rpc/schema.ts';
+import { incompleteWrite } from '../../contracts/rpc/outcomes.ts';
 
-function rpcMethods(
-  { models, downloads, hub }: InferenceService,
-  operations: Operations,
-  service?: PluginService,
-) {
+type Handlers = {
+  [K in RpcMethod]: (
+    payload: RpcInputs[K],
+    signal?: AbortSignal,
+    watch?: LoadWatch,
+  ) => RpcValues[K] | Promise<RpcValues[K]>;
+};
+
+function validPayload(value: unknown) {
+  try {
+    const json = JSON.stringify(value, (_key, item: unknown) => {
+      if (
+        (typeof item === 'number' && !Number.isFinite(item)) ||
+        ['function', 'symbol', 'bigint'].includes(typeof item)
+      )
+        throw new Error();
+      return item;
+    });
+    return Buffer.byteLength(json) <= 65536;
+  } catch {
+    return false;
+  }
+}
+
+interface LoadWatch {
+  signal: AbortSignal;
+  progress: ReturnType<typeof watchLoadProgress>;
+}
+
+export function createRpcHandler(
+  inference: InferenceService,
+  version: string,
+  timeoutMs = 5000,
+  maintenanceTimeoutMs = 300000,
+  service?: Listener,
+): RpcHandler {
+  const core = coreReads(inference, { id: randomUUID(), version });
+  const studio = studioReads(inference);
+  const operations = new Operations(inference);
+
+  const { models, downloads, hub } = inference;
+  function withModel<P extends { id: string }, R>(
+    run: (model: Model, payload: P, signal?: AbortSignal) => R | Promise<R>,
+  ) {
+    return async (payload: P, signal?: AbortSignal, watch?: LoadWatch) => {
+      const model = await models.get(payload.id, signal);
+      if (watch) model.observeLoadProgress(watch.progress, watch.signal);
+      return await run(model, payload, signal);
+    };
+  }
+  function checked<K extends 'models/cache' | 'models/analysis' | 'models/capabilities'>(
+    key: K,
+    payload: RpcInputs[K],
+    value: unknown,
+  ) {
+    if (!rpcSchema[key].result(value, payload)) throw new Error('Invalid native result');
+    return value;
+  }
   function listener() {
     if (!service)
       throw new ServerError(503, 'service_unavailable', 'The HTTP listener is not running');
     return service;
   }
-  return {
+  const methods: Handlers = {
+    'core/read': (p, signal) => core[p.resource](p.params ?? {}, signal),
+    'studio/read': (p, signal) => studio[p.resource](p, signal),
     'operations/list': async () => ({ jobs: await operations.list() }),
     'operations/remove': (payload) => operations.remove(payload.id),
     'service/get': () => listener().snapshot(),
     'service/listen': (payload) => listener().configure(payload),
     'service/authentication': (payload) =>
-      listener().api.configureAuthentication(payload.enabled, payload.apiKey),
+      listener().configureAuthentication(payload.enabled, payload.apiKey),
     'policy/configure': (payload) => models.policy.configure(payload),
     'optimizations/list': (payload) => models.optimizations.list(payload.refresh),
     'optimizations/job': (payload) => models.optimizations.status(payload.id),
@@ -89,88 +146,54 @@ function rpcMethods(
     'hub/probe-sources': async (payload) => ({
       files: await hub.probe(payload.provider, payload.repository, payload.revision, payload.paths),
     }),
-  } satisfies Record<string, (payload: Payload) => unknown>;
-}
+    'models/get': withModel((model) => model.describe()),
+    'models/status': withModel((model, _payload, signal) => model.status(signal)),
+    'models/load': withModel(async (model, payload) => {
+      await model.load(payload.options);
+      return model.describe();
+    }),
+    'models/unload': withModel(async (model, payload) => {
+      await model.unload({ force: payload.force });
+      return model.describe();
+    }),
+    'models/configure': withModel((model, payload) => model.configure(payload.options)),
+    'models/load-plan': withModel((model, payload, signal) =>
+      model.loadPlan(payload.options, undefined, signal),
+    ),
+    'models/analysis': withModel(async (model, p, signal) =>
+      checked('models/analysis', p, await model.analysis(signal)),
+    ),
+    'models/capabilities': withModel(async (model, p, signal) =>
+      checked('models/capabilities', p, await model.capabilities(signal)),
+    ),
+    'models/files': withModel(async (model) => ({ files: await model.files() })),
+    'models/logs': withModel((model) => ({ logs: model.logs() })),
+    'models/deletion': withModel((model) => model.deletion()),
+    'models/delete': withModel(async (model, payload) => {
+      await model.delete(payload.token);
+      return { deleted: payload.id };
+    }),
+    'models/cache': withModel(async (model, p) =>
+      checked('models/cache', p, await model.cache(p.action, p.parameters ?? {})),
+    ),
+    'models/cache-entries': withModel((model, payload, signal) =>
+      model.cacheEntries(payload.filters ?? {}, signal),
+    ),
+    'models/cache-text': withModel((model, payload, signal) =>
+      model.cacheText(payload.namespace, payload.entry, payload.offset, payload.limit, signal),
+    ),
+    'models/cache-purge': withModel((model, payload) => model.purgeCache(payload.namespace)),
+  };
 
-const modelMethods = {
-  'models/get': (model) => model.describe(),
-  'models/status': (model, _payload, signal) => model.status(signal),
-  'models/load': async (model, payload) => {
-    await model.load(payload.options);
-    return model.describe();
-  },
-  'models/unload': async (model, payload) => {
-    await model.unload({ force: payload.force });
-    return model.describe();
-  },
-  'models/configure': (model, payload) => model.configure(payload.options),
-  'models/load-plan': (model, payload, signal) =>
-    model.loadPlan(payload.options, undefined, signal),
-  'models/analysis': (model, _payload, signal) => model.analysis(signal),
-  'models/capabilities': (model, _payload, signal) => model.capabilities(signal),
-  'models/files': async (model) => ({ files: await model.files() }),
-  'models/logs': (model) => ({ logs: model.logs() }),
-  'models/deletion': (model) => model.deletion(),
-  'models/delete': async (model, payload) => {
-    await model.delete(payload.token);
-    return { deleted: payload.id };
-  },
-  'models/cache': (model, payload) => model.cache(payload.action, payload.parameters ?? {}),
-  'models/cache-entries': (model, payload, signal) =>
-    model.cacheEntries(payload.filters ?? {}, signal),
-  'models/cache-text': (model, payload, signal) =>
-    model.cacheText(payload.namespace, payload.entry, payload.offset, payload.limit, signal),
-  'models/cache-purge': (model, payload) => model.purgeCache(payload.namespace),
-} satisfies Record<string, (model: Model, payload: Payload, signal?: AbortSignal) => unknown>;
-
-type Methods = ReturnType<typeof rpcMethods> & typeof modelMethods;
-export type RpcValues = { [K in keyof Methods]: Awaited<ReturnType<Methods[K]>> } & {
-  'core/read': unknown;
-  'studio/read': unknown;
-};
-
-function hasMethod<T extends object>(methods: T, key: string): key is keyof T & string {
-  return Object.hasOwn(methods, key);
-}
-
-interface LoadWatch {
-  signal: AbortSignal;
-  progress: ReturnType<typeof watchLoadProgress>;
-}
-
-export function createRpcHandler(
-  inference: InferenceService,
-  version: string,
-  timeoutMs = 5000,
-  maintenanceTimeoutMs = 300000,
-  service?: PluginService,
-): RpcHandler {
-  const core = coreReads(inference, { id: randomUUID(), version });
-  const studio = studioReads(inference);
-  const operations = new Operations(inference);
-  const methods = rpcMethods(inference, operations, service);
-
-  async function dispatch(
-    endpoint: string,
-    payload: Payload,
-    signal: AbortSignal | undefined,
+  async function dispatch<K extends RpcMethod>(
+    endpoint: K,
+    payload: RpcInputs[K],
+    signal?: AbortSignal,
     watch?: LoadWatch,
   ) {
-    const resource: string = payload.resource;
-    if (endpoint === 'studio/read' && hasMethod(studio, resource))
-      return studio[resource](payload, signal);
-    if (endpoint === 'core/read' && hasMethod(core, resource))
-      return core[resource](payload.params ?? {}, signal);
-    if (hasMethod(methods, endpoint)) return methods[endpoint](payload);
-    if (hasMethod(modelMethods, endpoint)) {
-      const model = await inference.models.get(payload.id, signal);
-      if (watch) model.observeLoadProgress(watch.progress, watch.signal);
-      return modelMethods[endpoint](model, payload, signal);
-    }
-    throw new ServerError(400, 'bad-request', 'Choose a supported resource and request');
+    return methods[endpoint](payload, signal, watch);
   }
-
-  return async (endpoint, payload, callerSignal, peer) => {
+  return async (name, raw, callerSignal, peer) => {
     if (peer?.principal?.kind !== 'owner')
       return {
         ok: false,
@@ -184,29 +207,7 @@ export function createRpcHandler(
     const deadline = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const call =
-        typeof endpoint !== 'string' || !validPayload(payload)
-          ? null
-          : endpoint === 'operations/list' && fields(payload, [])
-            ? { kind: 'read', validResult: object }
-            : endpoint === 'operations/remove' &&
-                fields(payload, ['id', 'confirmed'], ['confirmed']) &&
-                payload.confirmed === true &&
-                (payload.id === undefined || id(payload.id))
-              ? { kind: 'write', validResult: object }
-              : endpoint.startsWith('service/')
-                ? resolveServiceCall(endpoint, payload)
-                : endpoint === 'studio/read'
-                  ? resolveStudioRead(payload)
-                  : endpoint === 'core/read'
-                    ? resolveCoreRead(payload)
-                    : endpoint.startsWith('downloads/') || endpoint.startsWith('hub/')
-                      ? resolveDownloadCall(endpoint, payload)
-                      : endpoint.startsWith('models/cache')
-                        ? resolveMaintenanceCall(endpoint, payload)
-                        : endpoint.startsWith('models/')
-                          ? resolveModelAction(endpoint, payload)
-                          : resolvePageAction(endpoint, payload);
+      const call = isRpcMethod(name) && validPayload(raw) ? resolveRpc(name, raw) : null;
       if (!call)
         return {
           ok: false,
@@ -216,7 +217,9 @@ export function createRpcHandler(
             details: {},
           },
         };
-      const timeout = 'maintenance' in call && call.maintenance ? maintenanceTimeoutMs : timeoutMs;
+
+      const { endpoint, payload } = call;
+      const timeout = call.maintenance ? maintenanceTimeoutMs : timeoutMs;
       const signal = callerSignal
         ? AbortSignal.any([callerSignal, deadline.signal])
         : deadline.signal;
@@ -232,14 +235,14 @@ export function createRpcHandler(
       inference.models.assertOpen();
       submitted = call.kind === 'write';
       const value = await waitWithSignal(
-        operations.run(endpoint, payload, () =>
+        operations.run(endpoint, 'id' in payload ? payload.id : undefined, () =>
           dispatch(endpoint, payload, submitted ? undefined : signal, watch),
         ),
         signal,
       );
       if (!call.validResult(value)) throw new Error('Invalid local inference result');
       const limit =
-        'resource' in call && call.resource === 'model_analysis'
+        endpoint === 'models/analysis' || ('resource' in payload && payload.resource === 'analysis')
           ? 32 * 1024 * 1024
           : 4 * 1024 * 1024;
       if (Buffer.byteLength(JSON.stringify(value)) > limit)
@@ -257,13 +260,13 @@ export function createRpcHandler(
         };
       return {
         ok: false,
-        error: {
-          code: submitted ? 'tyloinfer/outcome-unknown' : 'tyloinfer/core-unavailable',
-          message: submitted
-            ? 'The write may have completed; refresh before retrying'
-            : 'Local inference could not complete the request',
-          details: submitted ? { mayHaveBeenApplied: true, retryable: false } : {},
-        },
+        error: submitted
+          ? incompleteWrite()
+          : {
+              code: 'tyloinfer/core-unavailable',
+              message: 'Local inference could not complete the request',
+              details: {},
+            },
       };
     } finally {
       clearTimeout(timer);

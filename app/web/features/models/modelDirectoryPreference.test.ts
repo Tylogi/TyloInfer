@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { setApiBaseUrl } from '../../shared/api/client';
+import { setApiBaseUrl } from '../../api/client';
 import { readModelDirectory, saveModelDirectory } from './modelDirectoryPreference';
 
 afterEach(() => {

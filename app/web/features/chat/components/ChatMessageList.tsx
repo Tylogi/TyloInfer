@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { useSettings } from '../../settings/SettingsProvider';
 import { useConversationSelector } from '../state/conversationStore';
-import { Icon } from '@shared/ui/display';
+import { Icon } from '@ui/primitives/display';
 import { AudioClip } from '../../voice/AudioClip';
 import { renderMarkdown } from '../MessageMarkdown';
 import { StreamingMessage } from './StreamingMessage';
@@ -31,8 +31,9 @@ export function ChatMessageList({ page }: ChatPageProps) {
     (message) => message.sessionId === activeId,
   );
   const live = generation.getSnapshot().live;
+  const { handleScroll, scrollerRef } = scroll;
   return (
-    <div className="message-scroller" onScroll={scroll.handleScroll} ref={scroll.scrollerRef}>
+    <div className="message-scroller" onScroll={handleScroll} ref={scrollerRef}>
       <div className="message-list">
         {!messages.length && !currentVoiceMessages.length && !live && (
           <div className="welcome">

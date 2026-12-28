@@ -19,7 +19,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 namespace tyloi::models::inkling2 {
 namespace {
@@ -35,36 +35,36 @@ struct Geometry {
 };
 
 Geometry geometry(const GgufSource& source, const Config& target, std::int64_t head_rows) {
-    const auto metadata = nlohmann::json::parse(source.metadata().at("gguf_metadata"));
-    const auto read = [&](const char* name) -> const nlohmann::json& {
+    const auto metadata = tyloi::Metadata::parse(source.metadata().at("gguf_metadata"));
+    const auto read = [&](const char* name) -> const tyloi::Metadata& {
         return metadata.at(std::string("dflash.") + name);
     };
     const auto& model = target.metadata;
-    Geometry g{read("embedding_length"),
-               read("attention.head_count"),
-               read("attention.head_count_kv"),
-               read("attention.key_length"),
-               read("attention.sliding_window"),
-               read("dspark.markov_rank"),
-               read("block_size"),
+    Geometry g{read("embedding_length").get<int>(),
+               read("attention.head_count").get<int>(),
+               read("attention.head_count_kv").get<int>(),
+               read("attention.key_length").get<int>(),
+               read("attention.sliding_window").get<int>(),
+               read("dspark.markov_rank").get<int>(),
+               read("block_size").get<int>(),
                std::min(model.max_position_embeddings, read("context_length").get<std::int64_t>()),
-               read("attention.layer_norm_rms_epsilon"),
-               read("rope.freq_base"),
+               read("attention.layer_norm_rms_epsilon").get<float>(),
+               read("rope.freq_base").get<float>(),
                read("target_layers").get<std::vector<std::int64_t>>(),
                read("attention.sliding_window_pattern").get<std::vector<bool>>()};
     const auto layers = read("block_count").get<std::int64_t>();
     if (source.architecture() != "dflash" || g.hidden != model.hidden_size || g.hidden <= 0 || g.heads < 1 ||
         g.heads > 256 || g.kv_heads < 1 || g.heads % g.kv_heads || g.width <= 0 || g.width > 512 || g.width % 2 ||
-        read("attention.value_length") != g.width || read("rope.dimension_count") != g.width ||
+        read("attention.value_length").get<int>() != g.width || read("rope.dimension_count").get<int>() != g.width ||
         !std::isfinite(g.epsilon) || g.epsilon <= 0 || !std::isfinite(g.theta) || g.theta <= 0 || g.block < 2 ||
         g.block > 1 + engine::mtp::kMaximumBlockwiseDraftDepth || g.window < 1 ||
         g.window >= std::numeric_limits<int>::max() || g.maximum < 2 ||
         g.maximum > std::numeric_limits<int>::max() - 1024 || g.rank < 1 || g.rank > g.hidden ||
-        read("vocab_size") != head_rows || read("vocab_size_unpadded") != model.vocab_size ||
-        read("final_logit_softcapping") != model.final_logit_softcapping || g.taps.empty() || g.taps.front() < 1 ||
+        read("vocab_size").get<std::int64_t>() != head_rows || read("vocab_size_unpadded").get<std::int64_t>() != model.vocab_size ||
+        read("final_logit_softcapping").get<double>() != model.final_logit_softcapping || g.taps.empty() || g.taps.front() < 1 ||
         g.taps.back() > model.num_hidden_layers || !std::ranges::is_sorted(g.taps) ||
         std::ranges::adjacent_find(g.taps) != g.taps.end() || layers < 1 || std::size_t(layers) != g.sliding.size() ||
-        read("has_confidence_head") != false || read("sample_from_anchor") != false)
+        read("has_confidence_head").get<bool>() != false || read("sample_from_anchor").get<bool>() != false)
         throw std::invalid_argument("Inkling DSpark checkpoint geometry differs from the target");
     return g;
 }

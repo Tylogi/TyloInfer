@@ -27,8 +27,8 @@
 
 #define GGML_COMMON_DECL_CPP
 #define GGML_COMMON_IMPL_CPP
-#include "components/ggml/src/ggml-common.h"
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/src/ggml-common.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 
 #include <immintrin.h>
 

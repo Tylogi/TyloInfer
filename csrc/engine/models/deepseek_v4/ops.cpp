@@ -1,4 +1,5 @@
 #include "engine/models/load.h"
+#include "engine/tensor/indexing.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/native/scope.h"

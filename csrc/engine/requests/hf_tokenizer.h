@@ -1,13 +1,20 @@
 #pragma once
 
-#include "engine/weights/source/source.h"
-
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace tyloi::engine {
 
-bool has_embedded_hf_tokenizer(const source::Source& source) noexcept;
-std::vector<std::uint8_t> hf_tokenizer_gguf(const source::Source& source);
+struct HfTokenizerAssets {
+    std::vector<std::byte> config;
+    std::vector<std::byte> definition;
+    std::vector<std::byte> settings;
+    std::optional<std::vector<std::byte>> generation;
+    std::optional<std::vector<std::byte>> template_source;
+};
+
+std::vector<std::uint8_t> hf_tokenizer_gguf(const HfTokenizerAssets& assets);
 
 } // namespace tyloi::engine

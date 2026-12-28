@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/state/kv/layout.h"
+#include "engine/tensor/tensor.h"
 
 #include <cstddef>
 #include <cstdint>

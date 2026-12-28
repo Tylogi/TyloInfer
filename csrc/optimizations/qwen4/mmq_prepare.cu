@@ -1,7 +1,7 @@
 // Derived from the vendored llama.cpp MMQ quantizer (MIT). Preserve its
 // float arithmetic, packet layouts and 128-block guard; only fuse row scaling.
 #include "plugins/cuda/qwen4/mmq_prepare.h"
-#include "components/ggml/src/ggml-cuda/quantize.cuh"
+#include "engine/backends/cuda/kernels/ggml/quantize.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/prefill/scale.cuh"
 #include <cmath>
 namespace tyloi::optimizations::qwen4 {

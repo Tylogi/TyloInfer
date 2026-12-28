@@ -4,7 +4,7 @@ export const PANEL_COLLAPSED_KEY = 'tyloinfer.studio.panel-collapsed.v2';
 
 export function loadCollapsedPanels(): Record<string, boolean> {
   try {
-    const value = JSON.parse(localStorage.getItem(PANEL_COLLAPSED_KEY) || '{}');
+    const value = JSON.parse(localStorage.getItem(PANEL_COLLAPSED_KEY) || '{}') as unknown;
     return value && typeof value === 'object' ? (value as Record<string, boolean>) : {};
   } catch {
     return {};

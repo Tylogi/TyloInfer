@@ -1,23 +1,20 @@
-import { hubSummary, hubInfo, officialCatalog } from '@shared/catalog/presentation';
-import {
-  downloadJob,
-  downloadTarget,
-  selectDownloadFiles,
-} from '@shared/catalog/downloadPresentation';
-import { useDownloadReuseView } from '@shared/features/models/useDownloadReuseView';
-import { RepositoryMetadata } from '@shared/features/models/repositoryMetadata';
-import type { ModelBrowserServices } from '@shared/features/models/modelBrowserServices';
+import { isHttpUrl } from '@contracts/rules/network';
+import type { ModelBrowserServices } from '@contracts/services';
+import { hubSummary, hubInfo, officialCatalog } from '@contracts/catalog/repository';
+import { downloadJob, downloadTarget, selectDownloadFiles } from '@contracts/catalog/downloads';
+import { useDownloadReuseView } from '@ui/features/models/useDownloadReuseView';
+import { RepositoryMetadata } from '@ui/services/repositoryMetadata';
 import type { PageApi } from './page-api';
-import type { DownloadRequest, Download } from '@shared/types/contracts/downloads';
-import type { HubProvider, OfficialModels } from '@shared/types/contracts/hub';
-import type { HubDownloadReuseRequest } from '@shared/types/api';
+import type { DownloadRequest, Download } from '@contracts/api/downloads';
+import type { HubProvider, OfficialModels } from '@contracts/api/hub';
+import type { HubDownloadReuseRequest } from '@contracts/api';
 
 const repositories = new WeakMap<PageApi, RepositoryMetadata>();
 
 export function downloadServices(
   api: PageApi,
   create: (request: DownloadRequest) => Promise<Download | null>,
-): ModelBrowserServices {
+): ModelBrowserServices<AbortSignal> {
   async function catalogWithHardware(request: Promise<OfficialModels>, signal?: AbortSignal) {
     const [catalog, hardware] = await Promise.all([
       request,
@@ -33,7 +30,7 @@ export function downloadServices(
     revision?: string,
     signal?: AbortSignal,
   ) => api.info({ provider, repository, ...(revision ? { revision } : {}) }, signal);
-  const hubModelInfo: ModelBrowserServices['modelsApi']['hubModelInfo'] = async (
+  const hubModelInfo: ModelBrowserServices<AbortSignal>['modelsApi']['hubModelInfo'] = async (
     provider,
     repository,
     revision,
@@ -106,9 +103,8 @@ export function downloadServices(
           next_cursor: result.next,
         };
       },
-      probeDownloadSources: async () => {
-        throw new Error('Automatic source speed checks are unavailable.');
-      },
+      probeDownloadSources: () =>
+        Promise.reject(new Error('Automatic source speed checks are unavailable.')),
     },
     createJob: async (kind, payload) => {
       if (!/^download\.(huggingface|modelscope)$/.test(kind))
@@ -134,10 +130,14 @@ export function downloadServices(
       return result ? downloadJob(result) : null;
     },
     useDownloadReuse: (payload, refreshKey) => useDownloadReuseView(payload, refreshKey, reuse),
-    openExternal: async (value) => {
-      const url = new URL(value);
-      if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid repository URL');
-      window.open(url.href, '_blank', 'noopener,noreferrer');
+    openExternal: (value) => {
+      try {
+        const url = new URL(value);
+        if (!isHttpUrl(value)) throw new Error('Invalid repository URL');
+        return Promise.resolve(window.open(url.href, '_blank', 'noopener,noreferrer'));
+      } catch (cause) {
+        return Promise.reject(cause instanceof Error ? cause : new Error(String(cause)));
+      }
     },
   };
 }

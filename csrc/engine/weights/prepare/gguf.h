@@ -16,7 +16,7 @@ Record join(std::string name, const Record& query, const Record& key);
 std::array<Record, 2> split_fusion(const Record& packed, int type, std::int64_t hidden,
                                    std::array<std::string, 2> names);
 Record join_experts(std::string name, const std::string& bank_prefix, const Record& type_map,
-                    const std::unordered_map<std::string, Record>& records, nlohmann::json& layout,
+                    const std::unordered_map<std::string, Record>& records, Metadata::Array& layout,
                     std::vector<std::string>& bank_names);
 Record integers(std::string name, const std::vector<std::int64_t>& values);
 

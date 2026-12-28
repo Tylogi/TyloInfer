@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 
 import { afterEach, expect, it, vi } from 'vitest';
 import {
@@ -13,8 +13,13 @@ import {
   setApiServerInstance,
   setBrowserServiceUrl,
   verifyApiToken,
-} from '../shared/api/client';
-import { jobsApi } from '../shared/api/resources/jobs';
+} from '../api/client';
+import { jobsApi } from '../api/resources/jobs';
+
+type TestFetch = (
+  input: RequestInfo | URL,
+  init: RequestInit & { headers: Headers },
+) => Promise<Response>;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -29,7 +34,7 @@ it('binds requests to the confirmed server instance and reports a replacement', 
   const stop = onServerInstanceChanged(changed);
   setApiServerInstance('confirmed-instance');
   expect(new URL(runtimeRealtimeUrl('model-a')).pathname).toBe('/api/models/model-a/realtime');
-  const fetchMock = vi.fn().mockResolvedValue(
+  const fetchMock = vi.fn<TestFetch>().mockResolvedValue(
     new Response(
       JSON.stringify({
         error: {
@@ -54,7 +59,9 @@ it('binds requests to the confirmed server instance and reports a replacement', 
 });
 
 it('支持 Headers 实例和 AbortSignal，保留业务头并添加鉴权', async () => {
-  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true })));
+  const fetchMock = vi
+    .fn<TestFetch>()
+    .mockResolvedValue(new Response(JSON.stringify({ ok: true })));
   vi.stubGlobal('fetch', fetchMock);
   setApiBaseUrl('https://test.invalid/');
   setApiToken('test-token');
@@ -80,7 +87,7 @@ it.each(['endpoint', 'credential', 'instance', 'reconnected', 'aborted'])(
     let finish!: (response: Response) => void;
     vi.stubGlobal(
       'fetch',
-      vi.fn(
+      vi.fn<TestFetch>(
         () =>
           new Promise<Response>((resolve) => {
             finish = resolve;
@@ -107,7 +114,7 @@ it('verifies an explicit key without overwriting the current credential or emitt
   const listener = vi.fn();
   const stop = onAuthenticationRequired(listener);
   setApiToken('previous-fixture-key');
-  const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 401 }));
+  const fetchMock = vi.fn<TestFetch>().mockResolvedValue(new Response('{}', { status: 401 }));
   vi.stubGlobal('fetch', fetchMock);
   await expect(verifyApiToken(' new-fixture-key ')).rejects.toMatchObject({ status: 401 });
   expect(itemAt(fetchMock.mock.calls, 0)[1].headers.get('Authorization')).toBe(
@@ -153,7 +160,7 @@ it('ignores invalid stored service URLs and credential-bearing URLs', () => {
 });
 
 it('reads native download event history with cancellation', async () => {
-  const fetchMock = vi.fn().mockResolvedValue(
+  const fetchMock = vi.fn<TestFetch>().mockResolvedValue(
     new Response(
       JSON.stringify({
         events: [

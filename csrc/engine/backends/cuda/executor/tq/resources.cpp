@@ -3,7 +3,7 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <bit>

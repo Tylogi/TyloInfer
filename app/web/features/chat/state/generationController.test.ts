@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ResponseResource, Session, StreamRequest } from '@shared/types/api';
+import type { ResponseResource, Session, StreamRequest } from '@contracts/api';
 import { GenerationController, type ConversationSnapshot } from './generationController';
-import type { ResponseFrame } from '../../../shared/api/responseProtocol';
+import type { ResponseFrame } from '../../../api/responseProtocol';
 
 const request = { request_id: 'request-a', stream: true } as StreamRequest;
 
@@ -56,19 +56,29 @@ function setup() {
   let receive!: (frame: ResponseFrame) => void;
   const onSynchronized = vi.fn();
   const onSessionState = vi.fn();
-  const stream = vi.fn((_id, _body, callback, signal: AbortSignal, _onAccepted?: () => void) => {
-    receive = callback;
-    signal.addEventListener(
-      'abort',
-      () => {
-        transport.reject(new DOMException('Aborted', 'AbortError'));
-      },
-      { once: true },
-    );
-    return transport.promise;
-  });
+  const stream = vi.fn(
+    (
+      _id: string,
+      _body: StreamRequest,
+      callback: (frame: ResponseFrame) => void,
+      signal: AbortSignal,
+      _onAccepted?: () => void,
+    ) => {
+      receive = callback;
+      signal.addEventListener(
+        'abort',
+        () => {
+          transport.reject(new DOMException('Aborted', 'AbortError'));
+        },
+        { once: true },
+      );
+      return transport.promise;
+    },
+  );
   const synchronize = vi.fn(() => history.promise);
-  const cancel = vi.fn(async () => undefined);
+  const cancel = vi.fn(async () => {
+    await Promise.resolve();
+  });
   const controller = new GenerationController(
     { onSynchronized, onSessionState },
     { stream, synchronize, cancel },

@@ -1,12 +1,12 @@
 #pragma once
-#include "ggml-cuda/vecdotq.cuh"
+#include "engine/backends/cuda/kernels/ggml/vecdotq.cuh"
 #include <type_traits>
 
 namespace tyloi::cuda::gguf {
 namespace {
 // Q8_1 activation dots use the bundled llama.cpp/ggml implementation (MIT).
 // Warp/block assignment and the custom Q2_0 dot follow Strata iq_kernels.cu,
-// Copyright (c) 2026 Niko1221 and contributors, MIT: ../../../third_party/strata.LICENSE.
+// Copyright (c) 2026 Niko1221 and contributors, MIT: LICENSES/Strata-MIT.txt.
 
 // The weighted numerator stays below 2^23 even for signed-byte inputs:
 // 2 * 16 * 43 * 128 * 31 = 5,459,968. Conversion to FP32 is exact.

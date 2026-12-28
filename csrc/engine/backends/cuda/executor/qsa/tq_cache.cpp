@@ -1,6 +1,5 @@
 #include "engine/backends/cuda/kernels/attention/qsa/ram.h"
-#include "components/error.h"
-#include "nlohmann/json.hpp"
+#include "engine/error.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
 #include "engine/backends/cuda/executor/qsa/prefill_archive.h"
@@ -168,7 +167,7 @@ bool qsa_cpu_indexer_requested() {
     return cpu && cpu[0] == '1';
 }
 
-nlohmann::json qsa_cache_layout() {
+QsaCacheLayout qsa_cache_layout() {
     const auto views = sizeof(qsa_codec::TqBlockView) + sizeof(qsa_codec::RamBlockView) + sizeof(float);
     const auto metadata = qsa_codec::RamKvStore::metadata_bytes_per_block() + sizeof(state::qsa::IndexArchive) +
                           sizeof(std::shared_ptr<state::qsa::IndexArchive>) +
@@ -177,14 +176,14 @@ nlohmann::json qsa_cache_layout() {
     const auto* private_cache = env_lookup("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES");
     const auto shared =
         private_cache && *private_cache ? 0 : option("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES", 100ULL << 20);
-    return {{"tokens_per_block", 4},
-            {"quantize_tokens", 2048},
-            {"gpu_view_bytes", views},
-            {"host_block_metadata_bytes", metadata},
-            {"shared_vram_cache_bytes", shared},
-            {"dense_shared_vram_cache_bytes", shared},
-            {"private_vram_cache_bytes_per_layer", option("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", 0)},
-            {"graph_query_capacity", 8}};
+    return {.tokens_per_block = 4,
+            .quantize_tokens = 2048,
+            .gpu_view_bytes = views,
+            .host_block_metadata_bytes = metadata,
+            .shared_vram_cache_bytes = shared,
+            .dense_shared_vram_cache_bytes = shared,
+            .private_vram_cache_bytes_per_layer = option("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", 0),
+            .graph_query_capacity = 8};
 }
 
 std::optional<int> qsa_tq_cache_bits() {

@@ -1,4 +1,4 @@
-import type { ContentPart, Message } from '@shared/types/api';
+import type { ContentPart, Message } from '@contracts/api';
 
 export function textParts(message: Message): { text: string; reasoning: string } {
   const text = message.parts

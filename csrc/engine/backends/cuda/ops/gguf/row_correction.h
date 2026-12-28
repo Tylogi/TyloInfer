@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 
 namespace tyloi::cuda::gguf {
 

@@ -17,7 +17,7 @@
 #include "engine/backends/cpu/native/host_parallel.h"
 
 #include <mlx/allocator.h>
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -316,13 +316,13 @@ MlxTqExpertCache::Plan MlxTqExpertCache::plan(const source::Source& source, cons
     auto data = std::make_unique<Plan::Data>();
     data->io_workers = io_workers;
     data->parallel_reads = source.supports_parallel_tensor_reads();
-    std::array<nlohmann::json, 2> manifests{nlohmann::json::object(), nlohmann::json::object()};
+    std::array<tyloi::Metadata, 2> manifests{tyloi::Metadata::object(), tyloi::Metadata::object()};
     const std::array<const char*, 2> keys{"tq_row_shards", "tq.segments"};
     for (std::size_t i = 0; i < keys.size(); ++i) {
         const auto found = source.metadata().find(keys[i]);
         if (found == source.metadata().end())
             continue;
-        manifests[i] = nlohmann::json::parse(found->second);
+        manifests[i] = tyloi::Metadata::parse(found->second);
         if (!manifests[i].is_object())
             throw std::invalid_argument("invalid TQ row-shard manifest");
     }

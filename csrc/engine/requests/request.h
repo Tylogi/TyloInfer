@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -44,13 +45,6 @@ class InferenceInputError final : public std::runtime_error {
     std::string field;
 };
 
-struct ChatInput {
-    common_chat_templates_inputs template_inputs;
-    std::optional<std::string> preformatted_prompt;
-    std::optional<bool> parallel_tool_calls;
-    common_reasoning_format reasoning_format = COMMON_REASONING_FORMAT_AUTO;
-};
-
 struct InferenceInput {
     bool chat = true;
     bool stream = false;
@@ -66,16 +60,11 @@ struct InferenceInput {
     bool default_output_limit = false;
 };
 
-struct ChatTemplateCapabilities {
-    bool thinking = false;
-    std::vector<std::string> reasoning_effort_values;
-};
-
 struct InferenceRequest {
     bool chat = true;
     bool stream = false;
     bool include_usage = false;
-    common_chat_parser_params chat_parser;
+    std::shared_ptr<const ParserPlan> chat_parser;
     std::unordered_set<std::int64_t> preserved_tokens;
     std::vector<std::int64_t> prompt;
     std::vector<std::string> stops;

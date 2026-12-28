@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -8,8 +8,8 @@ import { useChatAutoScroll } from '../features/chat/hooks/useChatAutoScroll';
 import { SavedMessageList } from '../features/chat/SavedMessageList';
 import { StreamingMessage } from '../features/chat/components/StreamingMessage';
 import { GenerationController } from '../features/chat/state/generationController';
-import { TooltipProvider } from '../shared/ui/Tooltip';
-import type { Message } from '@shared/types/api';
+import { TooltipProvider } from '@ui/primitives/Tooltip';
+import type { Message } from '@contracts/api';
 
 const observers: {
   resize: () => void;
@@ -18,12 +18,23 @@ const observers: {
 }[] = [];
 const frames = new Map<number, FrameRequestCallback>();
 let nextFrame = 0;
-let scroll: ReturnType<typeof useChatAutoScroll>;
+type ScrollState = ReturnType<typeof useChatAutoScroll>;
+let scroll!: ScrollState;
 
-function ScrollSurface({ sessionId = 'a', enabled = true }) {
-  scroll = useChatAutoScroll(sessionId, enabled);
+function ScrollSurface({
+  sessionId = 'a',
+  enabled = true,
+  capture,
+}: {
+  sessionId?: string;
+  enabled?: boolean;
+  capture: (value: ScrollState) => void;
+}) {
+  const value = useChatAutoScroll(sessionId, enabled);
+  capture(value);
+  const { scrollerRef, handleScroll } = value;
   return (
-    <div data-testid="scroller" ref={scroll.scrollerRef} onScroll={scroll.handleScroll}>
+    <div data-testid="scroller" ref={scrollerRef} onScroll={handleScroll}>
       <div>messages</div>
     </div>
   );
@@ -67,7 +78,7 @@ beforeEach(() => {
 });
 
 it('仅距尾部 80px 内跟随，内容增长合帧，向上阅读时不抢滚动位置', () => {
-  render(<ScrollSurface />);
+  render(<ScrollSurface capture={(value) => (scroll = value)} />);
   const scroller = screen.getByTestId('scroller');
   Object.defineProperties(scroller, {
     scrollHeight: { configurable: true, value: 1000 },
@@ -100,7 +111,7 @@ it('仅距尾部 80px 内跟随，内容增长合帧，向上阅读时不抢滚�
 });
 
 it('待执行帧尊重用户暂停，回到底部恢复后续跟随', () => {
-  render(<ScrollSurface />);
+  render(<ScrollSurface capture={(value) => (scroll = value)} />);
   const scroller = screen.getByTestId('scroller');
   Object.defineProperties(scroller, {
     scrollHeight: { configurable: true, value: 1000 },
@@ -124,18 +135,19 @@ it('待执行帧尊重用户暂停，回到底部恢复后续跟随', () => {
 });
 
 it('切会话、禁用和卸载断开观察并取消待执行帧，重新启用恢复跟随', () => {
-  const view = render(<ScrollSurface enabled={false} />);
+  const capture = (value: ScrollState) => (scroll = value);
+  const view = render(<ScrollSurface enabled={false} capture={capture} />);
   expect(observers).toHaveLength(0);
-  view.rerender(<ScrollSurface />);
+  view.rerender(<ScrollSurface capture={capture} />);
   expect(frames.size).toBe(1);
-  view.rerender(<ScrollSurface sessionId="b" />);
+  view.rerender(<ScrollSurface sessionId="b" capture={capture} />);
   expect(itemAt(observers, 0).disconnect).toHaveBeenCalledOnce();
   expect(cancelAnimationFrame).toHaveBeenCalledWith(1);
   expect(frames.size).toBe(1);
-  view.rerender(<ScrollSurface sessionId="b" enabled={false} />);
+  view.rerender(<ScrollSurface sessionId="b" enabled={false} capture={capture} />);
   expect(itemAt(observers, 1).disconnect).toHaveBeenCalledOnce();
   expect(frames.size).toBe(0);
-  view.rerender(<ScrollSurface sessionId="b" />);
+  view.rerender(<ScrollSurface sessionId="b" capture={capture} />);
   expect(scroll.following).toBe(true);
   view.unmount();
   expect(itemAt(observers, 2).disconnect).toHaveBeenCalledOnce();

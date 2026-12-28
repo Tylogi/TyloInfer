@@ -1,90 +1,80 @@
-import type { RpcValues } from '../host/rpc.ts';
-import type { LoadOptions, ModelDescription } from '../../shared/inference/models/types.ts';
-import type { RpcConnection, RpcPayload } from './types.ts';
-export type { LoadOptions, ModelDescription };
+import { isRecord as object } from '../../contracts/api/protocol.ts';
+import type { LoadOptions } from '../../contracts/api/native.ts';
+import {
+  rpcSchema,
+  errorDetails,
+  coreResources,
+  type RpcMethod,
+  type RpcInputs,
+  type RpcValues,
+} from '../../contracts/rpc/schema.ts';
+import { incompleteWrite, type RpcErrorDetails } from '../../contracts/rpc/outcomes.ts';
+import type { RpcConnection } from './types.ts';
+
 export class RpcError extends Error {
-  code: string;
-  details: Record<string, any>;
-  constructor(code: string, message: string, details: Record<string, any> = {}) {
+  readonly code: string;
+  readonly details: RpcErrorDetails;
+  constructor(code: string, message: string, details: RpcErrorDetails = {}) {
     super(message);
     this.code = code;
     this.details = details;
   }
 }
-export const validModel = (value: any): value is ModelDescription =>
-  value &&
-  typeof value.id === 'string' &&
-  typeof value.name === 'string' &&
-  ['local', 'remote'].includes(value.source) &&
-  ['unloaded', 'loading', 'loaded', 'unloading', 'failed', 'deleted'].includes(value.state) &&
-  Number.isFinite(value.bytes) &&
-  Number.isSafeInteger(value.activeRequests) &&
-  value.settings &&
-  typeof value.settings === 'object';
+
 export function rpcCall(connection: RpcConnection) {
-  return async <K extends keyof RpcValues>(
+  return async <K extends RpcMethod>(
     method: K,
-    payload: RpcPayload,
+    payload: RpcInputs[K],
     signal?: AbortSignal,
-    write = false,
-  ) => {
-    let reply;
+  ): Promise<RpcValues[K]> => {
+    const spec = rpcSchema[method];
+    if (!spec.input(payload)) throw new RpcError('tyloinfer/bad-request', 'Invalid request');
+    const failure = (invalid: boolean) => {
+      if (spec.kind === 'write') {
+        const error = incompleteWrite();
+        return new RpcError(error.code, error.message, error.details);
+      }
+      return invalid
+        ? new RpcError('tyloinfer/core-invalid-response', 'Invalid core response')
+        : new RpcError('tyloinfer/core-unavailable', 'Core request did not complete');
+    };
+    let reply: unknown;
     try {
       reply = await connection.rpc.call('/tyloinfer', method, payload, signal);
     } catch {
-      throw new RpcError(
-        write ? 'tyloinfer/outcome-unknown' : 'tyloinfer/core-unavailable',
-        'Core request did not complete',
-        { retryable: false },
-      );
+      throw failure(false);
     }
-    if (reply?.ok === false && typeof reply.error?.code === 'string')
-      throw new RpcError(reply.error.code, reply.error.message, reply.error.details);
-    if (reply?.ok !== true || reply.value === undefined || reply.value === null)
-      throw new RpcError(
-        write ? 'tyloinfer/outcome-unknown' : 'tyloinfer/core-invalid-response',
-        'Invalid core response',
-        { retryable: false },
-      );
-    return reply.value as RpcValues[K];
+    if (object(reply)) {
+      const error = reply.error;
+      if (
+        reply.ok === false &&
+        object(error) &&
+        typeof error.code === 'string' &&
+        typeof error.message === 'string' &&
+        errorDetails(error.details)
+      )
+        throw new RpcError(error.code, error.message, error.details);
+      if (reply.ok === true && spec.result(reply.value, payload)) return reply.value;
+    }
+    throw failure(true);
   };
 }
+
 export function createModelApi(connection: RpcConnection) {
   const call = rpcCall(connection);
-  const description = async (
-    endpoint: keyof RpcValues,
-    payload: RpcPayload,
-    signal?: AbortSignal,
-    write = false,
-  ) => {
-    const value = await call(endpoint, payload, signal, write);
-    if (!validModel(value) || (payload.id && value.id !== payload.id))
-      throw new RpcError(
-        write ? 'tyloinfer/outcome-unknown' : 'tyloinfer/core-invalid-response',
-        'Invalid model response',
-        { retryable: false },
-      );
-    return value;
-  };
   return {
-    list: async (signal?: AbortSignal): Promise<ModelDescription[]> => {
+    list: async (signal?: AbortSignal) => {
       const value = await call('core/read', { resource: 'models' }, signal);
-      if (
-        !value ||
-        typeof value !== 'object' ||
-        !('models' in value) ||
-        !Array.isArray(value.models) ||
-        !value.models.every(validModel)
-      )
+      if (!coreResources.models(value))
         throw new RpcError('tyloinfer/core-invalid-response', 'Invalid model list');
       return value.models;
     },
-    get: (id: string, signal?: AbortSignal) => description('models/get', { id }, signal),
+    get: (id: string, signal?: AbortSignal) => call('models/get', { id }, signal),
     load: (id: string, options: LoadOptions = {}, signal?: AbortSignal) =>
-      description('models/load', { id, options }, signal, true),
+      call('models/load', { id, options }, signal),
     unload: (id: string, force = false, signal?: AbortSignal) =>
-      description('models/unload', { id, force }, signal, true),
+      call('models/unload', { id, force }, signal),
     configure: (id: string, options: LoadOptions, signal?: AbortSignal) =>
-      description('models/configure', { id, options }, signal, true),
+      call('models/configure', { id, options }, signal),
   };
 }

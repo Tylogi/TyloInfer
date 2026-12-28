@@ -1,7 +1,7 @@
 #pragma once
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -50,11 +50,16 @@ class RowResidualFixture {
         append(header, columns, 8);
         append(header, (columns + 127) / 128 * 128, 8);
         append(header, data.size(), 8);
-        std::ofstream output(path_, std::ios::binary);
-        output.write(reinterpret_cast<const char*>(header.data()), header.size());
-        output.write(reinterpret_cast<const char*>(descriptors.data()), descriptors.size());
-        output.write(reinterpret_cast<const char*>(data.data()), data.size());
+        const auto path = path_.string();
+        std::FILE* output = std::fopen(path.c_str(), "wb");
         if (!output)
+            throw std::runtime_error("write row residual fixture failed");
+        const auto write = [output](const auto& bytes) {
+            return std::fwrite(bytes.data(), 1, bytes.size(), output) == bytes.size();
+        };
+        const bool written = write(header) && write(descriptors) && write(data);
+        const bool closed = std::fclose(output) == 0;
+        if (!written || !closed)
             throw std::runtime_error("write row residual fixture failed");
     }
     ~RowResidualFixture() {

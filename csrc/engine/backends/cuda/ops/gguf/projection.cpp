@@ -3,7 +3,7 @@
 #include "prefill_fusion.h"
 #include "rotation.h"
 #include "row_correction.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/route_plan_staging.h"
 #include "engine/backends/cuda/ops/ffn/mlp.h"

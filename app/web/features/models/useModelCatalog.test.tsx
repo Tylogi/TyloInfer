@@ -1,19 +1,19 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
-import type { ChildrenProps } from '@shared/presentation';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
+import type { ChildrenProps } from '@ui/primitives/presentation';
 
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { modelsApi } from '../../shared/api/resources/models';
-import type { JobResource, ModelArtifact } from '@shared/types/api';
-import { ToastContainer } from '../../shared/ui/Toast';
+import { modelsApi } from '../../api/resources/models';
+import type { JobResource, ModelArtifact } from '@contracts/api';
+import { ToastContainer } from '../../app/ToastContainer';
 import { useJobStore } from '../../stores/jobStore';
 import { useToastStore } from '../../stores/toastStore';
 import { useModelCatalog } from './useModelCatalog';
 import { readModelDirectory, saveModelDirectory } from './modelDirectoryPreference';
-import { setApiBaseUrl } from '../../shared/api/client';
-import { isStudio, selectLocalModelDirectory } from '../../studio';
-import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
+import { setApiBaseUrl } from '../../api/client';
+import { isStudio, selectLocalModelDirectory } from '../../platform/studio';
+import { DEFAULT_LOAD_CONTEXT } from '@contracts/rules/load-context';
 
 const state = vi.hoisted(() => ({
   instances: [] as { id: string; model: string; state?: string }[],
@@ -35,7 +35,7 @@ vi.mock('../../app/RuntimeProvider', () => ({
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en, contextSize: 8192 }),
 }));
-vi.mock('../../studio', () => ({
+vi.mock('../../platform/studio', () => ({
   isStudio: vi.fn(() => false),
   selectLocalModelDirectory: vi.fn(),
 }));
@@ -572,9 +572,10 @@ describe('useModelCatalog', () => {
         rerender();
         expect(result.current.finishingLoads.size).toBe(0);
       }
-      await act(async () => {
+      await act(() => {
         if (outcome === 'failed refresh') refresh.reject(new Error('offline'));
         else refresh.resolve();
+        return Promise.resolve();
       });
       expect(result.current.finishingLoads.size).toBe(0);
     },
@@ -914,9 +915,12 @@ describe('useModelCatalog', () => {
       expect.objectContaining({
         pin: true,
         device_ids: ['2'],
-        context_management: expect.objectContaining({ automatic: false, context_size: 8192 }),
       }),
     );
+    const options = itemAt(load.mock.calls, load.mock.calls.length - 1)[3];
+    expect(options?.context_management).toBeDefined();
+    if (!options?.context_management) throw new Error('context management options missing');
+    expect(options.context_management).toMatchObject({ automatic: false, context_size: 8192 });
     act(() => {
       result.current.openModelSettings('artifact-a');
     });

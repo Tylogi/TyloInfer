@@ -1,9 +1,9 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { fireEvent, render as baseRender, screen } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { MemoryHierarchy } from '@shared/features/runtime/MemoryHierarchy';
-import { TooltipProvider } from '../../shared/ui/Tooltip';
+import { MemoryHierarchy } from '@ui/features/runtime/MemoryHierarchy';
+import { TooltipProvider } from '@ui/primitives/Tooltip';
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -87,7 +87,7 @@ it('shows eight separate VRAM, RAM and SSD tiers without treating unknown RAM te
   expect(container.querySelector('[data-storage="vram"]')).not.toBeInTheDocument();
   expect(screen.queryByText('RAM-streamed weights or copies')).not.toBeInTheDocument();
 });
-import type { RuntimeInstance } from '@shared/types/api';
+import type { RuntimeInstance } from '@contracts/api';
 
 it.each([false, true])(
   'accounts for RAM embeddings and streamed Jev weights in both panels (detailed=%s)',

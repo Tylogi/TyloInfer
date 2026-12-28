@@ -115,12 +115,8 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT TYLOINFER_BUILD_
     add_link_options(-Wl,--gc-sections)
 endif()
 
-# Keep bundled libraries outside our warning policy and treat their headers as system headers.
-add_subdirectory(components/json SYSTEM)
-add_subdirectory(components/ggml SYSTEM)
-if(TYLOINFER_BUILD_TRANSPORT)
-    add_subdirectory(components/http SYSTEM)
-endif()
+find_package(Threads REQUIRED)
+include(cmake/deps.cmake)
 
 if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/W4>)
@@ -128,7 +124,15 @@ else()
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra>")
 endif()
 
-find_package(Threads REQUIRED)
+add_subdirectory(engine/tensor/encoding/ggml)
+if(TYLOINFER_BUILD_CUDA_ENGINE OR TYLOINFER_BUILD_HIP_RUNTIME)
+    # Both GPU backends use the same adapted MMQ and FlashAttention headers.
+    add_library(mfq-ggml-device-headers INTERFACE)
+    target_link_libraries(mfq-ggml-device-headers INTERFACE mfq-ggml-internal-headers)
+    target_include_directories(mfq-ggml-device-headers INTERFACE
+        ${PROJECT_SOURCE_DIR}/engine/backends/cuda/kernels/ggml)
+endif()
+
 add_library(mfq-host-memory STATIC engine/memory/host.cpp engine/memory/pageable_storage_pool.cpp)
 target_link_libraries(mfq-host-memory PRIVATE Threads::Threads)
 target_include_directories(mfq-host-memory PUBLIC ${PROJECT_SOURCE_DIR})
@@ -149,13 +153,12 @@ add_subdirectory(engine/weights/source)
 # Engine request/text headers include the tokenizer chat API even for
 # communication-free CUDA/CPU consumers. Keep that real dependency available
 # independently of the transport modules.
-add_subdirectory(components/tokenizer)
+add_subdirectory(engine/requests/text)
 
 add_subdirectory(engine)
 add_subdirectory(engine/models)
 
 if(TYLOINFER_BUILD_TRANSPORT)
-    add_subdirectory(components/protocol)
     add_subdirectory(transport)
 endif()
 
@@ -190,7 +193,6 @@ target_link_libraries(mfq-core INTERFACE
     mfq-host-parallel
     mfq-model-graph
     mfq-model-source
-    mfq-json
     mfq-qsa-kv-store
 )
 
@@ -198,8 +200,8 @@ if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
 
-add_executable(tyloi-fit-residual tools/fit_residual.cpp)
-target_link_libraries(tyloi-fit-residual PRIVATE mfq-weight-source mfq-json)
+add_executable(tyloi-fit-residual tools/fit_residual.cpp engine/tensor/encoding/gyro/fit.cpp)
+target_link_libraries(tyloi-fit-residual PRIVATE mfq-weight-source)
 target_compile_features(tyloi-fit-residual PRIVATE cxx_std_20)
 if(BUILD_TESTING)
     add_test(NAME tyloi-fit-residual COMMAND tyloi-fit-residual --self-test)

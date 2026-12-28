@@ -26,7 +26,7 @@
 #include <queue>
 #include <stdexcept>
 #include <unordered_set>
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 namespace tyloi::metal {
 namespace {
@@ -599,27 +599,27 @@ struct Layer {
 
 MlxDFlash2Config MlxDFlash2Config::load(const std::filesystem::path& directory) {
     std::ifstream input(directory / "config.json");
-    nlohmann::json json;
-    if (!input || !(input >> json))
+    if (!input)
         throw std::invalid_argument("DFlash2 config is unavailable");
+    const auto json = tyloi::Metadata::parse(std::string(std::istreambuf_iterator<char>(input), {}));
     const auto& d = json.at("dflash_config");
     MlxDFlash2Config c;
-    c.hidden = json.at("hidden_size");
-    c.vocabulary = json.at("vocab_size");
-    c.layers = json.at("num_hidden_layers");
-    c.intermediate = json.at("intermediate_size");
-    c.query_heads = json.at("num_attention_heads");
-    c.kv_heads = json.at("num_key_value_heads");
-    c.head_dimension = json.at("head_dim");
-    c.window = json.at("sliding_window");
-    c.block_size = d.at("block_size");
-    c.convolution_group = d.at("conv_group_size");
-    c.selector_rank = d.at("selector_rank");
-    c.candidates = d.at("selector_top_k");
-    c.mask_token = d.at("mask_token_id");
+    c.hidden = json.at("hidden_size").get<decltype(c.hidden)>();
+    c.vocabulary = json.at("vocab_size").get<decltype(c.vocabulary)>();
+    c.layers = json.at("num_hidden_layers").get<decltype(c.layers)>();
+    c.intermediate = json.at("intermediate_size").get<decltype(c.intermediate)>();
+    c.query_heads = json.at("num_attention_heads").get<decltype(c.query_heads)>();
+    c.kv_heads = json.at("num_key_value_heads").get<decltype(c.kv_heads)>();
+    c.head_dimension = json.at("head_dim").get<decltype(c.head_dimension)>();
+    c.window = json.at("sliding_window").get<decltype(c.window)>();
+    c.block_size = d.at("block_size").get<decltype(c.block_size)>();
+    c.convolution_group = d.at("conv_group_size").get<decltype(c.convolution_group)>();
+    c.selector_rank = d.at("selector_rank").get<decltype(c.selector_rank)>();
+    c.candidates = d.at("selector_top_k").get<decltype(c.candidates)>();
+    c.mask_token = d.at("mask_token_id").get<decltype(c.mask_token)>();
     c.target_layers = d.at("target_layer_ids").get<std::vector<int>>();
-    c.rope_theta = json.at("rope_parameters").at("rope_theta");
-    c.epsilon = json.at("rms_norm_eps");
+    c.rope_theta = json.at("rope_parameters").at("rope_theta").get<decltype(c.rope_theta)>();
+    c.epsilon = json.at("rms_norm_eps").get<decltype(c.epsilon)>();
     if (c.hidden <= 0 || c.hidden % 64 || c.vocabulary < 16 || c.layers < 1 || c.layers > 64 || c.intermediate <= 0 ||
         c.intermediate % 64 || c.query_heads <= 0 || c.kv_heads <= 0 || c.query_heads % c.kv_heads ||
         c.head_dimension <= 0 || c.head_dimension % 2 || (std::int64_t(c.query_heads) * c.head_dimension) % 64 ||

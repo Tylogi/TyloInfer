@@ -1,7 +1,7 @@
 #include "routed_loader_integration_cases.h"
 #include "engine/weights/moe/residency/startup_profile.h"
 
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/context.h"
@@ -39,7 +39,7 @@
 #include "engine/weights/tq/routed.h"
 
 #include "routed_expert_cases.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/models/common/load.h"
 #include "engine/models/common/moe.h"

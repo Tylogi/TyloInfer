@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 
 import {
   act,
@@ -19,12 +19,13 @@ import {
 } from '../features/chat/MessageMedia';
 import { mediaMetadata } from '../features/chat/attachments';
 import { useChatAttachments } from '../features/chat/hooks/useChatAttachments';
-import { mediaApi } from '../shared/api/resources/media';
-import { setApiBaseUrl, setApiToken } from '../shared/api/client';
+import { mediaApi } from '../api/resources/media';
+import { setApiBaseUrl, setApiToken } from '../api/client';
 
 const media = { id: 'protected-media', sha256: 'digest', mime_type: 'image/png', byte_size: 8 };
 const createObjectURL = vi.fn<(blob: Blob) => string>();
 const revokeObjectURL = vi.fn<(url: string) => void>();
+type FetchMock = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 beforeEach(() => {
   createObjectURL.mockReset().mockReturnValue('blob:protected');
@@ -68,14 +69,15 @@ function setVideoMetadata(video: HTMLVideoElement, width = 1920, height = 1080, 
 describe('test_studio_loads_message_media_through_authenticated_blob_urls（行为）', () => {
   it('真实 API 携带鉴权和取消信号，图片使用 Blob URL 并在卸载后释放', async () => {
     const blob = new Blob(['image'], { type: 'image/png' });
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, blob: async () => blob });
+    const fetchMock = vi.fn<FetchMock>().mockResolvedValue(new Response(blob));
     vi.stubGlobal('fetch', fetchMock);
     const view = render(<MediaPartView part={{ type: 'image', media }} />);
     expect(screen.getByLabelText('Loading media')).toBeInTheDocument();
-    const image = await screen.findByAltText('Attached image');
+    const image = await screen.findByAltText('Attachment');
     const [url, options] = itemAt(fetchMock.mock.calls, 0);
+    if (!options?.signal) throw new Error('Expected an abort signal');
     expect(url).toBe('https://studio.example/api/media/protected-media');
-    expect(options.headers.get('Authorization')).toBe('Bearer private-token');
+    expect(new Headers(options.headers).get('Authorization')).toBe('Bearer private-token');
     expect(options.signal.aborted).toBe(false);
     expect(createObjectURL).toHaveBeenCalledWith(blob);
     expect(image).toHaveAttribute('src', 'blob:protected');
@@ -93,8 +95,9 @@ describe('test_studio_loads_message_media_through_authenticated_blob_urls（行�
     );
     const view = render(<MediaPartView part={{ type: 'image', media }} />);
     view.unmount();
-    await act(async () => {
+    await act(() => {
       resolveBlob(new Blob(['late']));
+      return Promise.resolve();
     });
     expect(itemAt(fetchMedia.mock.calls, 0)[1]?.aborted).toBe(true);
     expect(createObjectURL).not.toHaveBeenCalled();
@@ -102,7 +105,7 @@ describe('test_studio_loads_message_media_through_authenticated_blob_urls（行�
 });
 
 describe('test_studio_renders_video_first_frame_posters（行为；接线单独标注源码）', () => {
-  it('首帧按最大宽度缩放并生成海报，卸载释放海报和离屏解码器', async () => {
+  it('首帧按最大宽度缩放并生成海报，卸载释放海报和离屏解码器', () => {
     const view = render(<VideoWithFirstFrame src="blob:video" controls />);
     const visibleVideo = view.container.querySelector('video')!;
     const decoder = loadedDecoder();
@@ -117,7 +120,7 @@ describe('test_studio_renders_video_first_frame_posters（行为；接线单独�
       .mockImplementation((callback) => {
         callback(posterBlob);
       });
-    await act(async () => {
+    act(() => {
       decoder.dispatchEvent(new Event('loadeddata'));
     });
     expect(drawImage).toHaveBeenCalledWith(decoder, 0, 0, 1280, 720);
@@ -221,14 +224,12 @@ describe('test_studio_fetches_protected_message_media_and_documents（行为）'
     vi.spyOn(mediaApi, 'fetchMedia').mockRejectedValue(new Error('forbidden'));
     render(<MediaPartView part={{ type: 'image', media }} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load attachment');
-    expect(screen.queryByAltText('Attached image')).not.toBeInTheDocument();
+    expect(screen.queryByAltText('Attachment')).not.toBeInTheDocument();
   });
 
   it('文档经鉴权下载，使用文件名、挂载并移除链接，延迟释放 URL', async () => {
     vi.useFakeTimers();
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue({ ok: true, blob: async () => new Blob(['document']) });
+    const fetchMock = vi.fn<FetchMock>().mockResolvedValue(new Response(new Blob(['document'])));
     vi.stubGlobal('fetch', fetchMock);
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
       this: HTMLAnchorElement,
@@ -247,9 +248,9 @@ describe('test_studio_fetches_protected_message_media_and_documents（行为）'
     expect(itemAt(fetchMock.mock.calls, 0)[0]).toBe(
       'https://studio.example/api/media/protected-media',
     );
-    expect(itemAt(fetchMock.mock.calls, 0)[1].headers.get('Authorization')).toBe(
-      'Bearer private-token',
-    );
+    const request = itemAt(fetchMock.mock.calls, 0)[1];
+    if (!request) throw new Error('Expected a media request');
+    expect(new Headers(request.headers).get('Authorization')).toBe('Bearer private-token');
     expect(click).toHaveBeenCalledOnce();
     expect(itemAt(click.mock.contexts, 0)).not.toBeInTheDocument();
     expect(button).toBeEnabled();

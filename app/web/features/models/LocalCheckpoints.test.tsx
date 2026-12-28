@@ -1,12 +1,12 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { act, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import type { JobResource, ModelArtifact } from '@shared/types/api';
+import type { JobResource, ModelArtifact } from '@contracts/api';
 import type { useModelCatalog } from './useModelCatalog';
-import { LocalCheckpoints } from '@shared/features/models/LocalCheckpoints';
+import { LocalCheckpoints } from '@ui/features/models/LocalCheckpoints';
 import userEvent from '@testing-library/user-event';
 import { useJobStore } from '../../stores/jobStore';
-import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
+import { DEFAULT_LOAD_CONTEXT } from '@contracts/rules/load-context';
 
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),

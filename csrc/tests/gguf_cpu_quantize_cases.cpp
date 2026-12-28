@@ -1,7 +1,7 @@
 #include "gguf_cpu_arithmetic_cases.h"
 #include "engine/backends/cpu/native/gguf_cpu.h"
 #include "engine/backends/cpu/native/gguf_cpu_q2.h"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>

@@ -1,22 +1,18 @@
-import { applyModelAliases, modelAliasMap } from '@shared/views/modelAliases';
+import type { RemoteNodeServices, MemoryPolicyServices } from '@contracts/services';
+import { applyModelAliases } from '@ui/services/applyModelAliases';
+import { modelAliasMap } from '@contracts/format/model-aliases';
 import type { PageProps } from './client';
-import type { JobResource } from '@shared/types/api';
+import type { JobResource } from '@contracts/api';
 import { useId, useMemo, useRef, useState, useEffect } from 'react';
-import { InferencePolicyView } from '@shared/features/connections/InferencePolicyView';
-import { OptimizationPackagesView } from '@shared/features/connections/OptimizationPackagesView';
-import { ModelAliasMappingView } from '@shared/features/connections/ModelAliasMappingView';
-import {
-  RemoteRoutingView,
-  type RemoteNodeServices,
-} from '@shared/features/connections/RemoteRoutingView';
-import {
-  MemoryBudgetControlsView,
-  type MemoryPolicyServices,
-} from '@shared/features/connections/MemoryBudgetControlsView';
-import { PrefixCacheControlsView } from '@shared/features/connections/PrefixCacheControlsView';
-import { ApiListenerControls } from '@shared/features/connections/ApiListenerControls';
-import { memoryPolicyPatch } from '@shared/views/policyViews';
-import { SectionLabel, SettingRow, TMPanel } from '@shared/ui/display';
+import { InferencePolicyView } from '@ui/features/connections/InferencePolicyView';
+import { OptimizationPackagesView } from '@ui/features/connections/OptimizationPackagesView';
+import { ModelAliasMappingView } from '@ui/features/connections/ModelAliasMappingView';
+import { RemoteRoutingView } from '@ui/features/connections/RemoteRoutingView';
+import { MemoryBudgetControlsView } from '@ui/features/connections/MemoryBudgetControlsView';
+import { PrefixCacheControlsView } from '@ui/features/connections/PrefixCacheControlsView';
+import { ApiListenerControls } from '@ui/features/connections/ApiListenerControls';
+import { memoryPolicyPatch } from '@contracts/format/policy';
+import { SectionLabel, SettingRow, TMPanel } from '@ui/primitives/display';
 import { CoreError } from './page-kit';
 
 export function ServiceContent({
@@ -59,7 +55,7 @@ export function ServiceContent({
           }),
         ),
     }),
-    [api, models, write.run],
+    [api, models, write],
   );
   const memoryServices: MemoryPolicyServices = {
     memoryPolicy: () => api.read('memory_policy'),
@@ -73,7 +69,7 @@ export function ServiceContent({
         kind: 'runtime.memory.configure',
         status: 'succeeded',
         payload: input,
-        result,
+        result: { ...result },
         cancel_requested: false,
         progress: 1,
         created_at: now,
@@ -81,10 +77,9 @@ export function ServiceContent({
       });
       return { operation_id: id, status: 'succeeded' };
     },
-    getJob: async (id) => {
+    getJob: (id) => {
       const job = completed.current.get(id);
-      if (!job) throw new Error('Unknown local operation');
-      return job;
+      return job ? Promise.resolve(job) : Promise.reject(new Error('Unknown local operation'));
     },
   };
   const remoteServices: RemoteNodeServices = {
@@ -214,7 +209,9 @@ export function ServiceContent({
                   title={tr('Agent 连接', 'Agent connection')}
                   detail=""
                   trailing={
-                    <button onClick={openSettings}>{tr('提供商设置', 'Provider settings')}</button>
+                    <button type="button" onClick={openSettings}>
+                      {tr('提供商设置', 'Provider settings')}
+                    </button>
                   }
                 />
               )}

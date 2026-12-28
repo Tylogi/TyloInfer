@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-const pluginManifest = new URL('../../../package.json', import.meta.url);
+const pluginManifest = new URL('../../../../package.json', import.meta.url);
 const require = createRequire(pluginManifest);
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');

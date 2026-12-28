@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Database } from '../../shared/inference/db/database.ts';
-import { Downloads } from '../../shared/inference/models/downloads/index.ts';
-import { Voice } from '../../shared/inference/voice.ts';
+import { Database } from '../../inference/db/database.ts';
+import { Downloads } from '../../inference/models/downloads/index.ts';
+import { Voice } from '../../inference/voice.ts';
 
-test('voice installation validates pinned files and repairs missing assets', async () => {
+void test('voice installation validates pinned files and repairs missing assets', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-voice-'));
   const db = new Database(join(directory, 'server.sqlite'));
   const downloads = new Downloads(db, join(directory, 'files'));

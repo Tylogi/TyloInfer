@@ -1,11 +1,17 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { installStudioSharedPresentation } from '../../tests/shared-presentation';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ModelContextSettings } from './ModelContextSettings';
 import { useJobStore } from '../../stores/jobStore';
-import { ApiError } from '../../shared/api/client';
-import type { ModelCacheProfile, RuntimeInstance, RuntimeStatus } from '@shared/types/api';
+import { ApiError } from '../../api/client';
+import type {
+  JobResource,
+  ModelCacheProfile,
+  RuntimeInstance,
+  RuntimeStatus,
+} from '@contracts/api';
+import type { QsaKvStorageSettings } from '@contracts/api/runtime-settings';
 
 const mocks = vi.hoisted(() => ({
   policy: vi.fn(),
@@ -35,7 +41,7 @@ vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (zh: string, en: string) => (state.language === 'en' ? en : zh) }),
 }));
 installStudioSharedPresentation((zh: string, en: string) => (state.language === 'en' ? en : zh));
-vi.mock('../../shared/api/resources/runtime', () => ({
+vi.mock('../../api/resources/runtime', () => ({
   runtimeApi: {
     contextPolicy: mocks.policy,
     configureContextPolicy: mocks.configurePolicy,
@@ -43,7 +49,7 @@ vi.mock('../../shared/api/resources/runtime', () => ({
     yarnContextInfo: mocks.info,
   },
 }));
-vi.mock('../../shared/api/resources/models', () => ({
+vi.mock('../../api/resources/models', () => ({
   modelsApi: { modelArtifacts: mocks.artifacts, modelCacheProfile: mocks.profile },
 }));
 vi.mock('../../stores/toastStore', () => ({
@@ -104,25 +110,32 @@ beforeEach(() => {
       },
     ],
   } satisfies ModelCacheProfile);
-  mocks.reload.mockImplementation(async (id, size, enabled, storage) => {
-    const job = {
-      id: 'ctx',
-      kind: 'runtime.context.configure',
-      status: 'running',
-      progress: 0,
-      payload: {
-        instance_id: id,
-        context_size: size,
-        yarn_enabled: enabled,
-        qsa_kv_offload: storage,
-      },
-      cancel_requested: false,
-      created_at: '2026-10-09T00:00:00Z',
-      updated_at: '2026-10-09T00:00:00Z',
-    } as const;
-    useJobStore.getState().addJob(job);
-    return job;
-  });
+  mocks.reload.mockImplementation(
+    (
+      id: string,
+      size: number | null,
+      enabled: boolean | undefined,
+      storage: QsaKvStorageSettings | undefined,
+    ) => {
+      const job: JobResource = {
+        id: 'ctx',
+        kind: 'runtime.context.configure',
+        status: 'running',
+        progress: 0,
+        payload: {
+          instance_id: id,
+          context_size: size,
+          yarn_enabled: enabled,
+          qsa_kv_offload: storage,
+        },
+        cancel_requested: false,
+        created_at: '2026-10-09T00:00:00Z',
+        updated_at: '2026-10-09T00:00:00Z',
+      } as const;
+      useJobStore.getState().addJob(job);
+      return Promise.resolve(job);
+    },
+  );
 });
 
 it('defaults KV quantization to collapsed and off with TurboQuant 4 bit, then saves the whole state once', async () => {

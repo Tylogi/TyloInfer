@@ -3,7 +3,7 @@
 #include "engine/backends/cuda/kernels/async_copy.cuh"
 #include "engine/backends/cuda/kernels/moe/route_tiles.cuh"
 #include "engine/weights/encoding/gguf_quant.h"
-#include "ggml-cuda/common.cuh"
+#include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/decode.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/dot/dot.cuh"
 #include "engine/backends/cuda/kernels/projection/gguf/dot/whole_affine_k.cuh"

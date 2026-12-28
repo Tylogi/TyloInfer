@@ -4,8 +4,9 @@
 #include "engine/backends/cuda/kernels/recurrent/gdn/decode_columns.cuh"
 #include "engine/backends/cuda/kernels/recurrent/gdn/input.cuh"
 #include "engine/backends/cuda/kernels/reduce.cuh"
+#include <cuda_fp16.h>
 #define GGML_COMMON_DECL_CUDA
-#include "components/ggml/src/ggml-common.h"
+#include "engine/tensor/encoding/ggml/src/ggml-common.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quantize.cuh"
 #include <cuda/atomic>
 namespace tyloi::optimizations::qwen4 {

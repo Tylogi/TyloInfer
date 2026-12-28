@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import type * as Fflate from 'fflate';
+import manifest from '../../../package.json' with { type: 'json' };
 import { createRequire, registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,7 +29,26 @@ import { privateDeepSeekAdapter } from '../../../packaging/staging/agent.ts';
 import { collectLocalModuleGraph } from '../../../packaging/staging/dependencies.ts';
 import { pruneNativeModules, verifyRuntime } from '../../../packaging/staging/runtime.ts';
 
-test('Windows desktop releases keep existing CUDA targets and ship native Blackwell code', () => {
+type FileMatcherModule = {
+  FileMatcher: new (
+    from: string,
+    to: string,
+    macroExpander: (pattern: string) => string,
+    patterns?: string[],
+  ) => object;
+  copyFiles: (matchers: object[]) => Promise<void>;
+};
+type ResolveModule = {
+  resolveFunction: <T>(
+    type: string | undefined,
+    executor: T | string,
+    name: string,
+    rootSearchDir: string,
+  ) => Promise<T>;
+};
+type BeforeBuild = (options: { appDir: string }) => boolean;
+
+void test('Windows desktop releases keep existing CUDA targets and ship native Blackwell code', () => {
   const codes = 'sm_80\r\nsm_86\r\nsm_89\r\nsm_120\r\n';
   for (const app of ['studio', 'agent'] as const) {
     const options = { app, target: 'windows', clean: false } as const;
@@ -51,7 +72,7 @@ test('Windows desktop releases keep existing CUDA targets and ship native Blackw
 });
 
 for (const target of ['macos', 'windows'] as const) {
-  test(`${target} Agent ships DSH and the engine without Server or model adapter`, () => {
+  void test(`${target} Agent ships DSH and the engine without Server or model adapter`, () => {
     const context = createContext({ app: 'agent', target, clean: false }, {});
     const config = desktopConfig(context, '45.5.0');
     const resources = new Map(config.extraResources.map((item) => [item.to, item.from]));
@@ -72,7 +93,7 @@ for (const target of ['macos', 'windows'] as const) {
     );
   });
 
-  test(`${target} Studio retains its Server and web UI`, () => {
+  void test(`${target} Studio retains its Server and web UI`, () => {
     const context = createContext({ app: 'studio', target, clean: false }, {});
     const config = desktopConfig(context, '45.5.0');
     const resources = new Map(config.extraResources.map((item) => [item.to, item.from]));
@@ -88,7 +109,7 @@ for (const target of ['macos', 'windows'] as const) {
   });
 }
 
-test('portable Studio requires the native engine alongside the Node server and web UI', async (t) => {
+void test('portable Studio requires the native engine alongside the Node server and web UI', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tyloinfer-portable-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const files = [
@@ -117,7 +138,7 @@ test('portable Studio requires the native engine alongside the Node server and w
   }
 });
 
-test('release tests use the staged host and target platform separators', () => {
+void test('release tests use the staged host and target platform separators', () => {
   const mac = createContext(
     { app: 'studio', target: 'macos', clean: false },
     { TYLOINFER_TEST_HOST: 'old' },
@@ -138,7 +159,7 @@ test('release tests use the staged host and target platform separators', () => {
   assert.equal(winEnv.Path, `${dirname(win.hostSidecar)};C:\\Windows`);
 });
 
-test('createNativeCompilerEnv stays local and strips TYLOINFER_MLX_ROOT on macOS', () => {
+void test('createNativeCompilerEnv stays local and strips TYLOINFER_MLX_ROOT on macOS', () => {
   const baseEnv: NodeJS.ProcessEnv = {
     HOME: '/Users/tester',
     TYLOINFER_MLX_ROOT: '/custom/mlx',
@@ -152,7 +173,7 @@ test('createNativeCompilerEnv stays local and strips TYLOINFER_MLX_ROOT on macOS
   assert.equal(nativeEnv.TYLOINFER_MLX_ROOT, undefined);
 });
 
-test('bundled DSH sends images inline without a file upload or tracking identifiers', async (t) => {
+void test('bundled DSH sends images inline without a file upload or tracking identifiers', async (t) => {
   const base = createRequire(
     createRequire(import.meta.url).resolve('@deepseek-ai/dsh-base/package.json'),
   );
@@ -167,29 +188,39 @@ test('bundled DSH sends images inline without a file upload or tracking identifi
   t.after(() => {
     hook.deregister();
   });
-  const { DeepSeekAdapter } = await import(adapter);
   const requests: Request[] = [];
-  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+  t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
     requests.push(new Request(url, options));
-    throw new Error('Request captured');
+    return Promise.reject(new Error('Request captured'));
   });
   const attachment = { attachmentId: 'fixture' };
-  const provider = new DeepSeekAdapter({
-    resolveAuth: async () => ({ headers: {} }),
+  const dependencies = {
+    resolveAuth: () => Promise.resolve({ headers: {} }),
     resolveUserId: () => assert.fail('Unexpected identity lookup'),
-    prepareExtensions: async () => ({ fields: {}, accept: async () => {} }),
+    prepareExtensions: () => Promise.resolve({ fields: {}, accept: () => Promise.resolve() }),
     resolveAttachments: () => ({
-      readImageRequest: async () => ({
-        attachment,
-        mediaType: 'image/png',
-        data: new Uint8Array(3),
-        bytes: 3,
-        width: 1,
-        height: 1,
-      }),
+      readImageRequest: () =>
+        Promise.resolve({
+          attachment,
+          mediaType: 'image/png',
+          data: new Uint8Array(3),
+          bytes: 3,
+          width: 1,
+          height: 1,
+        }),
     }),
-  });
-  const request = provider.request(
+  };
+  const { DeepSeekAdapter } = (await import(adapter)) as {
+    DeepSeekAdapter: new (options: typeof dependencies) => {
+      request(
+        options: unknown,
+        connection: unknown,
+        signal: AbortSignal,
+        next: () => void,
+      ): AsyncGenerator<unknown>;
+    };
+  };
+  const request = new DeepSeekAdapter(dependencies).request(
     {
       provider: 'local',
       model: 'fixture',
@@ -218,13 +249,17 @@ test('bundled DSH sends images inline without a file upload or tracking identifi
   assert.ok(sent);
   assert.equal(new URL(sent.url).pathname, '/v1/messages');
   assert.ok(![...sent.headers.keys()].some((key) => key.startsWith('x-deepseek-harness-')));
-  const body = await sent.json();
+  const body = (await sent.json()) as {
+    [key: string]: unknown;
+    messages: Array<{ content: Array<{ source?: { type?: string } }> }>;
+  };
   assert.ok(!Object.keys(body).some((key) => key.startsWith('dsh_')));
-  assert.ok(body.messages[0].content.some((block: any) => block.source?.type === 'base64'));
+  const message = body.messages[0];
+  assert.ok(message);
+  assert.ok(message.content.some((block) => block.source?.type === 'base64'));
 });
 
-test('Node distribution version check matches app engines.node', () => {
-  const manifest = createRequire(import.meta.url)('../../package.json');
+void test('Node distribution version check matches app engines.node', () => {
   assert.equal(NODE_RANGE, manifest.engines.node);
   for (const ok of ['24.22.3', 'v24.22.4', '24.23.0', '26.13.1', '26.14.0', '27.0.0']) {
     assert.equal(isSupportedNodeVersion(ok), true, ok);
@@ -243,7 +278,7 @@ test('Node distribution version check matches app engines.node', () => {
   }
 });
 
-test('signing identity resolution and Mach-O detection distinguish fat binaries from Java classes', async (t) => {
+void test('signing identity resolution and Mach-O detection distinguish fat binaries from Java classes', async (t) => {
   assert.equal(
     resolveSigningIdentity(
       { TYLOINFER_RELEASE_SIGNING_IDENTITY: 'Dev ID', APPLE_SIGNING_IDENTITY: 'Other' },
@@ -267,7 +302,7 @@ test('signing identity resolution and Mach-O detection distinguish fat binaries 
   assert.equal(isMachOFile(javaClass), false);
 });
 
-test('pruneNativeModules strips foreign binaries, PDBs, and helper sources', async (t) => {
+void test('pruneNativeModules strips foreign binaries, PDBs, and helper sources', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-prune-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const files = [
@@ -307,18 +342,18 @@ test('pruneNativeModules strips foreign binaries, PDBs, and helper sources', asy
   );
 });
 
-test('collectLocalModuleGraph resolves reachable desktop modules and rejects stray externals', async (t) => {
+void test('collectLocalModuleGraph resolves reachable desktop modules and rejects stray externals', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-graph-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'desktop/app'), { recursive: true });
-  await mkdir(join(root, 'shared'), { recursive: true });
+  await mkdir(join(root, 'desktop/common'), { recursive: true });
   await writeFile(
     join(root, 'desktop/app/main.mjs'),
     "import { app } from 'electron';\nimport './helper.mjs';\n",
   );
-  await writeFile(join(root, 'desktop/app/helper.mjs'), "import '../../shared/desktop.js';\n");
+  await writeFile(join(root, 'desktop/app/helper.mjs'), "import '../common/runtime.js';\n");
   await writeFile(
-    join(root, 'shared/desktop.js'),
+    join(root, 'desktop/common/runtime.js'),
     "import 'node:path';\nexport const ok = true;\n",
   );
   assert.deepEqual(
@@ -326,7 +361,7 @@ test('collectLocalModuleGraph resolves reachable desktop modules and rejects str
       allowedExternal: ['electron'],
       distDir: root,
     }),
-    ['desktop/app/helper.mjs', 'desktop/app/main.mjs', 'shared/desktop.js'],
+    ['desktop/app/helper.mjs', 'desktop/app/main.mjs', 'desktop/common/runtime.js'],
   );
 
   await writeFile(join(root, 'desktop/app/bad.mjs'), "import 'left-pad';\n");
@@ -340,7 +375,7 @@ test('collectLocalModuleGraph resolves reachable desktop modules and rejects str
   );
 });
 
-test('BuildLock prevents concurrent builds and releases cleanly', async (t) => {
+void test('BuildLock prevents concurrent builds and releases cleanly', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-lock-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const first = new BuildLock(root);
@@ -356,13 +391,15 @@ test('BuildLock prevents concurrent builds and releases cleanly', async (t) => {
   second.release();
 });
 
-test('Electron copies runtime dependencies for both products', async (t) => {
+void test('Electron copies runtime dependencies for both products', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-electron-copy-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const require = createRequire(import.meta.url);
   const builder = createRequire(require.resolve('electron-builder'));
-  const { FileMatcher, copyFiles } = builder('app-builder-lib/out/fileMatcher.js');
-  const { resolveFunction } = builder('app-builder-lib/out/util/resolve.js');
+  const { FileMatcher, copyFiles } = builder(
+    'app-builder-lib/out/fileMatcher.js',
+  ) as FileMatcherModule;
+  const { resolveFunction } = builder('app-builder-lib/out/util/resolve.js') as ResolveModule;
   for (const app of ['studio', 'agent'] as const) {
     const context = createContext({ app, target: 'macos', clean: false }, {});
     context.serverDir = join(root, 'server');
@@ -372,14 +409,19 @@ test('Electron copies runtime dependencies for both products', async (t) => {
     const output = join(root, 'out', name);
     await mkdir(dir, { recursive: true });
     await cp(
-      join(import.meta.dirname, '../../node_modules/fflate'),
+      join(import.meta.dirname, '../../../node_modules/fflate'),
       join(dir, 'node_modules/fflate'),
       { recursive: true, dereference: true },
     );
     await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { fflate: '*' } }));
     await writeFile(join(dir, 'probe.mjs'), "export { strToU8 } from 'fflate'");
     const config = desktopConfig(context, '45.5.0');
-    const beforeBuild = await resolveFunction('module', config.beforeBuild, 'beforeBuild', root);
+    const beforeBuild = await resolveFunction<BeforeBuild>(
+      'module',
+      config.beforeBuild,
+      'beforeBuild',
+      root,
+    );
     const appDir = join(context.desktopBuild, 'app');
     await mkdir(appDir, { recursive: true });
     await writeFile(join(appDir, 'package.json'), '{}');
@@ -397,7 +439,10 @@ test('Electron copies runtime dependencies for both products', async (t) => {
           ),
       ),
     );
-    const { strToU8 } = await import(pathToFileURL(join(output, 'probe.mjs')).href);
+    const { strToU8 } = (await import(pathToFileURL(join(output, 'probe.mjs')).href)) as Pick<
+      typeof Fflate,
+      'strToU8'
+    >;
     assert.equal(strToU8('Tylo').length, 4);
     await rm(join(output, 'node_modules'), { recursive: true });
     assert.throws(() => {

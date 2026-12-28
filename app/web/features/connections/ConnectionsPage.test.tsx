@@ -2,10 +2,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConnectionsPage } from './ConnectionsPage';
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import { setApiBaseUrl, setBrowserServiceUrl } from '../../shared/api/client';
-import { configureStudio, type StudioStatus } from '../../studio';
-import type { RuntimeStatus } from '@shared/types/api';
+import { runtimeApi } from '../../api/resources/runtime';
+import { setApiBaseUrl, setBrowserServiceUrl } from '../../api/client';
+import type { StudioStatus } from '@contracts/desktop/studio';
+import { configureStudio } from '../../platform/studio';
+import type { RuntimeStatus } from '@contracts/api';
 
 const { reloadService, connection } = vi.hoisted(() => {
   const runtime: RuntimeStatus = { model: 'model' };
@@ -43,9 +44,9 @@ vi.mock('./InferencePolicyPanel', () => ({
   InferencePolicyPanel: () => <div>Inference settings</div>,
 }));
 vi.mock('./RemoteRoutingPanel', () => ({ RemoteRoutingPanel: () => null }));
-vi.mock('../../studio', () => ({
+vi.mock('../../platform/studio', () => ({
   isStudio: () => connection.desktop,
-  studioCredential: async () => '',
+  studioCredential: () => Promise.resolve(''),
   configureStudio: vi.fn(),
 }));
 
@@ -71,7 +72,7 @@ beforeEach(() => {
   reloadService.mockResolvedValue(true);
 });
 
-it('exposes native inference and cache settings independently of listener configuration', async () => {
+it('exposes native inference and cache settings independently of listener configuration', () => {
   connection.runtime = { source: 'native-instances' };
   render(
     <MemoryRouter>
@@ -303,19 +304,21 @@ it('retries the same failed remote endpoint on Enter and blur even after studio 
     connection: 'external',
     managed_pid: null,
   };
-  vi.mocked(configureStudio).mockImplementation(async (next) => ({
-    config: next,
-    service_url: next.remote_url,
-    reachable: false,
-    connection: 'offline',
-    managed_pid: null,
-  }));
+  vi.mocked(configureStudio).mockImplementation((next) =>
+    Promise.resolve({
+      config: next,
+      service_url: next.remote_url,
+      reachable: false,
+      connection: 'offline',
+      managed_pid: null,
+    }),
+  );
   const view = render(
     <MemoryRouter>
       <ConnectionsPage />
     </MemoryRouter>,
   );
-  reloadService.mockImplementationOnce(async () => {
+  reloadService.mockImplementationOnce(() => {
     connection.studio = {
       config: { mode: 'remote', local_service_port: 8090, remote_url: 'https://new.example' },
       service_url: 'https://new.example',
@@ -323,7 +326,7 @@ it('retries the same failed remote endpoint on Enter and blur even after studio 
       connection: 'offline',
       managed_pid: null,
     };
-    return false;
+    return Promise.resolve(false);
   });
   const address = screen.getByLabelText('Remote endpoint');
   fireEvent.change(address, { target: { value: 'https://new.example' } });

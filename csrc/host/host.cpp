@@ -1,10 +1,14 @@
 #include "host.h"
 #include "engine/requests/media/prepare.h"
 #include "child.h"
-#include "ipc.h"
+#include "transport/include/transport.h"
 #include "engine/io/path.h"
 #include "engine/models/source/model.h"
 #include "engine/requests/processor.h"
+#include <nlohmann/json.hpp>
+#include <map>
+#include <mutex>
+#include <thread>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -17,10 +21,13 @@
 #include <vector>
 #ifdef _WIN32
 #include <fcntl.h>
+#include <io.h>
+#include <windows.h>
 #else
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <unistd.h>
 #endif
 
 namespace tyloi::host {
@@ -28,6 +35,105 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using nlohmann::json;
+
+ipc::Frame make_ipc_frame(const json& frame, std::string line = {}) {
+    ipc::Frame result{line.empty() ? frame.dump(-1, ' ', false, json::error_handler_t::replace) : std::move(line),
+                      frame.value("id", ""),
+                      frame.value("type", ""),
+                      {},
+                      frame.value("instance_id", "")};
+    if (result.type == "event") {
+        const auto data = frame.find("data");
+        if (data != frame.end() && data->is_object())
+            result.event = data->value("event", "");
+    }
+    return result;
+}
+
+bool send_frame(ipc::Writer& writer, const json& frame, std::string line = {}) {
+    return writer.send(make_ipc_frame(frame, std::move(line)));
+}
+
+media::PlanRequest media_plan_request(const json& params) {
+    const auto& values = params.at("inputs");
+    if (!values.is_array() || values.empty() || values.size() > 64)
+        throw std::runtime_error("Invalid media count");
+
+    media::PlanRequest request;
+    request.processor = params.at("processor").get_ref<const std::string&>();
+    request.inputs.reserve(values.size());
+    for (const auto& value : values)
+        request.inputs.push_back({value.at("type").get<std::string>(), value.at("role").get<std::string>()});
+    for (const auto& text : params.at("texts"))
+        request.texts.push_back(text.get_ref<const std::string&>());
+
+    if (const auto index = params.find("video_index"); index != params.end()) {
+        if (!index->is_number_integer() || index->get<uint64_t>() >= values.size())
+            throw std::runtime_error("Invalid video index");
+        request.video_index = index->get<std::size_t>();
+    }
+    request.validate_only = params.value("validate_only", false);
+    if (params.contains("fps"))
+        request.fps = params.at("fps").get<double>();
+    if (params.contains("times"))
+        request.times = params.at("times").get<std::vector<double>>();
+    return request;
+}
+
+json media_plan_json(const media::PlanResult& result) {
+    json response = {{"separator", result.separator}};
+    if (result.indices)
+        response["indices"] = *result.indices;
+    return response;
+}
+
+media::PrepareRequest media_prepare_request(const json& params) {
+    media::PrepareRequest request;
+    request.directory = path_from_utf8(params.at("directory").get<std::string>());
+    request.processor = params.at("processor").get_ref<const std::string&>();
+    request.token = params.at("token").get_ref<const std::string&>();
+    const auto& inputs = params.at("inputs");
+    if (!inputs.is_array() || inputs.size() > 64)
+        throw std::runtime_error("Invalid media count");
+    request.inputs.reserve(inputs.size());
+    for (const auto& value : inputs) {
+        auto& input = request.inputs.emplace_back();
+        input.type = value.at("type").get<std::string>();
+        if (value.contains("cached_hash"))
+            input.cached_hash = value.at("cached_hash").get<std::string>();
+        if (input.type == "input_audio") {
+            input.fixed_floor = value.value("fixed_floor", false);
+        } else {
+            input.width = value.at("width").get<int>();
+            input.height = value.at("height").get<int>();
+            input.fps = value.value("fps", 1.);
+            input.duration = value.value("duration", 0.);
+            input.indices = value.value("indices", std::vector<int>{0});
+            input.timestamps = value.value("timestamps", std::vector<double>{0});
+        }
+    }
+    return request;
+}
+
+json media_prepare_json(media::PrepareResult result) {
+    json media = {
+        {"binary_file",
+         {{"path", result.binary_file.path}, {"token", result.binary_file.token}, {"size", result.binary_file.size}}},
+        {"processor", std::move(result.processor)},
+    };
+    for (const auto& [name, tensor] : result.tensors)
+        media[name] = {{"dtype", tensor.dtype},
+                       {"shape", tensor.shape},
+                       {"data_offset", tensor.data_offset},
+                       {"data_length", tensor.data_length}};
+    if (!result.cached_video_hashes.empty())
+        media["cached_video_hashes"] = std::move(result.cached_video_hashes);
+
+    json response = {{"media", std::move(media)}, {"placeholders", std::move(result.placeholders)}};
+    if (!result.video_hashes.empty())
+        response["video_hashes"] = std::move(result.video_hashes);
+    return response;
+}
 
 // Cache browsing also works after the worker has been unloaded. Keep control
 // tokens visible here without changing normal generation's decoding policy.
@@ -37,12 +143,12 @@ json decode_cache(const json& params) {
         throw std::invalid_argument("Invalid cache token list");
     const auto source = open_model_source(path_from_utf8(params.at("path").get<std::string>()));
     const auto processor = engine::TextProcessor::load(*source, "", 0, "");
-    const auto& tokenizer = processor->tokenizer();
+    const auto vocabulary = processor->vocab_size();
     std::string text;
     for (const auto& id : ids) {
-        if (!id.is_number_integer() || id < 0 || id >= tokenizer.vocab_size())
+        if (!id.is_number_integer() || id < 0 || id >= vocabulary)
             throw std::invalid_argument("Cache token is outside the vocabulary");
-        text += tokenizer.piece(id.get<int64_t>(), true);
+        text += processor->decode_token(id.get<int64_t>(), true);
         if (text.size() > (8u << 20))
             throw std::length_error("Cache text exceeds 8 MiB");
     }
@@ -98,12 +204,12 @@ struct Instance {
         request.cancelled = true;
         request.since = Clock::now();
         if (request.registered)
-            control->send({{"op", "request.cancel"}, {"id", "@cancel"}, {"params", {{"target_id", id}}}});
+            send_frame(*control, {{"op", "request.cancel"}, {"id", "@cancel"}, {"params", {{"target_id", id}}}});
     }
     void shutdown() {
         // Queue orderly shutdown behind the last inference command. The unload
         // watchdog can still terminate a stalled worker independently.
-        if (!inference->send({{"op", "shutdown"}}))
+        if (!send_frame(*inference, {{"op", "shutdown"}}))
             child->kill();
     }
     json snapshot;
@@ -162,10 +268,11 @@ class Host {
     }
 
     void reply(const std::string& id, json data) {
-        control.send({{"type", "result"}, {"id", id}, {"data", std::move(data)}});
+        send_frame(control, {{"type", "result"}, {"id", id}, {"data", std::move(data)}});
     }
     void error(const std::string& id, const std::string& code, const std::string& message, int status = 409) {
-        control.send(
+        send_frame(
+            control,
             {{"type", "error"},
              {"id", id},
              {"error", {{"code", code}, {"message", message}, {"status_code", status}, {"retryable", status >= 500}}}});
@@ -196,7 +303,7 @@ class Host {
                 const auto type = frame.at("type").get<std::string>();
                 frame["instance_id"] = w->id;
                 if (!commands) {
-                    if (!inference.send(frame) && type == "event") {
+                    if (!send_frame(inference, frame) && type == "event") {
                         std::lock_guard lock(mutex);
                         w->cancel(id);
                     }
@@ -206,17 +313,17 @@ class Host {
                 if (type == "ready") {
                     if (frame.value("transport", "") != "dual" || w->ready)
                         break;
-                    w->control->send({{"op", "health"}, {"id", "@health"}});
+                    send_frame(*w->control, {{"op", "health"}, {"id", "@health"}});
                 } else if (type == "load_progress") {
                     frame["id"] = w->load;
-                    control.send(frame);
+                    send_frame(control, frame);
                 } else if (id == "@health") {
                     const auto& data = frame.at("data");
                     if (data.at("model") != w->model || data.at("status") != "ok")
                         break;
                     if (w->stopping)
                         break;
-                    w->control->send({{"op", "status"}, {"id", "@snapshot"}});
+                    send_frame(*w->control, {{"op", "status"}, {"id", "@snapshot"}});
                 } else if (id == "@snapshot") {
                     w->snapshot = std::move(frame.at("data"));
                     w->captured = Clock::now();
@@ -233,7 +340,8 @@ class Host {
                             auto& request = w->active.at(id);
                             request.registered = true;
                             if (request.cancelled)
-                                w->control->send(
+                                send_frame(
+                                    *w->control,
                                     {{"op", "request.cancel"}, {"id", "@cancel"}, {"params", {{"target_id", id}}}});
                             continue;
                         }
@@ -244,7 +352,7 @@ class Host {
                                 w->shutdown();
                         }
                     }
-                    control.send(frame);
+                    send_frame(control, frame);
                 }
             }
         } catch (const std::exception& e) {
@@ -260,7 +368,7 @@ class Host {
         auto data = json::object();
         for (const auto& [key, w] : instances)
             data[w->model] = w->bytes ? json(w->bytes) : json(nullptr);
-        control.send({{"type", "reservations"}, {"data", std::move(data)}});
+        send_frame(control, {{"type", "reservations"}, {"data", std::move(data)}});
     }
     void supervise(Worker w, json params) {
         try {
@@ -299,10 +407,10 @@ class Host {
                     if (count <= 0)
                         return;
 
-                    control.send({{"type", "log"},
-                                  {"id", w->load},
-                                  {"instance_id", w->id},
-                                  {"data", std::string(buffer, count)}});
+                    send_frame(control, {{"type", "log"},
+                                         {"id", w->load},
+                                         {"instance_id", w->id},
+                                         {"data", std::string(buffer, count)}});
                 }
             });
         } catch (const std::exception&) {
@@ -320,7 +428,7 @@ class Host {
         if (!w->ready)
             error(w->load, "runtime_start_failed", "Engine failed to start or confirm model identity", 503);
         else
-            control.send({{"type", "exit"}, {"instance_id", w->id}, {"code", code}});
+            send_frame(control, {{"type", "exit"}, {"instance_id", w->id}, {"code", code}});
         if (!w->unload.empty())
             reply(w->unload, {{"status", "ok"}});
     }
@@ -429,9 +537,9 @@ class Host {
             const auto& [id, op, params, bytes] = request;
             try {
                 if (op == "model.plan_media")
-                    reply(id, media::plan(params));
+                    reply(id, media_plan_json(media::plan(media_plan_request(params))));
                 else if (op == "model.prepare")
-                    reply(id, media::prepare(params));
+                    reply(id, media_prepare_json(media::prepare(media_prepare_request(params))));
                 else if (op == "model.decode_tokens")
                     reply(id, decode_cache(params));
                 else
@@ -451,32 +559,17 @@ class Host {
             companions.emplace_back(path_from_utf8(path.get<std::string>()));
         const auto source =
             open_model_source(path_from_utf8(params.at("path").get<std::string>()), std::move(companions));
-        auto result = inspect(*source, params.value("config", ""));
-        if (params.value("analysis", false))
-            analyze(*source, result);
-        auto& tensors = result.at("tensors");
-        result["tensor_count"] = tensors.size();
-        if (!params.value("include_tensors", false)) {
-            if (params.contains("limit")) {
-                auto offset = params.value("offset", size_t{});
-                auto limit = std::min(params.at("limit").get<size_t>(), size_t{1024});
-                auto page = json::object();
-                for (auto& [name, record] : tensors.items()) {
-                    if (offset) {
-                        --offset;
-                        continue;
-                    }
-                    if (page.size() == limit)
-                        break;
-                    page[name] = std::move(record);
-                }
-                tensors = std::move(page);
-            } else
-                result.erase("tensors");
+        InspectionOptions options;
+        options.analysis = params.value("analysis", false);
+        options.include_tensors = params.value("include_tensors", false);
+        if (!options.include_tensors && params.contains("limit")) {
+            options.offset = params.value("offset", size_t{});
+            options.limit = std::min(params.at("limit").get<size_t>(), size_t{1024});
         }
-        if (result.dump().size() > (16u << 20))
+        const auto result = inspect(*source, params.value("config", ""), options);
+        if (result.size() > (16u << 20))
             throw std::runtime_error("Model metadata exceeds 16 MiB");
-        return result;
+        return json::parse(result);
     }
     void dispatch(json frame, bool commands, std::string ordered, std::size_t bytes) {
         const auto id = frame.at("id").get<std::string>();
@@ -554,21 +647,23 @@ class Host {
                 data["stale"] = age > 500;
                 if (data.contains("activity"))
                     data["activity"]["instance_id"] = w->id;
-                control.send({{"type", "result"}, {"id", id}, {"instance_id", w->id}, {"data", std::move(data)}});
+                send_frame(control,
+                           {{"type", "result"}, {"id", id}, {"instance_id", w->id}, {"data", std::move(data)}});
                 return;
             } else if (op != "health")
                 return error(id, "unsupported_operation", "Invalid control operation", 400);
         } else if (op == "generate" || op == "decide") {
             if (!w->active.try_emplace(id).second)
                 return error(id, "duplicate_request", "Duplicate request ID");
-            control.send({{"id", id},
-                          {"type", "event"},
-                          {"instance_id", w->id},
-                          {"data", {{"event", "request.registered"}, {"instance_id", w->id}}}});
+            send_frame(control, {{"id", id},
+                                 {"type", "event"},
+                                 {"instance_id", w->id},
+                                 {"data", {{"event", "request.registered"}, {"instance_id", w->id}}}});
         }
-        if (!(commands ? w->control : w->inference)->send(frame, std::move(ordered))) {
+        if (!send_frame(*(commands ? w->control : w->inference), std::move(frame), std::move(ordered))) {
             w->active.erase(id);
-            control.send(
+            send_frame(
+                control,
                 {{"type", "error"},
                  {"id", id},
                  {"instance_id", w->id},
@@ -606,7 +701,7 @@ class Host {
     Host(std::string engine, const json& hello)
         : engine(std::move(engine)), control_fd(connect_channel(hello, "control")),
           inference_fd(connect_channel(hello, "inference")), control(control_fd, [this] { stop(); }),
-          inference(inference_fd, [this] { stop(); }), machine(hardware()), sampled(Clock::now()) {}
+          inference(inference_fd, [this] { stop(); }), machine(json::parse(hardware())), sampled(Clock::now()) {}
     [[noreturn]] void run() {
         for (int i = 0; i < 2; ++i)
             std::thread(&Host::prepare_models, this).detach();
@@ -634,7 +729,7 @@ class Host {
                             break;
                         }
                     }
-                    w->control->send({{"op", "status"}, {"id", "@snapshot"}});
+                    send_frame(*w->control, {{"op", "status"}, {"id", "@snapshot"}});
                 }
             }
         }).detach();
@@ -649,7 +744,7 @@ class Host {
                 lock.unlock();
                 json next;
                 try {
-                    next = hardware();
+                    next = json::parse(hardware());
                 } catch (const std::exception&) {
                     lock.lock();
                     continue;

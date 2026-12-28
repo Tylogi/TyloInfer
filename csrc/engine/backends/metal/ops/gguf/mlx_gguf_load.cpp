@@ -6,7 +6,7 @@
 #include "engine/backends/metal/native/allocation.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/weights/memory.h"
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 #include <mlx/allocator.h>
 #include <algorithm>
 #include <climits>
@@ -24,7 +24,7 @@ int checked_int(std::size_t value) {
 
 bool MlxGgufWeight::supports_native(const MfqContainer& model, const std::string& name) {
     const auto rotations = model.header().extra_json.find("gguf_hadamard");
-    if (rotations != model.header().extra_json.end() && nlohmann::json::parse(rotations->second).contains(name))
+    if (rotations != model.header().extra_json.end() && tyloi::Metadata::parse(rotations->second).contains(name))
         return false;
     const auto& dtype = model.record(name).dtype;
     const auto format = gguf_format_id(dtype);
@@ -49,15 +49,15 @@ MlxGgufWeight MlxGgufWeight::load(const MfqContainer& model, const std::string& 
     if (record.dtype == "GGUF_MIXED") {
         if (shape.size() != 3)
             throw std::invalid_argument("mixed GGUF weights require an expert bank");
-        const auto layouts = nlohmann::json::parse(model.header().extra_json.at("gguf_mixed_experts"));
+        const auto layouts = tyloi::Metadata::parse(model.header().extra_json.at("gguf_mixed_experts"));
         const auto& entries = layouts.at(name);
-        if (!entries.is_array() || entries.size() != std::size_t(shape[0]))
+        if (!entries.is_array() || entries.elements().size() != std::size_t(shape[0]))
             throw std::invalid_argument("mixed GGUF expert layout length mismatch");
         std::vector<std::int32_t> ids;
         std::vector<std::string> dtypes;
         std::vector<array> storage;
         std::size_t next = 0;
-        for (const auto& entry : entries) {
+        for (const auto& entry : entries.elements()) {
             const auto dtype = entry.at("dtype").get<std::string>();
             const auto offset = entry.at("offset").get<std::size_t>();
             const auto bytes = entry.at("nbytes").get<std::size_t>();

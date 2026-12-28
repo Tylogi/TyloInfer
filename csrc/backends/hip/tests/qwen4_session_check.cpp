@@ -6,10 +6,10 @@
 #include <cstring>
 
 namespace mfq::cuda::tests {
-std::vector<Tensor> qwen4_session_check(const nlohmann::json& p) {
+std::vector<Tensor> qwen4_session_check(const tyloi::Metadata& p) {
     namespace tb = mfq_tensor_backend;
     CudaExecutionContext execution;
-    auto model = load_causal_lm<Qwen4CausalLm>(execution, p.at("model"), "", 32);
+    auto model = load_causal_lm<Qwen4CausalLm>(execution, p.at("model").get<std::string>(), "", 32);
     model.reuse_decode_graphs = true;
     const auto gpu = tb::TensorOptions().device(tb::kCUDA).dtype(tb::kInt64);
     const auto ids = [&](const std::vector<int64_t>& value) { return tb::tensor(value, gpu).reshape({1, -1}); };

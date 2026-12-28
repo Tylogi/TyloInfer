@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { RuntimeStatus } from '@shared/types/api';
-import { runtimeApi } from '../../shared/api/resources/runtime';
+import type { RuntimeStatus } from '@contracts/api';
+import { runtimeApi } from '../../api/resources/runtime';
 import { InferencePolicyPanel } from './InferencePolicyPanel';
 
 const context = vi.hoisted(() => ({
@@ -38,9 +38,9 @@ it('saves the service switch remotely without reloading a model', async () => {
   const save = vi
     .spyOn(runtimeApi, 'configureInferencePolicy')
     .mockResolvedValue({ mtp_enabled: false });
-  context.refreshRuntime.mockImplementation(async () => {
+  context.refreshRuntime.mockImplementation(() => {
     context.runtime = { mtp_service_enabled: false };
-    return true;
+    return Promise.resolve(true);
   });
   render(<InferencePolicyPanel />);
   const control = screen.getByRole('switch', { name: 'Service MTP' });

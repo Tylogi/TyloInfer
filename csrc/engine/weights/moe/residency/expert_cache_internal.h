@@ -14,7 +14,7 @@
 #include "engine/weights/moe/host/calibration.h"
 #include <array>
 #include <cstring>
-#include <fstream>
+#include <filesystem>
 #include <future>
 #include <condition_variable>
 
@@ -88,33 +88,8 @@ class MoeExpertCache {
         pipeline_dispatch_record_path_ = diagnostics.dispatch_record;
         pipeline_miss_record_path_ = diagnostics.miss_record;
         pipeline_dispatch_capture_required_ = !pipeline_miss_record_path_.empty();
-        if (diagnostics.dispatch_replay) {
-            std::ifstream input(*diagnostics.dispatch_replay);
-            if (!input)
-                throw std::runtime_error("cannot open required MFQ dispatch replay");
-            std::string line;
-            while (std::getline(input, line)) {
-                DispatchRecord row;
-                int64_t routes = 0, cpu = 0;
-                std::istringstream fields(line);
-                if (!(fields >> row.layer >> row.tokens >> routes >> cpu) || routes <= 0 || cpu < 0 || cpu > routes)
-                    throw std::runtime_error("invalid MFQ dispatch replay geometry");
-                row.ids.resize(routes);
-                row.cpu.resize(cpu);
-                for (auto& id : row.ids)
-                    if (!(fields >> id))
-                        throw std::runtime_error("truncated MFQ dispatch replay routes");
-                for (auto& id : row.cpu)
-                    if (!(fields >> id))
-                        throw std::runtime_error("truncated MFQ dispatch replay CPU experts");
-                std::string extra;
-                if (fields >> extra)
-                    throw std::runtime_error("unexpected MFQ dispatch replay data");
-                pipeline_dispatch_replay_.push_back(std::move(row));
-            }
-            if (!input.eof() || pipeline_dispatch_replay_.empty())
-                throw std::runtime_error("empty or unreadable MFQ dispatch replay");
-        }
+        if (diagnostics.dispatch_replay)
+            load_dispatch_replay(*diagnostics.dispatch_replay);
     }
 
     ~MoeExpertCache() {
@@ -993,37 +968,7 @@ class MoeExpertCache {
             moe_residency_->trace_rank_summary(stream);
         print_cpu_profiles(stream);
         print_dma_profiles(stream);
-        if (!pipeline_dispatch_record_path_.empty()) {
-            std::ofstream file(pipeline_dispatch_record_path_);
-            if (file)
-                for (const auto& row : pipeline_dispatch_records_) {
-                    file << row.layer << ' ' << row.tokens << ' ' << row.ids.size() << ' ' << row.cpu.size();
-                    for (const auto id : row.ids)
-                        file << ' ' << id;
-                    for (const auto id : row.cpu)
-                        file << ' ' << id;
-                    file << '\n';
-                }
-        }
-        if (!pipeline_miss_record_path_.empty()) {
-            std::ofstream file(pipeline_miss_record_path_);
-            if (!file)
-                throw std::runtime_error("cannot write required MFQ expert miss audit");
-            for (const auto& row : pipeline_dispatch_records_)
-                if (!row.missing_bytes.empty()) {
-                    file << row.layer << ' ' << row.tokens << ' ' << row.ids.size() << ' ' << row.cpu.size() << ' '
-                         << row.missing_bytes.size();
-                    for (const auto id : row.ids)
-                        file << ' ' << id;
-                    for (const auto id : row.cpu)
-                        file << ' ' << id;
-                    for (const auto bytes : row.missing_bytes)
-                        file << ' ' << bytes;
-                    file << '\n';
-                }
-            if (!file)
-                throw std::runtime_error("required MFQ expert miss audit write failed");
-        }
+        write_pipeline_records();
     }
 
     std::vector<std::pair<std::string, double>> memory_metrics() const {
@@ -1479,6 +1424,9 @@ class MoeExpertCache {
     std::vector<DispatchRecord> pipeline_comparison_records_;
     std::vector<DispatchRecord> pipeline_dispatch_records_, pipeline_dispatch_replay_;
     std::size_t pipeline_dispatch_replay_cursor_ = 0;
+
+    void load_dispatch_replay(const std::filesystem::path& path);
+    void write_pipeline_records() const;
 
     void append_source_transfers(MoeCachedSource& source, const std::vector<int32_t>& experts, bool prefetch,
                                  std::vector<MoeCacheTransfer>& transfers, bool& replaced_occupied,

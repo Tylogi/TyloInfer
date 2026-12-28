@@ -2,12 +2,12 @@
 #include "models/deepseek_v41/vision.h"
 #include "storage/session_state.h"
 #include "engine/generation.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 namespace mfq::cuda::tests {
-inline std::vector<Tensor> dsv41_model(const nlohmann::json& p) {
+inline std::vector<Tensor> dsv41_model(const tyloi::Metadata& p) {
     CudaExecutionContext execution;
-    auto model = load_causal_lm<DeepseekV41CausalLm>(execution, p.at("model"), "", 128);
+    auto model = load_causal_lm<DeepseekV41CausalLm>(execution, p.at("model").get<std::string>(), "", 128);
     model.reset(1);
     const auto options = TensorOptions().device(kCUDA).dtype(kInt64);
     auto tokens = p.at("ids").get<std::vector<int64_t>>();
@@ -53,7 +53,7 @@ inline std::vector<Tensor> dsv41_model(const nlohmann::json& p) {
     if (mode == "full")
         return {model.hidden_forward(ids)};
     if (mode == "chunk") {
-        const int64_t chunk = p.at("chunk");
+        const int64_t chunk = p.at("chunk").get<int64_t>();
         std::vector<Tensor> parts;
         for (int64_t offset = 0; offset < ids.size(1); offset += chunk)
             parts.push_back(
@@ -61,7 +61,7 @@ inline std::vector<Tensor> dsv41_model(const nlohmann::json& p) {
         return {mfq_tensor_backend::cat(parts, 1)};
     }
     if (mode == "encoder") {
-        const int64_t chunk = p.at("chunk"), layers = p.value("layers", 2);
+        const int64_t chunk = p.at("chunk").get<int64_t>(), layers = p.value("layers", int64_t(2));
         std::vector<Tensor> hidden_parts, pre_parts;
         for (int64_t offset = 0; offset < ids.size(1); offset += chunk) {
             const auto count = std::min(chunk, ids.size(1) - offset);
@@ -92,7 +92,7 @@ inline std::vector<Tensor> dsv41_model(const nlohmann::json& p) {
         return result;
     }
     if (mode == "ced") {
-        auto hidden = deepseek_v41_prefill_hidden(model, ids, p.at("chunk"));
+        auto hidden = deepseek_v41_prefill_hidden(model, ids, p.at("chunk").get<int64_t>());
         const auto& block = dynamic_cast<const deepseek_v41_runtime::Block&>(*model.blocks.at(2));
         return {hidden, block.state.compressed_kv.narrow(1, 0, block.state.compressed_length).clone(),
                 block.state.index_k.narrow(1, 0, block.state.compressed_length).clone(), model.shared->topk.clone(),
@@ -172,9 +172,9 @@ inline std::vector<Tensor> dsv41_model(const nlohmann::json& p) {
     return result;
 }
 
-inline std::vector<Tensor> dsv41_prompt(const std::vector<Tensor>& input, const nlohmann::json& p) {
+inline std::vector<Tensor> dsv41_prompt(const std::vector<Tensor>& input, const tyloi::Metadata& p) {
     CudaExecutionContext execution;
-    auto model = load_causal_lm<DeepseekV41CausalLm>(execution, p.at("model"), "", 128);
+    auto model = load_causal_lm<DeepseekV41CausalLm>(execution, p.at("model").get<std::string>(), "", 128);
     model.reset(1);
     auto tokens = p.at("ids").get<std::vector<int64_t>>();
     MfqMultimodalInput media;

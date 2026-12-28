@@ -1,0 +1,53 @@
+@media (max-width: 760px) {
+  .chat-screen-header { align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px; }
+  .chat-screen-actions { flex: 1 1 100%; justify-content: flex-end; }
+  .chat-model-summary { display: grid; flex: 1; text-align: left; }
+  .chat-model-summary select, .chat-model-summary strong { width: 100%; min-width: 0; max-width: 100%; }
+  .chat-model-summary small { display: block; font-size: 10px; white-space: normal; }
+  .chat-screen-title h1 { display: none; }
+  .chat-session-select { max-width: min(52vw, 260px); }
+}
+
+@media (max-width: 680px) {
+  body { overflow: hidden; }
+  .app-shell { display: block; height: 100vh; height: 100dvh; overflow: hidden; }
+  .workspace { height: 100%; }
+  .mobile-menu-trigger { display: grid; }
+  .chat-screen-header { padding-left: 56px; }
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 31;
+    width: min(200px, 88vw);
+    border-right: 1px solid var(--sidebar-line);
+    box-shadow: 18px 0 48px rgb(0 0 0 / 22%);
+    transform: translateX(-104%);
+    transition: transform 180ms ease;
+  }
+  .sidebar.open { transform: translateX(0); }
+  .mobile-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    display: block;
+    border: 0;
+    padding: 0;
+    pointer-events: none;
+    opacity: 0;
+    background: rgb(12 14 14 / 38%);
+    backdrop-filter: blur(2px);
+    transition: opacity 180ms ease;
+  }
+  .mobile-scrim.open { pointer-events: auto; opacity: 1; }
+  .message-list { padding: 28px 14px 20px; }
+  .message { grid-template-columns: 28px minmax(0, 1fr); gap: 8px; margin-bottom: 19px; }
+  .message-avatar { width: 27px; height: 27px; }
+  .message-user { padding-left: 32px; }
+  .message-user .message-body { width: fit-content; max-width: min(100%, 560px); }
+  .message-actions { opacity: 1; }
+  .composer-region { padding-inline: 10px; }
+  .composer-hint { display: none; }
+  .composer-toolbar { flex-wrap: wrap; }
+  .composer-toolbar .send-button { margin-left: auto; }
+  .dashboard-view, .lab-view { padding: 64px 18px 36px; }
+}

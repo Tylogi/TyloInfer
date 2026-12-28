@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveCoreRead } from '#plugin-host/page-reads';
-import { resolveModelAction } from '#plugin-host/model-actions';
-import { resolveMaintenanceCall } from '#plugin-host/maintenance-routes';
-import { resolvePageAction } from '#plugin-host/page-actions';
+import { isRpcMethod, resolveRpc } from '#plugin-contracts/rpc/schema';
+const resolve = (method: string, payload: unknown) =>
+  isRpcMethod(method) ? resolveRpc(method, payload) : null;
 
-test('model requests require one model and supported settings', () => {
+await test('model requests require one model and supported settings', () => {
   for (const action of ['status', 'files', 'logs', 'capabilities', 'analysis', 'deletion'])
-    assert.equal(resolveModelAction('models/' + action, { id: 'model' })?.kind, 'read');
+    assert.equal(resolve('models/' + action, { id: 'model' })?.kind, 'read');
   assert.equal(
-    resolveModelAction('models/configure', { id: 'model', options: { prefixCache: true } })?.kind,
+    resolve('models/configure', { id: 'model', options: { prefixCache: true } })?.kind,
     'write',
   );
   for (const payload of [
@@ -18,12 +17,11 @@ test('model requests require one model and supported settings', () => {
     { id: 'model', options: { contextSize: NaN } },
     { id: 'model', options: {}, url: 'http://evil.invalid' },
   ])
-    assert.equal(resolveModelAction('models/load', payload), null);
+    assert.equal(resolve('models/load', payload), null);
 });
-test('load and preview share native chunk and companion limits', () => {
+await test('load and preview share native chunk and companion limits', () => {
   for (const action of ['load', 'load-plan']) {
-    const request = (options: object) =>
-      resolveModelAction('models/' + action, { id: 'model', options });
+    const request = (options: object) => resolve('models/' + action, { id: 'model', options });
     assert.ok(
       request({ prefillChunkSize: 8192, companionPaths: Array(64).fill('/models/head.gguf') }),
     );
@@ -36,7 +34,7 @@ test('load and preview share native chunk and companion limits', () => {
       assert.equal(request(options), null);
   }
 });
-test('resource reads reject server controls and bound query parameters', () => {
+await test('resource reads reject server controls and bound query parameters', () => {
   for (const resource of [
     'engine',
     'models',
@@ -48,37 +46,25 @@ test('resource reads reject server controls and bound query parameters', () => {
     'downloads',
     'download_directory',
   ])
-    assert.ok(resolveCoreRead({ resource }));
+    assert.ok(resolve('core/read', { resource }));
   for (const resource of ['server', 'keys', 'jobs', 'instances', '__proto__', '/api/models'])
-    assert.equal(resolveCoreRead({ resource }), null);
+    assert.equal(resolve('core/read', { resource }), null);
   for (const endpoint of ['server/listener', 'keys/revoke', 'connection/info'])
-    assert.equal(resolvePageAction(endpoint, {}), null);
-  assert.equal(resolveCoreRead({ resource: 'metrics', params: { limit: 1001 } }), null);
+    assert.equal(resolve(endpoint, {}), null);
+  assert.equal(resolve('core/read', { resource: 'metrics', params: { limit: 1001 } }), null);
 });
-test('cache writes require a model and explicit confirmation', () => {
+await test('cache writes require a model and explicit confirmation', () => {
   assert.equal(
-    resolveMaintenanceCall('models/cache', { id: 'model', action: 'clear', confirmed: true })?.kind,
+    resolve('models/cache', { id: 'model', action: 'clear', confirmed: true })?.kind,
     'write',
   );
-  assert.equal(resolveMaintenanceCall('models/cache', { id: 'model', action: 'clear' }), null);
+  assert.equal(resolve('models/cache', { id: 'model', action: 'clear' }), null);
+  assert.equal(resolve('cache/clear', { instance_id: 'model', confirmed: true }), null);
+  assert.equal(resolve('models/cache-purge', { namespace: 'a'.repeat(64), confirmed: true }), null);
+  assert.equal(resolve('models/cache-purge', { id: 'model', confirmed: true })?.kind, 'write');
+  assert.equal(resolve('models/cache-entries', { id: 'model', filters: { limit: 1001 } }), null);
   assert.equal(
-    resolveMaintenanceCall('cache/clear', { instance_id: 'model', confirmed: true }),
-    null,
-  );
-  assert.equal(
-    resolveMaintenanceCall('models/cache-purge', { namespace: 'a'.repeat(64), confirmed: true }),
-    null,
-  );
-  assert.equal(
-    resolveMaintenanceCall('models/cache-purge', { id: 'model', confirmed: true })?.kind,
-    'write',
-  );
-  assert.equal(
-    resolveMaintenanceCall('models/cache-entries', { id: 'model', filters: { limit: 1001 } }),
-    null,
-  );
-  assert.equal(
-    resolveMaintenanceCall('models/cache-text', {
+    resolve('models/cache-text', {
       id: 'model',
       namespace: 'a',
       entry: 'b',
@@ -87,16 +73,16 @@ test('cache writes require a model and explicit confirmation', () => {
     null,
   );
 });
-test('aliases nodes and profiles validate identity and results', () => {
-  const alias = resolvePageAction('aliases/set', { alias: 'fast', model: 'model' })!;
+await test('aliases nodes and profiles validate identity and results', () => {
+  const alias = resolve('aliases/set', { alias: 'fast', model: 'model' })!;
   assert.equal(alias.validResult({ alias: 'fast', model: 'other' }), false);
   assert.equal(alias.validResult({ alias: 'fast', model: 'model' }), true);
   assert.equal(
-    resolvePageAction('profiles/save', { name: 'profile', modelId: 'model', options: {} })?.kind,
+    resolve('profiles/save', { name: 'profile', modelId: 'model', options: {} })?.kind,
     'write',
   );
   assert.equal(
-    resolvePageAction('nodes/save', {
+    resolve('nodes/save', {
       id: 'node',
       name: 'node',
       url: 'http://remote.invalid/v1',
@@ -105,7 +91,7 @@ test('aliases nodes and profiles validate identity and results', () => {
     'write',
   );
   assert.equal(
-    resolvePageAction('nodes/save', {
+    resolve('nodes/save', {
       id: 'node',
       name: 'node',
       url: 'http://secret@remote.invalid',
@@ -113,11 +99,11 @@ test('aliases nodes and profiles validate identity and results', () => {
     }),
     null,
   );
-  assert.equal(resolvePageAction('nodes/delete', { id: 'node' }), null);
+  assert.equal(resolve('nodes/delete', { id: 'node' }), null);
 });
-test('global configuration and memory plans validate settings directly', () => {
+await test('global configuration and memory plans validate settings directly', () => {
   assert.equal(
-    resolveModelAction('models/load', {
+    resolve('models/load', {
       id: 'model',
       options: {
         draftEnabled: true,
@@ -128,16 +114,13 @@ test('global configuration and memory plans validate settings directly', () => {
     })?.kind,
     'write',
   );
-  const config = resolveModelAction('models/configuration-set', {
+  const config = resolve('models/configuration-set', {
     defaults: { kvQuantizationBits: 2.5, automaticContext: true, kvAllocation: 'preallocated' },
     maxModels: 2,
   });
   assert.equal(config?.kind, 'write');
-  assert.equal(
-    resolveModelAction('models/configuration-set', { defaults: { context_size: 2048 } }),
-    null,
-  );
-  const plan = resolveModelAction('models/load-plan', {
+  assert.equal(resolve('models/configuration-set', { defaults: { context_size: 2048 } }), null);
+  const plan = resolve('models/load-plan', {
     id: 'model',
     options: { reservePercent: 10 },
   });

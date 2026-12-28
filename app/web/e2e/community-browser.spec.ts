@@ -1,7 +1,14 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
-import { expect, test } from '@playwright/test';
+import { isRecord } from '../../contracts/api/protocol.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { expect, test, type Request } from '@playwright/test';
 import { download } from './catalogFixtures';
 import { mockStudioServer } from './mockServer';
+
+function postData(request: Request): Record<string, unknown> {
+  const parsed: unknown = request.postDataJSON();
+  if (!isRecord(parsed)) throw new Error('Expected a JSON object request body');
+  return parsed;
+}
 
 test('browses repositories, selects one quantization and reads model cards without leaving the downloader', async ({
   page,
@@ -86,9 +93,10 @@ test('browses repositories, selects one quantization and reads model cards witho
   const downloads: Record<string, unknown>[] = [];
   await page.route('**/api/downloads', (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
-    downloads.push(route.request().postDataJSON());
+    const source = postData(route.request());
+    downloads.push(source);
     return route.fulfill({
-      json: { ...download(), source: route.request().postDataJSON(), status: 'queued' },
+      json: { ...download(), source, status: 'queued' },
     });
   });
   await page.goto('/model-hub');
@@ -207,9 +215,10 @@ test('downloads a complete model folder as one task without sibling weights', as
   const downloads: Record<string, unknown>[] = [];
   await page.route('**/api/downloads', (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
-    downloads.push(route.request().postDataJSON());
+    const source = postData(route.request());
+    downloads.push(source);
     return route.fulfill({
-      json: { ...download(), source: route.request().postDataJSON(), status: 'queued' },
+      json: { ...download(), source, status: 'queued' },
     });
   });
   await page.goto('/model-hub');

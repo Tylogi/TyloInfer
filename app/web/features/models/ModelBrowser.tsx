@@ -1,9 +1,9 @@
-import { modelsApi } from '../../shared/api/resources/models';
-import { jobsApi } from '../../shared/api/resources/jobs';
-import { openStudioExternal } from '../../shared/platform/studio';
+import { modelsApi } from '../../api/resources/models';
+import { jobsApi } from '../../api/resources/jobs';
+import { openStudioExternal } from '../../platform/studio';
 import { useDownloadReuse } from './useDownloadReuse';
-import { ModelBrowserView, type ModelBrowserProps } from '@shared/features/models/ModelBrowserView';
-export type { ModelBrowserTab, DownloadOrigin } from '@shared/features/models/ModelBrowserView';
+import { ModelBrowserView, type ModelBrowserProps } from '@ui/features/models/ModelBrowserView';
+export type { ModelBrowserTab, DownloadOrigin } from '@ui/features/models/ModelBrowserView';
 const services = {
   modelsApi,
   createJob: jobsApi.createJob,

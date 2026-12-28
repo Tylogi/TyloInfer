@@ -1,7 +1,7 @@
 // Sandboxed renderer bridge: one named function per studio_* IPC command.
 // The main process verifies the sender frame before handling each command.
 import type * as Electron from 'electron';
-import type { StudioBridge } from '../../shared/studio.ts';
+import type { StudioBridge } from '../../contracts/desktop/studio.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- Electron sandbox preloads use the injected CommonJS require.
 const { contextBridge, ipcRenderer } = require('electron') as typeof Electron;

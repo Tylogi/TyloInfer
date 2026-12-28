@@ -4,6 +4,7 @@
 #include "engine/generation/mtp/policy.h"
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <stdexcept>
 
 namespace tyloi::metal {

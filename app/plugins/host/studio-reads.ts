@@ -1,64 +1,26 @@
 import { dirname } from 'node:path';
-import { SharedRead } from '../../shared/inference/wait.ts';
-import type { Model } from '../../shared/inference/models/model.ts';
-import type { InferenceService } from '../../shared/inference/service.ts';
-import { Directories } from '../../shared/inference/directories.ts';
-import { ResourceMonitor } from '../../shared/inference/monitor.ts';
+import { SharedRead } from '../../inference/wait.ts';
+import type { Model } from '../../inference/models/model.ts';
+import type { InferenceService } from '../../inference/service.ts';
+import { Directories } from '../../inference/directories.ts';
+import { ResourceMonitor } from '../../inference/monitor.ts';
 import {
   analysisView,
   artifactView,
   nativeCacheProfile,
   record,
-} from '../../shared/views/nativeViews.ts';
+} from '../../contracts/format/native.ts';
 import {
   hasRuntime,
   instanceView,
   selectRuntime,
   statusView,
-  RuntimeCapabilityCache,
-} from '../../shared/views/runtimeViews.ts';
-import { servingView, resourceView } from '../../shared/views/telemetry.ts';
-import { directoryView } from '../../shared/views/directories.ts';
-import { memoryPolicyView } from '../../shared/views/policyViews.ts';
-import { fields, id, object, text } from './validation.js';
-import type { RpcCall } from './types.js';
-
-const resources = new Set([
-  'status',
-  'instances',
-  'catalog',
-  'serving',
-  'hardware',
-  'resources',
-  'directory',
-  'analysis',
-  'cache_profile',
-  'policy',
-  'memory_policy',
-]);
-export function resolveStudioRead(payload: any): RpcCall | null {
-  if (
-    !fields(payload, ['resource', 'model', 'scope', 'path'], ['resource']) ||
-    !resources.has(payload.resource) ||
-    (payload.model !== undefined && !id(payload.model)) ||
-    (payload.scope !== undefined && !['session', 'alltime'].includes(payload.scope)) ||
-    (payload.path !== undefined && !text(payload.path, 4096))
-  )
-    return null;
-  if (['analysis', 'cache_profile'].includes(payload.resource) && !payload.model) return null;
-  return {
-    kind: 'read',
-    resource: payload.resource === 'analysis' ? 'model_analysis' : undefined,
-    maintenance: ['analysis', 'cache_profile'].includes(payload.resource),
-    validResult: object,
-  };
-}
-
-interface StudioReadParams {
-  model?: string;
-  scope?: 'session' | 'alltime';
-  path?: string;
-}
+} from '../../contracts/format/runtime.ts';
+import { servingView, resourceView } from '../../contracts/format/telemetry.ts';
+import { directoryView } from '../../contracts/format/directories.ts';
+import { memoryPolicyView } from '../../contracts/format/policy.ts';
+import { RuntimeCapabilityCache } from '../../inference/runtime-capability-cache.ts';
+import type { StudioValues, StudioParams } from '../../contracts/rpc/schema.ts';
 
 export function studioReads(inference: InferenceService) {
   const startedAt = new Date().toISOString();
@@ -149,6 +111,7 @@ export function studioReads(inference: InferenceService) {
         (await statuses(signal)).filter((m) => !p.model || m.id === p.model),
         p.scope ?? 'session',
         startedAt,
+        Date.now() / 1000,
       ),
     catalog: async (_p, signal) => ({
       directory: inference.models.options.roots.at(-1) ?? '',
@@ -173,5 +136,10 @@ export function studioReads(inference: InferenceService) {
       const path = typeof file === 'string' ? dirname(file) : p.path;
       return directoryView(await directories.browse(path));
     },
-  } satisfies Record<string, (p: StudioReadParams, signal?: AbortSignal) => unknown>;
+  } satisfies {
+    [K in keyof StudioValues]: (
+      p: StudioParams,
+      signal?: AbortSignal,
+    ) => StudioValues[K] | Promise<StudioValues[K]>;
+  };
 }

@@ -1,5 +1,5 @@
 #include "mlx_qwen4_causal_lm.h"
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <cstdint>
 #include <iostream>
@@ -100,10 +100,10 @@ void test_invalid_schedule_is_rejected() {
 }
 
 void test_vision_config() {
-    auto root = nlohmann::json::parse(kConfig);
+    auto root = tyloi::Metadata::parse(kConfig);
     root["image_token_id"] = 5;
     root["video_token_id"] = 6;
-    root["vision_config"] = {{"hidden_size", 8},        {"intermediate_size", 16}, {"depth", 1},
+    root["vision_config"] = tyloi::Metadata{{"hidden_size", 8},        {"intermediate_size", 16}, {"depth", 1},
                              {"num_heads", 2},          {"patch_size", 2},         {"temporal_patch_size", 1},
                              {"spatial_merge_size", 2}, {"out_hidden_size", 16},   {"num_position_embeddings", 16}};
     const auto config = tyloi::metal::Qwen4Config::from_json(root.dump());

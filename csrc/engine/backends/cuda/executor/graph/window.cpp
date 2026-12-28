@@ -20,7 +20,7 @@
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/dma_batch.h"
 #include "engine/backends/cuda/native/branches.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cpu/executor/expert_pool.h"
 #include "engine/weights/cache/routed_storage.h"
 #include <algorithm>

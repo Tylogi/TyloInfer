@@ -1,4 +1,4 @@
-import { getApiBaseUrl } from '../../shared/api/client';
+import { getApiBaseUrl } from '../../api/client';
 
 function storageKey() {
   return `tyloinfer.studio.model-directory.v1:${getApiBaseUrl() || window.location.origin}`;

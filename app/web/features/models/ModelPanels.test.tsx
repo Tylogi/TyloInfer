@@ -2,10 +2,10 @@ import { installStudioSharedPresentation } from '../../tests/shared-presentation
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { useModelCatalog } from './useModelCatalog';
-import { LocalCheckpoints } from '@shared/features/models/LocalCheckpoints';
-import { ModelLoadPolicy } from '@shared/features/models/ModelLoadPolicy';
-import { ModelSettingsDialogView } from '@shared/features/models/ModelSettingsDialogView';
-import { DEFAULT_LOAD_CONTEXT } from './loadContextDefaults';
+import { LocalCheckpoints } from '@ui/features/models/LocalCheckpoints';
+import { ModelLoadPolicy } from '@ui/features/models/ModelLoadPolicy';
+import { ModelSettingsDialogView } from '@ui/features/models/ModelSettingsDialogView';
+import { DEFAULT_LOAD_CONTEXT } from '@contracts/rules/load-context';
 
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (zh: string) => zh }),

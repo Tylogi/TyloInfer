@@ -1,8 +1,8 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { expect, test } from '@playwright/test';
 import { analysisModels, nativeAnalysis } from './catalogFixtures';
 import { mockStudioServer } from './mockServer';
-import { analysisArtifacts, analysisFixture } from '../../shared/tests/fixtures/checkpointAnalysis';
+import { analysisArtifacts, analysisFixture } from '../../ui/tests/fixtures/checkpointAnalysis';
 
 for (const mode of ['light', 'dark', 'system-light', 'system-dark'] as const) {
   test(`layer budget uses red FFN, blue Attention and purple Total (${mode})`, async ({

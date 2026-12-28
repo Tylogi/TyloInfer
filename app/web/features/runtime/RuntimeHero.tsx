@@ -1,5 +1,5 @@
-import { RuntimeHeroView } from '@shared/features/runtime/RuntimeHeroView';
-import { resolveRuntimeHero } from '@shared/features/runtime/runtimeHeroState';
+import { RuntimeHeroView } from '@ui/features/runtime/RuntimeHeroView';
+import { resolveRuntimeHero } from '@ui/features/runtime/runtimeHeroState';
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router';
 import { useRuntime } from '../../app/RuntimeProvider';
@@ -7,7 +7,7 @@ import { useJobStore } from '../../stores/jobStore';
 import { useSettings } from '../settings/SettingsProvider';
 import { STUDIO_PATHS } from '../../navigation';
 import { openAIEndpoint } from './endpoint';
-import { getApiBaseUrl } from '../../shared/api/client';
+import { getApiBaseUrl } from '../../api/client';
 
 export function RuntimeHero() {
   const { runtime, instances, studio } = useRuntime();

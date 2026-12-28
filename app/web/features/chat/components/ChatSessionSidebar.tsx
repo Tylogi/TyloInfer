@@ -1,5 +1,5 @@
 import { useSettings } from '../../settings/SettingsProvider';
-import { Icon } from '@shared/ui/display';
+import { Icon } from '@ui/primitives/display';
 import { useConversationSelector } from '../state/conversationStore';
 import type { ChatPageProps } from '../hooks/useChatPageState';
 import { useEffect, useRef, useState } from 'react';
@@ -15,10 +15,8 @@ export function ChatSessionSidebar({ page }: ChatPageProps) {
   const [title, setTitle] = useState('');
   const nameInput = useRef<HTMLInputElement>(null);
   const blocked = busy || conversation.transitioning;
-  useEffect(() => {
-    if (editingId && (!chatSessionsOpen || !sessions.some((session) => session.id === editingId)))
-      setEditingId(null);
-  }, [editingId, chatSessionsOpen, sessions]);
+  if (editingId && (!chatSessionsOpen || !sessions.some((session) => session.id === editingId)))
+    setEditingId(null);
   useEffect(() => {
     if (editingId) {
       nameInput.current?.focus();
@@ -76,7 +74,6 @@ export function ChatSessionSidebar({ page }: ChatPageProps) {
         className="chat-session-list"
         role="list"
         aria-label={tr('对话记录', 'Conversation history')}
-        tabIndex={0}
       >
         {sessions.length ? (
           sessions.map((session) => (

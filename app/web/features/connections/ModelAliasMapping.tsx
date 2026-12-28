@@ -1,7 +1,7 @@
-import { runtimeApi } from '../../shared/api/resources/runtime';
+import { runtimeApi } from '../../api/resources/runtime';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { toast } from '../../stores/toastStore';
-import { ModelAliasMappingView } from '@shared/features/connections/ModelAliasMappingView';
+import { ModelAliasMappingView } from '@ui/features/connections/ModelAliasMappingView';
 const services = {
   modelAliases: () => runtimeApi.modelAliases(),
   configureModelAliases: (aliases: Record<string, string>) =>

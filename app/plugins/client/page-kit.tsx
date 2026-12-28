@@ -1,12 +1,13 @@
+import { OUTCOME_UNKNOWN } from '../../contracts/rpc/outcomes.ts';
 import type { PageProps } from './client';
 import type { PageApi, PageView } from './page-api';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RpcError } from './model-api.ts';
 import { PAGE_REFRESH_MS, pageResources } from './page-api.ts';
-import { useSharedDisplay } from '@shared/presentation';
-import { ToastItem } from '@shared/ui/ToastItem.tsx';
-import { ApiError } from '@shared/types/ApiError.ts';
-import { errorMessage } from '@shared/formatters.ts';
+import { useSharedDisplay } from '@ui/primitives/presentation';
+import { ToastItem, ToastList } from '@ui/primitives/Toast';
+import { ApiError } from '@contracts/api/error';
+import { errorMessage } from '@contracts/format/numbers';
 
 interface CoreErrorProps {
   error: unknown;
@@ -16,31 +17,37 @@ interface CoreErrorProps {
 export function CoreError({ error, floating = false }: CoreErrorProps) {
   const { tr } = useSharedDisplay();
   const details = error instanceof RpcError ? error.details : undefined;
-  const core = details?.core_error ?? error;
-  const text = errorMessage(core);
-  const translated =
-    typeof core?.code === 'string'
-      ? errorMessage(new ApiError(details?.http_status ?? 0, { error: core }), tr)
-      : text;
-  const message = translated === `${core?.code}: ${core?.message}` ? text : translated;
+  const core = details?.core_error;
+  const text = errorMessage(core ?? error);
+  const translated = core
+    ? errorMessage(
+        new ApiError(details?.http_status ?? 0, {
+          error: { retryable: false, details: {}, ...core },
+        }),
+        tr,
+      )
+    : text;
+  const message = core && translated === `${core.code}: ${core.message}` ? text : translated;
   const [dismissed, setDismissed] = useState('');
   const dismiss = useCallback(() => {
     setDismissed(message);
   }, [message]);
-  useEffect(() => {
-    if (dismissed && dismissed !== message) setDismissed('');
-  }, [dismissed, message]);
+  if (dismissed && dismissed !== message) setDismissed('');
   if (dismissed === message) return null;
 
-  const item = (
-    <ToastItem
+  const toast = { id: 'core-error', revision: 0, type: 'error', message, duration: 5000 } as const;
+  const dismissLabel = tr('关闭通知', 'Dismiss notification');
+  return floating ? (
+    <ToastList
       key={message}
-      toast={{ id: 'core-error', revision: 0, type: 'error', message, duration: 5000 }}
+      toasts={[toast]}
       onDismiss={dismiss}
-      dismissLabel={tr('关闭通知', 'Dismiss notification')}
+      label={tr('通知提示', 'Notifications')}
+      dismissLabel={dismissLabel}
     />
+  ) : (
+    <ToastItem key={message} toast={toast} onDismiss={dismiss} dismissLabel={dismissLabel} />
   );
-  return floating ? <div className="studio-toast-container">{item}</div> : item;
 }
 
 export function usePageRead(api: PageApi, view: PageView, refreshKey: number, model = '') {
@@ -154,7 +161,7 @@ export function useWrite(refresh: () => void, refreshKey: number) {
           cause !== null &&
           typeof cause === 'object' &&
           'code' in cause &&
-          cause.code === 'tyloinfer/outcome-unknown';
+          cause.code === OUTCOME_UNKNOWN;
         review(blocked.current);
         setError(() => cause);
         setReviewAfter(blocked.current ? latestRefresh.current : -1);

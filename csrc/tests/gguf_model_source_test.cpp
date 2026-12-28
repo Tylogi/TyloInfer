@@ -2,10 +2,10 @@
 #include "engine/models/source/gguf_source.h"
 #include "engine/io/path.h"
 #include "engine/models/source/model_config.h"
-#include "components/ggml/include/ggml.h"
-#include "components/ggml/include/gguf.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/weights/source/gguf.h"
-#include "components/json/nlohmann/json.hpp"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -191,7 +191,7 @@ void raw_part_source(const std::filesystem::path& path, const std::vector<std::f
 
 void gyro_layout() {
     static const uint16_t codebook[]{
-#include "components/agention-gyro/codebook_f16.inc"
+#include "engine/tensor/encoding/gyro/codebook_f16.inc"
     };
     for (const auto type : {GGML_TYPE_TQ2_T, GGML_TYPE_TQK4, GGML_TYPE_TQK5, GGML_TYPE_TQK6, GGML_TYPE_TQK7,
                             GGML_TYPE_TQP5, GGML_TYPE_TQP6, GGML_TYPE_TQP7}) {

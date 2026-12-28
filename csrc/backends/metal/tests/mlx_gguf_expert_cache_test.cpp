@@ -1,11 +1,11 @@
 #include "mlx_gguf_expert_cache.h"
+#include "engine/weights/source/metadata.h"
 #include "mfq_container.h"
 #include "mlx_moe_ops.h"
 #include "mlx_deepseek_v41_moe.h"
 #include "mlx_kernel_prepare.h"
 #include "gguf.h"
 #include "ggml-quants.h"
-#include "nlohmann/json.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -308,13 +308,13 @@ int main() {
             const auto g = MlxGgufWeight::load(model, "model.block.6.mlp.experts.gate.weight");
             const auto u = MlxGgufWeight::load(model, "model.block.6.mlp.experts.up.weight");
             const auto d = MlxGgufWeight::load(model, "model.block.6.mlp.experts.down.weight");
-            const auto layouts = nlohmann::json::parse(model.header().extra_json.at("gguf_mixed_experts"));
+            const auto layouts = tyloi::Metadata::parse(model.header().extra_json.at("gguf_mixed_experts"));
             std::size_t maximum = 0, backing = 0;
             for (int e = 0; e < 4; ++e) {
                 std::size_t bytes = 0;
                 for (const auto* role : {"gate", "up", "down"}) {
                     const auto extent =
-                        layouts.at(std::string("model.block.6.mlp.experts.") + role + ".weight")[e]["nbytes"]
+                        layouts.at(std::string("model.block.6.mlp.experts.") + role + ".weight").at(e).at("nbytes")
                             .get<std::size_t>();
                     bytes += (extent + page - 1) / page * page;
                     backing += extent;

@@ -4,7 +4,7 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>

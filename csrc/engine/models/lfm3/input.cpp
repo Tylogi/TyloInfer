@@ -1,5 +1,7 @@
 ﻿#include "input.h"
 #include "assets.h"
+#include "request.h"
+#include "engine/weights/source/metadata.h"
 #include "engine/weights/source/safetensors.h"
 #include "engine/weights/source/mapped.h"
 #include "ggml.h"
@@ -11,6 +13,8 @@
 #include <fstream>
 #include <map>
 #include <numeric>
+#include <sstream>
+#include <set>
 #include <stdexcept>
 
 namespace tyloi::models::lfm3::d1 {
@@ -68,6 +72,41 @@ std::int64_t elements(const std::vector<std::int64_t>& shape) {
     return n;
 }
 } // namespace
+
+Request Request::parse(std::string_view payload) {
+    const auto document = tyloi::Metadata::parse(payload);
+    if (document.value("use_cache", false) || document.contains("past_key_values"))
+        throw std::invalid_argument("d1 native execution does not reuse prefix/KV/conv state");
+    return {
+        document.at("tokens").get<std::vector<int>>(),
+        document.at("question_ids").get<std::vector<int>>(),
+        document.at("slots").get<std::vector<int>>(),
+        document.at("candidate_ids").get<std::vector<int>>(),
+        document.at("state_tokens").get<int>(),
+        document.value("iterations", 1),
+        document.value("warmup", 0),
+    };
+}
+
+void Request::validate(const Config& config) const {
+    const auto count = tokens.size();
+    if (count == 0 || count > std::size_t(config.context) || count != groups.size() || state_tokens < 0 ||
+        std::size_t(state_tokens) >= count || slots.empty() || candidates.empty())
+        throw std::invalid_argument("invalid native d1 input geometry");
+    for (std::size_t i = 0; i < count; ++i)
+        if (tokens[i] < 0 || tokens[i] >= config.vocabulary || (i >= std::size_t(state_tokens) && groups[i] <= 0))
+            throw std::invalid_argument("invalid native d1 token/group");
+    for (const int slot : slots)
+        if (slot < 0 || std::size_t(slot) >= count)
+            throw std::invalid_argument("d1 answer slot outside input");
+    std::set<int> unique;
+    for (const int token : candidates)
+        if (token < 0 || token >= config.vocabulary || !unique.insert(token).second)
+            throw std::invalid_argument("invalid native d1 candidates");
+    if (iterations < 1 || iterations > 1000 || warmup < 0 || warmup > 100)
+        throw std::invalid_argument("invalid native d1 iteration count");
+}
+
 struct Input::Impl {
     std::unique_ptr<Safetensors> hf;
     gguf_context* gguf = nullptr;
@@ -87,9 +126,9 @@ Input::Input(const std::filesystem::path& assets, const std::filesystem::path& r
     std::ifstream cfg(native_path(assets / "config.json"));
     if (!cfg)
         throw std::runtime_error("cannot open d1 config");
-    nlohmann::json document;
-    cfg >> document;
-    config = models::lfm3::Config::parse(document);
+    std::ostringstream document;
+    document << cfg.rdbuf();
+    config = models::lfm3::Config::from_json(document.str());
     if (weights.extension() != ".gguf") {
         if (!std::filesystem::is_directory(weights))
             throw std::invalid_argument("HF weights must be a local directory");

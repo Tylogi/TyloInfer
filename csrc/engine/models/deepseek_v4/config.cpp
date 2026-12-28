@@ -1,6 +1,6 @@
 #include "config.h"
 
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -8,7 +8,7 @@
 namespace tyloi::models::deepseek_v4 {
 
 Config Config::from_json(std::string_view payload) {
-    const auto root = nlohmann::json::parse(payload.begin(), payload.end(), nullptr, false);
+    const auto root = tyloi::Metadata::try_parse(payload);
     if (!root.is_object()) {
         throw std::runtime_error("DeepSeek V4 model config must be an object");
     }
@@ -26,7 +26,7 @@ Config Config::from_json(std::string_view payload) {
     config.compress_ratios.resize(static_cast<std::size_t>(config.num_hidden_layers));
     config.hash_layer_count = text.value("num_hash_layers", text.value("n_hash_layers", std::int64_t{0}));
     config.compress_rope_base = text.value("compress_rope_theta", 0.0);
-    const auto rope = text.value("rope_scaling", nlohmann::json::object());
+    const auto rope = text.value("rope_scaling", tyloi::Metadata::object());
     if (!rope.is_object()) {
         throw std::runtime_error("DeepSeek V4 rope_scaling must be an object");
     }

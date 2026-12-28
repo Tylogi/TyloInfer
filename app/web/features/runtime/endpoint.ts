@@ -1,14 +1,13 @@
-import { getApiBaseUrl } from '../../shared/api/client';
-import { isStudio } from '../../shared/platform/studio';
+import { isHttpUrl } from '@contracts/rules/network';
+import { getApiBaseUrl } from '../../api/client';
+import { isStudio } from '../../platform/studio';
 
 function serviceEndpointUrl(serviceUrl?: string | null): URL | null {
   try {
     const configured = serviceUrl?.trim() || getApiBaseUrl();
     if (!configured && isStudio()) return null;
-    const url = new URL(configured || window.location.origin);
-    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
-      ? url
-      : null;
+    const address = configured || window.location.origin;
+    return isHttpUrl(address) ? new URL(address) : null;
   } catch {
     return null;
   }
@@ -26,7 +25,8 @@ export function openAIEndpoint(serviceUrl?: string | null): string | null {
 }
 
 export function jevEndpoint(serviceUrl?: string | null): string | null {
-  return openAIEndpoint(serviceUrl) ? `${openAIEndpoint(serviceUrl)}/systemone` : null;
+  const base = openAIEndpoint(serviceUrl);
+  return base ? `${base}/systemone` : null;
 }
 
 /** Build a supported separate-port Anthropic endpoint without exposing desktop resource origins. */

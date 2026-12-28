@@ -1,12 +1,12 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { Database } from '../../shared/inference/db/database.ts';
-import { Media } from '../../shared/inference/media/media.ts';
+import { Database } from '../../inference/db/database.ts';
+import { Media } from '../../inference/media/media.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { messages as apiMessages } from '../api/validation.ts';
 import type { BeginGeneration } from '../sessions/types.ts';
@@ -43,7 +43,7 @@ function request(overrides: Partial<BeginGeneration> = {}): BeginGeneration {
   };
 }
 
-test('an automatic SQLite rollback preserves the original write failure', async (t) => {
+void test('an automatic SQLite rollback preserves the original write failure', async (t) => {
   const { database } = await fixture(t);
   database.connection.exec(`CREATE TEMP TRIGGER unavailable BEFORE INSERT ON settings
     BEGIN SELECT RAISE(ROLLBACK,'storage unavailable'); END`);
@@ -62,7 +62,7 @@ test('an automatic SQLite rollback preserves the original write failure', async 
   assert.equal(database.getSetting('write', 0), 2);
 });
 
-test('a second API on the same connection preserves live turns and cancels the owning request', async (t) => {
+void test('a second API on the same connection preserves live turns and cancels the owning request', async (t) => {
   const { database, media, sessions } = await fixture(t);
   const first = sessions.create();
   const active = first.begin(request());
@@ -87,7 +87,7 @@ test('a second API on the same connection preserves live turns and cancels the o
   assert.equal(mirror.request('next').state, 'completed');
 });
 
-test('cleanup after a committed turn works even if SQLite becomes unavailable', async (t) => {
+void test('cleanup after a committed turn works even if SQLite becomes unavailable', async (t) => {
   const { database, sessions } = await fixture(t);
   for (const state of ['completed', 'cancelled', 'failed'] as const) {
     const session = sessions.create();
@@ -115,7 +115,7 @@ test('cleanup after a committed turn works even if SQLite becomes unavailable', 
   }
 });
 
-test('failed cancellation storage cannot strand an active request after space returns', async (t) => {
+void test('failed cancellation storage cannot strand an active request after space returns', async (t) => {
   const { database, sessions } = await fixture(t);
   const session = sessions.create({});
   const started = session.begin(request());
@@ -144,7 +144,7 @@ test('failed cancellation storage cannot strand an active request after space re
   assert.equal(recovered.request('retry').state, 'completed');
 });
 
-test('shutdown interrupts every active stream even while SQLite refuses updates', async (t) => {
+void test('shutdown interrupts every active stream even while SQLite refuses updates', async (t) => {
   const { database, sessions } = await fixture(t);
   const turns = Array.from({ length: 3 }, () => sessions.create({}));
   const work = turns.map((session) => session.begin(request()));
@@ -158,7 +158,7 @@ test('shutdown interrupts every active stream even while SQLite refuses updates'
   for (const session of turns) assert.equal(session.request('first').state, 'interrupted');
 });
 
-test('identity, transaction rollback, and revisions protect session state', async (t) => {
+void test('identity, transaction rollback, and revisions protect session state', async (t) => {
   const { database, sessions } = await fixture(t);
   const session = sessions.create({ title: 'Example' });
   assert.equal(sessions.get(session.id), session);
@@ -196,7 +196,7 @@ test('identity, transaction rollback, and revisions protect session state', asyn
   );
 });
 
-test('media preflight cannot overwrite a newer turn or repeat a completed request', async (t) => {
+void test('media preflight cannot overwrite a newer turn or repeat a completed request', async (t) => {
   const { sessions } = await fixture(t);
   const session = sessions.create();
   const first = session.prepare(request());
@@ -213,7 +213,7 @@ test('media preflight cannot overwrite a newer turn or repeat a completed reques
   assert.equal(session.requests().length, 1);
 });
 
-test('deferred input callbacks cannot duplicate messages or discard a retry with the same ID', async (t) => {
+void test('deferred input callbacks cannot duplicate messages or discard a retry with the same ID', async (t) => {
   const { sessions, media } = await fixture(t);
   const file = await media.put(Buffer.from('video'), { name: 'video.mp4', mimeType: 'video/mp4' });
   const session = sessions.create();
@@ -242,7 +242,7 @@ test('deferred input callbacks cannot duplicate messages or discard a retry with
   session.release('first');
 });
 
-test('replays completed requests and rejects reuse with a different payload', async (t) => {
+void test('replays completed requests and rejects reuse with a different payload', async (t) => {
   const { sessions } = await fixture(t);
   const session = sessions.create();
   session.begin(request());
@@ -259,7 +259,7 @@ test('replays completed requests and rejects reuse with a different payload', as
   });
 });
 
-test('replaying a long session uses its original history without storing a copy per turn', async (t) => {
+void test('replaying a long session uses its original history without storing a copy per turn', async (t) => {
   const { sessions, database } = await fixture(t);
   const session = sessions.create();
   const inputs: BeginGeneration[] = [];
@@ -302,7 +302,7 @@ test('replaying a long session uses its original history without storing a copy 
   assert.deepEqual(session.begin(inputs[0]!).messages, inputs[0]!.messages);
 });
 
-test('rewinding removes an empty-input cancelled turn that depended on removed history', async (t) => {
+void test('rewinding removes an empty-input cancelled turn that depended on removed history', async (t) => {
   const { sessions } = await fixture(t);
   const session = sessions.create();
   const { messages } = session.append(
@@ -322,7 +322,7 @@ test('rewinding removes an empty-input cancelled turn that depended on removed h
   assert.throws(() => session.request('first'), { code: 'generation_not_found' });
 });
 
-test('cancellation is available immediately and prevents a late output commit', async (t) => {
+void test('cancellation is available immediately and prevents a late output commit', async (t) => {
   const { sessions } = await fixture(t);
   const session = sessions.create();
   const prepared = session.begin(request());
@@ -354,7 +354,7 @@ test('cancellation is available immediately and prevents a late output commit', 
   session.release('next');
 });
 
-test('forks share historical messages while rewind and delete preserve other sessions', async (t) => {
+void test('forks share historical messages while rewind and delete preserve other sessions', async (t) => {
   const { sessions } = await fixture(t);
   const original = sessions.create();
   const added = original.append(
@@ -393,7 +393,7 @@ test('forks share historical messages while rewind and delete preserve other ses
   assert.deepEqual(fork.messages(), []);
 });
 
-test('exports and imports referenced media with a new session identity', async (t) => {
+void test('exports and imports referenced media with a new session identity', async (t) => {
   const { media, sessions } = await fixture(t);
   const file = await media.put(Buffer.from('attachment'), {
     name: 'notes.txt',
@@ -418,7 +418,7 @@ test('exports and imports referenced media with a new session identity', async (
   assert.equal(sessions.list().length, 2);
 });
 
-test('imports large attachments without retaining partial files or overwriting shared records on failure', async (t) => {
+void test('imports large attachments without retaining partial files or overwriting shared records on failure', async (t) => {
   const { database, sessions, media } = await fixture(t);
   const details = { name: 'sample.bin', mimeType: 'application/octet-stream' };
   const shared = await media.put(Buffer.from('shared'), details);
@@ -447,7 +447,7 @@ test('imports large attachments without retaining partial files or overwriting s
   assert.equal((await media.read(shared.id)).toString(), 'shared');
 });
 
-test('visual history is checked before a new turn and preserved across replay, import and rewind', async (t) => {
+void test('visual history is checked before a new turn and preserved across replay, import and rewind', async (t) => {
   const { media, sessions } = await fixture(t);
   const session = sessions.create();
   const file = await media.put(Buffer.from('video'), { name: 'video.mp4', mimeType: 'video/mp4' });
@@ -487,7 +487,7 @@ test('visual history is checked before a new turn and preserved across replay, i
   );
 });
 
-test('import rolls back the session and messages when an append fails', async (t) => {
+void test('import rolls back the session and messages when an append fails', async (t) => {
   const { database, sessions } = await fixture(t);
   database.connection.exec(
     "CREATE TRIGGER reject_message BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'reject message'); END;",
@@ -513,7 +513,7 @@ test('import rolls back the session and messages when an append fails', async (t
   assert.equal(session.messages().length, 1);
 });
 
-test('restart marks unfinished requests interrupted without replaying them', async (t) => {
+void test('restart marks unfinished requests interrupted without replaying them', async (t) => {
   const { directory, database, sessions } = await fixture(t);
   const original = sessions.create();
   original.begin(request());
@@ -537,7 +537,7 @@ test('restart marks unfinished requests interrupted without replaying them', asy
   }
 });
 
-test('presets persist and validation rejects unknown media and invalid data', async (t) => {
+void test('presets persist and validation rejects unknown media and invalid data', async (t) => {
   const { sessions } = await fixture(t);
   const preset = sessions.presets.create({
     name: 'Careful',
@@ -564,7 +564,7 @@ test('presets persist and validation rejects unknown media and invalid data', as
   assert.equal(session.snapshot().revision, 0);
 });
 
-test('new messages reject old envelopes and malformed content before persistence', async (t) => {
+void test('new messages reject old envelopes and malformed content before persistence', async (t) => {
   const { sessions } = await fixture(t);
   const session = sessions.create();
   for (const message of [

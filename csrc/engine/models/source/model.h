@@ -25,7 +25,8 @@ class ModelSource : public source::Source {
 
 namespace models {
 void validate_model_source(const ModelSource& source);
-}
+bool has_embedded_hf_tokenizer(const ModelSource& source) noexcept;
+} // namespace models
 
 std::shared_ptr<const ModelSource> open_model_source(const std::filesystem::path& path,
                                                      std::vector<std::filesystem::path> gguf_companions = {});

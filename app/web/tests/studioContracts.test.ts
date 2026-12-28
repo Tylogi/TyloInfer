@@ -1,12 +1,10 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
-
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const sourceRoot = resolve(import.meta.dirname, '..');
 // The display layer moved out of Studio, so the source contracts read both trees.
-const otherRoots = [resolve(import.meta.dirname, '../../shared')];
+const uiRoot = resolve(import.meta.dirname, '../../ui');
 
 function readSources(...paths: string[]): string {
   function collect(location: string): string[] {
@@ -21,9 +19,7 @@ function readSources(...paths: string[]): string {
   }
   return paths
     .flatMap((path) =>
-      [join(sourceRoot, path), ...otherRoots.map((root) => join(root, path))].filter((location) =>
-        existsSync(location),
-      ),
+      [join(sourceRoot, path), join(uiRoot, path)].filter((location) => existsSync(location)),
     )
     .flatMap(collect)
     .join('\n');
@@ -32,18 +28,13 @@ function readSources(...paths: string[]): string {
 function readStyles(path = join(sourceRoot, 'styles.css')): string {
   return readFileSync(path, 'utf8').replace(
     /@import\s+['"]([^'"]+)['"];/g,
-    (_match, target: string) =>
-      readStyles(
-        target.startsWith('@shared/')
-          ? resolve(itemAt(otherRoots, 0), target.slice(8))
-          : resolve(dirname(path), target),
-      ),
+    (_match, target: string) => readStyles(resolve(dirname(path), target)),
   );
 }
 
-const APP = readSources('App.tsx', 'app', 'features', 'ui');
+const APP = readSources('App.tsx', 'app', 'features', 'primitives');
 const APP_ENTRY = readSources('App.tsx');
-const API = readSources('shared/api', 'types');
+const API = readSources('api', '../contracts/api');
 const MAIN = readSources('main.tsx');
 const STYLES = readStyles();
 

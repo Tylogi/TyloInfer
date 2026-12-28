@@ -1,11 +1,11 @@
 import type { CSSProperties } from 'react';
-import type { SessionMode } from '@shared/types/api';
+import type { SessionMode } from '@contracts/api';
 import { useChat } from '../ChatProvider';
 import { useConversationSelector } from '../state/conversationStore';
 import { useVoiceLevel } from '../../voice/voiceLevelStore';
 import { useSettings } from '../../settings/SettingsProvider';
-import { Icon } from '@shared/ui/display';
-import { Switch } from '../../../shared/ui/Switch';
+import { Icon } from '@ui/primitives/display';
+import { Switch } from '@ui/primitives/Switch';
 const MODE_LABELS: Record<SessionMode, [string, string]> = {
   text: ['文本', 'Text'],
   voice: ['语音', 'Voice'],

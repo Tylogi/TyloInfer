@@ -1,6 +1,6 @@
 import type { ProviderCardExtrasOwnerProps } from '@deepseek-ai/dsh-client-ui-settings-models/client';
 import type { ModelCatalogModel } from '@deepseek-ai/dsh-api-session-controller';
-import type { Translate } from '@shared/presentation';
+import type { Translate } from '@ui/primitives/presentation';
 import type { SlotProps } from './client';
 import type React from 'react';
 import { useEffect, useState } from 'react';

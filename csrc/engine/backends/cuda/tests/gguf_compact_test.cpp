@@ -1,7 +1,7 @@
 #include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 #include "engine/backends/cuda/kernels/projection/gguf/compact/compact.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
-#include "components/ggml/include/ggml.h"
+#include "engine/tensor/encoding/ggml/include/ggml.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <array>
@@ -17,7 +17,7 @@
 namespace {
 using namespace tyloi::cuda::gguf;
 const std::uint16_t book[4096] = {
-#include "components/agention-gyro/codebook_f16.inc"
+#include "engine/tensor/encoding/gyro/codebook_f16.inc"
 };
 struct alignas(4) Q8 {
     __half d, s;

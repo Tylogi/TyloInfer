@@ -1,12 +1,12 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { modelsApi } from '../../shared/api/resources/models';
-import type { HubModelInfo } from '@shared/types/api';
+import { modelsApi } from '../../api/resources/models';
+import type { HubModelInfo } from '@contracts/api';
 import { CommunityModelBrowser } from './CommunityModelBrowser';
 
-vi.mock('../../shared/api/resources/models', () => ({
+vi.mock('../../api/resources/models', () => ({
   modelsApi: {
     browseHubModels: vi.fn(),
     hubModelInfo: vi.fn(),
@@ -42,7 +42,7 @@ function info(name: string): HubModelInfo {
   };
 }
 
-const download = vi.fn();
+const download = vi.fn<(variant: HubModelInfo['variants'][number]) => void>();
 interface HarnessProps {
   backend?: string;
 }
@@ -74,8 +74,8 @@ beforeEach(() => {
     next_cursor: null,
     data: [info('Qwen-GGUF'), info('Gemma-GGUF')],
   });
-  vi.mocked(modelsApi.hubModelInfo).mockImplementation(async (_, repo) =>
-    info(repo.split('/').pop()!),
+  vi.mocked(modelsApi.hubModelInfo).mockImplementation((_, repo) =>
+    Promise.resolve(info(repo.split('/').pop()!)),
   );
   vi.mocked(modelsApi.resolveHubModel).mockResolvedValue(info('Direct-GGUF'));
   vi.mocked(modelsApi.hubModelReadme).mockResolvedValue({ content: '# Model documentation' });
@@ -164,8 +164,9 @@ it('ignores a stale model detail response after another result is selected', asy
   const signal = itemAt(vi.mocked(modelsApi.hubModelInfo).mock.calls, 0)[3];
   fireEvent.click(within(results).getByRole('button', { name: /Gemma-GGUF/ }));
   await screen.findByRole('heading', { name: 'Gemma-GGUF' });
-  await act(async () => {
+  await act(() => {
     first.resolve(info('Qwen-GGUF'));
+    return Promise.resolve();
   });
   expect(signal?.aborted).toBe(true);
   expect(screen.getByText('Repository details: community/Gemma-GGUF')).toBeVisible();
@@ -189,8 +190,9 @@ it('ignores a stale search response after a new search is submitted', async () =
   });
   fireEvent.click(screen.getByRole('button', { name: 'Search' }));
   await screen.findByRole('heading', { name: 'New-GGUF' });
-  await act(async () => {
+  await act(() => {
     first.resolve();
+    return Promise.resolve();
   });
   expect(screen.queryByText('Stale-GGUF')).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'New-GGUF' })).toBeVisible();
@@ -301,13 +303,15 @@ it('continues past one hundred results without replacing the selected model or p
   const results = within(screen.getByRole('region', { name: 'Model search results' }));
   await details.findByRole('heading', { name: 'model-0' });
   fireEvent.click(details.getByRole('radio', { name: /Q4_K_M/ }));
-  await act(async () => {
+  await act(() => {
     fireEvent.click(results.getByText('Show more', { selector: 'button' }));
+    return Promise.resolve();
   });
   expect(results.getByText('model-79')).toBeInTheDocument();
   expect(details.getByRole('button', { name: 'Download Q4_K_M' })).toBeVisible();
-  await act(async () => {
+  await act(() => {
     fireEvent.click(results.getByText('Show more', { selector: 'button' }));
+    return Promise.resolve();
   });
   expect(results.getByText('model-119')).toBeInTheDocument();
   expect(modelsApi.browseHubModels).toHaveBeenLastCalledWith(

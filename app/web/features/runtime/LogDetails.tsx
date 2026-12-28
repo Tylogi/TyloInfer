@@ -1,13 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { jobsApi } from '../../shared/api/resources/jobs';
-import type { JobResource, RuntimeLogEntry } from '@shared/types/api';
-import { errorMessage } from '@shared/formatters';
+import { jobsApi } from '../../api/resources/jobs';
+import type { JobResource, RuntimeLogEntry } from '@contracts/api';
+import { errorMessage } from '@contracts/format/numbers';
 import {
   JobEventsView,
   LogDetailsView,
   RequestMetricsView,
-} from '@shared/features/runtime/LogDetailsView';
-import { Icon } from '@shared/ui/display';
+} from '@ui/features/runtime/LogDetailsView';
+import { Icon } from '@ui/primitives/display';
 import { useSettings } from '../settings/SettingsProvider';
 import { toast } from '../../stores/toastStore';
 import type { RequestLogRecord } from './useLogHistory';
@@ -59,21 +59,24 @@ export function JobDetails({ job, onRemove, busy, refreshAt }: JobDetailsProps) 
   const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    setLogs([]);
-  }, [job.id]);
+  const requestKey = `${job.id}:${job.updated_at}:${refreshAt ?? ''}`;
+  const [loaded, setLoaded] = useState<{ jobId: string; requestKey: string } | null>(null);
   useEffect(() => {
     let disposed = false;
     const controller = new AbortController();
-    setLoading(true);
-    setError('');
     void jobsApi
       .jobEvents(job.id, controller.signal)
       .then((next) => {
-        if (!disposed) setLogs(next);
+        if (!disposed) {
+          setLogs(next);
+          setLoaded({ jobId: job.id, requestKey });
+        }
       })
       .catch((cause) => {
-        if (!disposed) setError(errorMessage(cause));
+        if (!disposed) {
+          setError(errorMessage(cause));
+          setLoaded({ jobId: job.id, requestKey });
+        }
       })
       .finally(() => {
         if (!disposed) setLoading(false);
@@ -82,8 +85,10 @@ export function JobDetails({ job, onRemove, busy, refreshAt }: JobDetailsProps) 
       disposed = true;
       controller.abort();
     };
-  }, [job.id, job.updated_at, refreshAt]);
+  }, [job.id, job.updated_at, refreshAt, requestKey]);
   const completed = ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(job.status);
+  const currentJob = loaded?.jobId === job.id;
+  const currentRequest = loaded?.requestKey === requestKey;
   return (
     <LogDetails value={job}>
       {job.error && (
@@ -100,7 +105,11 @@ export function JobDetails({ job, onRemove, busy, refreshAt }: JobDetailsProps) 
           </button>
         )}
       </div>
-      <JobEventsView events={logs} loading={loading} error={error} />
+      <JobEventsView
+        events={currentJob ? logs : []}
+        loading={currentRequest ? loading : true}
+        error={currentRequest ? error : ''}
+      />
     </LogDetails>
   );
 }

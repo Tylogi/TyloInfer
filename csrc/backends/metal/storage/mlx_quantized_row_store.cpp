@@ -3,7 +3,7 @@
 #include "mlx_nint_rows.h"
 #include "engine/backends/cpu/native/host_parallel.h"
 #include "engine/weights/cache/lru.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <array>
@@ -99,8 +99,8 @@ struct MlxQuantizedRowStore::Impl {
         if (!entry || entry->dtype == "TQ") {
             std::vector<std::string> names;
             const auto manifest = model.header().extra_json.find("tq_row_shards");
-            const auto tables = manifest == model.header().extra_json.end() ? nlohmann::json::object()
-                                                                            : nlohmann::json::parse(manifest->second);
+            const auto tables = manifest == model.header().extra_json.end() ? tyloi::Metadata::object()
+                                                                            : tyloi::Metadata::parse(manifest->second);
             if (!tables.is_object())
                 throw std::runtime_error("invalid TQ row-shard manifest");
             if (entry) {
@@ -108,9 +108,9 @@ struct MlxQuantizedRowStore::Impl {
                     throw std::runtime_error("ambiguous TQ row table: " + record);
                 names.push_back(record);
             } else {
-                if (!tables.contains(record) || !tables.at(record).is_array() || tables.at(record).empty())
+                if (!tables.contains(record) || !tables.at(record).is_array() || tables.at(record).elements().empty())
                     throw std::runtime_error("missing TQ row table: " + record);
-                for (const auto& name : tables.at(record)) {
+                for (const auto& name : tables.at(record).elements()) {
                     if (!name.is_string())
                         throw std::runtime_error("TQ row shard must name a physical record");
                     names.push_back(name.get<std::string>());

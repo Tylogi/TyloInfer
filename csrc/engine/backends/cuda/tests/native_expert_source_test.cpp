@@ -6,7 +6,7 @@
 #include "engine/weights/moe/batch.h"
 #include "engine/weights/moe/matrix_bank.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 #include <array>
 #include <chrono>
@@ -40,13 +40,13 @@ constexpr std::array names{"model.blocks.0.mlp.experts.gate.weight", "model.bloc
 void write_source(const std::filesystem::path& path, int encoding) {
     std::filesystem::create_directories(path / ".mfq-assets" / "hf");
     std::ofstream(path / "config.json") << R"({"model_type":"qwen3_5"})";
-    nlohmann::json mapping = nlohmann::json::object(), header = nlohmann::json::object();
+    tyloi::Metadata mapping = tyloi::Metadata::object(), header = tyloi::Metadata::object();
     std::vector<std::uint8_t> payload;
     const auto tensor = [&](const std::string& name, const char* dtype, std::vector<std::int64_t> shape,
                             const std::vector<std::uint8_t>& bytes) {
         const auto first = payload.size();
         payload.insert(payload.end(), bytes.begin(), bytes.end());
-        header[name] = {{"dtype", dtype}, {"shape", shape}, {"data_offsets", {first, payload.size()}}};
+        header[name] = {{"dtype", dtype}, {"shape", shape}, {"data_offsets", tyloi::Metadata::Array{first, payload.size()}}};
     };
     for (const auto* role : {"gate", "up", "down"})
         for (int expert = 0; expert < experts; ++expert) {
@@ -71,7 +71,7 @@ void write_source(const std::filesystem::path& path, int encoding) {
             }
         }
     std::ofstream(path / ".mfq-assets" / "hf" / "source_tensor_map.json")
-        << nlohmann::json{{"schema", "mfq.hf-source-map"}, {"version", 1}, {"canonical_to_source", mapping}};
+        << tyloi::Metadata{{"schema", "mfq.hf-source-map"}, {"version", 1}, {"canonical_to_source", mapping}}.dump();
     const auto text = header.dump();
     const std::uint64_t length = text.size();
     std::ofstream stream(path / "model.safetensors", std::ios::binary);

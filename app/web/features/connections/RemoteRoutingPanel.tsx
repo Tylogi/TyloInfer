@@ -1,8 +1,8 @@
-import { connectionsApi } from '../../shared/api/resources/connections';
+import { connectionsApi } from '../../api/resources/connections';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { toast } from '../../stores/toastStore';
-import { RemoteRoutingView } from '@shared/features/connections/RemoteRoutingView';
+import { RemoteRoutingView } from '@ui/features/connections/RemoteRoutingView';
 
 export function RemoteRoutingPanel() {
   const { ready, connectionRevision } = useRuntime();

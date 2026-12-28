@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Optimizations } from '../../shared/inference/models/optimizations.ts';
+import { Optimizations } from '../../inference/models/optimizations.ts';
 
-test('optimization updates verify release assets and preserve disabled packages on success and failure', async (t) => {
+void test('optimization updates verify release assets and preserve disabled packages on success and failure', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'tylo-optimization-'));
   let busy = false;
   const packages = new Optimizations(
@@ -48,12 +48,12 @@ test('optimization updates verify release assets and preserve disabled packages 
       url: 'https://github.com/Tylogi/TyloInfer/releases/download/v1/' + name,
     })),
   };
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
+  t.mock.method(globalThis, 'fetch', (url: string) => {
     if (url.endsWith('optimization-packages.json'))
-      return Response.json({ schema: 1, packages: [item] });
+      return Promise.resolve(Response.json({ schema: 1, packages: [item] }));
     const file = item.files.find((entry) => entry.url === url);
     assert.ok(file);
-    return new Response(file.name);
+    return Promise.resolve(new Response(file.name));
   });
   async function install() {
     const job = packages.install(item.id, item.version);

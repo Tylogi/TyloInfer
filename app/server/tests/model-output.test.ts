@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { modelOutput, outputDialect } from '../../shared/inference/model-output.ts';
-import type { GenerationEvent } from '../../shared/inference/types.ts';
+import { modelOutput, outputDialect } from '../../inference/model-output.ts';
+import type { GenerationEvent } from '../../inference/types.ts';
 
 const tools = [
   {
@@ -21,7 +21,7 @@ const complete: GenerationEvent = {
   metrics: { elapsed: 4 },
 };
 const delta = (content: string): GenerationEvent => ({ event: 'delta', delta: { content } });
-test('normal completion flushes partial reasoning tags while truncation hides them', async () => {
+void test('normal completion flushes partial reasoning tags while truncation hides them', async () => {
   for (const suffix of ['<th', '<think', '</think']) {
     for (const reason of ['stop', 'length']) {
       const output = modelOutput(outputDialect('qwen4')!, {});
@@ -56,7 +56,7 @@ for (const [architecture, markup] of Object.entries({
   deepseek_v4: dsml,
   deepseek_v41: dsml.replaceAll('tool_calls', 'calls').replaceAll('｜DSML｜', '｜DSML｜ '),
 })) {
-  test(
+  void test(
     architecture + ' handles split tags and parallel calls without a Python parser',
     async () => {
       const dialect = outputDialect(architecture);
@@ -82,12 +82,11 @@ for (const [architecture, markup] of Object.entries({
         assert.equal(call.function?.name, 'write');
         assert.deepEqual(JSON.parse(call.function.arguments!), { title: '1', count: 3 });
       }
-      if ('cleanup' in prepared && typeof prepared.cleanup === 'function') await prepared.cleanup();
     },
   );
 }
 
-test('native deltas and usage pass through without a second tool call', async () => {
+void test('native deltas and usage pass through without a second tool call', async () => {
   const { transform } = modelOutput('qwen', { tools });
   const native: GenerationEvent = {
     event: 'delta',
@@ -104,7 +103,7 @@ test('native deltas and usage pass through without a second tool call', async ()
   assert.deepEqual(await transform(complete), [complete]);
 });
 
-test('reasoning markers in tool parameters survive chunk boundaries and parallel calls', async () => {
+void test('reasoning markers in tool parameters survive chunk boundaries and parallel calls', async () => {
   const title = 'before<think>literal</think>\nafter';
   for (const [dialect, markup] of [
     ['qwen', qwen],
@@ -122,12 +121,15 @@ test('reasoning markers in tool parameters survive chunk boundaries and parallel
       assert.equal(out.map((e) => e.delta?.content).join(''), 'visible');
       const batch = out.flatMap((e) => e.delta?.tool_calls ?? []);
       assert.equal(batch.length, dialect === 'dsml' ? 4 : 2);
-      for (const call of batch) assert.equal(JSON.parse(call.function!.arguments!).title, title);
+      for (const call of batch) {
+        const args = JSON.parse(call.function!.arguments!) as { title?: unknown };
+        assert.equal(args.title, title);
+      }
     }
   }
 });
 
-test('XML string literals and large integer arguments survive streaming', async () => {
+void test('XML string literals and large integer arguments survive streaming', async () => {
   const { transform } = modelOutput('qwen', { tools, template: { enable_thinking: false } });
   const title = 'a</parameter>b</tool_call>c';
   await transform(
@@ -140,7 +142,7 @@ test('XML string literals and large integer arguments survive streaming', async 
   );
 });
 
-test('request state is isolated and honours cancellation and disabled parsing', async () => {
+void test('request state is isolated and honours cancellation and disabled parsing', async () => {
   const controller = new AbortController();
   const first = modelOutput('qwen', { tools, signal: controller.signal });
   const second = modelOutput('qwen', {
@@ -158,7 +160,7 @@ test('request state is isolated and honours cancellation and disabled parsing', 
   await assert.rejects(first.transform(delta('late')), { name: 'AbortError' });
 });
 
-test('interrupted tool batches never turn cancellation or token limits into tool actions', async () => {
+void test('interrupted tool batches never turn cancellation or token limits into tool actions', async () => {
   for (const [dialect, call] of [
     ['qwen', qwen],
     ['glm', glm],
@@ -175,7 +177,7 @@ test('interrupted tool batches never turn cancellation or token limits into tool
   }
 });
 
-test('a trailing comparison operator is text even with reasoning and tools enabled', async () => {
+void test('a trailing comparison operator is text even with reasoning and tools enabled', async () => {
   for (const tagged of [true, false]) {
     for (const enabled of [true, false]) {
       const { transform } = modelOutput('qwen', {
@@ -193,7 +195,7 @@ test('a trailing comparison operator is text even with reasoning and tools enabl
   }
 });
 
-test('a trailing comparison stays in ordinary output at stop or token limit', async () => {
+void test('a trailing comparison stays in ordinary output at stop or token limit', async () => {
   for (const end of ['<', '<t', '</']) {
     for (const finish_reason of ['stop', 'length']) {
       for (const enabled of [false, true]) {
@@ -215,7 +217,7 @@ test('a trailing comparison stays in ordinary output at stop or token limit', as
   }
 });
 
-test('reasoning separators and answer newlines do not depend on frame boundaries', async () => {
+void test('reasoning separators and answer newlines do not depend on frame boundaries', async () => {
   const text = '<think>working</think>\r\n\n  line one\n\nline two\n';
   const cases = Array.from({ length: text.length + 1 }, (_, i) => [
     text.slice(0, i),
@@ -231,7 +233,7 @@ test('reasoning separators and answer newlines do not depend on frame boundaries
   }
 });
 
-test('reasoning boundaries preserve ordinary text across every split point', async () => {
+void test('reasoning boundaries preserve ordinary text across every split point', async () => {
   for (const suffix of ['<threshold', '<this>', '</a>', '</thickness>', '<']) {
     const text = '</think>value ' + suffix;
     for (let offset = 0; offset <= text.length; ++offset) {
@@ -248,7 +250,7 @@ test('reasoning boundaries preserve ordinary text across every split point', asy
   }
 });
 
-test('streaming tool values keep indentation, empty lines and trailing spaces', async () => {
+void test('streaming tool values keep indentation, empty lines and trailing spaces', async () => {
   for (const value of [
     '    return 1\n',
     '  ',
@@ -271,7 +273,10 @@ test('streaming tool values keep indentation, empty lines and trailing spaces', 
         const events = await parser.transform(complete);
         const call = events[0]?.delta?.tool_calls?.[0];
         assert.equal(call?.function?.name, 'write');
-        const args = JSON.parse(call.function.arguments!);
+        const args = JSON.parse(call.function.arguments!) as {
+          title?: unknown;
+          count?: unknown;
+        };
         assert.equal(args.title, value);
         assert.equal(args.count, 3);
       }
@@ -279,7 +284,7 @@ test('streaming tool values keep indentation, empty lines and trailing spaces', 
   }
 });
 
-test('an incomplete tool argument cannot consume the following parallel call', async () => {
+void test('an incomplete tool argument cannot consume the following parallel call', async () => {
   for (const [dialect, call, end] of [
     ['qwen', qwen.replace(/<parameter=count>.*?<\/parameter>/, ''), '</parameter>'],
     ['glm', glm.replace(/<arg_key>count.*?<\/arg_value>/, ''), '</arg_value>'],
@@ -299,7 +304,7 @@ test('an incomplete tool argument cannot consume the following parallel call', a
   }
 });
 
-test('a truncated DSML value cannot absorb another call or parameter', async () => {
+void test('a truncated DSML value cannot absorb another call or parameter', async () => {
   for (const dialect of ['dsml', 'dsml41'] as const) {
     const tag = dialect === 'dsml' ? 'tool_calls' : 'calls';
     const prefix = dialect === 'dsml' ? '\uff5cDSML\uff5c' : '\uff5cDSML\uff5c ';
@@ -321,7 +326,7 @@ test('a truncated DSML value cannot absorb another call or parameter', async () 
   }
 });
 
-test('invalid tool definitions, unknown tools and incomplete arguments fail closed', async () => {
+void test('invalid tool definitions, unknown tools and incomplete arguments fail closed', async () => {
   assert.throws(() => modelOutput('glm', { tools: [{ function: { name: 'bad name' } }] }), {
     status: 422,
   });

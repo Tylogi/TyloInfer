@@ -1,6 +1,6 @@
 import { useRuntime } from './RuntimeProvider';
 import { useSettings } from '../features/settings/SettingsProvider';
-import { Icon } from '@shared/ui/display';
+import { Icon } from '@ui/primitives/display';
 
 interface RuntimeAlertsProps {
   connectionProblem: string | null;

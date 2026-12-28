@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "engine/weights/source/metadata.h"
 #include "layer_weights.h"
 #include "request.h"
 #include "engine/models/common/vision/prepare.h"
@@ -24,6 +25,14 @@ namespace tyloi::models::lfm3::d1 {
 namespace {
 using B = __nv_bfloat16;
 using Clock = std::chrono::steady_clock;
+
+template <typename Value> tyloi::Metadata::Object metadata_object(const std::map<std::string, Value>& values) {
+    tyloi::Metadata::Object result;
+    for (const auto& [key, value] : values)
+        result.emplace(key, tyloi::Metadata(value));
+    return result;
+}
+
 void check(cudaError_t e) {
     if (e != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(e));
@@ -293,7 +302,7 @@ struct Engine::Impl {
     bool embedding_copy_pending = false;
     std::size_t host_bytes = 0, buffer_bytes = 0;
     std::size_t layer_h2d_bytes = 0, embedding_h2d_bytes = 0;
-    nlohmann::json tensor_manifest;
+    tyloi::Metadata tensor_manifest;
     std::size_t ready_device_used = 0;
     Impl(Input& input, bool fuse, bool streamed)
         : c(input.config), fused(fuse), streaming(streamed), format(input.format) {
@@ -376,19 +385,19 @@ struct Engine::Impl {
         check(cudaStreamSynchronize(stream()));
         if (streaming)
             prepare_stream();
-        tensor_manifest = nlohmann::json::array();
+        tensor_manifest = tyloi::Metadata::Array{};
         for (const auto& item : weights) {
             const auto& w = item.second;
             if (!w.host)
                 (w.packed ? resident_packed_bytes : resident_bf16_bytes) += w.storage_bytes;
-            tensor_manifest.push_back({{"name", item.first},
-                                       {"storage", w.packed ? "Q8_0" : "BF16"},
-                                       {"bytes", w.storage_bytes},
-                                       {"elements", w.count},
-                                       {"rows", w.weight_rows},
-                                       {"columns", w.weight_columns},
-                                       {"placement", w.host ? "ram" : "vram"},
-                                       {"layout", w.packed ? "ggml-Q8_0-blocks" : "dense-BF16"}});
+            tensor_manifest.elements().push_back({{"name", item.first},
+                                                  {"storage", w.packed ? "Q8_0" : "BF16"},
+                                                  {"bytes", w.storage_bytes},
+                                                  {"elements", w.count},
+                                                  {"rows", w.weight_rows},
+                                                  {"columns", w.weight_columns},
+                                                  {"placement", w.host ? "ram" : "vram"},
+                                                  {"layout", w.packed ? "ggml-Q8_0-blocks" : "dense-BF16"}});
         }
         std::size_t free = 0, total = 0;
         check(cudaMemGetInfo(&free, &total));
@@ -706,8 +715,8 @@ std::size_t Engine::workspace_bytes(std::size_t tokens) const {
             decoded = std::max(decoded, weight.count * 2);
     return impl_->buffer_bytes + std::max(attention, ffn) + decoded + tokens * h * 4;
 }
-nlohmann::json Engine::ready() const {
-    return {
+Metadata Engine::ready() const {
+    return tyloi::Metadata{
         {"ready", true},
         {"backend", "native-cuda-cublas-lfm3"},
         {"native_runtime", true},
@@ -733,10 +742,10 @@ VisualInput Engine::prepare_media(const MfqMultimodalInput& input, std::span<con
     return impl_->vision->prepare(input, prefix);
 }
 
-nlohmann::json Engine::evaluate(const nlohmann::json& request, const VisualInput* media) {
+Metadata Engine::evaluate(const Request& input, const VisualInput* media) {
     auto& m = *impl_;
     blas(cublasSetStream(m.handle, stream()));
-    const auto input = Request::parse(request, m.c);
+    input.validate(m.c);
     const auto& ids = input.tokens;
     const auto& groups = input.groups;
     const auto& slots = input.slots;
@@ -796,9 +805,11 @@ nlohmann::json Engine::evaluate(const nlohmann::json& request, const VisualInput
     std::uint64_t packed_calls = 0;
     for (const auto& item : m.packed_dispatch)
         packed_calls += item.second;
-    nlohmann::json logits = nlohmann::json::array();
+    Metadata::Array logits;
+    logits.reserve(slots.size());
     for (std::size_t row = 0; row < slots.size(); ++row) {
-        auto values = nlohmann::json::array();
+        Metadata::Array values;
+        values.reserve(candidates.size());
         for (std::size_t col = 0; col < candidates.size(); ++col) {
             const std::uint32_t bits = std::uint32_t(output[row * candidates.size() + col]) << 16;
             float x;
@@ -811,27 +822,28 @@ nlohmann::json Engine::evaluate(const nlohmann::json& request, const VisualInput
     }
     auto sorted = milliseconds;
     std::sort(sorted.begin(), sorted.end());
-    return {{"backend", "native-cuda-cublas-lfm3"},
-            {"native_runtime", true},
-            {"logits", std::move(logits)},
-            {"candidate_ids", candidates},
-            {"gpu_ms", milliseconds},
-            {"gpu_median_ms", sorted[sorted.size() / 2]},
-            {"benchmark_wall_ms", std::chrono::duration<double, std::milli>(Clock::now() - wall).count()},
-            {"fused_projections", m.fused},
-            {"weight_format", m.format},
-            {"output_tokens", 0},
-            {"packed_kernel", packed_calls ? "Q8_0 unpack plus cuBLAS BF16" : "none"},
-            {"packed_gemm_calls_per_forward", packed_calls},
-            {"packed_projection_dispatch", m.packed_dispatch},
-            {"packed_kernel_dispatch", m.packed_kernel_dispatch},
-            {"packed_projection_workspace_bytes", m.projection_workspace.storage_bytes},
-            {"bf16_gemm_calls_per_forward", m.bf16_gemm_calls},
-            {"packed_embedding_rows_per_forward", m.packed_embedding_rows},
-            {"layer_h2d_bytes", m.layer_h2d_bytes},
-            {"embedding_h2d_bytes", m.embedding_h2d_bytes},
-            {"device_used_after_forward_bytes", total - free},
-            {"temporary_pool_reserved_high_bytes", pool_reserved_high},
-            {"temporary_pool_used_high_bytes", pool_used_high}};
+    return tyloi::Metadata{
+        {"backend", "native-cuda-cublas-lfm3"},
+        {"native_runtime", true},
+        {"logits", std::move(logits)},
+        {"candidate_ids", candidates},
+        {"gpu_ms", milliseconds},
+        {"gpu_median_ms", sorted[sorted.size() / 2]},
+        {"benchmark_wall_ms", std::chrono::duration<double, std::milli>(Clock::now() - wall).count()},
+        {"fused_projections", m.fused},
+        {"weight_format", m.format},
+        {"output_tokens", 0},
+        {"packed_kernel", packed_calls ? "Q8_0 unpack plus cuBLAS BF16" : "none"},
+        {"packed_gemm_calls_per_forward", packed_calls},
+        {"packed_projection_dispatch", metadata_object(m.packed_dispatch)},
+        {"packed_kernel_dispatch", metadata_object(m.packed_kernel_dispatch)},
+        {"packed_projection_workspace_bytes", m.projection_workspace.storage_bytes},
+        {"bf16_gemm_calls_per_forward", m.bf16_gemm_calls},
+        {"packed_embedding_rows_per_forward", m.packed_embedding_rows},
+        {"layer_h2d_bytes", m.layer_h2d_bytes},
+        {"embedding_h2d_bytes", m.embedding_h2d_bytes},
+        {"device_used_after_forward_bytes", total - free},
+        {"temporary_pool_reserved_high_bytes", pool_reserved_high},
+        {"temporary_pool_used_high_bytes", pool_used_high}};
 }
 } // namespace tyloi::models::lfm3::d1

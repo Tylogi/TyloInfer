@@ -1,35 +1,34 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
 import { useSettings } from '../settings/SettingsProvider';
-import { Icon, ScreenHeader } from '@shared/ui/display';
+import { Icon, ScreenHeader } from '@ui/primitives/display';
 import { useModelCatalog } from './useModelCatalog';
-import { ModelDirectoryDialog } from '@shared/features/models/ModelDirectoryDialog';
+import { ModelDirectoryDialog } from '@ui/features/models/ModelDirectoryDialog';
 import { ModelSettingsDialog } from './ModelSettingsDialog';
-import { LocalCheckpoints } from '@shared/features/models/LocalCheckpoints';
-import { ModelLibrarySummary } from '@shared/features/models/ModelLibrarySummary';
-import { ModelUnloadDialogView } from '@shared/features/models/ModelUnloadDialogView';
-import '@shared/styles/configuration-layout.css';
+import { LocalCheckpoints } from '@ui/features/models/LocalCheckpoints';
+import { ModelLibrarySummary } from '@ui/features/models/ModelLibrarySummary';
+import { ModelUnloadDialogView } from '@ui/features/models/ModelUnloadDialogView';
+import '@ui/styles/configuration-layout.css';
 
 export function ModelsPage() {
   const catalog = useModelCatalog();
   const { tr } = useSettings();
-  const [unloadId, setUnloadId] = useState<string | null>(null);
+  const [unload, setUnload] = useState<{ id: string; revision: number } | null>(null);
   const [force, setForce] = useState(false);
   const unloadTrigger = useRef<HTMLElement | null>(null);
-  const unloadModel = catalog.instances.find((instance) => instance.id === unloadId);
+  const activeUnloadId =
+    unload && unload.revision === catalog.connectionRevision ? unload.id : null;
+  const unloadModel = catalog.instances.find((instance) => instance.id === activeUnloadId);
   const displayedCatalog = {
     ...catalog,
-    unloadInstance: async (id: string) => {
+    unloadInstance: (id: string) => {
       unloadTrigger.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setForce(false);
-      setUnloadId(id);
-      return true;
+      setUnload({ id, revision: catalog.connectionRevision });
+      return Promise.resolve(true);
     },
   };
-  useEffect(() => {
-    setUnloadId(null);
-  }, [catalog.connectionRevision]);
   const { hash } = useLocation();
   const checkpoints = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -101,13 +100,13 @@ export function ModelsPage() {
           disabled={busy}
           pending={busy}
           onClose={() => {
-            setUnloadId(null);
+            setUnload(null);
           }}
           triggerRef={unloadTrigger}
           tr={tr}
           onSubmit={async (event) => {
             event.preventDefault();
-            if (await catalog.unloadInstance(unloadModel.id, force)) setUnloadId(null);
+            if (await catalog.unloadInstance(unloadModel.id, force)) setUnload(null);
           }}
         />
       )}

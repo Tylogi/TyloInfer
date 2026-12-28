@@ -1,5 +1,5 @@
 // Adapted from Strata src/kernels/cuda/dflash2.cu, Copyright (c) 2026
-// Niko1221 and contributors, MIT: ../../../third_party/strata.LICENSE.
+// Niko1221 and contributors, MIT: LICENSES/Strata-MIT.txt.
 // Same 8-row/512-column tiles and warp GEMM; bounded padding supports tails.
 #include "attention.h"
 #include "../../kernel_dispatch_trace.h"

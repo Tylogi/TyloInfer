@@ -1,6 +1,6 @@
 #include "gguf_prefill_fusion_cases.h"
 #include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"

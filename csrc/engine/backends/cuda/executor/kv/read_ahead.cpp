@@ -3,7 +3,7 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/tensor/pinned_copy.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <array>

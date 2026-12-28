@@ -1,21 +1,13 @@
-// shortcut: RPC payloads stay any; the request validators and validResult check their shapes.
-export interface RpcCall {
-  kind: 'read' | 'write' | 'query';
-  resource?: string;
-  maintenance?: boolean;
-  validResult: (value: any) => boolean;
-}
+import type { RpcInputs, RpcMethod, RpcValues } from '../../contracts/rpc/schema.ts';
+import type { RpcResult } from '../../contracts/rpc/outcomes.ts';
 
-export type RpcResult =
-  | { ok: true; value: any }
-  | {
-      ok: false;
-      error: {
-        code: string;
-        message: string;
-        details: Record<string, any>;
-      };
-    };
+export interface Listener {
+  start(): Promise<void>;
+  snapshot(): RpcValues['service/get'];
+  configure(input: RpcInputs['service/listen']): RpcValues['service/listen'];
+  configureAuthentication(enabled: boolean, apiKey?: string): RpcValues['service/authentication'];
+  close(): Promise<void>;
+}
 
 export interface RpcPeer {
   principal?: { kind?: string };
@@ -23,7 +15,7 @@ export interface RpcPeer {
 
 export type RpcHandler = (
   endpoint: string,
-  payload: any,
+  payload: unknown,
   signal: AbortSignal | undefined,
   peer: RpcPeer | undefined,
-) => Promise<RpcResult>;
+) => Promise<RpcResult<RpcValues[RpcMethod]>>;

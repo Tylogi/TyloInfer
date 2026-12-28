@@ -1,0 +1,54 @@
+import { DEFAULT_STUDIO_PORT, clientOriginForListener } from '../contracts/rules/network.ts';
+import { Api } from './api/server.ts';
+import { Sessions } from './sessions/sessions.ts';
+import type { InferenceService } from '../inference/service.ts';
+import { ServerError } from '../inference/errors.ts';
+
+/** Exposes the host's existing models through the same API as Studio. */
+export class HttpListener {
+  readonly api: Api;
+  constructor(inference: InferenceService) {
+    this.api = new Api({
+      ...inference,
+      sessions: new Sessions(inference.database, inference.media),
+    });
+  }
+  async start() {
+    const { host, port } = this.api.configuredAddress;
+    try {
+      await this.api.listen(host, port || DEFAULT_STUDIO_PORT);
+    } catch (error) {
+      if (!(error instanceof ServerError) || error.code !== 'listener_port_in_use') throw error;
+      await this.api.listen(host, 0);
+    }
+  }
+  snapshot() {
+    const { host, port } = this.api.address;
+    const configured = this.api.configuredAddress;
+    const base = `${clientOriginForListener(host, port)}/v1`;
+    return {
+      host,
+      port,
+      configuredHost: configured.host,
+      configuredPort: configured.port,
+      configurable: true,
+      openai_base_url: base,
+      anthropic_base_url: base,
+      authentication: {
+        enabled: this.api.auth.enabled,
+        has_key: this.api.auth.enabled,
+        environment: this.api.auth.environment,
+      },
+    };
+  }
+  configure(input: unknown) {
+    this.api.saveListener(input);
+    return this.snapshot();
+  }
+  configureAuthentication(enabled: boolean, apiKey?: string) {
+    return this.api.configureAuthentication(enabled, apiKey);
+  }
+  close() {
+    return this.api.close();
+  }
+}

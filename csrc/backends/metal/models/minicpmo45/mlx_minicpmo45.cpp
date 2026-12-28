@@ -11,7 +11,7 @@
 #include "mlx_transformer.h"
 #include "engine/backends/metal/native/profile.h"
 
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <mlx/allocator.h>
 #include <mlx/backend/metal/device.h>
@@ -1307,10 +1307,10 @@ MiniQwen3Config language_config(const MfqContainer& model, std::int64_t context_
     if (!model.contains(asset)) {
         throw std::runtime_error("MiniCPM-o MFQ has no embedded model_config.json");
     }
-    nlohmann::json config;
+    tyloi::Metadata config;
     try {
-        config = nlohmann::json::parse(model.read_text(asset));
-    } catch (const nlohmann::json::exception& error) {
+        config = tyloi::Metadata::parse(model.read_text(asset));
+    } catch (const std::exception& error) {
         throw std::runtime_error(std::string("invalid MiniCPM-o config JSON: ") + error.what());
     }
     if (config.value("model_type", std::string{}) != "minicpmo" || config.value("version", std::string{}) != "4.5") {

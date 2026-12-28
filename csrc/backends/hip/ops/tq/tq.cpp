@@ -11,7 +11,6 @@ extern "C" uint64_t mfq_tq_prefill_f32_workspace(ProjectionView, int);
 #include "tq_residual.h"
 #include "engine/weights/encoding/tq/rows.h"
 #include "backends/cpu/native/host_parallel.h"
-#include "nlohmann/json.hpp"
 #include "tyloinfer/tq_model_layout.h"
 #include <algorithm>
 #include <climits>

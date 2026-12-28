@@ -4,16 +4,17 @@
 //
 // Reuses the repository GGUF reader (tyloi::gguf::Shard / Record), the row
 // decoder (tyloi::gguf::decode_row) and the AgentionAI Gyro C core
-// (components/agention-gyro). Output is the TQRES001 row-residual format.
+// (engine/tensor/encoding/gyro). Output is the TQRES001 row-residual format.
 
 #include <regex>
 #include <sstream>
 #include <random>
+#include "engine/tensor/encoding/gyro/format.h"
 #include "engine/weights/encoding/gguf/decode.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/prepare/gguf.h"
 #include "engine/weights/source/gguf.h"
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cctype>
@@ -39,23 +40,9 @@
 #include <unistd.h>
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#endif
-extern "C" {
-#include "components/agention-gyro/fit_core.inc"
-const std::uint16_t tq_codebook_f16[2 * TQ_CB_SIZE] = {
-#include "components/agention-gyro/codebook_f16.inc"
-};
-}
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
-
 namespace fs = std::filesystem;
 namespace gguf = tyloi::gguf;
-using njson = nlohmann::json;
+using njson = tyloi::Metadata;
 
 namespace {
 
@@ -110,10 +97,10 @@ std::optional<Rotation> parse_rotation(const njson& meta) {
     if (!meta.contains("prism.hadamard.version"))
         return std::nullopt;
     Rotation rotation;
-    const int version = meta.at("prism.hadamard.version");
+    const int version = meta.at("prism.hadamard.version").get<int>();
     if (version != 1 && version != 2)
         throw std::invalid_argument("unsupported prism.hadamard.version " + std::to_string(version));
-    rotation.block = meta.at("prism.hadamard.block_size");
+    rotation.block = meta.at("prism.hadamard.block_size").get<decltype(rotation.block)>();
     if (rotation.block < 1 || (rotation.block & (rotation.block - 1)))
         throw std::invalid_argument("prism.hadamard.block_size must be a power of two");
     if (meta.value("prism.hadamard.transform", std::string{}) != "normalized-sylvester-walsh-hadamard")
@@ -347,7 +334,7 @@ std::optional<FittedRow> fit_row_values(const std::vector<float>& target, const 
     const auto* importance = padded_weights.empty() ? nullptr : padded_weights.data();
     const std::size_t bytes = tq_row_bytes(type, padded);
     std::vector<std::byte> packed(bytes);
-    if (fit_target_row(type, residual.data(), packed.data(), padded, importance) != bytes)
+    if (tq_fit_target_row(type, residual.data(), packed.data(), padded, importance) != bytes)
         throw std::runtime_error("Gyro residual encoding failed");
     std::vector<float> decoded(static_cast<std::size_t>(padded));
     if (tq_dequantize_row(type, packed.data(), decoded.data(), padded) != 0)
@@ -558,11 +545,11 @@ int run(int argc, char** argv) {
         };
         if (fs::exists(manifest_path)) {
             const auto existing = njson::parse(read_text(manifest_path));
-            if (existing.at("format") != document->at("format") || existing.at("base") != document->at("base"))
+            if (existing.at("format").get<std::string>() != document->at("format").get<std::string>() || existing.at("base").get<std::string>() != document->at("base").get<std::string>())
                 throw std::invalid_argument("existing residual manifest refers to a different base");
             document = std::move(existing);
         }
-        document->at("tensors")[runtime_tensor.empty() ? tensor : runtime_tensor] =
+        document->fields().at("tensors")[runtime_tensor.empty() ? tensor : runtime_tensor] =
             relative_to(output_path, manifest_path.parent_path());
     }
 
@@ -576,16 +563,16 @@ int run(int argc, char** argv) {
     std::vector<int> choices(static_cast<std::size_t>(base_rows.rows), format_type(format));
     if (!row_formats.empty()) {
         const auto parsed = njson::parse(read_text(row_formats));
-        if (!parsed.is_array() || parsed.size() != static_cast<std::size_t>(base_rows.rows))
+        if (!parsed.is_array() || parsed.elements().size() != static_cast<std::size_t>(base_rows.rows))
             throw std::invalid_argument("--row-formats must list one format per output neuron");
-        for (std::size_t i = 0; i < parsed.size(); ++i) {
-            if (parsed[i].is_null()) {
+        for (std::size_t i = 0; i < parsed.elements().size(); ++i) {
+            if (parsed.at(i).is_null()) {
                 choices[i] = 0;
                 continue;
             }
-            const auto type = format_type(parsed[i].get<std::string>());
+            const auto type = format_type(parsed.at(i).get<std::string>());
             if (!type)
-                throw std::invalid_argument("unsupported Gyro format: " + parsed[i].get<std::string>());
+                throw std::invalid_argument("unsupported Gyro format: " + parsed.at(i).get<std::string>());
             choices[i] = type;
         }
     }

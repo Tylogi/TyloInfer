@@ -3,9 +3,9 @@ import { useLocation, useNavigate } from 'react-router';
 import { useSettings } from '../features/settings/SettingsProvider';
 import { StudioSettingsPanel } from '../features/settings/StudioSettingsPanel';
 import { useUiStore } from '../stores/uiStore';
-import { Icon, type IconName } from '@shared/ui/display';
-import { Dialog } from '../shared/ui/Dialog';
-import tyloInferMark from '@shared/assets/tylogi-ai-lab-mark.svg';
+import { Icon, type IconName } from '@ui/primitives/display';
+import { Dialog } from '@ui/primitives/Dialog';
+import tyloInferMark from '@ui/assets/tylogi-ai-lab-mark.svg';
 
 const inferenceLinks: { path: string; label: [string, string]; icon: IconName }[] = [
   { path: '/chat', label: ['聊天', 'Chat'], icon: 'chat' },
@@ -49,7 +49,7 @@ export function StudioSidebar() {
 
   function open(path: string) {
     setSettingsOpen(false);
-    navigate(path);
+    void navigate(path);
     closeSidebar();
   }
 

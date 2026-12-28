@@ -1,12 +1,15 @@
+import { isRecord } from '../../contracts/api/protocol.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { join, toNamespacedPath } from 'node:path';
-import { Database } from '../../shared/inference/db/database.ts';
+import { CATALOG_FILE, CATALOG_ID } from '../../inference/data-dir.ts';
 import {
   clientOriginForListener,
-  isLoopbackHost,
   normalizeHost,
-} from '../../shared/net/listener.ts';
+  normalizedHttpUrl,
+  DEFAULT_STUDIO_PORT,
+  LOOPBACK_HOST,
+} from '../../contracts/rules/network.ts';
 import type { Abortable } from 'node:events';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import {
@@ -15,9 +18,9 @@ import {
   usableProgram,
   type FileSystemAccess,
   type RuntimeLookup,
-} from '../../shared/desktop.ts';
+} from '../common/runtime.ts';
 import type { Writable } from 'node:stream';
-import type { StudioConfig, StudioStatus } from '../../shared/studio.ts';
+import type { StudioConfig, StudioStatus } from '../../contracts/desktop/studio.ts';
 
 export type ServerIdentity = NonNullable<StudioStatus['server']>;
 type ServerRequest = RequestInit & { signal: AbortSignal };
@@ -59,25 +62,11 @@ export const LOG_ROTATE_BYTES = 16 * 1024 * 1024;
 const STARTUP_TIMEOUT_MS = 30 * 60 * 1000;
 
 export function defaultConfig(): StudioConfig {
-  return { mode: 'local', remote_url: 'http://127.0.0.1:8090', local_service_port: 8090 };
-}
-
-export function normalizedHttpUrl(value: unknown, field: string) {
-  const trimmed = String(value).trim().replace(/\/+$/, '');
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch (error) {
-    throw new Error(`invalid ${field}: ${error instanceof Error ? error.message : String(error)}`, {
-      cause: error,
-    });
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`${field} must be an HTTP or HTTPS URL`);
-  }
-  if (!parsed.hostname) throw new Error(`${field} must be an HTTP or HTTPS URL`);
-  if (parsed.username || parsed.password) throw new Error(`${field} must not contain credentials`);
-  return trimmed;
+  return {
+    mode: 'local',
+    remote_url: `http://${LOOPBACK_HOST}:${DEFAULT_STUDIO_PORT}`,
+    local_service_port: DEFAULT_STUDIO_PORT,
+  };
 }
 
 export function validateConfig(config: StudioConfig) {
@@ -91,21 +80,27 @@ export function validateConfig(config: StudioConfig) {
   return next;
 }
 
-type ConnectionDependencies = StatusDependencies &
-  FileSystemAccess & {
-    paths: { dataDir: string; serverDir?: string };
-  };
+type CatalogStore = FileSystemAccess & {
+  paths: { dataDir: string; serverDir?: string };
+};
 
-function catalogPath({ paths }: ConnectionDependencies) {
-  return join(paths.serverDir ?? paths.dataDir, 'server.sqlite');
+type ConnectionDependencies = StatusDependencies & CatalogStore;
+
+function catalogPath({ paths }: CatalogStore) {
+  return join(paths.serverDir ?? paths.dataDir, CATALOG_FILE);
+}
+
+function listenerHost(database: DatabaseSync) {
+  const value = database.prepare("SELECT value FROM settings WHERE key='listener'").get()?.value;
+  const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : undefined;
+  return isRecord(parsed) ? parsed.host : undefined;
 }
 
 function savedListenerHost(path: string) {
   const database = new DatabaseSync(toNamespacedPath(path), { readOnly: true });
   try {
     database.exec('PRAGMA busy_timeout=1000');
-    const row = database.prepare("SELECT value FROM settings WHERE key='listener'").get();
-    const host = typeof row?.value === 'string' && JSON.parse(row.value)?.host;
+    const host = listenerHost(database);
     if (typeof host === 'string' && host.trim() && /^[a-z0-9.:[\]_-]+$/i.test(host.trim()))
       return normalizeHost(host);
   } finally {
@@ -122,27 +117,29 @@ function serviceUrl(deps: ConnectionDependencies, config: StudioConfig) {
   } catch {
     /* A missing, busy or unreadable catalog must not prevent a status probe. */
   }
-  return clientOriginForListener(host ?? '127.0.0.1', config.local_service_port);
+  return clientOriginForListener(host ?? LOOPBACK_HOST, config.local_service_port);
 }
 
-export function saveLocalPort(deps: ConnectionDependencies, config: StudioConfig, liveUrl: string) {
-  const database = new Database(catalogPath(deps));
+export function saveLocalPort(deps: CatalogStore, config: StudioConfig, liveUrl: string) {
+  // Only the managed server initializes the catalog. Never adopt a foreign database.
+  const path = catalogPath(deps);
+  if (!deps.fs.existsSync(path)) throw new Error('Missing managed server catalog');
+  const database = new DatabaseSync(toNamespacedPath(path));
   try {
-    database.transaction(() => {
-      const { host } = database.getSetting('listener', {
-        host: normalizeHost(new URL(liveUrl).hostname),
-      });
-      database.setSetting('listener', { host, port: config.local_service_port });
-      saveConfig({ fs: deps.fs, dataDir: deps.paths.dataDir }, config);
-    });
+    database.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
+    if (database.prepare('PRAGMA application_id').get()?.application_id !== CATALOG_ID)
+      throw new Error('Unexpected managed server catalog');
+    const host = listenerHost(database) ?? normalizeHost(new URL(liveUrl).hostname);
+    database
+      .prepare(
+        "INSERT INTO settings(key,value) VALUES('listener',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(JSON.stringify({ host, port: config.local_service_port }));
+    saveConfig({ fs: deps.fs, dataDir: deps.paths.dataDir }, config);
+    database.exec('COMMIT');
   } finally {
-    database.close();
+    database.close(); // SQLite rolls back an uncommitted change on close.
   }
-}
-
-export function isLoopbackService(value: string) {
-  const url = URL.parse(value);
-  return !!url && isLoopbackHost(url.hostname);
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -428,22 +425,26 @@ function startupListener(
         partial = lines.pop()!;
         for (const line of lines) {
           if (!line.startsWith('{')) continue;
-          let message;
+          let message: unknown;
           try {
             message = JSON.parse(line);
           } catch {
             continue;
           }
-          if (message?.event !== 'listening' || message.server !== instanceId) continue;
+          if (!isRecord(message) || message.event !== 'listening' || message.server !== instanceId)
+            continue;
+          const host = message.host;
+          const port = message.port;
           if (
-            typeof message.host !== 'string' ||
-            !message.host.trim() ||
-            !Number.isInteger(message.port) ||
-            message.port < 1 ||
-            message.port > 65535
+            typeof host !== 'string' ||
+            !host.trim() ||
+            typeof port !== 'number' ||
+            !Number.isInteger(port) ||
+            port < 1 ||
+            port > 65535
           )
             throw new Error('Invalid server listening address');
-          return clientOriginForListener(message.host, message.port);
+          return clientOriginForListener(host, port);
         }
       }
     } finally {

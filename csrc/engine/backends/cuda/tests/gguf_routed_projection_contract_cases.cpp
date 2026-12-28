@@ -1,6 +1,6 @@
 #include "tq_projection_cases.h"
 
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/weights/tq/cache.h"

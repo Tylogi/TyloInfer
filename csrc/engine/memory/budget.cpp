@@ -10,7 +10,7 @@
 #include "engine/engine.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/cache/workspace.h"
-#include "components/error.h"
+#include "engine/error.h"
 
 #include <algorithm>
 #include <iostream>

@@ -15,8 +15,8 @@
 #include "engine/ops/ffn.h"
 #include "engine/weights/loader.h"
 #include "engine/backends/cuda/native/env.h"
-#include "nlohmann/json.hpp"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/weights/source/metadata.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <iostream>
 #include <bit>
 #include <numeric>
@@ -41,8 +41,8 @@ void Source::add_hadamard(const std::string& name, int block, bool identity, int
     if (!identity)
         for (int64_t i = 0; i < record->shape->back(); ++i)
             signs.push_back((i * 17 + i / 7 + salt) % 3 ? -1 : 1);
-    auto transforms = metadata_.count("gguf_hadamard") ? nlohmann::json::parse(metadata_.at("gguf_hadamard"))
-                                                       : nlohmann::json::object();
+    auto transforms = metadata_.count("gguf_hadamard") ? tyloi::Metadata::parse(metadata_.at("gguf_hadamard"))
+                                                       : tyloi::Metadata::object();
     transforms[name] = {{"block_size", block}, {"signs", signs}};
     metadata_["gguf_hadamard"] = transforms.dump();
     metadata_["gguf_requires_hadamard"] = "true";

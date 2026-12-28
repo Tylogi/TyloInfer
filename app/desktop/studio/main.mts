@@ -1,5 +1,5 @@
-import { dataPaths } from '../../shared/inference/data-dir.ts';
-import { configureDesktopData } from '../../shared/desktop.ts';
+import { dataPaths } from '../../inference/data-dir.ts';
+import { configureDesktopData } from '../common/runtime.ts';
 import {
   app,
   BrowserWindow,
@@ -41,7 +41,7 @@ import type {
   CredentialArgs,
   OpenExternalArgs,
   StudioConfig,
-} from '../../shared/studio.ts';
+} from '../../contracts/desktop/studio.ts';
 
 const APP_IDENTIFIER = 'com.tylogi.tyloinfer';
 const STUDIO_PAGE = 'tyloinfer://studio/';
@@ -58,7 +58,7 @@ const isWindows = process.platform === 'win32';
 const page = !app.isPackaged && process.argv.includes('--dev') ? DEV_PAGE : STUDIO_PAGE;
 const pageUrl = new URL(page);
 
-const resourceDir = app.isPackaged ? process.resourcesPath : path.join(appDir, '..', '..', '..');
+const resourceDir = app.isPackaged ? process.resourcesPath : path.join(appDir, '../../../app');
 const webUiDir = app.isPackaged
   ? path.join(resourceDir, 'web-ui')
   : path.join(resourceDir, 'web', 'dist');
@@ -66,7 +66,7 @@ const webUiDir = app.isPackaged
 function getServerVersion() {
   const manifest = JSON.parse(
     fs.readFileSync(
-      path.join(app.isPackaged ? app.getAppPath() : resourceDir, 'package.json'),
+      path.join(app.isPackaged ? app.getAppPath() : path.dirname(resourceDir), 'package.json'),
       'utf8',
     ),
   ) as {
@@ -136,7 +136,7 @@ function isStudioPage(value: string) {
 }
 
 function handle<T>(name: string, handler: (args: T, window: BrowserWindow) => unknown) {
-  ipcMain.handle(name, async (event, args: unknown) => {
+  ipcMain.handle(name, (event, args: unknown) => {
     const window = mainWindow;
     const contents = window?.webContents;
     const frame = event.senderFrame;

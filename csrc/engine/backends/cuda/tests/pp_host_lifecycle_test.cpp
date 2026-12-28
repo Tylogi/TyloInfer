@@ -1,5 +1,5 @@
 #include "engine/weights/moe/ggml_bank.h"
-#include "components/ggml/src/ggml-quants.h"
+#include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/route_plan_staging.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"

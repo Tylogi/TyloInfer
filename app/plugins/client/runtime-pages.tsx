@@ -1,24 +1,24 @@
 import type { PageProps } from './client';
-import type { ServingStatistics } from '@shared/types/contracts/runtime';
-import type { ServingReader } from '@shared/features/runtime/useServingFeed';
-import { OverviewModels, OverviewEndpoints } from '@shared/features/runtime/OverviewPanels';
-import { runtimeModelNames } from '@shared/features/runtime/modelSelection';
-import { RuntimeHeroView } from '@shared/features/runtime/RuntimeHeroView';
-import { resolveRuntimeHero } from '@shared/features/runtime/runtimeHeroState';
-import { MemoryHierarchy } from '@shared/features/runtime/MemoryHierarchy';
-import { ResourceAllocationView } from '@shared/features/runtime/ResourceAllocationView';
-import { ResourceMonitorView } from '@shared/features/runtime/ResourceMonitorView';
+import type { ServingStatistics } from '@contracts/api/runtime';
+import type { ServingReader } from '@ui/features/runtime/useServingFeed';
+import { OverviewModels, OverviewEndpoints } from '@ui/features/runtime/OverviewPanels';
+import { runtimeModelNames } from '@ui/features/runtime/modelSelection';
+import { RuntimeHeroView } from '@ui/features/runtime/RuntimeHeroView';
+import { resolveRuntimeHero } from '@ui/features/runtime/runtimeHeroState';
+import { MemoryHierarchy } from '@ui/features/runtime/MemoryHierarchy';
+import { ResourceAllocationView } from '@ui/features/runtime/ResourceAllocationView';
+import { ResourceMonitorView } from '@ui/features/runtime/ResourceMonitorView';
 import {
   ServingStatisticsPanel,
   ServingTotalsPanel,
-} from '@shared/features/runtime/ServingStatisticsPanel';
-import { useServingFeed } from '@shared/features/runtime/useServingFeed';
-import { residentMemoryCapacity } from '@shared/features/runtime/memoryArchitecture';
-import { PrefixCacheOverview } from '@shared/features/runtime/PrefixCacheOverview';
+} from '@ui/features/runtime/ServingStatisticsPanel';
+import { useServingFeed } from '@ui/features/runtime/useServingFeed';
+import { residentMemoryCapacity } from '@ui/features/runtime/memoryArchitecture';
+import { PrefixCacheOverview } from '@ui/features/runtime/PrefixCacheOverview';
 import { CacheBrowser } from './cache-inventory.tsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CoreError } from './page-kit.tsx';
-import { ConfirmationDialog } from './shared-primitives.tsx';
+import { ConfirmationDialog } from './ConfirmationDialog.tsx';
 function ModelSelection({ models, selectedModel, selectModel, tr }: PageProps) {
   return (
     <label>

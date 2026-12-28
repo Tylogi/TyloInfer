@@ -3,10 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ModelAliasMapping } from '../features/connections/ModelAliasMapping';
 import { PrefixCacheControls } from '../features/connections/PrefixCacheControls';
 import { MemoryBudgetControls } from '../features/connections/MemoryBudgetControls';
-import { runtimeApi } from '../shared/api/resources/runtime';
-import { jobsApi } from '../shared/api/resources/jobs';
+import { runtimeApi } from '../api/resources/runtime';
+import { jobsApi } from '../api/resources/jobs';
 import { useJobStore } from '../stores/jobStore';
-import { setApiBaseUrl } from '../shared/api/client';
+import { setApiBaseUrl } from '../api/client';
 import { toast } from '../stores/toastStore';
 
 const state = vi.hoisted(() => ({ connectionRevision: 0, addJob: vi.fn() }));
@@ -14,7 +14,7 @@ vi.mock('../features/settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
 vi.mock('../app/RuntimeProvider', () => ({ useRuntime: () => state }));
-vi.mock('../shared/api/resources/runtime', () => ({
+vi.mock('../api/resources/runtime', () => ({
   runtimeApi: {
     modelAliases: vi.fn(),
     configureModelAliases: vi.fn(),
@@ -22,7 +22,7 @@ vi.mock('../shared/api/resources/runtime', () => ({
     configureMemoryPolicy: vi.fn(),
   },
 }));
-vi.mock('../shared/api/resources/jobs', () => ({ jobsApi: { getJob: vi.fn() } }));
+vi.mock('../api/resources/jobs', () => ({ jobsApi: { getJob: vi.fn() } }));
 vi.mock('../stores/toastStore', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 beforeEach(() => {
@@ -112,8 +112,9 @@ it('does not fetch an old cache-directory job from a different server', async ()
     expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledOnce();
   });
   setApiBaseUrl('https://second.invalid');
-  await act(async () => {
+  await act(() => {
     resolve({ operation_id: 'old-plan' });
+    return Promise.resolve();
   });
   expect(jobsApi.getJob).not.toHaveBeenCalled();
   expect(state.addJob).not.toHaveBeenCalled();
@@ -135,8 +136,9 @@ it('does not add an old cache-directory job after navigating away', async () => 
     expect(jobsApi.getJob).toHaveBeenCalledOnce();
   });
   view.unmount();
-  await act(async () => {
+  await act(() => {
     resolve({ id: 'old-plan' } as Awaited<ReturnType<typeof jobsApi.getJob>>);
+    return Promise.resolve();
   });
   expect(state.addJob).not.toHaveBeenCalled();
   expect(toast.success).not.toHaveBeenCalled();
@@ -154,8 +156,9 @@ it('does not show a stale alias-save confirmation after leaving service settings
     expect(runtimeApi.configureModelAliases).toHaveBeenCalledOnce();
   });
   view.unmount();
-  await act(async () => {
+  await act(() => {
     resolve({ aliases: { first: 'saved' } });
+    return Promise.resolve();
   });
   expect(toast.success).not.toHaveBeenCalled();
 });
@@ -193,8 +196,9 @@ it.each(['aliases', 'directory'])(
       fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
     }
     view.unmount();
-    await act(async () => {
+    await act(() => {
       reject(new Error('Old server failed'));
+      return Promise.resolve();
     });
     expect(toast.error).not.toHaveBeenCalled();
   },

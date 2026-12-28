@@ -1,6 +1,6 @@
 #include "tyloinfer/tq_model_layout.h"
 #include "tyloinfer/tq_rows.h"
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 #include <cstring>
 
 namespace mfq::tq_source {
@@ -14,7 +14,7 @@ std::vector<std::int64_t> logical_shape(const mfq::ModelSource& source, const st
         const auto metadata = source.metadata().find(key);
         if (metadata == source.metadata().end())
             continue;
-        const auto shapes = nlohmann::json::parse(metadata->second);
+        const auto shapes = tyloi::Metadata::parse(metadata->second);
         if (!shapes.is_object())
             throw std::invalid_argument("invalid TQ shape metadata");
         if (shapes.contains(name)) {
@@ -42,7 +42,7 @@ std::vector<std::string> row_parts(const mfq::ModelSource& source, const std::st
         const auto entry = source.metadata().find(key);
         if (entry == source.metadata().end())
             continue;
-        const auto tables = nlohmann::json::parse(entry->second);
+        const auto tables = tyloi::Metadata::parse(entry->second);
         if (!tables.is_object())
             throw std::invalid_argument("invalid TQ row-shard manifest");
         if (!tables.contains(name))
@@ -121,7 +121,7 @@ bool is_row_table(const mfq::ModelSource& source, const std::string& name) {
     for (const auto* key : {"tq_row_shards", "tq.segments"}) {
         const auto entry = source.metadata().find(key);
         if (entry != source.metadata().end()) {
-            const auto tables = nlohmann::json::parse(entry->second);
+            const auto tables = tyloi::Metadata::parse(entry->second);
             if (!tables.is_object())
                 throw std::invalid_argument("invalid TQ row-shard manifest");
             if (tables.contains(name)) {

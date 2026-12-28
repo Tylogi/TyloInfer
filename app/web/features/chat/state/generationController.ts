@@ -1,8 +1,8 @@
-import { sessionsApi } from '../../../shared/api/resources/sessions';
-import { ApiError } from '../../../shared/api/client';
-import { streamResponse } from '../../../shared/api/responses';
-import type { Message, ResponseResource, Session, StreamRequest } from '@shared/types/api';
-import type { ResponseFrame } from '../../../shared/api/responseProtocol';
+import { sessionsApi } from '../../../api/resources/sessions';
+import { ApiError } from '../../../api/client';
+import { streamResponse } from '../../../api/responses';
+import type { Message, ResponseResource, Session, StreamRequest } from '@contracts/api';
+import type { ResponseFrame } from '../../../api/responseProtocol';
 
 export type GenerationPhase =
   | 'idle'
@@ -111,6 +111,10 @@ export class GenerationController {
   constructor(callbacks: GenerationCallbacks, dependencies: GenerationServices = services) {
     this.callbacks = callbacks;
     this.dependencies = dependencies;
+  }
+
+  setCallbacks(callbacks: GenerationCallbacks): void {
+    this.callbacks = callbacks;
   }
 
   subscribe = (listener: () => void): (() => void) => {

@@ -1,7 +1,7 @@
 #include "model_config.h"
 
 #include "engine/models/source/model.h"
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <cmath>
 #include <algorithm>
@@ -30,11 +30,11 @@ std::string config_json(const ModelSource& source, const std::string& external_p
 
 namespace {
 
-using json = nlohmann::json;
+using json = tyloi::Metadata;
 
 const json& object_or_self(const json& root, const char* key) {
     const auto found = root.find(key);
-    if (found == root.end())
+    if (found == nullptr)
         return root;
     if (!found->is_object()) {
         throw std::runtime_error(std::string("model config ") + key + " must be an object");
@@ -44,7 +44,7 @@ const json& object_or_self(const json& root, const char* key) {
 
 const json& object_or_empty(const json& parent, const char* key, const json& empty) {
     const auto found = parent.find(key);
-    if (found == parent.end() || found->is_null())
+    if (found == nullptr || found->is_null())
         return empty;
     if (!found->is_object()) {
         throw std::runtime_error(std::string("model config ") + key + " must be an object");
@@ -54,7 +54,7 @@ const json& object_or_empty(const json& parent, const char* key, const json& emp
 
 std::int64_t required_positive(const json& object, const char* key) {
     const auto found = object.find(key);
-    if (found == object.end() || !found->is_number_integer() || found->get<std::int64_t>() <= 0) {
+    if (found == nullptr || !found->is_number_integer() || found->get<std::int64_t>() <= 0) {
         throw std::runtime_error(std::string("model config requires positive integer ") + key);
     }
     return found->get<std::int64_t>();
@@ -63,17 +63,17 @@ std::int64_t required_positive(const json& object, const char* key) {
 } // namespace
 
 ContextDefaults context_defaults(std::string_view config) {
-    const auto root = json::parse(config.begin(), config.end());
+    const auto root = json::parse(config);
     const auto& text = object_or_self(root, root.contains("text_config") ? "text_config" : "language_config");
     const auto positive = [](const json& object, const char* key) {
         const auto found = object.find(key);
-        return found != object.end() && found->is_number_integer() && *found > 0;
+        return found != nullptr && found->is_number_integer() && found->get<std::int64_t>() > 0;
     };
     ContextDefaults result;
     const auto pool = text.find("index_pool");
     result.sparse_attention = (positive(text, "indexer_head_dim") && positive(text, "indexer_compress_ratio")) ||
                               positive(text, "index_head_dim") ||
-                              (pool != text.end() && pool->is_object() && positive(*pool, "key_head_dim") &&
+                              (pool && pool->is_object() && positive(*pool, "key_head_dim") &&
                                positive(*pool, "group_size") && positive(*pool, "token_budget"));
     result.context_size = result.sparse_attention ? 262144 : 32768;
     for (const auto* source : {&root, &text}) {
@@ -91,8 +91,8 @@ ContextDefaults context_defaults(std::string_view config) {
 ModelConfig ModelConfig::from_json(std::string_view payload) {
     json root;
     try {
-        root = json::parse(payload.begin(), payload.end());
-    } catch (const json::exception& error) {
+        root = json::parse(payload);
+    } catch (const std::exception& error) {
         throw std::runtime_error(std::string("invalid model config JSON: ") + error.what());
     }
     if (!root.is_object()) {

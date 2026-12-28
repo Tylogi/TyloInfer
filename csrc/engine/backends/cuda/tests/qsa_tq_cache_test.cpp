@@ -3,7 +3,6 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/native/context.h"
-#include "nlohmann/json.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -14,8 +13,7 @@
 int main(int argc, char** argv) try {
     using namespace qsa_tq_cache_runtime;
     const auto layout = tyloi::cuda::qsa_cache_layout();
-    if (layout.at("tokens_per_block") != 4 || layout.at("gpu_view_bytes").get<std::size_t>() == 0 ||
-        layout.at("host_block_metadata_bytes").get<std::size_t>() == 0)
+    if (layout.tokens_per_block != 4 || layout.gpu_view_bytes == 0 || layout.host_block_metadata_bytes == 0)
         throw std::runtime_error("invalid QSA layout for model inspection");
     check_attention_capability_errors();
     int devices = 0;

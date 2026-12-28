@@ -5,7 +5,7 @@
 #include "engine/models/source/model_config.h"
 #include "engine/models/source/model_graph.h"
 #include "engine/weights/cache/workspace.h"
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 #include "engine/weights/loader.h"
 
 #include <algorithm>
@@ -186,7 +186,7 @@ Encoder::Encoder(::tyloi::weights::Cache& weights, GridVisionConfig config, ::ty
 
 Vision Vision::load_qwen4(const weights::Loader& weights, const ModelSource& source,
                           const ModelGraphComponent& component, int64_t hidden, int64_t vocab, bool resident) {
-    const auto document = nlohmann::json::parse(tyloi::models::config_json(source));
+    const auto document = tyloi::Metadata::parse(tyloi::models::config_json(source));
     const auto& vision = document.at("vision_config");
     if (vision.value("hidden_act", std::string("gelu_pytorch_tanh")) != "gelu_pytorch_tanh" ||
         !vision.value("deepstack_visual_indexes", std::vector<int>{}).empty())

@@ -1,6 +1,5 @@
 #include "hf_safetensors_store.h"
-
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <array>
@@ -19,7 +18,7 @@
 
 namespace {
 
-using json = nlohmann::json;
+using json = tyloi::Metadata;
 
 struct Part {
     const char* suffix;
@@ -55,16 +54,16 @@ void write_u64(std::ofstream& stream, std::uint64_t value) {
 void write_fixture(const std::filesystem::path& root) {
     std::filesystem::create_directories(root);
     const std::string shard_name = "model-00001-of-00001.safetensors";
-    json header = json::object();
-    json weight_map = json::object();
+    json header = json::Object{};
+    json weight_map = json::Object{};
     std::uint64_t offset = 0;
     for (const auto& part : kParts) {
         const auto name = "layers.0.ffn.experts.0." + std::string(part.suffix);
-        header[name] = {
+        header[name] = json{{
             {"dtype", part.dtype},
-            {"shape", {part.shape[0], part.shape[1]}},
-            {"data_offsets", {offset, offset + part.bytes}},
-        };
+            {"shape", json::Array{part.shape[0], part.shape[1]}},
+            {"data_offsets", json::Array{offset, offset + part.bytes}},
+        }};
         weight_map[name] = shard_name;
         offset += part.bytes;
     }
@@ -89,10 +88,10 @@ void write_fixture(const std::filesystem::path& root) {
     }
     require(static_cast<bool>(shard), "cannot write Safetensors fixture");
 
-    const json index = {
-        {"metadata", {{"total_size", offset}}},
+    const json index = json{{
+        {"metadata", json{{"total_size", offset}}},
         {"weight_map", std::move(weight_map)},
-    };
+    }};
     std::ofstream index_stream(root / "model.safetensors.index.json", std::ios::binary);
     index_stream << index.dump();
     require(static_cast<bool>(index_stream), "cannot write Safetensors index fixture");

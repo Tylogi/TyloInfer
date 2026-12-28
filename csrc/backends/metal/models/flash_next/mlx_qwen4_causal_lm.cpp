@@ -38,7 +38,7 @@
 #include "mlx_transformer.h"
 #include "engine/backends/cpu/native/host_parallel.h"
 
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 #include <mlx/compile.h>
 #include <dispatch/dispatch.h>
 
@@ -75,7 +75,7 @@ namespace tyloi::metal {
 
 namespace {
 
-using json = nlohmann::json;
+using json = tyloi::Metadata;
 using mlx::core::array;
 using mlx::core::Shape;
 
@@ -239,12 +239,12 @@ int decode_async_interval() noexcept {
 
 const json& text_config(const json& outer) {
     const auto found = outer.find("text_config");
-    return found == outer.end() ? outer : *found;
+    return found == nullptr ? outer : *found;
 }
 
 std::int64_t positive(const json& value, const char* key) {
     const auto found = value.find(key);
-    if (found == value.end() || !found->is_number_integer() || found->get<std::int64_t>() <= 0) {
+    if (found == nullptr || !found->is_number_integer() || found->get<std::int64_t>() <= 0) {
         throw std::runtime_error(std::string("invalid Qwen4 positive integer: ") + key);
     }
     return found->get<std::int64_t>();
@@ -5008,7 +5008,7 @@ Qwen4Config Qwen4Config::from_json(std::string_view payload) {
         throw std::runtime_error("invalid Qwen4 predictor layer count");
     }
     auto eos = text.contains("eos_token_id") ? text.at("eos_token_id") : outer.value("eos_token_id", json(nullptr));
-    if (!config.ple_layer_ids.empty() && (eos.is_null() || (eos.is_array() && eos.empty()))) {
+    if (!config.ple_layer_ids.empty() && (eos.is_null() || (eos.is_array() && eos.elements().empty()))) {
         throw std::runtime_error("Qwen4 PLE requires an EOS token ID");
     }
     config.eos_token_id = eos.is_array() ? eos.at(0).get<std::int64_t>() : eos.is_null() ? 0 : eos.get<std::int64_t>();

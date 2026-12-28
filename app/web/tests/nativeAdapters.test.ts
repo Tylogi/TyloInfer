@@ -1,27 +1,56 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
-import { applyModelAliases } from '@shared/views/modelAliases';
-import { selectRuntime } from '@shared/views/runtimeViews';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { applyModelAliases } from '@ui/services/applyModelAliases';
+import { selectRuntime } from '@contracts/format/runtime';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../shared/api/client';
-import { invalidateNativeState, nativeStatus } from '../shared/api/nativeState';
-import { canonicalJson, inspect } from '../shared/api/nativeModels';
-import { getOperation, operationList, startOperation } from '../shared/api/operations';
-import { resolveRuntimeHero } from '../../shared/features/runtime/runtimeHeroState';
-import { modelsApi } from '../shared/api/resources/models';
-import { runtimeApi } from '../shared/api/resources/runtime';
-import { jobsApi, selectDownloadFiles } from '../shared/api/resources/jobs';
-import { sessionsApi } from '../shared/api/resources/sessions';
-import { presetsApi } from '../shared/api/resources/presets';
-import { modelObjects } from '../shared/api/resources/modelObjects';
-import { hubApi } from '../shared/api/resources/hub';
-import {
-  recommendedCatalog,
-  groupRecommendations,
-  repositoryLabel,
-} from '@shared/features/models/recommendedModels';
-import { summarizeInspection } from '@shared/inference/models/analysis';
-import { analysisView, artifactView } from '../shared/api/nativeViews';
-import type { ModelDescription } from '../shared/api/resources/modelObjects';
+import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../api/client';
+import { cached, invalidateNativeState, nativeStatus } from '../api/nativeState';
+import { canonicalJson, inspect } from '../api/nativeModels';
+import { getOperation, operationList, startOperation } from '../api/operations';
+import { resolveRuntimeHero } from '@ui/features/runtime/runtimeHeroState';
+import { modelsApi } from '../api/resources/models';
+import { runtimeApi } from '../api/resources/runtime';
+import { jobsApi, selectDownloadFiles } from '../api/resources/jobs';
+import { sessionsApi } from '../api/resources/sessions';
+import { presetsApi } from '../api/resources/presets';
+import { modelObjects } from '../api/resources/modelObjects';
+import { hubApi } from '../api/resources/hub';
+import { repositoryLabel } from '@contracts/catalog/recommended';
+import { recommendedCatalog, groupRecommendations } from '@ui/features/models/recommendedModels';
+import { summarizeInspection } from '../../inference/models/analysis';
+import { analysisView, artifactView } from '@contracts/format/native';
+import type { LoadPlan, ModelAnalysis, ModelDescription } from '../api/resources/modelObjects';
+import type { LoadOptions } from '@contracts/api/native';
+import type { HubModel, OfficialModels } from '@contracts/api/hub';
+
+type JsonObject = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function field(value: unknown, key: string): unknown {
+  return isRecord(value) ? value[key] : undefined;
+}
+
+function objectField(value: unknown, key: string): JsonObject {
+  const result = field(value, key);
+  if (!isRecord(result)) throw new Error(`Expected object field ${key}`);
+  return result;
+}
+
+function messageBodyFromRequest(value: unknown): JsonObject {
+  const messages = field(value, 'messages');
+  if (!Array.isArray(messages) || !isRecord(messages[0]))
+    throw new Error('Expected a message request body');
+  return messages[0];
+}
+
+function messageBody(call: number): JsonObject {
+  const messages = field(itemAt(calls, call).body, 'messages');
+  if (!Array.isArray(messages) || !isRecord(messages[0]))
+    throw new Error(`Expected message body for call ${call}`);
+  return messages[0];
+}
 
 const model: ModelDescription = {
   id: 'model-a',
@@ -42,8 +71,8 @@ const inspection = {
   experts: [],
   graph: {},
 };
-const calls: { path: string; method: string; body: any }[] = [];
-let handler: (path: string, method: string, body: any) => unknown;
+const calls: { path: string; method: string; body: unknown }[] = [];
+let handler: (path: string, method: string, body: unknown) => unknown;
 beforeEach(() => {
   vi.restoreAllMocks();
   calls.length = 0;
@@ -64,7 +93,7 @@ beforeEach(() => {
     vi.fn(async (url: string, init: RequestInit = {}) => {
       if (init.body != null && typeof init.body !== 'string')
         throw new Error('Expected a JSON request');
-      const body = init.body ? JSON.parse(init.body) : undefined;
+      const body: unknown = init.body ? (JSON.parse(init.body) as unknown) : undefined;
       calls.push({ path: url, method: init.method ?? 'GET', body });
       const result = await handler(url, init.method ?? 'GET', body);
       return result instanceof Response
@@ -151,6 +180,36 @@ it('refreshes capabilities when a model reloads without an intervening offline p
   }
 });
 
+it('discards worker capabilities across a missing instance id or an unload', async () => {
+  const now = vi.spyOn(Date, 'now');
+  let reads = 0;
+  for (const [step, instance] of ['a', '', '', 'a', null, 'a'].entries()) {
+    now.mockReturnValue(1000 * step);
+    handler = (path) => {
+      if (path.endsWith('/capabilities')) {
+        reads++;
+        return { vision_available: step === 0 };
+      }
+      return {
+        ...model,
+        state: instance === null ? 'unloaded' : 'loaded',
+        runtime: { instance_id: instance },
+      };
+    };
+    const status = await nativeStatus(model.id);
+    if (instance !== null) expect(status.runtime?.vision_available).toBe(step === 0);
+  }
+  expect(reads).toBe(5);
+});
+
+it('rejects synchronous read errors without poisoning the next read', async () => {
+  const result = cached('failure', () => {
+    throw new Error('read failed');
+  });
+  await expect(result).rejects.toThrow('read failed');
+  await expect(cached('failure', () => Promise.resolve(42))).resolves.toBe(42);
+});
+
 it('reuses the message snapshot for the response list and preserves tool result identity', async () => {
   handler = (path) =>
     path.endsWith('/messages')
@@ -207,7 +266,7 @@ it('restores inline attachments and exact tool arguments without requesting empt
     if (path.endsWith('/messages'))
       return {
         session: { id: 's', metadata: {} },
-        messages: [{ id: 'new', ...body.messages[0] }],
+        messages: [{ id: 'new', ...messageBodyFromRequest(body) }],
       };
     throw new Error('Unexpected metadata request');
   };
@@ -217,9 +276,11 @@ it('restores inline attachments and exact tool arguments without requesting empt
     1, 2, 3,
   ]);
   for (const m of messages) await sessionsApi.appendMessage('s', 1, m.role, m.parts);
-  expect(itemAt(calls, 1).body.messages[0].content).toEqual(content);
-  expect(itemAt(calls, 2).body.messages[0].tool_calls[0].function.arguments).toBe(args);
-  expect(itemAt(calls, 3).body.messages[0].tool_call_id).toBe('read');
+  expect(field(messageBody(1), 'content')).toEqual(content);
+  const toolCalls = field(messageBody(2), 'tool_calls');
+  if (!Array.isArray(toolCalls) || !isRecord(toolCalls[0])) throw new Error('Expected tool call');
+  expect(field(objectField(toolCalls[0], 'function'), 'arguments')).toBe(args);
+  expect(field(messageBody(3), 'tool_call_id')).toBe('read');
 });
 
 it('renders the registered summaries without scanning the directory or requesting analysis', async () => {
@@ -270,7 +331,8 @@ it.each(['metal', 'cuda'])('normalizes relative KV on %s for preview and load', 
   );
   const writes = calls.filter((c) => c.path.endsWith('/load') || c.path.endsWith('/load-plan'));
   expect(writes).toHaveLength(2);
-  for (const { body } of writes) expect(body.kvQuantizationBits).toBe(backend === 'cuda' ? 8 : 0);
+  for (const { body } of writes)
+    expect(field(body, 'kvQuantizationBits')).toBe(backend === 'cuda' ? 8 : 0);
 });
 
 it('does not request a persistent KV format for a D1 decision worker', async () => {
@@ -348,7 +410,11 @@ it('round trips model name to alias and deletes the old alias by its public key'
       return { aliases: [...aliases].map(([alias, modelId]) => ({ alias, modelId })) };
     if (!path.startsWith('/api/aliases/')) throw new Error(path);
     const alias = decodeURIComponent(path.slice('/api/aliases/'.length));
-    if (method === 'PUT') aliases.set(alias, body.model);
+    if (method === 'PUT') {
+      const value = field(body, 'model');
+      if (typeof value !== 'string') throw new Error('Expected a model alias');
+      aliases.set(alias, value);
+    }
     if (method === 'DELETE') aliases.delete(alias);
     return {};
   };
@@ -440,7 +506,7 @@ it.each(['save', 'load'])(
     handler = (path, method, body) => {
       if (path === '/api/models') return { models: [saved] };
       if (path.endsWith('/load') || path.endsWith('/configuration'))
-        return { ...saved, settings: body };
+        return { ...saved, settings: body as LoadOptions };
       return base(path, method, body);
     };
     const policy = {
@@ -562,7 +628,7 @@ it.each([true, false])(
     await modelsApi.saveModelSettings(model.id, null, {});
     const body = calls.find((c) => c.path.endsWith('/configuration'))?.body;
     expect(body).toMatchObject({ automaticContext: true, kvQuantizationBits: 8 });
-    expect(body.kvPlacement).toBe(sparse ? 'auto_ssd' : undefined);
+    expect(field(body, 'kvPlacement')).toBe(sparse ? 'auto_ssd' : undefined);
     for (const key of [
       'contextSize',
       'kvRamPreallocated',
@@ -575,15 +641,36 @@ it.each([true, false])(
 );
 
 it('keeps ordinary KV quantization on the ordinary native option', async () => {
-  vi.spyOn(modelObjects, 'analysis').mockResolvedValue({
-    ...inspection,
-    qsa_cache_layout: undefined,
-  } as any);
-  vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue({
+  const analysisWithoutQsa: ModelAnalysis = {
+    architecture: inspection.architecture,
+    config: inspection.config,
+    tensors: {},
+    graph: {},
+  };
+  const loadPlan: LoadPlan = {
+    contextSize: 32768,
+    maxContext: 32768,
     precision: 8,
+    weightsBytes: null,
+    expertRamBytes: null,
+    expertSsdBytes: null,
+    kvBytes: null,
+    gpuBudgetBytes: null,
+    ramRequiredBytes: null,
+    ramWorkingSetBytes: null,
+    ramBudgetBytes: null,
+    ssdCapacityBytes: null,
+    ssdRequiredBytes: null,
+    ssdAvailableBytes: null,
     cacheMode: 'legacy',
+    residentBytes: null,
+    availableBytes: null,
     usable: true,
-  } as any);
+    components: [],
+    settings: {},
+  };
+  vi.spyOn(modelObjects, 'analysis').mockResolvedValue(analysisWithoutQsa);
+  vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue(loadPlan);
   const { signal } = new AbortController();
   await modelsApi.modelLoadPlan(
     'model-a',
@@ -624,8 +711,19 @@ it.each([
 });
 
 it('keeps every recommended repository and its mirrors selectable through the native adapter', async () => {
-  vi.spyOn(hubApi, 'officialLocal').mockResolvedValue({ models: [] } as any);
-  vi.spyOn(hubApi, 'get').mockResolvedValue({ files: [], tags: [] } as any);
+  const officialModels: OfficialModels = { models: [], fetchedAt: null, errors: [] };
+  const hubModel: HubModel = {
+    provider: 'huggingface',
+    repository: 'example/model',
+    revision: 'main',
+    description: '',
+    downloads: 0,
+    likes: 0,
+    tags: [],
+    files: [],
+  };
+  vi.spyOn(hubApi, 'officialLocal').mockResolvedValue(officialModels);
+  vi.spyOn(hubApi, 'get').mockResolvedValue(hubModel);
   handler = () => ({
     host: { totalBytes: 64 * 2 ** 30 },
     devices: [],
@@ -664,7 +762,7 @@ it('expands only the selected weight files and matching support files', async ()
     destination: 'model',
     include: ['Q4/*.gguf', '*.json', '*.model'],
   });
-  expect(calls.find((c) => c.path === '/api/downloads')?.body.files).toEqual([
+  expect(field(calls.find((c) => c.path === '/api/downloads')?.body, 'files')).toEqual([
     'Q4/part-1.gguf',
     'Q4/part-2.gguf',
     'config.json',
@@ -743,7 +841,7 @@ it('preserves session model selection and multimodal references in the native sc
     id: 'session',
     title: 'Chat',
     revision: 0,
-    metadata: body.metadata,
+    metadata: field(body, 'metadata'),
     createdAt: '',
     updatedAt: '',
   });
@@ -756,7 +854,12 @@ it('preserves session model selection and multimodal references in the native sc
 });
 
 it('converts saved sampling presets both ways without losing MTP or zero temperature', async () => {
-  handler = (_path, _method, body) => ({ id: 'preset', ...body, createdAt: '', updatedAt: '' });
+  handler = (_path, _method, body) => ({
+    id: 'preset',
+    ...(isRecord(body) ? body : {}),
+    createdAt: '',
+    updatedAt: '',
+  });
   const preset = await presetsApi.createGenerationPreset({
     name: 'Test',
     model: 'Sample',
@@ -778,14 +881,18 @@ it('converts saved sampling presets both ways without losing MTP or zero tempera
       },
       system_prompt: null,
       include_reasoning_history: false,
+      input_role: 'user',
+      tools: [],
+      tool_choice: 'auto',
+      response_format: { type: 'text' },
     },
-  } as any);
-  expect(itemAt(calls, 0).body.options).toMatchObject({
+  });
+  expect(field(itemAt(calls, 0).body, 'options')).toMatchObject({
     enableMtp: true,
     temperature: 0,
     maxTokens: 256,
   });
-  expect(itemAt(calls, 0).body.options).not.toHaveProperty('max_tokens');
+  expect(field(itemAt(calls, 0).body, 'options')).not.toHaveProperty('max_tokens');
   expect(preset.settings.sampling).toMatchObject({
     enable_mtp: true,
     temperature: 0,
@@ -822,11 +929,11 @@ it('discards delayed job progress when reconnecting to the same address', async 
   const job = startOperation(
     'model.load',
     {},
-    async () => ({}),
-    async () => {
+    () => Promise.resolve({}),
+    () => {
       setApiServerInstance('second');
       setApiServerInstance('first');
-      return undefined;
+      return Promise.resolve(undefined);
     },
   );
   expect(await getOperation(job.id)).toBeUndefined();
@@ -884,15 +991,17 @@ it('removes obsolete aliases before swaps, transfers and duplicate-name clears',
   const writes: string[] = [];
   const sync = (aliases: Record<string, string>) =>
     applyModelAliases(models, aliases, {
-      aliases: async () => [...entries].map(([alias, modelId]) => ({ alias, modelId })),
-      removeAlias: async (alias) => {
+      aliases: () => Promise.resolve([...entries].map(([alias, modelId]) => ({ alias, modelId }))),
+      removeAlias: (alias) => {
         writes.push('-' + alias);
         entries.delete(alias);
+        return Promise.resolve();
       },
-      setAlias: async (alias, id) => {
+      setAlias: (alias, id) => {
         expect(entries.has(alias)).toBe(false);
         writes.push('+' + alias);
         entries.set(alias, id);
+        return Promise.resolve();
       },
     });
   expect(await sync({ A: 'chat', B: 'write' })).toEqual({ aliases: { A: 'chat', B: 'write' } });

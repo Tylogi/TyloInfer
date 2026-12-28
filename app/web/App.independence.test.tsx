@@ -1,4 +1,4 @@
-import type { ChildrenProps } from '@shared/presentation';
+import type { ChildrenProps } from '@ui/primitives/presentation';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Outlet, useLocation } from 'react-router';
 import { expect, it, vi } from 'vitest';

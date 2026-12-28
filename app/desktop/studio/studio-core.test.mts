@@ -1,11 +1,13 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
-import { Database } from '../../shared/inference/db/database.ts';
+import { isLoopbackService, normalizedHttpUrl } from '../../contracts/rules/network.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { Database } from '../../inference/db/database.ts';
 import {
   clientOriginForListener,
   isLoopbackHost,
   normalizeHost,
-} from '../../shared/net/listener.ts';
-import { packagedRuntime, engineEnvironment, type RuntimeLookup } from '../../shared/desktop.ts';
+} from '../../contracts/rules/network.ts';
+import { packagedRuntime, engineEnvironment, type RuntimeLookup } from '../common/runtime.ts';
 import assert from 'node:assert/strict';
 import { ChildProcess } from 'node:child_process';
 import { PassThrough } from 'node:stream';
@@ -24,9 +26,7 @@ import {
   connectExisting,
   createStudioState,
   defaultConfig,
-  isLoopbackService,
   loadConfig,
-  normalizedHttpUrl,
   openLog,
   ownsServer,
   acceptsServer,
@@ -34,6 +34,7 @@ import {
   releaseServer,
   resolveServerProgram,
   saveConfig,
+  saveLocalPort,
   startLocal,
   startupFailure,
   statusFor,
@@ -64,7 +65,7 @@ function jsonResponse(body: unknown, ok = true, status = 200) {
   return Response.json(body, { status });
 }
 
-test('remote urls normalize and reject credentials or non-http schemes', () => {
+void test('remote urls normalize and reject credentials or non-http schemes', () => {
   assert.equal(
     normalizedHttpUrl('https://example.com:8443/base//', 'remote_url'),
     'https://example.com:8443/base',
@@ -87,7 +88,7 @@ test('remote urls normalize and reject credentials or non-http schemes', () => {
   assert.throws(() => validateConfig({ ...defaultConfig(), local_service_port: 70000 }));
 });
 
-test('only loopback service endpoints count as loopback', () => {
+void test('only loopback service endpoints count as loopback', () => {
   for (const url of [
     'http://localhost:8090',
     'https://LOCALHOST:8090',
@@ -108,7 +109,7 @@ test('only loopback service endpoints count as loopback', () => {
   }
 });
 
-test('identity requires compatible versions and real instance fields', () => {
+void test('identity requires compatible versions and real instance fields', () => {
   validateServerIdentity(identity(), VERSION);
   for (const invalid of [
     null,
@@ -124,29 +125,27 @@ test('identity requires compatible versions and real instance fields', () => {
   }
 });
 
-test('probe distinguishes offline, unexpected HTTP replies and valid server identities', async () => {
+void test('probe distinguishes offline, unexpected HTTP replies and valid server identities', async () => {
   const options = { timeoutMs: 100, expectedVersion: VERSION };
   const offline = await probeServer(
-    async () => {
-      throw new TypeError('fetch failed');
-    },
+    () => Promise.reject(new TypeError('fetch failed')),
     'http://127.0.0.1:1',
     options,
   );
   assert.equal(offline, null);
   await assert.rejects(
-    probeServer(async () => jsonResponse({}, false, 404), 'http://x', options),
+    probeServer(() => Promise.resolve(jsonResponse({}, false, 404)), 'http://x', options),
     /did not provide a healthy/,
   );
   await assert.rejects(
-    probeServer(async () => jsonResponse({ status: 'ok' }), 'http://x', options),
+    probeServer(() => Promise.resolve(jsonResponse({ status: 'ok' })), 'http://x', options),
     /Incompatible/,
   );
   const found = await probeServer(
-    async (url, init) => {
+    (url, init) => {
       assert.equal(url, 'http://x/health');
       assert.equal(init.redirect, 'error');
-      return jsonResponse(identity());
+      return Promise.resolve(jsonResponse(identity()));
     },
     'http://x',
     options,
@@ -154,7 +153,7 @@ test('probe distinguishes offline, unexpected HTTP replies and valid server iden
   assert.deepEqual(found, identity());
 });
 
-test('config survives a save-load round trip and rejects corrupt files', () => {
+void test('config survives a save-load round trip and rejects corrupt files', () => {
   const dataDir = tempDir();
   assert.deepEqual(loadConfig({ fs, dataDir }), defaultConfig());
   saveConfig(
@@ -167,7 +166,7 @@ test('config survives a save-load round trip and rejects corrupt files', () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-test('startup failure shows only this launch and bounds the log tail', () => {
+void test('startup failure shows only this launch and bounds the log tail', () => {
   const dataDir = tempDir();
   const logPath = path.join(dataDir, LOG_FILE);
   const previous = 'previous-launch-private-text\n';
@@ -187,7 +186,7 @@ test('startup failure shows only this launch and bounds the log tail', () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-test('openLog rotates a full log and keeps the backup', () => {
+void test('openLog rotates a full log and keeps the backup', () => {
   const dataDir = tempDir();
   const logPath = path.join(dataDir, LOG_FILE);
   fs.writeFileSync(logPath, 'previous-launch-private-text');
@@ -211,7 +210,7 @@ function bundleServer(resourceDir: string, suffix = '') {
   return { program, entry };
 }
 
-test('program discovery requires the packaged Node and TS entry', (t) => {
+void test('program discovery requires the packaged Node and TS entry', (t) => {
   const resourceDir = tempDir();
   t.after(() => {
     fs.rmSync(resourceDir, { recursive: true, force: true });
@@ -230,7 +229,7 @@ test('program discovery requires the packaged Node and TS entry', (t) => {
   });
 });
 
-test('runtime and environment follow the packaged layout', () => {
+void test('runtime and environment follow the packaged layout', () => {
   const directory = tempDir();
   const appDir = path.join(directory, 'TyloInfer.app', 'Contents', 'MacOS');
   const frameworks = path.join(directory, 'TyloInfer.app', 'Contents', 'Frameworks');
@@ -275,7 +274,7 @@ test('runtime and environment follow the packaged layout', () => {
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('desktop development can use the native engine from the repository build', (t) => {
+void test('desktop development can use the native engine from the repository build', (t) => {
   const root = tempDir();
   t.after(() => {
     fs.rmSync(root, { recursive: true, force: true });
@@ -293,7 +292,7 @@ test('desktop development can use the native engine from the repository build', 
   assert.equal(packagedRuntime({ ...deps, development: true }), runtime);
 });
 
-test('ownership needs pid and instance id and accepts bind url and identity', () => {
+void test('ownership needs pid and instance id and accepts bind url and identity', () => {
   const state = createStudioState();
   const server = identity({ pid: 555 });
   assert.ok(!ownsServer(state, server));
@@ -327,7 +326,7 @@ test('ownership needs pid and instance id and accepts bind url and identity', ()
   assert.equal(state.serverInput, null);
 });
 
-test('external confirmation is bound to URL, UUID and PID', () => {
+void test('external confirmation is bound to URL, UUID and PID', () => {
   const state = createStudioState();
   const server = identity();
   state.externalServer = { url: 'http://127.0.0.1:8090', identity: server };
@@ -335,7 +334,7 @@ test('external confirmation is bound to URL, UUID and PID', () => {
   assert.ok(!acceptsServer(state, 'http://127.0.0.1:8090', { ...server, pid: 4243 }));
 });
 
-test('Studio starts and stops its bundled Server', async (t) => {
+void test('Studio starts and stops its bundled Server', async (t) => {
   const directory = tempDir();
   const dataDir = path.join(directory, 'data');
   const resourceDir = path.join(directory, 'resources');
@@ -359,10 +358,10 @@ test('Studio starts and stops its bundled Server', async (t) => {
     origin: 'tyloinfer://studio',
     spawn,
     // The port is free until Studio spawns its own server.
-    fetchImpl: async (url) => {
+    fetchImpl: (url) => {
       if (!spawn.mock.callCount()) throw new TypeError('connection refused');
-      if (url.endsWith('/health')) return jsonResponse(identity());
-      return jsonResponse({}, false, 404);
+      if (url.endsWith('/health')) return Promise.resolve(jsonResponse(identity()));
+      return Promise.resolve(jsonResponse({}, false, 404));
     },
   };
   const config = { ...defaultConfig(), local_service_port: 18811 };
@@ -393,7 +392,7 @@ test('Studio starts and stops its bundled Server', async (t) => {
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('stopOwnedServer times out with an error and leaves no pending waiters', async () => {
+void test('stopOwnedServer times out with an error and leaves no pending waiters', async () => {
   const fakeChild = Object.assign(new ChildProcess(), { pid: 9, stdin: new PassThrough() });
   const state = createStudioState();
   state.serverChild = fakeChild;
@@ -414,7 +413,7 @@ test('stopOwnedServer times out with an error and leaves no pending waiters', as
   fakeChild.emit('exit', 0);
 });
 
-test('startLocal reports a fast server death with only this-launch logs', async () => {
+void test('startLocal reports a fast server death with only this-launch logs', async () => {
   const directory = tempDir();
   const dataDir = path.join(directory, 'data');
   const resourceDir = path.join(directory, 'resources');
@@ -438,9 +437,7 @@ test('startLocal reports a fast server death with only this-launch logs', async 
       setTimeout(() => fakeChild.emit('exit', 1), 0);
       return fakeChild;
     },
-    fetchImpl: async () => {
-      throw new TypeError('connection refused');
-    },
+    fetchImpl: () => Promise.reject(new TypeError('connection refused')),
   };
   await assert.rejects(
     startLocal(deps, { ...defaultConfig(), local_service_port: 18812 }),
@@ -456,7 +453,7 @@ test('startLocal reports a fast server death with only this-launch logs', async 
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('startLocal refuses to double-start or hijack a foreign server', async () => {
+void test('startLocal refuses to double-start or hijack a foreign server', async () => {
   const directory = tempDir();
   const dataDir = path.join(directory, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -471,7 +468,7 @@ test('startLocal refuses to double-start or hijack a foreign server', async () =
     spawn: () => {
       throw new Error('must not spawn');
     },
-    fetchImpl: async () => jsonResponse(identity()),
+    fetchImpl: () => Promise.resolve(jsonResponse(identity())),
   };
   assert.equal(deps.state.serverChild, null);
   await assert.rejects(
@@ -480,9 +477,7 @@ test('startLocal refuses to double-start or hijack a foreign server', async () =
   );
 
   // Second launch while Studio's own pipe is open must not spawn a second core.
-  deps.fetchImpl = async () => {
-    throw new TypeError('connection refused');
-  };
+  deps.fetchImpl = () => Promise.reject(new TypeError('connection refused'));
   deps.spawn = () => {
     throw new Error('must not spawn twice');
   };
@@ -499,7 +494,7 @@ test('startLocal refuses to double-start or hijack a foreign server', async () =
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('connectExisting confirms the exact instance before accepting it', async () => {
+void test('connectExisting confirms the exact instance before accepting it', async () => {
   const directory = tempDir();
   fs.writeFileSync(
     path.join(directory, 'studio.json'),
@@ -515,7 +510,7 @@ test('connectExisting confirms the exact instance before accepting it', async ()
     state: createStudioState(),
     expectedVersion: VERSION,
     paths: { dataDir: directory },
-    fetchImpl: async () => jsonResponse(server),
+    fetchImpl: () => Promise.resolve(jsonResponse(server)),
   };
   await assert.rejects(connectExisting(deps, 'wrong', server.pid), /instance changed/);
   await connectExisting(deps, server.server, server.pid);
@@ -526,28 +521,26 @@ test('connectExisting confirms the exact instance before accepting it', async ()
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('status marks incompatible servers and offline endpoints apart', async () => {
+void test('status marks incompatible servers and offline endpoints apart', async () => {
   const directory = tempDir();
   const deps = {
     fs,
     state: createStudioState(),
     expectedVersion: VERSION,
     paths: { dataDir: directory },
-    fetchImpl: async () => jsonResponse(identity({ version: '9.9.9' })),
+    fetchImpl: () => Promise.resolve(jsonResponse(identity({ version: '9.9.9' }))),
   };
   const broken = await statusFor(deps, { ...defaultConfig(), remote_url: 'https://gpu.example' });
   assert.equal(broken.connection, 'incompatible');
   assert.match(broken.connection_error ?? '', /Incompatible TyloInfer Server/);
-  deps.fetchImpl = async () => {
-    throw new TypeError('offline');
-  };
+  deps.fetchImpl = () => Promise.reject(new TypeError('offline'));
   const offline = await statusFor(deps, defaultConfig());
   assert.equal(offline.connection, 'offline');
   assert.equal(offline.reachable, false);
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('external links are limited to the trusted host list', () => {
+void test('external links are limited to the trusted host list', () => {
   assert.equal(
     trustedExternalUrl('https://github.com/Tylogi/TyloInfer'),
     'https://github.com/Tylogi/TyloInfer',
@@ -575,14 +568,12 @@ function localDeps(dataDir: string) {
   };
 }
 
-test('configure saves remote settings and rejects invalid configs before locking', async () => {
+void test('configure saves remote settings and rejects invalid configs before locking', async () => {
   const directory = tempDir();
   const deps = {
     ...localDeps(directory),
     state: createStudioState(),
-    fetchImpl: async () => {
-      throw new TypeError('offline');
-    },
+    fetchImpl: () => Promise.reject(new TypeError('offline')),
   };
   const status = await configure(deps, {
     mode: 'remote',
@@ -598,11 +589,39 @@ test('configure saves remote settings and rejects invalid configs before locking
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('configure saves the next port and keeps using the owned server until restart', async (t) => {
+void test('port changes never initialize or adopt a missing or foreign catalog', (t) => {
+  const dataDir = tempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const deps = localDeps(dataDir);
+  const save = () => saveLocalPort(deps, defaultConfig(), 'http://127.0.0.1:8090');
+  const pathToDb = path.join(dataDir, 'server.sqlite');
+  assert.throws(save, /Missing managed server catalog/);
+  assert.equal(fs.existsSync(pathToDb), false);
+  const foreign = new DatabaseSync(pathToDb);
+  foreign.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  foreign.close();
+  assert.throws(save, /Unexpected managed server catalog/);
+  assert.equal(fs.existsSync(path.join(dataDir, 'studio.json')), false);
+});
+
+void test('a failed Studio config write rolls back the catalog port', (t) => {
+  const dataDir = tempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const db = new Database(path.join(dataDir, 'server.sqlite'));
+  t.after(() => db.close());
+  const original = { host: '127.0.0.1', port: 9911 };
+  db.setSetting('listener', original);
+  fs.mkdirSync(path.join(dataDir, 'studio.json'));
+  assert.throws(() => saveLocalPort(localDeps(dataDir), defaultConfig(), 'http://127.0.0.1:8090'));
+  assert.deepEqual(db.getSetting('listener', null), original);
+});
+
+void test('configure saves the next port and keeps using the owned server until restart', async (t) => {
   const dataDir = tempDir();
   t.after(() => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
+  new Database(path.join(dataDir, 'server.sqlite')).close();
   const server = identity();
   const state = createStudioState();
   state.serverInput = {
@@ -614,10 +633,10 @@ test('configure saves the next port and keeps using the owned server until resta
   const deps = {
     ...localDeps(dataDir),
     state,
-    fetchImpl: async (url: string, init: RequestInit) => {
+    fetchImpl: (url: string, init: RequestInit) => {
       assert.equal(init.method ?? 'GET', 'GET');
       assert.equal(url, 'http://127.0.0.1:8090/health');
-      return jsonResponse(server);
+      return Promise.resolve(jsonResponse(server));
     },
   };
   const occupied = net.createServer();
@@ -637,13 +656,13 @@ test('configure saves the next port and keeps using the owned server until resta
   assert.equal((await statusFor(deps, saved)).service_url, status.service_url);
   releaseServer(state, server.pid);
   const restarted = await statusFor(
-    { ...deps, fetchImpl: async () => jsonResponse(server) },
+    { ...deps, fetchImpl: () => Promise.resolve(jsonResponse(server)) },
     saved,
   );
   assert.equal(restarted.service_url, `http://127.0.0.1:${port}`);
 });
 
-test('listener origins distinguish wildcard, loopback and network addresses', () => {
+void test('listener origins distinguish wildcard, loopback and network addresses', () => {
   assert.equal(normalizeHost(' [::1] '), '::1');
   for (const [host, target, loopback] of [
     ['localhost', 'localhost', true],
@@ -679,7 +698,7 @@ for (const [previous, host, url] of [
   ['offline', '::1', 'http://[::1]:9123'],
   ['incompatible', '192.168.1.42', 'http://192.168.1.42:9123'],
 ] as const)
-  test(
+  void test(
     `recover from ${previous} and follow the managed listening event for ${host}`,
     { timeout: 3000 },
     async (t) => {
@@ -698,12 +717,12 @@ for (const [previous, host, url] of [
         paths: { ...localDeps(dataDir).paths, serverDir },
         state: createStudioState(),
         randomUUID: () => identity().server,
-        fetchImpl: async (address) => {
+        fetchImpl: (address) => {
           probes.push(address);
-          if (address === url + '/health') return jsonResponse(identity());
+          if (address === url + '/health') return Promise.resolve(jsonResponse(identity()));
           if (previous === 'incompatible' && address.endsWith(':8090/health'))
-            return jsonResponse(identity({ version: 'old' }));
-          throw new TypeError('offline');
+            return Promise.resolve(jsonResponse(identity({ version: 'old' })));
+          return Promise.reject(new TypeError('offline'));
         },
         spawn: (_, args, options) => {
           assert.equal(args[args.indexOf('--port') + 1], '9100');
@@ -745,13 +764,13 @@ for (const [previous, host, url] of [
     },
   );
 
-test('external and unconfirmed listeners reject local port edits', async (t) => {
+void test('external and unconfirmed listeners reject local port edits', async (t) => {
   const dataDir = tempDir();
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const deps = {
     ...localDeps(dataDir),
     state: createStudioState(),
-    fetchImpl: async () => jsonResponse(identity()),
+    fetchImpl: () => Promise.resolve(jsonResponse(identity())),
   };
   for (const connection of ['confirmation_required', 'external']) {
     assert.equal((await statusFor(deps, defaultConfig())).connection, connection);
@@ -764,16 +783,14 @@ test('external and unconfirmed listeners reject local port edits', async (t) => 
   }
 });
 
-test('host probes read a busy WAL without writes and tolerate missing or broken settings', async (t) => {
+void test('host probes read a busy WAL without writes and tolerate missing or broken settings', async (t) => {
   const dataDir = tempDir();
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const file = path.join(dataDir, 'server.sqlite');
   const deps = {
     ...localDeps(dataDir),
     state: createStudioState(),
-    fetchImpl: async () => {
-      throw new Error('offline');
-    },
+    fetchImpl: () => Promise.reject(new Error('offline')),
   };
   const origin = async () => (await statusFor(deps, defaultConfig())).service_url;
   const fallback = 'http://127.0.0.1:8090';
@@ -798,7 +815,7 @@ test('host probes read a busy WAL without writes and tolerate missing or broken 
   assert.equal(await origin(), fallback);
 });
 
-test('failed and incompatible port changes retain the previous config and close log descriptors', async (t) => {
+void test('failed and incompatible port changes retain the previous config and close log descriptors', async (t) => {
   const root = tempDir(),
     dataDir = path.join(root, 'new', 'studio');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -810,9 +827,7 @@ test('failed and incompatible port changes retain the previous config and close 
     state: createStudioState(),
     platform: 'linux',
     randomUUID: () => identity().server,
-    fetchImpl: async () => {
-      throw new Error('offline');
-    },
+    fetchImpl: () => Promise.reject(new Error('offline')),
     spawn: (_, __, options) => {
       fd = options.stdio?.[1] as number;
       throw new Error('spawn failed');
@@ -823,7 +838,7 @@ test('failed and incompatible port changes retain the previous config and close 
   assert.ok(typeof fd === 'number');
   assert.throws(() => fs.fstatSync(fd!), { code: 'EBADF' });
   assert.deepEqual(loadConfig({ fs, dataDir }), defaultConfig());
-  deps.fetchImpl = async () => jsonResponse(identity({ version: 'old' }));
+  deps.fetchImpl = () => Promise.resolve(jsonResponse(identity({ version: 'old' })));
   const status = await configure(deps, next);
   assert.equal(status.connection, 'incompatible');
   assert.match(status.connection_error!, /Incompatible/);

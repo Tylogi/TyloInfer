@@ -1,4 +1,5 @@
 #include "engine/weights/moe/image_provider.h"
+#include "engine/tensor/indexing.h"
 #include "engine/weights/cache/routed_cache.h"
 #include "projection.h"
 #include "engine/backends/cuda/executor/options.h"

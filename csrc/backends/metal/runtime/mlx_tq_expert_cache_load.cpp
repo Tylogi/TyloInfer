@@ -8,7 +8,7 @@
 #include <exception>
 #include <stdexcept>
 #include <utility>
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 
 namespace tyloi::metal {
 using namespace mlx::core;
@@ -31,7 +31,7 @@ MlxTqExpertCache::MlxTqExpertCache(const MfqContainer& source, const std::vector
         auto retained = std::make_shared<MfqContainer>(source);
         const auto meta = source.header().extra_json.find("tq_shapes");
         const auto shapes =
-            meta == source.header().extra_json.end() ? nlohmann::json::object() : nlohmann::json::parse(meta->second);
+            meta == source.header().extra_json.end() ? tyloi::Metadata::object() : tyloi::Metadata::parse(meta->second);
         std::array<std::size_t, 3> largest{};
         plan.layers.resize(prefixes.size());
         for (std::size_t index = 0; index < plan.layers.size(); ++index) {

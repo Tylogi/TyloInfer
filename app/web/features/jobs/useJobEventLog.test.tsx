@@ -1,9 +1,9 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { JobEventResource, RuntimeLogEntry } from '@shared/types/api';
-import { jobsApi } from '../../shared/api/resources/jobs';
+import type { JobEventResource, RuntimeLogEntry } from '@contracts/api';
+import { jobsApi } from '../../api/resources/jobs';
 import { useJobEventLog } from './useJobEventLog';
 
 afterEach(() => vi.restoreAllMocks());
@@ -13,8 +13,9 @@ it('合并历史与实时日志，并按序号去重排序', async () => {
   vi.spyOn(jobsApi, 'jobEvents').mockResolvedValue([
     { sequence: 2, level: 'info', message: 'history', fields: {}, created_at: '' },
   ] as RuntimeLogEntry[]);
-  vi.spyOn(jobsApi, 'streamJobEvents').mockImplementation(async (_id, callback) => {
+  vi.spyOn(jobsApi, 'streamJobEvents').mockImplementation((_id, callback) => {
     callbacks.push(callback);
+    return Promise.resolve();
   });
   const { result } = renderHook(() => useJobEventLog('job-1'));
   await waitFor(() => {
@@ -59,16 +60,18 @@ it('切换任务时取消旧订阅并忽略迟到的历史结果', async () => {
       : Promise.resolve([]),
   );
   const signals: AbortSignal[] = [];
-  vi.spyOn(jobsApi, 'streamJobEvents').mockImplementation(async (_id, _callback, signal) => {
+  vi.spyOn(jobsApi, 'streamJobEvents').mockImplementation((_id, _callback, signal) => {
     signals.push(signal);
+    return Promise.resolve();
   });
   const { result, rerender } = renderHook(({ id }) => useJobEventLog(id), {
     initialProps: { id: 'job-1' },
   });
   rerender({ id: 'job-2' });
   expect(itemAt(signals, 0).aborted).toBe(true);
-  await act(async () => {
+  await act(() => {
     resolveOld([{ sequence: 1, level: 'info', message: 'stale', fields: {}, created_at: '' }]);
+    return Promise.resolve();
   });
   expect(result.current.jobLogs).toEqual([]);
 });

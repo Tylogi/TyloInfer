@@ -1,11 +1,13 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '../shared/api/client';
-import { streamResponse } from '../shared/api/responses';
-import { selectModel } from '../shared/api/nativeState';
-import type { StreamRequest } from '@shared/types/api';
+import { ApiError } from '../api/client';
+import { streamResponse } from '../api/responses';
+import { selectModel } from '../api/nativeState';
+import type { StreamRequest } from '@contracts/api';
+import type { ModelDescription } from '../api/resources/modelObjects';
+import type { ResponseFrame } from '../api/responseProtocol';
 
-vi.mock('../shared/api/nativeState', () => ({ selectModel: vi.fn() }));
+vi.mock('../api/nativeState', () => ({ selectModel: vi.fn() }));
 const request: StreamRequest = {
   request_id: 'request-1',
   expected_revision: 0,
@@ -32,6 +34,15 @@ const completed = {
   session: { id: 'session-1', revision: 2 },
   result: { finishReason: 'stop' },
 };
+const selectedModel: ModelDescription = {
+  id: 'model-a',
+  name: 'Model A',
+  source: 'local',
+  bytes: 0,
+  state: 'loaded',
+  activeRequests: 0,
+  settings: {},
+};
 function respondWith(events: unknown[]) {
   vi.stubGlobal(
     'fetch',
@@ -43,13 +54,13 @@ function respondWith(events: unknown[]) {
   );
 }
 beforeEach(() => {
-  vi.mocked(selectModel).mockResolvedValue({ id: 'model-a' } as any);
+  vi.mocked(selectModel).mockResolvedValue(selectedModel);
 });
 
 describe('native session generation', () => {
   it('adapts accepted, delta and complete frames and submits only once', async () => {
     respondWith([accepted, delta, completed]);
-    const frames = vi.fn(),
+    const frames = vi.fn<(frame: ResponseFrame) => void>(),
       onAccepted = vi.fn();
     await streamResponse('session-1', request, frames, new AbortController().signal, onAccepted);
     expect(onAccepted).toHaveBeenCalledOnce();
@@ -81,14 +92,17 @@ describe('native session generation', () => {
       },
       completed,
     ]);
-    const frames = vi.fn();
+    const frames = vi.fn<(frame: ResponseFrame) => void>();
     await streamResponse('session-1', request, frames, new AbortController().signal);
     expect(frames.mock.calls.map(([f]) => f.payload.type)).toContain('response.tool_call.delta');
-    expect(itemAt(frames.mock.calls, 1)[0].payload.delta).toBe('Thinking');
+    const reasoning = itemAt(frames.mock.calls, 1)[0];
+    if (reasoning.payload.type !== 'response.reasoning.delta')
+      throw new Error('Expected a reasoning delta');
+    expect(reasoning.payload.delta).toBe('Thinking');
   });
   it('handles interruption as a terminal state', async () => {
     respondWith([{ ...completed, request: { requestId: 'request-1', state: 'interrupted' } }]);
-    const frames = vi.fn();
+    const frames = vi.fn<(frame: ResponseFrame) => void>();
     await streamResponse('session-1', request, frames, new AbortController().signal);
     expect(itemAt(frames.mock.calls, 0)[0].payload.type).toBe('response.interrupted');
   });

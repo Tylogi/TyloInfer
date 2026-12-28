@@ -62,7 +62,7 @@ struct DraftProbabilityOptions {
 };
 
 // Cost-aware native chain selection follows Strata DraftPolicy (MIT,
-// third_party/strata.LICENSE): calibrated draft probabilities, expected
+// LICENSES/Strata-MIT.txt): calibrated draft probabilities, expected
 // committed tokens per measured round time, and two-step lookahead. Unknown
 // row costs use a neutral linear prior rather than a particular GPU's curve.
 class ProbabilityDepthPolicy {

@@ -1,9 +1,9 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeInspection } from '../../shared/inference/models/analysis.ts';
+import { analyzeInspection } from '../../inference/models/analysis.ts';
 
-test('non-TQ tensors keep the Python analysis behavior', () => {
+void test('non-TQ tensors keep the Python analysis behavior', () => {
   const result = analyzeInspection({
     config: {},
     tensors: {
@@ -56,7 +56,7 @@ test('non-TQ tensors keep the Python analysis behavior', () => {
   assert.equal(itemAt(result.experts, 1).expert, 0);
 });
 
-test('native TQ tensors prefer expertBytes and granularity and strip internal fields', () => {
+void test('native TQ tensors prefer expertBytes and granularity and strip internal fields', () => {
   const result = analyzeInspection({
     config: { model_type: 'test' },
     tensors: {
@@ -98,7 +98,7 @@ test('native TQ tensors prefer expertBytes and granularity and strip internal fi
   assert.deepEqual(result.warnings, ['cpp warning']);
 });
 
-test('odd fused gate/up size warns instead of failing the analysis', () => {
+void test('odd fused gate/up size warns instead of failing the analysis', () => {
   const result = analyzeInspection({
     tensors: {
       'model.block.0.mlp.experts.gate_up.weight': {
@@ -115,6 +115,6 @@ test('odd fused gate/up size warns instead of failing the analysis', () => {
   ]);
 });
 
-test('non-object config is rejected', () => {
+void test('non-object config is rejected', () => {
   assert.throws(() => analyzeInspection({ config: [] }), /Model configuration must be an object/);
 });

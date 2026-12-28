@@ -11,6 +11,8 @@
 #include "models/qwen35/config.h"
 #include "engine/models/source/model_config.h"
 
+#include <nlohmann/json.hpp>
+
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -236,10 +238,10 @@ int main() {
             "indexer_budget":8,"ple_conv_kernel_size":4,"ngram_size":2,
             "heads_per_ngram":4,"split_ngram_parts":2,"ngram_vocab_size_base":16,
             "ple_embed_dim":32,"mtp_num_hidden_layers":0,"mtp":{"num_hidden_layers":1}})");
-        require(tyloi::models::qwen4_exp::Config::parse(flash).predictor_layers == 0,
+        require(tyloi::models::qwen4_exp::Config::from_json(flash.dump()).predictor_layers == 0,
                 "disabled predictor retained in source config must not activate MTP");
         flash["mtp_num_hidden_layers"] = 1;
-        require(tyloi::models::qwen4_exp::Config::parse(flash).predictor_layers == 1,
+        require(tyloi::models::qwen4_exp::Config::from_json(flash.dump()).predictor_layers == 1,
                 "matching active predictor configuration was rejected");
         auto qwen4_moe = flash;
         qwen4_moe.update({{"model_type", "qwen4_moe_text"},
@@ -279,8 +281,8 @@ int main() {
         qwen4_moe["layer_types"] = nlohmann::json::array();
         for (int layer = 0; layer < 40; ++layer)
             qwen4_moe["layer_types"].push_back((layer + 1) % 4 ? "linear_attention" : "full_attention");
-        const auto official_moe =
-            tyloi::models::qwen4::Config::parse({{"model_type", "qwen4_moe"}, {"text_config", qwen4_moe}});
+        const auto official_moe = tyloi::models::qwen4::Config::from_json(
+            nlohmann::json{{"model_type", "qwen4_moe"}, {"text_config", qwen4_moe}}.dump());
         require(official_moe.layers == 40 && official_moe.hidden == 2048 && official_moe.experts == 256 &&
                     official_moe.topk == 8 && official_moe.moe_width == 512 && official_moe.rank == 256 &&
                     official_moe.rotary == 64 && official_moe.predictor_layers == 1 && !official_moe.silu_gate &&
@@ -288,14 +290,14 @@ int main() {
                 "Qwen4-35B-A3B config did not reach the shared QSA/MoE contract");
         rejected = false;
         try {
-            (void)tyloi::models::qwen4_exp::Config::parse(qwen4_moe);
+            (void)tyloi::models::qwen4_exp::Config::from_json(qwen4_moe.dump());
         } catch (const std::runtime_error&) {
             rejected = true;
         }
         require(rejected, "Flash-Next accepted a Qwen4 config");
         rejected = false;
         try {
-            (void)tyloi::models::qwen4::Config::parse(flash);
+            (void)tyloi::models::qwen4::Config::from_json(flash.dump());
         } catch (const std::runtime_error&) {
             rejected = true;
         }
@@ -305,13 +307,13 @@ int main() {
         for (auto& type : qwen4_moe["layer_types"])
             if (type == "full_attention")
                 type = "indexed_attention";
-        require(tyloi::models::qwen4::Config::parse(qwen4_moe).predictor_layers == 1 &&
-                    !tyloi::models::qwen4::Config::parse(qwen4_moe).linear_layer(3),
+        require(tyloi::models::qwen4::Config::from_json(qwen4_moe.dump()).predictor_layers == 1 &&
+                    !tyloi::models::qwen4::Config::from_json(qwen4_moe.dump()).linear_layer(3),
                 "normalized Qwen4 MoE attention or MTP aliases were not accepted");
         qwen4_moe["model_type"] = "qwen4_text";
         rejected = false;
         try {
-            static_cast<void>(tyloi::models::qwen4::Config::parse(qwen4_moe));
+            static_cast<void>(tyloi::models::qwen4::Config::from_json(qwen4_moe.dump()));
         } catch (const std::runtime_error&) {
             rejected = true;
         }
@@ -320,7 +322,7 @@ int main() {
             flash["mtp_num_hidden_layers"] = count;
             rejected = false;
             try {
-                static_cast<void>(tyloi::models::qwen4_exp::Config::parse(flash));
+                static_cast<void>(tyloi::models::qwen4_exp::Config::from_json(flash.dump()));
             } catch (const std::runtime_error&) {
                 rejected = true;
             }
@@ -333,14 +335,14 @@ int main() {
         dense_qsa["intermediate_size"] = 48;
         dense_qsa["hc_count"] = 1;
         dense_qsa["mtp_num_hidden_layers"] = 0;
-        const auto dense_config = tyloi::models::qwen4::Config::parse(dense_qsa);
+        const auto dense_config = tyloi::models::qwen4::Config::from_json(dense_qsa.dump());
         require(dense_config.experts == 0 && dense_config.topk == 0 && dense_config.shared_width == 0 &&
                     dense_config.moe_width == 48 && dense_config.streams == 1,
                 "Dense QSA retained routed or GR geometry");
         dense_qsa["num_experts"] = 8;
         rejected = false;
         try {
-            tyloi::models::qwen4::Config::parse(dense_qsa);
+            tyloi::models::qwen4::Config::from_json(dense_qsa.dump());
         } catch (const std::runtime_error&) {
             rejected = true;
         }

@@ -1,11 +1,28 @@
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { collectLocalModuleGraph } from '../staging/dependencies.ts';
 import { verifyRuntime } from '../staging/runtime.ts';
 import {
-  APP_DIR, DESKTOP_DIR, isDeveloperSigning, isFile, PACKAGING_DIR, PROJECT_DIR,
-  resolveBuildVersion, run, SERVER_NAME, verifyMacAppBundle,
+  APP_DIR,
+  DESKTOP_DIR,
+  isDeveloperSigning,
+  isFile,
+  PACKAGING_DIR,
+  PROJECT_DIR,
+  resolveBuildVersion,
+  run,
+  SERVER_NAME,
+  verifyMacAppBundle,
   type ReleaseContext,
 } from './host.ts';
 import { macLibraries, selfTestMetal } from './native.ts';
@@ -47,13 +64,28 @@ function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, 'utf8')) as T;
 }
 
+function removeMountDirectory(path: string): void {
+  try {
+    rmdirSync(path);
+  } catch (error) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw error;
+    }
+  }
+}
+
 // The desktop shell bundles local imports. Server and Agent dependencies ship in extraResources.
 export function beforeBuild({ appDir }: { appDir: string }): boolean {
-  const manifest = readJson<{ dependencies?: object; optionalDependencies?: object }>(join(appDir, 'package.json'));
+  const manifest = readJson<{ dependencies?: object; optionalDependencies?: object }>(
+    join(appDir, 'package.json'),
+  );
   return Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).length > 0;
 }
 
-export function desktopConfig(context: ReleaseContext, electronVersion: string): DesktopBuilderConfig {
+export function desktopConfig(
+  context: ReleaseContext,
+  electronVersion: string,
+): DesktopBuilderConfig {
   const agent = context.app === 'agent';
   const assets = join(PACKAGING_DIR, context.windows ? 'windows' : 'macos');
   const icon = join(assets, context.windows ? 'icon.ico' : 'icon.icns');
@@ -101,12 +133,14 @@ export function desktopConfig(context: ReleaseContext, electronVersion: string):
     };
     config.dmg = { artifactName: product + '_${version}_arm64.dmg' };
     config.extraResources.push(
-      ...['mlx.metallib', 'mfq-metal'].map(name => resource(join(context.resources, name), name)),
+      ...['mlx.metallib', 'mfq-metal'].map((name) => resource(join(context.resources, name), name)),
     );
     config.extraFiles = [
       resource(context.sidecar, `MacOS/${basename(context.sidecar)}`),
       resource(context.hostSidecar, `MacOS/${basename(context.hostSidecar)}`),
-      ...macLibraries(context).map(name => resource(join(context.frameworks, name), `Frameworks/${name}`)),
+      ...macLibraries(context).map((name) =>
+        resource(join(context.frameworks, name), `Frameworks/${name}`),
+      ),
     ];
   }
   return config;
@@ -115,7 +149,11 @@ export function desktopConfig(context: ReleaseContext, electronVersion: string):
 export function buildDesktop(context: ReleaseContext): { artifact: string; version: string } {
   const { windows, app, desktopBuild } = context;
   const agent = app === 'agent';
-  const manifest = readJson<{ version: string; packageManager: string; devDependencies: { electron: string } }>(join(APP_DIR, 'package.json'));
+  const manifest = readJson<{
+    version: string;
+    packageManager: string;
+    devDependencies: { electron: string };
+  }>(join(PROJECT_DIR, 'package.json'));
   const { version } = manifest;
   const versionId = agent ? null : resolveBuildVersion(version, PROJECT_DIR);
   const config = desktopConfig(context, manifest.devDependencies.electron);
@@ -128,15 +166,24 @@ export function buildDesktop(context: ReleaseContext): { artifact: string; versi
   const entries = agent
     ? ['desktop/agent/main.mjs']
     : ['desktop/studio/main.mjs', 'desktop/studio/studio-preload.cjs'];
-  const distDir = join(APP_DIR, 'dist');
+  const distDir = join(PROJECT_DIR, 'dist');
   const modules = collectLocalModuleGraph(entries, { allowedExternal: ['electron'], distDir });
   for (const rel of modules) {
+    if (
+      !rel.startsWith('desktop/') &&
+      !rel.startsWith('contracts/') &&
+      rel !== 'inference/data-dir.js'
+    )
+      throw new Error(`Unexpected desktop dependency: ${rel}`);
     const destination = join(stage, rel);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(distDir, rel), destination);
   }
   if (agent) {
-    cpSync(join(DESKTOP_DIR, 'agent', 'ui'), join(stage, 'desktop/agent/ui'), { recursive: true, dereference: true });
+    cpSync(join(DESKTOP_DIR, 'agent', 'ui'), join(stage, 'desktop/agent/ui'), {
+      recursive: true,
+      dereference: true,
+    });
   }
 
   const packaged: Record<string, unknown> = {
@@ -161,26 +208,44 @@ export function buildDesktop(context: ReleaseContext): { artifact: string; versi
   const artifact = join(config.directories.output, pattern.replace('${version}', version));
 
   rmSync(config.directories.output, { recursive: true, force: true });
-  const builder = join(APP_DIR, 'node_modules', 'electron-builder');
-  const entry = readJson<{ bin: Record<string, string> }>(join(builder, 'package.json')).bin['electron-builder']!;
+  const builder = join(PROJECT_DIR, 'node_modules', 'electron-builder');
+  const entry = readJson<{ bin: Record<string, string> }>(join(builder, 'package.json')).bin[
+    'electron-builder'
+  ]!;
   run(
-    [process.execPath, join(builder, entry), '--projectDir', stage, '--config', configFile, ...target, '--publish', 'never'],
-    { cwd: APP_DIR, env },
+    [
+      process.execPath,
+      join(builder, entry),
+      '--projectDir',
+      stage,
+      '--config',
+      configFile,
+      ...target,
+      '--publish',
+      'never',
+    ],
+    { cwd: PROJECT_DIR, env },
   );
   if (!isFile(artifact)) throw new Error(`Electron did not create ${artifact}`);
   return { artifact, version };
 }
 
-export function verifyDesktop({ windows, app, env }: Pick<ReleaseContext, 'windows' | 'app' | 'env'>, root: string): void {
+export function verifyDesktop(
+  { windows, app, env }: Pick<ReleaseContext, 'windows' | 'app' | 'env'>,
+  root: string,
+): void {
   const agent = app === 'agent';
   const resources = join(root, windows ? 'resources' : 'Resources');
   const native = windows ? join(resources, 'runtime') : join(root, 'MacOS');
   const host = join(native, windows ? 'tyloi-host.exe' : 'tyloi-host');
   if (!isFile(join(resources, 'app.asar'))) throw new Error('Missing Electron app');
-  if (!agent && !isFile(join(resources, 'web-ui/index.html'))) throw new Error('Missing Studio Web UI');
-  if (!isFile(join(native, windows ? 'tyloi-engine.exe' : 'tyloi-engine'))) throw new Error('Missing native worker');
+  if (!agent && !isFile(join(resources, 'web-ui/index.html')))
+    throw new Error('Missing Studio Web UI');
+  if (!isFile(join(native, windows ? 'tyloi-engine.exe' : 'tyloi-engine')))
+    throw new Error('Missing native worker');
   if (windows) {
-    if (!isFile(join(native, 'tyloi-runtime.dll'))) throw new Error('Missing packaged tyloi-runtime.dll');
+    if (!isFile(join(native, 'tyloi-runtime.dll')))
+      throw new Error('Missing packaged tyloi-runtime.dll');
     run([host, '--help'], { env, capture: true });
   } else selfTestMetal(host, join(resources, 'mlx.metallib'), env);
   verifyRuntime(join(resources, agent ? 'agent-runtime' : SERVER_NAME), agent, env);
@@ -194,9 +259,16 @@ export function collectInstaller(context: ReleaseContext, artifact: string): str
     run(['hdiutil', 'verify', artifact], { env });
     const mount = mkdtempSync(join(tmpdir(), 'mfq-release-verify.'));
     try {
-      run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, artifact], { env, capture: true });
+      run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, artifact], {
+        env,
+        capture: true,
+      });
       try {
-        const contents = join(mount, context.app === 'agent' ? 'TyloInfer Agent.app' : 'TyloInfer.app', 'Contents');
+        const contents = join(
+          mount,
+          context.app === 'agent' ? 'TyloInfer Agent.app' : 'TyloInfer.app',
+          'Contents',
+        );
         verifyMacAppBundle(dirname(contents), env);
         verifyDesktop(context, contents);
       } finally {
@@ -204,9 +276,7 @@ export function collectInstaller(context: ReleaseContext, artifact: string): str
       }
     } finally {
       // A failed detach can leave a mounted image. Only remove an empty mount directory.
-      try { rmdirSync(mount); } catch (error) {
-        if (!['ENOENT', 'ENOTEMPTY', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      }
+      removeMountDirectory(mount);
     }
   }
   const release = join(context.output, basename(artifact));

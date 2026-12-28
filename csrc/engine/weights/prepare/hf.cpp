@@ -53,7 +53,7 @@ bool packed_name(std::string_view name) {
     return name.size() > suffix.size() && name.substr(name.size() - suffix.size()) == suffix;
 }
 
-bool packed_config(const nlohmann::json& config) {
+bool packed_config(const Metadata& config) {
     return config.is_object() && config.value("quant_method", std::string{}) == "compressed-tensors" &&
            config.value("format", std::string{}) == "pack-quantized";
 }
@@ -74,27 +74,43 @@ std::uint64_t packed_u64(const std::byte* bytes) {
     return value;
 }
 
+const Metadata* quantization_group(const Metadata& config, const std::string& module, const char* duplicate_error) {
+    const auto& groups = config.at("config_groups");
+    const Metadata* selected = nullptr;
+    const auto inspect = [&](const Metadata& group) {
+        bool match = false;
+        for (const auto& target_value : group.at("targets").elements()) {
+            const auto target = target_value.get<std::string>();
+            match |= target == "Linear" || target == module ||
+                     (target.rfind("re:", 0) == 0 && std::regex_match(module, std::regex(target.substr(3))));
+        }
+        if (!match)
+            return;
+        if (selected)
+            throw std::invalid_argument(duplicate_error);
+        selected = &group;
+    };
+    if (groups.is_object()) {
+        for (const auto& [name, group] : groups.fields())
+            inspect(group);
+    } else if (groups.is_array()) {
+        for (const auto& group : groups.elements())
+            inspect(group);
+    } else {
+        throw std::invalid_argument("HF config_groups must be an object or array");
+    }
+    return selected;
+}
+
 std::optional<Record> make_packed_int4(const Safetensors& files, const TensorMetadata& values, std::string name,
-                                       const nlohmann::json& config) {
+                                       const Metadata& config) {
     if (!packed_name(values.name))
         return std::nullopt;
     if (!packed_config(config) || values.dtype != "I32")
         throw std::invalid_argument("unsupported packed HF quantization contract");
     const auto module = values.name.substr(0, values.name.size() - 14);
-    const nlohmann::json* scheme = nullptr;
-    for (const auto& group : config.at("config_groups")) {
-        bool match = false;
-        for (const auto& target_value : group.at("targets")) {
-            const auto target = target_value.get<std::string>();
-            match |= target == "Linear" || target == module ||
-                     (target.rfind("re:", 0) == 0 && std::regex_match(module, std::regex(target.substr(3))));
-        }
-        if (match) {
-            if (scheme != nullptr)
-                throw std::invalid_argument("packed HF weight matches multiple quantization groups");
-            scheme = &group.at("weights");
-        }
-    }
+    const auto* group = quantization_group(config, module, "packed HF weight matches multiple quantization groups");
+    const auto* scheme = group ? &group->at("weights") : nullptr;
     if (scheme == nullptr || scheme->value("num_bits", 0) != 4 || scheme->value("type", std::string{}) != "int" ||
         scheme->value("strategy", std::string{}) != "group" ||
         (scheme->contains("actorder") && !(*scheme)["actorder"].is_null()))
@@ -190,7 +206,7 @@ void append(Record& aggregate, std::uint64_t& logical_offset, const Segment& seg
 }
 
 std::optional<Record> make_channel_fp8(const Safetensors& files, const TensorMetadata& values, std::string name,
-                                       const nlohmann::json& config) {
+                                       const Metadata& config) {
     if ((values.dtype != "F8_E4M3" && values.dtype != "F8_E4M3FN") || !config.is_object() ||
         config.value("format", std::string{}) != "float-quantized") {
         return std::nullopt;
@@ -201,21 +217,7 @@ std::optional<Record> make_channel_fp8(const Safetensors& files, const TensorMet
     }
 
     const auto module = values.name.substr(0, values.name.size() - 7);
-    const nlohmann::json* group = nullptr;
-    for (const auto& candidate : config.at("config_groups")) {
-        bool match = false;
-        for (const auto& value : candidate.at("targets")) {
-            const auto target = value.get<std::string>();
-            match |= target == "Linear" || target == module ||
-                     (target.rfind("re:", 0) == 0 && std::regex_match(module, std::regex(target.substr(3))));
-        }
-        if (match) {
-            if (group != nullptr) {
-                throw std::invalid_argument("FP8 weight matches multiple quantization groups");
-            }
-            group = &candidate;
-        }
-    }
+    const auto* group = quantization_group(config, module, "FP8 weight matches multiple quantization groups");
     if (group == nullptr) {
         throw std::invalid_argument("FP8 weight has no matching quantization group");
     }
@@ -276,7 +278,7 @@ std::optional<Record> make_channel_fp8(const Safetensors& files, const TensorMet
 
 Record prepare(const Safetensors& files, const TensorMetadata& values, std::string name,
                const std::vector<std::int64_t>& dense_shape, const std::vector<std::string>& scale_names,
-               const nlohmann::json& quantization, const nlohmann::json& quantization_config) {
+               const Metadata& quantization, const Metadata& quantization_config) {
     if (!values.shape) {
         throw std::runtime_error("HF tensor shape is missing: " + values.name);
     }

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import type { Database } from '../../shared/inference/db/database.ts';
-import { ServerError } from '../../shared/inference/errors.ts';
-import type { Media } from '../../shared/inference/media/media.ts';
-import { MAX_MEDIA_BYTES } from '../../shared/inference/media/media.ts';
-import type { Message } from '../../shared/inference/types.ts';
+import { Readable } from 'node:stream';
+import type { Database } from '../../inference/db/database.ts';
+import { ServerError } from '../../inference/errors.ts';
+import type { Media } from '../../inference/media/media.ts';
+import { MAX_MEDIA_BYTES } from '../../inference/media/media.ts';
 import { type SessionDetails, Session } from './session.ts';
 import { Presets } from './presets.ts';
-import type { SessionArchive, SessionSummary } from './types.ts';
+import type { SessionStorageArchive, SessionSummary } from '../../contracts/api/sessions.ts';
 import { json, messages, object, text } from './validation.ts';
 
 export interface SessionRow {
@@ -32,7 +32,7 @@ interface ConnectionState {
 // Multiple listeners can share one open database. Recovery runs only once per connection.
 const connections = new WeakMap<Database, ConnectionState>();
 
-async function* decodeAttachment(data: string) {
+function* decodeAttachment(data: string) {
   // Decode complete base64 quartets one write at a time.
   const chunk = 256 * 1024;
   for (let offset = 0; offset < data.length; offset += chunk)
@@ -148,10 +148,12 @@ export class Sessions {
   }
 
   summary(row: SessionRow): SessionSummary {
+    const metadata: unknown = JSON.parse(row.metadata);
+    object(metadata, 'Session metadata');
     return {
       id: row.id,
       title: row.title,
-      metadata: JSON.parse(row.metadata),
+      metadata,
       revision: row.revision,
       archived: row.archived === 1,
       createdAt: row.created_at,
@@ -159,7 +161,7 @@ export class Sessions {
     };
   }
 
-  async import(archive: SessionArchive, signal?: AbortSignal): Promise<Session> {
+  async import(archive: SessionStorageArchive, signal?: AbortSignal): Promise<Session> {
     signal?.throwIfAborted();
     object(archive, 'Session archive');
     if (archive.format !== 'tyloinfer.session' || archive.version !== 1)
@@ -200,7 +202,7 @@ export class Sessions {
         throw new ServerError(400, 'invalid_archive', 'Archive is missing referenced media.');
     }
     const uploads = archive.media.map((details) => ({
-      source: decodeAttachment(details.data),
+      source: Readable.from(decodeAttachment(details.data)),
       details,
     }));
     let session: Session | undefined;
@@ -254,5 +256,3 @@ export class Sessions {
     for (const session of this.active) session.interrupt();
   }
 }
-
-export type { Message, SessionArchive, SessionSummary };

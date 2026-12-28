@@ -1,17 +1,17 @@
-import type * as recommendedModelsModule from '@shared/features/models/recommendedModels';
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import type * as recommendedModelsModule from '@ui/features/models/recommendedModels';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-import type { JobResource, OfficialModelList } from '@shared/types/api';
-import { modelsApi } from '../../shared/api/resources/models';
-import { jobsApi } from '../../shared/api/resources/jobs';
-import { ApiError } from '../../shared/api/client';
+import type { JobResource, OfficialModelList } from '@contracts/api';
+import { modelsApi } from '../../api/resources/models';
+import { jobsApi } from '../../api/resources/jobs';
+import { ApiError } from '../../api/client';
 import { useJobStore } from '../../stores/jobStore';
 import { ModelHubPage } from './ModelHubPage';
 import { MemoryRouter } from 'react-router';
 import { DownloadQueue } from './DownloadQueue';
 
-vi.mock('../../shared/api/resources/models', () => ({
+vi.mock('../../api/resources/models', () => ({
   modelsApi: {
     officialHubModels: vi.fn(),
     downloadDirectory: vi.fn(),
@@ -21,7 +21,7 @@ vi.mock('../../shared/api/resources/models', () => ({
     probeDownloadSources: vi.fn().mockResolvedValue({ data: [] }),
   },
 }));
-vi.mock('../../shared/api/resources/jobs', () => ({
+vi.mock('../../api/resources/jobs', () => ({
   jobsApi: { createJob: vi.fn(), cancelJob: vi.fn(), retryJob: vi.fn(), deleteJob: vi.fn() },
 }));
 vi.mock('../../app/RuntimeProvider', () => ({
@@ -34,7 +34,7 @@ vi.mock('../../app/RuntimeProvider', () => ({
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
-vi.mock('@shared/features/models/recommendedModels', async (importOriginal) => ({
+vi.mock('@ui/features/models/recommendedModels', async (importOriginal) => ({
   ...(await importOriginal<typeof recommendedModelsModule>()),
   recommendedCatalog: (models: OfficialModelList['data']) => models,
 }));
@@ -258,12 +258,13 @@ it('shows remaining download disk capacity and refreshes it while mounted', asyn
     .mockResolvedValueOnce(first)
     .mockResolvedValue({ ...first, disk_free_bytes: 150 * 2 ** 30 });
   let view: ReturnType<typeof render>;
-  await act(async () => {
+  await act(() => {
     view = render(
       <MemoryRouter>
         <ModelHubPage />
       </MemoryRouter>,
     );
+    return Promise.resolve();
   });
   expect(screen.getByText('200.0 / 2048.0 GiB')).toBeInTheDocument();
   expect(screen.getByRole('progressbar', { name: 'SSD free space: 9.8%' })).toHaveAttribute(
@@ -300,7 +301,7 @@ it('keeps download controls usable when disk capacity is not reported', async ()
   expect(screen.getByRole('button', { name: 'Change' })).toBeEnabled();
 });
 
-it('filters model-load and quantization jobs, retains downloads across remount and updates live progress', async () => {
+it('filters model-load and quantization jobs, retains downloads across remount and updates live progress', () => {
   useJobStore
     .getState()
     .setJobs([
@@ -423,7 +424,7 @@ it('shows transfer speed and deletes a completed record without touching files',
   expect(jobsApi.deleteJob).toHaveBeenCalledExactlyOnceWith('download-1');
 });
 
-it('updates download ETA from aggregate remaining bytes and hides it after completion', async () => {
+it('updates download ETA from aggregate remaining bytes and hides it after completion', () => {
   useJobStore.getState().setJobs([
     {
       ...download(),
@@ -501,8 +502,9 @@ it('does not put an old download into the active connection after leaving its pa
   });
   fireEvent.click(button);
   view.unmount();
-  await act(async () => {
+  await act(() => {
     finish(download());
+    return Promise.resolve();
   });
   expect(useJobStore.getState().jobs).toEqual([]);
 });

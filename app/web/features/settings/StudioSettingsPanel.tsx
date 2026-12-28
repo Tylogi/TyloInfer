@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react';
 import { useSettings } from './SettingsProvider';
 import type { UiLanguage, UiTheme } from './configuration';
-import { Icon } from '@shared/ui/display';
-import studioPackage from '../../../package.json';
+import { Icon } from '@ui/primitives/display';
+import studioPackage from '../../../../package.json';
 import './settings-panel.css';
 
 interface StudioSettingsPanelProps {
@@ -11,14 +10,6 @@ interface StudioSettingsPanelProps {
 
 export function StudioSettingsPanel({ onOpenVersions }: StudioSettingsPanelProps) {
   const { settings, updateSettings, persistenceError, tr } = useSettings();
-  const [textFontDraft, setTextFontDraft] = useState(settings.textFontFamily);
-  const [codeFontDraft, setCodeFontDraft] = useState(settings.codeFontFamily);
-  useEffect(() => {
-    setTextFontDraft(settings.textFontFamily);
-  }, [settings.textFontFamily]);
-  useEffect(() => {
-    setCodeFontDraft(settings.codeFontFamily);
-  }, [settings.codeFontFamily]);
   const updateDisplay = updateSettings;
   return (
     <div className="studio-settings-layout standalone-settings-layout">
@@ -82,10 +73,9 @@ export function StudioSettingsPanel({ onOpenVersions }: StudioSettingsPanelProps
             <input
               type="text"
               placeholder={tr('默认字体', 'Default font')}
-              value={textFontDraft}
+              value={settings.textFontFamily}
               maxLength={256}
               onChange={(event) => {
-                setTextFontDraft(event.target.value);
                 updateSettings({ textFontFamily: event.target.value });
               }}
             />
@@ -95,10 +85,9 @@ export function StudioSettingsPanel({ onOpenVersions }: StudioSettingsPanelProps
             <input
               type="text"
               placeholder={tr('默认等宽字体', 'Default monospace')}
-              value={codeFontDraft}
+              value={settings.codeFontFamily}
               maxLength={256}
               onChange={(event) => {
-                setCodeFontDraft(event.target.value);
                 updateSettings({ codeFontFamily: event.target.value });
               }}
             />

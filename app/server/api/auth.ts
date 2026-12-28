@@ -1,7 +1,8 @@
+import { isApiKey } from '../../contracts/rules/network.ts';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
-import type { Database } from '../../shared/inference/db/database.ts';
-import { ServerError } from '../../shared/inference/errors.ts';
+import type { Database } from '../../inference/db/database.ts';
+import { ServerError } from '../../inference/errors.ts';
 
 export const SCOPES = [
   'models:read',
@@ -18,6 +19,13 @@ export interface Principal {
   scopes: string[];
 }
 const hash = (value: string) => createHash('sha256').update(value).digest();
+
+function readScopes(raw: string): string[] {
+  const scopes: unknown = JSON.parse(raw);
+  if (!Array.isArray(scopes) || !scopes.every((scope: unknown) => typeof scope === 'string'))
+    throw new ServerError(500, 'invalid_scopes', 'Stored access scopes are invalid');
+  return scopes;
+}
 
 export class Auth {
   readonly #database: Database;
@@ -48,10 +56,7 @@ export class Auth {
         'auth_environment',
         'The root token is managed by the Server environment',
       );
-    if (
-      apiKey !== undefined &&
-      (!enabled || typeof apiKey !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(apiKey))
-    )
+    if (apiKey !== undefined && (!enabled || !isApiKey(apiKey)))
       throw new ServerError(
         400,
         'invalid_authentication_policy',
@@ -66,10 +71,11 @@ export class Auth {
   }
 
   authorize(scope: Scope) {
-    return async (request: FastifyRequest) => {
+    return (request: FastifyRequest) => {
       const { scopes } = this.authenticate(request);
       if (!scopes.includes('admin') && !scopes.includes(scope))
         throw new ServerError(403, 'forbidden', `Required scope: ${scope}`);
+      return Promise.resolve();
     };
   }
 
@@ -99,7 +105,7 @@ export class Auth {
       (row.expires_at && row.expires_at <= new Date().toISOString())
     )
       throw new ServerError(401, 'unauthorized', 'Invalid or expired bearer token');
-    return { id: row.id, scopes: JSON.parse(row.scopes) };
+    return { id: row.id, scopes: readScopes(row.scopes) };
   }
 
   list(): unknown[] {
@@ -108,7 +114,7 @@ export class Auth {
         'SELECT id,name,scopes,expires_at AS expiresAt,created_at AS createdAt FROM access_keys ORDER BY created_at DESC',
       )
       .all()
-      .map((row) => ({ ...row, scopes: JSON.parse(String(row.scopes)) }));
+      .map((row) => ({ ...row, scopes: readScopes(String(row.scopes)) }));
   }
 
   create(name: string, scopes: string[], expiresAt?: string): { id: string; token: string } {

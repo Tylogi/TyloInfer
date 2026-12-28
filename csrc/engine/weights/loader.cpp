@@ -2,7 +2,7 @@
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/allocation.h"
 #include "engine/backends/cuda/native/weight_upload.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/memory/host.h"
 #include <stdexcept>
 #include <system_error>
@@ -19,7 +19,7 @@
 #include "engine/weights/prepare/channel_fp8.h"
 #include "engine/weights/sharded.h"
 #include "engine/weights/encoding/fp8/tensor.h"
-#include "engine/tensor/encoding/ggml.h"
+#include "engine/tensor/encoding/ggml/tensor.h"
 #include "engine/weights/encoding/gguf_quant.h"
 #include "engine/weights/prepare/gguf_weight.h"
 #include "engine/weights/source/transform.h"

@@ -2,14 +2,14 @@
 #include "weight_quant.h"
 #include "engine/plugins/dflash2/bridge.h"
 
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/io/path.h"
 #include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/weights/rows/mapped_embedding.h"
 #include "engine/weights/source/safetensors.h"
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <chrono>
@@ -26,32 +26,32 @@ namespace {
 
 Config read_config(const std::filesystem::path& directory) {
     std::ifstream input(native_path(directory / "config.json"));
-    nlohmann::json json;
-    if (!input || !(input >> json))
+    if (!input)
         throw std::invalid_argument("DFlash2 config is unavailable");
+    const auto json = tyloi::Metadata::parse(std::string(std::istreambuf_iterator<char>(input), {}));
     const auto& d = json.at("dflash_config");
     Config c;
     c.causal = json.value("is_causal", false);
-    c.hidden = json.at("hidden_size");
-    c.vocabulary = json.at("vocab_size");
-    c.layers = json.at("num_hidden_layers");
-    c.intermediate = json.at("intermediate_size");
-    c.heads = json.at("num_attention_heads");
-    c.kv_heads = json.at("num_key_value_heads");
-    c.dimension = json.at("head_dim");
-    c.window = json.at("sliding_window");
-    c.block = d.at("block_size");
-    c.group = d.at("conv_group_size");
-    c.rank = d.at("selector_rank");
-    c.candidates = d.at("selector_top_k");
-    c.mask = d.at("mask_token_id");
+    c.hidden = json.at("hidden_size").get<decltype(c.hidden)>();
+    c.vocabulary = json.at("vocab_size").get<decltype(c.vocabulary)>();
+    c.layers = json.at("num_hidden_layers").get<decltype(c.layers)>();
+    c.intermediate = json.at("intermediate_size").get<decltype(c.intermediate)>();
+    c.heads = json.at("num_attention_heads").get<decltype(c.heads)>();
+    c.kv_heads = json.at("num_key_value_heads").get<decltype(c.kv_heads)>();
+    c.dimension = json.at("head_dim").get<decltype(c.dimension)>();
+    c.window = json.at("sliding_window").get<decltype(c.window)>();
+    c.block = d.at("block_size").get<decltype(c.block)>();
+    c.group = d.at("conv_group_size").get<decltype(c.group)>();
+    c.rank = d.at("selector_rank").get<decltype(c.rank)>();
+    c.candidates = d.at("selector_top_k").get<decltype(c.candidates)>();
+    c.mask = d.at("mask_token_id").get<decltype(c.mask)>();
     c.target_layers = d.at("target_layer_ids").get<std::vector<std::int64_t>>();
-    c.theta = json.at("rope_parameters").at("rope_theta");
-    c.epsilon = json.at("rms_norm_eps");
+    c.theta = json.at("rope_parameters").at("rope_theta").get<decltype(c.theta)>();
+    c.epsilon = json.at("rms_norm_eps").get<decltype(c.epsilon)>();
     if (c.hidden <= 0 || c.hidden % 32 || c.vocabulary <= 0 || c.layers <= 0 || c.intermediate <= 0 ||
         c.intermediate % 32 || c.heads <= 0 || c.kv_heads <= 0 || c.heads % c.kv_heads || c.dimension <= 0 ||
         c.dimension > 512 || c.dimension % 2 || std::int64_t(c.heads) * c.dimension % 32 || c.window < 1 ||
-        c.block < 2 || c.group <= 0 || c.hidden % c.group || d.at("conv_kernel_size") != 2 ||
+        c.block < 2 || c.group <= 0 || c.hidden % c.group || d.at("conv_kernel_size").get<int>() != 2 ||
         std::int64_t(c.window) + c.block + 126 > std::numeric_limits<int>::max() ||
         std::int64_t(c.heads) * c.block + 31 > std::numeric_limits<int>::max() || c.rank <= 0 || c.candidates < 1 ||
         c.candidates > std::min(64, c.vocabulary) || c.mask < 0 || c.mask >= c.vocabulary || c.target_layers.empty() ||

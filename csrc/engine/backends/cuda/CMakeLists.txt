@@ -179,7 +179,7 @@ add_library(mfq-cuda-native-kernels STATIC
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/ggml.cu
 )
 add_library(mfq::cuda-native-kernels ALIAS mfq-cuda-native-kernels)
-set(_tyloinfer_ggml_cuda ${PROJECT_SOURCE_DIR}/components/ggml/src/ggml-cuda)
+set(_tyloinfer_ggml_cuda ${PROJECT_SOURCE_DIR}/engine/backends/cuda/kernels/ggml)
 target_sources(mfq-cuda-native-kernels PRIVATE ${_tyloinfer_ggml_cuda}/quantize.cu)
 # One format list keeps contiguous and pointer-table MMQ instantiations aligned.
 set(_tyloinfer_mmq_types Q2_0 Q2_K IQ1_S IQ2_XXS IQ2_XS IQ2_S IQ3_XXS IQ3_S IQ4_NL IQ4_XS Q8_0 Q4_K Q5_K Q6_K Q5_1)
@@ -229,12 +229,12 @@ target_include_directories(mfq-cuda-native-kernels PRIVATE
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor
     # GGML public headers precede backend-private kernel headers.
-    ${PROJECT_SOURCE_DIR}/components/ggml/include
+    ${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/include
     ${TYLOINFER_CUDA_KERNEL_ROOT}
     ${CUDAToolkit_INCLUDE_DIRS}
 )
 target_link_libraries(mfq-cuda-native-kernels
-    PRIVATE mfq-cuda-core CUDA::cuda_driver mfq-formats mfq-ggml-internal-headers mfq-ggml
+    PRIVATE mfq-cuda-core CUDA::cuda_driver mfq-formats mfq-ggml-device-headers mfq-ggml
 )
 target_compile_options(mfq-cuda-native-kernels PRIVATE
     "$<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>"
@@ -288,7 +288,7 @@ function(mfq_configure_cuda_backend_target target)
         mfq-formats
         mfq-cpu-ops
         mfq-json
-        mfq-ggml-internal-headers
+        mfq-ggml-device-headers
     )
     target_compile_features(${target} PRIVATE cxx_std_20)
     if(OpenMP_CXX_FOUND)
@@ -585,11 +585,6 @@ if(BUILD_TESTING)
     mfq_add_cuda_test(tyloinfer-cuda-build-smoke-test
         ${PROJECT_SOURCE_DIR}/tests/cuda_build_smoke_test.cpp mfq-cuda-engine mfq-engine)
 
-    if(TARGET mfq-protocol)
-        mfq_add_cuda_test(tyloinfer-d1-serving-test
-            ${TYLOINFER_CUDA_ROOT}/tests/d1_serving_test.cpp tyloinfer-d1-serving mfq-protocol mfq-cuda-engine)
-    endif()
-
     foreach(suite attention prepare)
         mfq_add_cuda_test(tyloinfer-cuda-vision-${suite}-test
             ${TYLOINFER_CUDA_ROOT}/tests/vision_${suite}_test.cpp mfq-cuda-engine mfq-engine)
@@ -661,7 +656,7 @@ if(BUILD_TESTING)
         mfq-cuda-native-kernels mfq-ggml)
     mfq_add_cuda_test(tyloinfer-cuda-gguf-quant-test
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_quant_test.cpp
-        mfq-cuda-native-kernels mfq-ggml mfq-ggml-internal-headers mfq-core)
+        mfq-cuda-native-kernels mfq-ggml mfq-ggml-device-headers mfq-core)
     target_sources(tyloinfer-cuda-gguf-quant-test PRIVATE
         ${TYLOINFER_CUDA_ROOT}/tests/gguf_iq_codebook_test.cu)
     mfq_add_cuda_test(mfq-cuda-activation-test
@@ -747,7 +742,7 @@ if(BUILD_TESTING)
     add_test(NAME mfq-cuda-warp-multi-sum-test COMMAND mfq-cuda-warp-multi-sum-test)
     add_executable(tyloinfer-cuda-q8-quantize-test ${TYLOINFER_CUDA_ROOT}/tests/q8_quantize_test.cu)
     target_include_directories(tyloinfer-cuda-q8-quantize-test PRIVATE ${PROJECT_SOURCE_DIR})
-    target_link_libraries(tyloinfer-cuda-q8-quantize-test PRIVATE CUDA::cudart mfq-ggml-internal-headers)
+    target_link_libraries(tyloinfer-cuda-q8-quantize-test PRIVATE CUDA::cudart mfq-ggml-device-headers)
     set_target_properties(tyloinfer-cuda-q8-quantize-test PROPERTIES
         CUDA_ARCHITECTURES "${TYLOINFER_CUDA_ARCHITECTURES}"
         CUDA_STANDARD 20
@@ -1050,8 +1045,6 @@ if(BUILD_TESTING)
     set_tests_properties(tyloinfer-cuda-dflash2-q4-test PROPERTIES SKIP_RETURN_CODE 77)
     mfq_configure_cuda_engine_target(tyloinfer-cuda-gguf-runtime-test)
     target_link_libraries(tyloinfer-cuda-gguf-runtime-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
-    target_include_directories(tyloinfer-cuda-gguf-runtime-test PRIVATE
-        ${PROJECT_SOURCE_DIR}/components/strata/include)
     target_compile_definitions(tyloinfer-cuda-gguf-runtime-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
     if(MSVC)
         target_compile_options(tyloinfer-cuda-gguf-runtime-test PRIVATE /EHsc)

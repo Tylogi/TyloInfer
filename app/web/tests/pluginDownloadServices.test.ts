@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as fixture from '../../plugins/client/tests/page-fixtures';
-import type { Download } from '@shared/types/contracts/downloads';
+import type { Download } from '@contracts/api/downloads';
 import { downloadServices } from '../../plugins/client/download-services';
 import { createPageApi } from '../../plugins/client/page-api';
-import { downloadJob } from '@shared/catalog/downloadPresentation';
+import { downloadJob } from '@contracts/catalog/downloads';
 
 const model = {
   provider: 'huggingface' as const,
@@ -90,6 +90,14 @@ describe('DSH download presentation adapter', () => {
     });
     expect(downloadJob({ ...snapshot, status: 'completed' }).status).toBe('succeeded');
   });
+  it('rejects invalid external URLs instead of throwing synchronously', async () => {
+    const services = downloadServices(fixture.api, vi.fn());
+
+    await expect(services.openExternal('not a URL')).rejects.toThrow('Invalid URL');
+    await expect(services.openExternal('ftp://example.com')).rejects.toThrow(
+      'Invalid repository URL',
+    );
+  });
   it('includes local hardware on entry and after a catalog refresh', async () => {
     const hardware = {
       cpuName: 'Test CPU',
@@ -98,10 +106,12 @@ describe('DSH download presentation adapter', () => {
       host: { totalBytes: 32 * 2 ** 30 },
       devices: [{ id: '0', name: 'Test GPU', totalBytes: 12 * 2 ** 30 }],
     };
-    const call = vi.fn(async (_channel, method) => ({
-      ok: true as const,
-      value: method === 'studio/read' ? hardware : { models: [], errors: [], fetchedAt: null },
-    }));
+    const call = vi.fn((_channel: string, method: string) =>
+      Promise.resolve({
+        ok: true as const,
+        value: method === 'studio/read' ? hardware : { models: [], errors: [], fetchedAt: null },
+      }),
+    );
     const { modelsApi } = downloadServices(createPageApi({ rpc: { call } }), vi.fn());
     const signal = new AbortController().signal;
     const result = await modelsApi.localOfficialHubModels!(signal);
@@ -129,9 +139,9 @@ describe('DSH download presentation adapter', () => {
   it('keeps the catalog available if the hardware query fails', async () => {
     const api = createPageApi({
       rpc: {
-        call: async (_channel, method) => {
+        call: (_channel: string, method: string) => {
           if (method === 'studio/read') throw new Error('Hardware unavailable');
-          return { ok: true, value: { models: [], errors: [], fetchedAt: null } };
+          return Promise.resolve({ ok: true, value: { models: [], errors: [], fetchedAt: null } });
         },
       },
     });

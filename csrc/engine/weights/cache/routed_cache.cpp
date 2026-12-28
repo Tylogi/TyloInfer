@@ -9,7 +9,7 @@
 #include "engine/weights/cache/routed_prefill_admission.h"
 #include "engine/generation/prefill/budget.h"
 
-#include "components/error.h"
+#include "engine/error.h"
 #include "engine/backends/cpu/native/host_copy.h"
 #include "engine/backends/cuda/executor/graph/routed_profile.h"
 #include "engine/backends/cuda/executor/options.h"

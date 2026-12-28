@@ -18,7 +18,7 @@ const catalog = vi.hoisted(() => ({
 }));
 vi.mock('./useModelCatalog', () => ({ useModelCatalog: () => catalog }));
 vi.mock('./ModelSettingsDialog', () => ({ ModelSettingsDialog: () => null }));
-vi.mock('@shared/features/models/ModelDirectoryDialog', () => ({
+vi.mock('@ui/features/models/ModelDirectoryDialog', () => ({
   ModelDirectoryDialog: () => null,
 }));
 

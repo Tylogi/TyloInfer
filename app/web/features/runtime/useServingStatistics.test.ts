@@ -1,10 +1,10 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useServingStatistics } from './useServingStatistics';
-import type { ServingStatistics } from '@shared/types/contracts/runtime';
+import type { ServingStatistics } from '@contracts/api/runtime';
 
 const api = vi.hoisted(() => vi.fn());
-vi.mock('../../shared/api/resources/runtime', () => ({ runtimeApi: { servingStatistics: api } }));
+vi.mock('../../api/resources/runtime', () => ({ runtimeApi: { servingStatistics: api } }));
 
 function stats(scope: 'session' | 'alltime', requests: number): ServingStatistics {
   return {
@@ -51,8 +51,9 @@ it('polls at 500ms, pauses while hidden, refreshes on return and stops on unmoun
   });
   expect(api).toHaveBeenCalledTimes(2);
   hidden.mockReturnValue(false);
-  await act(async () => {
+  await act(() => {
     document.dispatchEvent(new Event('visibilitychange'));
+    return Promise.resolve();
   });
   expect(api).toHaveBeenCalledTimes(3);
   view.unmount();
@@ -80,10 +81,11 @@ it('ignores an old scope response and coalesces focus while a request is pending
   expect(api).toHaveBeenCalledTimes(1);
   api.mockResolvedValueOnce(stats('alltime', 22));
   view.rerender('alltime');
-  await act(async () => {});
+  await act(() => Promise.resolve());
   expect(view.result.current.data?.totals.completed_requests).toBe(22);
-  await act(async () => {
+  await act(() => {
     resolve(stats('session', 999));
+    return Promise.resolve();
   });
   expect(view.result.current.data?.totals.completed_requests).toBe(22);
 });

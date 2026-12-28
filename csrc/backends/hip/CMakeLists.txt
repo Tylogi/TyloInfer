@@ -130,11 +130,10 @@ target_include_directories(mfq-hip-native-kernels PRIVATE
     ${PROJECT_SOURCE_DIR}
     ${TYLOINFER_HIP_ROOT}/include
     ${TYLOINFER_HIP_KERNEL_ROOT}
-    ${TYLOINFER_REPOSITORY_ROOT}/csrc/components/ggml/src/ggml-hip/vendors
 )
 target_link_libraries(mfq-hip-native-kernels
     PUBLIC mfq-hip-core
-    PRIVATE mfq-core mfq-ggml-internal-headers
+    PRIVATE mfq-core mfq-ggml-device-headers
 )
 # nvq_matmul's heavily templated tile kernels take ~25 minutes at -O3 for
 # gfx942 with negligible runtime difference on the memory-bound decode path;
@@ -168,7 +167,7 @@ function(mfq_configure_hip_backend_target target)
         mfq-core
         mfq-cpu-ops
         mfq-json
-        mfq-ggml-internal-headers
+        mfq-ggml-device-headers
     )
     target_compile_features(${target} PRIVATE cxx_std_20)
     target_compile_definitions(${target} PRIVATE __HIP_PLATFORM_AMD__=1)
@@ -339,7 +338,6 @@ if(BUILD_TESTING)
     set(TYLOINFER_HIP_TEST_INCLUDES
         ${TYLOINFER_REPOSITORY_ROOT}/csrc/core
         ${TYLOINFER_HIP_ROOT}/tests/cuda_compat
-        ${TYLOINFER_REPOSITORY_ROOT}/csrc/components/ggml/src/ggml-hip/vendors
         ${TYLOINFER_REPOSITORY_ROOT}
         ${PROJECT_SOURCE_DIR}
         ${TYLOINFER_HIP_ROOT}
@@ -428,7 +426,7 @@ if(BUILD_TESTING)
     set_target_properties(mfq-hip-flash-next-test PROPERTIES HIP_STANDARD 20
         HIP_ARCHITECTURES "${TYLOINFER_HIP_ARCHITECTURES}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/hip-tests")
     target_link_libraries(mfq-hip-flash-next-test PRIVATE mfq-hip-runtime mfq-hip-native-kernels
-        mfq-hip-core mfq-core mfq-json mfq-model-graph mfq-runtime-communication)
+        mfq-hip-core mfq-core mfq-json mfq-formats mfq-model-graph mfq-runtime-communication)
     add_test(NAME mfq-hip-flash-next COMMAND mfq-hip-flash-next-test)
     set_tests_properties(mfq-hip-flash-next PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()

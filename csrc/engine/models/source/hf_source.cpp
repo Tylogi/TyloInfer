@@ -1,4 +1,5 @@
 #include "hf_source.h"
+#include "engine/weights/source/metadata.h"
 #include "engine/io/path.h"
 #include "decision.h"
 
@@ -11,7 +12,6 @@
 #include "engine/models/source/generated_assets.h"
 #include "engine/models/source/mlx_names.h"
 #include "engine/weights/prepare/hf.h"
-#include "nlohmann/json.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,8 +25,6 @@
 
 namespace tyloi::models {
 namespace {
-
-using json = nlohmann::json;
 
 constexpr std::string_view kAssetPrefix = "__mfq_asset__/";
 
@@ -80,21 +78,18 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
                 throw std::runtime_error("HF model configuration files must contain JSON objects");
             }
             auto* target = &parsed;
-            if (const auto text = parsed.find("text_config"); text != parsed.end() && text->is_object()) {
-                target = &*text;
-            }
+            if (parsed.contains("text_config") && parsed["text_config"].is_object())
+                target = &parsed["text_config"];
             const auto* source = &supplemental;
-            if (const auto text = supplemental.find("text_config"); text != supplemental.end() && text->is_object()) {
-                source = &*text;
-            }
-            for (const auto& [key, value] : source->items()) {
+            if (const auto* text = supplemental.find("text_config"); text != nullptr && text->is_object())
+                source = text;
+            for (const auto& [key, value] : source->fields()) {
                 if (!target->contains(key))
                     (*target)[key] = value;
             }
         }
-        const auto model_type = parsed.find("model_type");
-        if (model_type == parsed.end() || !model_type->is_string() ||
-            model_type->get_ref<const std::string&>().empty()) {
+        const auto* model_type = parsed.find("model_type");
+        if (model_type == nullptr || !model_type->is_string() || model_type->get<std::string>().empty()) {
             throw std::runtime_error("HF config.json has no model_type");
         }
         impl_->arch = model_type->get<std::string>() + "-hf-full-mfq";
@@ -131,22 +126,18 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
             {"frequency_penalty", "frequency_penalty"},
             {"repetition_penalty", "repetition_penalty"},
         }};
-        json chat = json::object();
+        Metadata::Object chat;
         for (const auto& [source, target] : aliases) {
-            const auto found = generation.find(std::string(source));
-            if (found != generation.end() && !found->is_null()) {
+            const auto* found = generation.find(source);
+            if (found != nullptr && !found->is_null())
                 chat[std::string(target)] = *found;
-            }
         }
         if (!chat.empty()) {
-            impl_->metadata.emplace("runtime.sampling.v1",
-                                    json({
-                                             {"schema", "mfq.runtime.sampling"},
-                                             {"version", 1},
-                                             {"chat", std::move(chat)},
-                                             {"provenance", {{"source", "hf:generation_config.json"}}},
-                                         })
-                                        .dump());
+            const Metadata sampling{{"schema", "mfq.runtime.sampling"},
+                                    {"version", 1},
+                                    {"chat", Metadata(std::move(chat))},
+                                    {"provenance", Metadata{{"source", "hf:generation_config.json"}}}};
+            impl_->metadata.emplace("runtime.sampling.v1", sampling.dump());
         }
     }
     impl_->asset_data.add_directory(impl_->files.root() / ".mfq-assets");
@@ -235,14 +226,16 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
         return candidates;
     };
     std::unordered_set<std::string> consumed_scales;
-    json mlx_quantization;
-    json quantization_config;
+    Metadata mlx_quantization;
+    Metadata quantization_config;
     if (has_asset(kModelConfigAsset)) {
         const auto config = read_asset(kModelConfigAsset);
-        const auto parsed = json::parse(reinterpret_cast<const char*>(config.data()),
-                                        reinterpret_cast<const char*>(config.data() + config.size()));
-        mlx_quantization = parsed.value("quantization", json{});
-        quantization_config = parsed.value("quantization_config", json{});
+        const auto parsed = Metadata::parse(
+            std::string_view(reinterpret_cast<const char*>(config.data()), config.size()));
+        if (const auto* value = parsed.find("quantization"); value != nullptr)
+            mlx_quantization = *value;
+        if (const auto* value = parsed.find("quantization_config"); value != nullptr)
+            quantization_config = *value;
     }
     std::vector<std::pair<std::string, std::string>> aliases(canonical_to_source.begin(), canonical_to_source.end());
     std::sort(aliases.begin(), aliases.end());
@@ -407,7 +400,7 @@ std::vector<std::byte> HfSource::read_asset(std::string_view name) const {
     if (name == impl_->generated_asset && name == kMiniCPMResamplerPositionAsset)
         return minicpmo45_resampler_position_asset(70, 70, 4096);
     if (name == impl_->generated_asset && name == kDeepSeekV41EngramAsset) {
-        const auto config = json::parse(read_asset_text(*this, kModelConfigAsset));
+        const auto config = Metadata::parse(read_asset_text(*this, kModelConfigAsset));
         const auto& text = config.contains("text_config") ? config.at("text_config") : config;
         return deepseek_v41_engram_asset(text.dump(), read_asset_text(*this, "__mfq_asset__/hf/tokenizer.json"));
     }

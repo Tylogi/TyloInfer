@@ -7,8 +7,8 @@
 #include "mlx_weight_residency.h"
 #include "../kernels/mlx/mlx_affine_decode.h"
 #include "mfq_container.h"
+#include "engine/weights/source/metadata.h"
 #include <mlx/io.h>
-#include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -145,7 +145,7 @@ int main() {
         vector_codes();
         vector_projections();
         route_plan_reuse();
-        nlohmann::json quantization{{"bits", 4}, {"group_size", 64}, {"mode", "affine"}};
+        tyloi::Metadata quantization{{"bits", 4}, {"group_size", 64}, {"mode", "affine"}};
         std::unordered_map<std::string, array> tensors;
         std::size_t payload = 0, one_expert = 0;
         const auto page = std::size_t(getpagesize());
@@ -161,7 +161,7 @@ int main() {
                            bfloat16);
                 const auto fields = quantize(values, group, bits, "affine");
                 eval(fields);
-                quantization[module] = {{"bits", bits}, {"group_size", group}, {"mode", "affine"}};
+                quantization[module] = tyloi::Metadata{{"bits", bits}, {"group_size", group}, {"mode", "affine"}};
                 for (int field = 0; field < 3; ++field) {
                     tensors.emplace(module + std::array{".weight", ".scales", ".biases"}[field], fields[field]);
                     if (layer < 2)
@@ -171,7 +171,7 @@ int main() {
                 }
             }
         std::ofstream(path / "config.json")
-            << nlohmann::json{{"model_type", "qwen3_5"}, {"quantization", quantization}};
+            << tyloi::Metadata{{"model_type", "qwen3_5"}, {"quantization", quantization}}.dump();
         save_safetensors((path / "model.safetensors").string(), tensors);
         MfqContainer model(path);
         MlxAffineExpertCache cache(model, {"model.block.0", "model.block.1"}, one_expert * 2, 4);

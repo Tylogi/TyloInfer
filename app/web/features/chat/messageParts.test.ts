@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { Message } from '@shared/types/api';
+import type { Message } from '@contracts/api';
 import { textParts } from './messageParts';
 
 it('消息正文与 reasoning 独立合并，不把思考混入可编辑正文', () => {

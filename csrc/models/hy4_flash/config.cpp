@@ -1,6 +1,6 @@
 #include "config.h"
 
-#include <nlohmann/json.hpp>
+#include "engine/weights/source/metadata.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -9,7 +9,7 @@
 namespace mfq::models::hy4_flash {
 
 Config Config::from_json(std::string_view payload) {
-    const auto json = nlohmann::json::parse(payload);
+    const auto json = tyloi::Metadata::parse(payload);
     Config result;
     auto& metadata = result.metadata;
     metadata.model_type = json.at("model_type").get<std::string>();
@@ -82,7 +82,7 @@ Config Config::from_json(std::string_view payload) {
                     [](auto v) { return v < 0 || !std::isfinite(v); }))
         throw std::invalid_argument("invalid Hy4 per-layer dimensions");
     metadata.num_attention_heads = result.heads.front();
-    if (const auto it = json.find("engram"); it != json.end()) {
+    if (const auto it = json.find("engram")) {
         auto& e = result.engram.emplace();
         e.ngram = it->at("ngram_size").get<int64_t>();
         e.heads = it->at("heads_per_ngram").get<int64_t>();

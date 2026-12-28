@@ -6,6 +6,7 @@
 
 #include <cub/cub.cuh>
 
+#include <numeric>
 #include <stdexcept>
 #include <vector>
 

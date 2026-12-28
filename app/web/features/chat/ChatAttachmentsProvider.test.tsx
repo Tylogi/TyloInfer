@@ -1,8 +1,8 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 
 import { act, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { mediaApi } from '../../shared/api/resources/media';
+import { mediaApi } from '../../api/resources/media';
 import {
   ChatAttachmentsProvider,
   useChatAttachmentActions,
@@ -77,6 +77,12 @@ it('选择附件时只更新附件订阅者，切会话和切服务释放预览 
   });
   expect(screen.getByText('0')).toBeInTheDocument();
   expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+
+  act(() => {
+    useConversationStore.getState().setActiveId('session-a');
+  });
+  expect(actions.getAttachments()).toHaveLength(0);
+  expect(screen.getByText('0')).toBeInTheDocument();
 
   act(() => {
     actions.selectAttachments([image]);

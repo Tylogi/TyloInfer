@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { VoiceInstallation } from './VoiceInstallation';
-import { voiceApi } from '../../../shared/api/resources/voice';
+import { voiceApi } from '../../../api/resources/voice';
 import { useDownloadStore } from '../../../stores/downloadStore';
 
 const refreshRuntime = vi.fn();
@@ -13,7 +13,7 @@ vi.mock('../../../app/useConnectionScope', () => ({ useConnectionScope: () => ()
 vi.mock('../../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
-vi.mock('../../../shared/api/resources/voice', () => ({
+vi.mock('../../../api/resources/voice', () => ({
   voiceApi: { status: vi.fn(), download: vi.fn() },
 }));
 function Fixture() {

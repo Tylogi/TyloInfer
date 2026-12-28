@@ -1,4 +1,4 @@
-import type { GenerationPresetResource, SessionMode } from '@shared/types/api';
+import type { GenerationPresetResource, SessionMode } from '@contracts/api';
 import { type GenerationSettings, DEFAULT_SETTINGS } from './configuration';
 
 export type StoredPresetSettings = Pick<
@@ -54,7 +54,7 @@ export function presetSnapshot(settings: GenerationSettings): StoredPresetSettin
 
 export function loadStoredPresets(key = STORED_PRESETS_KEY): StoredPreset[] {
   try {
-    const decoded = JSON.parse(localStorage.getItem(key) || '[]');
+    const decoded = JSON.parse(localStorage.getItem(key) || '[]') as unknown;
     if (!Array.isArray(decoded)) return [];
     const fallback = presetSnapshot(DEFAULT_SETTINGS);
     return decoded

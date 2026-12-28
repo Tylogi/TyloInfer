@@ -4,7 +4,7 @@ import { createBrowserRouter, createHashRouter, RouterProvider } from 'react-rou
 
 import App from './App';
 import { FailureView } from './app/FailurePage';
-import { isStudio } from './studio';
+import { isStudio } from './platform/studio';
 import { SettingsProvider } from './features/settings/SettingsProvider';
 import { DesktopWindowFrame } from './app/DesktopWindowFrame';
 import { installAssetRecovery } from './app/assetRecovery';

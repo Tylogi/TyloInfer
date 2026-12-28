@@ -3,14 +3,14 @@
 
 namespace tyloi::metal {
 namespace gguf_cache_detail {
-const Metadata& metadata(const MfqContainer& source) { return source.header().extra_json; }
+const StringMetadata& metadata(const MfqContainer& source) { return source.header().extra_json; }
 const std::string& dtype(const MfqContainer& source, const std::string& name) { return source.record(name).dtype; }
 std::uint64_t extent(const MfqContainer& source, const std::string& name) { return source.record(name).nbytes; }
-std::vector<std::int64_t> shape(const MfqContainer& source, const std::string& name, nlohmann::json&) {
+std::vector<std::int64_t> shape(const MfqContainer& source, const std::string& name, tyloi::Metadata&) {
     return source.tensor_shape(name);
 }
 void prepared(const MfqContainer& source, const std::string& name) { source.record_prepared(name); }
-std::optional<Projection::Rotation> rotation(const MfqContainer&, const nlohmann::json& layouts,
+std::optional<Projection::Rotation> rotation(const MfqContainer&, const tyloi::Metadata& layouts,
                                              const std::string& name) {
     if (!layouts.contains(name))
         return std::nullopt;

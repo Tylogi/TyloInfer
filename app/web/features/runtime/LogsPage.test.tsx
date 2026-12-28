@@ -1,18 +1,18 @@
-import { itemAt } from '../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LogsPage } from './LogsPage';
-import { runtimeApi } from '../../shared/api/resources/runtime';
-import { jobsApi } from '../../shared/api/resources/jobs';
+import { runtimeApi } from '../../api/resources/runtime';
+import { jobsApi } from '../../api/resources/jobs';
 import { useJobStore } from '../../stores/jobStore';
-import { studioConfirm } from '../../studio';
+import { studioConfirm } from '../../platform/studio';
 import { mergeRequestRecords, requestRecords } from './useLogHistory';
 import type {
   JobResource,
   RuntimeInstance,
   RuntimeLogEntry,
   RuntimeMetricSnapshot,
-} from '@shared/types/api';
+} from '@contracts/api';
 
 const state = vi.hoisted(() => ({
   ready: true,
@@ -25,7 +25,7 @@ vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => state }));
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
-vi.mock('../../studio', () => ({ studioConfirm: vi.fn().mockResolvedValue(true) }));
+vi.mock('../../platform/studio', () => ({ studioConfirm: vi.fn().mockResolvedValue(true) }));
 
 const stamp = () => new Date().toISOString();
 function event(
@@ -178,7 +178,7 @@ it('expands raw fields and copies the actual selected event', async () => {
   await waitFor(() => {
     expect(copy).toHaveBeenCalled();
   });
-  expect(JSON.parse(itemAt(copy.mock.calls, 0)[0])).toMatchObject({
+  expect(JSON.parse(itemAt(copy.mock.calls, 0)[0] as string)).toMatchObject({
     sequence: 3,
     level: 'error',
     message: 'PLE failed',
@@ -292,7 +292,7 @@ it('uses native generation time when the optional complete timing is a zero plac
 it('pauses network polling, supports a manual refresh while paused and resumes immediately', async () => {
   vi.useFakeTimers();
   render(<LogsPage />);
-  await act(async () => {});
+  await act(() => Promise.resolve());
   expect(runtimeApi.runtimeLogs).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button', { name: 'Pause updates' }));
   await act(async () => {
@@ -365,8 +365,9 @@ it('does not duplicate a pending history request when visibility changes repeate
   });
   expect(runtimeApi.runtimeLogs).toHaveBeenCalledOnce();
   expect(runtimeApi.runtimeMetrics).toHaveBeenCalledOnce();
-  await act(async () => {
+  await act(() => {
     resolve([event(4, 'info', 'Pending history completed')]);
+    return Promise.resolve();
   });
   expect(screen.getByText('Pending history completed')).toBeInTheDocument();
   await act(async () => {
@@ -379,7 +380,7 @@ it('keeps a paused manual refresh pending if the page is hidden before its histo
   vi.useFakeTimers();
   const visibility = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   render(<LogsPage />);
-  await act(async () => {});
+  await act(() => Promise.resolve());
   fireEvent.click(screen.getByRole('button', { name: 'Pause updates' }));
   let resolve!: (success: boolean) => void;
   state.refreshRuntime.mockImplementationOnce(
@@ -390,8 +391,9 @@ it('keeps a paused manual refresh pending if the page is hidden before its histo
   );
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   visibility.mockReturnValue(true);
-  await act(async () => {
+  await act(() => {
     resolve(true);
+    return Promise.resolve();
   });
   expect(runtimeApi.runtimeLogs).toHaveBeenCalledOnce();
   vi.mocked(runtimeApi.runtimeLogs).mockResolvedValue([
@@ -430,8 +432,9 @@ it('does not mix a disconnected server’s late response into the new connection
   vi.mocked(runtimeApi.runtimeLogs).mockResolvedValue([event(10, 'info', 'New service')]);
   view.rerender(<LogsPage />);
   await screen.findByText('New service');
-  await act(async () => {
+  await act(() => {
     resolve([event(9, 'info', 'Old service')]);
+    return Promise.resolve();
   });
   expect(screen.queryByText('Old service')).not.toBeInTheDocument();
 });
@@ -463,14 +466,16 @@ it('retains job events while a newer progress snapshot is loading or fails', asy
       reject = fail;
     }),
   );
-  await act(async () => {
+  await act(() => {
     useJobStore
       .getState()
       .setJobs([{ ...job(), updated_at: new Date(Date.now() + 1000).toISOString() }]);
+    return Promise.resolve();
   });
   expect(screen.getByText('Weights ready')).toBeInTheDocument();
-  await act(async () => {
+  await act(() => {
     reject(new Error('job events offline'));
+    return Promise.resolve();
   });
   expect(screen.getByText('Weights ready')).toBeInTheDocument();
   expect(screen.getByRole('status')).toHaveTextContent('job events offline');
@@ -653,8 +658,9 @@ it('does not clear the new server when an old confirmation is accepted after swi
   fireEvent.click(screen.getByRole('button', { name: 'Clear finished records' }));
   state.connectionRevision = 1;
   view.rerender(<LogsPage />);
-  await act(async () => {
+  await act(() => {
     confirm(true);
+    return Promise.resolve();
   });
   expect(clear).not.toHaveBeenCalled();
   expect(useJobStore.getState().jobs).toHaveLength(1);
@@ -663,7 +669,7 @@ it('does not clear the new server when an old confirmation is accepted after swi
 it('fetches only new records after the initial window and merges them without duplicates', async () => {
   vi.useFakeTimers();
   render(<LogsPage />);
-  await act(async () => {});
+  await act(() => Promise.resolve());
   vi.mocked(runtimeApi.runtimeLogs).mockResolvedValue([event(4, 'info', 'New event')]);
   vi.mocked(runtimeApi.runtimeMetrics).mockResolvedValue([snapshot(3, 'b')]);
   await act(async () => {
@@ -680,7 +686,7 @@ it('fetches only new records after the initial window and merges them without du
 it('catches up to the latest window when more than 500 events accumulate between polls', async () => {
   vi.useFakeTimers();
   const view = render(<LogsPage />);
-  await act(async () => {});
+  await act(() => Promise.resolve());
   vi.mocked(runtimeApi.runtimeLogs)
     .mockResolvedValueOnce(
       Array.from({ length: 500 }, (_, i) => event(i + 4, 'info', `backlog-${i + 4}`)),
@@ -704,7 +710,7 @@ it('catches up to the latest window when more than 500 events accumulate between
 it('does not move the last retrieved timestamp when both history queries fail', async () => {
   vi.useFakeTimers();
   const view = render(<LogsPage />);
-  await act(async () => {});
+  await act(() => Promise.resolve());
   const retrieved = view.container.querySelector('.logs-footer')!.textContent;
   vi.mocked(runtimeApi.runtimeLogs).mockRejectedValue(new Error('events offline'));
   vi.mocked(runtimeApi.runtimeMetrics).mockRejectedValue(new Error('metrics offline'));
@@ -733,8 +739,9 @@ it('does not start backlog catch-up against a new server after the old query res
   vi.mocked(runtimeApi.runtimeLogs).mockResolvedValue([event(1004, 'info', 'New service')]);
   view.rerender(<LogsPage />);
   await act(async () => {});
-  await act(async () => {
+  await act(() => {
     resolve(Array.from({ length: 500 }, (_, i) => event(i + 4, 'info', `old-${i + 4}`)));
+    return Promise.resolve();
   });
   expect(runtimeApi.runtimeLogs).toHaveBeenCalledTimes(3);
   expect(screen.getByText('New service')).toBeInTheDocument();
@@ -756,8 +763,9 @@ it('freezes live job changes while paused and refreshes them on resuming', async
   render(<LogsPage />);
   await screen.findByText('PLE failed');
   fireEvent.click(screen.getByRole('button', { name: 'Pause updates' }));
-  await act(async () => {
+  await act(() => {
     useJobStore.getState().setJobs([{ ...job('new-job'), kind: 'model.unload' }]);
+    return Promise.resolve();
   });
   fireEvent.click(screen.getByRole('tab', { name: /Jobs/ }));
   expect(screen.getByText('Load model')).toBeInTheDocument();
@@ -767,9 +775,9 @@ it('freezes live job changes while paused and refreshes them on resuming', async
 });
 
 it('refreshes job history from the server on manual refresh while remaining paused', async () => {
-  state.refreshRuntime.mockImplementationOnce(async () => {
+  state.refreshRuntime.mockImplementationOnce(() => {
     useJobStore.getState().setJobs([{ ...job('new-job'), kind: 'model.unload' }]);
-    return true;
+    return Promise.resolve(true);
   });
   render(<LogsPage />);
   await screen.findByText('PLE failed');
@@ -820,8 +828,9 @@ it('coalesces repeated manual refresh clicks while server job history is pending
   fireEvent.click(button);
   expect(state.refreshRuntime).toHaveBeenCalledTimes(1);
   expect(button).toBeDisabled();
-  await act(async () => {
+  await act(() => {
     resolve(true);
+    return Promise.resolve();
   });
   await waitFor(() => {
     expect(button).toBeEnabled();

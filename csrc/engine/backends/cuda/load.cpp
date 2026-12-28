@@ -31,7 +31,7 @@
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 
 #include <algorithm>
 #include <cmath>
@@ -165,7 +165,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 if (kv_policy.qsa_directory.empty() && !kv_policy.directory.empty())
                     kv_policy.qsa_directory = (std::filesystem::path(kv_policy.directory) / "qsa-kv").string();
                 const auto backbone = models::graph(*source).backbone;
-                const auto model_config = nlohmann::json::parse(definition);
+                const auto model_config = tyloi::Metadata::parse(definition);
                 const auto& text_config =
                     model_config.contains("text_config") ? model_config.at("text_config") : model_config;
                 const auto width = text_config.value("head_dim", 0);

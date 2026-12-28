@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
-import type { RuntimeLogEntry } from '@shared/types/api';
-import { jobsApi } from '../../shared/api/resources/jobs';
-import { errorMessage } from '@shared/formatters';
+import type { RuntimeLogEntry } from '@contracts/api';
+import { jobsApi } from '../../api/resources/jobs';
+import { errorMessage } from '@contracts/format/numbers';
 import { toast } from '../../stores/toastStore';
 
 export function useJobEventLog(selectedJobId: string | null) {
   const [jobLogs, setJobLogs] = useState<RuntimeLogEntry[]>([]);
-  useEffect(() => {
+  const [source, setSource] = useState(selectedJobId);
+  if (source !== selectedJobId) {
+    setSource(selectedJobId);
     setJobLogs([]);
+  }
+  useEffect(() => {
     if (!selectedJobId) return;
     const controller = new AbortController();
     void jobsApi

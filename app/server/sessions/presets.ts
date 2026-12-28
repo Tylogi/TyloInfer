@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { Database } from '../../shared/inference/db/database.ts';
-import { ServerError } from '../../shared/inference/errors.ts';
-import type { Preset } from './types.ts';
+import type { Database } from '../../inference/db/database.ts';
+import { ServerError } from '../../inference/errors.ts';
+import type { Preset } from '../../contracts/api/sessions.ts';
 import { json, object, text } from './validation.ts';
 
 type PresetInput = Pick<Preset, 'name'> &
@@ -24,7 +24,7 @@ export class Presets {
   }
 
   create(input: PresetInput): Preset {
-    const value = this.value(input);
+    const value = json(this.value(input));
     const id = randomUUID();
     const now = new Date().toISOString();
     this.database.connection
@@ -52,7 +52,7 @@ export class Presets {
     this.get(id);
     this.database.connection
       .prepare('UPDATE presets SET value=?,updated_at=? WHERE id=?')
-      .run(this.value(input), new Date().toISOString(), id);
+      .run(json(this.value(input)), new Date().toISOString(), id);
     return this.get(id);
   }
 
@@ -61,7 +61,7 @@ export class Presets {
     this.database.connection.prepare('DELETE FROM presets WHERE id=?').run(id);
   }
 
-  private value(input: PresetInput) {
+  private value(input: unknown) {
     object(input, 'Preset');
     text(input.name, 'Preset name', 256);
     if (input.model !== undefined) text(input.model, 'Preset model', 512);
@@ -71,18 +71,18 @@ export class Presets {
     object(options, 'Preset options');
     const metadata = input.metadata ?? {};
     object(metadata, 'Preset metadata');
-    return json({
+    return {
       name: input.name,
       model: input.model,
       systemPrompt: input.systemPrompt,
       options,
       metadata,
-    });
+    };
   }
 
   private resource(row: PresetRow): Preset {
     return {
-      ...JSON.parse(row.value),
+      ...this.value(JSON.parse(row.value)),
       id: row.id,
       createdAt: row.created_at,
       updatedAt: row.updated_at,

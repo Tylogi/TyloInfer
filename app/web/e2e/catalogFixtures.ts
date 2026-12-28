@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
-import { analysisArtifacts, analysisFixture } from '../../shared/tests/fixtures/checkpointAnalysis';
+import { analysisArtifacts, analysisFixture } from '../../ui/tests/fixtures/checkpointAnalysis';
 import { localModel } from './mockServer';
-import type { DownloadSnapshot } from '../../shared/inference/models/downloads/types';
+import type { DownloadSnapshot } from '@contracts/api/downloads';
 
 export function analysisModels() {
   return analysisArtifacts.map((a) => ({

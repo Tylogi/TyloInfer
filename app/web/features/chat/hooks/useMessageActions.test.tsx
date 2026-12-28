@@ -1,9 +1,9 @@
-import { itemAt } from '../../../../shared/tests/itemAt.ts';
+import { itemAt } from '../../../../contracts/tests/itemAt.ts';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { sessionsApi } from '../../../shared/api/resources/sessions';
-import type { Message, Session } from '@shared/types/api';
+import { sessionsApi } from '../../../api/resources/sessions';
+import type { Message, ResponseResource, Session } from '@contracts/api';
 import { useMessageActions } from './useMessageActions';
 import type { useConversationSessions } from './useConversationSessions';
 
@@ -13,6 +13,14 @@ const message = {
   role: 'user',
   parts: [{ type: 'text', text: 'original' }],
 } as Message;
+const response = (id: string): ResponseResource => ({
+  id,
+  request_id: `request-${id}`,
+  session_id: session.id,
+  status: 'completed',
+  output: [],
+  created_at: '2026-01-01T00:00:00.000Z',
+});
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -26,11 +34,16 @@ it('编辑保留媒体和文档，截断后续历史并使用回退版本继续�
   vi.spyOn(sessionsApi, 'rewindSession').mockResolvedValue(rewound);
   const generate = vi.fn().mockResolvedValue(undefined);
   const setMessages = vi.fn();
-  const setSessions = vi.fn();
-  const setResponses = vi.fn();
+  const setSessions = vi.fn<(update: (sessions: Session[]) => Session[]) => void>();
+  const setResponses =
+    vi.fn<
+      (
+        update: (responses: Record<string, ResponseResource>) => Record<string, ResponseResource>,
+      ) => void
+    >();
   const conversation = {
     active: session,
-    activeIdRef: { current: session.id },
+    isActiveSession: (id: string) => id === session.id,
     messages: [previous, edited, later],
     setMessages,
     setSessions,
@@ -44,6 +57,8 @@ it('编辑保留媒体和文档，截断后续历史并使用回退版本继续�
     expect(await result.current.saveEdit(edited, '  revised  ', vi.fn())).toBe(true);
   });
   const parts = [{ type: 'text', text: 'revised' }, media, document];
+  const previousResponse = response('response-previous');
+  const laterResponse = response('response-later');
   expect(sessionsApi.rewindSession).toHaveBeenCalledExactlyOnceWith(
     session.id,
     session.revision,
@@ -52,9 +67,9 @@ it('编辑保留媒体和文档，截断后续历史并使用回退版本继续�
   );
   expect(setMessages).toHaveBeenCalledExactlyOnceWith([previous, { ...edited, parts }]);
   expect(itemAt(setSessions.mock.calls, 0)[0]([session])).toEqual([rewound]);
-  expect(itemAt(setResponses.mock.calls, 0)[0]({ previous: 'keep', later: 'drop' })).toEqual({
-    previous: 'keep',
-  });
+  expect(
+    itemAt(setResponses.mock.calls, 0)[0]({ previous: previousResponse, later: laterResponse }),
+  ).toEqual({ previous: previousResponse });
   expect(generate).toHaveBeenCalledExactlyOnceWith(rewound, parts, false);
 });
 
@@ -71,7 +86,7 @@ it('重新生成回退到目标回答前的用户消息，保留附件并使用�
   const generate = vi.fn().mockResolvedValue(undefined);
   const conversation = {
     active: session,
-    activeIdRef: { current: session.id },
+    isActiveSession: (id: string) => id === session.id,
     messages: [user, assistant, laterUser],
     setMessages,
     setSessions: vi.fn(),
@@ -105,7 +120,7 @@ it('重新生成回退失败时不修改历史也不发起生成', async () => {
   const generate = vi.fn();
   const conversation = {
     active: session,
-    activeIdRef: { current: session.id },
+    isActiveSession: (id: string) => id === session.id,
     messages: [message, assistant],
     setMessages,
     setSessions: vi.fn(),
@@ -138,7 +153,7 @@ it('回退成功时立即结束编辑，不等待生成流完成', async () => {
   );
   const conversation = {
     active: session,
-    activeIdRef: { current: session.id },
+    isActiveSession: (id: string) => id === session.id,
     messages: [message],
     setMessages: vi.fn(),
     setSessions: vi.fn(),
@@ -174,7 +189,7 @@ it('回退失败时不清除编辑草稿', async () => {
   const setError = vi.fn();
   const conversation = {
     active: session,
-    activeIdRef: { current: session.id },
+    isActiveSession: (id: string) => id === session.id,
     messages: [message],
     setMessages: vi.fn(),
     setSessions: vi.fn(),

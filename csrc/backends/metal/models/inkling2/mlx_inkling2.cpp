@@ -6,7 +6,7 @@
 #include "mlx_detached_copy.h"
 #include "mlx_staged_attention.h"
 #include "mlx_tensor.h"
-#include "nlohmann/json.hpp"
+#include "engine/weights/source/metadata.h"
 #include "tyloinfer/gguf_model_source.h"
 #include "tyloinfer/loop_layer_plan.h"
 
@@ -19,7 +19,7 @@
 namespace tyloi::metal {
 namespace {
 using namespace mlx::core;
-using json = nlohmann::json;
+using json = tyloi::Metadata;
 
 array time_slice(const array& input, int begin, int end) {
     Shape from(input.ndim(), 0);
@@ -384,7 +384,7 @@ Geometry geometry(const GgufModelSource& source, int context) {
         const auto& values = meta.at(std::string("inkling2_loop.") + field);
         const auto count = values.is_array() ? values.at(0).get<int>() : values.get<int>();
         if (values.is_array() &&
-            std::any_of(values.begin(), values.end(), [&](const json& n) { return n.get<int>() != count; }))
+            std::any_of(values.elements().begin(), values.elements().end(), [&](const json& n) { return n.get<int>() != count; }))
             throw std::runtime_error("Inkling GGUF requires uniform head counts");
         return count;
     };
@@ -420,7 +420,7 @@ Geometry geometry(const GgufModelSource& source, int context) {
         g.relative <= 0 || g.extent <= 0 || g.window <= 0 || g.block <= 0 || g.loop_start <= 0 ||
         g.loop_start % g.block || g.loop_end % g.block || g.routes <= 0 || g.routes > g.experts || g.situ <= 0 ||
         g.situ_linear <= 0 || g.log_floor <= 0 || g.sliding.size() != std::size_t(layers) ||
-        config.at("num_hidden_layers") != g.loop.execution_layers()) {
+        config.at("num_hidden_layers").get<int>() != g.loop.execution_layers()) {
         throw std::runtime_error("invalid Inkling loop geometry");
     }
     return g;

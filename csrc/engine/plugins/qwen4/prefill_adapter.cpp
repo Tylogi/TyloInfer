@@ -8,7 +8,7 @@
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include <cublas_v2.h>
 #include <algorithm>
 

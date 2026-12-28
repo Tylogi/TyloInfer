@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { RuntimeStatus, ServingStatistics } from '@shared/types/contracts/runtime';
+import type { RuntimeStatus, ServingStatistics } from '@contracts/api/runtime';
 import { OverviewPage } from './OverviewPage';
-import { setApiBaseUrl } from '../../shared/api/client';
+import { setApiBaseUrl } from '../../api/client';
 
 const state = vi.hoisted(() => ({
   runtime: null as RuntimeStatus | null,
@@ -22,11 +22,11 @@ vi.mock('../settings/SettingsProvider', () => ({
     updateSettings: vi.fn(),
   }),
 }));
-vi.mock('../../shared/api/resources/runtime', () => ({
+vi.mock('../../api/resources/runtime', () => ({
   runtimeApi: { runtimeListener: state.listener },
 }));
 vi.mock('./RuntimeHero', () => ({ RuntimeHero: () => null }));
-vi.mock('@shared/features/runtime/MemoryHierarchy', () => ({ MemoryHierarchy: () => null }));
+vi.mock('@ui/features/runtime/MemoryHierarchy', () => ({ MemoryHierarchy: () => null }));
 vi.mock('./useServingStatistics', () => ({
   useServingStatistics: (scope: string) => {
     state.scope = scope;
@@ -46,8 +46,9 @@ afterEach(() => {
 
 it('shows the complete Jev URL on the current service port with explicit request instructions', async () => {
   setApiBaseUrl('https://example.com:9443/inference/v1/');
-  await act(async () => {
+  await act(() => {
     render(<OverviewPage />);
+    return Promise.resolve();
   });
   const copy = screen.getByRole('button', { name: 'Copy Jev endpoint' });
   expect(copy).toBeEnabled();
@@ -60,8 +61,9 @@ it('shows the complete Jev URL on the current service port with explicit request
 });
 
 it('places the combined appearance control beside Refresh in the overview header', async () => {
-  await act(async () => {
+  await act(() => {
     render(<OverviewPage />);
+    return Promise.resolve();
   });
   const controls = screen.getByRole('group', { name: 'Appearance and language' });
   expect(controls.closest('.screen-header-trailing')).toContainElement(
@@ -76,8 +78,9 @@ it('uses placeholders without statistics, not unsupported or old request speed',
     last_request: { decode_tps: 987.6 },
     prefix_cache_supported: 0,
   };
-  await act(async () => {
+  await act(() => {
     render(<OverviewPage />);
+    return Promise.resolve();
   });
   expect(screen.getByText('Prefix reuse').closest('.metric-tile')).toHaveTextContent('--');
   expect(screen.queryByText('987.6')).not.toBeInTheDocument();
@@ -107,8 +110,9 @@ it('switches session and all-time and displays weighted completed statistics', a
     },
   };
   let view!: ReturnType<typeof render>;
-  await act(async () => {
+  await act(() => {
     view = render(<OverviewPage />);
+    return Promise.resolve();
   });
   expect(screen.getByText('Prefill').closest('.throughput-prefill')).toHaveTextContent('1,234');
   expect(screen.getByText('Prefix reuse').closest('.metric-tile')).toHaveTextContent('25%');
@@ -199,8 +203,9 @@ it('shows each current request separately from aggregate speed', async () => {
       },
     ],
   };
-  await act(async () => {
+  await act(() => {
     render(<OverviewPage />);
+    return Promise.resolve();
   });
   expect(screen.getByText('Generating').closest('.serving-request')).toHaveTextContent(
     '68.2 tok/s',

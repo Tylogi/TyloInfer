@@ -2,7 +2,7 @@
 #include "projection.h"
 #include "prefill_fusion.h"
 #include "engine/backends/cuda/ops/projection/prefill.h"
-#include "components/error.h"
+#include "engine/error.h"
 #include "../../kernels/projection/gguf/linear.h"
 #include "../../kernels/projection/gguf/residual/residual.h"
 #include "../../kernels/projection/gguf/residual/residual_prepare.h"

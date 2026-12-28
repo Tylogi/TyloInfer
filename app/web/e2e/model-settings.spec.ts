@@ -1,4 +1,4 @@
-import { itemAt } from '../../shared/tests/itemAt.ts';
+import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { expect, test } from '@playwright/test';
 import { mockStudioServer, localModel, hardware } from './mockServer';
 import { openModelSettings } from './modelSettings';

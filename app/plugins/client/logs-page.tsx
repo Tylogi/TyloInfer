@@ -1,23 +1,15 @@
-import type { RpcPayload } from './types';
+import type { Operation } from '../../contracts/rpc/outcomes.ts';
 import type { PageProps } from './client';
-import type { Operation } from '../host/operations';
-import { useEffect, useState } from 'react';
-import { Icon, TMPanel } from '@shared/ui/display';
-import { LogDetailsView, RequestMetricsView } from '@shared/features/runtime/LogDetailsView';
-import { formatNumber } from '@shared/formatters';
+import type { LogRecord } from './use-log-history.tsx';
+import { useState } from 'react';
+import { Icon, TMPanel } from '@ui/primitives/display';
+import { LogDetailsView, RequestMetricsView } from '@ui/features/runtime/LogDetailsView';
+import { formatNumber } from '@contracts/format/numbers';
 import { CoreError } from './page-kit.tsx';
-import { ConfirmationDialog } from './shared-primitives.tsx';
+import { ConfirmationDialog } from './ConfirmationDialog.tsx';
 type LogTab = 'logs' | 'metrics' | 'jobs';
 const terminalStates = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
-export function LogsContent({
-  tr,
-  api,
-  refreshKey,
-  models,
-  logsPaused,
-  history,
-  write,
-}: PageProps) {
+export function LogsContent({ tr, api, models, logsPaused, history, write }: PageProps) {
   const [tab, setTab] = useState<LogTab>('logs');
   const [query, setQuery] = useState('');
   const [level, setLevel] = useState('');
@@ -30,19 +22,22 @@ export function LogsContent({
   const selectedJob = tab === 'jobs' ? history.jobs.find((job) => job.id === selected) : undefined;
   const writeBlocked = write.busy || write.unknown;
   const [exportError, setExportError] = useState<unknown>(null);
-  const lists: Record<LogTab, RpcPayload[]> = {
+  const lists: Record<LogTab, LogRecord[]> = {
     logs: history.logs,
     metrics: history.requests,
     jobs: history.jobs,
   };
-  useEffect(() => {
-    setExportOpen(false);
-    setArchiveTarget(null);
-  }, [tab, query, level, source, range, refreshKey]);
-  const timestamp = (item: RpcPayload) =>
-    item.request?.completed_at ?? item.updated_at ?? item.created_at ?? item.captured_at;
-  const sourceId = (item: RpcPayload) =>
-    item.instance_id || item.payload?.instance_id || item.result?.instance_id;
+  const timestamp = (item: LogRecord): string | number =>
+    item.request?.completed_at ??
+    item.updated_at ??
+    item.created_at ??
+    item.captured_at ??
+    item.time ??
+    '';
+  const sourceId = (item: LogRecord): string | undefined => {
+    const value = item.instance_id ?? item.payload?.instance_id ?? item.result?.instance_id;
+    return typeof value === 'string' ? value : undefined;
+  };
   const sourceNames = new Map(models.map((model) => [model.id, model.name]));
   for (const item of lists.metrics || [])
     if (item.instance_id && item.model) sourceNames.set(item.instance_id, item.model);
@@ -54,8 +49,10 @@ export function LogsContent({
     )
       sourceNames.set(item.instance_id, item.fields.model);
   for (const item of lists.jobs) {
-    const model = item.result?.model || item.payload?.model;
-    if (typeof model === 'string')
+    const model = [item.result?.model, item.payload?.model].find(
+      (value): value is string => typeof value === 'string',
+    );
+    if (model)
       for (const id of [item.payload?.instance_id, item.result?.instance_id])
         if (typeof id === 'string' && !sourceNames.has(id)) sourceNames.set(id, model);
   }
@@ -79,8 +76,22 @@ export function LogsContent({
     'runtime.context.configure': tr('调整模型上下文', 'Change model context'),
   };
   const jobLabel = (value: string) => jobLabels[value] || value;
-  const metric = (value: number, suffix = '') =>
+  const metric = (value: number | undefined, suffix = '') =>
     Number.isFinite(value) ? `${formatNumber(value, 2)}${suffix}` : '—';
+  const textValue = (value: unknown): string | undefined =>
+    typeof value === 'string' || typeof value === 'number' ? String(value) : undefined;
+  const filterOptions =
+    tab === 'logs'
+      ? ['debug', 'info', 'warning', 'error']
+      : tab === 'jobs'
+        ? ['active', 'succeeded', 'failed', 'cancelled', 'interrupted']
+        : [
+            ...new Set(
+              lists.metrics
+                .map((item) => item.request?.finish_reason)
+                .filter((value): value is string => typeof value === 'string'),
+            ),
+          ];
   const time = (value: string | number) => {
     if (value == null) return '—';
     const date = new Date(typeof value === 'number' ? value * 1000 : value);
@@ -95,13 +106,11 @@ export function LogsContent({
         })
       : '—';
   };
-  const cutoff = range
-    ? (logsPaused ? (history.updatedAt ?? Date.now()) : Date.now()) - Number(range) * 3600000
-    : 0;
+  const cutoff = range ? history.updatedAt - Number(range) * 3600000 : 0;
   const sources = [
     ...new Set(
       [...sourceNames.keys(), ...lists.logs.map(sourceId), ...lists.jobs.map(sourceId)].filter(
-        Boolean,
+        (value): value is string => typeof value === 'string' && value.length > 0,
       ),
     ),
   ];
@@ -117,9 +126,10 @@ export function LogsContent({
       (!source || sourceId(item) === source) &&
       (!query || JSON.stringify(item).toLowerCase().includes(query.toLowerCase())) &&
       (!cutoff ||
-        (typeof timestamp(item) === 'number'
-          ? timestamp(item) * 1000
-          : Date.parse(timestamp(item))) >= cutoff),
+        (() => {
+          const value = timestamp(item);
+          return (typeof value === 'number' ? value * 1000 : Date.parse(value)) >= cutoff;
+        })()),
   );
   const tabs: [LogTab, string][] = [
     ['logs', tr('服务事件', 'Service events')],
@@ -263,18 +273,7 @@ export function LogsContent({
               }}
             >
               <option value="">{tr('全部', 'All')}</option>
-              {(tab === 'logs'
-                ? ['debug', 'info', 'warning', 'error']
-                : tab === 'jobs'
-                  ? ['active', 'succeeded', 'failed', 'cancelled', 'interrupted']
-                  : [
-                      ...new Set(
-                        (lists.metrics || [])
-                          .map((item) => item.request.finish_reason)
-                          .filter(Boolean),
-                      ),
-                    ]
-              ).map((value) => (
+              {filterOptions.map((value) => (
                 <option key={value} value={value}>
                   {tab === 'jobs' ? statusLabel(value) : value}
                 </option>
@@ -376,6 +375,8 @@ export function LogsContent({
           ) : (
             filtered.map((item, index) => {
               const id = String(item.key || item.id || item.sequence || index);
+              const request = item.request;
+              const itemSource = sourceId(item);
               return (
                 <div
                   key={id}
@@ -394,7 +395,7 @@ export function LogsContent({
                       <span className={`log-level ${item.level}`}>{item.level?.toUpperCase()}</span>
                     ) : tab === 'jobs' ? (
                       <span className={`log-job-state ${item.status}`}>
-                        {statusLabel(item.status)}
+                        {statusLabel(item.status ?? '')}
                       </span>
                     ) : null}
                     <span className="log-record-copy">
@@ -405,24 +406,23 @@ export function LogsContent({
                           tr('请求采样', 'Request sample')}
                       </strong>
                       <small>
-                        {sourceNames.get(sourceId(item)) ||
-                          item.request?.id ||
-                          item.payload?.model ||
-                          item.payload?.repo_id ||
-                          item.fields?.source ||
+                        {(itemSource ? sourceNames.get(itemSource) : undefined) ||
+                          textValue(request?.id) ||
+                          textValue(item.payload?.model) ||
+                          textValue(item.payload?.repo_id) ||
+                          textValue(item.fields?.source) ||
                           tr('服务', 'Service')}
                       </small>
                     </span>
-                    {item.request && (
+                    {request && (
                       <span className="log-request-metric">
-                        <b>{metric(item.request.decode_tps, ' tok/s')}</b>
+                        <b>{metric(request.decode_tps, ' tok/s')}</b>
                         <small>
-                          {metric(item.request.prompt_tokens)} →{' '}
-                          {metric(item.request.completion_tokens)}
+                          {metric(request.prompt_tokens)} → {metric(request.completion_tokens)}
                         </small>
                       </span>
                     )}
-                    {Number.isFinite(item.progress) && (
+                    {typeof item.progress === 'number' && Number.isFinite(item.progress) && (
                       <span className="log-job-progress">
                         <progress max={1} value={Math.max(0, Math.min(1, item.progress))} />
                         {formatNumber(item.progress * 100, 2)}%
@@ -438,6 +438,7 @@ export function LogsContent({
                         )}
                         {terminalStates.has(selectedJob.status) && (
                           <button
+                            type="button"
                             className="danger"
                             disabled={writeBlocked}
                             onClick={() => {

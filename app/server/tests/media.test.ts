@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import assert from 'node:assert/strict';
 import { text } from 'node:stream/consumers';
 import { mkdirSync, unlinkSync } from 'node:fs';
@@ -6,13 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { zipSync, strToU8 } from 'fflate';
-import { Database } from '../../shared/inference/db/database.ts';
-import {
-  validateMediaCapabilities,
-  visionInputs,
-} from '../../shared/inference/media/capabilities.ts';
-import { Media } from '../../shared/inference/media/media.ts';
-import { validateMediaInput } from '../../shared/inference/media/validation.ts';
+import { Database } from '../../inference/db/database.ts';
+import { validateMediaCapabilities, visionInputs } from '../../contracts/rules/capabilities.ts';
+import { Media } from '../../inference/media/media.ts';
+import { validateMediaInput } from '../../inference/media/validation.ts';
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tyloinfer-media-'));
@@ -25,7 +23,7 @@ async function fixture(t: TestContext) {
   return { directory, database, media };
 }
 
-test('media availability follows loaded components even when the model family supports more', () => {
+void test('media availability follows loaded components even when the model family supports more', () => {
   const health = {
     model_type: 'qwen4_text',
     model_capabilities: {
@@ -53,7 +51,7 @@ test('media availability follows loaded components even when the model family su
   });
 });
 
-test('media validation counts mixed inputs and applies interleaved capability', () => {
+void test('media validation counts mixed inputs and applies interleaved capability', () => {
   const messages = [
     {
       role: 'user' as const,
@@ -90,12 +88,12 @@ test('media validation counts mixed inputs and applies interleaved capability', 
   });
 });
 
-test('history limits count repeated references and inline bytes together', () => {
+void test('history limits count repeated references and inline bytes together', () => {
   const video = { type: 'video', mediaId: 'clip' };
   const storage = {
     get: () => ({ mimeType: 'video/mp4', size: 256 << 20 }),
-    read: async () => assert.fail('validation read a file'),
-    extractDocument: async () => assert.fail('validation extracted a document'),
+    read: () => assert.fail('validation read a file'),
+    extractDocument: () => assert.fail('validation extracted a document'),
   };
   const inline = { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YQ==' } };
   assert.equal(validateMediaInput([{ role: 'user', content: [video, video] }], storage).videos, 2);
@@ -108,7 +106,7 @@ test('history limits count repeated references and inline bytes together', () =>
   });
 });
 
-test('failed temporary cleanup leaves the original error and cleans later files', async (t) => {
+void test('failed temporary cleanup leaves the original error and cleans later files', async (t) => {
   const { media } = await fixture(t);
   const warn = t.mock.method(console, 'warn', () => {});
   const failure = new Error('failed commit');
@@ -137,7 +135,7 @@ test('failed temporary cleanup leaves the original error and cleans later files'
   assert.equal((await readdir(media.directory)).length, 1);
 });
 
-test('rollback continues when a published file cannot be removed', async (t) => {
+void test('rollback continues when a published file cannot be removed', async (t) => {
   const { media, database } = await fixture(t);
   const warn = t.mock.method(console, 'warn', () => {});
   const failure = new Error('commit failed');
@@ -165,13 +163,10 @@ test('rollback continues when a published file cannot be removed', async (t) => 
   assert.equal((await readdir(media.directory)).length, 1);
 });
 
-test('uploads are content addressed, streamed, and bounded', async (t) => {
+void test('uploads are content addressed, streamed, and bounded', async (t) => {
   const { media } = await fixture(t);
-  async function* input() {
-    yield Buffer.from('hello ');
-    yield Buffer.from('world');
-  }
-  const record = await media.put(input(), { name: '../note.txt', mimeType: 'text/plain' });
+  const input = Readable.from([Buffer.from('hello '), Buffer.from('world')]);
+  const record = await media.put(input, { name: '../note.txt', mimeType: 'text/plain' });
   assert.equal(record.name, 'note.txt');
   assert.equal(record.size, 11);
   assert.equal(record.id, 'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9');
@@ -181,18 +176,15 @@ test('uploads are content addressed, streamed, and bounded', async (t) => {
     (await media.put(Buffer.from('hello world'), { name: 'same.txt', mimeType: 'text/plain' })).id,
     record.id,
   );
-  async function* tooLarge() {
-    const chunk = Buffer.alloc(8 * 1024 * 1024);
-    for (let i = 0; i < 65; i++) yield chunk;
-  }
+  const tooLarge = Readable.from(Array<Buffer>(65).fill(Buffer.alloc(8 * 1024 * 1024)));
   await assert.rejects(
-    media.put(tooLarge(), { name: 'large.bin', mimeType: 'application/octet-stream' }),
+    media.put(tooLarge, { name: 'large.bin', mimeType: 'application/octet-stream' }),
     { code: 'media_too_large' },
   );
   assert.deepEqual(await readdir(media.directory), [record.id]);
 });
 
-test('failed media registration removes the new file and keeps earlier attachments usable', async (t) => {
+void test('failed media registration removes the new file and keeps earlier attachments usable', async (t) => {
   const { database, media } = await fixture(t);
   const details = { name: 'sample.txt', mimeType: 'text/plain' };
   const old = await media.put(Buffer.from('saved'), details);
@@ -216,7 +208,7 @@ test('failed media registration removes the new file and keeps earlier attachmen
   assert.equal((await readdir(media.directory)).length, 2);
 });
 
-test('media rejects paths, symlinks, and changed contents', async (t) => {
+void test('media rejects paths, symlinks, and changed contents', async (t) => {
   const { directory, media } = await fixture(t);
   assert.throws(() => media.get('../server.sqlite'), { code: 'invalid_media_id' });
   const record = await media.put(Buffer.from('safe'), { name: 'safe.txt', mimeType: 'text/plain' });
@@ -239,7 +231,7 @@ test('media rejects paths, symlinks, and changed contents', async (t) => {
   });
 });
 
-test('extracts UTF-8, UTF-16, and DOCX text with safe XML handling', async (t) => {
+void test('extracts UTF-8, UTF-16, and DOCX text with safe XML handling', async (t) => {
   const { media } = await fixture(t);
   const plain = await media.put(Buffer.from(' hello\0 world '), {
     name: 'test.md',
@@ -293,7 +285,7 @@ function simplePdf(): Buffer {
   return Buffer.from(result);
 }
 
-test('extracts PDF text and rejects invalid PDF documents', async (t) => {
+void test('extracts PDF text and rejects invalid PDF documents', async (t) => {
   const { media } = await fixture(t);
   const file = await media.put(simplePdf(), { name: 'sample.pdf', mimeType: 'application/pdf' });
   const document = await media.extractDocument(file.id);

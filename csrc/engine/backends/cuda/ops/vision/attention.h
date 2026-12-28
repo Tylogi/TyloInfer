@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend.h"
+#include "engine/tensor/indexing.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
 
 #include <cmath>
