@@ -1,6 +1,6 @@
 # TypeScript Server architecture
 
-The TypeScript Server uses the database and model code in `shared/inference` and calls the [C++ Host](native-host.md) over local sockets. [Server entry](../../app/server/main.ts) · [Native transport](runtime.md#transport-and-request-lifecycle) · [Startup guide](../guide/server.md)
+The TypeScript Server uses the database and model code in `shared/inference` and calls the [C++ Host](../../csrc/host/README.md) over local sockets. [Server entry](../../../../app/server/main.ts) · [Native transport](../../csrc/engine/runtime.md#transport-and-request-lifecycle) · [Startup guide](../../../guide/server.md)
 
 ## 1. Design decisions
 
@@ -61,7 +61,7 @@ flowchart LR
 | `db/` | SQLite connection, transactions, catalog exclusive lock | Generic task executor |
 
 `Models` internally handles cross-model budgets and remote selection. No separate Router, Resources, or generic operation
-center is added for now. `Model` decides when to load and unload models; the [Native Host](native-host.md) manages local
+center is added for now. `Model` decides when to load and unload models; the [Native Host](../../csrc/host/README.md) manages local
 child processes and resource reservations. The TS-layer `Engine` handles message dispatch and cancellation acknowledgement.
 `ModelCache` hides cache file formats. `LoadPlanner` computes load estimates.
 
@@ -115,8 +115,8 @@ are read from the designated environment variable.
 After a remote failure, local fallback may be chosen only when no increment has been sent to the client yet. Body, thinking, and
 tool calls all count as increments. When a remote model has no local files, local deletion or load operations are rejected explicitly.
 
-[Model.generate](../../app/shared/inference/models/model.ts) checks media references and the loaded model's capabilities.
-The model selects a [media processor](../../csrc/engine/requests/media/prepare.h) through
+[Model.generate](../../../../app/shared/inference/models/model.ts) checks media references and the loaded model's capabilities.
+The model selects a [media processor](../../../../csrc/engine/requests/media/prepare.h) through
 `model_capabilities.media_processor`. Node passes that selection to the native Host for both frame
 planning and tensor preparation. The processor defines sampling, resize geometry, placeholders and
 supported inputs. Node runs FFmpeg and removes temporary files after completion, cancellation or failure.
@@ -211,7 +211,7 @@ directly. When loading files fails, voice requests return an error.
 
 ## 8. Runtime and delivery
 
-The TS Server uses the Node.js versions listed in [app/package.json](../../app/package.json). SQLite uses `node:sqlite`. The runtime keeps only the necessary WebSocket,
+The TS Server uses the Node.js versions listed in [app/package.json](../../../../app/package.json). SQLite uses `node:sqlite`. The runtime keeps only the necessary WebSocket,
 PDF, and DOCX dependencies.
 
 The desktop process starts Node. The package includes Node, compiled TS, dependencies, and the native host. The desktop

@@ -1,6 +1,6 @@
 # Native runtime transport
 
-The TypeScript Server and Agent connect to [Native Host](../architecture/native-host.md) over private local sockets. The host starts one worker per model instance. The worker protocol below also supports standalone runtimes.
+The TypeScript Server and Agent connect to [Native Host](../architecture/csrc/host/README.md) over private local sockets. The host starts one worker per model instance. The worker protocol below also supports standalone runtimes.
 
 The transport only speaks the private protocol; scheduling owns request
 lifecycle and dispatches work to the backend inference engine.

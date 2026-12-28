@@ -1,6 +1,6 @@
 # Agent integration
 
-The TyloInfer Agent product runs the complete official DSH Host with external TyloInfer Host and Client plugins. See the [setup guide](../guide/agent.md) for the DSH CLI and plugin commands. DSH owns sessions, tasks, settings, providers, permissions and credentials. The plugin uses the [Native Host](../architecture/native-host.md) for inference and connects over a private local socket. Existing user data is not automatically converted into native DSH sessions.
+The TyloInfer Agent product runs the complete official DSH Host with external TyloInfer Host and Client plugins. See the [setup guide](../guide/agent.md) for the DSH CLI and plugin commands. DSH owns sessions, tasks, settings, providers, permissions and credentials. The plugin uses the [Native Host](../architecture/csrc/host/README.md) for inference and connects over a private local socket. Existing user data is not automatically converted into native DSH sessions.
 
 The former `/api/v1/agent` routes have been retired. Existing profiles and credentials are left in place.
 

@@ -2,7 +2,7 @@
 
 **Local process communication design and acceptance plan.** The `tyloi-host` and `tyloi-engine` shipped with the desktop application are used together.
 The Metal and CUDA command-line entry points have moved to `tyloi-host`. The `tyloi-engine` in the same directory is an internal worker process.
-HIP uses the separate legacy backend. Custom executables can still connect through the [stdio interface](runtime.md#transport-and-request-lifecycle).
+HIP uses the separate legacy backend. Custom executables can still connect through the [stdio interface](../engine/runtime.md#transport-and-request-lifecycle).
 
 ## Build and usage
 
@@ -16,7 +16,7 @@ build/metal/tyloi-host --model /path/to/model --inspect-model-json
 node app/server/main.ts --runtime "$PWD/build/metal/tyloi-host" --models /path/to/models
 ```
 
-The desktop application locates the Host automatically. Only [NativeHost](../../app/shared/inference/native-host.ts) uses the internal
+The desktop application locates the Host automatically. Only [NativeHost](../../../../app/shared/inference/native-host.ts) uses the internal
 `--serve` mode. Running one-shot commands standalone does not connect to an already open Studio or Agent.
 
 When a user opens Studio, they should see machine configuration, available memory, and model information even with no model loaded.
@@ -27,7 +27,7 @@ Hardware inspection remains available after the last model is unloaded.
 
 Each local TypeScript `InferenceService` starts one lightweight `tyloi-host`. The Host stays resident with the InferenceService and
 starts and reclaims `tyloi-engine` child processes on demand. This Host is a native process, separate from the
-[DSH Host](agent.md) that runs the Agent plugin. Remote models continue to use the existing remote interfaces.
+[DSH Host](../../app/plugins/README.md) that runs the Agent plugin. Remote models continue to use the existing remote interfaces.
 
 ```mermaid
 flowchart TD
@@ -78,8 +78,8 @@ execution group can run in the same process.
    then shuts down the Engine. After confirming the child process has exited, it releases the reservation and invalidates the old
    instance. The Host continues to accept inspection and load requests.
 
-[Models](../../app/shared/inference/models/models.ts) owns policy and estimation. The budget for a managed instance is
-verified collectively by the [Host](../../csrc/host/host.cpp) before starting the Engine, and TypeScript reads the `reservations`
+[Models](../../../../app/shared/inference/models/models.ts) owns policy and estimation. The budget for a managed instance is
+verified collectively by the [Host](../../../../csrc/host/host.cpp) before starting the Engine, and TypeScript reads the `reservations`
 snapshot pushed by the Host. When a load plan exists, the Host also verifies the estimate per device and subtracts the memory
 needed by other instances that are loading. For multiple cards, the estimate is divided evenly across the selected cards.
 CUDA queries free device memory through NVML and returns `null` when it cannot be obtained. Without an estimate or a free amount,
@@ -96,7 +96,7 @@ so that late progress, cancellation, or exit notices from the old process cannot
 The existing UTF-8 NDJSON is kept, one JSON object per line. Readers accumulate bytes until a newline before parsing;
 a single read may contain only half a line or multiple lines. Each channel has a single write queue, and the next frame is
 written only after one frame is fully written. Logs go to stderr only. TypeScript continues to use the
-[Engine request dispatch table](../../app/shared/inference/engine.ts).
+[Engine request dispatch table](../../../../app/shared/inference/engine.ts).
 
 | Field | Convention |
 | --- | --- |
@@ -155,8 +155,8 @@ arbitrary environment variables, or unauthorized local file paths.
 - **Limit backlog**. Limit queued bytes and event count per request and per connection at the same time. When the limit is
   reached, pause output production for that request;
   if it cannot continue, terminate only that request and report `runtime_backpressure`. Tokens must not be silently dropped or buffered without limit.
-  Large media continues to use [controlled binary temporary files](../../csrc/components/protocol/multimodal.cpp), cleaned up by the creator after the consumer finishes or exits.
-- **Cancellation does not block reads**. [Managed mode](../../csrc/transport/src/stdio.cpp) registers the cancellation intent first,
+  Large media continues to use [controlled binary temporary files](../../../../csrc/components/protocol/multimodal.cpp), cleaned up by the creator after the consumer finishes or exits.
+- **Cancellation does not block reads**. [Managed mode](../../../../csrc/transport/src/stdio.cpp) registers the cancellation intent first,
   lets the submitting task check before and after enqueueing, and asynchronously notifies the scheduler if already enqueued. The control
   read thread does not wait for the GPU, thread exit, or child process startup.
 - **Handle cross-channel reordering**. Each hop registers the ID before writing out a generation request. The receiver registers
@@ -191,7 +191,7 @@ still follows the rule of releasing resources after receiving the original reque
 
 ## 4. Freshness of status queries
 
-The Engine continues to use the [Scheduler snapshot](../../csrc/engine/scheduler/scheduler.cpp).
+The Engine continues to use the [Scheduler snapshot](../../../../csrc/engine/scheduler/scheduler.cpp).
 The Host receives the latest snapshot of each instance in the background, and samples machine memory separately. Queries only read
 the cache; they do not trigger GPU synchronization or wait for child processes one by one. Multiple queries can share the same result.
 
@@ -229,7 +229,7 @@ follow-up independent work; the current desktop package still needs the model ad
 | Phase | Changes | Completion criteria |
 | --- | --- | --- |
 | 1. Local dual channels | TypeScript and the Host establish separate control and inference connections, reusing NDJSON and request IDs. | Both connections complete the handshake, and disconnecting either connection cleans up the session. |
-| 2. Resident inspection | The Host reuses the metadata reading logic of the [existing inspection commands](../../csrc/commands/runtime.cpp) and samples hardware. | With zero Engines, both Studio and Agent can inspect the local machine and models. |
+| 2. Resident inspection | The Host reuses the metadata reading logic of the [existing inspection commands](../../../../csrc/commands/runtime.cpp) and samples hardware. | With zero Engines, both Studio and Agent can inspect the local machine and models. |
 | 3. Process management | The Host takes over Engine startup, budget, and reclamation; child processes use dual channels. | Progress, identity verification, unload, and fault isolation are verifiable; the Host CLI can run directly. |
 | 4. Concurrency and failure | Wire in snapshots, queue limits, non-blocking cancellation, and resource release notices. | Pass the concurrency and failure tests in the table below and record query latency across platforms. |
 | 5. Native model preparation | The Host inspects models, decodes caches, and prepares media in the background. Model loading and template rendering are performed by the Engine. | Test Host, Studio, and Agent with the external interpreter disabled. |

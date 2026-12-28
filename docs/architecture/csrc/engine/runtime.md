@@ -5,8 +5,8 @@
 ## Transport and request lifecycle
 
 The TypeScript Server owns the public API. Studio and Agent use the
-[resident native host](native-host.md) on Metal and CUDA. The Host CLI also
-supports standalone stdio and HTTP for tools and diagnostics. [Shared engine transport](../../app/shared/inference/engine.ts)
+[resident native host](../host/README.md) on Metal and CUDA. The Host CLI also
+supports standalone stdio and HTTP for tools and diagnostics. [Shared engine transport](../../../../app/shared/inference/engine.ts)
 
 ```text
 TypeScript Runtime -> dual IPC -> C++ Host -> dual IPC -> Engine transport -> Scheduler
@@ -245,7 +245,7 @@ Native MTP uses predictor weights compatible with the target graph. DFlash2
 uses a separate draft checkpoint. In Studio, select a registered DFlash2 draft
 in the target model's configuration. The TypeScript Server passes the selected
 checkpoint to the native engine. Changing the draft for a loaded model
-requires a reload, which clears active KV state. [Model loading](../../app/shared/inference/models/model.ts)
+requires a reload, which clears active KV state. [Model loading](../../../../app/shared/inference/models/model.ts)
 
 The Metal Flash-Next worker can batch ordinary decode, native MTP with a
 compatible single-layer predictor, and DFlash2. For direct diagnostics, set
@@ -253,10 +253,10 @@ compatible single-layer predictor, and DFlash2. For direct diagnostics, set
 `TYLOINFER_METAL_DFLASH2_TREES=1` enables tree verification for eligible greedy
 requests. The DFlash2 batch path requires text input, an output budget above
 one token, zero presence and frequency penalties, and a repetition penalty of
-one. Grammar, schema, and tool constraints can affect eligibility. [Metal runtime entry point](../../csrc/backends/metal/apps/mfq_decode_mlx.cpp)
+one. Grammar, schema, and tool constraints can affect eligibility. [Metal runtime entry point](../../../../csrc/backends/metal/apps/mfq_decode_mlx.cpp)
 
 Use `enableMtp` and `mtpMaxDraftTokens` in TypeScript model generation requests.
-Check the returned runtime metrics to see which path ran. [Performance measurements](../guide/server.md#benchmarking)
+Check the returned runtime metrics to see which path ran. [Performance measurements](../../../guide/server.md#benchmarking)
 
 ### Metal cache layout
 
@@ -273,7 +273,7 @@ BF16 draft shard with `config.json` in the same directory.
 
 ### CUDA Jev inputs and weight placement
 
-The [decision endpoint](../api/http.md#33-generation-and-decide) uses the loaded Jev's
+The [decision endpoint](../../../api/http.md#33-generation-and-decide) uses the loaded Jev's
 media profile. [D3](https://huggingface.co/vllm-sr/d3-edge/blob/main/d3_runtime.py)
 uses the Qwen vision encoder and grid positions. [D1](https://huggingface.co/LiquidAI/d1-2B/blob/main/media.py)
 uses the LFM3-VL vision tower and projector from the BF16 checkpoint. Both consume the
@@ -286,7 +286,7 @@ buffers are each sized for the largest layer. Eligible embedding and output
 tables use mapped RAM when available. Device fallback, output normalization,
 any trained readout and D1 vision weights consume VRAM. The native `--jev-weights vram` option
 keeps layer weights in VRAM and avoids streaming transfers. Execution
-workspaces require a separate memory allowance. [CUDA runtime options](../../csrc/commands/runtime.cpp)
+workspaces require a separate memory allowance. [CUDA runtime options](../../../../csrc/commands/runtime.cpp)
 
 ## MiniCPM-o 4.5 runtime
 
@@ -295,7 +295,7 @@ The native CUDA and Apple MLX runtimes implement the official
 Whisper, the Qwen3-8B language backbone, TTS, attention masks, and streaming caches.
 
 The native diagnostic examples below use MFQ weights. Check the required
-[native compatibility build](../guide/build.md#native-format-profiles) for the
+[native compatibility build](../../../guide/build.md#native-format-profiles) for the
 checkpoint's tensor formats.
 
 ### Native C++ composite graph
@@ -404,7 +404,7 @@ exactly. `reset()` destroys the duplex state and clears all modality caches.
 
 Clients connect to the TypeScript Server at `/api/models/{id}/realtime`. The
 C++ Host converts 16 kHz mono PCM into streaming Mel features. The model
-produces text and S3 audio codes. The [TypeScript renderer](../../app/shared/inference/token2wav.ts)
-runs the [Token2Wav graphs](../runtime/minicpmo45.md) through ONNX Runtime to
+produces text and S3 audio codes. The [TypeScript renderer](../../../../app/shared/inference/token2wav.ts)
+runs the [Token2Wav graphs](../../../runtime/minicpmo45.md) through ONNX Runtime to
 produce 24 kHz mono PCM. The native runtime reports the resolved duplex and TTS
 [sampling defaults](#runtime-sampling-profiles).

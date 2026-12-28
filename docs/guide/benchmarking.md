@@ -41,7 +41,7 @@ In PowerShell, use `curl.exe` and put the command on one line. Authentication
 and curl compatibility are covered in the [serving guide](server.md#api-access).
 
 For native MTP or DFlash2, configure a matching
-[companion](../architecture/runtime.md#speculative-decoding) before launch, then
+[companion](../architecture/csrc/engine/runtime.md#speculative-decoding) before launch, then
 set `"enable_mtp": true` and choose `mtp_max_draft_tokens`. Run each mode in a
 fresh process and check the returned `mfq_metrics` for the mode actually used.
 

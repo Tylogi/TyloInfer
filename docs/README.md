@@ -19,22 +19,24 @@ TyloInfer provides TQ inference, CUDA/Metal runtimes, and local serving.
 - [TQ format and execution](formats/tq.md)
 - [Runtime sampling profiles](runtime/sampling-profiles.md)
 - [Runtime support matrix](runtime/support.md)
-- [Resident C++ Host and inference process communication](architecture/native-host.md)
+- [Resident C++ Host and inference process communication](architecture/csrc/host/README.md)
 - [Native runtime transport](runtime/transport.md)
 - [CUDA KV memory policies](runtime/cuda-kv-memory.md)
 - [CUDA Flash-Next continuous batching](runtime/cuda-continuous-batching.md)
-- [Metal Flash-Next speculative decoding](architecture/runtime.md#speculative-decoding)
+- [Metal Flash-Next speculative decoding](architecture/csrc/engine/runtime.md#speculative-decoding)
 - [MiniCPM-o 4.5 multimodal runtime](runtime/minicpmo45.md)
 
 ## Architecture
 
 - [Architecture overview](architecture/README.md)
-- [Native engine modules and contracts](architecture/engine.md)
-- [TypeScript Server](architecture/server.md)
-- [Native runtime](architecture/runtime.md)
-- [Native Host and Engine IPC](architecture/native-host.md)
-- [CUDA runtime](architecture/cuda.md)
-- [Agent](architecture/agent.md)
+- [Native C++ architecture rules](architecture/csrc/README.md)
+- [Native engine modules and contracts](architecture/csrc/engine/README.md)
+- [Native runtime](architecture/csrc/engine/runtime.md)
+- [Native Host and Engine IPC](architecture/csrc/host/README.md)
+- [CUDA runtime](architecture/csrc/engine/backends/cuda/README.md)
+- [TypeScript Server](architecture/app/server/README.md)
+- [Agent](architecture/app/plugins/README.md)
+- [Unified TS / C++ architecture lint](architecture/lint/README.md)
 
 ## APIs
 

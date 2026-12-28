@@ -1,14 +1,14 @@
 # Native engine architecture
 
 This document defines the native engine's responsibilities, module contracts and invariants. The
-[architecture overview](README.md) indexes the other design records; transport and request flow live in
-[runtime.md](runtime.md), device details in [cuda.md](cuda.md). Source history belongs in Git.
+[architecture overview](../../README.md) indexes the other design records; transport and request flow live in
+[runtime.md](runtime.md), device details in [CUDA backend](backends/cuda/README.md). Source history belongs in Git.
 Target ownership does not imply that every source path has passed device verification.
 
 ## Overall Structure
 
 Studio connects to the TypeScript Server. The Server and Agent plugin use the
-[Native Host](native-host.md) over local sockets. Each model instance
+[Native Host](../host/README.md) over local sockets. Each model instance
 runs in its own `tyloi-engine` worker. HIP also supports a standalone worker.
 
 | Owner | Responsibility | Does not own |
@@ -69,7 +69,7 @@ checkpoint's `is_causal` flag, with bidirectional attention as the default when 
 Set `TYLOINFER_MODEL_OPTIMIZATIONS` to `qwen4`, `dflash2` or `qwen4;dflash2` at configure time.
 The default empty value builds Core alone.
 The plugin can be added to an existing Core installation without recompiling Core. See
-[optimization packages](../guide/optimization-packages.md) for installation and compatibility.
+[optimization packages](../../../guide/optimization-packages.md) for installation and compatibility.
 At runtime, `TYLOINFER_MODEL_OPTIMIZATIONS=off` selects the generic model; the default `auto` uses a compatible
 installed package. Missing libraries, unsupported GPUs and incompatible interfaces select the generic implementation.
 Host adapters retain allocation and stream ownership. Only pointers, fixed-width scalars and versioned function

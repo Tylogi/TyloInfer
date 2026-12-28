@@ -12,7 +12,7 @@ Stop Agent before running `make serve studio` (or `make serve`) with the same da
 
 The remaining steps are for manual installation and maintenance with the official `dsh` CLI.
 
-With the CLI, specify the native Host through `TYLOINFER_RUNTIME`. The plugin connects to the Host over a local socket. `dsh --port` only sets the DSH web port. [Agent architecture](../architecture/agent.md#host)
+With the CLI, specify the native Host through `TYLOINFER_RUNTIME`. The plugin connects to the Host over a local socket. `dsh --port` only sets the DSH web port. [Agent architecture](../architecture/app/plugins/README.md#host)
 
 ## Build the plugin
 
@@ -25,7 +25,7 @@ pnpm --dir app build:plugins
 
 DSH artifacts are in `app/plugins/dist/dsh/`. DS Bot uses `pnpm --dir app build:dsbot`, with artifacts in `app/plugins/dist/dsbot/`. Both builds produce a manifest containing the Host and Client entry points.
 
-Run `pnpm --dir app test:plugins` to build and test the DSH plugin. Studio, plugin tests, and the plugin manifest use the React version from the app manifest. The official DSH `0.2.3-alpha.3` frontend provides React `19.3.1`. [App manifest](../../app/package.json) · [Agent architecture](../architecture/agent.md)
+Run `pnpm --dir app test:plugins` to build and test the DSH plugin. Studio, plugin tests, and the plugin manifest use the React version from the app manifest. The official DSH `0.2.3-alpha.3` frontend provides React `19.3.1`. [App manifest](../../app/package.json) · [Agent architecture](../architecture/app/plugins/README.md)
 
 ## Installation layout and versions
 
