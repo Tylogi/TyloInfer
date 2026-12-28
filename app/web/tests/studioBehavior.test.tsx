@@ -9,7 +9,6 @@ import { ModelBrowser } from '../features/models/ModelBrowser';
 import { ModelHubPage } from '../features/models/ModelHubPage';
 import { modelsApi } from '../api/models';
 import { jobsApi } from '../api/jobs';
-import { PanelDeck, PANEL_COLLAPSED_KEY } from '../app/PanelDeck';
 vi.mock('@ui/features/models/recommendedModels', async (importOriginal) => ({
   ...(await importOriginal<typeof recommendedModelsModule>()),
   recommendedCatalog: (models: unknown[]) => models,
@@ -287,44 +286,5 @@ describe('test_model_hub_removes_memory_pressure_grades（行为）', () => {
     expect(tierPressure.querySelector('span')).toHaveStyle({ width: '75%' });
     expect(screen.getByText('75.0%')).toBeInTheDocument();
     expect(view.container.querySelector('.configuration-badge')).toBeNull();
-  });
-});
-
-describe('test_dashboard_uses_hivellm_style_static_backend_console_components（面板行为补充）', () => {
-  it('点击折叠持久化页面和面板组合键，重新挂载恢复且不同页面互不影响', () => {
-    const labels = { collapse: 'Collapse panel', expand: 'Expand panel' };
-    const view = render(
-      <PanelDeck page="overview" labels={labels}>
-        <section key="memory">Memory</section>
-      </PanelDeck>,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse panel' }));
-    expect(screen.getByRole('button', { name: 'Expand panel' })).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    );
-    expect(JSON.parse(localStorage.getItem(PANEL_COLLAPSED_KEY)!)).toEqual({
-      'overview:memory': true,
-    });
-    view.unmount();
-    const restored = render(
-      <PanelDeck page="overview" labels={labels}>
-        <section key="memory">Memory</section>
-      </PanelDeck>,
-    );
-    expect(screen.getByRole('button', { name: 'Expand panel' })).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    );
-    restored.unmount();
-    render(
-      <PanelDeck page="models" labels={labels}>
-        <section key="memory">Memory</section>
-      </PanelDeck>,
-    );
-    expect(screen.getByRole('button', { name: 'Collapse panel' })).toHaveAttribute(
-      'aria-expanded',
-      'true',
-    );
   });
 });

@@ -27,8 +27,8 @@ vi.mock('../../api/runtime', () => ({
 }));
 vi.mock('./RuntimeHero', () => ({ RuntimeHero: () => null }));
 vi.mock('@ui/features/runtime/MemoryHierarchy', () => ({ MemoryHierarchy: () => null }));
-vi.mock('./useServingStatistics', () => ({
-  useServingStatistics: (scope: string) => {
+vi.mock('@ui/features/runtime/useServingFeed', () => ({
+  useServingFeed: (_read: unknown, scope: string) => {
     state.scope = scope;
     return { data: state.data, error: null };
   },

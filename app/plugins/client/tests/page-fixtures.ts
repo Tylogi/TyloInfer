@@ -3,7 +3,7 @@ import { resourceView } from '@contracts/format/telemetry';
 import { artifactView } from '@contracts/format/native';
 import type { Hardware, ModelDescription, ModelSummary } from '@contracts/api/native';
 import type { PageProps } from '../client';
-import { emptyHistory } from '../use-log-history';
+import { emptyHistory } from '@ui/features/runtime/useLogFeed';
 import { vi } from 'vitest';
 import { createModelManager } from '../model-manager';
 

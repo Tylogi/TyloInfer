@@ -34,7 +34,12 @@ import type {
   MemoryPolicyServices,
 } from '@contracts/services';
 import { visionInputs } from '@contracts/rules/capabilities';
-import { servingView, resourceView, requestMetrics } from '@contracts/format/telemetry';
+import {
+  servingView,
+  resourceView,
+  metricSnapshot,
+  modelLogEntries,
+} from '@contracts/format/telemetry';
 import type {
   RuntimeCapabilities,
   RuntimeInstance,
@@ -221,13 +226,18 @@ async function servingStatistics(
   scope: 'session' | 'alltime',
   signal?: AbortSignal,
 ): Promise<ServingStatistics> {
+  const revision = apiConnectionRevision();
   const totals = await request<Record<string, number | string | null>>(
     `/api/metrics/summary?scope=${scope}`,
     { signal },
   );
+  assertApiConnection(revision, signal);
+  const models = await nativeModels(signal);
+  assertApiConnection(revision, signal);
   const statuses = await Promise.all(
-    (await nativeModels()).filter((m) => m.state === 'loaded').map((m) => nativeStatus(m.id)),
+    models.filter((m) => m.state === 'loaded').map((m) => nativeStatus(m.id)),
   );
+  assertApiConnection(revision, signal);
   return servingView(totals, statuses, scope, String(totals.sessionStartedAt), Date.now() / 1000);
 }
 async function runtimeListener() {
@@ -337,44 +347,26 @@ export const runtimeApi = {
   runtimeMetrics: async (
     limit = 200,
     signal?: AbortSignal,
-    since?: string,
+    after?: number,
   ): Promise<RuntimeMetricSnapshot[]> => {
     const result = await request<{ metrics: MetricRow[] }>(`/api/metrics?limit=${limit}`, {
       signal,
     });
-    return result.metrics
-      .filter((row) => !since || row.createdAt > since)
-      .map((row) => ({
-        sequence: row.id,
-        instance_id: row.modelId,
-        captured_at: row.createdAt,
-        values: { last_request: requestMetrics(row) },
-      }));
+    return result.metrics.filter((row) => after == null || row.id > after).map(metricSnapshot);
   },
-  runtimeLogs: async (
-    limit = 100,
-    signal?: AbortSignal,
-    after?: number,
-  ): Promise<RuntimeLogEntry[]> => {
-    const list = await nativeModels();
+  runtimeLogs: async (limit = 100, signal?: AbortSignal): Promise<RuntimeLogEntry[]> => {
+    const revision = apiConnectionRevision();
+    const list = await nativeModels(signal);
+    assertApiConnection(revision, signal);
     const entries = (
       await Promise.all(
-        list.map(async (m) =>
-          (await modelObjects.logs(m.id, signal)).map((l, i) => ({
-            sequence: Date.parse(l.time) * 1000 + i,
-            instance_id: m.id,
-            level: 'info' as const,
-            message: l.message,
-            fields: {},
-            created_at: l.time,
-          })),
+        list.map(async (model) =>
+          modelLogEntries(model, await modelObjects.logs(model.id, signal)),
         ),
       )
     ).flat();
-    return entries
-      .filter((l) => l.sequence > (after ?? 0))
-      .sort((a, b) => a.sequence - b.sequence)
-      .slice(-limit);
+    assertApiConnection(revision, signal);
+    return entries.sort((a, b) => a.sequence - b.sequence).slice(-limit);
   },
 
   realtimeCapabilities: async (): Promise<RealtimeCapabilities> => {

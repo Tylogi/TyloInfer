@@ -1,7 +1,15 @@
-import type { Hardware, ModelStatus, ResourceSample } from '../api/native.ts';
+import type {
+  EngineLogEntry,
+  ModelDescription,
+  Hardware,
+  ModelStatus,
+  ResourceSample,
+} from '../api/native.ts';
 import { isRecord } from '../api/protocol.ts';
 import type {
   MetricRow,
+  RuntimeMetricSnapshot,
+  RuntimeLogEntry,
   RuntimeRequestMetrics,
   ServingRequestActivity,
   ServingStatistics,
@@ -129,7 +137,7 @@ export function resourceView(h: Hardware, sample: ResourceSample): RuntimeResour
   };
 }
 
-export function requestMetrics(row: MetricRow): RuntimeRequestMetrics {
+function requestMetrics(row: MetricRow): RuntimeRequestMetrics {
   const ms = Date.parse(row.createdAt);
   const completion = row.usage?.completion_tokens;
   const prefill = row.metrics?.prefill_tokens ?? row.usage?.prompt_tokens;
@@ -150,4 +158,27 @@ export function requestMetrics(row: MetricRow): RuntimeRequestMetrics {
         ? (prefill * 1000) / numeric(row.metrics?.prefill_ms)
         : undefined,
   };
+}
+
+export function metricSnapshot(row: MetricRow): RuntimeMetricSnapshot {
+  return {
+    sequence: row.id,
+    instance_id: row.modelId,
+    captured_at: row.createdAt,
+    values: { last_request: requestMetrics(row) },
+  };
+}
+
+export function modelLogEntries(
+  model: ModelDescription,
+  logs: EngineLogEntry[],
+): RuntimeLogEntry[] {
+  return logs.map((row) => ({
+    sequence: Date.parse(row.time),
+    instance_id: model.id,
+    fields: { model: model.name },
+    created_at: row.time,
+    message: row.message,
+    level: 'info',
+  }));
 }

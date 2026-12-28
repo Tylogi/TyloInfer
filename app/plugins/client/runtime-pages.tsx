@@ -18,7 +18,7 @@ import { PrefixCacheOverview } from '@ui/features/runtime/PrefixCacheOverview';
 import { CacheBrowser } from './cache-inventory.tsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CoreError } from './page-kit.tsx';
-import { ConfirmationDialog } from './ConfirmationDialog.tsx';
+import { ConfirmationDialog } from '@ui/primitives/ConfirmationDialog';
 function ModelSelection({ models, selectedModel, selectModel, tr }: PageProps) {
   return (
     <label>
@@ -265,4 +265,3 @@ export function ResourcesContent(props: PageProps) {
     </>
   );
 }
-export { LogsContent } from './logs-page.tsx';

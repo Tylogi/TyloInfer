@@ -49,3 +49,23 @@
   .model-browser-location { grid-template-columns: minmax(0, 1fr) auto; }
   .model-browser-navigation { grid-column: 1 / -1; }
 }
+
+.tylo-shared-tooltip { position: relative; display: inline-flex; }
+.tylo-shared-tooltip > [role='tooltip'] { display: none; position: absolute; z-index: 8; left: 0; top: 100%; width: min(360px, 70vw); padding: 14px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--surface-raised); box-shadow: var(--shadow-sm); font-size: 12px; line-height: 1.7; }
+.tylo-shared-tooltip:is(:hover, :focus-within) > [role='tooltip'] { display: block; }
+dialog.studio-dialog { box-sizing: border-box; margin: auto; padding: 0; color: var(--ink); background: var(--surface); border: 1px solid var(--line); max-width: calc(100vw - 24px); max-height: calc(100dvh - 32px); overflow: auto; }
+dialog.studio-dialog::backdrop { background: rgb(0 0 0 / 48%); }
+.tylo-action-dialog { display: flex; flex-direction: column; width: min(460px, 100%); overflow: hidden; }
+.tylo-action-dialog > header { flex: none; padding: 22px 22px 18px; }
+.tylo-action-dialog > form { display: flex; flex-direction: column; min-width: 0; min-height: 0; margin: 0; }
+.tylo-action-body { display: grid; gap: 12px; padding: 0 22px 20px; font-size: 13px; line-height: 1.5; overflow-y: auto; overflow-wrap: anywhere; }
+.tylo-action-body p { margin: 0; color: var(--muted); }
+.tylo-action-summary { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.tylo-action-summary > span { color: var(--muted); font-size: 12px; }
+.tylo-action-body ul { max-height: 28dvh; overflow: auto; margin: 0; padding-inline-start: 20px; }
+.tylo-action-body label > span { display: flex; align-items: center; justify-content: flex-start; gap: 8px; }
+.tylo-action-body input[type='number'] { width: min(150px, 100%); }
+.tylo-action-dialog footer { flex: none; flex-wrap: wrap; gap: 8px; padding: 12px 22px; }
+.tylo-action-dialog footer button { min-width: 76px; }
+.tylo-action-dialog footer .danger { border-color: var(--danger); color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); font-weight: 650; }
+.tylo-action-dialog footer .danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 16%, var(--surface)); }

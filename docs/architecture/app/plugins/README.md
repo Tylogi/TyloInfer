@@ -50,11 +50,11 @@ app/plugins/
     models-page.tsx          # Models 页面容器（复用 app/ui/features/models/）
     service-page.tsx         # Service 页面容器（复用 app/ui/features/connections/）
     runtime-pages.tsx        # Overview 与 Resources 页面容器（复用 app/ui/features/runtime/）
-    cache-inventory.tsx      # 前缀缓存盘存与确认读取容器（复用 PrefixCacheInventoryView）
+    cache-inventory.tsx      # 前缀缓存盘存与确认读取容器（复用 PrefixCacheInventoryPanel）
     download-page.tsx        # Downloads 页面容器（复用 ModelBrowserView / DownloadQueueView）
     analysis-page.tsx        # Analysis 页面容器（薄包装 AnalysisWorkspaceView）
-    logs-page.tsx            # Logs 页面容器（复用 app/ui/features/runtime/ 日志与指标视图）
-    use-log-history.tsx      # 面向 RPC 的日志/请求指标/操作历史轮询适配器
+    logs-page.tsx            # Logs 页面容器（复用 LogConsole，提供导出确认与归档写锁）
+    use-log-history.tsx      # 为 useLogFeed 提供 RPC 日志、请求指标及操作快照
     *.css                    # 仅限插槽外壳与嵌入适配的局部样式（共享组件样式由 build.ts 注入）
     tests/                   # 插件客户端专属单测（插件装载、7 页容器、RPC 适配、不确定写状态机）
 ```
@@ -122,10 +122,10 @@ app/plugins/
 | **Overview** | `status`、`instances`、`service` | `RuntimeHeroView`、`OverviewModels`、`OverviewEndpoints`、`MemoryHierarchy`、`ServingTotalsPanel`、`ServingStatisticsPanel`、`useServingFeed` | 选中模型切换、5s 轮询与进入模型/下载页导航 |
 | **Models** | `catalog`、`status`、`instances` | `ModelLibrarySummary`、`LocalCheckpoints`、`ModelDirectoryDialog`、`ModelLoadContextView`、`ModelLoadMemoryEstimateView`、`ModelSettingsDialogView`、`ModelUnloadDialogView`、`ModelLoadProgress`、`MtpAccelerationControls` | 通过 `ModelManager` 执行加载/卸载/配置单写锁、删除计划二次确认与令牌提交 |
 | **Service** | `policy`、`status`、`service` | `ApiListenerControls`、`ModelAliasMappingView`、`InferencePolicyView`、`MemoryBudgetControlsView`、`PrefixCacheControlsView`、`RemoteRoutingView`、`OptimizationPackagesView` | 适配 `RemoteNodeServices` / `MemoryPolicyServices` / `OptimizationServices`；远端节点凭证仅保留在 Host 环境变量名 |
-| **Resources** | `resources`、`status`、`instances` | `ResourceMonitorView`、`ResourceAllocationView`、`PrefixCacheOverview`、`PrefixCacheInventoryView` | 选中模型作用域的运行时缓存清理/修剪与磁盘缓存确认读取/按命名空间清理 |
+| **Resources** | `resources`、`status`、`instances` | `ResourceMonitorView`、`ResourceAllocationView`、`PrefixCacheOverview`、`PrefixCacheInventoryPanel` | 选中模型作用域的运行时缓存清理/修剪与磁盘缓存确认读取/按命名空间清理 |
 | **Downloads** | `download_directory`、`downloads` | `ModelBrowserView`、`DownloadDirectoryView`、`DownloadQueueView`、`useDownloadReuseView`、`RepositoryMetadata` | 通过 `downloadServices()` 实现 `ModelBrowserServices<AbortSignal>`；官方目录优先本地快照，远端刷新与下载均需显式触发 |
 | **Analysis** | `catalog`、`analysis` | `AnalysisWorkspaceView` | 自动选中首个本地模型并透传分析结果与刷新动作 |
-| **Logs** | 独立轮询（`useLogHistory`） | `LogDetailsView`、`RequestMetricsView`、`LogUpdateControl` | 聚合按模型日志、请求指标（最近 500 条）与维护/下载任务，提供暂停、筛选、确认导出与已完成任务归档 |
+| **Logs** | 独立轮询（`useLogHistory`） | `LogConsole`、`useLogFeed`、`LogUpdateControl` | 聚合按模型日志、请求指标（最近 500 条）与维护/下载任务，提供暂停、筛选、确认导出与已完成任务归档 |
 
 > **收口原则**：所有基础展示、交互原语、KV/内存/网络规则与确认对话框统一消费 `app/ui/primitives/`、`app/ui/features/` 与 `app/contracts/`，不得在 `app/plugins/client/` 复制第二套业务计算逻辑或独立原语。
 

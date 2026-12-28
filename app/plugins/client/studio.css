@@ -31,20 +31,3 @@
 body.tylo-studio-product [data-home-whale] { display: none; }
 body.tylo-studio-product [data-conversation-region='composer'] div:has(> span > [data-slot='conversation.hero.brand.mark']) { display: none; }
 .tylo-studio-inference button:disabled { opacity: .45; cursor: not-allowed; }
-.tylo-model-list { padding: 0; margin: 16px 0 28px; list-style: none; }
-.tylo-model-list li { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 0; border-bottom: 1px solid var(--dsw-alias-border-l1, #dddddf); }
-.tylo-model-list li > div { min-width: 0; overflow-wrap: anywhere; }
-.tylo-model-list p { margin: 6px 0; color: var(--dsw-alias-label-secondary, #6c6f71); font-size: 12px; }
-.tylo-model-list code, .tylo-model-operation code, .tylo-model-confirm code { overflow-wrap: anywhere; font-size: 12px; }
-.tylo-model-confirm, .tylo-model-operation, .tylo-model-uncertain { padding: 16px; margin: 20px 0; border: 1px solid var(--dsw-alias-border-l1, #dddddf); border-radius: 10px; }
-.tylo-model-confirm h2, .tylo-model-operation h2 { margin-top: 0; }
-.tylo-model-confirm fieldset { min-width: 0; padding: 0; margin: 0 0 10px; border: 0; }
-.tylo-model-confirm > label { display: grid; gap: 8px; margin: 14px 0; font-size: 13px; }
-.tylo-model-management .tylo-model-check { display: flex; align-items: center; }
-.tylo-model-management input:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary, #4176e6); outline-offset: 2px; }
-.tylo-model-hint { color: var(--dsw-alias-label-secondary, #6c6f71); font-size: 12px; line-height: 1.7; }
-.tylo-model-operation progress { display: block; max-width: 100%; margin: 12px 0; accent-color: var(--dsw-alias-brand-primary, #4176e6); }
-.tylo-model-operation button { margin: 0 8px 8px 0; }
-.tylo-model-restore { margin-top: 32px; }
-.tylo-model-restore summary { cursor: pointer; font-size: 13px; }
-@media (max-width: 540px) { .tylo-model-list li { align-items: flex-start; gap: 10px; } .tylo-model-list button { flex: none; } }

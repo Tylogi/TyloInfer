@@ -282,8 +282,8 @@ export interface SharedRuntimeApi<Signal> extends AliasServices {
   runtimeModels(): Promise<RuntimeModel[]>;
   runtimeInstances(): Promise<RuntimeInstance[]>;
   configureInstance(instanceId: string, policy: InstancePolicy): Promise<RuntimeInstance>;
-  runtimeMetrics(limit?: number, signal?: Signal, since?: string): Promise<RuntimeMetricSnapshot[]>;
-  runtimeLogs(limit?: number, signal?: Signal, after?: number): Promise<RuntimeLogEntry[]>;
+  runtimeMetrics(limit?: number, signal?: Signal, after?: number): Promise<RuntimeMetricSnapshot[]>;
+  runtimeLogs(limit?: number, signal?: Signal): Promise<RuntimeLogEntry[]>;
   realtimeCapabilities(): Promise<RealtimeCapabilities>;
   voiceOutputComponent(): Promise<VoiceOutputComponentStatus>;
   installVoiceOutputComponent(): Promise<{

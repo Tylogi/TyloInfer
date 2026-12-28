@@ -9,7 +9,8 @@ import {
   ServingTotalsPanel,
 } from '@ui/features/runtime/ServingStatisticsPanel';
 import { RuntimeHero } from './RuntimeHero';
-import { useServingStatistics } from './useServingStatistics';
+import { useServingFeed, type ServingReader } from '@ui/features/runtime/useServingFeed';
+import { runtimeApi } from '../../api/runtime';
 import { MemoryHierarchy } from '@ui/features/runtime/MemoryHierarchy';
 import { residentMemoryCapacity } from '@ui/features/runtime/memoryArchitecture';
 import { jevEndpoint, openAIEndpoint } from './endpoint';
@@ -17,6 +18,9 @@ import { getApiBaseUrl } from '../../api/client';
 import { toast } from '../../stores/toastStore';
 import { OverviewModels, OverviewEndpoints } from '@ui/features/runtime/OverviewPanels';
 import { AppearanceControls } from '../../app/AppearanceControls';
+
+const readServing: ServingReader = (scope, _model, signal) =>
+  runtimeApi.servingStatistics(scope, signal);
 
 /** Render native instance availability and leave unavailable service telemetry unreported. */
 export function OverviewPage() {
@@ -33,10 +37,11 @@ export function OverviewPage() {
   } = useRuntime();
   const { tr } = useSettings();
   const [scope, setScope] = useState<'session' | 'alltime'>('session');
-  const { data: servingStatistics, error: servingError } = useServingStatistics(
+  const { data: servingStatistics, error: servingError } = useServingFeed(
+    readServing,
     scope,
+    undefined,
     connectionRevision,
-    model || undefined,
   );
   const [endpointCopied, setEndpointCopied] = useState<string | null>(null);
   const serviceUrl = studio?.service_url || getApiBaseUrl() || window.location.origin;

@@ -6,9 +6,10 @@ import type { PageProps } from '../client';
 import type { CacheInventory, ModelDescription } from '@contracts/api/native';
 import { render, renderHook, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { ConfirmationDialog } from '../ConfirmationDialog';
+import { ConfirmationDialog } from '@ui/primitives/ConfirmationDialog';
 import { SharedPresenters } from '../shared-presenters';
-import { OverviewContent, ResourcesContent, LogsContent } from '../runtime-pages';
+import { LogsContent } from '../logs-page';
+import { OverviewContent, ResourcesContent } from '../runtime-pages';
 import { useLogHistory } from '../use-log-history';
 import { createPageApi } from '../page-api';
 import { AnalysisContent } from '../analysis-page';
@@ -300,7 +301,7 @@ it('only restarts an in-flight log read when the model IDs change', async () => 
   expect(logs).toHaveBeenCalledTimes(2);
   expect(original?.aborted).toBe(true);
   pending.resolve({ logs: [] });
-  await waitFor(() => expect(view.result.current.refreshKey).toBe(0));
+  await waitFor(() => expect(view.result.current.updatedAt).not.toBeNull());
 });
 
 it('keeps cache reads alive for equivalent model arrays and refresh explicitly rereads them', async () => {
@@ -485,4 +486,81 @@ it('retains job history, time filters, export confirmation and archive actions',
   await waitFor(() => {
     expect(archiveJob).toHaveBeenCalledWith(job, undefined);
   });
+});
+
+it('confirms private cache reads and routes clear only to the owning model through the write lock', async () => {
+  const entry = {
+    id: 'block',
+    namespace: 'prefix',
+    parent: '',
+    tokens: 8,
+    prefixTokens: 8,
+    completeChain: true,
+    payloadBytes: 32,
+    bytes: 40,
+    textAvailable: true,
+    lastUsedAt: new Date().toISOString(),
+  };
+  const cacheEntries = vi.fn<typeof fixture.api.cacheEntries>().mockImplementation((id) => {
+    const entries = id === model.id ? [entry] : [];
+    return Promise.resolve({
+      bytes: entries.length * 40,
+      count: entries.length,
+      namespaces: entries.map((row) => row.namespace),
+      entries,
+      matched: entries.length,
+      offset: 0,
+      limit: 500,
+      textSearchUnavailable: false,
+    });
+  });
+  const cacheText = vi.fn<typeof fixture.api.cacheText>().mockResolvedValue({
+    text: 'private prompt',
+    tokens: 8,
+    characters: 14,
+    offset: 0,
+    limit: 500,
+  });
+  const purgeCache = vi
+    .fn<typeof fixture.api.purgeCache>()
+    .mockResolvedValue({ releasedBytes: 40, removed: 1, failed: 0 });
+  const api = {
+    ...fixture.api,
+    cacheEntries,
+    cacheText,
+    purgeCache,
+    read: vi.fn().mockResolvedValue({ effectiveCacheDirectory: '/cache' }),
+  };
+  const local: ModelDescription = { ...model, state: 'unloaded' };
+  const models = [local, { ...local, id: 'second' }];
+  const started = vi.fn();
+  const run: PageProps['write']['run'] = (request) => {
+    started();
+    return request();
+  };
+  const panel = (unknown: boolean) =>
+    wrap(
+      <CacheBrowser
+        {...fixture.page}
+        api={api}
+        models={models}
+        write={{ ...fixture.page.write, run, unknown }}
+      />,
+    );
+  const view = render(panel(false));
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'View text' }));
+  expect(cacheText).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm' }));
+  await screen.findByText('private prompt');
+  expect(cacheText).toHaveBeenCalledWith(model.id, 'prefix', 'block', 0, expect.any(AbortSignal));
+  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+  expect(purgeCache).not.toHaveBeenCalled();
+  view.rerender(panel(true));
+  const confirm = within(screen.getByRole('dialog')).getByRole('button', { name: 'Confirm' });
+  expect(confirm).toBeDisabled();
+  view.rerender(panel(false));
+  fireEvent.click(confirm);
+  await waitFor(() => expect(purgeCache).toHaveBeenCalledExactlyOnceWith(model.id, 'prefix'));
+  expect(started).toHaveBeenCalledOnce();
 });

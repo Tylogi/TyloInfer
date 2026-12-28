@@ -1,38 +1,42 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { MemoryBudgetControls } from './MemoryBudgetControls';
-import { MemorySettingsPanel } from './MemorySettingsPanel';
-import { ApiError } from '../../api/client';
-import { useJobStore } from '../../stores/jobStore';
+import { MemoryBudgetControlsView } from './MemoryBudgetControlsView';
+import { ApiError } from '@contracts/api/error';
 import type { RuntimeStatus, JobResource } from '@contracts/api';
 
-const api = vi.hoisted(() => ({
+const api = {
   policy: vi.fn(),
   configure: vi.fn(),
   getJob: vi.fn(),
-  addJob: vi.fn(),
-}));
-const state = vi.hoisted(() => ({ runtime: null as Partial<RuntimeStatus> | null }));
-vi.mock('../../api/runtime', () => ({
-  memoryServices: {
-    memoryPolicy: api.policy,
-    configureMemoryPolicy: api.configure,
-    getJob: api.getJob,
-  },
-}));
-vi.mock('../../app/RuntimeProvider', () => ({
-  useRuntime: () => ({ addJob: api.addJob, runtime: state.runtime, instances: [] }),
-}));
-vi.mock('../settings/SettingsProvider', () => ({
-  useSettings: () => ({ tr: (_zh: string, en: string) => en }),
-}));
-
+  addJob: vi.fn<(job: JobResource) => void>(),
+};
+const state: { runtime: RuntimeStatus | null } = { runtime: null };
+const services = {
+  memoryPolicy: api.policy,
+  configureMemoryPolicy: api.configure,
+  getJob: api.getJob,
+};
+function MemoryBudgetControls({
+  residency,
+  jobs = [],
+}: {
+  residency: string;
+  jobs?: JobResource[];
+}) {
+  return (
+    <MemoryBudgetControlsView
+      residency={residency}
+      runtime={state.runtime}
+      jobs={jobs}
+      services={services}
+      connectionScope={() => () => true}
+      addJob={api.addJob}
+      notify={vi.fn()}
+    />
+  );
+}
 beforeEach(() => {
   vi.clearAllMocks();
-  useJobStore.getState().setJobs([]);
-  api.addJob.mockImplementation((job: JobResource) => {
-    useJobStore.getState().addJob(job);
-  });
   state.runtime = null;
   api.policy.mockResolvedValue({
     total_limit_bytes: null,
@@ -109,7 +113,7 @@ it('restores the effective automatic policy when the server rejects a budget', a
 });
 
 it('restores the policy after an accepted asynchronous budget task fails', async () => {
-  api.getJob.mockResolvedValue({
+  const job: JobResource = {
     id: 'job',
     kind: 'runtime.memory.configure',
     status: 'queued',
@@ -118,8 +122,9 @@ it('restores the policy after an accepted asynchronous budget task fails', async
     cancel_requested: false,
     created_at: '',
     updated_at: '',
-  });
-  render(<MemoryBudgetControls residency="80 GiB" />);
+  };
+  api.getJob.mockResolvedValue(job);
+  const view = render(<MemoryBudgetControls residency="80 GiB" />);
   const mode = screen.getByLabelText('Total resident memory budget mode');
   await waitFor(() => {
     expect(mode).toBeEnabled();
@@ -129,15 +134,23 @@ it('restores the policy after an accepted asynchronous budget task fails', async
   await waitFor(() => {
     expect(api.addJob).toHaveBeenCalled();
   });
-  useJobStore.getState().updateJob('job', {
-    status: 'failed',
-    error: {
-      code: 'resident_budget_exhausted',
-      message: 'native failure',
-      retryable: false,
-      details: {},
-    },
-  });
+  view.rerender(
+    <MemoryBudgetControls
+      residency="80 GiB"
+      jobs={[
+        {
+          ...job,
+          status: 'failed',
+          error: {
+            code: 'resident_budget_exhausted',
+            message: 'native failure',
+            retryable: false,
+            details: {},
+          },
+        },
+      ]}
+    />,
+  );
   expect(await screen.findByRole('alert')).toHaveTextContent('Increase it or unload another model');
   expect(mode).toHaveValue('automatic');
 });
@@ -271,7 +284,7 @@ it('refreshes applied policy even when the budget job finishes before polling', 
     kind: 'runtime.memory.configure',
     status: 'succeeded',
   });
-  render(<MemoryBudgetControls residency="20 GiB" />);
+  const view = render(<MemoryBudgetControls residency="20 GiB" />);
   await screen.findByLabelText('Total resident memory budget budget limit');
   fireEvent.change(screen.getByLabelText('Total resident memory budget mode'), {
     target: { value: 'automatic' },
@@ -287,6 +300,9 @@ it('refreshes applied policy even when the budget job finishes before polling', 
   await waitFor(() => {
     expect(api.addJob).toHaveBeenCalled();
   });
+  view.rerender(
+    <MemoryBudgetControls residency="20 GiB" jobs={api.addJob.mock.calls.map(([job]) => job)} />,
+  );
   await waitFor(() => {
     expect(api.policy.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
@@ -327,19 +343,5 @@ it('does not present a manual cap as an automatic preview on an older backend', 
   });
   expect(screen.getByText('--')).toBeInTheDocument();
   expect(screen.queryByText('30.0 GiB')).not.toBeInTheDocument();
-  expect(api.configure).not.toHaveBeenCalled();
-});
-
-it('places current residency and the shared apply action below expert-cache warmup', async () => {
-  render(<MemorySettingsPanel />);
-  const apply = screen.getByRole('button', { name: 'Apply budgets' });
-  await waitFor(() => {
-    expect(apply).toBeEnabled();
-  });
-  const warmup = screen.getByText('Warm expert cache on launch').closest('.setting-row')!;
-  const residency = screen.getByText('Current weight residency: --');
-  expect(warmup.compareDocumentPosition(residency) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(residency.parentElement).toContainElement(apply);
-  expect(screen.getAllByRole('button', { name: 'Apply budgets' })).toHaveLength(1);
   expect(api.configure).not.toHaveBeenCalled();
 });

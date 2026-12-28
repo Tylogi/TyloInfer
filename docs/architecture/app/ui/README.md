@@ -27,7 +27,8 @@ app/ui/
     components.css           # 共享原语与通用容器样式
     dialogs.css / lists.css / selects.css / responsive.css
   primitives/
-    Dialog.tsx               # 统一弹窗原语（基于 Radix）
+    Dialog.tsx               # Studio 弹窗原语（基于 Radix）
+    ConfirmationDialog.tsx   # 共享确认表单，使用展示上下文提供的弹窗与焦点管理
     Switch.tsx               # 统一开关原语
     Toast.tsx                # 统一提示项与列表原语
     Tooltip.tsx              # 统一悬浮提示原语
@@ -38,7 +39,7 @@ app/ui/
   features/
     analysis/                # 模型结构图、精度分布图、层投影与张量详情面板
     models/                  # 模型库概览、本地权重、加载上下文/KV 规划、内存压力、下载队列、仓库浏览与删除确认面板
-    runtime/                 # 资源监控、内存层级、专家热力图、实时吞吐、服务统计、前缀缓存盘存、日志详情面板
+    runtime/                 # 资源监控、内存层级、专家热力图、useServingFeed、PrefixCacheInventoryPanel、useLogFeed、requestRecords、LogConsole 与详情视图
     connections/             # 别名映射、推理策略、KV 量化、QSA 卸载、内存预算、远端节点、优化包与鉴权监听控件
     jobs/                    # 后台任务进度展示辅助
 ```

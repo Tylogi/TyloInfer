@@ -23,7 +23,7 @@ import { loadOptions, nativeLoadPolicy, nativeLoadSettings } from '@contracts/fo
 import { instanceView } from '@contracts/format/runtime';
 import { loadContext } from './model-presentation.ts';
 import { CoreError } from './page-kit.tsx';
-import { ConfirmationDialog } from './ConfirmationDialog';
+import { ConfirmationDialog } from '@ui/primitives/ConfirmationDialog';
 
 export function ModelsContent({
   state,

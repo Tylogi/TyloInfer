@@ -1079,12 +1079,15 @@ it('decodes HTTP metrics and separate usage into request snapshots even when tel
     };
   };
   const all = await runtimeApi.runtimeMetrics(3);
+  expect((await runtimeApi.runtimeMetrics(3, undefined, 2)).map((row) => row.sequence)).toEqual([
+    3,
+  ]);
   expect(all).toHaveLength(3);
   const first = itemAt(all, 0).values.last_request;
   expect(first?.id).toBe('1');
   expect(first?.decode_tps).toBeUndefined();
   expect(first?.prefill_tps).toBeUndefined();
-  const rows = await runtimeApi.runtimeMetrics(3, undefined, '2025-01-01T00:00:00Z');
+  const rows = await runtimeApi.runtimeMetrics(3, undefined, 1);
   expect(rows).toMatchObject([
     {
       sequence: 2,
@@ -1193,3 +1196,36 @@ it.each([false, true])(
     }
   },
 );
+
+it('keeps simultaneous events from both models in a single snapshot', async () => {
+  const time = '2026-01-01T00:00:00.000Z';
+  handler = (path) => {
+    if (path === '/api/models') return { models: [model, { ...model, id: 'model-b' }] };
+    if (path === '/api/models/model-a/logs')
+      return {
+        logs: [
+          { time, message: 'first' },
+          { time, message: 'second' },
+        ],
+      };
+    if (path === '/api/models/model-b/logs') return { logs: [{ time, message: 'new' }] };
+    throw new Error(path);
+  };
+  const events = await runtimeApi.runtimeLogs(500);
+  expect(events).toHaveLength(3);
+  expect(events).toContainEqual(
+    expect.objectContaining({ instance_id: 'model-b', message: 'new' }),
+  );
+});
+
+it('does not query another server for model status when serving totals arrive late', async () => {
+  handler = (path) => {
+    if (path !== '/api/metrics/summary?scope=session') throw new Error(path);
+    setApiServerInstance('next');
+    return {};
+  };
+  await expect(runtimeApi.servingStatistics('session')).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(calls).toHaveLength(1);
+});

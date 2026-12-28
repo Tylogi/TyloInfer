@@ -54,8 +54,8 @@ vi.mock('../features/settings/SettingsProvider', () => ({
     updateSettings: vi.fn(),
   }),
 }));
-vi.mock('../features/runtime/useServingStatistics', () => ({
-  useServingStatistics: () => ({
+vi.mock('@ui/features/runtime/useServingFeed', () => ({
+  useServingFeed: () => ({
     error: null,
     data: {
       scope: 'session',

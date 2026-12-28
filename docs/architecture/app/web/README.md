@@ -12,7 +12,7 @@
 | 面向 `app/server/` 的 HTTP / SSE / WebSocket 客户端、连接代次隔离及 [`app/contracts/services.ts`](../../../../app/contracts/services.ts) 传输适配器（`api/`） | 跨端 DTO、错误模型与领域纯规则（归 [`app/contracts/`](../contracts/README.md)） |
 | 共享管理页的 Studio 路由容器装配（Overview / Models / Connections / Resources / ModelHub / Analysis / Logs） | 共享视觉令牌、基础交互原语与传输无关业务视图（归 [`app/ui/`](../ui/README.md)） |
 | Studio 专属产品功能：持久化多轮对话与安全 Markdown 渲染（`features/chat/`）、全双工实时语音与本地片段回放（`features/voice/`）、外观/版本与桌面更新（`features/settings/`） | DSH 插件代码、RPC 客户端与插件单元测试（归 [`app/plugins/`](../plugins/README.md)） |
-| 跨路由前端状态存储（`stores/`：`jobStore`、`downloadStore`、`toastStore`、`uiStore`）与运行态上下文（`RuntimeProvider`） | Electron 主进程窗口管理、子进程拉起与原生更新器实现（归 `app/desktop/studio/`） |
+| 跨路由前端状态存储（`stores/`：`jobStore`、`toastStore`、`uiStore`）与运行态上下文（`RuntimeProvider`） | Electron 主进程窗口管理、子进程拉起与原生更新器实现（归 `app/desktop/studio/`） |
 | Electron Preload 桥接唯一封装与外链可信白名单校验（`platform/studio.ts`） | 任何 `node:*` 内置模块或直接访问 `electron` API |
 | Studio 外壳及专属页面样式（`styles/`）、Studio 单元测试（`tests/` 与就近 `*.test.{ts,tsx}`）及 Playwright E2E 套件（`e2e/`） | 在 `tests/` 中测试非 Studio 模块（严禁跨目录导入 `app/plugins/`） |
 
@@ -59,13 +59,11 @@ app/web/
     models/                  # [共享管理页薄容器] ModelsPage / ModelHubPage + 目录偏好与默认加载上下文
     connections/             # [共享管理页薄容器] ConnectionsPage（监听/鉴权、别名、策略、内存预算、前缀缓存、远端节点、优化包）
     analysis/                # [共享管理页薄容器] AnalysisPage（薄包装 AnalysisWorkspaceView）
-    jobs/                    # 后台任务事件日志钩子与记录操作辅助
     chat/                    # [Studio 专属] ChatPage、ChatProvider、ChatAttachmentsProvider、state/（conversationStore / draftStore / generationController）、hooks/、components/、markdown/
     voice/                   # [Studio 专属] RealtimeAudioController、AudioDevices、audioCodec、clipStorage、强类型 history.ts、useVoiceConversation、voiceLevelStore
     settings/                # [Studio 专属] SettingsProvider、configuration、fontPreferences、StudioSettingsPanel、VersionsPage、UpdateManager、releases
   stores/                    # 跨路由共享 Zustand Store
     jobStore.ts              # 任务列表、活跃任务 ID 集、按任务唯一 AbortController 的事件流管理
-    downloadStore.ts         # 下载队列状态（按 updatedAt 单调合并）
     toastStore.ts            # 全局 Toast 通知队列与命令式 toast API
     uiStore.ts               # 侧栏开合等纯 UI 壳状态
   platform/
@@ -127,7 +125,7 @@ main.tsx ─► App.tsx ─► app/ ─► features/ ─► stores/ ─► api/
 | Voice（实时语音） | **Studio 专属** | `app/web/features/voice/` | 独立拥有 WS 全双工语音状态机、AudioWorklet 采集、设备切换与本地历史存储 |
 | `/versions` & Settings | **Studio 专属** | `app/web/features/settings/` | 独立拥有主题/语言/字体/采样参数及 Electron 版本下载/安装管理 |
 
-> **消除平行重复原则**：日志拉取/聚合模型（`requestRecords`、日志详情展示、暂停控制）与基础原语样式单一收口在 `app/ui/` 与 `app/contracts/`；`app/web/` 仅保留针对 HTTP 增量游标（`after` / `since`）与 `RuntimeProvider` 联动的薄数据钩子，不再与 `app/plugins/client/` 维护平行的展示状态机或第二套管理页样式。
+> **消除平行重复原则**：日志轮询与聚合（`useLogFeed`、`requestRecords`）、筛选与归档（`LogConsole`）、缓存清单（`PrefixCacheInventoryPanel`）、吞吐统计（`useServingFeed`）与基础原语样式单一收口在 `app/ui/` 与 `app/contracts/`；`app/web/` 仅保留读取 HTTP 服务事件快照、按指标序号增量获取请求记录并与 `RuntimeProvider` 联动的薄数据钩子，不再与 `app/plugins/client/` 维护平行的展示状态机或第二套管理页样式。
 
 ### 4.3 状态管理四层边界
 
@@ -135,7 +133,7 @@ main.tsx ─► App.tsx ─► app/ ─► features/ ─► stores/ ─► api/
 | --- | --- | --- | --- |
 | **连接与运行态快照** | `app/RuntimeProvider.tsx` | `studio` 状态、`runtime`、`instances`、`models`、`capabilities`、`realtime`、`voiceComponent`、`selectedModel`、`connectionRevision`、鉴权与连接错误 | 不直接存储聊天消息、草稿或表单局部状态 |
 | **用户偏好与本地化** | `features/settings/SettingsProvider.tsx` | 语言（`tr`）、主题、字体偏好、采样参数 | 不发起运行态轮询或修改服务连接态 |
-| **跨路由共享 Store** | `stores/{jobStore,downloadStore,toastStore,uiStore}.ts` | 后台任务与活跃事件流、下载队列、全局 Toast、侧栏开合态 | 不反向依赖 React Context 或路由状态；单调时间戳防旧快照回退 |
+| **跨路由共享 Store** | `stores/{jobStore,toastStore,uiStore}.ts` | 后台任务与活跃事件流、全局 Toast、侧栏开合态 | 不反向依赖 React Context 或路由状态；单调时间戳防旧快照回退 |
 | **功能私有状态** | `features/chat/state/*`、`features/voice/voiceLevelStore.ts`、组件局部 state | 对话会话树、输入草稿、流式生成控制器、音频电平 | 不泄露到全局 `stores/` 或跨功能直接读写 |
 
 ### 4.4 Electron Preload 桥接契约（`platform/studio.ts`）

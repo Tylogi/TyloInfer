@@ -19,7 +19,6 @@ import type React from 'react';
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import stylesheet from './studio.css?inline';
 import settingsStyles from './settings.css?inline';
-import pagesStyles from './pages.css?inline';
 import productStyles from './product-shell.css?inline';
 import { createModelManager } from './model-manager.ts';
 import { loadContext, loadingJob } from './model-presentation.ts';
@@ -29,7 +28,8 @@ import { SharedPresenters } from './shared-presenters.tsx';
 import { Icon, ScreenHeader } from '@ui/primitives/display.tsx';
 import { ModelsContent } from './models-page.tsx';
 import { usePageRead, useWrite, WriteStatus } from './page-kit.tsx';
-import { OverviewContent, ResourcesContent, LogsContent } from './runtime-pages.tsx';
+import { LogsContent } from './logs-page';
+import { OverviewContent, ResourcesContent } from './runtime-pages.tsx';
 import { useLogHistory } from './use-log-history.tsx';
 import { LogUpdateControl } from '@ui/features/runtime/LogUpdateControl.tsx';
 import { ServiceContent } from './service-page.tsx';
@@ -358,7 +358,7 @@ function useInferencePage({
         ? currentSelectedModel
         : '';
   const page = usePageRead(pageApi, view, refreshKey, pageModel);
-  const history = useLogHistory(pageApi, state.models, view !== 'logs' || logsPaused, refreshKey);
+  const history = useLogHistory(pageApi, state.models, logsPaused, refreshKey, view === 'logs');
   const write = useWrite(state, modelActions);
   return {
     view,
@@ -582,7 +582,6 @@ export function apply(ctx: PluginContext) {
     style.textContent = [
       stylesheet,
       settingsStyles,
-      pagesStyles,
       productStyles,
       sharedStudioStyles,
       restoredStyles,

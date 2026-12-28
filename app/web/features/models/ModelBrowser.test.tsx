@@ -113,6 +113,7 @@ vi.mock('../../api/models', () => ({
   modelsApi: {
     officialHubModels: vi.fn(),
     hubModelInfo: vi.fn(),
+    hubModelReadme: vi.fn(),
     resolveHubModel: vi.fn(),
     browseHubModels: vi.fn().mockResolvedValue({ data: [] }),
     probeDownloadSources: vi.fn().mockResolvedValue({ data: [] }),
@@ -711,7 +712,7 @@ it.each(['zh', 'en'])(
   },
 );
 
-it('uses the same nine-cell layout for third-party models', async () => {
+async function openCommunityRepository() {
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(catalog(false, true));
   vi.mocked(modelsApi.resolveHubModel).mockResolvedValue({
     provider: 'huggingface',
@@ -745,6 +746,34 @@ it('uses the same nine-cell layout for third-party models', async () => {
     fireEvent.click(screen.getByRole('button', { name: '查找' }));
     return Promise.resolve();
   });
+  return view;
+}
+
+it('sanitizes repository cards and resolves relative assets in the active browser', async () => {
+  vi.mocked(modelsApi.hubModelReadme).mockResolvedValue({
+    content:
+      '---\nprivate: metadata\n---\n# Documentation\n\n[Guide](guide.md)\n\n![Chart](chart.png)\n\n<script>dangerous()</script><iframe src="https://invalid.test"></iframe><a href="javascript:alert(1)">Unsafe link</a>',
+  });
+  const { container } = await openCommunityRepository();
+  fireEvent.click(await screen.findByRole('tab', { name: '模型卡' }));
+  await screen.findByRole('heading', { name: 'Documentation' });
+  expect(
+    container.querySelector('.community-model-card script, .community-model-card iframe'),
+  ).toBeNull();
+  expect(screen.queryByText('private: metadata')).not.toBeInTheDocument();
+  expect(screen.getByText('Unsafe link')).not.toHaveAttribute('href');
+  expect(screen.getByRole('link', { name: 'Guide' })).toHaveAttribute(
+    'href',
+    'https://huggingface.co/owner/model/blob/master/guide.md',
+  );
+  expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
+    'src',
+    'https://huggingface.co/owner/model/resolve/master/chart.png',
+  );
+});
+
+it('uses the same nine-cell layout for third-party models', async () => {
+  const view = await openCommunityRepository();
   expect(
     [...view.container.querySelectorAll('.model-metadata-grid > div > dt')].map(
       (item) => item.textContent,

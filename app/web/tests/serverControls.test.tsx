@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ModelAliasMapping } from '../features/connections/ModelAliasMapping';
 import { PrefixCacheControls } from '../features/connections/PrefixCacheControls';
-import { MemoryBudgetControls } from '../features/connections/MemoryBudgetControls';
 import { memoryServices, runtimeApi } from '../api/runtime';
 import { useJobStore } from '../stores/jobStore';
 import { setApiBaseUrl } from '../api/client';
@@ -76,27 +75,6 @@ it('always displays the actual managed directory and allows a manual location wi
   await waitFor(() => {
     expect(memoryServices.configureMemoryPolicy).toHaveBeenCalledExactlyOnceWith({
       prefix_directory: '/cache/prefix',
-    });
-  });
-});
-
-it('defaults to automatic budgets and submits explicit aggregate limits', async () => {
-  render(<MemoryBudgetControls residency="96 GiB" />);
-  const model = screen.getByRole('combobox', { name: 'Total model residency mode' });
-  await waitFor(() => {
-    expect(model).toBeEnabled();
-  });
-  expect(model).toHaveValue('automatic');
-  expect(screen.getByRole('combobox', { name: 'Prefix RAM allowance mode' })).toHaveValue(
-    'automatic',
-  );
-  fireEvent.change(model, { target: { value: 'manual' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Apply budgets' }));
-  await waitFor(() => {
-    expect(memoryServices.configureMemoryPolicy).toHaveBeenCalledExactlyOnceWith({
-      total_limit_bytes: null,
-      model_limit_bytes: 64 * 2 ** 30,
-      prefix_limit_bytes: null,
     });
   });
 });

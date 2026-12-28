@@ -30,12 +30,6 @@ vi.mock('../../app/RuntimeProvider', () => ({
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
-vi.mock('./MemorySettingsPanel', () => ({
-  MemorySettingsPanel: () => <div className="section-label">Memory plan</div>,
-}));
-vi.mock('./ContextManagementPanel', () => ({
-  ContextManagementPanel: () => <div className="section-label">Context management</div>,
-}));
 vi.mock('./PrefixCacheSettingsPanel', () => ({
   PrefixCacheSettingsPanel: () => <div className="section-label">Persistent prefix cache</div>,
 }));

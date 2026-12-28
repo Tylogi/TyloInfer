@@ -19,13 +19,18 @@ import { statusWithCapabilities } from '@contracts/format/runtime';
 const endpoint = (id: string) => `/api/models/${encodeURIComponent(id)}`;
 
 export const modelObjects = {
-  list: async (refresh = false, includeComponents = false): Promise<ModelDescription[]> => {
+  list: async (
+    refresh = false,
+    includeComponents = false,
+    signal?: AbortSignal,
+  ): Promise<ModelDescription[]> => {
     const query = new URLSearchParams();
     if (refresh) query.set('refresh', 'true');
     if (includeComponents) query.set('components', 'true');
     return (
       await request<{ models: ModelDescription[] }>(
         `/api/models${query.size ? '?' + query.toString() : ''}`,
+        { signal },
       )
     ).models;
   },
@@ -233,7 +238,8 @@ export async function cached<T>(
   }
   return wait<T>(key, sample, signal);
 }
-export const nativeModels = () => cached('models', () => modelObjects.list());
+export const nativeModels = (signal?: AbortSignal) =>
+  cached('models', (shared) => modelObjects.list(false, false, shared), undefined, signal);
 export const hardware = () => cached('hardware', () => request<Hardware>('/api/hardware'), 1000);
 export const nativeStatus = (id: string): Promise<ModelStatus> =>
   cached(`status:${id}`, async (signal) => {

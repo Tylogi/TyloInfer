@@ -7,7 +7,7 @@ import { DownloadQueueView, isActiveDownload } from '@ui/features/models/Downloa
 import { Icon } from '@ui/primitives/display.tsx';
 import { formatBytes } from '@contracts/format/numbers';
 import { CoreError } from './page-kit.tsx';
-import { ConfirmationDialog } from './ConfirmationDialog.tsx';
+import { ConfirmationDialog } from '@ui/primitives/ConfirmationDialog';
 import { SharedPresenters } from './shared-presenters.tsx';
 import { downloadServices } from './download-services';
 import { downloadJob } from '@contracts/catalog/downloads';

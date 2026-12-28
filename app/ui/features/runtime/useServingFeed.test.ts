@@ -1,10 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { useServingStatistics } from './useServingStatistics';
+import { useServingFeed, type ServingReader } from './useServingFeed';
 import type { ServingStatistics } from '@contracts/api/runtime';
 
-const api = vi.hoisted(() => vi.fn());
-vi.mock('../../api/runtime', () => ({ runtimeApi: { servingStatistics: api } }));
+const api = vi.fn<ServingReader>();
 
 function stats(scope: 'session' | 'alltime', requests: number): ServingStatistics {
   return {
@@ -37,7 +36,7 @@ afterEach(() => {
 
 it('polls at 500ms, pauses while hidden, refreshes on return and stops on unmount', async () => {
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
-  const view = renderHook(() => useServingStatistics('session', 0));
+  const view = renderHook(() => useServingFeed(api, 'session'));
   await act(async () => {});
   expect(api).toHaveBeenCalledTimes(1);
   await act(async () => {
@@ -71,7 +70,7 @@ it('ignores an old scope response and coalesces focus while a request is pending
         resolve = done;
       }),
   );
-  const view = renderHook((scope: ServingStatistics['scope']) => useServingStatistics(scope, 0), {
+  const view = renderHook((scope: ServingStatistics['scope']) => useServingFeed(api, scope), {
     initialProps: 'session',
   });
   window.dispatchEvent(new Event('focus'));
@@ -91,7 +90,7 @@ it('ignores an old scope response and coalesces focus while a request is pending
 });
 
 it('preserves the last valid statistics on a temporary polling failure', async () => {
-  const view = renderHook(() => useServingStatistics('session', 0));
+  const view = renderHook(() => useServingFeed(api, 'session'));
   await act(async () => {});
   api.mockRejectedValueOnce(new Error('offline'));
   await act(async () => {
