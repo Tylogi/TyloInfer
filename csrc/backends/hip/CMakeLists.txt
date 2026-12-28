@@ -337,7 +337,6 @@ if(BUILD_TESTING)
     # units: hipcc accepts <<<>>> launches, and tests/cuda_compat maps the
     # cuda_* runtime API names onto hip.
     set(TYLOINFER_HIP_TEST_INCLUDES
-        ${TYLOINFER_REPOSITORY_ROOT}/csrc/core
         ${TYLOINFER_HIP_ROOT}/tests/cuda_compat
         ${TYLOINFER_REPOSITORY_ROOT}
         ${PROJECT_SOURCE_DIR}
