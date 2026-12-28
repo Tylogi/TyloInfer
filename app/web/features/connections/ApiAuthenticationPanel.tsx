@@ -3,7 +3,8 @@ import { ApiAuthenticationControls } from '@ui/features/connections/ApiAuthentic
 import { errorMessage } from '@contracts/format/numbers';
 
 import { getApiBaseUrl, getApiToken, setApiToken } from '../../api/client';
-import { runtimeApi, type RuntimeAuthenticationPolicy } from '../../api/resources/runtime';
+import type { RuntimeAuthenticationPolicy } from '@contracts/api/runtime-settings';
+import { runtimeApi } from '../../api/runtime';
 import { saveStudioCredential } from '../../platform/studio';
 import { useSettings } from '../settings/SettingsProvider';
 

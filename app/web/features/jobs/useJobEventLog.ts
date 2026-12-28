@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { RuntimeLogEntry } from '@contracts/api';
-import { jobsApi } from '../../api/resources/jobs';
+import { jobsApi } from '../../api/jobs';
 import { errorMessage } from '@contracts/format/numbers';
 import { toast } from '../../stores/toastStore';
 

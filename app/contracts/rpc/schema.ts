@@ -29,7 +29,8 @@ import type {
   RuntimePolicy,
 } from '../api/native.ts';
 import type { OptimizationCatalog, OptimizationJob } from '../api/optimizations.ts';
-import type { GenerationEvent, JsonValue } from '../api/protocol.ts';
+import type { MetricRow } from '../api/runtime.ts';
+import type { JsonValue } from '../api/protocol.ts';
 import type { RuntimeMemoryPolicy } from '../api/runtime-settings.ts';
 import {
   isAbsolutePath as absolute,
@@ -280,15 +281,7 @@ export const coreResources = {
   }),
   nodes: fields({ nodes: list(node) }),
   metrics: fields({
-    metrics: list(
-      reply<{
-        id: number;
-        modelId: string;
-        createdAt: string;
-        usage: GenerationEvent['usage'] | null;
-        metrics: GenerationEvent['metrics'] | null;
-      }>((v) => integer()(v.id) && id(v.modelId) && string(v.createdAt)),
-    ),
+    metrics: list(reply<MetricRow>((v) => integer()(v.id) && id(v.modelId) && string(v.createdAt))),
   }),
   downloads: fields({ downloads: list(download) }),
   download_directory: directory,

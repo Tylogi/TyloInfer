@@ -1,3 +1,4 @@
+import { remoteNodeView, remoteNodeInput } from '../format/connections.ts';
 import { expect, it } from 'vitest';
 import { ApiError } from '../api/error.ts';
 import { errorMessage } from '../format/numbers.ts';
@@ -411,4 +412,23 @@ it('projects runtime, policy, telemetry, and cache data', () => {
     matched_blocks: 1,
     data: [{ id: 'ns', prefixes: 1 }],
   });
+});
+
+it('maps remote model names, health and key environment consistently', () => {
+  const input = { name: 'test', url: 'http://localhost', enabled: true, api_key_env: 'NODE_KEY' };
+  const node = remoteNodeInput(input, 'node');
+  expect(node).toEqual({
+    id: 'node',
+    name: 'test',
+    url: input.url,
+    enabled: true,
+    keyEnvironment: 'NODE_KEY',
+  });
+  expect(
+    remoteNodeView({
+      ...node,
+      models: { local: 'remote' },
+      health: { healthy: true, checkedAt: 'today' },
+    }),
+  ).toMatchObject({ ...input, models: ['local'], healthy: true, last_checked_at: 'today' });
 });

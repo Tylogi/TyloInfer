@@ -1,11 +1,31 @@
-import type { StreamRequest } from '@contracts/api';
-import { ApiError, apiUrl, authorizedHeaders, errorFromResponse } from './client';
+import type { SamplingParams, StreamRequest } from '@contracts/api';
+import type { GenerationOptions } from '@contracts/api/protocol';
+import { ApiError, apiConnectionRevision, assertApiConnection, requestResponse } from './client';
 import { readEventStream } from './eventStream';
 import { validateResponseFrame, type ResponseFrame } from './responseProtocol';
-import { selectModel } from './nativeState';
-import { inputMessage } from './sessionViews';
+import { selectModel } from './state';
+import { inputMessage } from './sessions';
 import { record, text } from '@contracts/format/native';
-import { generationOptions } from './nativeSampling';
+
+function generationOptions(s: Partial<SamplingParams>): GenerationOptions {
+  return {
+    maxTokens: s.max_tokens,
+    temperature: s.temperature,
+    topP: s.top_p,
+    topK: s.top_k,
+    presencePenalty: s.presence_penalty,
+    frequencyPenalty: s.frequency_penalty,
+    repetitionPenalty: s.repetition_penalty,
+    seed: s.seed ?? undefined,
+    enableMtp: s.enable_mtp,
+    enableVision: s.enable_vision,
+    mtpMaxDraftTokens: s.mtp_max_draft_tokens,
+    template: {
+      enable_thinking: s.enable_thinking,
+      reasoning_effort: s.reasoning_effort ?? undefined,
+    },
+  };
+}
 
 export async function streamResponse(
   sessionId: string,
@@ -14,7 +34,9 @@ export async function streamResponse(
   signal: AbortSignal,
   onAccepted?: () => void,
 ): Promise<void> {
+  const revision = apiConnectionRevision();
   const model = await selectModel(body.model);
+  assertApiConnection(revision, signal);
   const options = {
     ...generationOptions(body.sampling),
     systemPrompt: body.system_prompt ?? undefined,
@@ -22,23 +44,23 @@ export async function streamResponse(
     tools: body.tools,
     toolChoice: body.tool_choice,
   };
-  const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/generate`), {
-    method: 'POST',
-    headers: authorizedHeaders({
-      Accept: 'text/event-stream',
-      'Content-Type': 'application/json',
-    }),
-    body: JSON.stringify({
-      requestId: body.request_id,
-      expectedRevision: body.expected_revision,
-      model: model.id,
-      messages: body.input?.length ? [inputMessage(body.input_role ?? 'user', body.input)] : [],
-      options,
-      stream: true,
-    }),
-    signal,
-  });
-  if (!response.ok) throw await errorFromResponse(response);
+  const response = await requestResponse(
+    `/api/sessions/${encodeURIComponent(sessionId)}/generate`,
+    {
+      method: 'POST',
+      headers: { Accept: 'text/event-stream' },
+      body: JSON.stringify({
+        requestId: body.request_id,
+        expectedRevision: body.expected_revision,
+        model: model.id,
+        messages: body.input?.length ? [inputMessage(body.input_role ?? 'user', body.input)] : [],
+        options,
+        stream: true,
+      }),
+      signal,
+    },
+  );
+  assertApiConnection(revision, signal);
   onAccepted?.();
   const stream: { error?: ApiError; terminal: boolean } = { terminal: false };
   let sequence = -1;

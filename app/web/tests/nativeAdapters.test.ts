@@ -3,23 +3,24 @@ import { applyModelAliases } from '@ui/services/applyModelAliases';
 import { selectRuntime } from '@contracts/format/runtime';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../api/client';
-import { cached, invalidateNativeState, nativeStatus } from '../api/nativeState';
-import { canonicalJson, inspect } from '../api/nativeModels';
+import { cached, invalidateNativeState, nativeStatus, modelObjects } from '../api/state';
+import { canonicalJson, inspect, modelsApi } from '../api/models';
 import { getOperation, operationList, startOperation } from '../api/operations';
 import { resolveRuntimeHero } from '@ui/features/runtime/runtimeHeroState';
-import { modelsApi } from '../api/resources/models';
-import { runtimeApi } from '../api/resources/runtime';
-import { jobsApi, selectDownloadFiles } from '../api/resources/jobs';
-import { sessionsApi } from '../api/resources/sessions';
-import { presetsApi } from '../api/resources/presets';
-import { modelObjects } from '../api/resources/modelObjects';
-import { hubApi } from '../api/resources/hub';
+import { runtimeApi } from '../api/runtime';
+import { selectDownloadFiles } from '@contracts/catalog/downloads';
+import { jobsApi } from '../api/jobs';
+import { sessionsApi } from '../api/sessions';
 import { repositoryLabel } from '@contracts/catalog/recommended';
 import { recommendedCatalog, groupRecommendations } from '@ui/features/models/recommendedModels';
-import type { ModelSummary } from '@contracts/api/native';
 import { analysisView, artifactView } from '@contracts/format/native';
-import type { LoadPlan, ModelAnalysis, ModelDescription } from '../api/resources/modelObjects';
-import type { LoadOptions } from '@contracts/api/native';
+import type {
+  ModelSummary,
+  LoadOptions,
+  LoadPlan,
+  ModelAnalysis,
+  ModelDescription,
+} from '@contracts/api/native';
 import type { HubModel, OfficialModels } from '@contracts/api/hub';
 
 type JsonObject = Record<string, unknown>;
@@ -730,13 +731,12 @@ it('keeps every recommended repository and its mirrors selectable through the na
     tags: [],
     files: [],
   };
-  vi.spyOn(hubApi, 'officialLocal').mockResolvedValue(officialModels);
-  vi.spyOn(hubApi, 'get').mockResolvedValue(hubModel);
-  handler = () => ({
-    host: { totalBytes: 64 * 2 ** 30 },
-    devices: [],
-    memoryArchitecture: 'discrete',
-  });
+  handler = (path) => {
+    if (path === '/api/hub/official/local') return officialModels;
+    if (path.startsWith('/api/hub/')) return hubModel;
+    expect(path).toBe('/api/hardware');
+    return { host: { totalBytes: 64 * 2 ** 30 }, devices: [], memoryArchitecture: 'discrete' };
+  };
   const catalog = await modelsApi.officialHubModels();
   const groups = groupRecommendations(recommendedCatalog(catalog.data));
   const flash = groups.find((g) => g.name === 'Qwen3.8-Flash-Next')!;
@@ -858,53 +858,6 @@ it('preserves session model selection and multimodal references in the native sc
   expect(itemAt(calls, 0).body).toEqual({
     title: 'Chat',
     metadata: { model: 'Sample', mode: 'text' },
-  });
-});
-
-it('converts saved sampling presets both ways without losing MTP or zero temperature', async () => {
-  handler = (_path, _method, body) => ({
-    id: 'preset',
-    ...(isRecord(body) ? body : {}),
-    createdAt: '',
-    updatedAt: '',
-  });
-  const preset = await presetsApi.createGenerationPreset({
-    name: 'Test',
-    model: 'Sample',
-    mode: 'text',
-    metadata: {},
-    context_size: null,
-    settings: {
-      sampling: {
-        max_tokens: 256,
-        temperature: 0,
-        top_p: 1,
-        top_k: 0,
-        presence_penalty: 0,
-        frequency_penalty: 0,
-        repetition_penalty: 1,
-        enable_thinking: true,
-        enable_vision: false,
-        enable_mtp: true,
-      },
-      system_prompt: null,
-      include_reasoning_history: false,
-      input_role: 'user',
-      tools: [],
-      tool_choice: 'auto',
-      response_format: { type: 'text' },
-    },
-  });
-  expect(field(itemAt(calls, 0).body, 'options')).toMatchObject({
-    enableMtp: true,
-    temperature: 0,
-    maxTokens: 256,
-  });
-  expect(field(itemAt(calls, 0).body, 'options')).not.toHaveProperty('max_tokens');
-  expect(preset.settings.sampling).toMatchObject({
-    enable_mtp: true,
-    temperature: 0,
-    max_tokens: 256,
   });
 });
 
@@ -1094,3 +1047,149 @@ it('rejects invalid download targets before contacting a repository', async () =
   ).rejects.toThrow('Invalid download directory');
   expect(calls).toHaveLength(0);
 });
+
+it('decodes HTTP metrics and separate usage into request snapshots even when telemetry is missing', async () => {
+  const createdAt = '2026-01-01T00:00:00Z';
+  const usage = { prompt_tokens: 60, completion_tokens: 21, total_tokens: 81 };
+  handler = (path) => {
+    expect(path).toBe('/api/metrics?limit=3');
+    return {
+      metrics: [
+        {
+          id: 1,
+          modelId: 'a',
+          createdAt: '2025-01-01T00:00:00Z',
+          usage: null,
+          metrics: { decode_ms: 100, prefill_ms: 200 },
+        },
+        { id: 2, modelId: 'a', createdAt, usage, metrics: null },
+        {
+          id: 3,
+          modelId: 'b',
+          createdAt,
+          usage,
+          metrics: {
+            prefill_ms: 300,
+            decode_ms: 1000,
+            first_step_tokens: 1,
+            finish_reason: 'stop',
+          },
+        },
+      ],
+    };
+  };
+  const all = await runtimeApi.runtimeMetrics(3);
+  expect(all).toHaveLength(3);
+  const first = itemAt(all, 0).values.last_request;
+  expect(first?.id).toBe('1');
+  expect(first?.decode_tps).toBeUndefined();
+  expect(first?.prefill_tps).toBeUndefined();
+  const rows = await runtimeApi.runtimeMetrics(3, undefined, '2025-01-01T00:00:00Z');
+  expect(rows).toMatchObject([
+    {
+      sequence: 2,
+      instance_id: 'a',
+      values: { last_request: { id: '2', ...usage, completed_at: Date.parse(createdAt) / 1000 } },
+    },
+    {
+      sequence: 3,
+      instance_id: 'b',
+      values: {
+        last_request: {
+          id: '3',
+          ...usage,
+          decode_tps: 20,
+          prefill_tps: 200,
+          finish_reason: 'stop',
+        },
+      },
+    },
+  ]);
+});
+
+it('separates repository metadata for different server instances on the same address', async () => {
+  let source = 'first';
+  handler = () => ({
+    provider: 'huggingface',
+    repository: 'org/model',
+    revision: 'main',
+    files: [],
+    description: source,
+    tags: [],
+    likes: 0,
+    downloads: 0,
+  });
+  const read = () => modelsApi.hubModelInfo('huggingface', 'org/model', 'main');
+  setApiServerInstance(source);
+  expect((await read()).description).toBe(source);
+  source = 'second';
+  expect((await read()).description).toBe('first');
+  setApiServerInstance(source);
+  expect((await read()).description).toBe('second');
+  expect(calls).toHaveLength(2);
+});
+
+it.each([
+  [undefined, null],
+  ['model_context_limit', 'model_limit'],
+  ['device_memory_unavailable', 'memory_unavailable'],
+  ['kv_memory_insufficient', 'memory_limit'],
+  ['unknown', null],
+])('maps native plan reason %s to %s', async (reason, expected) => {
+  const base = handler;
+  handler = (path, method, body) =>
+    path.endsWith('/load-plan')
+      ? { contextSize: 512, cacheMode: 'legacy', usable: !reason, reason }
+      : base(path, method, body);
+  const result = await modelsApi.modelLoadPlan(model.id, {
+    reserve: 10,
+    preallocate: false,
+    streamed_jev: false,
+  });
+  expect(result.reason).toBe(expected);
+});
+
+it.each([false, true])(
+  'replaces old context and QSA overrides in serialized settings (enabled=%s)',
+  async (enabled) => {
+    const base = handler;
+    let settings: unknown = {
+      pinned: true,
+      contextSize: 4096,
+      qsaKvBudgetBytes: 32,
+      qsaKvRamBudgetBytes: 16,
+    };
+    handler = (path, method, body) => {
+      if (path === '/api/models') return { models: [{ ...model, settings }] };
+      if (path === '/api/models/configuration') return { defaults: {} };
+      if (path.endsWith('/configuration')) {
+        settings = body;
+        return { ...model, settings };
+      }
+      return base(path, method, body);
+    };
+    const job = await runtimeApi.configureContext(null, model.id, undefined, {
+      enabled,
+      budget_bytes: 64,
+      ram_budget_bytes: null,
+    });
+    await vi.waitFor(() =>
+      expect(operationList().find((item) => item.id === job.id)?.status).toBe('succeeded'),
+    );
+    expect(settings).toMatchObject({ pinned: true, automaticContext: true });
+    expect(settings).not.toHaveProperty('contextSize');
+    expect(settings).not.toHaveProperty('qsaKvRamBudgetBytes');
+    const policy = await runtimeApi.contextPolicy();
+    expect(policy.model_overrides).toEqual({});
+    if (enabled) {
+      expect(settings).toHaveProperty('qsaKvBudgetBytes', 64);
+      expect(policy.model_qsa_kv_offload?.[model.name]).toMatchObject({
+        enabled: true,
+        budget_bytes: 64,
+      });
+    } else {
+      expect(settings).not.toHaveProperty('qsaKvBudgetBytes');
+      expect(policy.model_qsa_kv_offload).toEqual({});
+    }
+  },
+);

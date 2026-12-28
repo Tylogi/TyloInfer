@@ -3,7 +3,7 @@ import { itemAt } from '../../tests/itemAt.ts';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { JobEventResource, RuntimeLogEntry } from '@contracts/api';
-import { jobsApi } from '../../api/resources/jobs';
+import { jobsApi } from '../../api/jobs';
 import { useJobEventLog } from './useJobEventLog';
 
 afterEach(() => vi.restoreAllMocks());

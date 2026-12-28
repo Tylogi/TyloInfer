@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { jobsApi } from '../../api/resources/jobs';
+import { jobsApi } from '../../api/jobs';
 import type { JobResource, RuntimeLogEntry } from '@contracts/api';
 import { errorMessage } from '@contracts/format/numbers';
 import {

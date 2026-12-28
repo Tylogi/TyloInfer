@@ -1,7 +1,7 @@
 import { isRecord as object } from '../../contracts/api/protocol.ts';
 import type { LoadOptions } from '../../contracts/api/native.ts';
 import {
-  rpcSchema,
+  resolveRpc,
   errorDetails,
   coreResources,
   type RpcMethod,
@@ -27,8 +27,8 @@ export function rpcCall(connection: RpcConnection) {
     payload: RpcInputs[K],
     signal?: AbortSignal,
   ): Promise<RpcValues[K]> => {
-    const spec = rpcSchema[method];
-    if (!spec.input(payload)) throw new RpcError('tyloinfer/bad-request', 'Invalid request');
+    const spec = resolveRpc(method, payload);
+    if (!spec) throw new RpcError('tyloinfer/bad-request', 'Invalid request');
     const failure = (invalid: boolean) => {
       if (spec.kind === 'write') {
         const error = incompleteWrite();
@@ -38,11 +38,31 @@ export function rpcCall(connection: RpcConnection) {
         ? new RpcError('tyloinfer/core-invalid-response', 'Invalid core response')
         : new RpcError('tyloinfer/core-unavailable', 'Core request did not complete');
     };
+    // Leave the host's 5 s / 300 s deadlines room to deliver their own result.
+    const controller = spec.kind === 'write' ? new AbortController() : undefined;
+    const transport =
+      controller && signal
+        ? AbortSignal.any([signal, controller.signal])
+        : (controller?.signal ?? signal);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let reply: unknown;
     try {
-      reply = await connection.rpc.call('/tyloinfer', method, payload, signal);
+      reply = await Promise.race([
+        connection.rpc.call('/tyloinfer', method, payload, transport),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => {
+              controller?.abort();
+              reject(new Error('RPC deadline exceeded'));
+            },
+            spec.maintenance ? 305000 : 10000,
+          );
+        }),
+      ]);
     } catch {
       throw failure(false);
+    } finally {
+      clearTimeout(timer);
     }
     if (object(reply)) {
       const error = reply.error;
@@ -54,7 +74,7 @@ export function rpcCall(connection: RpcConnection) {
         errorDetails(error.details)
       )
         throw new RpcError(error.code, error.message, error.details);
-      if (reply.ok === true && spec.result(reply.value, payload)) return reply.value;
+      if (reply.ok === true && spec.validResult(reply.value)) return reply.value;
     }
     throw failure(true);
   };
@@ -69,7 +89,6 @@ export function createModelApi(connection: RpcConnection) {
         throw new RpcError('tyloinfer/core-invalid-response', 'Invalid model list');
       return value.models;
     },
-    get: (id: string, signal?: AbortSignal) => call('models/get', { id }, signal),
     load: (id: string, options: LoadOptions = {}, signal?: AbortSignal) =>
       call('models/load', { id, options }, signal),
     unload: (id: string, force = false, signal?: AbortSignal) =>

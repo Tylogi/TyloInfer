@@ -11,8 +11,8 @@ import {
 } from 'react';
 import { useMatch } from 'react-router';
 import { STUDIO_PATHS } from '../../navigation';
-import { sessionsApi } from '../../api/resources/sessions';
-import { runtimeApi } from '../../api/resources/runtime';
+import { sessionsApi } from '../../api/sessions';
+import { runtimeApi } from '../../api/runtime';
 import type { ContentPart, Session, SessionMode } from '@contracts/api';
 import { studioConfirm } from '../../platform/studio';
 import { useRuntime } from '../../app/RuntimeProvider';
@@ -186,6 +186,7 @@ function useChatDomain() {
           return;
         }
         if (active.mode !== 'text' && controller?.active) await controller.stop();
+        if (!isCurrent()) return;
         const mediaError = currentInference.mediaCombinationError(
           useConversationStore.getState().messages,
           attachments.getAttachments(),

@@ -3,8 +3,8 @@ import { itemAt } from '../tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { runtimeApi } from '../api/resources/runtime';
-import { jobsApi } from '../api/resources/jobs';
+import { runtimeApi } from '../api/runtime';
+import { jobsApi } from '../api/jobs';
 import { ApiError, setApiToken } from '../api/client';
 import type { JobEventResource, JobResource, RuntimeInstance } from '@contracts/api';
 import {

@@ -22,7 +22,7 @@ vi.mock('../settings/SettingsProvider', () => ({
     updateSettings: vi.fn(),
   }),
 }));
-vi.mock('../../api/resources/runtime', () => ({
+vi.mock('../../api/runtime', () => ({
   runtimeApi: { runtimeListener: state.listener },
 }));
 vi.mock('./RuntimeHero', () => ({ RuntimeHero: () => null }));

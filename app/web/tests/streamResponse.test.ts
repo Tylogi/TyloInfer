@@ -1,13 +1,13 @@
 import { itemAt } from './itemAt.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '../api/client';
+import { ApiError, onAuthenticationRequired, onServerInstanceChanged } from '../api/client';
 import { streamResponse } from '../api/responses';
-import { selectModel } from '../api/nativeState';
+import { selectModel } from '../api/state';
 import type { StreamRequest } from '@contracts/api';
-import type { ModelDescription } from '../api/resources/modelObjects';
+import type { ModelDescription } from '@contracts/api/native';
 import type { ResponseFrame } from '../api/responseProtocol';
 
-vi.mock('../api/nativeState', () => ({ selectModel: vi.fn() }));
+vi.mock('../api/state', () => ({ selectModel: vi.fn() }));
 const request: StreamRequest = {
   request_id: 'request-1',
   expected_revision: 0,
@@ -146,4 +146,32 @@ describe('native session generation', () => {
     await expect(promise).rejects.toThrow('model busy');
     expect(fetch).toHaveBeenCalledOnce();
   });
+});
+
+it('broadcasts authentication and instance failures before accepting the stream', async ({
+  onTestFinished,
+}) => {
+  const auth = vi.fn(),
+    changed = vi.fn(),
+    accept = vi.fn();
+  onTestFinished(onAuthenticationRequired(auth));
+  onTestFinished(onServerInstanceChanged(changed));
+  for (const status of [401, 409]) {
+    const error = {
+      code: status === 401 ? 'unauthorized' : 'server_instance_changed',
+      message: 'Reconnect',
+      details: {},
+      retryable: false,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ error }), { status })),
+    );
+    await expect(
+      streamResponse('s', request, vi.fn(), new AbortController().signal, accept),
+    ).rejects.toMatchObject({ status });
+  }
+  expect(auth).toHaveBeenCalledOnce();
+  expect(changed).toHaveBeenCalledOnce();
+  expect(accept).not.toHaveBeenCalled();
 });

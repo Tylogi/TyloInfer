@@ -1,7 +1,7 @@
-import { OUTCOME_UNKNOWN } from '../../contracts/rpc/outcomes.ts';
+import { canAcknowledge, type ManagerState, type ModelManager } from './model-manager';
 import type { PageProps } from './client';
 import type { PageApi, PageView } from './page-api';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RpcError } from './model-api.ts';
 import { PAGE_REFRESH_MS, pageResources } from './page-api.ts';
 import { useSharedDisplay } from '@ui/primitives/presentation';
@@ -108,83 +108,23 @@ export function usePageRead(api: PageApi, view: PageView, refreshKey: number, mo
   return { loading: current.refreshKey !== refreshKey, values: current.values };
 }
 
-export function useWrite(refresh: () => void, refreshKey: number) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const [reviewAfter, setReviewAfter] = useState(() => {
-    try {
-      if (window.sessionStorage.getItem('tyloinfer.write-review') === 'true') return refreshKey;
-    } catch {
-      /* Review state remains in memory when session storage is blocked. */
-    }
-    return -1;
-  });
-  // A refresh before a write fails cannot confirm its outcome.
-  const latestRefresh = useRef(refreshKey);
-  React.useLayoutEffect(() => {
-    latestRefresh.current = refreshKey;
-  }, [refreshKey]);
-  const active = useRef(true);
-  const pending = useRef(false);
-  const blocked = useRef(reviewAfter >= 0);
-
-  function review(value: boolean) {
-    try {
-      if (value) window.sessionStorage.setItem('tyloinfer.write-review', 'true');
-      else window.sessionStorage.removeItem('tyloinfer.write-review');
-    } catch {
-      /* Review state remains in memory when session storage is blocked. */
-    }
-  }
-
-  useEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-    };
-  }, []);
-
-  async function run<T>(request: () => Promise<T>) {
-    if (pending.current || blocked.current) return null;
-    pending.current = true;
-    review(true);
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await request();
-      review(false);
-      if (active.current) refresh();
-      return result;
-    } catch (cause) {
-      if (active.current) {
-        blocked.current =
-          cause !== null &&
-          typeof cause === 'object' &&
-          'code' in cause &&
-          cause.code === OUTCOME_UNKNOWN;
-        review(blocked.current);
-        setError(() => cause);
-        setReviewAfter(blocked.current ? latestRefresh.current : -1);
-      }
-      return null;
-    } finally {
-      pending.current = false;
-      if (active.current) setBusy(false);
-    }
-  }
-
-  function acknowledge() {
-    if (refreshKey <= reviewAfter) return;
-    blocked.current = false;
-    review(false);
-    setReviewAfter(-1);
-    setError(null);
-  }
-
-  return { busy, error, unknown: reviewAfter >= 0, reviewAfter, run, acknowledge };
+export function useWrite(
+  { busy, uncertainty, writeError }: ManagerState,
+  actions: ModelManager['actions'],
+) {
+  return useMemo(
+    () => ({
+      busy,
+      error: writeError,
+      unknown: Boolean(uncertainty),
+      acknowledge: actions.acknowledge,
+      run: actions.run,
+    }),
+    [actions, busy, uncertainty, writeError],
+  );
 }
 
-export function WriteStatus({ write, tr, refreshKey, ready }: PageProps) {
+export function WriteStatus({ write, tr, state }: PageProps) {
   return (
     <>
       {write.busy && <p role="status">{tr('正在等待结果…', 'Waiting for the result…')}</p>}
@@ -197,11 +137,7 @@ export function WriteStatus({ write, tr, refreshKey, ready }: PageProps) {
               'Outcome unknown. Refresh and verify the state. The request will not be retried automatically.',
             )}
           </p>
-          <button
-            type="button"
-            disabled={!ready || write.busy || refreshKey <= write.reviewAfter}
-            onClick={write.acknowledge}
-          >
+          <button type="button" disabled={!canAcknowledge(state)} onClick={write.acknowledge}>
             {tr('已核实状态', 'I verified the state')}
           </button>
         </div>

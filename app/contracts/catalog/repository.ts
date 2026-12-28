@@ -1,5 +1,7 @@
+import type { BrowseHubOptions } from '../services.ts';
 import type { OfficialModelSource } from '../api/models.ts';
 import type {
+  HubDownloadReuseRequest,
   HubModelSummary,
   HubModelInfo,
   HubModelVariant,
@@ -137,4 +139,49 @@ type Source = Pick<OfficialModelSource, 'provider' | 'repo_id' | 'revision'> & {
 };
 export function repositoryKey(source: Source) {
   return `${source.provider}:${source.repo_id}:${source.revision || (source.provider === 'modelscope' ? 'master' : 'main')}`;
+}
+
+export function browseParams(options: BrowseHubOptions<unknown>) {
+  return {
+    ...(options.formats.length === 1 ? { format: options.formats[0] } : {}),
+    ...(options.sort !== 'relevance' ? { sort: options.sort } : {}),
+    ...(options.cursor ? { cursor: options.cursor } : {}),
+  };
+}
+export function browseResults(
+  result: { models: HubSummary[]; next: string | null },
+  options: BrowseHubOptions<unknown>,
+) {
+  const list = result.models.filter(
+    (model) =>
+      options.formats.length !== 2 ||
+      options.formats.some(
+        (format) =>
+          model.tags.includes(format) || model.repository.toLowerCase().endsWith(`-${format}`),
+      ),
+  );
+  return {
+    data: (options.direction === 'asc' ? list.reverse() : list).map(hubSummary),
+    next_cursor: result.next,
+  };
+}
+export interface ReuseFile {
+  path: string;
+  reusable: boolean;
+  bytes: number;
+}
+export function reuseInput(request: HubDownloadReuseRequest) {
+  return {
+    provider: request.provider,
+    repository: request.repo_id,
+    ...(request.revision ? { revision: request.revision } : {}),
+    directory: request.destination,
+  };
+}
+export function reuseView(files: ReuseFile[]) {
+  return {
+    reusable_files: Object.fromEntries(
+      files.filter((f) => f.reusable).map((f) => [f.path, f.bytes]),
+    ),
+  };
 }

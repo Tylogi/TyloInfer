@@ -19,7 +19,7 @@ import {
 } from '../../platform/studio';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { runtimeModelNames } from '@ui/features/runtime/modelSelection';
-import { runtimeApi } from '../../api/resources/runtime';
+import { runtimeApi } from '../../api/runtime';
 import { getApiBaseUrl, getApiToken, setApiToken, setBrowserServiceUrl } from '../../api/client';
 import { useSettings } from '../settings/SettingsProvider';
 import { RemoteRoutingPanel } from './RemoteRoutingPanel';

@@ -15,7 +15,7 @@ const api = vi.hoisted(() => ({
   refresh: vi.fn(),
 }));
 const state = vi.hoisted(() => ({ connectionRevision: 0 }));
-vi.mock('../../api/resources/runtime', () => ({
+vi.mock('../../api/runtime', () => ({
   runtimeApi: {
     prefixCacheEntries: api.entries,
     prefixCacheText: api.text,

@@ -1,5 +1,5 @@
 import type { Download } from '@contracts/api/downloads';
-import { request } from '../client';
+import { request } from './client';
 
 export interface VoiceStatus {
   state: 'missing' | 'downloading' | 'ready' | 'failed';
@@ -9,10 +9,10 @@ export interface VoiceStatus {
 }
 
 export const voiceApi = {
-  status(signal?: AbortSignal): Promise<VoiceStatus> {
+  status: (signal?: AbortSignal): Promise<VoiceStatus> => {
     return request('/api/voice', { signal });
   },
-  download(): Promise<Download> {
+  download: (): Promise<Download> => {
     return request('/api/voice/download', { method: 'POST', body: '{}' });
   },
 };

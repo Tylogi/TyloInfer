@@ -1,7 +1,7 @@
 import { DownloadQueueView } from '@ui/features/models/DownloadQueueView';
 import { useState } from 'react';
 import type { JobResource } from '@contracts/api';
-import { jobsApi } from '../../api/resources/jobs';
+import { jobsApi } from '../../api/jobs';
 import { errorMessage } from '@contracts/format/numbers';
 import { useJobStore } from '../../stores/jobStore';
 import { toast } from '../../stores/toastStore';

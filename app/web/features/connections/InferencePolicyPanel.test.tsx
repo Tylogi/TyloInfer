@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { RuntimeStatus } from '@contracts/api';
-import { runtimeApi } from '../../api/resources/runtime';
+import { runtimeApi } from '../../api/runtime';
 import { InferencePolicyPanel } from './InferencePolicyPanel';
 
 const context = vi.hoisted(() => ({

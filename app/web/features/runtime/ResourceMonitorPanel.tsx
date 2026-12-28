@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { errorMessage } from '@contracts/format/numbers';
 import { useSettings } from '../settings/SettingsProvider';
-import { runtimeApi } from '../../api/resources/runtime';
+import { runtimeApi } from '../../api/runtime';
 import type { RuntimeResources } from '@contracts/api';
 import { ResourceMonitorView } from '@ui/features/runtime/ResourceMonitorView';
 

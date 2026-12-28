@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { mediaApi } from '../../../api/resources/media';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { apiConnectionRevision, assertApiConnection } from '../../../api/client';
+import { mediaApi } from '../../../api/media';
 import type { ContentPart } from '@contracts/api';
 import {
   isTextDocument,
@@ -28,6 +29,13 @@ export function useChatAttachments(
     setAttachments([]);
   }
   const latest = useRef(attachments);
+  const currentKey = useRef(attachmentKey);
+  useLayoutEffect(() => {
+    currentKey.current = attachmentKey;
+    return () => {
+      currentKey.current = '';
+    };
+  }, [attachmentKey]);
   useEffect(() => () => revokePreviews(latest.current), [attachmentKey]);
   useEffect(() => {
     latest.current = attachments;
@@ -79,25 +87,32 @@ export function useChatAttachments(
     setAttachments((current) => current.filter((item) => item.id !== id));
   }, []);
 
-  const uploadAttachments = useCallback(
-    () =>
-      Promise.all(
-        latest.current.map(async (attachment): Promise<ContentPart> => {
-          if (attachment.kind === 'document') {
-            const uploaded = await mediaApi.uploadMedia(
-              attachment.file,
-              documentMimeType(attachment.file),
-            );
-            const document = await mediaApi.createDocument(uploaded.media.id, attachment.file.name);
-            return { type: 'document', media: document.media, name: document.name };
-          }
-          const metadata = await mediaMetadata(attachment.file, attachment.kind);
-          const resource = await mediaApi.uploadMedia(attachment.file);
-          return { type: attachment.kind, media: resource.media, ...metadata };
-        }),
-      ),
-    [],
-  );
+  const uploadAttachments = useCallback(() => {
+    const revision = apiConnectionRevision();
+    const check = () => {
+      assertApiConnection(revision);
+      if (currentKey.current !== attachmentKey)
+        throw new DOMException('Attachment source changed', 'AbortError');
+    };
+    check();
+    return Promise.all(
+      latest.current.map(async (attachment): Promise<ContentPart> => {
+        if (attachment.kind === 'document') {
+          const uploaded = await mediaApi.uploadMedia(
+            attachment.file,
+            documentMimeType(attachment.file),
+          );
+          check();
+          const document = await mediaApi.createDocument(uploaded.media.id, attachment.file.name);
+          return { type: 'document', media: document.media, name: document.name };
+        }
+        const metadata = await mediaMetadata(attachment.file, attachment.kind);
+        check();
+        const resource = await mediaApi.uploadMedia(attachment.file);
+        return { type: attachment.kind, media: resource.media, ...metadata };
+      }),
+    );
+  }, [attachmentKey]);
   const getAttachments = useCallback(() => latest.current, []);
   return {
     attachments,

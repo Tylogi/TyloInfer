@@ -2,7 +2,7 @@ import { itemAt } from '../../../tests/itemAt.ts';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { sessionsApi } from '../../../api/resources/sessions';
+import { sessionsApi } from '../../../api/sessions';
 import type { Message, ResponseResource, Session } from '@contracts/api';
 import { useMessageActions } from './useMessageActions';
 import type { useConversationSessions } from './useConversationSessions';

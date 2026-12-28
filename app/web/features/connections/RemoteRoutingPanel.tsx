@@ -1,4 +1,4 @@
-import { connectionsApi } from '../../api/resources/connections';
+import { connectionsApi } from '../../api/connections';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { toast } from '../../stores/toastStore';

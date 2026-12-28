@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { errorMessage } from '@contracts/format/numbers';
-import { runtimeApi } from '../../api/resources/runtime';
+import { runtimeApi } from '../../api/runtime';
 import type { JobResource, RuntimeLogEntry } from '@contracts/api';
 import {
   mergeRequestRecords,

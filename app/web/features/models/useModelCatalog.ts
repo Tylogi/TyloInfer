@@ -10,9 +10,9 @@ import {
 import { useNavigate } from 'react-router';
 import { activeInstanceFor } from '@ui/features/models/ModelLoadProgress';
 import { nativeLoadPolicy } from '@contracts/format/native';
-import { modelsApi } from '../../api/resources/models';
+import { modelsApi } from '../../api/models';
 import { operationList } from '../../api/operations';
-import { invalidateNativeState } from '../../api/nativeState';
+import { invalidateNativeState } from '../../api/state';
 import { ApiError } from '../../api/client';
 import type { ModelArtifact, ModelDeletionPlan, ModelDirectoryList } from '@contracts/api';
 import type { ModelDraftSelection } from '@contracts/api/load';

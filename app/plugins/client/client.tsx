@@ -28,7 +28,6 @@ import restoredStyles from './restored-pages.css?inline';
 import { SharedPresenters } from './shared-presenters.tsx';
 import { Icon, ScreenHeader } from '@ui/primitives/display.tsx';
 import { ModelsContent } from './models-page.tsx';
-import { createPageApi } from './page-api.ts';
 import { usePageRead, useWrite, WriteStatus } from './page-kit.tsx';
 import { OverviewContent, ResourcesContent, LogsContent } from './runtime-pages.tsx';
 import { useLogHistory } from './use-log-history.tsx';
@@ -162,7 +161,6 @@ function createBindings(ctx: PluginContext) {
     /* Storage is optional in embedded clients. */
   }
   const modelManager = createModelManager(ctx.connection, reviewStorage);
-  const pageApi = createPageApi(ctx.connection);
   const openProductSettings = () =>
     document.querySelector<HTMLElement>('.tylo-studio-settings')?.click();
   ctx.effect(() => modelManager.dispose);
@@ -189,7 +187,8 @@ function createBindings(ctx: PluginContext) {
       hooks: { selection, modelState: modelManager },
       watchModels: modelManager.watch,
       modelActions: modelManager.actions,
-      pageApi,
+      pageApi: modelManager.pageApi,
+      optimizations: modelManager.optimizations,
       showInference,
       openProductSettings,
       theme,
@@ -293,13 +292,14 @@ function useInferencePage({
   watchModels,
   modelActions,
   pageApi,
+  optimizations,
   showInference,
   openProductSettings,
 }: SlotProps<'panel'>) {
   const view = useSelection((value) => value);
   const state = useModelState((value) => value);
   const pageElement = useRef<HTMLElement>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const refreshKey = state.revision;
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [logsPaused, setLogsPaused] = useState(false);
   const [analysisSelection, setAnalysisSelection] = useState('');
@@ -342,10 +342,8 @@ function useInferencePage({
   const language = t('languageCode');
   const tr = useCallback<Translate>((zh, en) => (language === 'zh' ? zh : en), [language]);
   const refresh = useCallback(() => {
-    pageApi.invalidate();
-    void modelActions.refresh();
-    setRefreshKey((value) => value + 1);
-  }, [modelActions, pageApi]);
+    void modelActions.refresh(analysisSelection, selectedModel);
+  }, [modelActions, analysisSelection, selectedModel]);
   useEffect(watchModels, [watchModels]);
   useEffect(() => {
     pageElement.current?.scrollTo({ top: 0 });
@@ -361,11 +359,7 @@ function useInferencePage({
         : '';
   const page = usePageRead(pageApi, view, refreshKey, pageModel);
   const history = useLogHistory(pageApi, state.models, view !== 'logs' || logsPaused, refreshKey);
-  const write = useWrite(refresh, refreshKey);
-  const reviewed =
-    view === 'logs'
-      ? history.refreshKey === refreshKey && !history.errors.length
-      : !page.loading && Object.values(page.values).every((entry) => !entry.error);
+  const write = useWrite(state, modelActions);
   return {
     view,
     pageElement,
@@ -375,12 +369,12 @@ function useInferencePage({
       history,
       initialTab: downloadTab,
       openSettings: openProductSettings,
-      ready: reviewed && !state.loading && !state.error,
       values: page.values,
       state,
       actions: modelActions,
       models: state.models,
       api: pageApi,
+      optimizations,
       write,
       tr,
       go: navigate,

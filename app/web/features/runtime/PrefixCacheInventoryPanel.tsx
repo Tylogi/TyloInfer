@@ -1,10 +1,10 @@
 import { useEffectEvent, useEffect, useRef, useState } from 'react';
-import {
-  runtimeApi,
-  type PrefixCacheInventory,
-  type PrefixCacheText,
-  type PrefixCacheFilters,
-} from '../../api/resources/runtime';
+import type {
+  PrefixCacheInventory,
+  PrefixCacheText,
+  PrefixCacheFilters,
+} from '@contracts/api/runtime-settings';
+import { runtimeApi } from '../../api/runtime';
 import {
   PrefixCacheInventoryView,
   defaultCacheFilters as defaultFilters,

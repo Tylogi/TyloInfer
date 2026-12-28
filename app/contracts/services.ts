@@ -1,3 +1,4 @@
+import type { ModelDescription } from './api/native.ts';
 import type { ListenerHost } from './rules/network.ts';
 import type { ToastOptions } from './api/toast.ts';
 import type {
@@ -32,7 +33,6 @@ import type {
   PrefixCacheFilters,
   PrefixCacheInventory,
   PrefixCacheText,
-  QsaKvOffloadInfo,
   QsaKvStorageSettings,
   RuntimeAuthenticationPolicy,
   RuntimeContextPolicy,
@@ -92,11 +92,15 @@ export interface BrowseHubOptions<Signal> {
   signal?: Signal;
 }
 
-interface ModelLoadPolicy {
+export interface ModelLoadPolicy {
   jev_weights?: 'stream' | 'vram';
   pin?: boolean;
   idle_ttl_seconds?: number | null;
   device_ids?: string[];
+  jev_priority?: 'primary' | 'jev';
+  continuous_batching?: number;
+  kv_allocation?: 'safe' | 'streaming';
+  yarn_enabled?: boolean;
   context_management?: ModelLoadContextSettings;
   gguf_companions?: string[];
   dflash2_artifact_id?: string | null;
@@ -105,13 +109,6 @@ interface ModelLoadPolicy {
   load_native_mtp?: boolean;
   deterministic?: boolean;
   replace_instance_id?: string;
-}
-
-export interface SearchHubOptions<Signal> {
-  format?: 'all' | 'tq' | 'gguf' | 'mlx';
-  sort?: 'downloads' | 'likes' | 'updated';
-  limit?: number;
-  signal?: Signal;
 }
 
 export interface AnalysisServices<Signal> {
@@ -178,6 +175,11 @@ export interface SharedModelsApi<Signal>
     operation_id: string;
     status: 'accepted';
   }>;
+  saveModelSettings(
+    model: string,
+    contextSize: number | null,
+    policy: ModelLoadPolicy,
+  ): Promise<ModelDescription>;
   modelLoadPlan(id: string, params: ModelLoadPlanQuery, signal?: Signal): Promise<ModelLoadPlan>;
   unloadModel(
     instanceId: string,
@@ -186,11 +188,6 @@ export interface SharedModelsApi<Signal>
     operation_id: string;
     status: 'accepted';
   }>;
-  searchHubModels(
-    provider: HubModelSummary['provider'],
-    query: string,
-    options?: SearchHubOptions<Signal>,
-  ): Promise<HubModelSummary[]>;
   hubModelReadme(
     model: Pick<HubModelInfo, 'provider' | 'repo_id' | 'revision'>,
     signal?: Signal,
@@ -235,17 +232,6 @@ export interface SharedRuntimeApi<Signal> extends AliasServices {
     enabled: boolean,
     apiKey?: string,
   ): Promise<RuntimeAuthenticationPolicy>;
-  qsaKvOffloadInfo(
-    instanceId: string,
-    targetContext: number,
-    signal?: Signal,
-  ): Promise<QsaKvOffloadInfo>;
-  configureQsaKvOffload(
-    instanceId: string,
-    policy: Pick<QsaKvOffloadInfo['policy'], 'enabled' | 'budget_bytes'>,
-  ): Promise<{
-    operation_id: string;
-  }>;
   inferencePolicy(): Promise<{
     mtp_enabled: boolean;
   }>;

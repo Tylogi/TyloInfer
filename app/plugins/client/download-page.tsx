@@ -21,7 +21,16 @@ interface PendingConfirmation {
   resolve: (value: Download | null) => void;
 }
 
-export function DownloadsContent({ values, api, tr, refreshKey, write, initialTab }: PageProps) {
+export function DownloadsContent({
+  values,
+  api,
+  optimizations,
+  state,
+  tr,
+  refreshKey,
+  write,
+  initialTab,
+}: PageProps) {
   const [tab, setTab] = useState(initialTab);
   const [error, setError] = useState('');
   const downloadSource = values.downloads?.value?.downloads;
@@ -216,7 +225,13 @@ export function DownloadsContent({ values, api, tr, refreshKey, write, initialTa
           tab={tab}
           onTabChange={setTab}
           optimizationDownloads={
-            <OptimizationPackagesView services={api} tr={tr} disabled={blocked} mode="download" />
+            <OptimizationPackagesView
+              services={optimizations}
+              reviewedCatalog={state.uncertainty?.catalog}
+              tr={tr}
+              disabled={blocked}
+              mode="download"
+            />
           }
           downloadQueue={
             <DownloadQueueView

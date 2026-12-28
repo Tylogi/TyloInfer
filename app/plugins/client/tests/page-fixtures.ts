@@ -6,19 +6,18 @@ import type { PageProps } from '../client';
 import { emptyHistory } from '../use-log-history';
 import { vi } from 'vitest';
 import { createModelManager } from '../model-manager';
-import { createPageApi } from '../page-api';
 
 const connection = { rpc: { call: vi.fn() } };
 const manager = createModelManager(connection);
 export const state = manager.getSnapshot();
 export const actions = manager.actions;
-export const api = createPageApi(connection);
+export const api = manager.pageApi;
 export const page = {
   history: emptyHistory,
   initialTab: 'official',
   openSettings: vi.fn(),
-  ready: true,
   api,
+  optimizations: manager.optimizations,
   state,
   actions,
   models: [],
@@ -29,7 +28,6 @@ export const page = {
   write: {
     busy: false,
     unknown: false,
-    reviewAfter: -1,
     error: null,
     acknowledge: vi.fn(),
     run: (request) => request(),
@@ -125,3 +123,71 @@ export const values = {
     }),
   },
 };
+
+export function pageValue(resource: unknown, revision = 0, model?: unknown) {
+  switch (resource) {
+    case 'policy':
+      return {
+        mtpEnabled: false,
+        residentBytes: null,
+        weightBytes: null,
+        prefixHotBytes: null,
+        prefixRamBytes: null,
+        prefixDiskBytes: null,
+        cacheDirectory: null,
+      };
+    case 'directory':
+      return { model_file_count: 0, current_path: null };
+    case 'cache_profile':
+      return { profile: null };
+    case 'memory_policy':
+      return { model_limit_bytes: null, prefix_limit_bytes: null };
+    case 'hardware':
+      return { host: {}, devices: [] };
+    case 'serving':
+      return { totals: {}, activity: [] };
+    case 'download_directory':
+      return { directory: { path: '/', availableBytes: 1 } };
+    case 'downloads':
+    case 'aliases':
+    case 'nodes':
+    case 'metrics':
+      return { [resource]: [] };
+    case 'models/cache-entries':
+      return { entries: [], count: 0, matched: 0 };
+    case 'models/logs':
+      return { logs: [] };
+    case 'operations/list':
+      return { jobs: [] };
+    case 'optimizations/list':
+      return { data: [] };
+    case 'status':
+      return {
+        source: 'native-instances',
+        active_requests: revision,
+        mtp_service_enabled: false,
+        model,
+      };
+    case 'catalog':
+      return { directory: String(revision), data: [] };
+    case 'instances':
+      return { data: [] };
+    case 'resources':
+      return { sampled_at: revision, gpus: [] };
+    case 'analysis':
+      return { model_id: model, tensors: [] };
+    case 'service/get':
+      return {
+        host: 'localhost',
+        port: 80,
+        configuredHost: 'localhost',
+        configuredPort: 80,
+        configurable: true,
+        openai_base_url: '',
+        anthropic_base_url: '',
+        authentication: { enabled: false, has_key: false, environment: false },
+      };
+    default:
+      throw new Error('Unexpected resource');
+  }
+}

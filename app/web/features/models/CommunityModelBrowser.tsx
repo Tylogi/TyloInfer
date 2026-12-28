@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react';
-import { modelsApi } from '../../api/resources/models';
-import { jobsApi } from '../../api/resources/jobs';
+import { modelsApi } from '../../api/models';
+import { jobsApi } from '../../api/jobs';
 import { openStudioExternal } from '../../platform/studio';
 import { useDownloadReuse } from './useDownloadReuse';
 import { CommunityModelBrowserView } from '@ui/features/models/CommunityModelBrowserView';

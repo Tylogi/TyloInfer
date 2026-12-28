@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createModelManager } from '../model-manager';
-import { createModelApi } from '../model-api';
+import { createModelApi, RpcError } from '../model-api';
 import type { RpcConnection } from '../types';
 
 type Call = RpcConnection['rpc']['call'];
@@ -63,11 +63,12 @@ it('blocks another write until a successful read and explicit review, even after
   manager.dispose();
   const reopened = createModelManager({ rpc: { call } }, sessionStorage);
   onTestFinished(reopened.dispose);
+  vi.spyOn(reopened.pageApi, 'review').mockResolvedValue({ data: [] });
   await reopened.refresh();
   reopened.acknowledge();
   expect(reopened.getSnapshot().uncertainty).toEqual({ reviewed: false });
   await reopened.refresh();
-  expect(reopened.getSnapshot().uncertainty).toEqual({ reviewed: true });
+  expect(reopened.getSnapshot().uncertainty).toMatchObject({ reviewed: true });
   expect(await reopened.load('model')).toBeNull();
   expect(call).toHaveBeenCalledTimes(4);
   reopened.acknowledge();
@@ -86,7 +87,7 @@ it.each([
   const transport: { call: (...args: Parameters<Call>) => Promise<unknown> } = rpc;
   vi.spyOn(transport, 'call').mockResolvedValue(reply);
   const api = createModelApi({ rpc });
-  await expect(api.get('model')).rejects.toMatchObject({ code: 'tyloinfer/core-invalid-response' });
+  await expect(api.list()).rejects.toMatchObject({ code: 'tyloinfer/core-invalid-response' });
   await expect(api.load('model')).rejects.toMatchObject({ code: 'tyloinfer/outcome-unknown' });
 });
 
@@ -99,4 +100,87 @@ it('keeps model identity in unload and configuration requests', async () => {
     ['models/unload', { id: 'model', force: true }],
     ['models/configure', { id: 'model', options: { pinned: true } }],
   ]);
+});
+
+it.for(['install', 'configure'])(
+  'serializes optimization %s with model and page writes and never retries after a timeout',
+  async (action, { onTestFinished }) => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<Call>>>();
+    const call = vi
+      .fn<Call>()
+      .mockResolvedValueOnce(catalog)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(catalog);
+    const manager = createModelManager({ rpc: { call } }, sessionStorage);
+    onTestFinished(manager.dispose);
+    await manager.refresh();
+    const request =
+      action === 'install'
+        ? manager.optimizations.installOptimization('cuda', '1.0')
+        : manager.optimizations.configureOptimization('cuda', true);
+    expect(sessionStorage.getItem('tyloinfer.write-review')).toBe('true');
+    const next = vi.fn().mockResolvedValue(true);
+    expect(await manager.actions.run(next)).toBeNull();
+    expect(await manager.load('model')).toBeNull();
+    await manager.refresh();
+    expect(call).toHaveBeenCalledTimes(2);
+    pending.reject(new Error('Timed out'));
+    await expect(request).rejects.toMatchObject({ code: 'tyloinfer/outcome-unknown' });
+    const review = vi.spyOn(manager.pageApi, 'review').mockResolvedValue({ data: [] });
+    const stop = manager.watch();
+    await vi.waitFor(() => expect(manager.getSnapshot().loading).toBe(false));
+    stop();
+    expect(review).not.toHaveBeenCalled();
+    manager.acknowledge();
+    expect(await manager.actions.run(next)).toBeNull();
+    await expect(manager.optimizations.installOptimization('cuda', '1.1')).rejects.toThrow();
+    expect(call).toHaveBeenCalledTimes(3);
+    review.mockRejectedValueOnce(new Error('Failed to read downloads'));
+    await manager.refresh();
+    manager.acknowledge();
+    expect(manager.getSnapshot().uncertainty).toEqual({ reviewed: false });
+    expect(await manager.load('model')).toBeNull();
+    await manager.refresh();
+    expect(manager.getSnapshot().uncertainty).toMatchObject({ reviewed: true });
+    expect(await manager.actions.run(next)).toBeNull();
+    expect(next).not.toHaveBeenCalled();
+    manager.acknowledge();
+    expect(sessionStorage.length).toBe(0);
+    expect(await manager.actions.run(next)).toBe(true);
+    expect(next).toHaveBeenCalledOnce();
+  },
+);
+
+it('keeps the lock in memory without storage and ignores a superseded review', async ({
+  onTestFinished,
+}) => {
+  const call = vi.fn<Call>().mockResolvedValue(catalog);
+  const denied = () => {
+    throw new Error('Storage denied');
+  };
+  const manager = createModelManager(
+    { rpc: { call } },
+    { getItem: denied, setItem: denied, removeItem: denied },
+  );
+  onTestFinished(manager.dispose);
+  await manager.refresh();
+  const pending = Promise.withResolvers<void>();
+  const change = manager.actions.run(() => pending.promise);
+  await expect(manager.optimizations.configureOptimization('cuda', true)).rejects.toThrow();
+  expect(await manager.unload('model')).toBeNull();
+  pending.reject(new RpcError('tyloinfer/outcome-unknown', 'Disconnected'));
+  await change;
+  const stale = Promise.withResolvers<{ data: [] }>();
+  const review = vi
+    .spyOn(manager.pageApi, 'review')
+    .mockReturnValueOnce(stale.promise)
+    .mockRejectedValueOnce(new Error('Offline'));
+  const first = manager.refresh();
+  await vi.waitFor(() => expect(review).toHaveBeenCalledOnce());
+  await manager.refresh();
+  stale.resolve({ data: [] });
+  await first;
+  manager.acknowledge();
+  expect(manager.getSnapshot().uncertainty).toEqual({ reviewed: false });
+  expect(await manager.unload('model')).toBeNull();
 });

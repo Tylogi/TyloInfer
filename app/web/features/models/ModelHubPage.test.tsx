@@ -3,15 +3,15 @@ import { itemAt } from '../../tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { JobResource, OfficialModelList } from '@contracts/api';
-import { modelsApi } from '../../api/resources/models';
-import { jobsApi } from '../../api/resources/jobs';
+import { modelsApi } from '../../api/models';
+import { jobsApi } from '../../api/jobs';
 import { ApiError } from '../../api/client';
 import { useJobStore } from '../../stores/jobStore';
 import { ModelHubPage } from './ModelHubPage';
 import { MemoryRouter } from 'react-router';
 import { DownloadQueue } from './DownloadQueue';
 
-vi.mock('../../api/resources/models', () => ({
+vi.mock('../../api/models', () => ({
   modelsApi: {
     officialHubModels: vi.fn(),
     downloadDirectory: vi.fn(),
@@ -21,7 +21,7 @@ vi.mock('../../api/resources/models', () => ({
     probeDownloadSources: vi.fn().mockResolvedValue({ data: [] }),
   },
 }));
-vi.mock('../../api/resources/jobs', () => ({
+vi.mock('../../api/jobs', () => ({
   jobsApi: { createJob: vi.fn(), cancelJob: vi.fn(), retryJob: vi.fn(), deleteJob: vi.fn() },
 }));
 vi.mock('../../app/RuntimeProvider', () => ({

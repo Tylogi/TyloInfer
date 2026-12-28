@@ -9,13 +9,13 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  runtimeApi,
-  type QsaKvStorageSettings,
-  type KvQuantizationSettings,
-  type KvMemorySettings,
-} from '../api/resources/runtime';
-import { jobsApi } from '../api/resources/jobs';
+import type {
+  QsaKvStorageSettings,
+  KvQuantizationSettings,
+  KvMemorySettings,
+} from '@contracts/api/runtime-settings';
+import { runtimeApi } from '../api/runtime';
+import { jobsApi } from '../api/jobs';
 import {
   ApiError,
   browserServiceUrl,

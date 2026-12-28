@@ -9,8 +9,8 @@ import { useChatAttachmentActions } from '../features/chat/ChatAttachmentsProvid
 import { useConversationStore } from '../features/chat/state/conversationStore';
 import { GenerationController } from '../features/chat/state/generationController';
 import { DEFAULT_SETTINGS } from '../features/settings/configuration';
-import { sessionsApi } from '../api/resources/sessions';
-import { mediaApi } from '../api/resources/media';
+import { sessionsApi } from '../api/sessions';
+import { mediaApi } from '../api/media';
 import type { Message, Session, StreamRequest, ResponseResource } from '@contracts/api';
 
 type StartGeneration = (

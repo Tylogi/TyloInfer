@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ModelArtifact, RuntimeStatus } from '@contracts/api';
-import { runtimeApi, type RuntimeContextPolicy } from '../../api/resources/runtime';
+import type { RuntimeContextPolicy } from '@contracts/api/runtime-settings';
+import { runtimeApi } from '../../api/runtime';
 import type { LoadContextDefaults } from './loadContextDefaults';
 import { ModelLoadMemoryEstimate } from './ModelLoadMemoryEstimate';
 import { ModelLoadContextView } from '@ui/features/models/ModelLoadContextView';

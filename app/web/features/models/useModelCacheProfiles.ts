@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { errorMessage } from '@contracts/format/numbers';
-import { modelsApi } from '../../api/resources/models';
+import { modelsApi } from '../../api/models';
 import type { ModelCacheProfile } from '@contracts/api';
 import { useSettings } from '../settings/SettingsProvider';
 

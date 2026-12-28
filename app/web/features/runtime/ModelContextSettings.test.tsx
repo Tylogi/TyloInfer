@@ -41,7 +41,7 @@ vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (zh: string, en: string) => (state.language === 'en' ? en : zh) }),
 }));
 installStudioSharedPresentation((zh: string, en: string) => (state.language === 'en' ? en : zh));
-vi.mock('../../api/resources/runtime', () => ({
+vi.mock('../../api/runtime', () => ({
   runtimeApi: {
     contextPolicy: mocks.policy,
     configureContextPolicy: mocks.configurePolicy,
@@ -49,7 +49,7 @@ vi.mock('../../api/resources/runtime', () => ({
     yarnContextInfo: mocks.info,
   },
 }));
-vi.mock('../../api/resources/models', () => ({
+vi.mock('../../api/models', () => ({
   modelsApi: { modelArtifacts: mocks.artifacts, modelCacheProfile: mocks.profile },
 }));
 vi.mock('../../stores/toastStore', () => ({

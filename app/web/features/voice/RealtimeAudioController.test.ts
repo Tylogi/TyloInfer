@@ -6,7 +6,7 @@ vi.mock('../../api/client', () => ({
   runtimeRealtimeUrl: () => 'ws://localhost',
   runtimeRealtimeProtocols: () => [],
 }));
-vi.mock('../../api/nativeState', () => ({ selectModel: () => Promise.resolve({ id: 'voice' }) }));
+vi.mock('../../api/state', () => ({ selectModel: () => Promise.resolve({ id: 'voice' }) }));
 
 it('initializes the model prompt, drains a partial reply and publishes it on the original session', async ({
   onTestFinished,

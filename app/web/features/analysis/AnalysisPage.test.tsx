@@ -34,7 +34,7 @@ const { modelArtifacts, checkpointAnalysis } = vi.hoisted(() => ({
   checkpointAnalysis:
     vi.fn<(id: string, signal: AbortSignal) => Promise<ReturnType<typeof analysisFixture>>>(),
 }));
-vi.mock('../../api/resources/models', () => ({
+vi.mock('../../api/models', () => ({
   modelsApi: { modelArtifacts, checkpointAnalysis },
 }));
 beforeEach(() => {

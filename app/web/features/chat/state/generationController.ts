@@ -1,4 +1,4 @@
-import { sessionsApi } from '../../../api/resources/sessions';
+import { sessionsApi } from '../../../api/sessions';
 import { ApiError } from '../../../api/client';
 import { streamResponse } from '../../../api/responses';
 import type { Message, ResponseResource, Session, StreamRequest } from '@contracts/api';

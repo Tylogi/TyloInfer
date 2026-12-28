@@ -17,7 +17,7 @@ import {
 } from '../features/chat/MessageMedia';
 import { mediaMetadata } from '../features/chat/attachments';
 import { useChatAttachments } from '../features/chat/hooks/useChatAttachments';
-import { mediaApi } from '../api/resources/media';
+import { mediaApi } from '../api/media';
 import { setApiBaseUrl, setApiToken } from '../api/client';
 
 const media = { id: 'protected-media', sha256: 'digest', mime_type: 'image/png', byte_size: 8 };

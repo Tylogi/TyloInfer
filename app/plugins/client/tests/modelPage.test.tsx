@@ -7,7 +7,7 @@ import { ModelsContent } from '../models-page';
 import { SharedPresenters } from '../shared-presenters';
 import { createPageApi, PAGE_REFRESH_MS } from '../page-api';
 import { RpcError } from '../model-api';
-import { CoreError, usePageRead, useWrite } from '../page-kit';
+import { CoreError, usePageRead } from '../page-kit';
 
 it('dismisses only the current error and translates the next RPC failure', () => {
   const notice = (error: Error) => (
@@ -33,37 +33,6 @@ it('dismisses only the current error and translates the next RPC failure', () =>
   expect(screen.getByRole('alert')).toHaveTextContent('Port 8990 is already in use');
   rerender(notice(new Error('Offline')));
   expect(screen.getByRole('alert')).toHaveTextContent('Offline');
-});
-
-it('blocks a second write until an unknown result has been refreshed and acknowledged', async () => {
-  const refresh = vi.fn();
-  const { result, rerender } = renderHook((key) => useWrite(refresh, key), { initialProps: 0 });
-  const next = vi.fn().mockResolvedValue(true);
-  const pending = Promise.withResolvers<void>();
-  act(() => {
-    void result.current.run(() => pending.promise);
-  });
-  rerender(1);
-  await act(() => {
-    pending.reject(new RpcError('tyloinfer/outcome-unknown', 'Timeout'));
-    return Promise.resolve();
-  });
-  act(() => {
-    result.current.acknowledge();
-  });
-  await act(async () => {
-    await result.current.run(next);
-  });
-  expect(next).not.toHaveBeenCalled();
-  rerender(2);
-  act(() => {
-    result.current.acknowledge();
-  });
-  await act(async () => {
-    await result.current.run(next);
-  });
-  expect(next).toHaveBeenCalledOnce();
-  expect(refresh).toHaveBeenCalledOnce();
 });
 
 it('reads the plugin model page on entry and explicit refresh only', async () => {

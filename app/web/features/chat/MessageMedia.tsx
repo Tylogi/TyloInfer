@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { mediaApi } from '../../api/resources/media';
+import { mediaApi } from '../../api/media';
 import type { ContentPart } from '@contracts/api';
 import { formatNumber } from '@contracts/format/numbers';
 

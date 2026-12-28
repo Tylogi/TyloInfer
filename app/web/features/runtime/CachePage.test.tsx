@@ -19,7 +19,7 @@ const state = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 vi.mock('../../app/RuntimeProvider', () => ({ useRuntime: () => state }));
-vi.mock('../../api/resources/runtime', () => ({
+vi.mock('../../api/runtime', () => ({
   runtimeApi: { clearRuntimeCache: state.clearRuntimeCache },
 }));
 vi.mock('../../platform/studio', () => ({ studioConfirm: state.confirm }));

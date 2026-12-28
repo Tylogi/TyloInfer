@@ -48,7 +48,8 @@ export function loadOptions(body: ObjectValue): LoadOptions {
   const quant = record(body.kv_quantization ?? context.kv_quantization),
     qsa = record(body.qsa_kv_offload);
   const result: LoadOptions = {};
-  if (isFiniteNumber(body.context_size)) result.contextSize = body.context_size;
+  if (body.context_size === null) result.contextSize = undefined;
+  else if (isFiniteNumber(body.context_size)) result.contextSize = body.context_size;
   if (body.context_size === null || result.contextSize !== undefined)
     result.automaticContext = body.context_size === null;
   if (isFiniteNumber(body.prefill_chunk_size)) result.prefillChunkSize = body.prefill_chunk_size;
@@ -94,8 +95,16 @@ export function loadOptions(body: ObjectValue): LoadOptions {
     const mode = QSA_MODES.find((item) => item === context.qsa_mode);
     if (mode) result.qsaMode = mode;
   }
-  if (isFiniteNumber(qsa.budget_bytes)) result.qsaKvBudgetBytes = qsa.budget_bytes;
-  if (isFiniteNumber(qsa.ram_budget_bytes)) result.qsaKvRamBudgetBytes = qsa.ram_budget_bytes;
+  // Explicit undefined clears a saved override when the merged settings are serialized.
+  if (qsa.enabled === false) {
+    result.qsaKvBudgetBytes = undefined;
+    result.qsaKvRamBudgetBytes = undefined;
+  } else {
+    if (isFiniteNumber(qsa.budget_bytes)) result.qsaKvBudgetBytes = qsa.budget_bytes;
+    if (qsa.ram_budget_bytes === null) result.qsaKvRamBudgetBytes = undefined;
+    else if (isFiniteNumber(qsa.ram_budget_bytes))
+      result.qsaKvRamBudgetBytes = qsa.ram_budget_bytes;
+  }
   return result;
 }
 

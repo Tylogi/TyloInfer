@@ -1,4 +1,5 @@
-import type { ListenerChange } from '../../contracts/services.ts';
+import { readPrefixPages } from '@ui/services/readPrefixPages';
+import type { ListenerChange, OptimizationServices } from '../../contracts/services.ts';
 import { rpcCall } from './model-api.ts';
 import type { JobProgress } from '../../contracts/api/jobs.ts';
 import type { RpcConnection } from './types.ts';
@@ -13,7 +14,7 @@ import {
   type CoreParams,
   type StudioParams,
 } from '../../contracts/rpc/schema.ts';
-import type { LoadOptions, CacheQuery } from '../../contracts/api/native.ts';
+import type { CacheQuery, ModelDescription } from '../../contracts/api/native.ts';
 type PageParams = { status?: StudioParams; analysis?: { model: string }; downloads?: CoreParams };
 export type PageApi = ReturnType<typeof createPageApi>;
 
@@ -131,7 +132,67 @@ export function createPageApi(connection: RpcConnection) {
     );
     return null;
   };
+  const optimizations = (refresh: boolean, signal?: AbortSignal) =>
+    call('optimizations/list', { refresh }, signal);
+
+  const cacheEntries = (id: string, filters: CacheQuery, signal?: AbortSignal) =>
+    call('models/cache-entries', { id, filters }, signal);
+  // Publish a single fresh snapshot, including the selected and global status slots.
+  async function review(
+    models: ModelDescription[],
+    selection: string,
+    signal: AbortSignal,
+    selectedModel?: string,
+  ) {
+    const local = models.filter((model) => model.source === 'local');
+    const analysis = local.find((model) => model.id === selection) ?? local[0];
+    const selected =
+      models.find((m) => m.id === selectedModel) ??
+      models.find((m) => m.state === 'loaded') ??
+      models[0];
+    const slots = new Map<string, ReturnType<typeof requests>[number]>();
+    for (const view of Object.keys(pageResources) as PageView[]) {
+      const params = {
+        status: selected && view !== 'models' ? { model: selected.id } : undefined,
+        analysis: analysis ? { model: analysis.id } : undefined,
+      };
+      for (const request of requests(view, params)) slots.set(request.slot, request);
+    }
+    const fresh: typeof cache = new Map();
+    const [catalog] = await Promise.all([
+      optimizations(false, signal),
+      ...Array.from(slots.values(), async ({ name, input, query, slot }) => {
+        const value = await read(name, input, signal);
+        fresh.set(slot, { query, value, updatedAt: Date.now() });
+      }),
+      readPrefixPages(local, undefined, undefined, cacheEntries, signal),
+      analysis && read('cache_profile', { model: analysis.id }, signal),
+      read('directory', {}, signal),
+      read('aliases', {}, signal),
+      read('nodes', {}, signal),
+      read('memory_policy', {}, signal),
+      read('hardware', {}, signal),
+      read('serving', { scope: 'session' }, signal),
+      read('metrics', { limit: 500 }, signal),
+      ...models.map(({ id }) => call('models/logs', { id }, signal)),
+      call('operations/list', {}, signal),
+    ]);
+    signal.throwIfAborted();
+    cache = fresh;
+    return catalog;
+  }
+
   return {
+    review,
+    optimizationServices: (write: <T>(request: () => Promise<T>) => Promise<T>) =>
+      ({
+        optimizations,
+        optimizationJob: (id, signal?: AbortSignal) => call('optimizations/job', { id }, signal),
+        configureOptimization: (id, enabled, signal?: AbortSignal) =>
+          write(() => call('optimizations/configure', { id, enabled }, signal)),
+        installOptimization: (id, version, signal?: AbortSignal) =>
+          write(() => call('optimizations/install', { id, version }, signal)),
+      }) satisfies OptimizationServices<AbortSignal>,
     read,
     cachedPage,
     page,
@@ -144,8 +205,6 @@ export function createPageApi(connection: RpcConnection) {
           await archiveJob(job, signal);
       return null;
     },
-    archiveOperations: (id?: string, signal?: AbortSignal) =>
-      call('operations/remove', { ...(id ? { id } : {}), confirmed: true }, signal),
     downloadDraft: async (draft: DraftDownload, signal?: AbortSignal) => {
       const source = {
         provider: 'huggingface' as const,
@@ -170,22 +229,9 @@ export function createPageApi(connection: RpcConnection) {
       call('service/authentication', { enabled, apiKey }, signal),
     configurePolicy: (policy: RpcInputs['policy/configure'], signal?: AbortSignal) =>
       call('policy/configure', policy, signal),
-    optimizations: (refresh: boolean, signal?: AbortSignal) =>
-      call('optimizations/list', { refresh }, signal),
-    optimizationJob: (id: string, signal?: AbortSignal) =>
-      call('optimizations/job', { id }, signal),
-    configureOptimization: (id: string, enabled: boolean, signal?: AbortSignal) =>
-      call('optimizations/configure', { id, enabled }, signal),
-    installOptimization: (id: string, version: string, signal?: AbortSignal) =>
-      call('optimizations/install', { id, version }, signal),
-    configureModels: (request: RpcInputs['models/configuration-set'], signal?: AbortSignal) =>
-      call('models/configuration-set', request, signal),
-    loadPlan: (id: string, options: LoadOptions, signal?: AbortSignal) =>
-      call('models/load-plan', { id, options }, signal),
     discover: (directory: string, signal?: AbortSignal) =>
       call('models/discover', { directory }, signal),
-    cacheEntries: (id: string, filters: CacheQuery, signal?: AbortSignal) =>
-      call('models/cache-entries', { id, filters }, signal),
+    cacheEntries,
     cacheText: (id: string, namespace: string, entry: string, offset = 0, signal?: AbortSignal) =>
       call('models/cache-text', { id, namespace, entry, offset, limit: CACHE_TEXT_LIMIT }, signal),
     purgeCache: (id: string, namespace?: string, signal?: AbortSignal) =>
@@ -202,7 +248,6 @@ export function createPageApi(connection: RpcConnection) {
     modelStatus: (id: string, signal?: AbortSignal) => call('models/status', { id }, signal),
     files: (id: string, signal?: AbortSignal) => call('models/files', { id }, signal),
     logs: (id: string, signal?: AbortSignal) => call('models/logs', { id }, signal),
-    capabilities: (id: string, signal?: AbortSignal) => call('models/capabilities', { id }, signal),
     register: (path: string, signal?: AbortSignal) => call('models/register', { path }, signal),
     deletion: (id: string, signal?: AbortSignal) => call('models/deletion', { id }, signal),
     deleteModel: (id: string, token: string, signal?: AbortSignal) =>
@@ -221,10 +266,6 @@ export function createPageApi(connection: RpcConnection) {
       call('nodes/save', request, signal),
     deleteNode: (id: string, signal?: AbortSignal) =>
       call('nodes/delete', { id, confirmed: true }, signal),
-    saveProfile: (request: RpcInputs['profiles/save'], signal?: AbortSignal) =>
-      call('profiles/save', request, signal),
-    deleteProfile: (id: string, signal?: AbortSignal) =>
-      call('profiles/delete', { id, confirmed: true }, signal),
     search: (request: RpcInputs['hub/search'], signal?: AbortSignal) =>
       call('hub/search', request, signal),
     info: (request: RpcInputs['hub/info'], signal?: AbortSignal) =>
@@ -236,8 +277,6 @@ export function createPageApi(connection: RpcConnection) {
       call('hub/readme', request, signal),
     resolve: (request: RpcInputs['hub/resolve'], signal?: AbortSignal) =>
       call('hub/resolve', request, signal),
-    probeSources: (request: RpcInputs['hub/probe-sources'], signal?: AbortSignal) =>
-      call('hub/probe-sources', request, signal),
     reuse: (request: RpcInputs['downloads/reuse'], signal?: AbortSignal) =>
       call('downloads/reuse', request, signal),
     configureDownloadDirectory: (request: { path: string }, signal?: AbortSignal) =>

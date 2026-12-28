@@ -60,16 +60,6 @@ export interface YarnContextInfo {
   effective_factor: number;
 }
 
-export interface QsaKvOffloadInfo {
-  supported: boolean;
-  architecture: string;
-  policy: QsaKvStorageSettings & { target_context: number };
-  required_index_bytes: number | null;
-  buffer_bytes: number;
-  target_context: number;
-  reason: string | null;
-}
-
 export interface PrefixCacheGroup {
   id: string;
   model_name: string | null;

@@ -7,8 +7,8 @@ import { ModelLoadContext } from './ModelLoadContext';
 import { DEFAULT_LOAD_CONTEXT } from '@contracts/rules/load-context';
 import { readLoadContext, saveLoadContext } from './loadContextDefaults';
 import { setApiBaseUrl } from '../../api/client';
-import { modelsApi } from '../../api/resources/models';
-import { runtimeApi } from '../../api/resources/runtime';
+import { modelsApi } from '../../api/models';
+import { runtimeApi } from '../../api/runtime';
 import type { ModelArtifact, ModelCacheProfile, RuntimeStatus } from '@contracts/api';
 
 vi.mock('../settings/SettingsProvider', () => ({

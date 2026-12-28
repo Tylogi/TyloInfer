@@ -79,7 +79,7 @@ export function ModelsContent({
     values.instances?.value?.data ??
     state.models.filter((m) => !['unloaded', 'deleted'].includes(m.state)).map(instanceView);
   const runtime = values.status?.value ?? null;
-  const blocked = Boolean(state.pending || state.uncertainty || write.busy || write.unknown);
+  const blocked = write.busy || write.unknown;
   const selected = state.models.find((model) => model.id === selection);
   const artifact = artifacts.find((model) => model.id === selection);
   const loaded = selected?.state === 'loaded';
@@ -324,21 +324,8 @@ export function ModelsContent({
   );
   return (
     <>
-      {state.writeError && <CoreError error={state.writeError} floating />}
       {Boolean(error) && <CoreError error={error} floating />}
       {values.catalog?.error && <CoreError error={values.catalog.error} />}
-      {state.uncertainty && (
-        <div role="alert">
-          <p>{tr('请刷新并核实模型状态。', 'Refresh and verify the model state.')}</p>
-          <button
-            type="button"
-            disabled={!state.uncertainty.reviewed || state.loading}
-            onClick={actions.acknowledge}
-          >
-            {tr('已核实状态', 'I verified the state')}
-          </button>
-        </div>
-      )}
       {values.catalog?.value && (
         <>
           <ModelLibrarySummary
@@ -399,10 +386,9 @@ export function ModelsContent({
               onDownload={async () => {
                 setDownloadingDraft(true);
                 try {
-                  const job = await api.downloadDraft(flashNextDraft);
+                  const job = await write.run(() => api.downloadDraft(flashNextDraft));
                   if (job) {
                     setSelection(null);
-                    refresh();
                     go('downloads', 'downloads');
                   }
                   return job;

@@ -1,6 +1,6 @@
 import type { Operation } from '../../contracts/rpc/outcomes.ts';
 import type { RuntimeLogEntry, RuntimeRequestMetrics } from '../../contracts/api/runtime.ts';
-import { numeric } from '@contracts/format/native';
+import { requestMetrics } from '@contracts/format/telemetry';
 import type { PageApi } from './page-api';
 import type { ModelDescription } from '../../contracts/api/native.ts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -28,11 +28,6 @@ export interface LogHistory {
   errors: unknown[];
   updatedAt: number;
   refreshKey: number;
-}
-
-function timestampSeconds(value: string) {
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms / 1000 : undefined;
 }
 
 function newest<T>(
@@ -92,30 +87,7 @@ export function useLogHistory(
             instance_id: row.modelId,
             model: models.find((model) => model.id === row.modelId)?.name,
             captured_at: row.createdAt,
-            request: {
-              ...row.metrics,
-              ...row.usage,
-              id: String(row.id),
-              finish_reason:
-                typeof row.metrics?.finish_reason === 'string'
-                  ? row.metrics.finish_reason
-                  : undefined,
-              completed_at: timestampSeconds(row.createdAt),
-              decode_tps:
-                numeric(row.metrics?.decode_ms) > 0
-                  ? (Math.max(
-                      0,
-                      (row.usage?.completion_tokens ?? 0) - numeric(row.metrics?.first_step_tokens),
-                    ) *
-                      1000) /
-                    numeric(row.metrics?.decode_ms)
-                  : undefined,
-              prefill_tps:
-                numeric(row.metrics?.prefill_ms) > 0
-                  ? (numeric(row.metrics?.prefill_tokens, row.usage?.prompt_tokens) * 1000) /
-                    numeric(row.metrics?.prefill_ms)
-                  : undefined,
-            },
+            request: requestMetrics(row),
           })),
         );
       const jobsPromise: Promise<Operation[]> = api.jobs(controller.signal);

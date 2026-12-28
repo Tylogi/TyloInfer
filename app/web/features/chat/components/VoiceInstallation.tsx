@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useRuntime } from '../../../app/RuntimeProvider';
 import { useConnectionScope } from '../../../app/useConnectionScope';
-import { voiceApi, type VoiceStatus } from '../../../api/resources/voice';
+import { voiceApi, type VoiceStatus } from '../../../api/voice';
 import { useDownloadStore } from '../../../stores/downloadStore';
 import { useSettings } from '../../settings/SettingsProvider';
 import { errorMessage, formatBytes } from '@contracts/format/numbers';

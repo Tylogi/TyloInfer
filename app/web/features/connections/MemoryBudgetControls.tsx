@@ -1,5 +1,4 @@
-import { runtimeApi } from '../../api/resources/runtime';
-import { jobsApi } from '../../api/resources/jobs';
+import { memoryServices } from '../../api/runtime';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useJobStore } from '../../stores/jobStore';
@@ -8,11 +7,6 @@ import {
   MemoryBudgetControlsView,
   type MemoryBudgetControlsProps,
 } from '@ui/features/connections/MemoryBudgetControlsView';
-const services = {
-  memoryPolicy: runtimeApi.memoryPolicy,
-  configureMemoryPolicy: runtimeApi.configureMemoryPolicy,
-  getJob: jobsApi.getJob,
-};
 
 export function MemoryBudgetControls({ residency, children }: MemoryBudgetControlsProps) {
   const { runtime, addJob } = useRuntime();
@@ -24,7 +18,7 @@ export function MemoryBudgetControls({ residency, children }: MemoryBudgetContro
       children={children}
       runtime={runtime}
       jobs={jobs}
-      services={services}
+      services={memoryServices}
       connectionScope={connectionScope}
       addJob={addJob}
       notify={(message) => toast.success(message)}

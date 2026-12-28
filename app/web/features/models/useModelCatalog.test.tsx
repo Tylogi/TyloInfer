@@ -4,7 +4,7 @@ import type { ChildrenProps } from '@ui/primitives/presentation';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { modelsApi } from '../../api/resources/models';
+import { modelsApi } from '../../api/models';
 import type { JobResource, ModelArtifact } from '@contracts/api';
 import { ToastContainer } from '../../app/ToastContainer';
 import { useJobStore } from '../../stores/jobStore';

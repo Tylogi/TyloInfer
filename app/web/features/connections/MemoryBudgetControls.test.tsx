@@ -4,8 +4,7 @@ import { MemoryBudgetControls } from './MemoryBudgetControls';
 import { MemorySettingsPanel } from './MemorySettingsPanel';
 import { ApiError } from '../../api/client';
 import { useJobStore } from '../../stores/jobStore';
-import type { RuntimeStatus } from '@contracts/api';
-import type { JobResource } from '@contracts/api';
+import type { RuntimeStatus, JobResource } from '@contracts/api';
 
 const api = vi.hoisted(() => ({
   policy: vi.fn(),
@@ -14,10 +13,13 @@ const api = vi.hoisted(() => ({
   addJob: vi.fn(),
 }));
 const state = vi.hoisted(() => ({ runtime: null as Partial<RuntimeStatus> | null }));
-vi.mock('../../api/resources/runtime', () => ({
-  runtimeApi: { memoryPolicy: api.policy, configureMemoryPolicy: api.configure },
+vi.mock('../../api/runtime', () => ({
+  memoryServices: {
+    memoryPolicy: api.policy,
+    configureMemoryPolicy: api.configure,
+    getJob: api.getJob,
+  },
 }));
-vi.mock('../../api/resources/jobs', () => ({ jobsApi: { getJob: api.getJob } }));
 vi.mock('../../app/RuntimeProvider', () => ({
   useRuntime: () => ({ addJob: api.addJob, runtime: state.runtime, instances: [] }),
 }));

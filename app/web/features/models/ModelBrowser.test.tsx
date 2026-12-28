@@ -8,8 +8,8 @@ import type {
   HubSystemProfile,
   OfficialModelList,
 } from '@contracts/api';
-import { modelsApi } from '../../api/resources/models';
-import { jobsApi } from '../../api/resources/jobs';
+import { modelsApi } from '../../api/models';
+import { jobsApi } from '../../api/jobs';
 import { ModelBrowser } from './ModelBrowser';
 import { useJobStore } from '../../stores/jobStore';
 import { serverCapabilities } from '@contracts/api/capabilities';
@@ -109,7 +109,7 @@ it('resolves a native repository and submits a download without keyword search r
   expect(onError).not.toHaveBeenCalled();
 });
 
-vi.mock('../../api/resources/models', () => ({
+vi.mock('../../api/models', () => ({
   modelsApi: {
     officialHubModels: vi.fn(),
     hubModelInfo: vi.fn(),
@@ -119,7 +119,7 @@ vi.mock('../../api/resources/models', () => ({
     downloadReuse: vi.fn().mockResolvedValue({ reusable_files: {} }),
   },
 }));
-vi.mock('../../api/resources/jobs', () => ({ jobsApi: { createJob: vi.fn() } }));
+vi.mock('../../api/jobs', () => ({ jobsApi: { createJob: vi.fn() } }));
 
 function selectRepository(name: string) {
   const heading = screen.getByRole('button', { name: new RegExp('^' + name + '(?:GGUF|TQ)') });

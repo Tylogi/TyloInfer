@@ -1,7 +1,7 @@
 import { itemAt } from '../tests/itemAt.ts';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { jobsApi } from '../api/resources/jobs';
+import { jobsApi } from '../api/jobs';
 import { useJobStore } from './jobStore';
 import type { JobResource, JobEventResource } from '@contracts/api';
 

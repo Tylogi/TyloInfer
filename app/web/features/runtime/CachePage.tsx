@@ -1,6 +1,6 @@
 import { PrefixCacheOverview } from '@ui/features/runtime/PrefixCacheOverview';
 import { useRef, useState } from 'react';
-import { runtimeApi } from '../../api/resources/runtime';
+import { runtimeApi } from '../../api/runtime';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { useSettings } from '../settings/SettingsProvider';

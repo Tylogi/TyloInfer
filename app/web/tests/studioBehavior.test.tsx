@@ -1,5 +1,5 @@
 import type * as recommendedModelsModule from '@ui/features/models/recommendedModels';
-import type * as jobsModule from '../api/resources/jobs';
+import type * as jobsModule from '../api/jobs';
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
@@ -7,8 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderMarkdown } from '../features/chat/MessageMarkdown';
 import { ModelBrowser } from '../features/models/ModelBrowser';
 import { ModelHubPage } from '../features/models/ModelHubPage';
-import { modelsApi } from '../api/resources/models';
-import { jobsApi } from '../api/resources/jobs';
+import { modelsApi } from '../api/models';
+import { jobsApi } from '../api/jobs';
 import { PanelDeck, PANEL_COLLAPSED_KEY } from '../app/PanelDeck';
 vi.mock('@ui/features/models/recommendedModels', async (importOriginal) => ({
   ...(await importOriginal<typeof recommendedModelsModule>()),
@@ -17,7 +17,7 @@ vi.mock('@ui/features/models/recommendedModels', async (importOriginal) => ({
 
 const { addJob } = vi.hoisted(() => ({ addJob: vi.fn() }));
 vi.mock('../app/RuntimeProvider', () => ({ useRuntime: () => ({ addJob }) }));
-vi.mock('../api/resources/jobs', async (importOriginal) => {
+vi.mock('../api/jobs', async (importOriginal) => {
   const { jobsApi } = await importOriginal<typeof jobsModule>();
   return { jobsApi: { ...jobsApi, createJob: vi.fn() } };
 });
@@ -120,9 +120,6 @@ describe('test_model_hub_accepts_repository_links_and_downloads_into_the_model_c
         },
         data: [],
       });
-      vi.spyOn(jobsApi, 'jobKinds').mockResolvedValue([
-        { kind: `download.${provider}`, payload_schema: {} },
-      ]);
       const inspect = vi.spyOn(modelsApi, 'resolveHubModel').mockResolvedValue(info);
       const createJob = vi.mocked(jobsApi.createJob).mockResolvedValue(job);
       render(

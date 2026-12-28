@@ -1,6 +1,8 @@
 import type { Hardware, ModelStatus, ResourceSample } from '../api/native.ts';
 import { isRecord } from '../api/protocol.ts';
 import type {
+  MetricRow,
+  RuntimeRequestMetrics,
   ServingRequestActivity,
   ServingStatistics,
   RuntimeResources,
@@ -124,5 +126,28 @@ export function resourceView(h: Hardware, sample: ResourceSample): RuntimeResour
     })),
     disks: [],
     weights: [],
+  };
+}
+
+export function requestMetrics(row: MetricRow): RuntimeRequestMetrics {
+  const ms = Date.parse(row.createdAt);
+  const completion = row.usage?.completion_tokens;
+  const prefill = row.metrics?.prefill_tokens ?? row.usage?.prompt_tokens;
+  return {
+    ...row.metrics,
+    ...row.usage,
+    id: String(row.id),
+    finish_reason:
+      typeof row.metrics?.finish_reason === 'string' ? row.metrics.finish_reason : undefined,
+    completed_at: Number.isFinite(ms) ? ms / 1000 : undefined,
+    decode_tps:
+      isFiniteNumber(completion) && numeric(row.metrics?.decode_ms) > 0
+        ? (Math.max(0, completion - numeric(row.metrics?.first_step_tokens)) * 1000) /
+          numeric(row.metrics?.decode_ms)
+        : undefined,
+    prefill_tps:
+      isFiniteNumber(prefill) && numeric(row.metrics?.prefill_ms) > 0
+        ? (prefill * 1000) / numeric(row.metrics?.prefill_ms)
+        : undefined,
   };
 }

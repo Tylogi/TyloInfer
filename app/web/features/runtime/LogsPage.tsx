@@ -1,7 +1,7 @@
 import { text } from '@contracts/format/native';
 import { useRef, useState } from 'react';
 import { LogUpdateControl } from '@ui/features/runtime/LogUpdateControl';
-import { jobsApi } from '../../api/resources/jobs';
+import { jobsApi } from '../../api/jobs';
 import type { JobResource } from '@contracts/api';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';

@@ -1,39 +1,7 @@
+import { model, pageValue } from './page-fixtures';
 import { assert, expect, it, vi } from 'vitest';
 import { isRecord as object } from '../../../contracts/api/protocol.ts';
 import { createPageApi, PAGE_REFRESH_MS } from '../page-api.ts';
-
-function pageValue(resource: unknown, revision = 0, model?: unknown) {
-  switch (resource) {
-    case 'status':
-      return {
-        source: 'native-instances',
-        active_requests: revision,
-        mtp_service_enabled: false,
-        model,
-      };
-    case 'catalog':
-      return { directory: String(revision), data: [] };
-    case 'instances':
-      return { data: [] };
-    case 'resources':
-      return { sampled_at: revision, gpus: [] };
-    case 'analysis':
-      return { model_id: model, tensors: [] };
-    case 'service/get':
-      return {
-        host: 'localhost',
-        port: 80,
-        configuredHost: 'localhost',
-        configuredPort: 80,
-        configurable: true,
-        openai_base_url: '',
-        anthropic_base_url: '',
-        authentication: { enabled: false, has_key: false, environment: false },
-      };
-    default:
-      throw new Error('Unexpected resource');
-  }
-}
 
 it('navigation shares fresh resources by model and keeps failed reads retryable', async () => {
   const calls: string[] = [];
@@ -191,4 +159,53 @@ it('transport failure does not retry writes', async () => {
     code: 'tyloinfer/outcome-unknown',
   });
   assert.equal(calls, 1);
+});
+
+it('reviews every page, including cached resources, log history, service settings and optimizations', async () => {
+  const reads = new Set<unknown>();
+  let fail = false;
+  const api = createPageApi({
+    rpc: {
+      call: (_channel, endpoint, payload) => {
+        assert.ok(object(payload));
+        const name = payload.resource ?? endpoint;
+        reads.add(name);
+        if (fail && name === 'policy') return Promise.reject(new Error('Offline'));
+        return Promise.resolve({ ok: true, value: pageValue(name, 0, payload.model) } as const);
+      },
+    },
+  });
+  await api.page('service');
+  reads.clear();
+  const signal = new AbortController().signal;
+  await api.review([model], model.id, signal);
+  expect(reads).toEqual(
+    new Set([
+      'catalog',
+      'analysis',
+      'directory',
+      'cache_profile',
+      'status',
+      'instances',
+      'resources',
+      'service/get',
+      'policy',
+      'download_directory',
+      'downloads',
+      'aliases',
+      'nodes',
+      'memory_policy',
+      'hardware',
+      'serving',
+      'metrics',
+      'models/logs',
+      'models/cache-entries',
+      'operations/list',
+      'optimizations/list',
+    ]),
+  );
+  fail = true;
+  await expect(api.review([], '', signal)).rejects.toMatchObject({
+    code: 'tyloinfer/core-unavailable',
+  });
 });

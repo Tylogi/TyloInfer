@@ -1,4 +1,4 @@
-import type * as sessionsModule from '../../api/resources/sessions';
+import type * as sessionsModule from '../../api/sessions';
 import type { ChildrenProps } from '@ui/primitives/presentation';
 
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
@@ -14,7 +14,7 @@ import { ChatComposer } from './components/ChatComposer';
 import { ChatToolbar } from './components/ChatToolbar';
 import { SavedMessageList } from './SavedMessageList';
 import type { JobResource, Message, RuntimeModel, Session } from '@contracts/api';
-import { sessionsApi } from '../../api/resources/sessions';
+import { sessionsApi } from '../../api/sessions';
 import { studioConfirm } from '../../platform/studio';
 import { TooltipProvider } from '@ui/primitives/Tooltip';
 import { useJobStore } from '../../stores/jobStore';
@@ -63,7 +63,7 @@ vi.mock('../settings/SettingsProvider', () => ({
   }),
 }));
 
-vi.mock('../../api/resources/sessions', async (importOriginal) => {
+vi.mock('../../api/sessions', async (importOriginal) => {
   const actual = await importOriginal<typeof sessionsModule>();
   return {
     ...actual,

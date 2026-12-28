@@ -1,5 +1,5 @@
 import type { HubDownloadReuseRequest } from '@contracts/api';
-import { modelsApi } from '../../api/resources/models';
+import { modelsApi } from '../../api/models';
 import { useDownloadReuseView } from '@ui/features/models/useDownloadReuseView';
 
 export function useDownloadReuse(payload: HubDownloadReuseRequest | null, refreshKey: string) {

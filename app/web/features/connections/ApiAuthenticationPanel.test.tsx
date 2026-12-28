@@ -3,7 +3,7 @@ import { ApiAuthenticationControls } from '@ui/features/connections/ApiAuthentic
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiAuthenticationPanel } from './ApiAuthenticationPanel';
-import { runtimeApi } from '../../api/resources/runtime';
+import { runtimeApi } from '../../api/runtime';
 import { getApiToken, setApiBaseUrl, setApiToken } from '../../api/client';
 import { saveStudioCredential } from '../../platform/studio';
 

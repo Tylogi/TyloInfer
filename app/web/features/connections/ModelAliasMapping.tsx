@@ -1,4 +1,4 @@
-import { runtimeApi } from '../../api/resources/runtime';
+import { runtimeApi } from '../../api/runtime';
 import { useConnectionScope } from '../../app/useConnectionScope';
 import { toast } from '../../stores/toastStore';
 import { ModelAliasMappingView } from '@ui/features/connections/ModelAliasMappingView';
