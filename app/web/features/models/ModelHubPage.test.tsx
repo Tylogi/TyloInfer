@@ -1,5 +1,5 @@
 import type * as recommendedModelsModule from '@ui/features/models/recommendedModels';
-import { itemAt } from '../../../contracts/tests/itemAt.ts';
+import { itemAt } from '../../tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { JobResource, OfficialModelList } from '@contracts/api';

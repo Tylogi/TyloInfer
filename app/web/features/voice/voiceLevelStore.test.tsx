@@ -1,4 +1,4 @@
-import { itemAt } from '../../../contracts/tests/itemAt.ts';
+import { itemAt } from '../../tests/itemAt.ts';
 
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

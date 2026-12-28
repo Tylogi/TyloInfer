@@ -1,4 +1,4 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { itemAt } from './itemAt.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';

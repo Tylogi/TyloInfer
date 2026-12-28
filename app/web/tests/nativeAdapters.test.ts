@@ -1,4 +1,4 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { itemAt } from './itemAt.ts';
 import { applyModelAliases } from '@ui/services/applyModelAliases';
 import { selectRuntime } from '@contracts/format/runtime';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -16,7 +16,7 @@ import { modelObjects } from '../api/resources/modelObjects';
 import { hubApi } from '../api/resources/hub';
 import { repositoryLabel } from '@contracts/catalog/recommended';
 import { recommendedCatalog, groupRecommendations } from '@ui/features/models/recommendedModels';
-import { summarizeInspection } from '../../inference/models/analysis';
+import type { ModelSummary } from '@contracts/api/native';
 import { analysisView, artifactView } from '@contracts/format/native';
 import type { LoadPlan, ModelAnalysis, ModelDescription } from '../api/resources/modelObjects';
 import type { LoadOptions } from '@contracts/api/native';
@@ -284,13 +284,21 @@ it('restores inline attachments and exact tool arguments without requesting empt
 });
 
 it('renders the registered summaries without scanning the directory or requesting analysis', async () => {
-  const summary = summarizeInspection({
-    ...inspection,
-    tensors: {
-      'model.block.0.mlp.experts.down.weight': { nbytes: 64, dtype: 'Q8_0' },
-      'model.block.0.position_embedding.weight': { nbytes: 32 },
-    },
-  });
+  const summary: ModelSummary = {
+    architecture: 'qwen4_exp',
+    contextCapacity: 262144,
+    defaultContextSize: 32768,
+    yarn: { supported: false, native: null, maximum: null, factor: 1 },
+    sparseAttention: true,
+    qsaCacheSupported: true,
+    structuredDecisions: false,
+    companionRequired: false,
+    shards: 1,
+    tensorCount: 2,
+    dtypes: ['Q8_0'],
+    pleBytes: 32,
+    weights: { dense: 0, experts: 64, embedding: 0 },
+  };
   handler = () => ({ models: ['a', 'b', 'c'].map((id) => ({ ...model, id, summary })) });
   const artifacts = await modelsApi.modelArtifacts(false, true);
   expect(calls.map((call) => call.path)).toEqual(['/api/models?components=true']);
@@ -670,19 +678,19 @@ it('keeps ordinary KV quantization on the ordinary native option', async () => {
     settings: {},
   };
   vi.spyOn(modelObjects, 'analysis').mockResolvedValue(analysisWithoutQsa);
-  vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue(loadPlan);
+  const plan = vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue(loadPlan);
   const { signal } = new AbortController();
   await modelsApi.modelLoadPlan(
     'model-a',
     { precision: 8, preallocate: false, reserve: 10, streamed_jev: false },
     signal,
   );
-  expect(modelObjects.loadPlan).toHaveBeenCalledWith(
+  expect(plan).toHaveBeenCalledWith(
     'model-a',
     expect.objectContaining({ kvQuantizationBits: 8 }),
     signal,
   );
-  expect(itemAt(vi.mocked(modelObjects.loadPlan).mock.calls, 0)[1]).not.toHaveProperty('qsaMode');
+  expect(itemAt(plan.mock.calls, 0)[1]).not.toHaveProperty('qsaMode');
 });
 
 it.each([

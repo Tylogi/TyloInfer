@@ -1,4 +1,4 @@
-import { itemAt } from '../../../contracts/tests/itemAt.ts';
+import { itemAt } from '../../tests/itemAt.ts';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { ServingStatistics, ServingRequestActivity } from '@contracts/api/serving';

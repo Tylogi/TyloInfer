@@ -1,14 +1,13 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
-import * as fixture from '../../plugins/client/tests/page-fixtures';
-import type { PageView, PageValues } from '../../plugins/client/page-api';
+import * as fixture from './page-fixtures';
+import type { PageView, PageValues } from '../page-api';
 import { artifactView } from '@contracts/format/native';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { ModelsContent } from '../../plugins/client/models-page';
-import { SharedPresenters } from '../../plugins/client/shared-presenters';
-import { createPageApi, PAGE_REFRESH_MS } from '../../plugins/client/page-api';
-import { RpcError } from '../../plugins/client/model-api';
-import { CoreError, usePageRead, useWrite } from '../../plugins/client/page-kit';
+import { ModelsContent } from '../models-page';
+import { SharedPresenters } from '../shared-presenters';
+import { createPageApi, PAGE_REFRESH_MS } from '../page-api';
+import { RpcError } from '../model-api';
+import { CoreError, usePageRead, useWrite } from '../page-kit';
 
 it('dismisses only the current error and translates the next RPC failure', () => {
   const notice = (error: Error) => (
@@ -106,7 +105,7 @@ it('ignores a late response after switching models', async () => {
   const { result, rerender } = renderHook((model) => usePageRead(api, 'overview', 0, model), {
     initialProps: 'first',
   });
-  const signal = itemAt(page.mock.calls, 0)[2];
+  const signal = page.mock.calls[0]![2];
   await act(() => {
     rerender('second');
     return Promise.resolve();

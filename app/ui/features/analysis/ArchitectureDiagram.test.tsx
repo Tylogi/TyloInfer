@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
-import { analysisFixture } from '@ui/tests/fixtures/checkpointAnalysis';
+import { analysisFixture } from '../../tests/fixtures/checkpointAnalysis';
 import { ArchitectureDiagram } from '@ui/features/analysis/ArchitectureDiagram';
 const tr = (_zh: string, en: string) => en;
 

@@ -1,8 +1,8 @@
-import { itemAt } from '@contracts/tests/itemAt';
+import { itemAt } from '../tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DialogFixture } from '@ui/tests/DialogFixture';
+import { Dialog } from '@ui/primitives/Dialog';
 import { ToastContainer } from './ToastContainer';
 import { toast, useToastStore } from '../stores/toastStore';
 
@@ -12,14 +12,15 @@ describe('Toast', () => {
   });
 
   it('does not dismiss a settings dialog when closing a notification outside its portal', async () => {
-    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
     render(
       <>
-        <DialogFixture />
+        <Dialog open title="模型目录" closeLabel="关闭" onOpenChange={onOpenChange}>
+          <input aria-label="目录路径" />
+        </Dialog>
         <ToastContainer />
       </>,
     );
-    await user.click(screen.getByRole('button', { name: '入口一' }));
     act(() => {
       toast.success('Saved');
     });
@@ -33,6 +34,7 @@ describe('Toast', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
+    expect(onOpenChange).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog', { name: '模型目录' })).toBeInTheDocument();
   });
 

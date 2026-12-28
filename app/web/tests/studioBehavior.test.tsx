@@ -1,8 +1,6 @@
 import type * as recommendedModelsModule from '@ui/features/models/recommendedModels';
 import type * as jobsModule from '../api/resources/jobs';
 
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -63,15 +61,6 @@ describe('test_assistant_markdown_recovers_fully_escaped_structural_line_breaks'
     expect(view.container.textContent).toContain(
       text.startsWith('```') ? 'const text = "\\n";' : text,
     );
-  });
-
-  it('过渡源码：持久消息仅为助手角色启用修复（非行为）', () => {
-    const saved = readFileSync(
-      resolve(import.meta.dirname, '../features/chat/SavedMessageList.tsx'),
-      'utf8',
-    );
-    expect(saved).toContain("renderMarkdown(parts.text, false, message.role === 'assistant')");
-    expect(saved).toContain("renderMarkdown(parts.reasoning, false, message.role === 'assistant')");
   });
 });
 

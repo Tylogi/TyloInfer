@@ -1,4 +1,3 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { expect, test } from '@playwright/test';
 import { mockStudioServer, checkpoint } from './mockServer';
 import { device, memory } from './resourceFixtures';
@@ -14,9 +13,7 @@ function contrast(foreground: string, background: string) {
         const channel = value / 255;
         return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
       });
-    return (
-      itemAt(channels, 0) * 0.2126 + itemAt(channels, 1) * 0.7152 + itemAt(channels, 2) * 0.0722
-    );
+    return channels[0]! * 0.2126 + channels[1]! * 0.7152 + channels[2]! * 0.0722;
   };
   const a = luminance(foreground),
     b = luminance(background);

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import * as fixture from '../../plugins/client/tests/page-fixtures';
+import * as fixture from './page-fixtures';
 import type { Download } from '@contracts/api/downloads';
-import { downloadServices } from '../../plugins/client/download-services';
-import { createPageApi } from '../../plugins/client/page-api';
+import { downloadServices } from '../download-services';
+import { createPageApi } from '../page-api';
 import { downloadJob } from '@contracts/catalog/downloads';
 
 const model = {

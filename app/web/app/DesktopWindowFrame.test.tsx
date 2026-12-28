@@ -1,13 +1,14 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
+import type * as Studio from '../platform/studio';
+import { itemAt } from '../tests/itemAt.ts';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { SettingsProvider, useSettings } from '../features/settings/SettingsProvider';
 import { DesktopWindowFrame } from './DesktopWindowFrame';
 
 const native = {
-  studioCustomTitlebar: vi.fn(),
+  studioCustomTitlebar: vi.fn<() => Promise<boolean>>(),
   windowIsMaximized: vi.fn(),
   windowMinimize: vi.fn(),
   windowToggleMaximize: vi.fn(),
@@ -25,11 +26,12 @@ beforeEach(() => {
   native.windowClose.mockResolvedValue(undefined);
   native.windowSetTheme.mockResolvedValue(undefined);
   native.onWindowMaximizedChanged.mockReturnValue(vi.fn());
-  Object.assign(window, { tyloinferStudio: native });
 });
-afterEach(() => {
-  delete window.tyloinferStudio;
-});
+vi.mock('../platform/studio', async (importOriginal) => ({
+  ...(await importOriginal<typeof Studio>()),
+  studioWindowControls: () => native,
+  studioCustomTitlebar: () => native.studioCustomTitlebar(),
+}));
 
 function mount() {
   return render(

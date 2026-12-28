@@ -1,9 +1,9 @@
 import { MemoryBudgetControlsView } from '@ui/features/connections/MemoryBudgetControlsView';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { page } from '../../plugins/client/tests/page-fixtures';
-import { ServiceContent } from '../../plugins/client/service-page';
-import { SharedPresenters } from '../../plugins/client/shared-presenters';
+import { page } from './page-fixtures';
+import { ServiceContent } from '../service-page';
+import { SharedPresenters } from '../shared-presenters';
 
 vi.mock('@ui/features/connections/MemoryBudgetControlsView', () => ({
   MemoryBudgetControlsView: vi.fn(() => null),

@@ -2,18 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import type * as Fflate from 'fflate';
-import manifest from '../../../package.json' with { type: 'json' };
+import manifest from '../../package.json' with { type: 'json' };
 import { createRequire, registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import {
-  createContext,
-  desktopConfig,
-  nativeTestEnvironment,
-  portablePayload,
-} from '../../../packaging/build.ts';
+import { createContext, desktopConfig, nativeTestEnvironment, portablePayload } from '../build.ts';
 import {
   BuildLock,
   BuildLockedError,
@@ -23,11 +18,11 @@ import {
   NODE_RANGE,
   resolveSigningIdentity,
   verifyNodeDistribution,
-} from '../../../packaging/lib/host.ts';
-import { createNativeCompilerEnv } from '../../../packaging/lib/native.ts';
-import { privateDeepSeekAdapter } from '../../../packaging/staging/agent.ts';
-import { collectLocalModuleGraph } from '../../../packaging/staging/dependencies.ts';
-import { pruneNativeModules, verifyRuntime } from '../../../packaging/staging/runtime.ts';
+} from '../lib/host.ts';
+import { createNativeCompilerEnv } from '../lib/native.ts';
+import { privateDeepSeekAdapter } from '../staging/agent.ts';
+import { collectLocalModuleGraph } from '../staging/dependencies.ts';
+import { pruneNativeModules, verifyRuntime } from '../staging/runtime.ts';
 
 type FileMatcherModule = {
   FileMatcher: new (
@@ -409,7 +404,7 @@ void test('Electron copies runtime dependencies for both products', async (t) =>
     const output = join(root, 'out', name);
     await mkdir(dir, { recursive: true });
     await cp(
-      join(import.meta.dirname, '../../../node_modules/fflate'),
+      join(import.meta.dirname, '../../node_modules/fflate'),
       join(dir, 'node_modules/fflate'),
       { recursive: true, dereference: true },
     );

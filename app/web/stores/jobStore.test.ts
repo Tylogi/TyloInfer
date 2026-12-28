@@ -1,4 +1,4 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { itemAt } from '../tests/itemAt.ts';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { jobsApi } from '../api/resources/jobs';

@@ -1,5 +1,4 @@
-import assert from 'node:assert/strict';
-import test from 'node:test';
+import { assert, expect, it, vi } from 'vitest';
 import { isRecord as object } from '../../../contracts/api/protocol.ts';
 import { createPageApi, PAGE_REFRESH_MS } from '../page-api.ts';
 
@@ -36,15 +35,14 @@ function pageValue(resource: unknown, revision = 0, model?: unknown) {
   }
 }
 
-await test('navigation shares fresh resources by model and keeps failed reads retryable', async () => {
+it('navigation shares fresh resources by model and keeps failed reads retryable', async () => {
   const calls: string[] = [];
   const api = createPageApi({
     rpc: {
       call: (_channel, endpoint, payload) => {
         assert.ok(object(payload));
         const resource = payload.resource ?? endpoint;
-        assert.equal(typeof resource, 'string');
-        if (typeof resource !== 'string') throw new Error();
+        assert.ok(typeof resource === 'string');
         calls.push(resource);
         if (resource === 'policy')
           return Promise.resolve({
@@ -77,8 +75,13 @@ await test('navigation shares fresh resources by model and keeps failed reads re
   assert.deepEqual(calls.slice(6), ['catalog', 'status', 'analysis']);
 });
 
-await test('expired data stays visible through revalidation, including a partial failure', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+it('expired data stays visible through revalidation, including a partial failure', async ({
+  onTestFinished,
+}) => {
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.useFakeTimers({ toFake: ['Date'], now: 1000 });
   let revision = 1;
   const api = createPageApi({
     rpc: {
@@ -90,7 +93,7 @@ await test('expired data stays visible through revalidation, including a partial
     },
   });
   await api.page('models');
-  t.mock.timers.tick(PAGE_REFRESH_MS);
+  vi.setSystemTime(1000 + PAGE_REFRESH_MS);
   revision++;
   const pending = api.page('models');
   assert.equal(api.cachedPage('models').catalog?.value?.directory, '1');
@@ -102,7 +105,7 @@ await test('expired data stays visible through revalidation, including a partial
   assert.equal((await api.page('models')).status?.value?.active_requests, 3);
 });
 
-await test('late cancelled or invalidated reads cannot overwrite newer data', async () => {
+it('late cancelled or invalidated reads cannot overwrite newer data', async () => {
   for (const cancel of [true, false]) {
     const slow = Promise.withResolvers<number>();
     let value: number | Promise<number> = slow.promise;
@@ -128,9 +131,9 @@ await test('late cancelled or invalidated reads cannot overwrite newer data', as
   }
 });
 
-await test('download actions preserve their dedicated resource identity and delete acknowledgment', async (t) => {
+it('download actions preserve their dedicated resource identity and delete acknowledgment', async () => {
   const downloadId = '8f164f16-1a21-4ea8-88ae-1dd6e2c324d2';
-  const record = t.mock.fn((_endpoint: string, _payload: unknown) => undefined);
+  const record = vi.fn((_endpoint: string, _payload: unknown) => undefined);
   const api = createPageApi({
     rpc: {
       call: (_channel, endpoint, payload) => {
@@ -167,17 +170,14 @@ await test('download actions preserve their dedicated resource identity and dele
   await api.downloadCancel(downloadId);
   await api.downloadRetry(downloadId);
   assert.deepEqual(await api.downloadDelete(downloadId), { deleted: downloadId });
-  assert.deepEqual(
-    record.mock.calls.map((call) => call.arguments),
-    [
-      ['downloads/create', input],
-      ['downloads/cancel', { id: downloadId }],
-      ['downloads/retry', { id: downloadId, confirmed: true }],
-      ['downloads/delete', { id: downloadId, confirmed: true }],
-    ],
-  );
+  assert.deepEqual(record.mock.calls, [
+    ['downloads/create', input],
+    ['downloads/cancel', { id: downloadId }],
+    ['downloads/retry', { id: downloadId, confirmed: true }],
+    ['downloads/delete', { id: downloadId, confirmed: true }],
+  ]);
 });
-await test('transport failure does not retry writes', async () => {
+it('transport failure does not retry writes', async () => {
   let calls = 0;
   const api = createPageApi({
     rpc: {
@@ -187,6 +187,8 @@ await test('transport failure does not retry writes', async () => {
       },
     },
   });
-  await assert.rejects(api.register('/models/model.gguf'), { code: 'tyloinfer/outcome-unknown' });
+  await expect(api.register('/models/model.gguf')).rejects.toMatchObject({
+    code: 'tyloinfer/outcome-unknown',
+  });
   assert.equal(calls, 1);
 });

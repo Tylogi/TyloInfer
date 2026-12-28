@@ -1,8 +1,7 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { expect, test } from '@playwright/test';
 import { analysisModels, nativeAnalysis } from './catalogFixtures';
 import { mockStudioServer } from './mockServer';
-import { analysisArtifacts, analysisFixture } from '../../ui/tests/fixtures/checkpointAnalysis';
+const analysisArtifacts = analysisModels();
 
 for (const mode of ['light', 'dark', 'system-light', 'system-dark'] as const) {
   test(`layer budget uses red FFN, blue Attention and purple Total (${mode})`, async ({
@@ -11,8 +10,8 @@ for (const mode of ['light', 'dark', 'system-light', 'system-dark'] as const) {
     const dark = mode.endsWith('dark');
     const theme = mode.startsWith('system') ? 'system' : mode;
     await mockStudioServer(page, {
-      models: [itemAt(analysisModels(), 1)],
-      analysis: nativeAnalysis(analysisFixture(true)),
+      models: [analysisArtifacts[1]],
+      analysis: nativeAnalysis(true),
     });
     await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' });
     await page.addInitScript((value) => {
@@ -55,68 +54,9 @@ test('checkpoint analysis charts and controls fit desktop and mobile', async ({
 }, testInfo) => {
   await mockStudioServer(page, { models: analysisModels() });
   await page.route('**/api/models/*/analysis', (route) => {
-    const analysis = analysisFixture(route.request().url().includes(analysisArtifacts[1].id));
-    if (analysis.expert_count)
-      analysis.tensors.push(
-        ...['gate', 'up', 'down'].map((projection) => ({
-          name: `model.block.0.mlp.shared_expert.${projection}.weight`,
-          shape: [4, 8],
-          category: 'shared_expert',
-          projection,
-          layer: 0,
-          parameters: 32,
-          stored_bytes: 24,
-          bpw: 6,
-          format: 'NINTv2',
-        })),
-      );
-    if (analysis.expert_count)
-      for (const category of ['router', 'shared_expert']) {
-        const bpw = category === 'router' ? 8 : 16;
-        analysis.tensors.push({
-          name: `model.block.0.${category}.router.weight`,
-          shape: [1, 8],
-          category,
-          projection: 'router',
-          layer: 0,
-          parameters: 8,
-          stored_bytes: bpw,
-          bpw,
-          format: category === 'router' ? 'NINTv2' : 'BF16',
-        });
-        analysis.projections.push({
-          name: 'router',
-          category,
-          parameters: 8,
-          stored_bytes: bpw,
-          average_bpw: bpw,
-          tensor_count: 1,
-          formats: ['NINTv2'],
-        });
-      }
-    if (analysis.expert_count) {
-      analysis.tensors.push({
-        name: 'model.block.0.linear_attention.conv.weight',
-        shape: [8, 4],
-        category: 'gdn',
-        projection: 'conv',
-        layer: 0,
-        parameters: 32,
-        stored_bytes: 128,
-        bpw: 32,
-        format: 'F32',
-      });
-      analysis.projections.push({
-        name: 'conv',
-        category: 'gdn',
-        parameters: 32,
-        stored_bytes: 128,
-        average_bpw: 32,
-        tensor_count: 1,
-        formats: ['F32'],
-      });
-    }
-    return route.fulfill({ json: nativeAnalysis(analysis) });
+    return route.fulfill({
+      json: nativeAnalysis(route.request().url().includes(analysisArtifacts[1].id)),
+    });
   });
   await page.goto('/analysis');
   await expect(page.getByRole('heading', { name: 'Model structure' })).toBeVisible();

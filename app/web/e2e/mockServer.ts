@@ -1,8 +1,6 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
-
 import type { Page, Request } from '@playwright/test';
 import { isRecord } from '../../contracts/api/protocol.ts';
-import { summarizeInspection } from '../../inference/models/analysis';
+import type { ModelSummary } from '@contracts/api/native';
 import type { ModelDescription } from '../../contracts/api/native.ts';
 
 const createdAt = '2026-09-23T00:00:00Z';
@@ -78,16 +76,21 @@ export function localModel(
   architecture = 'qwen3_5',
   sparse = false,
 ): ModelDescription {
-  const summary = summarizeInspection(
-    {
-      architecture,
-      config: { model_type: architecture, max_position_embeddings: 131072 },
-      tensors: {
-        'model.block.0.mlp.gate.weight': { nbytes: bytes, dtype: 'F16', shape: [bytes / 2] },
-      },
-    },
-    'tq',
-  );
+  const summary: ModelSummary = {
+    architecture,
+    contextCapacity: 131072,
+    defaultContextSize: 32768,
+    yarn: { supported: false, native: null, maximum: null, factor: 1 },
+    sparseAttention: sparse,
+    qsaCacheSupported: sparse,
+    structuredDecisions: false,
+    companionRequired: false,
+    shards: 1,
+    tensorCount: 1,
+    dtypes: ['F16'],
+    pleBytes: null,
+    weights: { dense: bytes, experts: 0, embedding: 0 },
+  };
   return {
     ...checkpoint,
     name,
@@ -96,7 +99,7 @@ export function localModel(
     state: 'unloaded',
     format: 'tq',
     settings: {},
-    summary: { ...summary, sparseAttention: sparse, qsaCacheSupported: sparse },
+    summary,
   };
 }
 
@@ -202,7 +205,7 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
     if (path === '/api/models') return json({ models });
     const match = /^\/api\/models\/([^/]+)(?:\/(.*))?$/.exec(path);
     if (match) {
-      const item = models.find((m) => m.id === decodeURIComponent(itemAt(match, 1)));
+      const item = models.find((m) => m.id === decodeURIComponent(match[1]!));
       const op = match[2];
       if (op === 'load-plan') {
         const settings = postData(req);

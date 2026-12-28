@@ -1,4 +1,4 @@
-import { itemAt } from '../../../contracts/tests/itemAt.ts';
+import { itemAt } from '../../tests/itemAt.ts';
 import { expect, it } from 'vitest';
 import type { ModelCacheProfile } from '@contracts/api';
 import {

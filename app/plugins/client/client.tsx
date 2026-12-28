@@ -16,7 +16,6 @@ import type { Translate } from '@ui/primitives/presentation';
 import type { PageView } from './page-api';
 import type { ModelBrowserTab } from '@ui/features/models/ModelBrowserView';
 import type React from 'react';
-import type { createPortal } from 'react-dom';
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import stylesheet from './studio.css?inline';
 import settingsStyles from './settings.css?inline';
@@ -47,8 +46,6 @@ import {
   productName,
   productVersion,
 } from './branding.tsx';
-
-declare const createDSBotPortal: typeof createPortal;
 
 const namespace = 'tyloinfer.studio';
 const messages = {
@@ -166,9 +163,8 @@ function createBindings(ctx: PluginContext) {
   }
   const modelManager = createModelManager(ctx.connection, reviewStorage);
   const pageApi = createPageApi(ctx.connection);
-  const openProductSettings = __TYLOINFER_DSBOT__
-    ? undefined
-    : () => document.querySelector<HTMLElement>('.tylo-studio-settings')?.click();
+  const openProductSettings = () =>
+    document.querySelector<HTMLElement>('.tylo-studio-settings')?.click();
   ctx.effect(() => modelManager.dispose);
   const subscribeTheme = (listener: () => void) => ctx.on('theme/change', listener);
   ctx.effect(() => () => {
@@ -286,44 +282,6 @@ function EngineLauncher({
           <span>based on DSH {hostVersion || t('unknownVersion')}</span>
         </div>
       )}
-    </div>
-  );
-}
-
-function DSBotEngineLauncher(props: React.ComponentProps<typeof EngineLauncher>) {
-  const [placement, setPlacement] = useState<{ mount: HTMLDivElement; wide: boolean } | null>(null);
-  useEffect(() => {
-    const mount = document.createElement('div');
-    mount.className = 'tylo-studio-dsbot-footer';
-    const place = () => {
-      const footer = document.querySelector('.bt-leftcol:not([data-leaving]) .bt-leftcol-foot');
-      if (!footer) {
-        mount.remove();
-        setPlacement(null);
-        return;
-      }
-      if (mount.nextElementSibling !== footer) footer.before(mount);
-      const wide = !footer.classList.contains('bt-leftcol-foot-rail');
-      setPlacement((current) => (current?.wide === wide ? current : { mount, wide }));
-    };
-    const observer = new MutationObserver(place);
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['data-leaving', 'data-left'],
-    });
-    place();
-    return () => {
-      observer.disconnect();
-      mount.remove();
-    };
-  }, []);
-  if (placement)
-    return createDSBotPortal(<EngineLauncher {...props} wide={placement.wide} />, placement.mount);
-  return (
-    <div className="tylo-studio-dsbot-classic">
-      <EngineLauncher {...props} />
     </div>
   );
 }
@@ -617,39 +575,35 @@ export const inject = [
   'theme',
   'connection',
   'modules',
-  ...(__TYLOINFER_DSBOT__ ? [] : ['configForms', 'remote', 'remote.session']),
+  'configForms',
+  'remote',
+  'remote.session',
 ];
 export function apply(ctx: PluginContext) {
   ctx.effect(() => ctx.locale.register(namespace, messages));
-  if (!__TYLOINFER_DSBOT__) applyProductShell(ctx);
+  applyProductShell(ctx);
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.tyloinferStudio = '';
-    style.textContent = (
-      __TYLOINFER_DSBOT__
-        ? [stylesheet, pagesStyles, sharedStudioStyles, restoredStyles]
-        : [
-            stylesheet,
-            settingsStyles,
-            pagesStyles,
-            productStyles,
-            sharedStudioStyles,
-            restoredStyles,
-          ]
-    ).join('\n');
+    style.textContent = [
+      stylesheet,
+      settingsStyles,
+      pagesStyles,
+      productStyles,
+      sharedStudioStyles,
+      restoredStyles,
+    ].join('\n');
     document.head.append(style);
     return () => {
       style.remove();
     };
   });
   const bindings = createBindings(ctx);
-  const launcher = __TYLOINFER_DSBOT__
-    ? { name: 'sidebar.footer.action', id: mainKey, order: 10 }
-    : { name: 'settings.launcher', priority: -100 };
+  const launcher = { name: 'settings.launcher', priority: -100 };
   ctx.slots.inject(launcher.name, () =>
     ctx.slots.register(
       { ...launcher, locale: namespace, inject: bindings.launcher },
-      __TYLOINFER_DSBOT__ ? DSBotEngineLauncher : EngineLauncher,
+      EngineLauncher,
     ),
   );
   ctx.slots.inject('main', () =>
@@ -658,29 +612,27 @@ export function apply(ctx: PluginContext) {
       InferencePanel,
     ),
   );
-  if (!__TYLOINFER_DSBOT__) {
-    ctx.slots.inject('settings.models.provider-card', () =>
-      ctx.slots.register(
-        {
-          name: 'settings.models.provider-card',
-          key: 'tyloinfer-host',
-          locale: namespace,
-          inject: bindings.provider,
-        },
-        ProviderSettings,
-      ),
-    );
-    ctx.slots.inject('shell.overlay', () =>
-      ctx.slots.register(
-        {
-          name: 'shell.overlay',
-          id: 'tyloinfer-theme',
-          order: 100,
-          locale: namespace,
-          inject: bindings.theme,
-        },
-        ThemeControls,
-      ),
-    );
-  }
+  ctx.slots.inject('settings.models.provider-card', () =>
+    ctx.slots.register(
+      {
+        name: 'settings.models.provider-card',
+        key: 'tyloinfer-host',
+        locale: namespace,
+        inject: bindings.provider,
+      },
+      ProviderSettings,
+    ),
+  );
+  ctx.slots.inject('shell.overlay', () =>
+    ctx.slots.register(
+      {
+        name: 'shell.overlay',
+        id: 'tyloinfer-theme',
+        order: 100,
+        locale: namespace,
+        inject: bindings.theme,
+      },
+      ThemeControls,
+    ),
+  );
 }

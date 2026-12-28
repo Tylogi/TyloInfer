@@ -1,10 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { render, screen } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { Markdown } from '../features/chat/markdown/Markdown';
-
-type PackageManifest = { dependencies: Record<string, string> };
 
 it('GFM 表格和删除线正常显示，代码中的公式保持原文', () => {
   const view = render(
@@ -22,32 +18,10 @@ it('GFM 表格和删除线正常显示，代码中的公式保持原文', () => 
   expect(view.container.querySelector('pre')).toHaveTextContent('$$y$$');
 });
 
-it('保留富文本依赖及公式样式入口', () => {
-  const pkg = JSON.parse(
-    readFileSync(resolve(import.meta.dirname, '../../../package.json'), 'utf8'),
-  ) as PackageManifest;
-  for (const dependency of ['dompurify', 'katex', 'marked']) {
-    expect(pkg.dependencies[dependency]).toBeTruthy();
-  }
-  expect(
-    readFileSync(resolve(import.meta.dirname, '../features/chat/markdown/Markdown.tsx'), 'utf8'),
-  ).toContain("import 'katex/dist/katex.min.css'");
-});
-
-it('表格与监控指标保留独立的中性样式约束', () => {
-  const styles = [
-    'features/chat/chat.css',
-    'features/chat/markdown/markdown.css',
-    'styles/overrides.css',
-    '../ui/styles/components.css',
-    '../ui/features/runtime/runtime.css',
-  ]
-    .map((file) => readFileSync(resolve(import.meta.dirname, '../', file), 'utf8'))
-    .join('\n');
-  expect(styles).toContain('.rich-text table');
-  expect(styles).toContain('.runtime-chart polyline');
-  expect(styles).not.toContain('.metric-tile::before');
-  expect(
-    readFileSync(resolve(import.meta.dirname, '../../ui/primitives/display.tsx'), 'utf8'),
-  ).not.toContain('metric-tile accent-');
+it('renders inline math while stripping scripts and event handlers', () => {
+  const { container } = render(
+    <Markdown text={'$x^2$ <img src="x" onerror="alert(1)"><script>alert(1)</script>'} />,
+  );
+  expect(container.querySelector('.katex')).not.toBeNull();
+  expect(container.querySelector('script,[onerror]')).toBeNull();
 });

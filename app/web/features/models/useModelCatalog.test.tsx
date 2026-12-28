@@ -1,4 +1,4 @@
-import { itemAt } from '../../../contracts/tests/itemAt.ts';
+import { itemAt } from '../../tests/itemAt.ts';
 import type { ChildrenProps } from '@ui/primitives/presentation';
 
 import { act, renderHook, screen, waitFor } from '@testing-library/react';

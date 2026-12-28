@@ -1,4 +1,4 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { itemAt } from './itemAt.ts';
 
 import {
   act,
@@ -10,8 +10,6 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import {
   DocumentPartView,
   MediaPartView,
@@ -27,6 +25,8 @@ const createObjectURL = vi.fn<(blob: Blob) => string>();
 const revokeObjectURL = vi.fn<(url: string) => void>();
 type FetchMock = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
+const load = vi.fn<() => void>();
+const pause = vi.fn<() => void>();
 beforeEach(() => {
   createObjectURL.mockReset().mockReturnValue('blob:protected');
   revokeObjectURL.mockReset();
@@ -37,8 +37,8 @@ beforeEach(() => {
       static revokeObjectURL = revokeObjectURL;
     },
   );
-  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
-  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(load);
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(pause);
   setApiBaseUrl('https://studio.example');
   setApiToken('private-token');
 });
@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 function loadedDecoder() {
-  const decoder = vi.mocked(HTMLMediaElement.prototype.load).mock.contexts[0];
+  const decoder = load.mock.contexts[0];
   if (!(decoder instanceof HTMLVideoElement)) throw new Error('Expected a video decoder');
   return decoder;
 }
@@ -131,7 +131,7 @@ describe('test_studio_renders_video_first_frame_posters（行为；接线单独�
     view.unmount();
     expect(decoder.onloadeddata).toBeNull();
     expect(decoder.hasAttribute('src')).toBe(false);
-    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    expect(pause).toHaveBeenCalled();
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:protected');
   });
 
@@ -143,14 +143,6 @@ describe('test_studio_renders_video_first_frame_posters（行为；接线单独�
     });
     expect(view.container.querySelector('video')).toHaveAttribute('controls');
     expect(view.container.querySelector('video')).toHaveClass('message-media', 'media-video');
-  });
-
-  it('过渡源码契约：输入框附件预览复用静音首帧组件（非行为）', () => {
-    const composer = readFileSync(
-      resolve(import.meta.dirname, '../features/chat/components/ChatComposer.tsx'),
-      'utf8',
-    );
-    expect(composer).toContain('<VideoWithFirstFrame muted src={attachment.previewUrl} />');
   });
 });
 
@@ -165,7 +157,7 @@ describe('test_studio_validates_video_metadata_before_uploading_media（行为�
     const pending = result.current.uploadAttachments();
     const decoder = loadedDecoder();
     expect(upload).not.toHaveBeenCalled();
-    expect(HTMLMediaElement.prototype.load).toHaveBeenCalled();
+    expect(load).toHaveBeenCalled();
     setVideoMetadata(decoder);
     decoder.dispatchEvent(new Event('loadedmetadata'));
     await expect(pending).resolves.toEqual([

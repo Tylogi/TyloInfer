@@ -65,7 +65,9 @@ const renderPackages = new Set([
   'marked',
   'prismjs',
 ]);
-const webPackages = new Set(['react-router', 'zustand', 'fflate', 'pdfjs-dist', 'saxes']);
+const transportPackages = new Set(['fflate', 'pdfjs-dist', 'saxes']);
+const webPackages = new Set(['react-router', 'zustand', ...transportPackages]);
+const webEntries = new Set(['main', 'App', 'app/App', 'app/StudioShell']);
 const browserTestPackages = new Set([
   '@testing-library/react',
   '@testing-library/user-event',
@@ -92,12 +94,10 @@ function allowedPackage(
   }
   if (test === 'e2e') {
     if (specifier === '@playwright/test') return true;
-  } else if (
-    test &&
-    (specifier === 'vitest' || (from !== 'contracts' && browserTestPackages.has(specifier)))
-  )
-    return true;
+  } else if (test && specifier === 'vitest') return true;
   if (from === 'contracts') return false;
+  if (from === 'web/api') return transportPackages.has(name);
+  if (test && test !== 'e2e' && browserTestPackages.has(specifier)) return true;
   if (from === 'client' && (name === 'react-dom' || name.startsWith('@radix-ui/'))) return false;
   if (renderPackages.has(name) || name.startsWith('@radix-ui/')) return true;
   if (from === 'web') return webPackages.has(name);
@@ -279,7 +279,9 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
     const path = relative(root, context.filename).split(sep);
     const from = layer(context.filename);
     const test = testRole(path);
-    const webBase = from === 'web' && ['api', 'stores', 'platform'].includes(path[2] ?? '');
+    const webArea = from === 'web' ? path[2] : undefined;
+    const webBase = ['api', 'stores', 'platform'].includes(webArea ?? '');
+    const packageLayer = webArea === 'api' ? 'web/api' : from;
     const bridge = /^app\/web\/platform\/studio(?:\.test)?\.ts$/.test(path.join('/'));
     const isNode = Object.hasOwn(nodePackages, from);
     const globals = from === 'contracts' ? environmentGlobals : isNode ? domGlobals : nodeGlobals;
@@ -318,8 +320,14 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
       const to = layer(file);
       const role = testRole(parts);
       if (role && (role !== test || from !== to)) return `${to} ${role} test code`;
-      if (webBase && to === 'web' && ['app', 'features'].includes(parts[2] ?? ''))
-        return `web/${parts[2]}`;
+      if (to === 'web' && (webBase || webArea === 'features')) {
+        const target = parts
+          .slice(2)
+          .join('/')
+          .replace(/\.[cm]?[jt]sx?$/, '');
+        if (webEntries.has(target)) return `web/${target}`;
+        if (webBase && ['app', 'features'].includes(parts[2] ?? '')) return `web/${parts[2]}`;
+      }
       if (from === 'desktop' && file.replace(/\.[jt]s$/, '') === dataDir) return;
       if (to !== from && !dependencies[from]?.includes(to)) return to;
     }
@@ -358,13 +366,16 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
       if (!source) return;
       const raw = specifierText(source)?.replace(/(?:\?|(?<!^)#).*$/, '') ?? '';
       const file = raw && targetFile(source, raw);
-      if (!file && allowedPackage(from, raw, agentBoot, test)) return;
+      if (!file && allowedPackage(packageLayer, raw, agentBoot, test)) return;
       const violation = file ? localViolation(file) : raw || 'dynamic module';
       if (violation)
         context.report({
           node: source,
           messageId: 'layer',
-          data: { from: webBase ? `web/${path[2]}` : from, to: violation },
+          data: {
+            from: webBase || webArea === 'features' ? `web/${webArea}` : from,
+            to: violation,
+          },
         });
     }
 
@@ -378,8 +389,8 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
           });
       },
       'JSXElement, JSXFragment': (node: TSESTree.JSXElement | TSESTree.JSXFragment) => {
-        if (isNode || from === 'contracts')
-          context.report({ node, messageId: 'jsx', data: { from } });
+        if (isNode || from === 'contracts' || webArea === 'api')
+          context.report({ node, messageId: 'jsx', data: { from: packageLayer } });
       },
       MetaProperty: (node) => {
         if (from === 'contracts' && node.meta.name === 'import')

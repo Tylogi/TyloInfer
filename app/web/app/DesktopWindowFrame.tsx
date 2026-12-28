@@ -2,7 +2,7 @@ import type { ChildrenProps } from '@ui/primitives/presentation';
 import { useEffect, useState } from 'react';
 import { CopySimpleIcon, MinusIcon, SquareIcon, XIcon } from '@phosphor-icons/react';
 import { useSettings } from '../features/settings/SettingsProvider';
-import { studioCustomTitlebar } from '../platform/studio';
+import { studioCustomTitlebar, studioWindowControls } from '../platform/studio';
 import tyloInferMark from '@ui/assets/tylogi-ai-lab-mark.svg';
 import './desktop-window.css';
 
@@ -11,7 +11,7 @@ export function DesktopWindowFrame({ children }: ChildrenProps) {
   const [enabled, setEnabled] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [focused, setFocused] = useState(true);
-  const bridge = window.tyloinferStudio;
+  const bridge = studioWindowControls();
 
   useEffect(() => {
     if (!bridge) return;

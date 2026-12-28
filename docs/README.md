@@ -7,7 +7,7 @@ TyloInfer provides TQ inference, CUDA/Metal runtimes, and local serving.
 - [Deploy a service and check performance (中文)](guide/deployment.zh-CN.md)
 - [Build the C++ runtime](guide/build.md)
 - [Run TyloInfer Server and Studio](guide/server.md)
-- [Run the Agent Host or install the DS Bot plugin](guide/agent.md)
+- [Run the Agent Host or install the DSH plugin](guide/agent.md)
 - [Complete the first API request](guide/server.md#api-access)
 - [Measure inference performance](guide/benchmarking.md)
 - [Create a self-contained release](guide/build.md#desktop-packaging)

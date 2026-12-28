@@ -1,37 +1,9 @@
-import * as fixture from '../../plugins/client/tests/page-fixtures';
+import * as fixture from './page-fixtures';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { ModelsContent } from '../../plugins/client/models-page';
-import { SharedPresenters } from '../../plugins/client/shared-presenters';
-import { summarizeInspection } from '../../inference/models/analysis';
+import { expect, it, vi } from 'vitest';
+import { ModelsContent } from '../models-page';
+import { SharedPresenters } from '../shared-presenters';
 import { artifactView } from '@contracts/format/native';
-
-const dialogMethods = Object.fromEntries(
-  ['showModal', 'close'].map((name) => [
-    name,
-    Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, name),
-  ]),
-);
-beforeAll(() => {
-  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
-    configurable: true,
-    value(this: HTMLDialogElement) {
-      this.setAttribute('open', '');
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, 'close', {
-    configurable: true,
-    value(this: HTMLDialogElement) {
-      this.removeAttribute('open');
-    },
-  });
-});
-afterAll(() => {
-  for (const [name, descriptor] of Object.entries(dialogMethods)) {
-    if (descriptor) Object.defineProperty(HTMLDialogElement.prototype, name, descriptor);
-    else Reflect.deleteProperty(HTMLDialogElement.prototype, name);
-  }
-});
 
 it('uses the complete checkpoint title in the DSH list and dialog without changing the model ID', async () => {
   const model = {
@@ -48,10 +20,7 @@ it('uses the complete checkpoint title in the DSH list and dialog without changi
   const { tr } = fixture.page;
   const artifact = artifactView({
     ...model,
-    summary: summarizeInspection({
-      config: { model_type: 'qwen4', max_position_embeddings: 262144 },
-      paths: ['a', 'b'],
-    }),
+    summary: { ...fixture.summary, shards: 2 },
   });
   render(
     <SharedPresenters tr={tr}>

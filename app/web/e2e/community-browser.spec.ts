@@ -1,5 +1,4 @@
 import { isRecord } from '../../contracts/api/protocol.ts';
-import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { expect, test, type Request } from '@playwright/test';
 import { download } from './catalogFixtures';
 import { mockStudioServer } from './mockServer';
@@ -233,7 +232,7 @@ test('downloads a complete model folder as one task without sibling weights', as
     revision: 'main',
     files: expect.arrayContaining(names),
   });
-  expect(itemAt(downloads, 0).files).toHaveLength(names.length);
+  expect(downloads[0]!.files).toHaveLength(names.length);
   await expect(page.locator('.download-circle-count')).toHaveText('1');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,

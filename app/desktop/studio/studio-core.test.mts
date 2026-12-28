@@ -1,7 +1,6 @@
 import { isLoopbackService, normalizedHttpUrl } from '../../contracts/rules/network.ts';
-import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { DatabaseSync } from 'node:sqlite';
-import { Database } from '../../inference/db/database.ts';
+import { CATALOG_ID } from '../../inference/data-dir.ts';
 import {
   clientOriginForListener,
   isLoopbackHost,
@@ -369,7 +368,7 @@ void test('Studio starts and stops its bundled Server', async (t) => {
   assert.equal(status.connection, 'managed');
   assert.equal(status.managed_pid, 4242);
   assert.equal(spawn.mock.callCount(), 1);
-  const [program, args, options] = itemAt(spawn.mock.calls, 0).arguments;
+  const [program, args, options] = spawn.mock.calls[0]!.arguments;
   assert.equal(args.includes('--origin'), true);
   assert.equal(args.includes('--host'), false);
   assert.equal(program, bundled.program);
@@ -604,16 +603,33 @@ void test('port changes never initialize or adopt a missing or foreign catalog',
   assert.equal(fs.existsSync(path.join(dataDir, 'studio.json')), false);
 });
 
+function openCatalog(file: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (fs.existsSync(file)) return new DatabaseSync(file);
+  const db = new DatabaseSync(file);
+  db.exec(
+    `PRAGMA journal_mode=WAL; PRAGMA application_id=${CATALOG_ID}; CREATE TABLE settings (key TEXT PRIMARY KEY,value TEXT NOT NULL)`,
+  );
+  return db;
+}
+function setListener(db: DatabaseSync, value: unknown) {
+  db.prepare("INSERT OR REPLACE INTO settings VALUES('listener',?)").run(JSON.stringify(value));
+}
+function listener(db: DatabaseSync): unknown {
+  const value = db.prepare("SELECT value FROM settings WHERE key='listener'").get()?.value;
+  assert.ok(typeof value === 'string');
+  return JSON.parse(value);
+}
 void test('a failed Studio config write rolls back the catalog port', (t) => {
   const dataDir = tempDir();
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const db = new Database(path.join(dataDir, 'server.sqlite'));
+  const db = openCatalog(path.join(dataDir, 'server.sqlite'));
   t.after(() => db.close());
   const original = { host: '127.0.0.1', port: 9911 };
-  db.setSetting('listener', original);
+  setListener(db, original);
   fs.mkdirSync(path.join(dataDir, 'studio.json'));
   assert.throws(() => saveLocalPort(localDeps(dataDir), defaultConfig(), 'http://127.0.0.1:8090'));
-  assert.deepEqual(db.getSetting('listener', null), original);
+  assert.deepEqual(listener(db), original);
 });
 
 void test('configure saves the next port and keeps using the owned server until restart', async (t) => {
@@ -621,7 +637,7 @@ void test('configure saves the next port and keeps using the owned server until 
   t.after(() => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
-  new Database(path.join(dataDir, 'server.sqlite')).close();
+  openCatalog(path.join(dataDir, 'server.sqlite')).close();
   const server = identity();
   const state = createStudioState();
   state.serverInput = {
@@ -650,8 +666,8 @@ void test('configure saves the next port and keeps using the owned server until 
   assert.equal(status.connection, 'managed');
   const saved = loadConfig({ fs, dataDir });
   assert.equal(saved.local_service_port, port);
-  const database = new Database(path.join(dataDir, 'server.sqlite'));
-  assert.deepEqual(database.getSetting('listener', null), { host: '127.0.0.1', port });
+  const database = openCatalog(path.join(dataDir, 'server.sqlite'));
+  assert.deepEqual(listener(database), { host: '127.0.0.1', port });
   database.close();
   assert.equal((await statusFor(deps, saved)).service_url, status.service_url);
   releaseServer(state, server.pid);
@@ -706,9 +722,9 @@ for (const [previous, host, url] of [
       t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
       bundleServer(dataDir);
       const serverDir = path.join(dataDir, 'catalog');
-      const database = new Database(path.join(serverDir, 'server.sqlite'));
+      const database = openCatalog(path.join(serverDir, 'server.sqlite'));
       t.after(() => database.close());
-      database.setSetting('listener', { host: '127.0.0.2', port: 8090 });
+      setListener(database, { host: '127.0.0.2', port: 8090 });
       const child = Object.assign(new ChildProcess(), { pid: 4242, stdin: new PassThrough() });
       const probes: string[] = [];
       const deps: CoreDependencies = {
@@ -752,7 +768,7 @@ for (const [previous, host, url] of [
       assert.equal(status.connection, 'managed');
       assert.equal(status.service_url, url);
       assert.equal(loadConfig({ fs, dataDir }).local_service_port, 9100);
-      assert.deepEqual(database.getSetting('listener', null), { host: '127.0.0.2', port: 9100 });
+      assert.deepEqual(listener(database), { host: '127.0.0.2', port: 9100 });
       child.emit('exit', 0);
       await stopOwnedServer(deps.state);
       await t.waitFor(() =>
@@ -796,17 +812,18 @@ void test('host probes read a busy WAL without writes and tolerate missing or br
   const fallback = 'http://127.0.0.1:8090';
   assert.equal(await origin(), fallback);
   assert.equal(fs.existsSync(file), false);
-  const db = new Database(file);
+  const db = openCatalog(file);
   try {
-    db.setSetting('listener', { host: '::0001' });
-    db.connection.exec('BEGIN IMMEDIATE');
+    assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
+    setListener(db, { host: '::0001' });
+    db.exec('BEGIN IMMEDIATE');
     assert.equal(await origin(), 'http://[::1]:8090');
-    db.connection.exec('ROLLBACK');
+    db.exec('ROLLBACK');
     for (const host of [null, '', '   ', 1, '::1%zone']) {
-      db.setSetting('listener', { host });
+      setListener(db, { host });
       assert.equal(await origin(), fallback);
     }
-    db.connection.exec("UPDATE settings SET value='{' WHERE key='listener'");
+    db.exec("UPDATE settings SET value='{' WHERE key='listener'");
     assert.equal(await origin(), fallback);
   } finally {
     db.close();

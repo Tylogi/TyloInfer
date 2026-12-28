@@ -1,4 +1,4 @@
-import { itemAt } from '../../../../contracts/tests/itemAt.ts';
+import { itemAt } from '../../../tests/itemAt.ts';
 
 import { beforeEach, expect, it } from 'vitest';
 import type { Message, ResponseResource, Session } from '@contracts/api';

@@ -189,7 +189,17 @@ await test('enforce app layers and keep build tools out of product code', async 
     "export * from 'react-dom/client';",
     "void import('@radix-ui/react-dialog');",
   ];
-  const reverseImports = ["import '../app/frame';", "export * from '../features/chat';"];
+  const webEntries = [
+    "import '../App';",
+    "void import('../main.tsx');",
+    "export * from '../app/App.tsx';",
+    "import '../app/StudioShell';",
+  ];
+  const reverseImports = [
+    ...webEntries,
+    "import '../app/frame';",
+    "export * from '../features/chat';",
+  ];
   const cases = {
     'app/plugins/client/view.ts': {
       forbidden: hostUi,
@@ -282,8 +292,17 @@ await test('enforce app layers and keep build tools out of product code', async 
       forbidden: ["import '../../plugins/client/index';", "import 'fs';"],
       allowed: ["import 'vitest';", "import '../tests/fixtures/data';"],
     },
+    'app/web/main.tsx': {
+      forbidden: [],
+      allowed: ["import './App';", "import 'react-dom/client';", 'void <div />;'],
+    },
+    'app/web/App.tsx': {
+      forbidden: [],
+      allowed: ["import './app/StudioShell';", "import './features/chat';"],
+    },
     'app/web/features/chat.ts': {
       forbidden: [
+        ...webEntries,
         "import 'vitest';",
         "import './__tests__/helper';",
         "import './fixtures/help';",
@@ -297,6 +316,9 @@ await test('enforce app layers and keep build tools out of product code', async 
       ],
       allowed: [
         "import '../api/request';",
+        "import '../app/RuntimeProvider';",
+        "import 'react';",
+        "import 'zustand';",
         "import.meta.glob('./images/*.svg');",
         "import.meta.glob(['./*.css', '!./old.css']);",
       ],
@@ -342,8 +364,26 @@ await test('enforce app layers and keep build tools out of product code', async 
       allowed: ['delete window.tyloinferStudio;'],
     },
     'app/web/api/request.ts': {
-      forbidden: reverseImports,
-      allowed: ["import '../platform/studio';"],
+      forbidden: [
+        ...reverseImports,
+        "import 'react';",
+        "import type { ReactNode } from 'react';",
+        "void import('react/jsx-runtime');",
+        "import 'react-dom/client';",
+        "import 'zustand';",
+        "export * from 'zustand/vanilla';",
+      ],
+      allowed: ["import '../platform/studio';", "import '@contracts/data';", "import 'fflate';"],
+    },
+    'app/web/api/nested/request.test.tsx': {
+      forbidden: [
+        "import 'react';",
+        "import 'zustand';",
+        "import '../../App';",
+        "import '@testing-library/react';",
+        'void <div />;',
+      ],
+      allowed: ["import 'vitest';", "import '../request';"],
     },
     'app/web/stores/state.ts': { forbidden: reverseImports, allowed: ["import '../api/request';"] },
     'app/contracts/tests/data.test.tsx': {
