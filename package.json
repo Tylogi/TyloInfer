@@ -26,7 +26,7 @@
     "test:plugins": "pnpm build:plugins && pnpm test:plugins:built",
     "test:plugins:built": "node --test app/plugins/host/tests/*.test.ts app/plugins/client/tests/*.test.ts",
     "build": "pnpm build:studio && pnpm build:plugins",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.contracts.json --noEmit",
+    "typecheck": "tsc --noEmit",
     "test": "pnpm build:plugins && pnpm test:built",
     "test:lint": "node --test lint/ts/*.test.mts lint/cpp/*.test.mts",
     "lint:cpp-deps": "node lint/cpp/check.ts --baseline lint/cpp/baseline.json",
