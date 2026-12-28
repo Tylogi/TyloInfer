@@ -75,7 +75,7 @@ void test('one data directory has one owner and release permits the next owner',
 });
 
 void test('busy timeout is installed before the first catalog read', (t) => {
-  const prepare = DatabaseSync.prototype.prepare;
+  const prepare = Object.getOwnPropertyDescriptors(DatabaseSync.prototype).prepare.value!;
   let timeout;
   t.mock.method(DatabaseSync.prototype, 'prepare', function (this: DatabaseSync, sql: string) {
     if (sql === 'PRAGMA application_id')

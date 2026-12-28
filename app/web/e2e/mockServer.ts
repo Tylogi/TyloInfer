@@ -114,7 +114,7 @@ interface MockOptions {
   waitForCancel?: boolean;
 }
 
-function postData(request: Request): Record<string, unknown> {
+export function postData(request: Request): Record<string, unknown> {
   const raw = request.postData();
   if (!raw) return {};
   const parsed: unknown = JSON.parse(raw);
@@ -187,7 +187,7 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
       if (method === 'PUT') Object.assign(policy, postData(req));
       return json(policy);
     }
-    if (path === '/api/server/listener') return json(req.postDataJSON());
+    if (path === '/api/server/listener') return json(postData(req));
     if (path === '/api/hardware') return json(device);
     if (path === '/api/voice') return json({ available: false, ready: false });
     if (path === '/api/resources') return json({ models, hardware: device });
@@ -279,6 +279,7 @@ export async function mockStudioServer(page: Page, options: MockOptions = {}) {
         },
       });
     if (path === '/api/downloads/reuse') return json({ files: [] });
+    if (path === '/api/hub/speed') return json({ bytesPerSecond: 1024 });
     if (path.startsWith('/api/hub/official'))
       return json({ models: [], fetchedAt: createdAt, errors: [] });
     if (path.startsWith('/api/hub/')) {

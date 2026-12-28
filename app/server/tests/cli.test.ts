@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { isRecord } from '../../contracts/api/protocol.ts';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
+
+function whenClosed(child: ChildProcess) {
+  return new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
+    child.once('close', (code, signal) => resolve([code, signal]));
+  });
+}
 
 const main = fileURLToPath(new URL('../main.ts', import.meta.url));
 async function start(directory: string) {
@@ -15,7 +21,7 @@ async function start(directory: string) {
     [main, '--data-dir', directory, '--port', '0', '--exit-on-stdin-close'],
     { stdio: 'pipe' },
   );
-  const closed = once(child, 'close');
+  const closed = whenClosed(child);
   const lines = createInterface({ input: child.stdout });
   let error = '';
   child.stderr.on('data', (chunk) => {
@@ -38,7 +44,14 @@ async function start(directory: string) {
     lines.once('line', (line) => {
       clearTimeout(timeout);
       try {
-        resolve(JSON.parse(line));
+        const message: unknown = JSON.parse(line);
+        assert.ok(
+          isRecord(message) &&
+            typeof message.host === 'string' &&
+            typeof message.port === 'number' &&
+            typeof message.server === 'string',
+        );
+        resolve({ host: message.host, port: message.port, server: message.server });
       } catch (e) {
         reject(new Error('Invalid server startup message', { cause: e }));
       }
@@ -48,7 +61,7 @@ async function start(directory: string) {
   return { child, closed, listening };
 }
 
-test('CLI starts TS Server, refuses another owner, and recovers after process exit', async () => {
+void test('CLI starts TS Server, refuses another owner, and recovers after process exit', async () => {
   const home = await mkdtemp(join(tmpdir(), 'tylo-cli-'));
   const directory = join(home, '.tyloinfer');
   let running: Awaited<ReturnType<typeof start>> | undefined;
@@ -61,7 +74,8 @@ test('CLI starts TS Server, refuses another owner, and recovers after process ex
     assert.notEqual(spawnSync(process.execPath, [main, '--downloads', 'disabled']).status, 0);
     running = await start(directory);
     const health = await fetch(`http://${running.listening.host}:${running.listening.port}/health`);
-    const identity = await health.json();
+    const identity: unknown = await health.json();
+    assert.ok(isRecord(identity));
     assert.equal(identity.server, running.listening.server);
     assert.equal(identity.pid, running.child.pid);
     const duplicate = spawnSync(process.execPath, [main, '--port', '0'], {
@@ -91,7 +105,7 @@ test('CLI starts TS Server, refuses another owner, and recovers after process ex
   }
 });
 
-test(
+void test(
   'CLI stops during the initial scan without opening a listener or retaining the data directory',
   { timeout: 15_000 },
   async (t) => {
@@ -117,7 +131,7 @@ test(
       ],
       { stdio: 'pipe' },
     );
-    const closed = once(child, 'close');
+    const closed = whenClosed(child);
     t.after(async () => {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await closed;

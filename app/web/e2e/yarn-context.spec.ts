@@ -6,9 +6,11 @@ for (const language of ['zh-CN', 'en'] as const) {
   test(`YaRN limits follow checkpoint metadata and disabling it clamps the context (${language})`, async ({
     page,
   }) => {
+    const qwen = localModel('Qwen', 'qwen');
+    qwen.summary!.yarn = { supported: true, native: 131072, maximum: 524288, factor: 4 };
     const state = await mockStudioServer(page, {
       language,
-      models: [localModel('Qwen', 'qwen'), localModel('Other', 'other', 1024, 'llama')],
+      models: [qwen, localModel('Other', 'other', 1024, 'llama')],
     });
     const dialog = await openModelSettings(page, 'Qwen', language);
     const context = dialog.getByRole('region').getByRole('spinbutton');

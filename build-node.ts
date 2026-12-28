@@ -13,7 +13,6 @@ const { fileNames, options, errors } = ts.parseJsonConfigFileContent(
       'app/contracts/**/*.ts',
       'app/server/**/*.ts',
       'app/desktop/**/*.mts',
-      'app/desktop/**/*.cts',
       'app/plugins/host/*.ts',
       'app/inference/**/*.ts',
     ],
@@ -32,7 +31,16 @@ const program = ts.createProgram(fileNames, options);
 const diagnostics = [...errors, ...ts.getPreEmitDiagnostics(program)];
 if (!diagnostics.length) {
   rmSync('dist', { recursive: true, force: true });
-  diagnostics.push(...program.emit().diagnostics);
+  const result = program.emit(undefined, (file, code, bom) => {
+    // Electron's sandbox runs the preload synchronously as CommonJS.
+    if (file.endsWith('/studio-preload.mjs')) {
+      const { outputText } = ts.transpileModule(code, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: options.target },
+      });
+      ts.sys.writeFile(file.replace(/\.mjs$/, '.cjs'), outputText, bom);
+    } else ts.sys.writeFile(file, code, bom);
+  });
+  diagnostics.push(...result.diagnostics);
 }
 if (diagnostics.length) {
   console.error(

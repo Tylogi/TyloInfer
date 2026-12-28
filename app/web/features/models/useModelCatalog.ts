@@ -25,7 +25,12 @@ import { STUDIO_PATHS, labPath } from '../../navigation';
 import { toast } from '../../stores/toastStore';
 import { useJobStore } from '../../stores/jobStore';
 import { readModelDirectory, saveModelDirectory } from './modelDirectoryPreference';
-import { readLoadContext, saveLoadContext, type LoadContextDefaults } from './loadContextDefaults';
+import {
+  readLoadContext,
+  readStoredLoadContext,
+  saveLoadContext,
+  type LoadContextDefaults,
+} from './loadContextDefaults';
 
 interface LoadPreferences {
   context: LoadContextDefaults;
@@ -299,13 +304,14 @@ export function useModelCatalog() {
   function loadPolicy(
     artifact: ModelArtifact,
     options: LoadPreferences | undefined,
+    context = options?.context,
     companions?: string[],
     draftId?: string,
     mtpId?: string | null,
   ) {
     return {
+      ...(context && nativeLoadPolicy(context, artifact.structured_decisions)),
       ...(options && {
-        ...nativeLoadPolicy(options.context, artifact.structured_decisions),
         pin: options.pinned,
         device_ids: options.deviceIds,
         idle_ttl_seconds: options.idleTtl,
@@ -332,13 +338,14 @@ export function useModelCatalog() {
   ) {
     const options =
       loadPreferences[artifact.id] ?? (settingsModel === artifact.id ? preferences : undefined);
+    const context = options?.context ?? readStoredLoadContext(artifact.id);
     setPendingLoadId(artifact.id);
     try {
       const { operation_id } = await modelsApi.loadModel(
         artifact.id,
-        options?.context.context_size,
+        context?.context_size,
         'auto',
-        loadPolicy(artifact, options, companions, draftId, mtpId),
+        loadPolicy(artifact, options, context, companions, draftId, mtpId),
       );
       if (!current()) return;
       const job = operationList().find((item) => item.id === operation_id);

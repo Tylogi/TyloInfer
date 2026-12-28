@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { mockStudioServer } from './mockServer';
+import { postData, mockStudioServer } from './mockServer';
 for (const language of ['zh-CN', 'en'] as const) {
   test(`overview shows and copies the running API URLs (${language})`, async ({
     page,
@@ -9,8 +9,9 @@ for (const language of ['zh-CN', 'en'] as const) {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
         value: {
-          writeText: async (value: string) => {
+          writeText: (value: string) => {
             document.documentElement.dataset.copiedEndpoint = value;
+            return Promise.resolve();
           },
         },
       });
@@ -93,7 +94,7 @@ for (const language of ['zh-CN', 'en'] as const) {
       }),
     );
     await page.route('**/api/server/listener', (route) => {
-      const body = route.request().postDataJSON();
+      const body = postData(route.request());
       writes.push(body);
       Object.assign(saved, body);
       return route.fulfill({ json: saved });

@@ -14,6 +14,18 @@ interface Execution {
   signal: AbortSignal;
 }
 
+export interface LoopEvents {
+  on(event: 'agent/status', listener: (change: { agent: Agent; status: string }) => void): void;
+  on(
+    event: 'tools/result',
+    listener: (exec: Execution, result: { isError: boolean; content: unknown }) => void,
+  ): void;
+}
+
+interface LoopContext extends LoopEvents {
+  get(key: 'agents'): { get(sessionId: string): Agent | undefined } | undefined;
+}
+
 const repetitions = 3;
 const maxPeriod = 6;
 type Call = { tool: string; result: string; args: string };
@@ -59,15 +71,15 @@ function repeating(calls: Call[]) {
 }
 
 // Only retain fingerprints of model-visible outcomes within the current turn.
-export function installLoopNotice(ctx: any) {
+export function installLoopNotice(ctx: LoopContext) {
   const turns = new WeakMap<
     Agent,
     { calls: Call[]; lastStep?: object; notices: number; pending?: string }
   >();
-  ctx.on('agent/status', ({ agent, status }: { agent: Agent; status: string }) => {
+  ctx.on('agent/status', ({ agent, status }) => {
     if (status === 'idle') turns.delete(agent);
   });
-  ctx.on('tools/result', (exec: Execution, result: { isError: boolean; content: unknown }) => {
+  ctx.on('tools/result', (exec, result) => {
     const agent = exec.agent;
     if (!agent || !exec.toolStep || exec.callId !== exec.rootCallId || exec.signal.aborted) return;
     if (agent.model.current()?.provider !== PROVIDER) {

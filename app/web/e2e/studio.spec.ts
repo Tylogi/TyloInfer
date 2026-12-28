@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mockStudioServer, checkpoint, localModel } from './mockServer';
+import { postData, mockStudioServer, checkpoint, localModel } from './mockServer';
 import { download, mockRepository, mockTransfer } from './catalogFixtures';
 import { device, memory, GiB } from './resourceFixtures';
 import { openModelSettings } from './modelSettings';
@@ -333,11 +333,11 @@ test('下载操作留在模型页，任务进入下载队列', async ({ page }) 
   await mockStudioServer(page);
   await mockRepository(page, ['model-Q4_K_M.gguf']);
   const job = download();
-  const writes: string[][] = [];
+  const writes: unknown[] = [];
   await page.route('**/api/downloads', (route) => {
     if (route.request().method() === 'GET')
       return route.fulfill({ json: { downloads: writes.length ? [job] : [] } });
-    writes.push(route.request().postDataJSON().files);
+    writes.push(postData(route.request()).files);
     return route.fulfill({ json: job });
   });
   await page.route('**/api/downloads/transfer', (route) => route.fulfill({ json: job }));

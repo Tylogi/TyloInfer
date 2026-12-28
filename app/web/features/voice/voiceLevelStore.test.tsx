@@ -3,6 +3,7 @@ import { itemAt } from '../../tests/itemAt.ts';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RealtimeCallbacks } from './realtimeTypes';
+import { loadVoiceHistory, VOICE_HISTORY_KEY } from './history';
 import { useVoiceConversation } from './useVoiceConversation';
 import { getVoiceLevel, resetVoiceLevel, setVoiceLevel, useVoiceLevel } from './voiceLevelStore';
 
@@ -156,4 +157,25 @@ describe('语音音量独立订阅', () => {
     resetVoiceLevel();
     expect(getVoiceLevel()).toBe(0);
   });
+});
+
+it('keeps valid voice history when stored messages have invalid fields', () => {
+  const message = {
+    id: '1',
+    sessionId: 's',
+    role: 'assistant',
+    text: 'hello',
+    created_at: '2026-01-01',
+  };
+  localStorage.setItem(
+    VOICE_HISTORY_KEY,
+    JSON.stringify([
+      null,
+      message,
+      { ...message, text: 42 },
+      { ...message, audioId: [] },
+      { ...message, pending: 'yes' },
+    ]),
+  );
+  expect(loadVoiceHistory()).toEqual([message]);
 });

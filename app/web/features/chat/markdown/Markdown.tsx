@@ -14,7 +14,7 @@ import 'prismjs/components/prism-rust.js';
 import 'prismjs/components/prism-sql.js';
 import 'prismjs/components/prism-typescript.js';
 import 'prismjs/components/prism-yaml.js';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { normalizeEscapedMarkdownLineBreaks } from './markdownText';
 import 'katex/dist/katex.min.css';
 import './markdown.css';
@@ -142,11 +142,12 @@ export const Markdown = memo(function Markdown({
         : displayedText,
     [normalizeEscapedLineBreaks, displayedText],
   );
-  const html = useMemo(
-    () => DOMPurify.sanitize(customMarked.parse(markdown) as string),
-    [markdown],
-  );
-  const markup = useMemo(() => ({ __html: html }), [html]);
+  useLayoutEffect(() => {
+    const clean = DOMPurify.sanitize(customMarked.parse(markdown, { async: false }), {
+      RETURN_DOM_FRAGMENT: true,
+    });
+    rootRef.current?.replaceChildren(clean);
+  }, [markdown]);
 
   useEffect(() => {
     if (live || !rootRef.current) return;
@@ -209,8 +210,7 @@ export const Markdown = memo(function Markdown({
         button.remove();
       });
     };
-  }, [html, live]);
+  }, [markdown, live]);
 
-  // eslint-disable-next-line react-dom/no-dangerously-set-innerhtml -- DOMPurify sanitizes the rendered Markdown above.
-  return <div className="rich-text" dangerouslySetInnerHTML={markup} ref={rootRef} />;
+  return <div className="rich-text" ref={rootRef} />;
 });

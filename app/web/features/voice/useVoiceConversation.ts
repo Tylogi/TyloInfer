@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { RealtimeAudioController, type VoiceState, saveVoiceClip } from '../../realtimeAudio';
 import {
   VOICE_HISTORY_KEY,
@@ -17,6 +17,10 @@ export function useVoiceConversation(
   selectedModel?: string,
 ) {
   const { settings } = useSettings();
+  const reportError = useEffectEvent(setError);
+  const initialAudioSettings = useEffectEvent(
+    () => [settings.playbackEnabled, settings.fullDuplex] as const,
+  );
   const [voiceMessages, setVoiceMessages] = useState<VoiceMessage[]>(loadVoiceHistory);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [liveVoice, setLiveVoice] = useState<LiveVoiceOutput | null>(null);
@@ -71,7 +75,7 @@ export function useVoiceConversation(
           );
         },
         onError: (message) => {
-          setError(message);
+          reportError(message);
         },
         onInputStart: ({ id, sessionId }) => {
           setVoiceMessages((current) => [
@@ -103,7 +107,7 @@ export function useVoiceConversation(
             );
           };
           void persist().catch((cause) => {
-            setError(errorMessage(cause));
+            reportError(errorMessage(cause));
           });
         },
         onTurn: ({ id, sessionId, text, audio }) => {
@@ -137,7 +141,7 @@ export function useVoiceConversation(
           voiceClipWrites.current.set(audioId, persist);
           void persist
             .catch((cause) => {
-              setError(errorMessage(cause));
+              reportError(errorMessage(cause));
             })
             .finally(() => {
               if (voiceClipWrites.current.get(audioId) === persist) {
@@ -146,8 +150,7 @@ export function useVoiceConversation(
             });
         },
       },
-      settings.playbackEnabled,
-      settings.fullDuplex,
+      ...initialAudioSettings(),
     );
     voiceRef.current = controller;
     acceptVoiceLevel.current = true;
@@ -157,8 +160,6 @@ export function useVoiceConversation(
       if (voiceRef.current === controller) voiceRef.current = null;
       void controller.stop();
     };
-    // The controller reads current request settings when capture starts.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionRevision]);
   return useMemo(
     () => ({

@@ -32,7 +32,6 @@ import type { RpcResult } from '#plugin-contracts/rpc/outcomes';
 import type { RuntimePolicy } from '#plugin-contracts/api/native';
 
 type SessionId = NonNullable<Parameters<EngineAdapter['stream']>[0]['sessionId']>;
-type LoopNotice = (sessionId: string, callId: string | undefined) => string | undefined;
 type Hook = (...args: unknown[]) => unknown;
 type ImageAttachment = Extract<ContentBlock, { type: 'image' }>['attachment'];
 type ProgressData = {
@@ -625,7 +624,7 @@ void test('a tool reminder is delivered once and never leaks into the next promp
   const take = installLoopNotice({
     on,
     get: () => new Map([['local', local]]),
-  }) as LoopNotice;
+  });
   const repeat = () => {
     for (let i = 0; i < 3; ++i)
       emit(
@@ -724,7 +723,7 @@ void test('only unchanged tool cycles notify the local agent, with bounded remin
         ['local', local],
         ['other', other],
       ]),
-  }) as LoopNotice;
+  });
   const call = (name: string, result: number, agent = local, toolStep = {}, file = 'a') => {
     emit(
       'tools/result',
