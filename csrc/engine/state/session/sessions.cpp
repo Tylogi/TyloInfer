@@ -1,12 +1,12 @@
 #include "engine/state/session/sessions.h"
 
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/executor.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/models/common/mtp.h"
 #include "engine/models/session/snapshot.h"
 #include "engine/models/state.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 
 #include <algorithm>
 #include <exception>
@@ -15,28 +15,8 @@
 #include <vector>
 
 namespace tyloi::state {
-namespace {
 
-void drain(Executor& executor, weights::Cache& weights) {
-    std::exception_ptr failure;
-    try {
-        weights.drain();
-    } catch (...) {
-        failure = std::current_exception();
-    }
-    try {
-        executor.drain();
-    } catch (...) {
-        if (!failure)
-            failure = std::current_exception();
-    }
-    if (failure)
-        std::rethrow_exception(failure);
-}
-
-} // namespace
-
-SessionRestore Sessions::restore_best(models::State& state, Executor& executor, weights::Cache& weights,
+SessionRestore Sessions::restore_best(models::State& state, Executor& executor, Residency& weights,
                                       engine::Budget& budget, models::Mtp* mtp, const std::string& session,
                                       const std::vector<std::int64_t>& prompt, std::size_t maximum_prefix,
                                       const std::string& input_key, const std::function<void()>& before_restore,
@@ -48,7 +28,7 @@ SessionRestore Sessions::restore_best(models::State& state, Executor& executor, 
                             media);
 }
 
-Tensor restore(models::State& state, TextSessionState held, Executor& executor, weights::Cache& weights,
+Tensor restore(models::State& state, TextSessionState held, Executor& executor, Residency& weights,
                engine::Budget& budget, models::Mtp* mtp) {
     std::unique_ptr<models::Restore> target, predictor;
     const auto dense_checkpoint = weights.dense_bytes_borrowed();
@@ -85,7 +65,7 @@ Tensor restore(models::State& state, TextSessionState held, Executor& executor, 
         if (predictor)
             merge(predictor->growth());
         budget.reserve(growth, true);
-        drain(executor, weights);
+        executor.drain();
         target->stage();
         if (predictor)
             predictor->stage();
@@ -95,7 +75,7 @@ Tensor restore(models::State& state, TextSessionState held, Executor& executor, 
             roots.insert(roots.end(), more.begin(), more.end());
         }
         executor.submit(roots);
-        drain(executor, weights);
+        executor.drain();
         auto hidden = predictor ? predictor->target_hidden() : Tensor{};
         if (mtp && !hidden)
             hidden = held.mtp->last_target_hidden;
@@ -106,7 +86,7 @@ Tensor restore(models::State& state, TextSessionState held, Executor& executor, 
     } catch (...) {
         const auto error = std::current_exception();
         try {
-            drain(executor, weights);
+            executor.drain();
             predictor.reset();
             target.reset();
             if (weights.dense_bytes_borrowed() != dense_checkpoint) {

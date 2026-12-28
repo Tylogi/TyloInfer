@@ -1,6 +1,6 @@
 #include "engine.h"
 #include "engine/io/path.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <iostream>
 #include <stdexcept>
 #include <string>

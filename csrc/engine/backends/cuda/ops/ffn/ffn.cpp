@@ -27,13 +27,13 @@
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/ops/projection/input_scope.h"
 #include "engine/backends/cuda/ops/tensor.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_storage.h"
-#include "engine/weights/moe/batch_internal.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/image_provider.h"
-#include "engine/weights/moe/host/dispatch_plan.h"
-#include "engine/weights/moe/routed_groups.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
+#include "engine/backends/cuda/executor/residency/batch.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/image_provider.h"
+#include "engine/weights/moe/cost.h"
+#include "engine/backends/cuda/executor/residency/routed_groups.h"
 
 #include <algorithm>
 #include <array>

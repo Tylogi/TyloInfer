@@ -25,13 +25,13 @@
 #include "engine/backends/cuda/executor/config.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/ops/attention/kv/quantization.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #include "engine/weights/memory.h"
-#include "engine/weights/source/gguf.h"
+#include "engine/weights/source/formats.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <cmath>
@@ -72,7 +72,6 @@ namespace {
 std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions options, engine::Engine* target) {
     std::shared_ptr<const ModelSource> source;
     std::shared_ptr<tyloi::weights::Memory> ledger;
-    auto weights = std::make_unique<tyloi::weights::Cache>();
     CudaLoadConfig load;
     tyloi::engine::Config config;
     std::unique_ptr<Executor> root;
@@ -105,8 +104,8 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
         root->profiler().enabled = false;
         {
             auto outer_scope = root->enter(load.layer_placement.primary_device());
-            weights->begin_load(load.cache.adapt);
-            weights->configure(load.cache_bytes, load.cache, load.weights.preload, load.cache_profile);
+            root->residency().begin_load(load.cache.adapt);
+            root->residency().configure(load.cache_bytes, load.cache, load.weights.preload, load.cache_profile);
             if (!load.cache_profile.empty())
                 std::cerr << "moe_cache_profile source="
                           << (options.moe_cache_profile_path.empty() ? "sidecar" : "explicit")
@@ -172,9 +171,11 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 const bool qsa = (backbone == "qwen4_exp" || backbone == "qwen4" || backbone == "qwen4_moe") &&
                                  text_config.value("indexer_compress_ratio", 0) == 4 && width > 0 && width <= 1024;
                 configure_qsa_kv_memory(kv_policy, kv, qsa, quantization.enabled());
-                auto loader = weights->loader(*source, load.weights,
-                                              {Device(kCUDA, load.layer_placement.primary_device()),
-                                               load.drop_file_cache, load.tensor_parallel, moe_parallel_config(load)});
+                load.weights.mirror_attention_kv = env_flag("TYLOINFER_TP_MIRROR_QWEN35_ATTENTION_KV", true);
+                auto loader =
+                    tyloi::weights::Loader(*source, root->residency(), load.weights,
+                                           {Device(kCUDA, load.layer_placement.primary_device()), load.drop_file_cache,
+                                            load.tensor_parallel, moe_parallel_config(load)});
                 loader.progress = options.load_progress;
                 auto policy = model_options(load, options.context_size, true, root->mode().transposed);
                 policy.kv_quantization = quantization;
@@ -217,7 +218,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 state = model->make_state();
                 if (auto* predictor = model->predictor(); predictor && predictor->weights_ready() && !state->predictor)
                     state->predictor = state->make_predictor(*predictor);
-                root->finalize_kv(*weights);
+                root->finalize_kv();
                 std::size_t pending_kv = 0;
                 if (config.preallocate_kv) {
                     const Device primary(kCUDA, load.layer_placement.primary_device());
@@ -233,8 +234,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 const auto reserve = memory ? memory->growth_reserve() : 0;
                 if (reserve > std::numeric_limits<std::size_t>::max() - pending_kv)
                     throw std::overflow_error("KV reserve overflow");
-                weights->finalize(reserve + pending_kv, memory ? memory->expert_budget_charge() : 0);
-                weights->drain();
+                root->residency().finalize(reserve + pending_kv, memory ? memory->expert_budget_charge() : 0);
                 root->drain();
                 report_cuda_memory(load.report_cuda_memory, "loaded");
                 if (root->kv_offload() && !model->info().streamed_kv)
@@ -266,7 +266,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
         root->mode().ffn.independent |= model->info().separate_projections;
         const auto mode = root->forward_mode(load.layer_placement.primary_device());
         config.device = Device(kCUDA, load.layer_placement.primary_device());
-        configure_generation(config, load, *root, *weights, model->info());
+        configure_generation(config, load, *root, root->residency(), model->info());
         config.continuous_batch.preallocate = config.preallocate_kv;
         const auto model_info = model->info();
         const auto vocab_size = static_cast<std::int32_t>(model_info.vocab_size);
@@ -282,19 +282,19 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
         execution = std::move(root);
         if (target) {
             target->rebind(std::move(model), std::move(execution), std::move(config), std::move(source),
-                           std::move(ledger), std::move(weights), std::move(state), std::move(sessions),
-                           std::move(text), forward, std::move(graph), {}, std::move(predictor_execution));
+                           std::move(ledger), std::move(state), std::move(sessions), std::move(text), forward,
+                           std::move(graph), {}, std::move(predictor_execution));
             return {};
         }
         if (mini)
             return std::make_unique<minicpmo45::Engine>(
                 std::move(model), std::move(execution), std::move(config), std::move(source), std::move(ledger),
-                std::move(weights), std::move(state), std::move(sessions), std::move(text), forward, std::move(graph),
+                std::move(state), std::move(sessions), std::move(text), forward, std::move(graph),
                 std::unique_ptr<engine::Batch>{}, std::move(predictor_execution));
-        return std::make_unique<engine::Engine>(
-            std::move(model), std::move(execution), std::move(config), std::move(source), std::move(ledger),
-            std::move(weights), std::move(state), std::move(sessions), std::move(text), forward, std::move(graph),
-            std::unique_ptr<engine::Batch>{}, std::move(predictor_execution));
+        return std::make_unique<engine::Engine>(std::move(model), std::move(execution), std::move(config),
+                                                std::move(source), std::move(ledger), std::move(state),
+                                                std::move(sessions), std::move(text), forward, std::move(graph),
+                                                std::unique_ptr<engine::Batch>{}, std::move(predictor_execution));
     } catch (...) {
         const auto failure = std::current_exception();
         auto* owner = execution ? execution.get() : root.get();
@@ -310,12 +310,6 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                             cleanup = std::current_exception();
                     }
                 };
-                if (graph)
-                    graph->invalidate();
-                finish([&] {
-                    if (weights)
-                        weights->drain();
-                });
                 finish([&] {
                     if (predictor_execution) {
                         auto predictor_scope = predictor_execution->enter();
@@ -325,14 +319,13 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 finish([&] { owner->drain(); });
                 if (cleanup)
                     std::rethrow_exception(cleanup);
-                if (weights)
-                    weights->release_workspace();
+                if (graph)
+                    graph->invalidate();
+                owner->residency().release_workspace();
                 owner->drain();
                 graph.reset();
                 state.reset();
                 sessions.reset();
-                if (weights)
-                    weights->clear_workspace();
                 model.reset();
                 if (predictor_execution) {
                     auto predictor_scope = predictor_execution->enter();
@@ -340,7 +333,6 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 }
                 predictor_execution.reset();
                 owner->clear();
-                weights.reset();
             } catch (const std::exception& error) {
                 std::cerr << "runtime_load_cleanup error=" << error.what() << std::endl;
                 std::terminate();

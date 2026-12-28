@@ -2,7 +2,7 @@
 #include "engine/models/common/mtp.h"
 #include "engine/models/common/target_taps.h"
 #include "engine/models/qwen4/ops.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/weights/layout/prefetch.h"
 
 #include <algorithm>
 #include <array>

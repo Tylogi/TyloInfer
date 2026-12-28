@@ -4,12 +4,12 @@
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/projection/mmq.h"
 #include "engine/ops/ffn.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/routed_cache.h"
+#include "engine/residency.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/image_provider.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/backends/cuda/executor/residency/image_provider.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
 #include <atomic>
 #include <iostream>
@@ -99,7 +99,7 @@ class Source final : public source::Source {
 
 struct Layer {
     Source source;
-    weights::Cache owner;
+    Residency owner;
     std::array<Tensor, 2> gate_up;
     Tensor down;
     std::shared_ptr<weights::RoutedExpertCache> cache;
@@ -114,7 +114,7 @@ struct Layer {
         source.add(names[2], GGML_TYPE_Q8_0);
         owner.begin_load();
         owner.configure(8192, {}, false, {});
-        const auto loader = owner.loader(source, {}, {.target = device});
+        const auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
         gate_up[0] = loader.routed(names[0], 0, experts, width, width, "gate");
         gate_up[1] = loader.routed(names[1], 0, experts, width, width, "up");
         down = loader.routed(names[2], 0, experts, width, width, "down");

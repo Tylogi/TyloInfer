@@ -1,4 +1,4 @@
-#include "engine/weights/moe/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/route_plan_staging.h"
@@ -7,8 +7,8 @@
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include <cmath>
 #include <cstring>
 #include <fstream>

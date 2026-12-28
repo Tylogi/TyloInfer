@@ -1,13 +1,14 @@
 #include "routed_expert_cases.h"
-#include "engine/weights/moe/routed_groups.h"
+#include "engine/backends/cuda/executor/residency/routed_groups.h"
+#include "engine/backends/cuda/executor/residency/host/sources.h"
 
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/weights/source/source.h"
 
 #include <algorithm>
@@ -22,10 +23,10 @@
 #include <vector>
 
 #include "routed_host_evacuation_cases.h"
-#include "engine/weights/cache/routed_storage.h"
-#include "engine/weights/cache/routed_sources.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
+#include "engine/weights/moe/policy.h"
 #include "engine/backends/cuda/executor/graph/routed_profile.h"
-#include "engine/weights/moe/host/arena.h"
+#include "engine/backends/cuda/executor/residency/host/arena.h"
 
 namespace tyloi::cuda::test {
 

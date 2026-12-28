@@ -1,5 +1,5 @@
 #include "moe_expert_cache.h"
-#include "tyloinfer/format_features.h"
+#include "engine/tensor/encoding/formats.h"
 
 std::shared_ptr<MoeExpertCache> make_moe_expert_cache(std::int64_t bytes, const CudaExecutionConfig& config) {
     return {};

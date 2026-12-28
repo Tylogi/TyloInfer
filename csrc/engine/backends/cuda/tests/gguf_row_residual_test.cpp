@@ -1,4 +1,4 @@
-#include "engine/weights/source/row_residual.h"
+#include "engine/weights/source/source.h"
 #include "../kernels/projection/gguf/residual/row_residual.h"
 #include "engine/tensor/encoding/ggml/include/ggml.h"
 #include "tests/row_residual_fixture.h"

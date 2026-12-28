@@ -3,12 +3,12 @@
 #include "pinned_copy.h"
 #include "inline_values.h"
 #include "engine/backends/cuda/kernels/copy_bytes.cuh"
-#include "engine/backends/cuda/native/allocation.h"
+#include "engine/weights/memory.h"
 
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
-#include "engine/backends/cpu/native/host_working_set.h"
-#include "engine/memory/operation_timing.h"
+#include "engine/memory/host.h"
+#include "engine/memory/policy.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/device.h"
@@ -32,10 +32,6 @@
 #include <type_traits>
 
 namespace tyloi::cuda {
-void AllocationScope::record(const std::shared_ptr<TensorStorage>& storage) {
-    if (log_ && enabled_ && storage && storage->device.is_cuda())
-        log_->push_back(storage);
-}
 namespace {
 struct InlineValues {
     unsigned char data[inline_tensor_bytes];
@@ -161,7 +157,7 @@ std::shared_ptr<TensorStorage> allocate_cuda_storage(std::size_t bytes, const De
         else if (lifetime && !found->lifetime)
             found->lifetime = std::move(lifetime);
     };
-    AllocationScope::record(storage);
+    if (storage->device.is_cuda()) weights::AllocationScope::record(storage);
     return storage;
 }
 

@@ -5,7 +5,7 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
-#include "engine/backends/cuda/native/allocation.h"
+#include "engine/weights/memory.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/attention/gdn/replay.h"
@@ -1109,7 +1109,7 @@ GdnWeights prepare_gdn_weights(GdnWeights weights, Device target) {
     std::optional<MfqCudaGuard> guard;
     if (target.is_cuda())
         guard.emplace(target);
-    const cuda::AllocationScope weight_memory;
+    const tyloi::weights::AllocationScope weight_memory;
     const cuda::ResidentAllocationScope resident(target.is_cuda());
     // Recurrence kernels use FP32 constants in every execution mode.
     for (auto* tensor : {&weights.conv, &weights.dt_bias, &weights.a_log, &weights.norm}) {

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "engine/backends/cpu/ops/projection/packed_tq.h"
-#include "engine/weights/encoding/tq/rows.h"
+#include "engine/ops/host_projection.h"
+#include "engine/tensor/encoding/readers/tq_rows.h"
 #include "ggml.h"
 
 #include <algorithm>

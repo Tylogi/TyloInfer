@@ -6,14 +6,13 @@
 #include "engine/backends/metal/ops/common/mlx_moe_ops.h"
 #include "engine/ops/ops.h"
 #include "engine/ops/ffn.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/experts.h"
+#include "engine/weights/moe/spec.h"
 #include "backends/metal/runtime/mlx_packed_expert_cache.h"
 #include "backends/metal/runtime/mlx_projection_batch.h"
 #include "backends/metal/runtime/mlx_tq_expert_cache.h"
 #include "backends/metal/storage/gguf/mlx_gguf_expert_cache.h"
 #include "backends/metal/storage/mlx/mlx_affine_expert_cache.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/weights/memory.h"
 
 #include <algorithm>

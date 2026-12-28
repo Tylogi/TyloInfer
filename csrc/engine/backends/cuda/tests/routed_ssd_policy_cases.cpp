@@ -1,11 +1,11 @@
 #include "gguf_prefill_fusion_cases.h"
 #include "engine/error.h"
 #include "engine/backends/cuda/native/env.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
+#include "engine/residency.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/image_provider.h"
+#include "engine/backends/cuda/executor/residency/image_provider.h"
 #include "engine/weights/source/source.h"
 
 #include <cstdint>
@@ -40,10 +40,10 @@ void verify_routed_ssd_policy(Device device, const source::Source& source) {
     const auto verify = [&](const char* ssd, bool fits_in_ram) {
         const Setting stream_experts("TYLOINFER_MOE_SSD_EXPERTS", ssd);
         const Setting host_budget("TYLOINFER_MOE_HOST_CACHE_BYTES", fits_in_ram ? full_budget.c_str() : "1");
-        weights::Cache cache;
+        Residency cache;
         cache.begin_load();
         cache.configure(0, {}, false, {});
-        const auto loader = cache.loader(source, {}, {.target = device});
+        const auto loader = tyloi::weights::Loader(source, cache, {}, {.target = device});
         const auto weight = loader.routed(tensor.name, 0, shape.at(0), shape.at(1), shape.at(2));
         const auto bank = weights::expert_images(weight, device);
         if (!bank || !bank->cache || bank->resident.defined())
@@ -60,7 +60,7 @@ void verify_routed_ssd_policy(Device device, const source::Source& source) {
         cache.finalize(0);
         bool rejected = false;
         try {
-            cache.prepare(weights::Cache::Stage::loaded, device, nullptr);
+            cache.prepare(Residency::Stage::loaded, device, nullptr);
         } catch (const ResourceExhausted& error) {
             if (std::string_view(error.what()).find("routed expert residency required") == std::string_view::npos)
                 throw;

@@ -1,5 +1,5 @@
 #pragma once
-#include "engine/weights/encoding/gguf_quant.h"
+#include "engine/tensor/encoding/ggml/quant.h"
 #include <cuda_runtime_api.h>
 #include <cstdint>
 namespace tyloi::cuda::gguf {

@@ -5,7 +5,7 @@
 #include "hip_execution.h"
 #include "hip_sampling.h"
 #include "backend.h"
-#include "tensor_parallel.h"
+#include "engine/weights/layout/placement.h"
 
 #include <algorithm>
 #include <chrono>

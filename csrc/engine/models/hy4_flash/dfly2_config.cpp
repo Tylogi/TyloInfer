@@ -1,6 +1,6 @@
 #include "dfly2_config.h"
 
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_config.h"
 

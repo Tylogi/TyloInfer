@@ -1,9 +1,9 @@
 #pragma once
 
-#include "engine/weights/cache/activity.h"
+#include "engine/weights/moe/metrics.h"
 
 #include "mlx_ssd_expert_cache.h"
-#include "engine/weights/moe/residency/segments.h"
+#include "engine/weights/moe/spec.h"
 #include <functional>
 #include <memory>
 #include <optional>

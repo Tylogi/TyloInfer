@@ -1,7 +1,7 @@
 #include "tq_cache_cases.h"
 
-#include "engine/weights/encoding/tq/table.h"
-#include "engine/weights/tq/cache.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>

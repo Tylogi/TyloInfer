@@ -1,6 +1,6 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/env.h"
-#include "engine/backends/cuda/native/allocation.h"
+#include "engine/weights/memory.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/memory.h"
@@ -145,7 +145,7 @@ void check_weight_memory() {
         const tyloi::weights::LoadScope loading(ledger);
         auto workspace = zeros({16384}, TensorOptions{}.device(kCUDA));
         {
-            const AllocationScope weights;
+            const tyloi::weights::AllocationScope weights;
             weight = zeros({16}, TensorOptions{}.dtype(kFloat32).device(kCUDA));
             view = weight.narrow(0, 0, 4);
             auto replaced = zeros({32}, weight.options());

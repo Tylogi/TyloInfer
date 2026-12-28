@@ -1,8 +1,8 @@
 #include "tq_projection_cases.h"
 
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/tq/image.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/tq/device.h"
 
 #include <algorithm>
 #include <array>

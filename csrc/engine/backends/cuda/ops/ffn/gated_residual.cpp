@@ -11,10 +11,10 @@
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/norm/rms.h"
 #include "engine/tensor/encoding/ggml/tensor.h"
-#include "engine/weights/encoding/fp8/tensor.h"
+#include "engine/tensor/encoding/fp8/tensor.h"
 #include "engine/backends/cuda/kernels/attention/selected.h"
 #include "engine/backends/cuda/native/profile.h"
-#include "engine/backends/cuda/native/allocation.h"
+#include "engine/weights/memory.h"
 #include "engine/backends/cuda/kernels/ffn/residual/fused.h"
 #include "engine/backends/cuda/kernels/projection/dense.h"
 #include "engine/backends/cuda/executor/options.h"
@@ -119,7 +119,7 @@ class ResidualCore {
 };
 
 ResidualCore::Projection ResidualCore::projection(::tyloi::Tensor weight, Part part) {
-    const tyloi::cuda::AllocationScope weight_memory;
+    const tyloi::weights::AllocationScope weight_memory;
     const auto* payload = weight.implementation().get();
     if (!(dynamic_cast<const DenseTensor*>(payload) != nullptr ||
           dynamic_cast<const tyloi::NintTensor*>(payload) != nullptr ||

@@ -2,7 +2,7 @@
 
 #include "engine/weights/loader.h"
 #include "engine/models/common/mlp.h"
-#include "engine/weights/source/read.h"
+#include "engine/weights/source/source.h"
 #include <memory>
 #include <stdexcept>
 #include <string>

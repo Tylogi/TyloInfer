@@ -4,8 +4,8 @@
 #include "engine/models/deepseek_v41/axial_patch_encoder.h"
 #include "engine/models/source/model.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/residency.h"
+#include "engine/weights/layout/prefetch.h"
 #include "engine/weights/loader.h"
 
 #include <cuda_runtime.h>
@@ -17,7 +17,7 @@
 
 namespace {
 
-tyloi::DenseTensor encode(const tyloi::cuda::axial_patch_vision::Encoder& encoder, tyloi::weights::Cache& weights,
+tyloi::DenseTensor encode(const tyloi::cuda::axial_patch_vision::Encoder& encoder, tyloi::Residency& weights,
                           const tyloi::cuda::axial_patch_vision::Config& config, tyloi::Tensor patches, int height,
                           int width) {
     const auto expected_rows =
@@ -45,9 +45,9 @@ tyloi::DenseTensor encode(const tyloi::cuda::axial_patch_vision::Encoder& encode
     return host;
 }
 
-void test_grids(tyloi::weights::Cache& weights, tyloi::Device device) {
+void test_grids(tyloi::Residency& weights, tyloi::Device device) {
     const auto source = tyloi::tests::axial_vision::fixture();
-    const auto loader = weights.loader(*source, {}, {.target = device});
+    const auto loader = tyloi::weights::Loader(*source, weights, {}, {.target = device});
     const tyloi::cuda::axial_patch_vision::Config config{8, 1, 1, 12, 2, 3, 16};
     const auto encoder = tyloi::cuda::axial_patch_vision::Encoder::load(loader, config);
     const auto options = tyloi::TensorOptions().dtype(tyloi::kFloat32).device(device);
@@ -79,7 +79,7 @@ int main() try {
     const tyloi::Device device{tyloi::kCUDA, 0};
     tyloi::cuda::Executor execution({}, device.index);
     auto scope = execution.enter();
-    tyloi::weights::Cache weights;
+    tyloi::Residency weights;
     test_grids(weights, device);
     return 0;
 } catch (const std::exception& error) {

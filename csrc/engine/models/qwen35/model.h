@@ -12,7 +12,7 @@
 #include "engine/models/common/linear.h"
 #include "engine/models/source/model.h"
 #include "engine/models/source/decision.h"
-#include "engine/weights/layer_stream.h"
+#include "engine/weights/loader.h"
 
 #include <cstdint>
 #include <memory>

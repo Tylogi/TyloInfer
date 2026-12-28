@@ -6,7 +6,7 @@
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/ops/ops.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/prepare/gguf_weight.h"
+#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
 
 #include <array>
 #include <cmath>
@@ -89,14 +89,14 @@ void sliced(const QuantizedTable& table, Device device) {
 }
 
 void projections(TestExecution& execution, const QuantizedTable& table) {
-    const auto loader = execution.weights.loader(table.source, {}, {.target = execution.device});
+    const auto loader = tyloi::weights::Loader(table.source, execution.weights, {}, {.target = execution.device});
     const auto head = loader.weight("weight");
     require(head.representation<GgmlQuantizedTensor>() && head.dim() == 2 && head.size(0) == QuantizedTable::rows &&
                 head.size(1) == QuantizedTable::columns,
             "public Loader did not retain the GGUF output-head representation");
     const auto dense_source = auxiliary();
     const auto auxiliary_weight =
-        execution.weights.loader(dense_source, {}, {.target = execution.device}).weight("weight");
+        tyloi::weights::Loader(dense_source, execution.weights, {}, {.target = execution.device}).weight("weight");
     require(auxiliary_weight.scalar_type() == kBFloat16 && auxiliary_weight.device() == execution.device,
             "public Loader changed native BF16 auxiliary precision or placement");
     FfnMode mode;

@@ -1,5 +1,5 @@
-#include "engine/weights/encoding/mx/blob.h"
-#include "engine/weights/prepare/quant.h"
+#include "engine/tensor/encoding/quant/mx_blob.h"
+#include "engine/backends/cuda/executor/residency/prepare/quant.h"
 #include "engine/backends/cuda/ops/projection/quant.h"
 #include "engine/backends/cuda/ops/projection/mx/tensor.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"

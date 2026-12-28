@@ -1,4 +1,4 @@
-#include "engine/backends/cpu/executor/expert_pool.h"
+#include "engine/ops/host_experts.h"
 #include <atomic>
 #include <cassert>
 #include <chrono>

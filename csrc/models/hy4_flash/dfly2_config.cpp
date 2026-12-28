@@ -1,6 +1,6 @@
 #include "models/hy4_flash/dfly2_config.h"
 
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include "tyloinfer/model_source.h"
 
 #include <limits>

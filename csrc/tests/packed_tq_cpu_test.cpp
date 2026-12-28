@@ -1,5 +1,5 @@
-#include "packed_tq_fixture.h"
-#include "engine/backends/cpu/native/features.h"
+#include "tests/packed_tq_fixture.h"
+#include "engine/memory/parallel.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -247,7 +247,7 @@ int main() {
                 for (const int gslog : columns ? std::vector<int>{4} : std::vector<int>{4, 6, 10}) {
                     const Fixture fixture(11, width, columns, gslog);
                     for (const int logical : {width, width - 3}) {
-                        check(fixture, logical, cpu::detail::packed_tq_scalar_rows, false);
+                        check(fixture, logical, cpu::packed_tq_scalar_rows, false);
                         if (simd)
                             check(fixture, logical, simd, true);
                         ++cases;
@@ -285,7 +285,7 @@ int main() {
                     if (!columns && width == 768)
                         logical.push_back(640);
                     for (const int count : logical) {
-                        check_factored(fixture, count, cpu::detail::packed_tq_factored_scalar_rows, false);
+                        check_factored(fixture, count, cpu::packed_tq_factored_scalar_rows, false);
                         if (factored)
                             check_factored(fixture, count, factored, true);
                         ++factored_cases;

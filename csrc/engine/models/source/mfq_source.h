@@ -1,13 +1,19 @@
 #pragma once
 
 #include "engine/models/source/model.h"
-#include "engine/weights/source/mfq.h"
+#include "engine/weights/source/formats.h"
 
 #include <filesystem>
 #include <memory>
 #include <unordered_map>
 
 namespace tyloi::models {
+
+struct StoredShape {
+    std::vector<std::int64_t> shape;
+    std::vector<double> expert_bytes;
+};
+StoredShape stored_shape(const ModelSource& source, const TensorMetadata& tensor);
 
 class MfqSource final : public ModelSource {
   public:

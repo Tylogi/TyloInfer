@@ -5,7 +5,7 @@
 #include "shared_gate.cuh"
 #include "../moe/reduce.cuh"
 #include "../kernel_dispatch_trace.h"
-#include "engine/weights/prepare/nint.h"
+#include "engine/tensor/encoding/quant/nint_tensor.h"
 #include <cstdlib>
 #include <algorithm>
 #include <stdexcept>

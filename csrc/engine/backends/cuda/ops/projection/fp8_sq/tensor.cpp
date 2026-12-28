@@ -1,7 +1,7 @@
 #include "tensor.h"
 
 #include "engine/backends/cuda/ops/projection/quant_linear.h"
-#include "engine/weights/encoding/sq/fp8_blob.h"
+#include "engine/tensor/encoding/sq/fp8_blob.h"
 
 ::tyloi::DenseTensor fp8_sq_native_dequant_cuda(const tyloi::Fp8SqTensor&, bool);
 ::tyloi::DenseTensor fp8_sq_native_matmul_cuda(const tyloi::Fp8SqTensor&, ::tyloi::DenseTensor);

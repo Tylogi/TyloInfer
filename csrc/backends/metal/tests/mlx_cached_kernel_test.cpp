@@ -1,5 +1,5 @@
 #include "engine/backends/metal/native/kernel.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include <mlx/mlx.h>
 #include <cmath>
 #include <iostream>

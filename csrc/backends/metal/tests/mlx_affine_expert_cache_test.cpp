@@ -4,10 +4,10 @@
 #include "mlx_moe_ops.h"
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/native/env.h"
-#include "mlx_weight_residency.h"
-#include "../kernels/mlx/mlx_affine_decode.h"
+#include "engine/backends/metal/native/resident_allocations.h"
+#include "engine/backends/metal/kernels/mlx/mlx_affine_decode.h"
 #include "mfq_container.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <mlx/io.h>
 
 #include <chrono>
@@ -33,7 +33,7 @@ void compare(const array& actual, const array& expected) {
 }
 
 MlxAffineIndirectWeight bind_fields(const std::vector<array>& fields, const Shape& shape, int bits, int group) {
-    auto residency = std::shared_ptr<MlxWeightResidency>(MlxWeightResidency::retain_arrays(
+    auto residency = std::shared_ptr<ResidentAllocations>(ResidentAllocations::retain_arrays(
         fields, fields[0].buffer_size() + fields[1].buffer_size() + fields[2].buffer_size(), true));
     std::vector<array> tables;
     for (const auto& field : fields) {

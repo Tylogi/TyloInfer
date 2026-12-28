@@ -1,9 +1,9 @@
 #include "mlx_gguf_expert_cache.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include "mfq_container.h"
 #include "mlx_moe_ops.h"
 #include "mlx_deepseek_v41_moe.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "gguf.h"
 #include "ggml-quants.h"
 

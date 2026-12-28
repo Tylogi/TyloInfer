@@ -7,8 +7,8 @@
 #include "engine/models/qwen4/session_codec.h"
 #include "engine/models/source/model.h"
 #include "engine/io/path.h"
-#include "engine/weights/source/json.h"
-#include "engine/weights/encoding/readers/window.h"
+#include "engine/weights/source/meta.h"
+#include "engine/io/read_window.h"
 
 #include <algorithm>
 #include <array>

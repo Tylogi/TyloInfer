@@ -16,7 +16,7 @@ struct TensorStorage;
 
 #include <mlx/mlx.h>
 
-#include "engine/weights/encoding/sq/fp8_blob.h"
+#include "engine/tensor/encoding/sq/fp8_blob.h"
 
 namespace tyloi::metal {
 

@@ -1,12 +1,12 @@
 #include "options.h"
-#include "engine/memory/cuda_workspace.h"
+#include "engine/memory/policy.h"
 #include "engine/backends/cuda/executor/config.h"
 
 #include "engine/backends/cuda/native/determinism.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/backends/cuda/kernels/ffn/mfe/token_groups.h"
-#include "engine/weights/moe/residency/heat.h"
+#include "engine/weights/moe/metrics.h"
 
 #include <charconv>
 #include <climits>
@@ -127,7 +127,7 @@ int continuous_batch_kv_initial_capacity() {
     return env_int("TYLOINFER_CONTINUOUS_BATCH_KV_INITIAL_CAPACITY", 256, 16, 4096);
 }
 std::size_t workspace_reserve_bytes() {
-    std::size_t reserve = workspace::managed_kv_bytes;
+    std::size_t reserve = ::tyloi::memory::managed_kv_bytes;
     if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB")) {
         char* end = nullptr;
         const double gib = std::strtod(value, &end);

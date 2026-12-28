@@ -4,7 +4,7 @@
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/ops/common/mlx_linear_attention.h"
 #include "engine/weights/memory.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 
 #include <mlx/mlx.h>
 #include <algorithm>

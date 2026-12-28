@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/source/mfq.h"
+#include "engine/weights/source/formats.h"
 
 #include <filesystem>
 #include <vector>

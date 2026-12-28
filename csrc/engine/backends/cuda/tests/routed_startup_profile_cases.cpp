@@ -1,7 +1,7 @@
 #include "routed_contract_cases.h"
-#include "engine/weights/cache/routed_startup.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
+#include "engine/backends/cuda/executor/residency/startup.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
 
 #include <cmath>
 #include <cstring>

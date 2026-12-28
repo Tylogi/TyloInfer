@@ -2,7 +2,7 @@
 
 #include "mlx_mtp.h"
 #include "mlx_prefix_cache.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 #include "engine/requests/constraint.h"
 
 #include <algorithm>

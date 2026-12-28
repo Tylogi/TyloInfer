@@ -3,9 +3,9 @@
 #include "device.h"
 #include "env.h"
 #include "engine/error.h"
-#include "engine/backends/cpu/native/host_working_set.h"
-#include "engine/backends/cpu/native/host_parallel.h"
-#include "engine/memory/operation_timing.h"
+#include "engine/memory/host.h"
+#include "engine/memory/parallel.h"
+#include "engine/memory/policy.h"
 
 #if defined(__linux__)
 #include <sys/mman.h>

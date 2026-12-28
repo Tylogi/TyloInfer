@@ -1,5 +1,5 @@
 #pragma once
-#include "engine/weights/prepare/nint.h"
+#include "engine/tensor/encoding/quant/nint_tensor.h"
 bool gr_prefill_blas_selected(const tyloi::NintTensor&, const ::tyloi::DenseTensor&);
 ::tyloi::DenseTensor gr_prefill_blas_fp32(const tyloi::NintTensor&, const ::tyloi::DenseTensor&);
 ::tyloi::DenseTensor gr_prefill_blas_mix(const tyloi::NintTensor&, const ::tyloi::DenseTensor&,

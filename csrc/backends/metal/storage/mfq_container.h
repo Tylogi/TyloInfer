@@ -71,7 +71,7 @@ class MfqContainer {
 
     bool is_hf_source() const noexcept { return static_cast<bool>(hf_source_); }
 
-    const mfq::ModelSource* native_source() const noexcept {
+    const tyloi::ModelSource* native_source() const noexcept {
         return hf_source_ ? hf_source_.get() : gguf_source_.get();
     }
 

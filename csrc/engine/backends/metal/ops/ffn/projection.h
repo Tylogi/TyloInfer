@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/backends/metal/native/tensor/tensor.h"
-#include "engine/weights/encoding/metal.h"
+#include "engine/backends/metal/native/encoded.h"
 #include "backends/metal/runtime/mlx_tensor.h"
 
 #include <stdexcept>

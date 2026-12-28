@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/memory/policy.h"
 
 #include "requests/policy.h"
 #include "state/session/snapshot.h"
@@ -35,7 +36,7 @@ struct PrefixCacheConfig {
     bool enabled = true;
 };
 
-inline constexpr std::size_t max_continuous_batch_sequences = 32;
+
 inline constexpr int default_concurrent_requests = 4;
 
 struct ContinuousBatchConfig {

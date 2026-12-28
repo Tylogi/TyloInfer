@@ -1,4 +1,4 @@
-#include "engine/weights/layer_stream.h"
+#include "engine/weights/loader.h"
 #include "engine/error.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/context.h"
@@ -8,11 +8,11 @@
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/native/weight_upload.h"
-#include "engine/io/file_range_reader.h"
+#include "engine/io/reader.h"
 #include "engine/memory/host.h"
 #include "engine/tensor/encoding/ggml/tensor.h"
 #include "engine/weights/memory.h"
-#include "engine/weights/prefetch.h"
+#include "engine/weights/layout/prefetch.h"
 
 #include <algorithm>
 #include <array>

@@ -10,7 +10,7 @@
 #include "engine/ops/gdn.h"
 #include "engine/ops/ops.h"
 #include "engine/state/recurrent/state.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 
 #include <array>
 #include <cmath>

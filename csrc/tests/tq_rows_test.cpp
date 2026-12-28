@@ -2,9 +2,8 @@
 #undef NDEBUG
 #endif
 
-#include "engine/weights/encoding/tq/rows.h"
-#include "engine/weights/encoding/format_features.h"
-#include "engine/weights/encoding/tensor_dtype.h"
+#include "engine/tensor/encoding/readers/tq_rows.h"
+#include "engine/tensor/encoding/formats.h"
 
 #include <cassert>
 #include <iostream>

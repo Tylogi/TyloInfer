@@ -11,7 +11,7 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/state/session/prefix_cache.h"
-#include "engine/io/file_range_reader.h"
+#include "engine/io/reader.h"
 #include <cmath>
 #include <cstring>
 #include <cstdlib>

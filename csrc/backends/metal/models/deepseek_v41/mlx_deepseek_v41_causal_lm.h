@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/cache/metal_mfe.h"
+#include "engine/backends/metal/executor/residency/mfe.h"
 #include "deepseek_v41_model.h"
 #include "mlx_deepseek_v41_attention.h"
 #include "mlx_deepseek_v41_dspark.h"
@@ -8,7 +8,7 @@
 #include "mlx_deepseek_v41_mhc.h"
 #include "mlx_deepseek_v41_moe.h"
 #include "mlx_deepseek_v41_vision.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 #include "mlx_prefix_cache.h"
 #include "mlx_tensor.h"
 #include "mlx_transformer.h"

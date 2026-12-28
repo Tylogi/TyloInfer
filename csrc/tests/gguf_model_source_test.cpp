@@ -4,7 +4,7 @@
 #include "engine/models/source/model_config.h"
 #include "engine/tensor/encoding/ggml/include/ggml.h"
 #include "engine/tensor/encoding/ggml/include/gguf.h"
-#include "engine/weights/source/gguf.h"
+#include "engine/weights/source/formats.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>

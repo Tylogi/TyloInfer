@@ -11,7 +11,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include "engine/io/read_span.h"
+#include "engine/tensor/encoding/readers/span.h"
 
 namespace tyloi {
 class FileRangeReader;

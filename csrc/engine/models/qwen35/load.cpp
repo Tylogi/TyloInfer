@@ -12,9 +12,9 @@
 #include "engine/models/load.h"
 #include "engine/models/source/model_graph.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/experts.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/source/read.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/residency.h"
+#include "engine/weights/source/source.h"
 
 #if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/native/device.h"
@@ -460,11 +460,11 @@ void load_vision(Model& model, const ::tyloi::weights::Loader& weights, bool res
 void load_components(Model& model, const ::tyloi::weights::Loader& weights, const LayerPlacementConfig& placement,
                      int cpu_layers, const tyloi::models::LoadOptions& options) {
     const bool mtp_allowed = !placement.enabled() && cpu_layers == 0 && options.cpu_offload_layers.empty() &&
-                             !weights.cache().routing().shared_slots;
+                             !weights.residency.routing().shared_slots;
 
     load_vision(model, weights, options.vision_resident);
     if (!options.dflash2_draft_path.empty()) {
-        if (!mtp_allowed || !weights.cache().empty() || model.metadata.num_experts ||
+        if (!mtp_allowed || !weights.residency.empty() || model.metadata.num_experts ||
             (!model.device.is_cuda() && !model.device.is_metal()) || !model.supports_speculation())
             throw std::invalid_argument("DFlash2 requires dense device-resident Qwen3.5 layers");
         const auto& m = model.metadata;

@@ -1,3 +1,4 @@
+#include "engine/weights/loader.h"
 #include "engine/backends/cuda/native/env.h"
 #include "execution_fixture.h"
 
@@ -8,7 +9,7 @@
 #include "engine/models/load.h"
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_config.h"
-#include "engine/weights/placement.h"
+#include "engine/weights/layout/placement.h"
 
 #include <algorithm>
 #include <array>
@@ -193,13 +194,21 @@ int main(int argc, char** argv) try {
     if (paths.size() == 2)
         companions.push_back(paths[1]);
     const auto source = open_model_source(paths[0], std::move(companions));
-    const auto weights = execution.weights.loader(*source, {}, {.target = execution.device});
+    const auto weights = tyloi::weights::Loader(*source, execution.weights, {}, {.target = execution.device});
     LayerPlacementConfig placement{{execution.device.index}};
     auto model = tyloi::models::load(source, config_json(*source), weights, placement,
                                      {.context = capacity, .preallocate = true});
     auto* predictor = model->predictor();
     require(predictor && model->capabilities().mtp && model->info().decode_graph,
             "Fixture lacks the native predictor and target Graph capabilities");
+    // The predictor executor has its own empty residency. Capture must still
+    // drain the root residency that owns the model's routed work.
+    {
+        auto predictor_executor = execution.executor.fork();
+        auto predictor_scope = predictor_executor->enter();
+        tyloi::engine::Capture capture(*predictor_executor, execution.weights, execution.budget, execution.device);
+        capture.drain();
+    }
     const ForwardOptions options{.kv_capacity = capacity, .primary = execution.device.index};
     const auto ids = ops::reshape(ops::tensor(prefix_tokens, execution.device), {1, 4});
     const auto width = model->embedding(ids, execution.device.index).size(2);

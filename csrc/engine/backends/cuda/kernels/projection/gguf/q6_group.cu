@@ -1,5 +1,5 @@
 #include "q6_group.h"
-#include "engine/weights/encoding/gguf_quant.h"
+#include "engine/tensor/encoding/ggml/quant.h"
 #include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "decode.cuh"
 #include "dot/dot.cuh"

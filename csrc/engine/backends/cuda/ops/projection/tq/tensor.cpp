@@ -1,7 +1,7 @@
 #include "env.h"
 #include "tensor.h"
 #include "layout.h"
-#include "engine/weights/tq/image.h"
+#include "engine/backends/cuda/executor/residency/tq/device.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/backends/cuda/native/blas.h"

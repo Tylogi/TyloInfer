@@ -4,10 +4,10 @@
 #include "mlx_float_rows.h"
 #include "mlx_affine_indirect.h"
 #include "mlx_moe_ops.h"
-#include "mlx_weight_residency.h"
+#include "engine/backends/metal/native/resident_allocations.h"
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/native/env.h"
-#include "formats/mlx_affine.h"
+#include "engine/tensor/encoding/mx/affine.h"
 #include <mlx/io.h>
 
 #include <cmath>
@@ -298,7 +298,7 @@ void check_indirect() {
                              group, bits, "affine");
                 eval(fields);
                 const auto direct = MlxAffineWeight::from_arrays(fields[0], fields[1], fields[2], bits, group);
-                const auto residency = std::shared_ptr<MlxWeightResidency>(MlxWeightResidency::retain_arrays(
+                const auto residency = std::shared_ptr<ResidentAllocations>(ResidentAllocations::retain_arrays(
                     fields, fields[0].buffer_size() + fields[1].buffer_size() + fields[2].buffer_size(), true));
                 std::vector<array> tables;
                 for (const auto& field : fields) {
@@ -419,7 +419,7 @@ void check_indirect_staged(bool ragged_only = false) {
                                  64, bits, "affine");
                     eval(fields);
                     const auto direct = MlxAffineWeight::from_arrays(fields[0], fields[1], fields[2], bits, 64);
-                    const auto residency = std::shared_ptr<MlxWeightResidency>(MlxWeightResidency::retain_arrays(
+                    const auto residency = std::shared_ptr<ResidentAllocations>(ResidentAllocations::retain_arrays(
                         fields, fields[0].buffer_size() + fields[1].buffer_size() + fields[2].buffer_size(), true));
                     std::vector<array> tables;
                     for (const auto& field : fields) {

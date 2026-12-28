@@ -1,10 +1,10 @@
 #include "engine/backends/cuda/executor/kv/memory.h"
 
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/config.h"
 #include "engine/load.h"
 #include "engine/generation/prefill/budget.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #include "engine/error.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
@@ -241,7 +241,7 @@ void KvMemoryManager::bind_budget(engine::Budget* budget) {
         offload_->bind_budget(budget);
 }
 
-void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, weights::Cache& cache,
+void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, Residency& cache,
                                       std::size_t minimum_experts) {
     const auto& layout = allocation.layout;
     const auto context = default_context(layout.device.index);
@@ -357,7 +357,7 @@ std::shared_ptr<KvMemoryAllocation> KvMemoryManager::add(int64_t maximum, int64_
     allocations_.push_back(a);
     return a;
 }
-void KvMemoryManager::finalize(tyloi::weights::Cache& cache, std::size_t minimum_experts) {
+void KvMemoryManager::finalize(tyloi::Residency& cache, std::size_t minimum_experts) {
     if (ready_)
         return;
     cache_ = &cache;
@@ -616,7 +616,7 @@ std::size_t KvMemoryManager::expert_budget_charge() const {
 std::vector<std::pair<std::string, double>> KvMemoryManager::metrics() const {
     std::size_t gpu = 0, ram = 0, capacity = 0, vmm = 0;
     int64_t resident_cells = 0;
-    const auto loan = lending_ ? cache_->kv_metrics() : tyloi::weights::Cache::KvMetrics{};
+    const auto loan = lending_ ? cache_->kv_metrics() : tyloi::Residency::KvMetrics{};
     if (const auto packed = packed_.lock()) {
         const auto& layout = packed->layout;
         capacity =

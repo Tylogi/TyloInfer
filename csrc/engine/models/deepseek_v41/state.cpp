@@ -3,7 +3,7 @@
 #include "engine/models/session/snapshot.h"
 #include "engine/models/deepseek_v41/snapshot.h"
 #include "engine/models/session/state.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/weights/layout/prefetch.h"
 
 #include <algorithm>
 #include <array>

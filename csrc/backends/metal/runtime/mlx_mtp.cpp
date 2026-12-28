@@ -1,7 +1,7 @@
 #include "mlx_mtp.h"
 
 #include "engine/backends/metal/native/profile.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 #include "engine/backends/metal/native/stream.h"
 
 #include <algorithm>

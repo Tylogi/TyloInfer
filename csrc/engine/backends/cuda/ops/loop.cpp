@@ -8,7 +8,7 @@
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/ops/attention/kv/cache.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
 namespace tyloi::ops {
 namespace gpu = tyloi::cuda;

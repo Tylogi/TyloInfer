@@ -1,9 +1,9 @@
 ﻿#include "input.h"
 #include "assets.h"
 #include "request.h"
-#include "engine/weights/source/metadata.h"
-#include "engine/weights/source/safetensors.h"
-#include "engine/weights/source/mapped.h"
+#include "engine/weights/source/meta.h"
+#include "engine/weights/source/formats.h"
+#include "engine/weights/source/source.h"
 #include "ggml.h"
 #include "gguf.h"
 #include <algorithm>

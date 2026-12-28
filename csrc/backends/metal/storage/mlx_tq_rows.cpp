@@ -1,4 +1,4 @@
-#include "mlx_tq_rows.h"
+#include "engine/backends/metal/ops/tq_rows.h"
 #include "mfq_tq_embedded.h"
 
 #include <algorithm>

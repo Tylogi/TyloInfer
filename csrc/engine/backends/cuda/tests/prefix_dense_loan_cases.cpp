@@ -5,7 +5,7 @@
 #include "engine/models/state.h"
 #include "engine/requests/request.h"
 #include "engine/state/session/sessions.h"
-#include "engine/weights/fields.h"
+#include "engine/weights/loader.h"
 
 #include <algorithm>
 #include <stdexcept>

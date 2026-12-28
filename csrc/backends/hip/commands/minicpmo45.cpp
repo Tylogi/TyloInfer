@@ -6,7 +6,7 @@
 #include "cli.h"
 #include "hip_runtime_config.h"
 
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <chrono>
 #include <filesystem>
 #include <fstream>

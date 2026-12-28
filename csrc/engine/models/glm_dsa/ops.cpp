@@ -3,7 +3,7 @@
 #include "engine/models/session/snapshot.h"
 #include "engine/models/common/load.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/experts.h"
+#include "engine/weights/moe/spec.h"
 #include "engine/models/glm_dsa/snapshot.h"
 #include "engine/models/glm_dsa/model.h"
 #include "engine/models/glm_dsa/state.h"

@@ -1,16 +1,16 @@
 #include "gguf_projection_cases.h"
 #include "gguf_storage_fixture.h"
-#include "engine/weights/prepare/gguf_weight.h"
+#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
 #include <iostream>
 #include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/projection/mmq.h"
 #include "engine/ops/ffn.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
 #include <optional>
 #include <tuple>

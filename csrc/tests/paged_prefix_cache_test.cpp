@@ -1,6 +1,6 @@
 #include "engine/state/session/prefix_cache.h"
 #include "engine/state/session/paged.h"
-#include "engine/weights/encoding/readers/window.h"
+#include "engine/io/read_window.h"
 #include "engine/io/path.h"
 
 #include <algorithm>

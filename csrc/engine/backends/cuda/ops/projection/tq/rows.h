@@ -1,7 +1,7 @@
 #pragma once
 
-#include "engine/weights/rows/stage.h"
-#include "engine/weights/encoding/tq/table.h"
+#include "engine/weights/tables/rows.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
 
 #include <cstddef>
 #include <cstdint>

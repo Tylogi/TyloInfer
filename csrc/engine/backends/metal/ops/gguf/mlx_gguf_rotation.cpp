@@ -5,7 +5,7 @@
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/source/source.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <cmath>
 #include <climits>

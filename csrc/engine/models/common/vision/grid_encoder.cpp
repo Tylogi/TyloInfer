@@ -4,8 +4,8 @@
 #include "engine/models/common/vision/prepare.h"
 #include "engine/models/source/model_config.h"
 #include "engine/models/source/model_graph.h"
-#include "engine/weights/cache/workspace.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/layout/prefetch.h"
+#include "engine/weights/source/meta.h"
 #include "engine/weights/loader.h"
 
 #include <algorithm>
@@ -87,7 +87,7 @@ Encoder Encoder::load(const weights::Loader& weights, const GridVisionConfig& co
         }
         blocks.push_back(std::move(block));
     }
-    return Encoder(weights.cache(), config, std::move(patch_weight), std::move(patch_bias), std::move(position_weight),
+    return Encoder(weights.residency, config, std::move(patch_weight), std::move(patch_bias), std::move(position_weight),
                    std::move(blocks));
 }
 
@@ -179,7 +179,7 @@ tyloi::StepSequence<::tyloi::Tensor> Encoder::encode(::tyloi::Tensor pixels, std
     co_yield std::move(hidden);
 }
 
-Encoder::Encoder(::tyloi::weights::Cache& weights, GridVisionConfig config, ::tyloi::Tensor patch_weight,
+Encoder::Encoder(::tyloi::Residency& weights, GridVisionConfig config, ::tyloi::Tensor patch_weight,
                  ::tyloi::Tensor patch_bias, ::tyloi::Tensor position_weight, std::vector<Layer> blocks)
     : weights_(weights), config_(std::move(config)), patch_weight_(std::move(patch_weight)),
       patch_bias_(std::move(patch_bias)), position_weight_(std::move(position_weight)), blocks_(std::move(blocks)) {}
@@ -238,11 +238,11 @@ Vision Vision::load(const weights::Loader& weights, const ModelGraphComponent& c
         merger_down.weight.size(0) != vision.out_hidden_size) {
         throw std::runtime_error("grid-Vision merger geometry mismatch");
     }
-    return Vision(weights.cache(), Encoder::load(placed, vision), std::move(merger_norm), std::move(merger_up),
+    return Vision(weights.residency, Encoder::load(placed, vision), std::move(merger_norm), std::move(merger_up),
                   std::move(merger_down), image_token_id, video_token_id);
 }
 
-Vision::Vision(::tyloi::weights::Cache& weights, Encoder encoder, Norm merger_norm,
+Vision::Vision(::tyloi::Residency& weights, Encoder encoder, Norm merger_norm,
                tyloi::weights::BiasWeight merger_up, tyloi::weights::BiasWeight merger_down, int64_t image_token_id,
                int64_t video_token_id)
     : weights_(weights), encoder_(std::move(encoder)), merger_norm_(std::move(merger_norm)),

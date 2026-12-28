@@ -1,3 +1,4 @@
+#include "engine/weights/loader.h"
 #include "routed_expert_cases.h"
 #include "engine/error.h"
 
@@ -11,12 +12,12 @@
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/weights/source/source.h"
 
 #include <algorithm>
@@ -37,9 +38,9 @@
 #include "gguf_storage_fixture.h"
 #include "routed_unique_coverage_cases.h"
 #include "engine/ops/ffn.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/routed_storage.h"
-#include "engine/weights/moe/image_provider.h"
+#include "engine/residency.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
+#include "engine/backends/cuda/executor/residency/image_provider.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include <cuda.h>
 
@@ -304,7 +305,7 @@ struct Loaded {
     static constexpr int width = 256;
     Device device;
     gguf_storage_test::Source source;
-    weights::Cache owner;
+    Residency owner;
     std::array<Tensor, 2> gate_up;
     Tensor down;
     std::array<const weights::RoutedExpertBank*, 3> banks{};
@@ -319,7 +320,7 @@ struct Loaded {
                        GGML_TYPE_Q8_0);
         owner.begin_load();
         owner.configure(configured_budget, {}, false, {});
-        auto loader = owner.loader(source, {}, {.target = target});
+        auto loader = tyloi::weights::Loader(source, owner, {}, {.target = target});
         for (std::size_t role = 0; role < 3; ++role) {
             auto weight = loader.experts("model.block.0.mlp.experts." + std::string(roles[role]) + ".weight", true, 0,
                                          roles[role]);
@@ -442,7 +443,7 @@ void foreign_idle_restore(Device device, cuda::Executor& executor, bool automati
     constexpr std::size_t workspace = 2 << 20, idle_bytes = 64 << 20, spare = 1 << 20;
     constexpr std::size_t ceiling = 8 << 20;
     Loaded f(device, 128, 3 << 20);
-    f.owner.prepare(weights::Cache::Stage::loaded, device, &f.source);
+    f.owner.prepare(Residency::Stage::loaded, device, &f.source);
     f.cache->resize(0, false);
     const auto context = cuda::default_context(device.index);
     const auto options = TensorOptions{}.device(device).dtype(kUInt8);
@@ -516,7 +517,7 @@ void foreign_idle_restore(Device device, cuda::Executor& executor, bool automati
 void late_fixed_admission_shortage(Device device, cuda::Executor& executor) {
     const Setting reserve("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB", "0");
     Loaded f(device, 64, 12 << 20);
-    f.owner.prepare(weights::Cache::Stage::loaded, device, &f.source);
+    f.owner.prepare(Residency::Stage::loaded, device, &f.source);
     const auto context = cuda::default_context(device.index);
     const auto options = TensorOptions{}.device(device).dtype(kUInt8);
     cuda::DecodeWindow graph(mfq_current_cuda_stream());
@@ -599,7 +600,7 @@ void late_fixed_admission_shortage(Device device, cuda::Executor& executor) {
 void fixed_admission_ceiling(Device device, cuda::Executor& executor) {
     const Setting reserve("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB", "0");
     Loaded f(device, 4, 1 << 20);
-    f.owner.prepare(weights::Cache::Stage::loaded, device, &f.source);
+    f.owner.prepare(Residency::Stage::loaded, device, &f.source);
     // The only remaining GPU owners are live Graph/storage allocations;
     // optional expert eviction cannot satisfy the later shortage.
     f.cache->resize(0, false);
@@ -666,7 +667,7 @@ void fixed_admission_ceiling(Device device, cuda::Executor& executor) {
 void planned_upload(Device device, cuda::Executor& executor) {
     const Setting gpu_only("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
     Loaded f(device, 48, 3 << 20);
-    f.owner.prepare(weights::Cache::Stage::loaded, device, &f.source);
+    f.owner.prepare(Residency::Stage::loaded, device, &f.source);
     const auto addresses = f.addresses();
     std::vector<std::int64_t> cold;
     for (int expert = 0; expert < f.experts && cold.size() < 2; ++expert) {
@@ -756,7 +757,7 @@ void workspace_budget(Device device, cuda::Executor& executor, bool before_first
     if (const auto physical = cuda::physical_device_memory_stats(device.index))
         check(physical->total > 0 && physical->free <= physical->total && physical->used <= physical->total,
               "driver-wide VRAM accounting returned invalid sizes");
-    f.owner.prepare(weights::Cache::Stage::loaded, device, &f.source);
+    f.owner.prepare(Residency::Stage::loaded, device, &f.source);
     budget_phase(device, "workspace.loaded");
     check(f.cache->cache_demand() > f.owner.budget() && f.cache->resident_view_availability(f.banks) ==
                                                             weights::RoutedExpertCache::ResidentViewAvailability::none,
@@ -806,7 +807,7 @@ void workspace_budget(Device device, cuda::Executor& executor, bool before_first
     budget_phase(device, "workspace.reserve");
     const auto* head_address = output.data_ptr();
     const auto* tail_address = tail_output.data_ptr();
-    std::optional<weights::Cache::Routes> pending;
+    std::optional<Residency::Routes> pending;
     if (before_first_replay) {
         pending.emplace();
         pending->begin(f.owner, 1);
@@ -821,7 +822,7 @@ void workspace_budget(Device device, cuda::Executor& executor, bool before_first
               "reserve-only Graph boundary grew or refilled expert residency");
         bool still_pending = false;
         try {
-            weights::Cache::Routes second;
+            Residency::Routes second;
             second.begin(f.owner, 1);
         } catch (const std::logic_error& error) {
             still_pending = std::string_view(error.what()) == "speculative routes already pending";
@@ -870,7 +871,7 @@ void workspace_budget(Device device, cuda::Executor& executor, bool before_first
     if (before_first_replay)
         check(f.owner.restore_graph_residency(device, 0), "resolved Graph boundary did not restore residency");
     else
-        f.owner.prepare(weights::Cache::Stage::decode, device, nullptr, 0);
+        f.owner.prepare(Residency::Stage::decode, device, nullptr, 0);
     check(f.cache->resident_bytes() > 0 && f.cache->resident_bytes() <= f.owner.budget() &&
               f.owner.budget() <= f.configured_budget,
           "decode refill ignored its configured cache ceiling");
@@ -883,8 +884,8 @@ void workspace_budget(Device device, cuda::Executor& executor, bool before_first
     const auto addresses = f.addresses();
     const auto reads = f.source.reads->size();
     const auto transferred = f.cache->streamed_bytes();
-    f.owner.prepare(weights::Cache::Stage::decode, device, nullptr, 0);
-    f.owner.prepare(weights::Cache::Stage::decode, device, nullptr, SIZE_MAX);
+    f.owner.prepare(Residency::Stage::decode, device, nullptr, 0);
+    f.owner.prepare(Residency::Stage::decode, device, nullptr, SIZE_MAX);
     check(f.source.reads->size() == reads && f.cache->streamed_bytes() == transferred && f.addresses() == addresses &&
               f.cache->resident_bytes() <= f.owner.budget(),
           "repeated or saturated decode reserve rebuilt images, reread the source or exceeded its budget");

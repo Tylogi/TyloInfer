@@ -25,6 +25,13 @@ void kv_quantization_case() {
         constexpr int latent = 512, rotary = 64, batch = 3, capacity = 9;
         const auto raw_latent = data({batch, capacity, latent}, 27, .5f).to(::tyloi::kFloat16);
         const auto raw_rotary = data({batch, capacity, rotary}, 33, .5f).to(::tyloi::kFloat16);
+        const auto key_table = kv_quantization_tables(latent, bits, false, raw_latent.device());
+        const auto cached = kv_quantization_tables(latent, bits, false, raw_latent.device());
+        const auto value_table = kv_quantization_tables(latent, bits, true, raw_latent.device());
+        if (key_table.centers.data_ptr() != cached.centers.data_ptr() ||
+            key_table.signs.data_ptr() != cached.signs.data_ptr() ||
+            key_table.signs.data_ptr() == value_table.signs.data_ptr())
+            throw std::runtime_error("KV quantization tables lost cache reuse or key/value isolation");
         const auto x = cuda_kv_encode(raw_latent, bits, false);
         const auto y = cuda_kv_encode(raw_rotary, bits, false);
         const auto combined =

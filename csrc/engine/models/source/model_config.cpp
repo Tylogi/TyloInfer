@@ -1,7 +1,7 @@
 #include "model_config.h"
 
 #include "engine/models/source/model.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <cmath>
 #include <algorithm>

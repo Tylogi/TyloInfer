@@ -1,7 +1,7 @@
 #include "routed_contract_cases.h"
 #include "routed_unique_coverage_cases.h"
-#include "engine/weights/cache/routed_storage.h"
-#include "engine/weights/moe/residency/routes.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
+#include "engine/weights/moe/metrics.h"
 
 #include <algorithm>
 #include <array>

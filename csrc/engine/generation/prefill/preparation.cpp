@@ -1,9 +1,10 @@
 #include "engine/generation/prefill/preparation.h"
+#include "engine/generation/drain.h"
 
 #include "engine/executor.h"
 #include "engine/requests/output.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/residency.h"
+#include "engine/weights/layout/prefetch.h"
 
 #include <exception>
 #include <stdexcept>
@@ -11,7 +12,7 @@
 
 namespace tyloi::engine {
 
-Preparation::Preparation(StepSequence<models::Prepared> job, Executor& executor, weights::Cache& weights)
+Preparation::Preparation(StepSequence<models::Prepared> job, Executor& executor, Residency& weights)
     : executor_(executor), weights_(weights), job_(std::move(job)) {}
 
 Preparation::~Preparation() { close(); }
@@ -21,11 +22,7 @@ void Preparation::close() noexcept {
         return;
     closed_ = true;
     try {
-        weights_.drain();
-    } catch (...) {
-    }
-    try {
-        executor_.drain();
+        drain_owners(executor_, weights_);
     } catch (...) {
     }
     job_ = {};

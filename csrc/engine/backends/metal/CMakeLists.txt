@@ -394,14 +394,10 @@ add_library(mfq-metal-engine STATIC
     ${PROJECT_SOURCE_DIR}/engine/models/qwen4_exp/metal.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/qwen4/metal.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/qwen35/metal_batch.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/cache/metal.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/loader_metal.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/encoding/metal.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/encoding/rows.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/cache.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/gguf.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/source.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/stage_metal.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/metal/executor/residency/residency.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/metal/executor/residency/loader.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/metal/native/encoded.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/metal/executor/residency/stage.cpp
     ${TYLOINFER_METAL_ROOT}/native/device.cpp
 )
 mfq_configure_metal(mfq-metal-engine)
@@ -416,7 +412,7 @@ target_link_libraries(mfq-metal-engine PUBLIC mfq-engine mfq-metal-ops
 target_sources(mfq-metal-compute PRIVATE ${TYLOINFER_METAL_ROOT}/ops/common/mlx_grouped_linear.cpp)
 target_sources(mfq-metal-engine PRIVATE
     ${PROJECT_SOURCE_DIR}/backends/metal/models/dflash2/mlx_dflash2.cpp
-    ${TYLOINFER_METAL_ROOT}/models/dflash2.cpp)
+    ${TYLOINFER_METAL_ROOT}/ops/decode/dflash2.cpp)
 if(BUILD_TESTING)
 add_executable(tyloinfer-metal-kv-ring-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/kv_ring_test.cpp)
@@ -452,7 +448,7 @@ set_target_properties(tyloinfer-metal-weight-bridge-test PROPERTIES BUILD_RPATH 
 add_test(NAME tyloinfer-metal-weight-bridge-test COMMAND tyloinfer-metal-weight-bridge-test)
 add_executable(tyloinfer-metal-gdn-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/gdn_bridge_test.cpp)
-target_link_libraries(tyloinfer-metal-gdn-bridge-test PRIVATE mfq-metal-engine mfq-mlx)
+target_link_libraries(tyloinfer-metal-gdn-bridge-test PRIVATE mfq-metal-engine mfq-mlx mfq-ggml)
 target_compile_features(tyloinfer-metal-gdn-bridge-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gdn-bridge-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME tyloinfer-metal-gdn-bridge-test COMMAND tyloinfer-metal-gdn-bridge-test)
@@ -891,7 +887,7 @@ target_include_directories(tyloinfer-d1-native PRIVATE
     "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src"
     "${TYLOINFER_METAL_ROOT}/ops/gguf"
 )
-target_link_libraries(tyloinfer-d1-native PRIVATE mfq-metal-engine mfq-mlx mfq-formats)
+target_link_libraries(tyloinfer-d1-native PRIVATE mfq-metal-engine mfq-mlx mfq-formats mfq-ggml)
 target_compile_features(tyloinfer-d1-native PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-d1-native PROPERTIES
     BUILD_RPATH "@executable_path/lib"

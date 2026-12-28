@@ -5,7 +5,7 @@
 #include "engine/backends/metal/native/allocation.h"
 #include "engine/backends/metal/ops/gguf/native/mlx_native_gguf.h"
 #include "backends/metal/models/flash_next/qwen4_ops.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 
 #include <array>
 #include <cmath>

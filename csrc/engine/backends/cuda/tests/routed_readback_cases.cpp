@@ -5,9 +5,9 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
 #include <algorithm>
 #include <array>

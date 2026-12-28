@@ -1,13 +1,12 @@
 #include "host_experts.h"
 
-#include "engine/backends/cpu/native/gguf_cpu.h"
-#include "engine/backends/cpu/ops/projection/packed_tq.h"
+#include "engine/ops/host_projection.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/gguf/rotation.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/tq/routed.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 
 #include <algorithm>
 #include <array>

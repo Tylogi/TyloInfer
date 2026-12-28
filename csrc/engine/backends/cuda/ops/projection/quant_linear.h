@@ -3,10 +3,9 @@
 #include "engine/backends/cuda/ops/projection/fp8_sq/tensor.h"
 #include "engine/backends/cuda/ops/projection/mx/tensor.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
-#include "engine/weights/encoding/format_features.h"
-#include "engine/weights/encoding/tq/tensor.h"
-#include "engine/weights/placement.h"
-#include "engine/weights/sharded.h"
+#include "engine/tensor/encoding/formats.h"
+#include "engine/tensor/encoding/tq/tensor.h"
+#include "engine/weights/layout/placement.h"
 
 #include "mmq.h"
 #include "parallel.h"

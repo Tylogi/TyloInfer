@@ -1,5 +1,5 @@
 #include "projection.h"
-#include "engine/weights/encoding/mfe.h"
+#include "engine/backends/cuda/executor/residency/mfe.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/collectives.h"
@@ -8,7 +8,7 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
 #include <algorithm>
 #include <cstddef>

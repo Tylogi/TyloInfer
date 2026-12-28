@@ -1,9 +1,10 @@
+#include "engine/tensor/encoding/readers/tq_rows.h"
+#include <cstring>
 #include "engine/models/source/model.h"
 #include "decision.h"
 #include "mfq_source.h"
 #include "mfq.h"
-#include "engine/weights/source/files.h"
-#include "engine/weights/source/mapped.h"
+#include "engine/weights/source/source.h"
 
 #include "engine/models/source/legacy_names.h"
 #include <nlohmann/json.hpp>
@@ -306,6 +307,77 @@ std::optional<ModelGraph> MfqSource::model_graph() const {
         return std::nullopt;
     const auto bytes = read_asset(kModelGraphAsset);
     return ModelGraph::from_json(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+}
+
+// Use the same TQ row readers as inference. Charge container metadata per
+// expert, and split each expert's own header and scales across its projections.
+static StoredShape tq_info(const ModelSource& source, const TensorMetadata& tensor) {
+    TqRead read = [&](auto offset, auto* data, auto bytes) {
+        source.read_range_into(tensor.name, offset, data, bytes);
+    };
+    const auto shape = tq_tensor_shape(tensor.nbytes, read, tensor.shape.value_or(std::vector<int64_t>{}));
+    if (tensor.name.find(".mlp.experts.") == std::string::npos)
+        return {shape, {}};
+
+    const size_t experts = shape.size() == 3 ? shape[0] : 1;
+    const size_t rows = shape[shape.size() - 2];
+    const size_t parts = tensor.name.find(".gate_up") == std::string::npos ? 1 : 2;
+    if (rows % parts)
+        throw std::invalid_argument("Fused Gate/Up has an odd output size");
+    if (experts > 65536)
+        throw std::invalid_argument("Too many experts");
+    auto segments = tq_row_segments(tensor.nbytes, read, shape.back());
+    std::vector<double> sizes;
+    double directory = tensor.nbytes;
+    for (const auto& segment : segments)
+        directory -= segment->layout().bytes;
+    for (size_t i = 0; i < experts; ++i) {
+        const auto& segment = *segments[segments.size() == 1 ? 0 : i];
+        const auto& layout = segment.layout();
+        const size_t first = segments.size() == 1 ? i * rows : 0;
+        const auto overhead = directory / experts + double(layout.packed) * rows / layout.rows;
+        for (size_t p = 0; p < parts; ++p) {
+            const auto begin = first + p * (rows / parts);
+            sizes.push_back(segment.packed_row_bytes(begin, begin + rows / parts) + overhead / parts);
+        }
+    }
+    return {shape, std::move(sizes)};
+}
+
+// Read only the shape prefix, never the weight payload.
+StoredShape stored_shape(const ModelSource& source, const TensorMetadata& tensor) {
+    const auto& dtype = tensor.dtype;
+    if (dtype == "TQ")
+        return tq_info(source, tensor);
+    if (dtype == "MXFP4" || dtype == "MXFP8") {
+        std::array<uint8_t, 24> head{};
+        source.read_range_into(tensor.name, 0, reinterpret_cast<std::byte*>(head.data()), head.size());
+        const auto rows = TqLayout::integer(head.data() + 8, 8), width = TqLayout::integer(head.data() + 16, 8);
+        if (std::memcmp(head.data(), "MXT1", 4) || head[4] != 1 || head[6] || head[7] || !rows || !width)
+            throw std::invalid_argument("Invalid MX geometry");
+        if (rows > INT64_MAX || width > INT64_MAX)
+            throw std::overflow_error("MX geometry exceeds the tensor shape range");
+        return {tensor.shape.value_or(std::vector<int64_t>{int64_t(rows), int64_t(width)}), {}};
+    }
+    const size_t element = dtype == "F32" ? 4 : dtype == "F16" || dtype == "BF16" ? 2 : dtype == "F8_E4M3" ? 1 : 0;
+    if (!element)
+        return {};
+    uint32_t rank;
+    source.read_range_into(tensor.name, 0, reinterpret_cast<std::byte*>(&rank), sizeof(rank));
+    if (rank > 16)
+        throw std::invalid_argument("Invalid tensor rank");
+    std::vector<int64_t> shape(rank);
+    if (rank)
+        source.read_range_into(tensor.name, 4, reinterpret_cast<std::byte*>(shape.data()), 8 * rank);
+    auto bytes = tensor.nbytes - 4 - 8 * rank;
+    for (auto axis : shape) {
+        if (axis <= 0 || bytes % axis)
+            throw std::invalid_argument("Invalid dense tensor shape");
+        bytes /= axis;
+    }
+    if (bytes != element)
+        throw std::invalid_argument("Dense tensor shape differs from payload");
+    return {std::move(shape), {}};
 }
 
 } // namespace tyloi::models

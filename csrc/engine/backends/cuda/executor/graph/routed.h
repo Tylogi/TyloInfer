@@ -1,12 +1,12 @@
 #pragma once
 
-#include "engine/backends/cpu/executor/expert_pool.h"
+#include "engine/ops/host_experts.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph/routed_profile.h"
 #include "engine/backends/cuda/native/env.h"
-#include "engine/weights/cache/routed_storage.h"
-#include "engine/weights/cache/routed_upload_slots.h"
-#include "engine/weights/moe/routed_groups.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
+#include "engine/backends/cuda/executor/residency/upload_slots.h"
+#include "engine/backends/cuda/executor/residency/routed_groups.h"
 
 #include <array>
 #include <cstdio>

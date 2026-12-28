@@ -1,6 +1,6 @@
 #include "engine/backends/metal/ops/attention/attention.h"
 #include "qwen4_ops.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/native/env.h"
 #include "mlx_nint_metadata.h"

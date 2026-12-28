@@ -1,7 +1,7 @@
 #pragma once
 
-#include "engine/memory/host_allocation_profile.h"
-#include "engine/backends/cpu/native/host_copy.h"
+#include "engine/memory/host.h"
+#include "engine/memory/parallel.h"
 
 #include <chrono>
 #include <cstdint>

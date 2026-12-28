@@ -1,3 +1,4 @@
+#include "engine/weights/loader.h"
 #include "dfly2.h"
 #include "dfly2_config.h"
 #include "config.h"
@@ -17,7 +18,7 @@
 #include "engine/models/common/load.h"
 #include "engine/models/session/codec.h"
 #include "engine/models/source/hf_source.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 
 #include <algorithm>
 #include <array>
@@ -550,7 +551,7 @@ std::unique_ptr<Dfly2> load_dfly2(const CausalModel& model, const Config& target
     const auto device = weights.placement.target;
     auto key = prefix_cache_compatibility_key(draft_source, target.metadata.max_position_embeddings, device, "dfly2");
     auto draft = std::make_unique<Draft>(model, target, rope, std::move(config), device, std::move(key));
-    const auto loader = weights.cache().loader(draft_source, weights.options, weights.placement);
+    const auto loader = tyloi::weights::Loader(draft_source, weights.residency, weights.options, weights.placement);
     const TransformerWeightLoader projections{loader};
     const auto dense = [&](const std::string& name) { return ops::contiguous(loader.tensor(name)); };
     draft->final_norm = dense(prefix + "final_norm.weight");

@@ -6,7 +6,7 @@
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
-#include "engine/weights/encoding/gguf_quant.h"
+#include "engine/tensor/encoding/ggml/quant.h"
 #include <algorithm>
 #include <array>
 #include <cmath>

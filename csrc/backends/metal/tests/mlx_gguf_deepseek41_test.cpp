@@ -1,8 +1,8 @@
 #include "mlx_deepseek_v41_causal_lm.h"
 #include "gguf.h"
 #include "ggml-quants.h"
-#include "tyloinfer/gguf_model_source.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/models/source/gguf_source.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <cctype>
@@ -342,10 +342,10 @@ int main() {
             std::filesystem::create_directory(directory);
             const auto path = directory / (std::string("model-Engram-MXFP8-00002-of-00043") + suffix);
             write_native_table(path, table_bytes);
-            mfq::ModelSource::TensorReader reader;
-            mfq::ModelSource::TensorBatchReader batch;
+            tyloi::ModelSource::TensorReader reader;
+            tyloi::ModelSource::TensorBatchReader batch;
             {
-                const mfq::GgufModelSource source(root / "external.gguf", {directory, path});
+                const tyloi::models::GgufSource source(root / "external.gguf", {directory, path});
                 require(source.source_paths().size() == 2,
                         "native Engram companion was duplicated or resolved as a whole model");
                 require(source.tensor_file_range(table_name).has_value(), "native Engram lost its direct file range");

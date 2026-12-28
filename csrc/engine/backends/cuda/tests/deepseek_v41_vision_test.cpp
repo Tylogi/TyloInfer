@@ -38,7 +38,7 @@ void test() {
     language.tables.engram_parameters = std::make_shared<const EngramHashState::Parameters>(
         EngramHashState::Parameters{.vocabulary = 8, .max_ngram_size = 2, .heads = 1});
     auto source = tyloi::tests::axial_vision::fixture();
-    auto vision = Vision::load(source, execution.weights.loader(*source, {}, {.target = execution.device}), config);
+    auto vision = Vision::load(source, tyloi::weights::Loader(*source, execution.weights, {}, {.target = execution.device}), config);
     check(source->reads == 0, "text-only loading materialized vision weights");
     MfqMultimodalInput media;
     media.processor = MfqMultimodalProcessor::deepseek_v41;

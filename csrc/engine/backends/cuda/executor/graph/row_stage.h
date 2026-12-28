@@ -3,7 +3,7 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/weights/rows/stage.h"
+#include "engine/weights/tables/rows.h"
 #include <memory>
 #include <stdexcept>
 #include <utility>

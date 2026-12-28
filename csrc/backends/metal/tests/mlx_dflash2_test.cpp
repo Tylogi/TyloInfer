@@ -1,12 +1,12 @@
-#include "../models/dflash2/mlx_dflash2.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/ops/decode/mlx_dflash2.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "qwen4_ops.h"
 #include "mlx_linear_attention.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 #include "mlx_qwen35_causal_lm.h"
 #include "grammar_fixture.h"
 #include "engine/generation/mtp/policy.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <mlx/io.h>
 #include <cmath>
 #include <fstream>

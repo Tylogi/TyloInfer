@@ -5,8 +5,8 @@
 #include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
-#include "engine/weights/encoding/tq/tensor.h"
-#include "engine/weights/moe/ggml_bank.h"
+#include "engine/tensor/encoding/tq/tensor.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
 #include "env.h"
 
 #include <stdexcept>

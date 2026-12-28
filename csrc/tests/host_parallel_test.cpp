@@ -1,5 +1,4 @@
-#include "engine/backends/cpu/native/host_parallel.h"
-#include "engine/backends/cpu/native/host_copy.h"
+#include "engine/memory/parallel.h"
 
 #include <algorithm>
 #include <atomic>

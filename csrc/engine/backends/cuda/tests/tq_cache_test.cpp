@@ -1,13 +1,13 @@
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/weights/moe/residency/startup_profile.h"
+#include "engine/weights/moe/profile.h"
 #include "tq_projection_cases.h"
 #include "routed_expert_cases.h"
 #include "routed_loader_integration_cases.h"
 #include "routed_graph_route_dtype_cases.h"
 #include "session_capture_placement_cases.h"
-#include "engine/weights/encoding/tq/table.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/tq/image.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/weights/tables/tq.h"
 
 #include <cmath>
 #include <cstring>

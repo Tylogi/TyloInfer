@@ -1,5 +1,5 @@
 #include "mlx_grid_vision.h"
-#include "mlx_tensor_schema.h"
+#include "engine/models/common/vision/grid_vision.h"
 #include "qwen35_model.h"
 
 #include <cmath>
@@ -86,14 +86,14 @@ std::vector<float> identity(int width) {
 }
 
 void test_canonical_schema() {
-    using tyloi::metal::GridVisionTensorRole;
-    require(tyloi::metal::grid_vision_canonical_name(GridVisionTensorRole::patch_weight) ==
+    using tyloi::GridVisionTensorRole;
+    require(tyloi::grid_vision_canonical_name(GridVisionTensorRole::patch_weight) ==
                 "vision.patch_embedding.weight",
             "canonical patch role mismatch");
-    require(tyloi::metal::grid_vision_canonical_name(GridVisionTensorRole::block_mlp_up_weight, 12) ==
+    require(tyloi::grid_vision_canonical_name(GridVisionTensorRole::block_mlp_up_weight, 12) ==
                 "vision.block.12.mlp.up.weight",
             "canonical block role mismatch");
-    require(tyloi::metal::grid_vision_canonical_name(GridVisionTensorRole::merger_mlp_down_bias) ==
+    require(tyloi::grid_vision_canonical_name(GridVisionTensorRole::merger_mlp_down_bias) ==
                 "vision.merger.mlp.down.bias",
             "canonical merger role mismatch");
 }
@@ -151,8 +151,8 @@ void test_config_validation() {
 }
 
 void test_small_canonical_tower() {
-    using tyloi::metal::GridVisionTensorRole;
-    const auto name = [](GridVisionTensorRole role) { return tyloi::metal::grid_vision_canonical_name(role, 0); };
+    using tyloi::GridVisionTensorRole;
+    const auto name = [](GridVisionTensorRole role) { return tyloi::grid_vision_canonical_name(role, 0); };
     const std::vector<float> ones(4, 1.0f);
     const std::vector<float> zero4(4, 0.0f);
     const std::vector<DenseRecord> records = {

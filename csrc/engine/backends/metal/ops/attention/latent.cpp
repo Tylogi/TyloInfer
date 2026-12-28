@@ -4,7 +4,7 @@
 #include <mlx/mlx.h>
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/native/env.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>

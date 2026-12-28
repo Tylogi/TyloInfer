@@ -1,13 +1,13 @@
 #include "host.h"
 #include "engine/error.h"
 
-#include "engine/backends/cpu/executor/expert_pool.h"
-#include "engine/backends/cpu/ops/activation.h"
+#include "engine/ops/host_experts.h"
+#include "engine/ops/host_projection.h"
 #include "engine/backends/cuda/executor/graph/routed.h"
 #include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/ops/ffn/mlp.h"
-#include "engine/weights/cache/routed_cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/kernels/moe/raw.h"
 
 #include <algorithm>

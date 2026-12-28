@@ -1,4 +1,6 @@
 #pragma once
+namespace tyloi { class Residency; }
+#include "engine/memory/policy.h"
 
 #include "engine/ops/kv_storage.h"
 #include <cstddef>
@@ -16,23 +18,8 @@ class Executor;
 namespace tyloi::engine {
 class Budget;
 }
-namespace tyloi::weights {
-class Cache;
-}
-namespace tyloi::state {
-struct KvOffloadConfig {
-    std::size_t gpu_budget_bytes = 0;
-    std::size_t ram_budget_bytes = 0;
-    std::size_t buffer_bytes = 64ULL << 20;
-    std::string directory;
-    bool preallocate = false;
-    bool ram_preallocated = true;
-    bool ssd_enabled = true;
-    bool grow_ram = false;
-    ::tyloi::Device device{::tyloi::DeviceType::cuda, 0};
-    std::size_t gpu_hot_bytes() const { return gpu_budget_bytes - buffer_bytes; }
-};
 
+namespace tyloi::state {
 // Immutable microblocks have one native GPU hot copy. Eviction transfers to
 // the shared RAM LRU; only RAM eviction writes the session-owned SSD file.
 class KvOffloadStore {
@@ -63,7 +50,7 @@ class KvOffloadStore {
     std::vector<std::pair<std::string, double>> metrics() const;
     void flush();
     void bind_budget(tyloi::engine::Budget* budget);
-    void lend(tyloi::weights::Cache& cache);
+    void lend(tyloi::Residency& cache);
     std::size_t lent_bytes() const;
 
   private:

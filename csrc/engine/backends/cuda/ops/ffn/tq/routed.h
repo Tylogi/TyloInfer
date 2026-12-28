@@ -1,5 +1,5 @@
 #pragma once
-#include "engine/weights/encoding/tq/tensor.h"
+#include "engine/tensor/encoding/tq/tensor.h"
 #include "engine/ops/ops.h"
 
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"

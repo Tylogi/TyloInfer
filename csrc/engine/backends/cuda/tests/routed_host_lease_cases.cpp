@@ -1,11 +1,11 @@
 #include "routed_expert_cases.h"
-#include "engine/weights/moe/residency/startup_profile.h"
+#include "engine/weights/moe/profile.h"
 
 #include "engine/backends/cuda/native/env.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/weights/source/source.h"
 
 #include <array>

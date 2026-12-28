@@ -8,10 +8,10 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/models/source/model.h"
 #include "attention_runtime_fixture.h"
-#include "engine/weights/tq/image.h"
-#include "engine/weights/encoding/tq/table.h"
+#include "engine/backends/cuda/executor/residency/tq/device.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/encoding/rows.h"
+#include "engine/weights/tables/rows.h"
 #include "tests/packed_tq_fixture.h"
 
 #include <cmath>

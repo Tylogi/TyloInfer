@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/rows/stage.h"
+#include "engine/weights/tables/rows.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/memory.h"

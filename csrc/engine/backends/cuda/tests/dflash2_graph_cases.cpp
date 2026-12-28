@@ -10,7 +10,7 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/generation/decode.h"
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/state/session/cache.h"
 #include "engine/weights/memory.h"
 #include <algorithm>
@@ -21,7 +21,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 namespace dflash2_test {
 void fixture(const std::filesystem::path& directory, int layers = 1, bool attention_sensitive = false) {
@@ -163,8 +163,8 @@ struct DraftExecution {
     Device device{tyloi::kCUDA, mfq_current_cuda_device()};
     tyloi::engine::SessionCache sessions{{}, {}};
     tyloi::weights::Memory memory;
-    tyloi::weights::Cache weights;
-    tyloi::engine::Budget budget{executor, memory, weights, sessions, device};
+    tyloi::Residency& weights = executor.residency();
+    tyloi::engine::Budget budget{executor, memory, sessions, device};
 
     DraftExecution() { executor.bind_budget(&budget); }
     ~DraftExecution() { executor.bind_budget(nullptr); }

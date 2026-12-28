@@ -7,14 +7,14 @@
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/decode.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
-#include "engine/backends/cuda/native/allocation.h"
+#include "engine/weights/memory.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/gguf/row_correction.h"
 #include "engine/backends/cuda/ops/gguf/rotation.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
-#include "engine/weights/encoding/gguf_quant.h"
-#include "engine/weights/prepare/gguf_weight.h"
+#include "engine/tensor/encoding/ggml/quant.h"
+#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
 #include "engine/weights/source/source.h"
 
 #include <algorithm>

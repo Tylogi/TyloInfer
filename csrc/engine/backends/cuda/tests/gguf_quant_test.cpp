@@ -6,7 +6,7 @@
 #include "engine/backends/cuda/kernels/projection/gguf/quad/decode.h"
 #include "engine/backends/cuda/kernels/projection/gguf/quad/storage.h"
 #include "engine/backends/cuda/kernels/projection/gguf/residual/m1_residual.h"
-#include "engine/weights/encoding/gguf_quant.h"
+#include "engine/tensor/encoding/ggml/quant.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <cuda_fp16.h>
 #include <algorithm>

@@ -1,6 +1,6 @@
 #include "engine/ops/ops.h"
 #include "engine/ops/state_copy.h"
-#include "engine/backends/cpu/ops/tensor.h"
+#include "engine/ops/host_tensor.h"
 
 #include <algorithm>
 #include <cstring>

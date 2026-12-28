@@ -8,7 +8,7 @@
 #include <exception>
 #include <stdexcept>
 #include <utility>
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 namespace tyloi::metal {
 using namespace mlx::core;

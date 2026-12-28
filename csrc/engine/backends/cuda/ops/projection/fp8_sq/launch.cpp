@@ -1,6 +1,6 @@
 #include "backend.h"
 #include "engine/backends/cuda/kernels/projection/sq/fp8_raw.h"
-#include "engine/weights/encoding/sq/tensor.h"
+#include "engine/tensor/encoding/sq/tensor.h"
 #include <stdexcept>
 #include <cuda_fp16.h>
 #include <algorithm>

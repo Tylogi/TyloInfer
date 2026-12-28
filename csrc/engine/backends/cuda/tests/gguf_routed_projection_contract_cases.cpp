@@ -1,10 +1,11 @@
+#include "engine/weights/loader.h"
 #include "tq_projection_cases.h"
 
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/env.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_cache.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
 
 #include <cmath>
 #include <cstring>
@@ -17,8 +18,8 @@
 #include "memory_tensor_source.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/moe/image_provider.h"
+#include "engine/residency.h"
+#include "engine/backends/cuda/executor/residency/image_provider.h"
 
 #include <cmath>
 #include <iostream>
@@ -113,10 +114,10 @@ void verify_gguf_routed_projection_contract(Executor& executor) {
     const HostBudget host_budget;
     const Device device(kCUDA, mfq_current_cuda_device());
     const Bank fixture;
-    weights::Cache owner;
+    Residency owner;
     owner.begin_load();
     owner.configure(8192, {}, false, {});
-    const auto loaded = owner.loader(fixture.source, {}, {.target = device})
+    const auto loaded = tyloi::weights::Loader(fixture.source, owner, {}, {.target = device})
                             .routed("bank", 0, Bank::experts, Bank::output, Bank::width, "gate");
     const auto* images = weights::expert_images(loaded, device);
     require(images && images->cache && !images->resident_addresses.defined(),

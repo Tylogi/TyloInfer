@@ -1,11 +1,11 @@
 #include "routed_contract_cases.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/env.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/cache/routed_storage.h"
-#include "engine/weights/moe/routed_groups.h"
-#include "engine/weights/moe/residency/startup_profile.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
+#include "engine/backends/cuda/executor/residency/routed_groups.h"
+#include "engine/weights/moe/profile.h"
 
 #include <array>
 #include <atomic>

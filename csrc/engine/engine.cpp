@@ -16,10 +16,9 @@
 
 #include "engine/metrics.h"
 #include "engine/executor.h"
-#include "engine/memory/budget.h"
-#include "engine/memory/usage_metrics.h"
+#include "engine/budget.h"
 #include "engine/state/session/sessions.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #include "engine/weights/memory.h"
 #include "engine/weights/source/source.h"
 
@@ -42,9 +41,8 @@ std::vector<std::string> optimization_packages() { return plugins::loaded_packag
 inline Metrics resource_metrics(const Metrics& component_metrics, const Metrics& profile_metrics, Metrics memory,
                                 bool streamed_kv, const Metrics& batch_metrics, const Metrics& execution_metrics,
                                 const Metrics& predictor_metrics, const source::Source* source,
-                                const weights::Memory& ledger, const weights::Cache& weights,
-                                const state::Sessions& cache, const Budget& budget,
-                                std::span<const tyloi::Executor::Memory> devices, Device primary,
+                                const weights::Memory& ledger, const Residency& weights, const state::Sessions& cache,
+                                const Budget& budget, std::span<const tyloi::Executor::Memory> devices, Device primary,
                                 bool online_budget_supported) {
     Metrics metrics;
     metrics.insert(metrics.end(), component_metrics.begin(), component_metrics.end());
@@ -160,13 +158,13 @@ namespace tyloi::engine {
 Engine::Engine() = default;
 Engine::Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor, Config config,
                std::shared_ptr<const ModelSource> source, std::shared_ptr<weights::Memory> memory,
-               std::unique_ptr<weights::Cache> weights, std::unique_ptr<models::State> model_state,
-               std::unique_ptr<state::Sessions> sessions, std::unique_ptr<TextProcessor> text,
-               models::ForwardOptions forward, std::unique_ptr<tyloi::Executor::Graph> graph,
-               std::unique_ptr<Batch> batch, std::unique_ptr<tyloi::Executor> predictor_execution) {
+               std::unique_ptr<models::State> model_state, std::unique_ptr<state::Sessions> sessions,
+               std::unique_ptr<TextProcessor> text, models::ForwardOptions forward,
+               std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<Batch> batch,
+               std::unique_ptr<tyloi::Executor> predictor_execution) {
     rebind(std::move(model), std::move(executor), std::move(config), std::move(source), std::move(memory),
-           std::move(weights), std::move(model_state), std::move(sessions), std::move(text), std::move(forward),
-           std::move(graph), std::move(batch), std::move(predictor_execution));
+           std::move(model_state), std::move(sessions), std::move(text), std::move(forward), std::move(graph),
+           std::move(batch), std::move(predictor_execution));
     start();
 }
 
@@ -204,8 +202,7 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         info.mtp_available = predictor != nullptr;
         auto scope = executor_->enter();
         tyloi::weights::LoadScope memory_load(*ledger_);
-        budget_.emplace(*executor_, *ledger_, *weights_, *cache_, config_.device);
-        budget_->bind(predictor != nullptr);
+        budget_.emplace(*executor_, *ledger_, *cache_, config_.device);
         budget_->bind_idle_graph_release(
             [this](Device device) { return batch_ && batch_->release_idle_graph(device); });
         budget_->bind_dense_graph_retirement([this] {
@@ -225,8 +222,8 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         });
         executor_->bind_budget(&*budget_);
         if (!batch_ && config_.continuous_batch.max_sequences)
-            batch_ = engine::make_batch(*model_, *executor_, *weights_, *budget_, *cache_, config_, forward_options_,
-                                        predictor_execution_.get());
+            batch_ = engine::make_batch(*model_, *executor_, executor_->residency(), *budget_, *cache_, config_,
+                                        forward_options_, predictor_execution_.get());
         if (!batch_)
             info.max_requests = 1;
         if (batch_)
@@ -254,12 +251,13 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         }
         auto decode = engine::model_graph_policy(model_->info(), config_.decode_graph.enabled);
         if (decode.enabled && config_.device.is_cuda())
-            weights_->prepare(::tyloi::weights::Cache::Stage::graph_warmup, config_.device, source_.get());
+            executor_->residency().prepare(::tyloi::Residency::Stage::graph_warmup, config_.device, source_.get());
         const auto batch_workspace =
             batch_ && (decode.enabled || config_.preallocate_kv) ? batch_->warmup() : std::nullopt;
         if (!batch_workspace && idle_state_)
-            engine::warmup(*model_, *idle_state_, *executor_, *weights_, *budget_, config_.device, decode);
-        weights_->prepare(::tyloi::weights::Cache::Stage::loaded, config_.device, source_.get(), batch_workspace);
+            engine::warmup(*model_, *idle_state_, *executor_, executor_->residency(), *budget_, config_.device, decode);
+        executor_->residency().prepare(::tyloi::Residency::Stage::loaded, config_.device, source_.get(),
+                                       batch_workspace);
         drain();
         ready_ = true;
     } catch (...) {
@@ -279,11 +277,10 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
 
 void Engine::rebind(std::unique_ptr<models::CausalModel>&& model, std::unique_ptr<tyloi::Executor>&& executor,
                     Config config, std::shared_ptr<const ModelSource>&& source,
-                    std::shared_ptr<weights::Memory>&& memory, std::unique_ptr<weights::Cache>&& weights,
-                    std::unique_ptr<models::State>&& model_state, std::unique_ptr<state::Sessions>&& sessions,
-                    std::unique_ptr<TextProcessor>&& text, models::ForwardOptions forward,
-                    std::unique_ptr<tyloi::Executor::Graph>&& graph, std::unique_ptr<Batch>&& batch,
-                    std::unique_ptr<tyloi::Executor>&& predictor_execution) {
+                    std::shared_ptr<weights::Memory>&& memory, std::unique_ptr<models::State>&& model_state,
+                    std::unique_ptr<state::Sessions>&& sessions, std::unique_ptr<TextProcessor>&& text,
+                    models::ForwardOptions forward, std::unique_ptr<tyloi::Executor::Graph>&& graph,
+                    std::unique_ptr<Batch>&& batch, std::unique_ptr<tyloi::Executor>&& predictor_execution) {
     if (executor_)
         unload_model();
     model_ = std::move(model);
@@ -293,7 +290,6 @@ void Engine::rebind(std::unique_ptr<models::CausalModel>&& model, std::unique_pt
     config_ = std::move(config);
     source_ = std::move(source);
     ledger_ = std::move(memory);
-    weights_ = std::move(weights);
     idle_state_ = std::move(model_state);
     serial_state_ = idle_state_.get();
     cache_ = std::move(sessions);
@@ -328,8 +324,6 @@ Engine::~Engine() {
 
 void Engine::pause_execution() {
     auto scope = enter();
-    if (weights_)
-        weights_->drain();
     if (executor_)
         executor_->drain();
 }
@@ -370,7 +364,7 @@ void Engine::prepare_request(Request& request, bool batched) try {
             budget_->reserve(predictor->weight_growth());
             report_phase("reserve");
             weights::Resident resident(weights::Resident::Kind::dense_weight);
-            auto sources = weights_->begin_source_registration();
+            auto sources = executor_->residency().begin_source_registration();
             predictor->prepare_weights([&] {
                 report_phase("weights");
                 sources.commit();
@@ -450,7 +444,7 @@ void Engine::retire_request(Request& request) noexcept {
         idle_state_ = std::move(request.state);
     try {
         drain();
-        weights_->discard_prefill();
+        executor_->residency().discard_prefill();
         if (executor_->transient_storage_bytes()) {
             auto scope = executor_->enter();
             if (graph_)
@@ -534,22 +528,22 @@ void Engine::borrow_execution_storage(Device device, std::size_t bytes, std::siz
         return;
     const auto lenders = scheduler_->coordination_->lenders();
     for (auto* lender : lenders) {
-        if (!lender->weights_ || !lender->executor_)
+        if (!lender->executor_)
             continue;
-        auto loan = lender->executor_->lend(*lender->weights_, device, bytes, contiguous_bytes);
+        auto loan = lender->executor_->lend(device, bytes, contiguous_bytes);
         if (loan) {
             loan->use(*executor_);
             execution_loan_ = std::move(loan);
             break;
         }
-        if (!lender->budget_ || !lender->weights_->has_dense_projections())
+        if (!lender->budget_ || !lender->executor_->residency().has_dense_projections())
             continue;
         auto scope = lender->enter();
-        const auto marker = lender->weights_->dense_bytes_borrowed();
+        const auto marker = lender->executor_->residency().dense_bytes_borrowed();
         const auto restore = [lender, device, marker] {
             auto scope = lender->enter();
             lender->budget_->restore_dense(device, 0, marker);
-            if (lender->weights_->borrowed_dense_bytes(device, marker))
+            if (lender->executor_->residency().borrowed_dense_bytes(device, marker))
                 throw std::runtime_error("shared workspace did not return all borrowed dense weights");
             lender->drain();
         };
@@ -574,7 +568,7 @@ void Engine::borrow_execution_storage(Device device, std::size_t bytes, std::siz
         };
         auto dense = std::make_unique<DenseLoan>(restore);
         lender->budget_->borrow_dense_workspace(device, bytes, std::filesystem::temp_directory_path());
-        if (lender->weights_->borrowed_dense_bytes(device, marker)) {
+        if (lender->executor_->residency().borrowed_dense_bytes(device, marker)) {
             execution_loan_ = std::move(dense);
             break;
         }
@@ -608,13 +602,6 @@ void Engine::drain() {
         failure = std::current_exception();
     }
     try {
-        if (weights_)
-            weights_->drain();
-    } catch (...) {
-        if (!failure)
-            failure = std::current_exception();
-    }
-    try {
         executor_->drain();
     } catch (...) {
         if (!failure)
@@ -628,11 +615,10 @@ void Engine::unload_model() {
     ready_ = false;
     if (executor_) {
         auto scope = executor_->enter();
+        drain();
         if (graph_)
             graph_->invalidate();
-        drain();
-        if (weights_)
-            weights_->release_workspace();
+        executor_->residency().release_workspace();
         drain();
         // No owner is released until consumers and loan restoration have completed.
         clear_bindings();
@@ -640,8 +626,6 @@ void Engine::unload_model() {
         batch_.reset();
         serial_state_ = nullptr;
         idle_state_.reset();
-        if (weights_)
-            weights_->clear_workspace();
         executor_->release_transient_storage();
         if (execution_loan_) {
             execution_loan_->finish();
@@ -659,7 +643,6 @@ void Engine::unload_model() {
         predictor_execution_.reset();
         // Retire execution-owned KV after state, while its weight cache is alive.
         executor_->clear();
-        weights_.reset();
         scope.reset();
         executor_.reset();
     }
@@ -668,7 +651,7 @@ void Engine::unload_model() {
 }
 
 weights::ExpertActivitySnapshot Engine::expert_activity() const {
-    return weights_ ? weights_->expert_activity() : weights::ExpertActivitySnapshot{};
+    return executor_ ? executor_->residency().expert_activity() : weights::ExpertActivitySnapshot{};
 }
 
 ControlResult Engine::control_command(ControlRequest request) {
@@ -697,11 +680,11 @@ ControlResult Engine::control_command(ControlRequest request) {
                 Metrics predictor_metrics;
                 if (model_->predictor())
                     mtp::append_generation_metrics(predictor_metrics, mtp_state_.stats);
-                return resource_metrics(model_->metrics(), {}, serial_state_ ? serial_state_->metrics() : Metrics{},
-                                        model_info_.streamed_kv, batch_ ? batch_->metrics() : Metrics{},
-                                        executor_->metrics(), predictor_metrics, source_.get(), *ledger_, *weights_,
-                                        *cache_, *budget_, executor_->resource_memory(config_.devices), config_.device,
-                                        config_.online_budget);
+                return resource_metrics(
+                    model_->metrics(), {}, serial_state_ ? serial_state_->metrics() : Metrics{},
+                    model_info_.streamed_kv, batch_ ? batch_->metrics() : Metrics{}, executor_->metrics(),
+                    predictor_metrics, source_.get(), *ledger_, executor_->residency(), *cache_, *budget_,
+                    executor_->resource_memory(config_.devices), config_.device, config_.online_budget);
             } else
                 throw std::invalid_argument("model has no duplex component");
         },
@@ -727,7 +710,7 @@ SessionResult Engine::set_budget(const SessionCommand& command) {
         throw std::invalid_argument("online memory budgeting requires a single-device CUDA worker");
     auto change = budget_->change(command);
     try {
-        weights_->settle();
+        executor_->residency().settle();
         graph_->invalidate();
         if (batch_)
             batch_->release_idle_buffers();

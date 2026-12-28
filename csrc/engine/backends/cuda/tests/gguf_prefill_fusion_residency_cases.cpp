@@ -1,6 +1,10 @@
+#include "engine/weights/moe/lru.h"
+#include "engine/weights/loader.h"
 #include "gguf_prefill_fusion_cases.h"
-#include "engine/weights/moe/residency/startup_profile.h"
-#include "engine/weights/moe/ggml_bank.h"
+#include "engine/weights/moe/profile.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/workspace_scan.h"
+#include "engine/backends/cuda/executor/residency/workspace_transfer.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
@@ -11,14 +15,12 @@
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/generation/sequence.h"
-#include "engine/weights/encoding/rows.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_storage.h"
+#include "engine/weights/tables/rows.h"
+#include "engine/residency.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
 #include "engine/backends/cuda/native/vmm.h"
-#include "engine/weights/moe/prepare/projection.h"
-#include "engine/weights/rows/gguf.h"
-#include "engine/weights/rows/stage.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/weights/source/source.h"
 #include <algorithm>
 #include <array>
@@ -99,15 +101,15 @@ class RowTableSource final : public tyloi::source::Source {
 
 void test_admitted_decode_residency() {
     using namespace tyloi;
-    using Stage = weights::Cache::Stage;
+    using Stage = Residency::Stage;
     const Device device(kCUDA, 0);
     constexpr auto* workspace = "TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB";
     const auto previous = cuda::env_value(workspace);
     cuda::env_set(workspace, "0");
     RowTableSource source;
-    weights::Cache cache;
+    Residency cache;
     cache.begin_load();
-    auto loader = cache.loader(source, {}, {.target = device});
+    auto loader = tyloi::weights::Loader(source, cache, {}, {.target = device});
     auto expert = loader.routed("rows", 0, source.experts, source.expert_rows, source.expert_width);
     require(expert.defined(), "decode admission fixture did not load routed weights");
     cache.finalize(SIZE_MAX);
@@ -133,9 +135,9 @@ void test_resident_compact_expert_bank() {
     const Device device(kCUDA, 0);
     const std::string name = "predictor.experts.weight";
     RowTableSource source(name, "GGUF_TQK6", GGML_TYPE_TQK6);
-    weights::Cache cache;
+    Residency cache;
     cache.begin_load();
-    auto loader = cache.loader(source, {}, {.target = device});
+    auto loader = tyloi::weights::Loader(source, cache, {}, {.target = device});
     const auto loaded = loader.routed(name, 0, source.experts, source.expert_rows, source.expert_width);
     const auto paired = loader.routed(name, 0, source.experts, source.expert_rows, source.expert_width);
     const auto& bank = *loaded.representation<GgmlExpertBank>();
@@ -169,9 +171,9 @@ void test_workspace_loan_lifetime() {
     using namespace tyloi;
     const Device device(kCUDA, 0);
     RowTableSource source;
-    weights::Cache cache;
+    Residency cache;
     cache.begin_load();
-    auto loader = cache.loader(source, {}, {.target = device});
+    auto loader = tyloi::weights::Loader(source, cache, {}, {.target = device});
     const auto loaded = loader.routed("rows", 0, source.experts, source.expert_rows, source.expert_width);
     const auto& bank = *loaded.representation<GgmlExpertBank>();
     cache.finalize(static_cast<std::size_t>(source.tensors().front().nbytes));

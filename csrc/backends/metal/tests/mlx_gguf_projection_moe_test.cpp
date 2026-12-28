@@ -4,7 +4,7 @@
 #include "mlx_gguf_expert_cache.h"
 #include "native/mlx_native_gguf.h"
 #include "mlx_moe_ops.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "mfq_container.h"
 #include "gguf.h"
 #include "ggml-quants.h"

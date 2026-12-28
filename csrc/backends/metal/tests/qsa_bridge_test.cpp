@@ -6,7 +6,7 @@
 #include "engine/ops/qsa.h"
 #include "engine/backends/metal/ops/common/mlx_sparse_attention.h"
 #include "engine/ops/tree.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>

@@ -1,3 +1,4 @@
+#include "engine/weights/loader.h"
 #include "gguf_runtime_cases.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
@@ -8,8 +9,8 @@
 #include "routed_unique_coverage_cases.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/env.h"
-#include "engine/weights/moe/image_provider.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/image_provider.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/ops/ffn.h"
 
 namespace tyloi::cuda::test::gguf_runtime_contract {
@@ -20,10 +21,10 @@ void verify_partial_batch_retry() {
     Source source;
     source.enable_batches();
     source.add("bank", {5, 7, 256});
-    weights::Cache owner;
+    Residency owner;
     owner.begin_load();
     owner.configure(0, {}, false, {});
-    auto loader = owner.loader(source, {}, {.target = Device(kCUDA, mfq_current_cuda_device())});
+    auto loader = tyloi::weights::Loader(source, owner, {}, {.target = Device(kCUDA, mfq_current_cuda_device())});
     const auto bank = loader.routed("bank", 0, 5, 7, 256, "gate");
     const auto* images = weights::expert_images(bank, bank.device());
     require(images && images->cache, "partial-batch fixture has no public byte cache");

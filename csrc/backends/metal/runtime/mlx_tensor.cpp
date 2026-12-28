@@ -1,6 +1,6 @@
 #include "mlx_tensor.h"
-#include "engine/weights/encoding/fp8/channel.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/tensor/encoding/fp8/channel.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "mlx_moe_ops.h"
 #include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/native/tensor/tensor.h"

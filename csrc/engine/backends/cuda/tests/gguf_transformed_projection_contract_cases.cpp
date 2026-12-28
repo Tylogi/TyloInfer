@@ -4,7 +4,7 @@
 #include "engine/backends/cuda/ops/gguf/residual.h"
 #include "engine/backends/cuda/kernels/projection/gguf/residual/residual.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
-#include "engine/weights/rows/gguf.h"
+#include "engine/weights/tables/rows.h"
 #include <iostream>
 
 namespace tyloi::cuda::test::gguf_runtime_contract {

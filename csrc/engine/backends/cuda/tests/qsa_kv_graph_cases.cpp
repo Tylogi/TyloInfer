@@ -157,8 +157,8 @@ void qsa_tail_graph_case() {
         auto owner_scope = execution.executor.enter();
         QsaFixture actual(execution.executor, weights, cfg), oracle(reference_execution.executor, weights, cfg);
         QsaFixture second(execution.executor, weights, cfg), second_oracle(reference_execution.executor, weights, cfg);
-        execution.executor.finalize_kv(execution.weights);
-        reference_execution.executor.finalize_kv(reference_execution.weights);
+        execution.executor.finalize_kv();
+        reference_execution.executor.finalize_kv();
         const auto inputs = data({1, maximum, hidden}, 17, .4f);
         const auto second_inputs = data({1, maximum, hidden}, 29, .3f);
         auto history = tb::arange(6, inputs.options().dtype(tyloi::kInt64));

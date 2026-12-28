@@ -1,5 +1,6 @@
+#include "engine/weights/loader.h"
 #include "routed_graph_route_dtype_cases.h"
-#include "engine/weights/moe/residency/startup_profile.h"
+#include "engine/weights/moe/profile.h"
 #include "routed_loader_integration_cases.h"
 #include "tq_projection_cases.h"
 
@@ -7,10 +8,10 @@
 #include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
-#include "engine/weights/encoding/tq/table.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/residency.h"
 
 #include <array>
 #include <cmath>
@@ -60,10 +61,10 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
     const auto wire = table->slice_rows(0, expert_count * model_width);
     for (const auto* name : names)
         source.add(name, "TQ", {expert_count, model_width, model_width}, wire);
-    weights::Cache owner;
+    Residency owner;
     owner.begin_load();
     owner.configure(budget, {}, false, {});
-    const auto loader = owner.loader(source, {}, {.target = device});
+    const auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
     const auto bank = [&](int role) { return loader.routed(names[role], 0, expert_count, model_width, model_width); };
     const auto banks = tq_banks(bank(0), bank(1), bank(2));
     const auto cache = weights::expert_images(Tensor(banks.down), device)->cache;

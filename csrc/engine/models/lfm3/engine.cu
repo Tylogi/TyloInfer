@@ -1,11 +1,11 @@
 #include "engine.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include "layer_weights.h"
 #include "request.h"
 #include "engine/models/common/vision/prepare.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
-#include "engine/weights/layer_stream.h"
+#include "engine/weights/loader.h"
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>

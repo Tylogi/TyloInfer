@@ -1,6 +1,6 @@
 #include "mlx_tensor.h"
 #include "mlx_moe_ops.h"
-#include "engine/weights/encoding/fp8/channel.h"
+#include "engine/tensor/encoding/fp8/channel.h"
 
 #include <algorithm>
 #include <cmath>

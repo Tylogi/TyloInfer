@@ -1,6 +1,6 @@
 #pragma once
 #include "mfq_hip_linear_attention_ops.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 namespace mfq::cuda::tests {
 inline std::unique_ptr<mfq::cuda::qwen4_exp::Gdn> gdn_window_model(const std::vector<Tensor>& a,

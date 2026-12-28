@@ -1,4 +1,4 @@
-#include "engine/weights/source/owned.h"
+#include "engine/weights/source/source.h"
 #include "engine/io/temporary_file.h"
 
 #include <algorithm>

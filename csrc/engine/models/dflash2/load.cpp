@@ -7,9 +7,9 @@
 #include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
-#include "engine/weights/rows/mapped_embedding.h"
-#include "engine/weights/source/safetensors.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/loader.h"
+#include "engine/weights/source/formats.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <chrono>
@@ -157,7 +157,7 @@ std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::pa
         auto values = loader.host(name, {config.vocabulary, config.rank}).to(kBFloat16);
         if (capable) {
             try {
-                auto mapped = map_embedding_storage(values, device.index);
+                auto mapped = tyloi::weights::Loader::map_embedding_storage(values, device.index);
                 mapped_bytes += mapped.nbytes();
                 return mapped;
             } catch (const ResourceExhausted&) {

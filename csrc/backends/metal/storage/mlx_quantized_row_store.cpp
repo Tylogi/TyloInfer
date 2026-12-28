@@ -1,9 +1,11 @@
+#include "engine/weights/moe/lru.h"
 #include "mlx_quantized_row_store.h"
 #include "mlx_resource_telemetry.h"
 #include "mlx_nint_rows.h"
-#include "engine/backends/cpu/native/host_parallel.h"
-#include "engine/weights/cache/lru.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/memory/parallel.h"
+#include "engine/weights/moe/policy.h"
+#include "engine/weights/source/meta.h"
+#include "engine/weights/tables/rows.h"
 
 #include <algorithm>
 #include <array>
@@ -417,7 +419,7 @@ struct MlxQuantizedRowStore::Impl {
             for (const auto index : misses)
                 selected.push_back(requested[index].row);
             tyloi::NintRowBatch packed;
-            nint->append_rows(selected.data(), selected.size(), packed);
+            tyloi::weights::append_nint_rows(*nint, selected.data(), selected.size(), packed);
             for (std::size_t item = 0; item < misses.size(); ++item)
                 packed.copy_row(item, requested[misses[item]].packed);
         } else if (misses.size() >= kMxBatchMinimumRows) {

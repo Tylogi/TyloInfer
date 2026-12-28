@@ -1,6 +1,6 @@
 #pragma once
 #include "../../numeric_type.h"
-#include "engine/weights/encoding/sq/mxfp4_blob.h"
+#include "engine/tensor/encoding/sq/mxfp4_blob.h"
 #include <cuda_runtime_api.h>
 #include <cstdint>
 

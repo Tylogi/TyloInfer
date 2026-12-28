@@ -1,4 +1,7 @@
 #pragma once
+namespace tyloi {
+class Residency;
+}
 
 #include "models/metadata.h"
 #include "requests/capabilities.h"
@@ -7,13 +10,13 @@
 #include "requests/request.h"
 #include "requests/result.h"
 #include "requests/progress.h"
-#include "weights/cache/activity.h"
+#include "engine/weights/moe/metrics.h"
 #include "executor.h"
 #include "generation/sequence.h"
 #include "generation/batch/batch.h"
 #include "generation/mtp/state.h"
 #include "config.h"
-#include "memory/budget.h"
+#include "engine/budget.h"
 #include "generation/decode.h"
 #include "models/causal_model.h"
 #include "scheduler/execution_group.h"
@@ -35,7 +38,6 @@ class ModelSource;
 }
 namespace tyloi::weights {
 class Memory;
-class Cache;
 } // namespace tyloi::weights
 namespace tyloi::state {
 class Sessions;
@@ -147,17 +149,17 @@ class Engine : public ScheduledEngine {
     // A batch borrows the model and execution resources; Engine retires it first.
     Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor, Config config,
            std::shared_ptr<const ModelSource> source, std::shared_ptr<weights::Memory> memory,
-           std::unique_ptr<weights::Cache> weights, std::unique_ptr<models::State> model_state,
-           std::unique_ptr<state::Sessions> sessions, std::unique_ptr<TextProcessor> text,
-           models::ForwardOptions forward, std::unique_ptr<tyloi::Executor::Graph> graph,
-           std::unique_ptr<Batch> batch = {}, std::unique_ptr<tyloi::Executor> predictor_execution = {});
+           std::unique_ptr<models::State> model_state, std::unique_ptr<state::Sessions> sessions,
+           std::unique_ptr<TextProcessor> text, models::ForwardOptions forward,
+           std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<Batch> batch = {},
+           std::unique_ptr<tyloi::Executor> predictor_execution = {});
     // Retire active requests first. Failed retirement leaves incoming owners with the caller.
     void rebind(std::unique_ptr<models::CausalModel>&& model, std::unique_ptr<tyloi::Executor>&& executor,
                 Config config, std::shared_ptr<const ModelSource>&& source, std::shared_ptr<weights::Memory>&& memory,
-                std::unique_ptr<weights::Cache>&& weights, std::unique_ptr<models::State>&& model_state,
-                std::unique_ptr<state::Sessions>&& sessions, std::unique_ptr<TextProcessor>&& text,
-                models::ForwardOptions forward, std::unique_ptr<tyloi::Executor::Graph>&& graph,
-                std::unique_ptr<Batch>&& batch = {}, std::unique_ptr<tyloi::Executor>&& predictor_execution = {});
+                std::unique_ptr<models::State>&& model_state, std::unique_ptr<state::Sessions>&& sessions,
+                std::unique_ptr<TextProcessor>&& text, models::ForwardOptions forward,
+                std::unique_ptr<tyloi::Executor::Graph>&& graph, std::unique_ptr<Batch>&& batch = {},
+                std::unique_ptr<tyloi::Executor>&& predictor_execution = {});
     ~Engine() override;
 
   protected:
@@ -203,7 +205,6 @@ class Engine : public ScheduledEngine {
     Config config_;
     std::shared_ptr<const ModelSource> source_;
     std::shared_ptr<weights::Memory> ledger_;
-    std::unique_ptr<weights::Cache> weights_;
     std::unique_ptr<models::State> idle_state_;
     // Requests temporarily hold idle_state_; this borrow keeps telemetry available during generation.
     models::State* serial_state_ = nullptr;

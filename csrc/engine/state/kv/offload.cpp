@@ -1,10 +1,10 @@
 #include "engine/state/kv/offload.h"
 #include "engine/state/kv/qsa_blocks.h"
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/executor.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/residency.h"
+#include "engine/weights/layout/prefetch.h"
 
 #include <algorithm>
 #include <array>
@@ -540,7 +540,7 @@ void KvOffloadStore::flush() {
         impl_->ram->flush();
 }
 void KvOffloadStore::bind_budget(tyloi::engine::Budget* budget) { impl_->budget = budget; }
-void KvOffloadStore::lend(tyloi::weights::Cache& cache) {
+void KvOffloadStore::lend(tyloi::Residency& cache) {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
     impl_->loan_region.reset();
     if (!impl_->gpu_arena.defined() || !impl_->gpu_arena.nbytes())

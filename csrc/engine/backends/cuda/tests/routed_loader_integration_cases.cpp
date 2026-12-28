@@ -1,5 +1,6 @@
+#include "engine/weights/loader.h"
 #include "routed_loader_integration_cases.h"
-#include "engine/weights/moe/residency/startup_profile.h"
+#include "engine/weights/moe/profile.h"
 
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
@@ -9,14 +10,14 @@
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/encoding/tq/table.h"
-#include "engine/weights/moe/residency/prefill_routes.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/tq/image.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
+#include "engine/weights/moe/metrics.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/weights/tables/tq.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/weights/source/source.h"
 
 #include <algorithm>
@@ -36,16 +37,16 @@
 #include <utility>
 #include <vector>
 
-#include "engine/weights/tq/routed.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 
 #include "routed_expert_cases.h"
 #include "engine/error.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/models/common/load.h"
 #include "engine/models/common/moe.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/encoding/dense/blob.h"
-#include "engine/weights/moe/experts.h"
+#include "engine/residency.h"
+#include "engine/tensor/encoding/dense/blob.h"
+#include "engine/weights/moe/spec.h"
 
 #include <numeric>
 #include <atomic>
@@ -228,17 +229,17 @@ void verify_late_residency(Device device, Executor& executor) {
         RoutedLoaderSource source;
         for (const char* name : {"base.weight", "late.weight"})
             source.add(name, "GGUF_Q8_0", {2, 128, 32}, RoutedLoaderSource::Bytes(bytes, 0x41));
-        weights::Cache owner;
+        Residency owner;
         owner.begin_load();
         owner.configure(automatic ? 0 : bytes, {}, false, {});
-        auto loader = owner.loader(source, {}, {.target = device});
+        auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
         const auto base = loader.routed("base.weight", 0, 2, 128, 32);
         const auto* first = weights::expert_images(base, device);
         if (!first)
             throw std::runtime_error("missing initial expert storage");
         const auto cache = first->cache;
         owner.finalize();
-        owner.prepare(weights::Cache::Stage::loaded, device, nullptr, 0);
+        owner.prepare(Residency::Stage::loaded, device, nullptr, 0);
         executor.drain();
         if (cache->budget() != bytes || cache->resident_bytes() != bytes)
             throw std::runtime_error("initial bank did not fill the cache");
@@ -294,10 +295,10 @@ void verify_optional_source_registration(Device device, Executor& executor) {
         std::memset(bytes.data(), 0x40, image_bytes);
         std::memset(bytes.data() + image_bytes, 0x41, image_bytes);
         source.add("late.optional", "GGUF_Q8_0", {2, 128, 32}, std::move(bytes));
-        weights::Cache owner;
+        Residency owner;
         owner.begin_load();
         owner.configure(1, {}, false, {});
-        auto loader = owner.loader(source, {}, {.target = device});
+        auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
         auto registration = owner.begin_source_registration();
         const auto value = loader.routed("late.optional", 0, 2, 128, 32);
         const auto* bank = weights::expert_images(value, device);
@@ -334,7 +335,7 @@ void verify_optional_source_registration(Device device, Executor& executor) {
     }
 }
 
-void verify_required_source_registration(weights::Cache& owner,
+void verify_required_source_registration(Residency& owner,
                                          const std::shared_ptr<weights::RoutedExpertCache>& storage,
                                          std::span<const weights::RoutedExpertBank* const> old_banks, Device device,
                                          Executor& executor) {
@@ -397,7 +398,7 @@ void verify_required_source_registration(weights::Cache& owner,
         images.retire();
     }
     require(reads->load() == before_read, "committed required source reread its file");
-    const auto resident = storage->resident_bytes(), demand = storage->cache_demand();
+    const auto resident = storage->resident_bytes(), demand = storage->cache_demand(), budget = storage->budget();
     const auto partial_reads = std::make_shared<std::atomic_size_t>(0);
     const auto allow = std::make_shared<std::atomic_bool>(false);
     std::shared_ptr<weights::RoutedExpertBank> retired;
@@ -416,6 +417,7 @@ void verify_required_source_registration(weights::Cache& owner,
         failed = std::string(error.what()) == "late source injected read failure";
     }
     executor.drain();
+    require(storage->budget() == budget, "failed registration did not restore the routed cache budget");
     require(failed && *partial_reads > 0 && storage->resident_bytes() == resident &&
                 storage->cache_demand() == demand && storage->uncovered_bytes(device) == 0,
             "failed required source transaction changed old coverage or retained partial images");
@@ -560,11 +562,11 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
                 router.narrow(0, expert, 1).fill_(.01 * (expert + 1));
         }
         source.add_dense(prefix + "router.weight", router);
-        weights::Cache owner;
+        Residency owner;
         const std::size_t cache_budget = test.offloaded ? 8 << 20 : 256 << 10;
         owner.begin_load();
         owner.configure(cache_budget, {}, false, {});
-        auto loader = owner.loader(source, {}, {.target = device});
+        auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
         auto model = ::load_moe_weights(loader, prefix, {.layer = 0, .cpu_offloaded = test.offloaded});
         model.top_k = routes;
         weights::prepare_experts(model.gate_up, model.down, routes, 0);
@@ -616,7 +618,7 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
                 storage->admit_routes(device, 0);
                 require(!storage->admission_due(), "initial host-only route sample was not settled");
                 {
-                    weights::Cache::Routes request;
+                    Residency::Routes request;
                     const std::array rows{1};
                     require(request.begin_prefill(owner, rows),
                             "public prefill skipped a host-only pool with zero GPU demand");
@@ -627,7 +629,7 @@ void verify_routed_loader_integration(const std::shared_ptr<TqTable>& table, Exe
                 require(storage->admission_due() == (completion == 1),
                         "public host-only prefill committed missing or cancelled route heat");
                 {
-                    weights::Cache::Routes next;
+                    Residency::Routes next;
                     const std::array rows{1};
                     require(next.begin_prefill(owner, rows), "public host-only prefill could not restart");
                     next.finish_prefill(false);

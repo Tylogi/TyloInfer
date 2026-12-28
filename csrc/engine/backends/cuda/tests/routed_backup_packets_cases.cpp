@@ -1,5 +1,7 @@
 #include "routed_backup_fixture.h"
-#include "engine/weights/cache/routed_admission.h"
+#include "engine/backends/cuda/executor/residency/admission_support.h"
+#include "engine/backends/cuda/executor/residency/admission_exchange.h"
+#include "engine/backends/cuda/executor/residency/admission_plan.h"
 #include "engine/memory/host.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph/batch.h"

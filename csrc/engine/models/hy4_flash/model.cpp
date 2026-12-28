@@ -4,7 +4,7 @@
 
 #include "engine/error.h"
 #if TYLOINFER_HAS_CUDA
-#include "engine/backends/cpu/ops/attention/qsa_indexer.h"
+#include "engine/ops/host_attention.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/kernels/ffn/independent_hc.h"
 #include "engine/backends/cuda/kernels/hy4_flash/attention.h"
@@ -34,8 +34,8 @@
 #include "engine/state/kv/offload.h"
 #include "engine/state/kv/ring.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/experts.h"
-#include "engine/weights/rows/source.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/weights/tables/rows.h"
 #include "engine/ops/latent.h"
 #include "engine/ops/independent_hc.h"
 

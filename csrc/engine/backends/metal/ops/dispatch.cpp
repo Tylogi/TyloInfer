@@ -7,9 +7,9 @@
 #include "engine/backends/metal/ops/attention/kv.h"
 #include "engine/backends/metal/ops/common/mlx_linear_attention.h"
 #include "engine/backends/metal/ops/common/mlx_moe_ops.h"
-#include "engine/weights/encoding/metal.h"
+#include "engine/backends/metal/native/encoded.h"
 #include "backends/metal/runtime/mlx_tensor.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 
 #include <mlx/mlx.h>
 #include <algorithm>

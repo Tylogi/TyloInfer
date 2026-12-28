@@ -4,7 +4,7 @@
 #include "mlx_nint8_zero.h"
 #include "mlx_tensor.h"
 #include "mlx_transformer.h"
-#include "mlx_weight_residency.h"
+#include "engine/backends/metal/native/resident_allocations.h"
 
 #include <array>
 #include <chrono>
@@ -83,10 +83,11 @@ void test_packed_weight_residency() {
     if (!__builtin_available(macOS 15, *))
         return;
     for (const int bits : {4, 8}) {
-        tyloi::metal::MlxWeightResidency::begin_load();
+        tyloi::metal::AllocationScope::Log log;
+        tyloi::metal::AllocationScope scope(&log);
         const auto weight =
             tyloi::metal::MlxMxWeight::from_blob(bits == 4 ? "MXFP4" : "MXFP8", make_blob(bits, 128, 256));
-        auto residency = tyloi::metal::MlxWeightResidency::finish_load(1u << 20);
+        auto residency = tyloi::metal::ResidentAllocations::take(log, 1u << 20);
         require(residency &&
                     residency->bytes() == weight.packed_values().buffer_size() + weight.block_scales().buffer_size(),
                 "MX packed values and scales are missing from weight residency");

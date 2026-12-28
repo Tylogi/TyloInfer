@@ -233,7 +233,7 @@ struct BlockLoader : weight_loader::Loader {
     bool* resident_tq_capture = nullptr;
     struct Embedding {
         attention_ops::Embedding function;
-        std::shared_ptr<mfq::NintRows> range;
+        std::shared_ptr<tyloi::NintRows> range;
         std::shared_ptr<TqRowTable> tq;
         Tensor operator()(const Tensor& ids) const { return function(ids); }
     };
@@ -407,7 +407,7 @@ struct BlockLoader : weight_loader::Loader {
                     std::vector<int64_t> multipliers, std::vector<int64_t> offsets, std::vector<int64_t> sizes,
                     PleWeights weights) {
         std::vector<attention_ops::Embedding> functions;
-        std::vector<std::shared_ptr<mfq::NintRows>> ranges;
+        std::vector<std::shared_ptr<tyloi::NintRows>> ranges;
         std::vector<std::shared_ptr<TqRowTable>> tq;
         for (auto& shard : shards) {
             functions.push_back(std::move(shard.function));

@@ -1,6 +1,6 @@
 #pragma once
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/weights/encoding/sq/mxfp4_blob.h"
+#include "engine/tensor/encoding/sq/mxfp4_blob.h"
 
 // Parse the self-describing blob on CPU before upload.  These capture-safe
 // entry points consume loader-expanded row metadata without GPU-to-CPU reads.

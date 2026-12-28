@@ -10,8 +10,8 @@
 #include "tests/packed_tq_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/tensor/encoding/ggml/tensor.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
 #include <cmath>
 #include <algorithm>

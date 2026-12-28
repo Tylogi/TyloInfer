@@ -2,7 +2,7 @@
 
 #include "engine/backends/cuda/native/profile.h"
 #include "backend.h"
-#include "engine/weights/prepare/vq.h"
+#include "engine/backends/cuda/executor/residency/prepare/vq.h"
 
 #include <cstdint>
 #include <utility>

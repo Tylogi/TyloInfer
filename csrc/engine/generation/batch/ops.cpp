@@ -9,7 +9,7 @@
 #endif
 
 #include "engine/error.h"
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/config.h"
 #include "engine/executor.h"
 #include "engine/generation/batch/batch.h"
@@ -31,8 +31,8 @@
 #include "engine/models/common/mtp.h"
 #include "engine/ops/ops.h"
 #include "engine/state/session/sessions.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/residency.h"
+#include "engine/weights/layout/prefetch.h"
 
 #include <algorithm>
 #include <array>
@@ -55,7 +55,7 @@ namespace {
 
 struct BatchRow : BatchRequest, BatchDraft {
     using BatchRequest::BatchRequest;
-    std::optional<weights::Cache::Routes> planned_prefill_routes;
+    std::optional<Residency::Routes> planned_prefill_routes;
     std::optional<Sampler> sampler;
     Tensor counts, ids;
     std::vector<std::unique_ptr<Executor::Timer>> timers;
@@ -128,7 +128,7 @@ class Ops {
     static constexpr bool isolate_prefill_failures = true;
     static constexpr bool isolate_context_growth_failures = true;
 
-    Ops(models::CausalModel& model, std::unique_ptr<models::Batch> batch, Executor& executor, weights::Cache& weights,
+    Ops(models::CausalModel& model, std::unique_ptr<models::Batch> batch, Executor& executor, Residency& weights,
         Budget& budget, state::Sessions& sessions, ContinuousBatchConfig config, Device device, bool packed,
         std::int64_t packed_tokens, models::ForwardOptions forward, Executor* predictor_execution)
         : model_(model), batch_(std::move(batch)), executor_(executor), weights_(weights), budget_(&budget),
@@ -162,8 +162,8 @@ class Ops {
         if (!config_.cuda_graph || max_context() < 2 || !weights_.supports_graph_residency_restore(device_))
             return std::nullopt;
         const auto start = std::chrono::steady_clock::now();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
-        weights::Cache::Warmup freeze_routes(weights_, false);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
+        Residency::Warmup freeze_routes(weights_, false);
         std::unique_ptr<models::BatchState> row;
         const auto release = [&] {
             executor_.drain();
@@ -296,7 +296,7 @@ class Ops {
     }
     void suspend_decode(bool retain_graphs = true) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         if (mtp_cohort_)
             mtp_cohort_->interrupt();
         std::exception_ptr failure;
@@ -343,7 +343,7 @@ class Ops {
         if (unresolved_)
             return false;
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         suspend_decode(false);
         for (const auto& weak : requests_) {
             const auto request = weak.lock();
@@ -357,12 +357,12 @@ class Ops {
     }
     void resume_decode(std::int64_t position) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         batch_->resume(position);
     }
     std::int64_t prepare(const std::shared_ptr<Request>& request) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         if (!idle_state_)
             suspend_decode();
@@ -426,14 +426,14 @@ class Ops {
     }
     PrefillChunk prefill_chunk(const std::shared_ptr<Request>& request, PrefillChunk chunk) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         if (!request->state)
             weights_.finish_exchange();
         initialize(request, chunk);
         const auto borrowed = weights_.dense_bytes_borrowed();
         const auto started = std::chrono::steady_clock::now();
-        weights::Cache::Routes planning;
+        Residency::Routes planning;
         if (chunk.count > 8 && chunk.count <= INT_MAX)
             planning.begin_prefill(weights_, static_cast<int>(chunk.count));
         auto planned = fit_prefill(*request, chunk);
@@ -451,7 +451,7 @@ class Ops {
         if (!prefill_workspace_)
             return;
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
     }
 
@@ -459,10 +459,10 @@ class Ops {
         decode_residency_dirty_ = true;
         try {
             auto scope = executor_.enter();
-            const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+            const Residency::PinnedRecovery required_pinned(weights_, device_);
             initialize(request, chunk);
             auto timer = executor_.timer();
-            weights::Cache::Routes routes;
+            Residency::Routes routes;
             std::unique_ptr<weights::Loan> loan;
             Budget::BatchWorkspace workspace;
             bool publish = false;
@@ -495,7 +495,7 @@ class Ops {
                     chunk = smaller;
                 }
             }
-            weights::Cache::PrefillReservation reservation(weights_, device_, workspace.bytes);
+            Residency::PrefillReservation reservation(weights_, device_, workspace.bytes);
             std::vector<models::BatchState*> states{request->state.get()};
             std::vector<Tensor> ids{
                 ops::contiguous(ops::slice(request->ids, 1, chunk.offset, chunk.offset + chunk.count))};
@@ -518,7 +518,7 @@ class Ops {
             checkpoint_prefill(request);
             PrefillBatchResult<Sample> sample{finish(request, std::move(next)), {}};
             if (publish) {
-                auto publication = std::make_shared<weights::Cache::Routes>(std::move(routes));
+                auto publication = std::make_shared<Residency::Routes>(std::move(routes));
                 sample.publish_routes = [publication](bool accepted) { publication->finish_prefill(accepted); };
             }
             return sample;
@@ -530,7 +530,7 @@ class Ops {
     std::vector<PrefillBatchResult<Sample>>
     prefill_batch(std::vector<std::pair<std::shared_ptr<Request>, PrefillChunk>>& items) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         decode_residency_dirty_ |= !items.empty();
         weights_.retire_decode();
         std::vector<PrefillBatchResult<Sample>> result(items.size());
@@ -575,7 +575,7 @@ class Ops {
             auto timer = executor_.timer();
             Budget::BatchWorkspace admission;
             std::unique_ptr<weights::Loan> loan;
-            weights::Cache::Routes routes;
+            Residency::Routes routes;
             bool publish = false;
             try {
                 admission = plan_prefill_workspace(loan, tokens, batch_->step_growth(spans, forward_), workspace);
@@ -601,7 +601,7 @@ class Ops {
                 return;
             }
             try {
-                weights::Cache::PrefillReservation reservation(weights_, device_, admission.bytes);
+                Residency::PrefillReservation reservation(weights_, device_, admission.bytes);
                 std::vector<models::BatchState*> states;
                 std::vector<Tensor> ids;
                 for (auto row : rows) {
@@ -655,7 +655,7 @@ class Ops {
                 }
                 if (publish) {
                     struct Publication {
-                        weights::Cache::Routes routes;
+                        Residency::Routes routes;
                         std::vector<std::uint8_t> accepted;
                         std::size_t pending;
                     };
@@ -683,7 +683,7 @@ class Ops {
 
     void activate(const std::shared_ptr<Request>& request, const Sample&) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         reserve(batch_->activate_growth(*request->state), std::size_t(64) << 20);
         batch_->activate(*request->state);
         for (const auto& weak : requests_)
@@ -692,7 +692,7 @@ class Ops {
     }
     void discard_prefill(const std::shared_ptr<Request>& request) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         request->planned_prefill_routes.reset();
         suspend_decode();
@@ -719,7 +719,7 @@ class Ops {
     }
     void retire(const std::vector<std::shared_ptr<Request>>& retired, std::int64_t position) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         weights_.finish_exchange();
         for (const auto& request : retired)
@@ -800,7 +800,7 @@ class Ops {
     }
     Decoded decode(State& state) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         finish_prefill_workspace();
         paused_graph_ = nullptr;
         // Stable state slots keep one graph layout when request completion and
@@ -1109,7 +1109,7 @@ class Ops {
             resolve(request, emitted);
         else if (request->speculative && request->verified.raw) {
             auto scope = executor_.enter();
-            const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+            const Residency::PinnedRecovery required_pinned(weights_, device_);
             request->accepted = 0;
             commit_predictor(request);
         }
@@ -1125,18 +1125,12 @@ class Ops {
     }
     void recover(State& state) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         std::exception_ptr failure;
         try {
             finish_prefill_workspace();
         } catch (...) {
             failure = std::current_exception();
-        }
-        try {
-            weights_.drain();
-        } catch (...) {
-            if (!failure)
-                failure = std::current_exception();
         }
         try {
             drain_predictor();
@@ -1176,7 +1170,7 @@ class Ops {
             idle_state_.reset();
         }
     }
-    static void inherit_prefill_displacements(weights::Cache::Routes& routes, Request& request) {
+    static void inherit_prefill_displacements(Residency::Routes& routes, Request& request) {
         if (!request.planned_prefill_routes)
             return;
         routes.inherit_prefill_displacements(*request.planned_prefill_routes);
@@ -1211,7 +1205,7 @@ class Ops {
         if (reuse_graph)
             weights_.retire_prefill();
         if (!reuse_graph || !weights_.restore_graph_residency(device_, workspace.value_or(0)))
-            weights_.prepare(weights::Cache::Stage::decode, device_, nullptr, workspace);
+            weights_.prepare(Residency::Stage::decode, device_, nullptr, workspace);
         decode_residency_dirty_ = false;
     }
     void drain_predictor() {
@@ -2321,7 +2315,7 @@ class Ops {
         reserve(growth, margin);
         restore_decode_residency(primary_growth_bytes(growth, margin), restore_dense,
                                  config_.cuda_graph && device_.is_cuda());
-        auto routes = std::make_unique<weights::Cache::Routes>();
+        auto routes = std::make_unique<Residency::Routes>();
         routes->begin(weights_, int(tokens));
         route_keep_.reserve(tokens);
         std::optional<std::size_t> workspace;
@@ -2484,7 +2478,7 @@ class Ops {
     }
     void resolve(const std::shared_ptr<Request>& request, std::span<const std::int64_t> emitted) {
         auto scope = executor_.enter();
-        const weights::Cache::PinnedRecovery required_pinned(weights_, device_);
+        const Residency::PinnedRecovery required_pinned(weights_, device_);
         const auto accepted = std::min(request->accepted, emitted.size());
         auto* target = request->state->target();
         if (request->tree) {
@@ -2707,7 +2701,7 @@ class Ops {
         budget_->open_batch_workspace(device_, admission, *loan);
         return loan;
     }
-    void return_prefill_workspace(std::unique_ptr<weights::Loan> loan, const weights::Cache::Routes& routes) {
+    void return_prefill_workspace(std::unique_ptr<weights::Loan> loan, const Residency::Routes& routes) {
         if (!loan)
             return;
         if (retain_prefill_workspace_) {
@@ -2836,7 +2830,7 @@ class Ops {
     std::unique_ptr<models::Batch> batch_;
     models::BatchState* paused_graph_ = nullptr;
     Executor& executor_;
-    weights::Cache& weights_;
+    Residency& weights_;
     Budget* budget_;
     state::Sessions& sessions_;
     ContinuousBatchConfig config_;
@@ -2858,7 +2852,7 @@ class Ops {
     int cohort_depth_ = 0;
     std::optional<std::size_t> verification_workspace_;
     std::uint64_t decode_epoch_ = 0;
-    std::unique_ptr<weights::Cache::Routes> routes_;
+    std::unique_ptr<Residency::Routes> routes_;
     std::vector<std::uint8_t> route_keep_;
     std::size_t unresolved_ = 0;
     std::vector<std::shared_ptr<Request>> committed_;
@@ -2874,7 +2868,7 @@ class Ops {
 };
 } // namespace
 
-std::unique_ptr<Batch> make_batch(models::CausalModel& model, Executor& executor, weights::Cache& weights,
+std::unique_ptr<Batch> make_batch(models::CausalModel& model, Executor& executor, Residency& weights,
                                   Budget& budget, state::Sessions& sessions, const Config& config,
                                   const models::ForwardOptions& forward, Executor* predictor_execution) {
     const auto& settings = config.continuous_batch;

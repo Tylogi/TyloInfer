@@ -2,19 +2,19 @@
 #include "engine/models/common/important_neurons.h"
 #include "engine/models/common/mlp.h"
 #include "engine/models/common/attention.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/source/read.h"
+#include "engine/weights/source/source.h"
 
 #include <algorithm>
 #include <cmath>
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 namespace tyloi::models {
 
 Mlp assemble_mlp(const weights::Loader& weights, Mlp mlp, DenseFfnRole role) {
     if (role == DenseFfnRole::target_layer)
-        weights.cache().register_dense(mlp.projections);
+        weights.residency.register_dense(mlp.projections);
     return mlp;
 }
 

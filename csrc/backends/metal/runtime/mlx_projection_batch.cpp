@@ -1,5 +1,5 @@
 #include "mlx_projection_batch.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "mlx_moe_ops.h"
 #include "mlx_gguf_staged.h"
 #include "engine/backends/metal/ops/gguf/native/mlx_native_gguf.h"

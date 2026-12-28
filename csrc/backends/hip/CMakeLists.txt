@@ -267,6 +267,7 @@ add_library(mfq-hip-runtime STATIC
 add_library(mfq::hip-runtime ALIAS mfq-hip-runtime)
 mfq_configure_hip_runtime_target(mfq-hip-runtime)
 target_link_libraries(mfq-hip-runtime PRIVATE
+    mfq-weight-source
     hip::host
     hipblas
     mfq-hip-core

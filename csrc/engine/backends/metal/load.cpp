@@ -16,9 +16,9 @@
 #include "engine/models/source/model_graph.h"
 #include "engine/requests/processor.h"
 #include "engine/state/session/sessions.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #include "engine/weights/memory.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 
 #include <mlx/mlx.h>
 #include <cmath>
@@ -71,7 +71,6 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
     config.continuous_batch.cuda_graph = false;
     auto execution = executor();
     std::unique_ptr<tyloi::Executor> predictor_execution;
-    auto weights = std::make_unique<weights::Cache>();
     auto memory = std::make_shared<weights::Memory>();
     std::shared_ptr<const ModelSource> source;
     std::unique_ptr<models::CausalModel> model;
@@ -82,12 +81,12 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
         {
             auto scope = execution->enter();
             weights::LoadScope memory_load(*memory);
-            weights->begin_load();
+            execution->residency().begin_load();
             if (options.moe_gpu_cache_gb > 0) {
                 const auto bytes = options.moe_gpu_cache_gb * double(std::size_t(1) << 30);
                 if (bytes < 1 || bytes >= double(std::numeric_limits<std::size_t>::max()))
                     throw std::invalid_argument("expert cache budget is outside the supported range");
-                weights->configure(static_cast<std::size_t>(bytes), {}, false, {});
+                execution->residency().configure(static_cast<std::size_t>(bytes), {}, false, {});
             }
             source = open_model_source(options.model_path, options.gguf_companions);
             auto definition = models::config_json(*source, options.config_path);
@@ -97,7 +96,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
                                              int(options.prefill_chunk_size > 0 ? options.prefill_chunk_size : 512));
             preparation.set_activation_dtype(mlx::core::bfloat16);
             preparation.set_block_drafting(!options.dflash2_draft_path.empty());
-            auto loader = weights->loader(*source, {}, {.target = options.device});
+            auto loader = tyloi::weights::Loader(*source, execution->residency(), {}, {.target = options.device});
             loader.progress = options.load_progress;
             LayerPlacementConfig placement;
             models::LoadOptions policy;
@@ -121,38 +120,30 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
             text = TextProcessor::load(*source, options.tokenizer_model, static_cast<std::int32_t>(info.vocab_size),
                                        info.model_type);
             config.stop_token_ids = models::stop_token_ids(definition, info.vocab_size);
-            weights->drain();
             execution->drain();
             preparation.finish();
         }
         models::ForwardOptions forward{};
         if (target) {
             target->rebind(std::move(model), std::move(execution), std::move(config), std::move(source),
-                           std::move(memory), std::move(weights), std::move(state), std::move(sessions),
-                           std::move(text), forward, {}, {}, std::move(predictor_execution));
+                           std::move(memory), std::move(state), std::move(sessions), std::move(text), forward, {}, {},
+                           std::move(predictor_execution));
             return {};
         }
         return std::make_unique<Engine>(std::move(model), std::move(execution), std::move(config), std::move(source),
-                                        std::move(memory), std::move(weights), std::move(state), std::move(sessions),
-                                        std::move(text), forward, nullptr, nullptr, std::move(predictor_execution));
+                                        std::move(memory), std::move(state), std::move(sessions), std::move(text),
+                                        forward, nullptr, nullptr, std::move(predictor_execution));
     } catch (...) {
         const auto failure = std::current_exception();
         if (execution) {
             try {
                 auto scope = execution->enter();
-                if (weights)
-                    weights->drain();
                 execution->drain();
                 state.reset();
                 sessions.reset();
                 model.reset();
-                if (weights) {
-                    weights->release_workspace();
-                    weights->clear_workspace();
-                }
                 execution->drain();
                 execution->clear();
-                weights.reset();
             } catch (const std::exception& error) {
                 std::cerr << "runtime_load_cleanup error=" << error.what() << '\n';
                 std::terminate();

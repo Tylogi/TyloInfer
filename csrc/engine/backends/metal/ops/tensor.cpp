@@ -237,17 +237,7 @@ Tensor copy(const Tensor& value, Device target) { return metal::copy(value, targ
 
 Tensor clone(const Tensor& value) {
     const auto& source = input(value);
-    if (source.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw std::overflow_error("Metal clone tensor element count exceeds int32 limit");
-    }
-    // MLX may elide copy() when the result is otherwise identical to its input.
-    // Cache snapshots must own a distinct allocation because live cache updates
-    // can write through aliases. Appending and then slicing off one sentinel forces
-    // a new backing allocation without applying arithmetic to the tensor values.
-    auto flat = mlx::core::reshape(source, {-1});
-    auto storage = mlx::core::concatenate({flat, mlx::core::zeros({1}, source.dtype())}, 0);
-    return metal::tensor(
-        mlx::core::reshape(mlx::core::slice(storage, {0}, {static_cast<int>(source.size())}), source.shape()));
+    return metal::tensor(metal::detached_copy(source));
 }
 
 Tensor cast(const Tensor& value, ScalarType type) {

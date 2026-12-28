@@ -2,7 +2,7 @@
 
 #include "engine/backends/cuda/ops/projection/bias.h"
 #include "engine/backends/cuda/ops/norm/layer.h"
-#include "engine/weights/format.h"
+#include <cstring>
 #include "engine/weights/loader.h"
 #include "engine/models/common/vision/block.h"
 #include "engine/models/minicpmo45/media.h"
@@ -175,6 +175,14 @@ struct MiniCPMO45Resampler {
             throw std::runtime_error("MiniCPM-o Resampler position asset has an invalid format");
         }
         size_t position_offset = 8;
+        const auto read_u32_from = [](const auto& bytes, std::size_t& offset) {
+            if (offset > bytes.size() || bytes.size() - offset < sizeof(uint32_t))
+                throw std::invalid_argument("truncated vision position metadata");
+            uint32_t value;
+            std::memcpy(&value, bytes.data() + offset, sizeof(value));
+            offset += sizeof(value);
+            return value;
+        };
         const uint32_t position_height = read_u32_from(position_blob, position_offset);
         const uint32_t position_width = read_u32_from(position_blob, position_offset);
         const uint32_t position_dim = read_u32_from(position_blob, position_offset);

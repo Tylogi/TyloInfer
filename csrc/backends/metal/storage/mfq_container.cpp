@@ -4,9 +4,9 @@
 
 #include "engine/models/source/mfq_source.h"
 #include "engine/models/source/gguf_source.h"
-#include "engine/weights/encoding/tq/rows.h"
-#include "engine/weights/source/gguf.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/tensor/encoding/readers/tq_rows.h"
+#include "engine/weights/source/formats.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <cerrno>

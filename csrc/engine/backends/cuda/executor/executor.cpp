@@ -15,12 +15,12 @@
 #include "engine/backends/cuda/kernels/ffn/residual/prefill_blas.h"
 #include "engine/backends/cuda/ops/projection/mmq.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
-#include "engine/memory/budget.h"
-#include "engine/memory/operation_timing.h"
+#include "engine/budget.h"
+#include "engine/memory/policy.h"
 #include "engine/state/kv/offload.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/layer_stream.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/residency.h"
+#include "engine/weights/loader.h"
+#include "engine/weights/layout/prefetch.h"
 #include "engine/backends/cuda/executor/route_stats.h"
 
 #include <algorithm>
@@ -309,12 +309,17 @@ void Executor::reset() {
 
 void Executor::drain() {
     std::exception_ptr failure;
+    try {
+        residency_.drain();
+    } catch (...) {
+        failure = std::current_exception();
+    }
     if (owned_contexts_) {
         try {
             if (auto offload = kv_offload())
                 offload->flush();
         } catch (...) {
-            failure = std::current_exception();
+            if (!failure) failure = std::current_exception();
         }
     }
     try {
@@ -346,11 +351,13 @@ void Executor::drain() {
 }
 
 void Executor::clear() {
+    drain();
     if (env_frozen() && env_flag("TYLOINFER_CUDA_ENV_DUMP", false))
         std::cerr << "cuda knobs in use:\n" << env_dump();
     clear_working_storage();
     configure_kv({}, {});
     drain_failed_contexts(contexts_);
+    residency_.reset();
 }
 
 void Executor::clear_working_storage() {
@@ -397,7 +404,7 @@ void Executor::release_transient_storage() {
         context->reclaim_idle_memory();
 }
 
-std::unique_ptr<tyloi::Executor::MemoryLoan> Executor::lend(weights::Cache& weights, Device device, std::size_t bytes,
+std::unique_ptr<tyloi::Executor::MemoryLoan> Executor::lend(Device device, std::size_t bytes,
                                                             std::size_t contiguous_bytes) {
     if (!device.is_cuda() || !contexts_.contains(device.index))
         return {};
@@ -406,7 +413,7 @@ std::unique_ptr<tyloi::Executor::MemoryLoan> Executor::lend(weights::Cache& weig
         Device device;
         weights::Loan loan;
         bool finished = false;
-        Lending(Executor& owner, Device target, weights::Cache& weights)
+        Lending(Executor& owner, Device target, Residency& weights)
             : lender(owner), device(target), loan(weights) {}
         ~Lending() {
             if (!finished)
@@ -433,7 +440,7 @@ std::unique_ptr<tyloi::Executor::MemoryLoan> Executor::lend(weights::Cache& weig
         }
     };
     auto scope = enter(device.index);
-    auto lending = std::make_unique<Lending>(*this, device, weights);
+    auto lending = std::make_unique<Lending>(*this, device, residency());
     if (!lending->loan.begin(bytes, true, contiguous_bytes))
         return {};
     return lending;
@@ -509,7 +516,8 @@ void Executor::init_kv(const engine::KvOptions& policy, bool explicit_policy) {
     configure_kv({}, std::make_shared<state::KvOffloadStore>(std::move(config)));
 }
 
-void Executor::finalize_kv(tyloi::weights::Cache& weights) {
+void Executor::finalize_kv() {
+    auto& weights = residency();
     if (!owned_contexts_)
         throw std::logic_error("KV finalization requires the root CUDA executor");
     if (auto memory = kv_memory()) {

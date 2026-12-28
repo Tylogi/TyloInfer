@@ -14,19 +14,17 @@
 #include "engine/state/session/sessions.h"
 #include "engine/state/session/cache.h"
 #include "engine/config.h"
-#include "engine/memory/budget.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/budget.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
+#include "engine/residency.h"
+#include "engine/weights/loader.h"
 #include "backends/metal/storage/mlx/mlx_affine_expert_cache.h"
-#include "engine/weights/encoding/mx/affine.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/tensor/encoding/mx/affine.h"
+#include "engine/weights/layout/prefetch.h"
 #include "engine/weights/memory.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/experts.h"
-#include "engine/weights/rows/stage.h"
-#include "engine/weights/rows/gguf.h"
-#include "engine/weights/encoding/fp8/channel.h"
-#include "engine/weights/prefetch.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/weights/tables/rows.h"
+#include "engine/tensor/encoding/fp8/channel.h"
 #include "ggml-quants.h"
 
 #include <algorithm>
@@ -181,8 +179,8 @@ void rows() {
     Source source;
     source.add("first", {shard_rows, width}, values(shard_rows * width, .2f));
     source.add("second", {3, width}, values(3 * width, 1.2f));
-    weights::Cache owner;
-    const auto loader = owner.loader(source, {}, {.target = device});
+    Residency owner;
+    const auto loader = weights::Loader(source, owner, {}, {.target = device});
     auto first = loader.rows("first"), second = loader.rows("second");
     require(source.read_bytes->load() == 0, "row loading read the full table");
     auto row_source = weights::RowReader::source({first, second}, shard_rows);
@@ -255,8 +253,8 @@ void rows() {
     read();
     concurrent.get();
 
-    weights::Cache retry_owner;
-    const auto retry_loader = retry_owner.loader(source, {}, {.target = device});
+    Residency retry_owner;
+    const auto retry_loader = weights::Loader(source, retry_owner, {}, {.target = device});
     weights::RowReader retry(
         weights::RowReader::source({retry_loader.rows("first"), retry_loader.rows("second")}, shard_rows));
     *source.fail_read = true;
@@ -278,8 +276,8 @@ void quantized_row_windows() {
     Source source;
     source.add("first", {shard_rows, width}, values(shard_rows * width, .2f), GGML_TYPE_Q6_K);
     source.add("second", {7, width}, values(7 * width, 1.2f), GGML_TYPE_Q6_K);
-    weights::Cache owner;
-    const auto loader = owner.loader(source, {}, {.target = device});
+    Residency owner;
+    const auto loader = weights::Loader(source, owner, {}, {.target = device});
     weights::RowReader reader(weights::RowReader::source({loader.rows("first"), loader.rows("second")}, shard_rows));
     auto decoded = source.decoded("first"), tail = source.decoded("second");
     decoded.insert(decoded.end(), tail.begin(), tail.end());
@@ -414,9 +412,10 @@ void predictor_workspace(metal::Executor& target) {
     static_assert(!std::is_abstract_v<Sessions>);
     Sessions sessions;
     weights::Memory ledger;
-    weights::Cache cache;
-    engine::Budget budget(target, ledger, cache, sessions, device);
-    budget.bind(true);
+    auto& cache = target.residency();
+    cache.begin_load();
+    engine::Budget budget(target, ledger, sessions, device);
+    target.bind_budget(&budget);
     auto stream = std::make_shared<metal::Stream>(mx::new_stream(mx::Device::gpu));
     metal::Executor predictor(stream);
     {
@@ -425,6 +424,8 @@ void predictor_workspace(metal::Executor& target) {
         budget.reserve_graph(growth);
         require(&metal::Executor::current() == &predictor, "graph admission lost the predictor executor");
         weights::Loan loan(cache, 4096);
+        loan.transfer_to_current();
+        require(loan.transfer_bytes() == 0, "Metal workspace transfer unexpectedly copied storage");
         require(&metal::Executor::current() == &predictor, "workspace loan lost the predictor executor");
         const auto output = metal::tensor(mx::full({128}, 3.f));
         predictor.submit(std::span<const Tensor>(&output, 1));
@@ -433,6 +434,10 @@ void predictor_workspace(metal::Executor& target) {
         compare(output, std::vector<float>(128, 3.f), 1e-6f, "predictor workspace output differs");
     }
     require(&metal::Executor::current() == &target, "predictor scope did not restore the target executor");
+    cache.retire();
+    require(cache.empty(), "retired residency kept expert groups");
+    cache.begin_load();
+    target.bind_budget(nullptr);
     budget.unbind();
 }
 
@@ -622,9 +627,9 @@ void ple_requests(bool quantized) {
                       make({channels}, .5f),
                       make({channels, 2}, .6f)};
     Source source;
-    weights::Cache owner;
+    Residency owner;
     source.add("ple", {32, width}, values(32 * width, .8f), GGML_TYPE_Q6_K);
-    const auto loader = owner.loader(source, {}, {.target = device});
+    const auto loader = weights::Loader(source, owner, {}, {.target = device});
     auto table = quantized ? loader.rows("ple") : make({32, width / 2}, .8f);
     NgramEmbedding embedding({table}, 32, embedding_width / 2, 3, 1, 0, {3, 5, 7}, {0, 16}, {16, 16});
     Ple model(std::move(embedding), w, width, streams, 2, 1e-6);
@@ -736,8 +741,8 @@ void projections() {
     source.add("q", {output, width}, values(output * width, .2f));
     source.add("k", {output, width}, values(output * width, 1.2f));
     source.add("v", {output, width}, values(output * width, 2.2f));
-    weights::Cache owner;
-    const auto loader = owner.loader(source, {}, {.target = device});
+    Residency owner;
+    const auto loader = weights::Loader(source, owner, {}, {.target = device});
     auto group = loader.group({"q", "k", "v"});
     require(ops::grouped(group), "Metal loader failed to retain the grouped projection plan");
     for (int count : {1, 3, 17}) {
@@ -763,8 +768,8 @@ void wide_q8_projections() {
         Source source;
         source.add("proj", {output, width}, values(output * width, .2f));
         const auto decoded = source.decoded("proj");
-        weights::Cache owner;
-        const auto weight = owner.loader(source, {}, {.target = device}).weight("proj");
+        Residency owner;
+        const auto weight = weights::Loader(source, owner, {}, {.target = device}).weight("proj");
         for (const int rows : {2, 3, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 9}) {
             // Exercise both halves of K and reuse each dispatch size with
             // different tails, including a return to the first partial tile.
@@ -794,8 +799,8 @@ void q8_residual_mixer() {
     add("lower", 256, width, .2f);
     add("upper", width, 256, .5f);
     add("inject", 4, width, .7f);
-    weights::Cache owner;
-    const auto loader = owner.loader(source, {}, {.target = device});
+    Residency owner;
+    const auto loader = weights::Loader(source, owner, {}, {.target = device});
     const auto norm = metal::tensor(mx::zeros({width}, mx::float32));
     const auto lower = loader.weight("lower"), upper = loader.weight("upper"), inject = loader.weight("inject");
     const auto check = [](const Tensor& a, const Tensor& b) {
@@ -828,8 +833,8 @@ void native_dense_ffn() {
     source.add("gate", {hidden, width}, values(hidden * width, .2f), GGML_TYPE_Q6_K);
     source.add("up", {hidden, width}, values(hidden * width, 1.2f), GGML_TYPE_Q6_K);
     source.add("down", {width, hidden}, values(hidden * width, 2.2f), GGML_TYPE_Q6_K);
-    weights::Cache owner;
-    const auto loader = owner.loader(source, {}, {.target = device});
+    Residency owner;
+    const auto loader = weights::Loader(source, owner, {}, {.target = device});
     const auto group = loader.group({"gate", "up"});
     const auto down = loader.weight("down");
     const auto norm = metal::tensor(mx::ones({width}, mx::float32));
@@ -870,8 +875,8 @@ void channel_fp8_projection() {
         source.records.push_back({"weight", std::string(fp8::dtype), std::string(fp8::dtype),
                                   std::vector<std::int64_t>{output, width}, bytes->size()});
         source.images.emplace("weight", bytes);
-        weights::Cache owner;
-        const auto weight = owner.loader(source, {}, {.target = device}).weight("weight");
+        Residency owner;
+        const auto weight = weights::Loader(source, owner, {}, {.target = device}).weight("weight");
         require(weight.is_encoded(), "channel FP8 loader expanded packed storage");
         const auto input = metal::tensor(mx::ones({3, width}, mx::float16));
         compare(ops::project(input, weight), std::vector<float>(3 * output, width * scale), .01f,
@@ -884,8 +889,8 @@ void embedding_precision() {
     const auto dense = metal::tensor(mx::full({5, 64}, 1.00395f, mx::float32));
     Source source;
     source.add("model.token_embedding.weight", {5, 64}, values(5 * 64, .7f));
-    weights::Cache owner;
-    auto loader = owner.loader(source, {}, {.target = device});
+    Residency owner;
+    auto loader = weights::Loader(source, owner, {}, {.target = device});
     const auto quantized = loader.embedding("model.token_embedding.weight", true);
     const auto decoded = source.decoded("model.token_embedding.weight");
     for (const auto& table : {dense, quantized}) {
@@ -907,8 +912,8 @@ void embedding_precision() {
 void embedding_preparation() {
     Source source;
     source.add("embedding.weight", {64, 256}, values(64 * 256, .7f), GGML_TYPE_Q6_K);
-    weights::Cache owner;
-    auto loader = owner.loader(source, {}, {.target = device});
+    Residency owner;
+    auto loader = weights::Loader(source, owner, {}, {.target = device});
     metal::MlxKernelPreparation preparation(16, 16);
     const auto table = loader.embedding("embedding.weight", true);
     const auto prepared = preparation.size();
@@ -1077,8 +1082,8 @@ void experts(bool combined, ggml_type type = GGML_TYPE_Q8_0) {
         source.add(prefix + "up.weight", {count, hidden, width}, up, type);
     }
     source.add(prefix + "down.weight", {count, width, hidden}, down, type);
-    weights::Cache owner;
-    const auto loader = owner.loader(source, {}, {.target = device});
+    Residency owner;
+    const auto loader = weights::Loader(source, owner, {}, {.target = device});
     // The slot and model layer need not agree (sparse prefixes, lexical sorting).
     auto gu = loader.routed_gate_up("model.layers.0.mlp", 7, count, hidden, width);
     auto d = loader.routed(prefix + "down.weight", 7, count, width, hidden);
@@ -1171,8 +1176,8 @@ void fused_moe(bool combined, ggml_type upper = GGML_TYPE_Q6_K, ggml_type lower 
     source.add(prefix + "down.weight", {count, width, hidden}, values(count * width * hidden, 2.2f), lower);
     for (const auto* name : {"gate", "up", "down"})
         source.add(root + ".shared." + name, {width, width}, values(width * width, float(name[0])), shared_type);
-    weights::Cache owner;
-    const auto loader = owner.loader(source, {}, {.target = device});
+    Residency owner;
+    const auto loader = weights::Loader(source, owner, {}, {.target = device});
     auto gu = loader.routed_gate_up(root, 0, count, hidden, width);
     auto down = loader.routed(prefix + "down.weight", 0, count, width, hidden);
     const auto router_values = values(count * width, 2.7f), scalar_values = values(width, .3f);

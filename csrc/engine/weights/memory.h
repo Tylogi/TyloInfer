@@ -1,10 +1,10 @@
 #pragma once
 
+#include "engine/tensor/tensor.h"
+
 #include <cstddef>
 #include <memory>
 #include <vector>
-
-#include "engine/tensor/tensor.h"
 
 namespace tyloi::weights {
 
@@ -39,9 +39,36 @@ class Memory {
     friend class LoadScope;
 };
 
+class AllocationScope {
+  public:
+    using Log = std::vector<std::weak_ptr<TensorStorage>>;
+
+    // Selecting a log does not enable recording; inner scopes enable it.
+    AllocationScope() : previous_log_(log_), previous_enabled_(enabled_) { enabled_ = true; }
+    explicit AllocationScope(Log& log) : previous_log_(log_), previous_enabled_(enabled_) { log_ = &log; }
+    ~AllocationScope() {
+        log_ = previous_log_;
+        enabled_ = previous_enabled_;
+    }
+
+    AllocationScope(const AllocationScope&) = delete;
+    AllocationScope& operator=(const AllocationScope&) = delete;
+
+    static void record(const std::shared_ptr<TensorStorage>& storage) {
+        if (log_ && enabled_ && storage)
+            log_->push_back(storage);
+    }
+
+  private:
+    static inline thread_local Log* log_ = nullptr;
+    static inline thread_local bool enabled_ = false;
+    Log* previous_log_;
+    bool previous_enabled_;
+};
+
 class LoadScope {
     Memory* previous_;
-    std::shared_ptr<void> allocation_;
+    AllocationScope allocation_;
 
   public:
     explicit LoadScope(Memory& ledger);

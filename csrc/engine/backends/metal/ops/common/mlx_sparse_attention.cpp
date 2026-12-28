@@ -1,5 +1,5 @@
 #include "mlx_sparse_attention.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/backends/metal/native/kernel.h"
 #include "engine/backends/metal/kernels/source.h"
 

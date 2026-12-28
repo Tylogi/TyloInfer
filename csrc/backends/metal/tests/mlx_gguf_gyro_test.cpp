@@ -2,7 +2,7 @@
 #include "mlx_gguf_expert_cache.h"
 #include "mlx_gguf_prefill.h"
 #include "mlx_moe_ops.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "mlx_tensor.h"
 #include "mfq_container.h"
 #include "gguf.h"

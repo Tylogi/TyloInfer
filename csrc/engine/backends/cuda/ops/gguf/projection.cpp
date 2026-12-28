@@ -25,13 +25,13 @@
 #include "../../kernels/projection/gguf/quad/small_m.h"
 #include "../../kernels/projection/gguf/quad/decode.h"
 #include "dense_schedule.h"
-#include "engine/weights/encoding/gguf/decode.h"
-#include "engine/weights/encoding/gguf_quant.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/tensor/encoding/ggml/decode.h"
+#include "engine/tensor/encoding/ggml/quant.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/backends/cuda/executor/routed_prefill.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/moe/routed_groups.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/routed_groups.h"
 
 #include <stdexcept>
 #include <algorithm>

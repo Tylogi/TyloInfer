@@ -2,7 +2,7 @@
 
 #include "gguf_storage_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
-#include "engine/weights/prepare/gguf_weight.h"
+#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/kernels/projection/gguf/input.h"
 #include <iostream>

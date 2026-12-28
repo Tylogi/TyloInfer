@@ -10,8 +10,8 @@
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_storage.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
 #include "engine/backends/cuda/kernels/elementwise/activation_raw.h"
 #include <algorithm>
 #include <climits>

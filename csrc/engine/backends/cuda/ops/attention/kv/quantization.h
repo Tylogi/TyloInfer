@@ -6,6 +6,11 @@
 #include <string>
 
 namespace tyloi::cuda {
+struct KvQuantizationTables {
+    DenseTensor centers, signs;
+};
+KvQuantizationTables kv_quantization_tables(int width, int bits, bool value, const Device& device);
+
 tyloi::state::KvQuantization cuda_kv_quantization();
 int cuda_kv_packed_width(int dimension, int bits);
 std::string cuda_kv_quantization_tag();

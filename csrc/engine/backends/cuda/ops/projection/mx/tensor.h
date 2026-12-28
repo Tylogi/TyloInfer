@@ -2,7 +2,7 @@
 
 #include "engine/backends/cuda/native/profile.h"
 #include "backend.h"
-#include "engine/weights/prepare/mx.h"
+#include "engine/tensor/encoding/mx/tensor.h"
 
 #include <cstdint>
 #include <vector>

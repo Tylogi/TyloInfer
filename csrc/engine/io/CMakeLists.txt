@@ -1,13 +1,13 @@
 add_library(mfq-io STATIC
-    file_range_reader.cpp
-    async_range_reader.cpp
-    file_range_reader.h
-    async_range_reader.h
+    reader.cpp
+    reader.h
     temporary_file.cpp
     temporary_file.h
-    read_span.h
+    mirrored.cpp
+    mirrored.h
     path.cpp
     path.h
+    read_window.h
 )
 target_include_directories(mfq-io PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../..

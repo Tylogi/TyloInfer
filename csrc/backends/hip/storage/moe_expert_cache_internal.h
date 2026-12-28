@@ -6,7 +6,7 @@
 #include "../../hip/storage/moe_cache_types_internal.h"
 #include "../../hip/include/mfq_hip_context.h"
 #include "runtime/moe_residency.h"
-#include "tyloinfer/host_parallel.h"
+#include "engine/memory/parallel.h"
 #include "tyloinfer/moe_cpu_cost_model.h"
 #include "tyloinfer/moe_cpu_calibration.h"
 #include <array>

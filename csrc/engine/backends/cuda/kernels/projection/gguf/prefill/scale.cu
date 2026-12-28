@@ -1,5 +1,5 @@
 #include "engine/backends/cuda/kernels/ggml/common.cuh"
-#include "engine/weights/encoding/gguf_quant.h"
+#include "engine/tensor/encoding/ggml/quant.h"
 #include "../decode.cuh"
 #include <algorithm>
 #include <stdexcept>

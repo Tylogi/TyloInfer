@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/rows/stage.h"
+#include "engine/weights/tables/rows.h"
 
 namespace tyloi::weights {
 class GgufRows;

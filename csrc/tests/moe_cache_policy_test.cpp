@@ -1,9 +1,11 @@
-#include "engine/weights/moe/residency/cache_policy.h"
-#include "engine/weights/moe/residency/retention.h"
-#include "engine/weights/moe/residency/prefill_routes.h"
-#include "engine/weights/cache/routed_sources.h"
-#include "engine/weights/cache/routed_placement.h"
-#include "engine/weights/cache/routed_eviction.h"
+#include "engine/weights/moe/lru.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/weights/moe/cost.h"
+#include "engine/weights/moe/metrics.h"
+#include "engine/weights/moe/policy.h"
+#include "engine/backends/cuda/executor/residency/host/sources.h"
+#include "engine/weights/layout/prefetch.h"
+#include "engine/backends/cuda/executor/residency/eviction.h"
 
 #include <array>
 #include <atomic>
@@ -30,7 +32,7 @@ void require(bool condition, const char* message) {
 }
 
 void test_pinned_batch_return_hint() {
-    using Pool = tyloi::PageableStoragePool;
+    using Pool = tyloi::PageablePool;
     struct Storage {
         std::shared_ptr<void> owner;
     };

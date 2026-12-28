@@ -1,10 +1,10 @@
 #pragma once
 
-#include "engine/weights/tq/routed.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 #include "backend.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/tensor_parallel.h"
+#include "engine/weights/layout/placement.h"
 
 #include <cstdint>
 #include <functional>

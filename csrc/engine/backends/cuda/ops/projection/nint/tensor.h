@@ -1,8 +1,8 @@
 #pragma once
 
 #include "backend.h"
-#include "engine/weights/encoding/quant/nint_rows.h"
-#include "engine/weights/prepare/nint.h"
+#include "engine/tensor/encoding/readers/nint_rows.h"
+#include "engine/tensor/encoding/quant/nint_tensor.h"
 
 #include <cstdint>
 #include <string>

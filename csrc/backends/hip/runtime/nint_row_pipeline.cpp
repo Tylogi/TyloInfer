@@ -2,8 +2,9 @@
 #include "backends/cpu/storage/nint_row_cache.h"
 #include "source/mapped_prefetch_scope.h"
 #include "mfq_hip_quant_ops.h"
-#include "backends/cpu/native/host_parallel.h"
+#include "engine/memory/parallel.h"
 #include "mfq_hip_context.h"
+#include "engine/weights/tables/rows.h"
 #include <atomic>
 #include <future>
 #include <map>
@@ -24,7 +25,7 @@ struct GatherStats {
     uint64_t queue_ns = 0, gather_ns = 0, read_ns = 0, source_bytes = 0, misses = 0;
 };
 struct Gathered : GatherStats {
-    mfq::NintRowBatch batch;
+    tyloi::NintRowBatch batch;
     std::vector<int64_t> inverse;
     uint64_t serial = 0;
 };
@@ -129,7 +130,7 @@ void NintRowStage::decode() {
     nint_selected_rows_into_cuda(s.packed, s.descriptors, s.inverse, s.flat);
 }
 struct NintRowPipeline::Impl {
-    std::vector<std::shared_ptr<mfq::NintRows>> tables;
+    std::vector<std::shared_ptr<tyloi::NintRows>> tables;
     std::shared_ptr<mfq::NintRowCache> cache = row_cache();
     uint64_t source_id = 0;
     int64_t rows = 0;
@@ -147,7 +148,7 @@ struct NintRowPipeline::Impl {
     std::condition_variable work_ready;
     std::packaged_task<Gathered()> work;
     std::thread worker;
-    explicit Impl(std::vector<std::shared_ptr<mfq::NintRows>> data, std::shared_ptr<mfq::NintRowCache> rows_cache)
+    explicit Impl(std::vector<std::shared_ptr<tyloi::NintRows>> data, std::shared_ptr<mfq::NintRowCache> rows_cache)
         : tables(std::move(data)) {
         if (rows_cache)
             cache = std::move(rows_cache);
@@ -227,7 +228,7 @@ struct NintRowPipeline::Impl {
         const auto started = profile ? RowClock::now() : RowClock::time_point{};
         if (profile)
             out.queue_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(started - issued).count();
-        std::map<int64_t, std::shared_ptr<const mfq::NintRowBatch>> selected;
+        std::map<int64_t, std::shared_ptr<const tyloi::NintRowBatch>> selected;
         std::vector<std::vector<int64_t>> misses(tables.size());
         for (const auto id : ids) {
             if (id < 0 || id / rows >= static_cast<int64_t>(tables.size()))
@@ -239,7 +240,7 @@ struct NintRowPipeline::Impl {
             if (!selected.at(id))
                 misses[id / rows].push_back(id % rows);
         }
-        std::vector<mfq::NintRowBatch> fetched(tables.size());
+        std::vector<tyloi::NintRowBatch> fetched(tables.size());
         const auto read_started = profile ? RowClock::now() : RowClock::time_point{};
         std::size_t missing_rows = 0;
         for (const auto& shard : misses)
@@ -247,7 +248,7 @@ struct NintRowPipeline::Impl {
         const int threads = serial_small && missing_rows <= 32 ? 1 : mfq_get_num_threads();
         const auto fetch = [&](std::size_t shard) {
             mfq::MappedPrefetchScope prefetch(misses[shard].size() > 128, true);
-            tables[shard]->append_rows(misses[shard].data(), misses[shard].size(), fetched[shard], 1);
+            tyloi::weights::append_nint_rows(*tables[shard], misses[shard].data(), misses[shard].size(), fetched[shard], 1);
         };
         if (active_read_pool) {
             // Decode normally misses only a few of the 128 tables. Give each
@@ -281,7 +282,7 @@ struct NintRowPipeline::Impl {
         }
         for (std::size_t shard = 0; shard < tables.size(); ++shard)
             for (std::size_t i = 0; i < misses[shard].size(); ++i) {
-                auto value = std::make_shared<mfq::NintRowBatch>();
+                auto value = std::make_shared<tyloi::NintRowBatch>();
                 fetched[shard].copy_row(i, *value);
                 const auto id = int64_t(shard) * rows + misses[shard][i];
                 selected.at(id) = value;
@@ -299,7 +300,7 @@ struct NintRowPipeline::Impl {
         return out;
     }
 };
-NintRowPipeline::NintRowPipeline(std::vector<std::shared_ptr<mfq::NintRows>> data,
+NintRowPipeline::NintRowPipeline(std::vector<std::shared_ptr<tyloi::NintRows>> data,
                                  std::shared_ptr<mfq::NintRowCache> cache)
     : impl_(std::make_unique<Impl>(std::move(data), std::move(cache))) {}
 NintRowPipeline::~NintRowPipeline() = default;

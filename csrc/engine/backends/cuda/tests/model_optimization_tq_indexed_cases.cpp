@@ -8,7 +8,7 @@
 #include "capture_fixture.h"
 #include "engine/backends/cuda/kernels/recurrent/gdn/raw.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
-#include "engine/weights/tq/image.h"
+#include "engine/backends/cuda/executor/residency/tq/device.h"
 #include "tests/packed_tq_fixture.h"
 
 #include <cmath>

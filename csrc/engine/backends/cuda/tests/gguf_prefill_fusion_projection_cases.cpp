@@ -10,10 +10,10 @@
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/models/qwen35/batch.h"
 #include "engine/generation/sequence.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_storage.h"
-#include "engine/weights/fields.h"
+#include "engine/residency.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
+#include "engine/weights/loader.h"
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -128,7 +128,7 @@ void test_dense_projection_borrow() {
 
     auto projections = std::make_shared<weights::DenseProjections>();
     projections->down = std::move(weight);
-    weights::Cache cache;
+    Residency cache;
     cache.register_dense(projections);
     const auto input = cuda::full({1, columns}, .25f, gpu.dtype(kFloat16));
     const auto forward = [&] { return ops::linear(input, projections->down).dense().to(kCPU, kFloat32); };

@@ -20,9 +20,7 @@ struct LayerEvent;
 namespace engine {
 class Budget;
 }
-namespace weights {
-class Cache;
-}
+class Residency;
 
 class Executor {
   public:
@@ -119,6 +117,7 @@ class Executor {
     // Budget is borrowed; unbind before destroying it.
     virtual void bind_budget(engine::Budget*) {}
     virtual engine::Metrics metrics() const { return {}; }
+    virtual Residency& residency() = 0;
     // Stop concurrent submissions and call within this executor's scope.
     // Wait for executor work and any backend-owned offload.
     virtual void drain() = 0;
@@ -130,7 +129,7 @@ class Executor {
     // Drain and release request state before returning this storage to its lender.
     virtual void release_transient_storage() {}
     // The lender stays quiescent and alive until finish returns its storage.
-    virtual std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t, std::size_t contiguous_bytes = 0) {
+    virtual std::unique_ptr<MemoryLoan> lend(Device, std::size_t, std::size_t = 0) {
         return {};
     }
 };

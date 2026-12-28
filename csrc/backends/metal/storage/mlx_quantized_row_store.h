@@ -2,7 +2,7 @@
 
 #include "mfq_container.h"
 #include "mlx_nint_rows.h"
-#include "mlx_tq_rows.h"
+#include "engine/backends/metal/ops/tq_rows.h"
 
 #include <cstddef>
 #include <cstdint>

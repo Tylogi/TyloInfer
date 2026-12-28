@@ -1,8 +1,7 @@
 #include "backend.h"
 #include "engine/backends/cuda/kernels/embedding/raw.h"
 #include "engine/backends/cuda/ops/row_stage.h"
-#include "engine/weights/encoding/rows.h"
-#include "engine/weights/rows/packet.h"
+#include "engine/weights/tables/rows.h"
 #include "engine/backends/cuda/native/memory.h"
 #include <stdexcept>
 #include <cstdint>

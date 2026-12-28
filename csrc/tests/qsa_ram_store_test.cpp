@@ -2,7 +2,7 @@
 #include "engine/state/kv/qsa/ram_store.h"
 #include "engine/state/kv/qsa_sequence.h"
 #include "engine/state/disk_budget.h"
-#include "engine/weights/encoding/readers/window.h"
+#include "engine/io/read_window.h"
 #if defined(TYLOINFER_TEST_PREFIX_BORROW)
 #include "engine/state/session/prefix_cache.h"
 #endif

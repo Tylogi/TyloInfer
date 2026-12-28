@@ -2,8 +2,8 @@
 #include "engine/tensor/encoding/qsa/image.h"
 #include "engine/state/kv/qsa_blocks.h"
 #include "engine/state/kv/qsa/ram_policy.h"
-#include "engine/io/read_span.h"
-#include "engine/io/file_range_reader.h"
+#include "engine/tensor/encoding/readers/span.h"
+#include "engine/io/reader.h"
 #include <functional>
 #include <memory>
 #include <vector>

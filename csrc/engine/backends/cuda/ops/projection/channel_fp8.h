@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/encoding/fp8/tensor.h"
+#include "engine/tensor/encoding/fp8/tensor.h"
 
 struct CudaProfiler;
 

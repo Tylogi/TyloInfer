@@ -1,6 +1,6 @@
 #include "qsa_ram_runtime_cases.h"
 #include "tensor_comparison.h"
-#include "engine/backends/cpu/ops/attention/qsa_indexer.h"
+#include "engine/ops/host_attention.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"

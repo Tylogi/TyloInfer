@@ -1,7 +1,7 @@
 #pragma once
 #include "mlx_gguf_expert_cache.h"
 #include "mlx_expert_segment_cache.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include "engine/weights/source/source.h"
 #include <algorithm>
 #include <array>

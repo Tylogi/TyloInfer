@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/moe/prepare/pool.h"
+#include "engine/backends/cuda/executor/residency/prepare/pool.h"
 #include "engine/backends/cuda/ops/ffn/activation.h"
 #include "engine/backends/cuda/ops/ffn/experts/routes.h"
 

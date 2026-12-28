@@ -3,7 +3,7 @@
 #include "engine/backends/metal/ops/attention/kv.h"
 #include "mlx_linear_attention.h"
 #include "mlx_qwen35_causal_lm.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 #include "mlx_transformer.h"
 #include "qwen35_model.h"
 

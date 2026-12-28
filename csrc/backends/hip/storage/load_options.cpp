@@ -5,7 +5,7 @@
 #include "engine/weights/profile.h"
 #include "backend.h"
 #include "quant_linear.h"
-#include "tensor_parallel.h"
+#include "engine/weights/layout/placement.h"
 
 #include <hip/hip_runtime_api.h>
 #include <algorithm>

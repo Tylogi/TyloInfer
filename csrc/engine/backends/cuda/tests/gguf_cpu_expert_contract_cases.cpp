@@ -4,9 +4,9 @@
 #include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/ops/ffn/experts/gguf_cpu.h"
 #include "engine/ops/ffn.h"
-#include "engine/weights/encoding/gguf/decode.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/residency/startup_profile.h"
+#include "engine/tensor/encoding/ggml/decode.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/weights/moe/profile.h"
 
 #include <algorithm>
 #include <array>

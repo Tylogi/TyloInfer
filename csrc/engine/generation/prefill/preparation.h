@@ -7,9 +7,9 @@
 
 namespace tyloi {
 class Executor;
+class Residency;
 }
 namespace tyloi::weights {
-class Cache;
 class Loan;
 } // namespace tyloi::weights
 
@@ -21,7 +21,7 @@ class InferenceOutput;
 class Preparation {
   public:
     /** Take the job while borrowing the execution and weight owners through destruction. */
-    Preparation(StepSequence<models::Prepared> job, Executor& executor, weights::Cache& weights);
+    Preparation(StepSequence<models::Prepared> job, Executor& executor, Residency& weights);
     /** Drain pending work before retiring the job and any workspace loan. */
     ~Preparation();
     Preparation(const Preparation&) = delete;
@@ -35,7 +35,7 @@ class Preparation {
   private:
     void close() noexcept;
     Executor& executor_;
-    weights::Cache& weights_;
+    Residency& weights_;
     std::unique_ptr<weights::Loan> loan_;
     StepSequence<models::Prepared> job_;
     bool closed_ = false;

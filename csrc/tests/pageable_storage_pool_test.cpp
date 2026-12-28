@@ -1,4 +1,4 @@
-#include "engine/memory/pageable_storage_pool.h"
+#include "engine/memory/pool.h"
 
 #include <array>
 #include <atomic>
@@ -15,7 +15,7 @@
 #include <utility>
 
 namespace {
-using Pool = tyloi::PageableStoragePool;
+using Pool = tyloi::PageablePool;
 using namespace std::chrono_literals;
 void check(bool condition, const char* message) {
     if (!condition)

@@ -2,9 +2,9 @@
 #include "decision.h"
 
 #include "engine/io/path.h"
-#include "engine/weights/source/gguf.h"
-#include "engine/weights/source/json.h"
-#include "engine/weights/source/read.h"
+#include "engine/weights/source/formats.h"
+#include "engine/weights/source/meta.h"
+#include "engine/weights/source/source.h"
 #include "hf_source.h"
 #include "gguf_source.h"
 #include "mfq_source.h"

@@ -1,14 +1,14 @@
 #include "engine/generation/prefill/prefill.h"
 
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/executor.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/models/causal_model.h"
 #include "engine/requests/output.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/workspace.h"
-#include "engine/weights/moe/residency/retention.h"
+#include "engine/residency.h"
+#include "engine/weights/layout/prefetch.h"
+#include "engine/weights/moe/cost.h"
 
 #include <algorithm>
 #include <array>
@@ -44,7 +44,7 @@ void slice_prepared_prefill(models::Input& input, const models::Prepared& prepar
     }
 }
 
-void exit_unmanaged_graph(models::State& state, weights::Cache& weights, Budget& budget) {
+void exit_unmanaged_graph(models::State& state, Residency& weights, Budget& budget) {
     const auto growth = state.graph_exit_growth();
     if (growth.empty())
         return;
@@ -74,11 +74,11 @@ std::int64_t prefill_span(const models::CausalModel& model, const models::State&
 }
 
 models::Prefill prefill(const models::CausalModel& model, models::State& state, Executor& executor,
-                        weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
+                        Residency& weights, Budget& budget, const models::ForwardOptions& options,
                         models::Input input, std::int64_t compute, InferenceOutput& output,
                         PrefillExecution execution) {
     const auto device = input.ids.device();
-    const weights::Cache::PinnedRecovery required_pinned(weights, device);
+    const Residency::PinnedRecovery required_pinned(weights, device);
     const auto tokens = input.ids.size(1);
     const bool transformed = bool(input.embeddings) || bool(input.positions) || bool(input.lengths) ||
                              bool(input.cache_positions) || bool(input.image_mask) || bool(input.trace) ||
@@ -90,12 +90,12 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                                 !input.discard_history && model.info().decode_graph;
     if (decode_handoff)
         prepare_decode_residency(budget, device, state, options, &input);
-    weights::Cache::Routes routes;
+    Residency::Routes routes;
     Capture capture(executor, weights, budget, device);
     std::unique_ptr<weights::Loan> loan;
     auto work = executor.work();
     tyloi::StepSequence<models::Prefill> job;
-    std::optional<weights::Cache::Priority> priority;
+    std::optional<Residency::Priority> priority;
     models::Prefill result;
     bool observed = false;
     bool computed = false;
@@ -228,7 +228,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                     throw std::runtime_error("prefill job ended without a result");
                 capture.finish();
                 work->finish();
-                std::optional<weights::Cache::PrefillReservation> reservation;
+                std::optional<Residency::PrefillReservation> reservation;
                 if (tokens > 8 && model.info().prefill_row_bytes) {
                     auto demand = state.prefill_workspace_bytes(tokens);
                     for (const auto& [placement, bytes] : state.growth(input, options))

@@ -4,7 +4,7 @@
 #include "engine/models/qwen4_exp/snapshot.h"
 #include "engine/models/qwen4_exp/predictor.h"
 #include "engine/models/session/state.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/weights/layout/prefetch.h"
 
 #include <algorithm>
 #include <iterator>

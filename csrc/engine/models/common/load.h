@@ -3,7 +3,7 @@
 #include "engine/models/source/model_config.h"
 #include "engine/models/common/ffn.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/weights/layout/prefetch.h"
 
 #include <memory>
 #include <string>

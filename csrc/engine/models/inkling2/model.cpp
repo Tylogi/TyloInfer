@@ -33,7 +33,6 @@
 #include "engine/state/kv/view.h"
 #include "engine/weights/loader.h"
 #if TYLOINFER_HAS_CUDA
-#include "engine/weights/moe/prepare/projection.h"
 #endif
 
 #include <algorithm>

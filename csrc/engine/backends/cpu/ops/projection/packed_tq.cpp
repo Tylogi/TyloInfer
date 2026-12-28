@@ -1,5 +1,5 @@
-#include "packed_tq.h"
-#include "engine/backends/cpu/native/features.h"
+#include "packed_rows.h"
+#include "engine/memory/parallel.h"
 #include "ggml.h"
 
 #include <algorithm>
@@ -127,13 +127,13 @@ void scalar_rows(const PackedTqView& w, const float* input, std::int64_t batch, 
 }
 } // namespace
 
-void detail::packed_tq_scalar_rows(const PackedTqView& w, const float* input, std::int64_t batch,
+void packed_tq_scalar_rows(const PackedTqView& w, const float* input, std::int64_t batch,
                                    std::int64_t input_stride, float* output, std::int64_t output_stride,
                                    std::int64_t begin, std::int64_t end) {
     scalar_rows<false>(w, input, batch, input_stride, output, output_stride, begin, end);
 }
 
-void detail::packed_tq_factored_scalar_rows(const PackedTqView& w, const float* input, std::int64_t batch,
+void packed_tq_factored_scalar_rows(const PackedTqView& w, const float* input, std::int64_t batch,
                                             std::int64_t input_stride, float* output, std::int64_t output_stride,
                                             std::int64_t begin, std::int64_t end) {
     scalar_rows<true>(w, input, batch, input_stride, output, output_stride, begin, end);

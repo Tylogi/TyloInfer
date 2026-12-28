@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/ops/ops.h"
-#include "engine/weights/bias.h"
+#include "engine/weights/loader.h"
 
 #include <cmath>
 #include <cstdint>

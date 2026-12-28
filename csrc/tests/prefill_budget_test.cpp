@@ -1,9 +1,9 @@
 #include "engine/generation/sequence.h"
 #include "engine/generation/prefill/budget.h"
 #if TYLOINFER_HAS_CUDA
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #endif
-#include "engine/weights/cache/routed_prefill_admission.h"
+#include "engine/backends/cuda/executor/residency/prefill_admission.h"
 
 #include <array>
 #include <cassert>
@@ -44,7 +44,7 @@ int main() {
     check_startup_prefill_admission();
 #if TYLOINFER_HAS_CUDA
     // A dense-only cache needs compute space, without the expert staging reserve.
-    const tyloi::weights::Cache dense;
+    const tyloi::Residency dense;
     const auto dense_budget = dense.prefill_budget(false);
     assert(dense_budget.reserve_bytes == 0 && dense_budget.transfer_bytes == 0);
 #endif

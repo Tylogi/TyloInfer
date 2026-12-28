@@ -12,14 +12,14 @@
 #include "engine/models/session/snapshot.h"
 #include "engine/models/source/gguf.h"
 #include "engine/models/source/gguf_source.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #include "engine/weights/loader.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 namespace tyloi::models::inkling2 {
 namespace {
@@ -431,7 +431,7 @@ std::unique_ptr<Mtp> load_dspark(const CausalModel& target, const Config& config
         target, geometry(source, config, head_rows), device,
         prefix_cache_compatibility_key(source, config.metadata.max_position_embeddings, device, "dspark-kv"));
     const auto& g = draft->g;
-    const auto loader = owner.cache().loader(source, owner.options, owner.placement);
+    const auto loader = tyloi::weights::Loader(source, owner.residency, owner.options, owner.placement);
     const auto canonical = [&](const std::string& name) { return gguf_name(name, source.architecture()); };
     const auto norm = [&](const std::string& name, std::int64_t size) {
         auto tensor = loader.tensor(canonical(name)).dense();
