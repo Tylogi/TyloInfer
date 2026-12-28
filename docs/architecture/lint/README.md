@@ -45,7 +45,7 @@ lint/
 
 ### 4.1 分层与运行环境隔离规则（`lint/ts/layers.ts`）
 
-基于 TypeScript 符号解析与相对路径双兜底，检查全部 `import` / `export ... from` / `import()` / `require()`：
+分层规则通过 TypeScript 符号和相对路径解析 `import`、`export ... from`、`import()` 与 `require()` 的目标。动态加载必须使用可静态核对依赖白名单的字符串字面量或无插值模板。
 
 1. **产品分层矩阵**（与 [app/README.md](../app/README.md#22-精确目录依赖矩阵) 一致）：
    - `app/contracts/` 禁止导入任何其他业务/工程目录及 React / DOM / `node:*`。
@@ -54,17 +54,23 @@ lint/
    - `app/server/` 禁止导入 `app/ui/`、`app/plugins/`、`app/web/`、`app/desktop/`、`packaging/`。
    - `app/desktop/` 禁止导入 `app/ui/`、`app/plugins/`、`app/web/`、`packaging/`。
    - `app/web/` 仅允许导入 `app/contracts/` 与 `app/ui/`，禁止导入 `app/inference/`、`app/server/`、`app/plugins/`、`app/desktop/`、`packaging/`。
-   - `app/plugins/host/` 仅允许导入 `app/contracts/` 与 `app/inference/`；`app/plugins/client/` 仅允许导入 `app/contracts/` 与 `app/ui/`；两者严禁互导。
+   - `app/plugins/host/` 仅允许导入 `app/contracts/` 与 `app/inference/`；`app/plugins/client/` 仅允许导入 `app/contracts/` 与 `app/ui/`；两者严禁互导。DSH 客户端禁止直接导入 `react-dom` 及其子路径和 `@radix-ui/*`，包括类型导入。
    - `packaging/` 与 `scripts/` 禁止反向被 `app/*` 导入。
 2. **前后端运行环境隔离**：
    - 浏览器侧代码（`app/ui/`、`app/web/`、`app/plugins/client/`）禁止直接或传递导入 `node:*` 内置模块、Node 专属第三方包（如 `fastify`、`onnxruntime-node`）及 Node 专属目录（`app/inference/`、`app/server/`、`app/plugins/host/`）。
    - `app/contracts/` 同时禁止导入 `node:*`、`react`、`react-dom`、`electron` 及浏览器 DOM 全局对象。
+3. **测试归属与依赖方向**：
+   - 测试和夹具放在 `tests/`、`__tests__/`、`fixtures/`、`__fixtures__/`、`__mocks__/`、`app/web/e2e/` 下，或就近使用 `*.test.*`、`*.spec.*`、`*.fixture.*`、`*.fixtures.*` 命名。
+   - 生产代码禁止导入测试用例和夹具。测试沿用所属业务层的依赖与运行环境约束，测试代码和夹具仅供本层测试导入。模块别名、类型导入和测试替身的模块路径遵守相同约束。
+   - 浏览器单测使用 Vitest 和 Testing Library，纯契约单测使用 Vitest，Web E2E 使用 Playwright。浏览器层测试禁止导入 Node 内置模块。DSH 产物测试归属 `app/plugins/host/tests/`，客户端 DOM 测试归属 `app/plugins/client/tests/`。
+4. **Studio 内部分层**：`api/`、`stores/`、`platform/` 禁止导入 `app/` 或 `features/`。只有 `platform/studio.ts` 与 `platform/studio.test.ts` 可以直接访问 `window.tyloinferStudio`。
 
 ### 4.2 协同质量门禁
 根目录 `eslint.config.mjs`、`.prettierrc.json`、`tsconfig.json` 与 `lint/ts/` 共同组成 `make check ts`：
 - 格式化校验（Prettier）
 - 严格类型检查（`tsc --noEmit`，禁止 `any`、不安全成员访问/调用/返回、悬空 Promise，强制 `consistent-type-imports`）
 - React Hooks / DOM 安全 / 可访问性检查与 `architecture/layers` 分层校验
+- 源码与测试均启用 `@typescript-eslint/unbound-method`，禁止 ESLint 行内覆盖及 `@ts-ignore`、`@ts-expect-error`、`@ts-nocheck` 压制指令
 
 ---
 

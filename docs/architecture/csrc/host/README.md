@@ -16,7 +16,7 @@ build/metal/tyloi-host --model /path/to/model --inspect-model-json
 node app/server/main.ts --runtime "$PWD/build/metal/tyloi-host" --models /path/to/models
 ```
 
-The desktop application locates the Host automatically. Only [NativeHost](../../../../app/shared/inference/native-host.ts) uses the internal
+The desktop application locates the Host automatically. Only [NativeHost](../../../../app/inference/native-host.ts) uses the internal
 `--serve` mode. Running one-shot commands standalone does not connect to an already open Studio or Agent.
 
 When a user opens Studio, they should see machine configuration, available memory, and model information even with no model loaded.
@@ -78,7 +78,7 @@ execution group can run in the same process.
    then shuts down the Engine. After confirming the child process has exited, it releases the reservation and invalidates the old
    instance. The Host continues to accept inspection and load requests.
 
-[Models](../../../../app/shared/inference/models/models.ts) owns policy and estimation. The budget for a managed instance is
+[Models](../../../../app/inference/models/models.ts) owns policy and estimation. The budget for a managed instance is
 verified collectively by the [Host](../../../../csrc/host/host.cpp) before starting the Engine, and TypeScript reads the `reservations`
 snapshot pushed by the Host. When a load plan exists, the Host also verifies the estimate per device and subtracts the memory
 needed by other instances that are loading. For multiple cards, the estimate is divided evenly across the selected cards.
@@ -96,7 +96,7 @@ so that late progress, cancellation, or exit notices from the old process cannot
 The existing UTF-8 NDJSON is kept, one JSON object per line. Readers accumulate bytes until a newline before parsing;
 a single read may contain only half a line or multiple lines. Each channel has a single write queue, and the next frame is
 written only after one frame is fully written. Logs go to stderr only. TypeScript continues to use the
-[Engine request dispatch table](../../../../app/shared/inference/engine.ts).
+[Engine request dispatch table](../../../../app/inference/engine.ts).
 
 | Field | Convention |
 | --- | --- |
@@ -155,7 +155,7 @@ arbitrary environment variables, or unauthorized local file paths.
 - **Limit backlog**. Limit queued bytes and event count per request and per connection at the same time. When the limit is
   reached, pause output production for that request;
   if it cannot continue, terminate only that request and report `runtime_backpressure`. Tokens must not be silently dropped or buffered without limit.
-  Large media continues to use [controlled binary temporary files](../../../../csrc/components/protocol/multimodal.cpp), cleaned up by the creator after the consumer finishes or exits.
+  Large media continues to use [controlled binary temporary files](../../../../csrc/transport/protocol/multimodal.cpp), cleaned up by the creator after the consumer finishes or exits.
 - **Cancellation does not block reads**. [Managed mode](../../../../csrc/transport/src/stdio.cpp) registers the cancellation intent first,
   lets the submitting task check before and after enqueueing, and asynchronously notifies the scheduler if already enqueued. The control
   read thread does not wait for the GPU, thread exit, or child process startup.

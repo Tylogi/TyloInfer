@@ -14,7 +14,7 @@ app/
   ui/                # [浏览器：React + CSS] 专供 web/ 与 plugins/client/ 复用的共享原语与业务视图库
   inference/         # [Node.js] 专供 server/ 与 plugins/host/ 复用的本地/远端推理核心服务层
   server/            # [Node.js] Studio 与独立 API 服务端（HTTP/WS/OpenAI/Anthropic/Auth + 持久化 sessions/）
-  plugins/           # [双环境：host/ Node + client/ 浏览器] DSH / DS Bot 插件
+  plugins/           # [双环境：host/ Node + client/ 浏览器] DSH 插件
   web/               # [浏览器] Studio 单页前端应用（api/、features/、stores/、platform/、styles/）
   desktop/           # [Electron 主进程 & Preload] Studio 与 Agent 桌面运行时宿主（studio/、agent/、common/）
 ```
@@ -57,7 +57,7 @@ app/
 | `app/inference/` | `app/contracts/`、`node:*`、服务端/SQLite/ONNX/媒体依赖 | `app/ui/`、`app/server/`、`app/plugins/`、`app/web/`、`app/desktop/`、`packaging/`、`scripts/`、React、DOM |
 | `app/server/` | `app/contracts/`、`app/inference/`、`node:*`、Fastify/WS 依赖 | `app/ui/`、`app/plugins/`、`app/web/`、`app/desktop/`、`packaging/`、React、DOM |
 | `app/plugins/host/` | `app/contracts/`、`app/inference/`、`node:*`、DSH Host SDK | `app/ui/`、`app/server/`、`app/plugins/client/`、`app/web/`、`app/desktop/`、`packaging/`、React、DOM |
-| `app/plugins/client/` | `app/contracts/`、`app/ui/`、React、DSH Client SDK | `app/inference/`、`app/server/`、`app/plugins/host/`、`app/web/`、`app/desktop/`、`packaging/`、`node:*` |
+| `app/plugins/client/` | `app/contracts/`、`app/ui/`、React、DSH Client SDK | `react-dom`、`@radix-ui/*`、`app/inference/`、`app/server/`、`app/plugins/host/`、`app/web/`、`app/desktop/`、`packaging/`、`node:*` |
 | `app/web/` | `app/contracts/`、`app/ui/`、React、浏览器端依赖 | `app/inference/`、`app/server/`（运行时值与类型均改由 `app/contracts/` 提供）、`app/plugins/`、`app/desktop/`、`packaging/`、`node:*` |
 | `app/desktop/` | `app/contracts/`、`app/inference/data-dir`（仅路径约定）、`electron`、`node:*` | `app/ui/`、`app/plugins/`、`app/web/`、`packaging/`、React、DOM |
 
@@ -81,7 +81,7 @@ app/
 | [ui/README.md](ui/README.md) | 浏览器共享 UI 库：设计系统样式、基础原语、传输无关业务面板与注入接口契约 | 已定稿 |
 | `inference/README.md` | Node 共享推理核心：`InferenceService`、资产与运行实例分离、预算规划、下载、媒体、语音与 NativeHost | 待编写 |
 | [server/README.md](server/README.md) | TypeScript API 服务、鉴权、输入配额与持久化会话事务 | 已归位（待按新规范重修） |
-| [plugins/README.md](plugins/README.md) | DSH / DS Bot 插件 `host/` 与 `client/` 边界、强类型 `/tyloinfer` RPC、不确定写复核与宿主隔离 | 已定稿 |
+| [plugins/README.md](plugins/README.md) | DSH 插件 `host/` 与 `client/` 边界、强类型 `/tyloinfer` RPC、不确定写复核与宿主隔离 | 已定稿 |
 | [web/README.md](web/README.md) | Studio 前端架构：`app/`、`api/`、`features/`、`stores/`、`platform/`、`styles/` 与 `tests/`/`e2e/` 边界 | 已定稿 |
 | `desktop/README.md` | Studio 与 Agent Electron 主进程、preload 桥、子进程监控与自动更新 | 待编写 |
 

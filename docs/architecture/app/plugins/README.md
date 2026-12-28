@@ -1,6 +1,6 @@
-# DSH / DS Bot 插件架构（`app/plugins/`）
+# DSH 插件架构（`app/plugins/`）
 
-本文档定义 `app/plugins/` 的职责边界、双环境目录布局、依赖黑白名单、LLM 适配与强类型 `/tyloinfer` RPC 契约、不确定写复核状态机及机器可校验门禁。`app/plugins/` 将本地与远端推理能力作为插件集成进官方 DSH（及 DS Bot）宿主：宿主负责对话历史、设置持久化、权限主体与凭证管理，插件负责原生推理托管与嵌入式管理界面。
+本文档定义 `app/plugins/` 的职责边界、双环境目录布局、依赖黑白名单、LLM 适配与强类型 `/tyloinfer` RPC 契约、不确定写复核状态机及机器可校验门禁。`app/plugins/` 将本地与远端推理能力作为插件集成进官方 DSH 宿主：宿主负责对话历史、设置持久化、权限主体与凭证管理，插件负责原生推理托管与嵌入式管理界面。
 
 ---
 
@@ -11,8 +11,8 @@
 | 子域 | 运行环境 | 明确拥有 | 明确不拥有 |
 | --- | --- | --- | --- |
 | `app/plugins/host/` | Node.js（DSH Host） | DSH LLM 适配器（`EngineAdapter`，provider `tyloinfer-engine`）、重复工具调用循环检测与单轮提示、强类型 `/tyloinfer` RPC 鉴权/校验/超时与限额拦截、`core/read` 与 `studio/read` 读聚合、有界维护操作历史（`Operations`）、`GET /tyloinfer/status` 状态接口、可选 `connectionFile` 交接、DSH 生命周期挂接与释放、`host/tests/` 单测 | 对话数据库、用户设置持久化与凭证存储（由 DSH 拥有）、底层模型/下载/原生宿主实现（归 `app/inference/`）、独立 HTTP API 路由实现（`HttpListener` 仅在打包入口注入）、任何 React/DOM 代码 |
-| `app/plugins/client/` | 浏览器（DSH Web Client） | DSH / DS Bot 插槽注册（侧边栏入口、主插槽推理面板、模型提供方配置卡、主题切换与产品壳品牌覆盖）、7 个推理管理页面容器、将 `/tyloinfer` RPC 适配为 [`app/contracts/services.ts`](../../../../app/contracts/services.ts) 服务接口并驱动 [`app/ui/`](../ui/README.md) 共享视图、不确定写（`tyloinfer/outcome-unknown`）复核状态机与单写锁、宿主样式作用域与主题桥接、`client/tests/` 单测 | 独立 HTTP 推理服务、独立 React 运行时副本或 React 根节点、重复基础 UI 原语（归 `app/ui/primitives/`）、重复共享业务展示面板（归 `app/ui/features/`）、任何 Node 模块或 `app/plugins/host/` 代码 |
-| `app/plugins/` 根级 | Node.js（构建期） | DSH / DS Bot 双目标插件包构建（`build.ts`）、共享 CSS PostCSS 作用域重编译、DSH 隐私与 Cordis 补丁（`dsh-privacy.ts`、`*.patch.yml`）、运行时依赖白名单扫描与单一懒加载前端工厂生成 | 产品运行时业务逻辑、桌面端安装器打包（归 `packaging/`） |
+| `app/plugins/client/` | 浏览器（DSH Web Client） | DSH 插槽注册（侧边栏入口、主插槽推理面板、模型提供方配置卡、主题切换与产品壳品牌覆盖）、7 个推理管理页面容器、将 `/tyloinfer` RPC 适配为 [`app/contracts/services.ts`](../../../../app/contracts/services.ts) 服务接口并驱动 [`app/ui/`](../ui/README.md) 共享视图、不确定写（`tyloinfer/outcome-unknown`）复核状态机与单写锁、宿主样式作用域与主题桥接、`client/tests/` 单测 | 独立 HTTP 推理服务、独立 React 运行时副本或 React 根节点、重复基础 UI 原语（归 `app/ui/primitives/`）、重复共享业务展示面板（归 `app/ui/features/`）、任何 Node 模块或 `app/plugins/host/` 代码 |
+| `app/plugins/` 根级 | Node.js（构建期） | DSH 插件包构建（`build.ts`）、共享 CSS PostCSS 作用域重编译、DSH 隐私与 Cordis 补丁（`dsh-privacy.ts`、`*.patch.yml`）、运行时依赖白名单扫描与单一懒加载前端工厂生成 | 产品运行时业务逻辑、桌面端安装器打包（归 `packaging/`） |
 
 ---
 
@@ -20,10 +20,9 @@
 
 ```text
 app/plugins/
-  build.ts                   # DSH / DS Bot 插件构建器（输出 dist/{dsh,dsbot}/）
+  build.ts                   # DSH 插件构建器（输出 dist/dsh/）
   dsh-privacy.ts             # DSH 隐私配置补丁定义
   cordis.patch.yml           # DSH Cordis 运行时补丁
-  dsbot.patch.yml            # DS Bot 宿主补丁
   host/                      # [Node.js] DSH 插件服务端
     index.ts                 # 插件入口（name / inject / Config / startHost）、状态端点与连接文件交接
     engine.ts                # EngineAdapter（LlmAdapter 实现：模型解析、消息/附件/工具流式翻译、取消）
@@ -38,7 +37,7 @@ app/plugins/
   client/                    # [浏览器] DSH 插槽前端
     client.tsx               # 插件入口（apply / inject）、插槽注册、7 页容器编排与样式注入
     types.ts                 # 客户端最小连接接口（RpcConnection）
-    build-globals.d.ts       # 构建期编译常量声明（版本、插件名、DSBot 标志）
+    build-globals.d.ts       # 构建期编译常量声明（版本、插件名）
     model-api.ts             # 强类型 /tyloinfer RPC 调用封装、响应守卫与 RpcError
     model-manager.ts         # 模型列表轮询与不确定写复核状态机（sessionStorage 持久化）
     page-api.ts              # 7 页读缓存/失效与全量管理动作 RPC 封装
@@ -46,7 +45,7 @@ app/plugins/
     shared-presenters.tsx    # PresentationProvider 装配（注入 tr、loadContext、EmbeddedDialog、InlineTooltip）
     download-services.ts     # 将 PageApi 适配为 contracts/services.ts 的 ModelBrowserServices
     model-presentation.ts    # 模型加载上下文与加载任务视图映射辅助
-    branding.tsx             # DSH 产品壳品牌标识、图标与标题（仅非 DSBot 生效）
+    branding.tsx             # DSH 产品壳品牌标识、图标与标题
     provider-settings.tsx    # DSH 设置页中的 TyloInfer 生成默认参数表单卡
     models-page.tsx          # Models 页面容器（复用 app/ui/features/models/）
     service-page.tsx         # Service 页面容器（复用 app/ui/features/connections/）
@@ -71,14 +70,14 @@ app/plugins/
 | 源子层 | 允许导入（白名单） | 明确禁止（黑名单） |
 | --- | --- | --- |
 | `app/plugins/host/`（`host` 层） | `app/contracts/`、`app/inference/`、`#manifest`（`package.json`）、`node:*`、`@deepseek-ai/dsh`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery` | `app/ui/`、`app/server/`、`app/plugins/client/`、`app/web/`、`app/desktop/`、`packaging/`、`scripts/`、React、DOM 全局对象及 `lib.dom` 专属符号 |
-| `app/plugins/client/`（`client` 层） | `app/contracts/`、`app/ui/`、虚拟模块 `tyloinfer:studio-styles`、浏览器渲染白名单（`react`、`react-dom` 仅限 DSBot portal、`@phosphor-icons/react`、`dompurify`、`katex`、`marked`、`prismjs`）、DSH Client SDK（`@deepseek-ai/dsh-client-*`、`@deepseek-ai/dsh-api-session-controller`、`@deepseek-ai/dsh-typert-protocol`） | `app/inference/`、`app/server/`、`app/plugins/host/`、`app/web/`、`app/desktop/`、`packaging/`、`scripts/`、`node:*`、Node 全局对象、`react-router`、`zustand`、`react-dom/server` |
+| `app/plugins/client/`（`client` 层） | `app/contracts/`、`app/ui/`、虚拟模块 `tyloinfer:studio-styles`、浏览器渲染白名单（`react`、`@phosphor-icons/react`、`dompurify`、`katex`、`marked`、`prismjs`）、DSH Client SDK（`@deepseek-ai/dsh-client-*`、`@deepseek-ai/dsh-api-session-controller`、`@deepseek-ai/dsh-typert-protocol`） | `app/inference/`、`app/server/`、`app/plugins/host/`、`app/web/`、`app/desktop/`、`packaging/`、`scripts/`、`node:*`、Node 全局对象、`react-router`、`zustand`、`react-dom` 及其子路径、`@radix-ui/*` |
 | `app/plugins/` 根构建脚本（`plugins` 层） | `#manifest`、`node:*`、`vite`、`postcss`、`typescript` | 任何业务运行时代码层（构建产物通过文件拷贝与生成入口组合） |
 
 ### 关键隔离边界
 1. **`host/` 与 `client/` 零互导**：两者物理隔离在不同运行环境；所有共享协议类型与运行时校验器统一从 [app/contracts/rpc/schema.ts](../../../../app/contracts/rpc/schema.ts) 和 [app/contracts/rpc/outcomes.ts](../../../../app/contracts/rpc/outcomes.ts) 引入。
-2. **`host/` 不直接依赖 `app/server/`**：`startHost(LocalListener, ctx, config)` 以构造函数注入 `Listener` 接口；仅在构建输出产物 `dist/{dsh,dsbot}/lib/index.js` 中将 `HttpListener` 绑定到 `startHost`，保持源码层单向依赖干净。
+2. **`host/` 不直接依赖 `app/server/`**：`startHost(LocalListener, ctx, config)` 以构造函数注入 `Listener` 接口；仅在构建输出产物 `dist/dsh/lib/index.js` 中将 `HttpListener` 绑定到 `startHost`，保持源码层单向依赖干净。
 3. **构建期强校验（`build.ts`）**：
-   - 客户端打包禁止解析任何 Node 内置模块；非 DSBot 目标额外禁止打包 `react-dom` 与 `@radix-ui/*`（避免与 DSH 宿主 React/DOM 边界冲突）。
+   - 客户端打包禁止解析 Node 内置模块、`react-dom` 与 `@radix-ui/*`（避免与 DSH 宿主 React/DOM 边界冲突）。
    - `app/ui/` 源码在打包期间若引用 Studio 应用服务（`SettingsProvider`、`RuntimeProvider`、`stores/*`、`react-router`、`/api/client` 等）立即构建失败。
    - 扫描全部编译后服务端产物，所有非相对/非内置第三方包必须在根 `package.json` 的 `dependencies` 中显式声明。
 
@@ -133,7 +132,7 @@ app/plugins/
 ### 4.5 样式与 React 宿主隔离
 - **React 单实例共享**：Vite 以 IIFE 格式打包，将 `react` 标记为 `external`，输出单一 `window.__ModuleLoader__.load({ id, factory(require) { const React = require('react'); ... } })` 懒加载工厂，严格复用 DSH 宿主 React 实例与根节点。
 - **CSS 作用域隔离**：`build.ts` 校验 `STYLE_PATHS` 覆盖 `app/ui/**/*.css` 全部文件，经 PostCSS 移除 `@import` 并将选择器重写至 `.tylo-studio-inference`（`:root` → `.tylo-studio-inference`，`data-theme` → `data-studio-theme`），导出为虚拟模块 `tyloinfer:studio-styles`；运行时通过 `ctx.effect` 挂载和卸载 `<style data-tyloinfer-studio>`，绝不污染 DSH 原生对话、导航与设置页。
-- **DSH 与 DS Bot 目标差异**：非 DSBot 模式注入产品品牌壳（`applyProductShell`）、提供方生成默认参数卡（`ProviderSettings`）与悬浮主题开关（`ThemeControls`）；DSBot 模式仅挂载侧边栏底部的 `DSBotEngineLauncher`（经 `createDSBotPortal` 挂载）与 `InferencePanel`，不覆盖宿主品牌与设置系统。
+- **DSH 插槽**：通过 `EngineLauncher` 打开 `InferencePanel`，注入产品品牌壳（`applyProductShell`）、提供方生成默认参数卡（`ProviderSettings`）与悬浮主题开关（`ThemeControls`）。
 
 ---
 
@@ -178,7 +177,7 @@ stateDiagram-v2
 | --- | --- | --- |
 | **P1. 分层与运行环境门禁** | `architecture/layers` 零错误：`host/` 仅依赖 `contracts/` + `inference/` + 允许的 Node/DSH 包，`client/` 仅依赖 `contracts/` + `ui/` + 允许的浏览器/DSH Client 包；`host/` 与 `client/` 零互导；`client/` 零 `node:*` 与 Node 全局符号 | `pnpm lint`（`make check ts`） |
 | **P2. 严格类型与零 `any` 门禁** | `tsc --noEmit` 零错误；ESLint 在 `app/plugins/host/**`、`app/plugins/client/**`（含全部 `tests/`）下 `@typescript-eslint/no-explicit-any`、`no-unsafe-*`、`no-floating-promises`、`require-await`、`react-hooks/*`、`react-dom/*`、`jsx-a11y-x/*` 全量零错误 | `pnpm typecheck && pnpm lint` |
-| **P3. 构建与宿主隔离门禁** | `pnpm build:plugins` 与 `pnpm build:dsbot` 零报错通过：输出单一懒加载客户端工厂（`external_react=true factory_count=1`）、全量 `app/ui/**/*.css` 已作用域化且无遗漏、服务端依赖白名单校验通过 | `pnpm build:plugins && pnpm build:dsbot` |
+| **P3. 构建与宿主隔离门禁** | DSH 插件构建通过，输出单一懒加载客户端工厂（`external_react=true factory_count=1`）、全量 `app/ui/**/*.css` 已作用域化且无遗漏、服务端依赖白名单校验通过 | `pnpm build:plugins` |
 | **P4. 插件专属单测门禁** | `app/plugins/host/tests/` 与 `app/plugins/client/tests/` 全量通过（覆盖 RPC schema 校验、owner 权限、EngineAdapter 流式/取消/附件/工具/循环提醒、7 页容器、`outcome-unknown` 复核、下载与缓存操作）；`app/web/tests/` 中插件测试数 = `0` | `pnpm test:plugins` / Vitest `plugins-client` 项目 |
 
-> **验收边界说明**：`P1–P4` 自动化门禁不替代真实模型推理数值正确性、外部模型仓库可达性或真实 DSH / DS Bot 宿主桌面环境中的视觉与交互验收。
+> **验收边界说明**：`P1–P4` 自动化门禁不替代真实模型推理数值正确性、外部模型仓库可达性或真实 DSH 宿主桌面环境中的视觉与交互验收。

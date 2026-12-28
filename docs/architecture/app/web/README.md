@@ -11,7 +11,7 @@
 | Studio 单页应用入口、双路由模式（独立浏览器 `BrowserRouter` / Electron `HashRouter`）与应用外壳（`app/`） | 独立后端推理逻辑、本地进程托管与 SQLite 元数据（归 `app/inference/` 与 `app/server/`） |
 | 面向 `app/server/` 的 HTTP / SSE / WebSocket 客户端、连接代次隔离及 [`app/contracts/services.ts`](../../../../app/contracts/services.ts) 传输适配器（`api/`） | 跨端 DTO、错误模型与领域纯规则（归 [`app/contracts/`](../contracts/README.md)） |
 | 共享管理页的 Studio 路由容器装配（Overview / Models / Connections / Resources / ModelHub / Analysis / Logs） | 共享视觉令牌、基础交互原语与传输无关业务视图（归 [`app/ui/`](../ui/README.md)） |
-| Studio 专属产品功能：持久化多轮对话与安全 Markdown 渲染（`features/chat/`）、全双工实时语音与本地片段回放（`features/voice/`）、外观/预设/版本与桌面更新（`features/settings/`） | DSH / DS Bot 插件代码、RPC 客户端与插件单元测试（归 [`app/plugins/`](../plugins/README.md)） |
+| Studio 专属产品功能：持久化多轮对话与安全 Markdown 渲染（`features/chat/`）、全双工实时语音与本地片段回放（`features/voice/`）、外观/预设/版本与桌面更新（`features/settings/`） | DSH 插件代码、RPC 客户端与插件单元测试（归 [`app/plugins/`](../plugins/README.md)） |
 | 跨路由前端状态存储（`stores/`：`jobStore`、`downloadStore`、`toastStore`、`uiStore`）与运行态上下文（`RuntimeProvider`） | Electron 主进程窗口管理、子进程拉起与原生更新器实现（归 `app/desktop/studio/`） |
 | Electron Preload 桥接唯一封装与外链可信白名单校验（`platform/studio.ts`） | 任何 `node:*` 内置模块或直接访问 `electron` API |
 | Studio 外壳及专属页面样式（`styles/`）、Studio 单元测试（`tests/` 与就近 `*.test.{ts,tsx}`）及 Playwright E2E 套件（`e2e/`） | 在 `tests/` 中测试非 Studio 模块（严禁跨目录导入 `app/plugins/`） |
@@ -95,7 +95,7 @@ main.tsx ─► App.tsx ─► app/ ─► features/ ─► stores/ ─► api/
                                    app/ui/ & app/contracts/
 ```
 1. `api/`、`stores/`、`platform/` 严禁反向导入 `app/` 或 `features/`。
-2. 仅 `platform/studio.ts` 允许读取 `window.tyloinferStudio`；其余模块一律调用 `platform/studio.ts` 导出的受控函数。
+2. 仅 `platform/studio.ts` 及其专属测试 `platform/studio.test.ts` 允许访问 `window.tyloinferStudio`；其余模块一律调用 `platform/studio.ts` 导出的受控函数。
 3. 业务代码与测试代码均禁止从 `app/plugins/` 导入任何源码或测试夹具。
 
 ---

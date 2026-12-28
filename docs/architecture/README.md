@@ -105,7 +105,7 @@ TyloInfer/
 | `app/ui/` | 浏览器共享 UI 库（视觉令牌、基础原语与传输无关业务面板，专供 `web/` 与 `plugins/client/` 复用） | `make check ts` / `pnpm test:studio` |
 | `app/inference/` | Node.js 共享推理服务层（`InferenceService`、SQLite、模型管理、下载、媒体、语音与 `NativeHost`） | `make check ts` / `pnpm test:server` |
 | `app/server/` | 独立 TypeScript API 服务、认证监听与持久化会话 | `make build server` / `pnpm test:server` |
-| `app/plugins/` | DSH / DS Bot 插件（`host/` 与 `client/`） | `pnpm build:plugins` / `pnpm test:plugins` |
+| `app/plugins/` | DSH 插件（`host/` 与 `client/`） | `pnpm build:plugins` / `pnpm test:plugins` |
 | `app/web/` | Studio 浏览器端单页应用 | `make build ui` / `pnpm test:studio` |
 | `app/desktop/` | Studio 与 Agent 的 Electron 桌面启动器 | `pnpm test:electron` |
 | `lint/` | 跨 TS / C++ 统一架构门禁（`lint/ts/` 分层与运行环境隔离、`lint/cpp/` 依赖矩阵、环检测、头文件泄漏与扇出预算检验） | `pnpm test:lint` / `make check` |
@@ -221,7 +221,7 @@ apps/ & commands/
 | [app/ui/README.md](app/ui/README.md) | 浏览器共享 UI 库：视觉令牌、统一基础原语、传输无关共享业务面板与样式隔离 | 已定稿 |
 | `app/inference/README.md` | Node 共享推理核心：`InferenceService`、资产与运行态边界、`LoadPlanner`/`KvBudget`、`Downloads`、`Media`、`Voice`、`db/`、远端节点与 `NativeHost` | 待编写 |
 | [app/server/README.md](app/server/README.md) | `api/`（HTTP/WS/OpenAI/Anthropic/Auth/输入预算）与 `sessions/`（持久化会话、取消与回滚事务） | 已归位（旧版待按新规范重修） |
-| [app/plugins/README.md](app/plugins/README.md) | DSH / DS Bot 插件 `host/`（LLM 适配、强类型 RPC、循环提醒与权限边界）与 `client/`（7 个管理页面、`app/ui/` 收敛、不确定写复核与宿主隔离） | 已定稿 |
+| [app/plugins/README.md](app/plugins/README.md) | DSH 插件 `host/`（LLM 适配、强类型 RPC、循环提醒与权限边界）与 `client/`（7 个管理页面、`app/ui/` 收敛、不确定写复核与宿主隔离） | 已定稿 |
 | [app/web/README.md](app/web/README.md) | Studio 单页应用架构：`app/`、`api/`（`contracts/services.ts` 适配）、共享管理页与专属功能切分、`stores/`、`platform/`、错误/取消语义与 `tests/`/`e2e/` 边界 | 已定稿 |
 | `app/desktop/README.md` | `studio/` 与 `agent/` Electron 启动器、进程存活校验、preload 与更新机制 | 待编写 |
 | `packaging/README.md` | 桌面版/便携版/插件包/优化包的构建拼装与平台运行时依赖布局 | 待编写 |

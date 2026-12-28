@@ -115,7 +115,7 @@ are read from the designated environment variable.
 After a remote failure, local fallback may be chosen only when no increment has been sent to the client yet. Body, thinking, and
 tool calls all count as increments. When a remote model has no local files, local deletion or load operations are rejected explicitly.
 
-[Model.generate](../../../../app/shared/inference/models/model.ts) checks media references and the loaded model's capabilities.
+[Model.generate](../../../../app/inference/models/model.ts) checks media references and the loaded model's capabilities.
 The model selects a [media processor](../../../../csrc/engine/requests/media/prepare.h) through
 `model_capabilities.media_processor`. Node passes that selection to the native Host for both frame
 planning and tensor preparation. The processor defines sampling, resize geometry, placeholders and
@@ -211,7 +211,7 @@ directly. When loading files fails, voice requests return an error.
 
 ## 8. Runtime and delivery
 
-The TS Server uses the Node.js versions listed in [app/package.json](../../../../app/package.json). SQLite uses `node:sqlite`. The runtime keeps only the necessary WebSocket,
+The TS Server uses the Node.js versions listed in [package.json](../../../../package.json). SQLite uses `node:sqlite`. The runtime keeps only the necessary WebSocket,
 PDF, and DOCX dependencies.
 
 The desktop process starts Node. The package includes Node, compiled TS, dependencies, and the native host. The desktop

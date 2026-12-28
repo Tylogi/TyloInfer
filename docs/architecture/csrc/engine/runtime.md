@@ -6,7 +6,7 @@
 
 The TypeScript Server owns the public API. Studio and Agent use the
 [resident native host](../host/README.md) on Metal and CUDA. The Host CLI also
-supports standalone stdio and HTTP for tools and diagnostics. [Shared engine transport](../../../../app/shared/inference/engine.ts)
+supports standalone stdio and HTTP for tools and diagnostics. [Shared engine transport](../../../../app/inference/engine.ts)
 
 ```text
 TypeScript Runtime -> dual IPC -> C++ Host -> dual IPC -> Engine transport -> Scheduler
@@ -245,7 +245,7 @@ Native MTP uses predictor weights compatible with the target graph. DFlash2
 uses a separate draft checkpoint. In Studio, select a registered DFlash2 draft
 in the target model's configuration. The TypeScript Server passes the selected
 checkpoint to the native engine. Changing the draft for a loaded model
-requires a reload, which clears active KV state. [Model loading](../../../../app/shared/inference/models/model.ts)
+requires a reload, which clears active KV state. [Model loading](../../../../app/inference/models/model.ts)
 
 The Metal Flash-Next worker can batch ordinary decode, native MTP with a
 compatible single-layer predictor, and DFlash2. For direct diagnostics, set
@@ -253,7 +253,7 @@ compatible single-layer predictor, and DFlash2. For direct diagnostics, set
 `TYLOINFER_METAL_DFLASH2_TREES=1` enables tree verification for eligible greedy
 requests. The DFlash2 batch path requires text input, an output budget above
 one token, zero presence and frequency penalties, and a repetition penalty of
-one. Grammar, schema, and tool constraints can affect eligibility. [Metal runtime entry point](../../../../csrc/backends/metal/apps/mfq_decode_mlx.cpp)
+one. Grammar, schema, and tool constraints can affect eligibility. [Metal Flash-Next implementation](../../../../csrc/backends/metal/models/flash_next/mlx_qwen4_causal_lm.cpp)
 
 Use `enableMtp` and `mtpMaxDraftTokens` in TypeScript model generation requests.
 Check the returned runtime metrics to see which path ran. [Performance measurements](../../../guide/server.md#benchmarking)
@@ -404,7 +404,7 @@ exactly. `reset()` destroys the duplex state and clears all modality caches.
 
 Clients connect to the TypeScript Server at `/api/models/{id}/realtime`. The
 C++ Host converts 16 kHz mono PCM into streaming Mel features. The model
-produces text and S3 audio codes. The [TypeScript renderer](../../../../app/shared/inference/token2wav.ts)
+produces text and S3 audio codes. The [TypeScript renderer](../../../../app/inference/token2wav.ts)
 runs the [Token2Wav graphs](../../../runtime/minicpmo45.md) through ONNX Runtime to
 produce 24 kHz mono PCM. The native runtime reports the resolved duplex and TTS
 [sampling defaults](#runtime-sampling-profiles).
