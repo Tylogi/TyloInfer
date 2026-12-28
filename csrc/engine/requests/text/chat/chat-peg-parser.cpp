@@ -302,7 +302,7 @@ void common_chat_peg_mapper::map(const common_peg_ast_node& node) {
     bool is_arg_string_value = node.tag == common_chat_peg_builder::TOOL_ARG_STRING_VALUE;
 
     if (is_tool_open) {
-        pending_tool_call = common_chat_tool_call();
+        pending_tool_call = tyloi::engine::ToolCall();
         current_tool = &pending_tool_call.value();
         arg_count = 0;
         args_buffer.clear();
@@ -997,7 +997,7 @@ void common_chat_peg_gemma4_mapper::visit(const common_peg_ast_arena& arena, com
             const auto& args_node = arena.get(args_id);
 
             if (!name_node.is_partial) {
-                common_chat_tool_call call;
+                tyloi::engine::ToolCall call;
                 call.name = std::string(name_node.text);
                 if (!args_node.children.empty()) {
                     call.arguments = gemma4_to_json(arena, args_node.children[0]);

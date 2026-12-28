@@ -25,6 +25,10 @@ static void foreach_function(const json& tools, const std::function<void(const j
 
 namespace autoparser {
 
+using tyloi::engine::Continuation;
+using tyloi::engine::ReasoningFormat;
+using tyloi::engine::ToolChoice;
+
 struct parser_build_context {
     common_chat_peg_builder& p;
     const generation_params<json>& inputs;
@@ -59,7 +63,7 @@ common_chat_params peg_generator::generate_parser(const common_chat_template& tm
 
     std::string parser_generation_prompt = data.generation_prompt;
 
-    if (inputs.continue_final_message != COMMON_CHAT_CONTINUATION_NONE && !inputs.continue_msg.empty()) {
+    if (inputs.has_continuation()) {
         // Build up generation prompt manually
         const auto& msg = inputs.continue_msg;
 
@@ -67,13 +71,13 @@ common_chat_params peg_generator::generate_parser(const common_chat_template& tm
             data.generation_prompt =
                 data.generation_prompt.substr(0, data.generation_prompt.find(autoparser.reasoning.start));
             data.generation_prompt += autoparser.reasoning.start + msg.reasoning_content;
-            if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
+            if (inputs.continue_final_message == Continuation::Content) {
                 data.generation_prompt += autoparser.reasoning.end;
             }
         }
 
-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-            data.generation_prompt += msg.render_content();
+        if (inputs.continue_final_message == Continuation::Content) {
+            data.generation_prompt += render_content(msg);
         }
 
         data.prompt += data.generation_prompt;
@@ -91,12 +95,11 @@ common_chat_params peg_generator::generate_parser(const common_chat_template& tm
 
     bool has_response_format = !inputs.json_schema.empty() && inputs.json_schema.is_object();
     bool include_grammar =
-        has_response_format ||
-        (has_tools && ((inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO && !trigger_marker.empty()) ||
-                       inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED));
+        has_response_format || (has_tools && ((inputs.tool_choice == ToolChoice::Auto && !trigger_marker.empty()) ||
+                                              inputs.tool_choice == ToolChoice::Required));
 
     if (include_grammar) {
-        data.grammar_lazy = !has_response_format && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO;
+        data.grammar_lazy = !has_response_format && inputs.tool_choice == ToolChoice::Auto;
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
                 const auto& function = tool.at("function");
@@ -132,7 +135,7 @@ common_peg_arena autoparser::build_parser(const generation_params<Value>& inputs
     }
     return build_chat_peg_parser([&](common_chat_peg_builder& p) {
         parser_build_context ctx(p, inputs);
-        bool extract_reasoning = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
+        bool extract_reasoning = inputs.reasoning_format != ReasoningFormat::None;
 
         ctx.extracting_reasoning = extract_reasoning && reasoning.mode != reasoning_mode::NONE;
         ctx.content = &content;
@@ -155,7 +158,7 @@ common_peg_arena autoparser::build_parser(const generation_params<Value>& inputs
                                p.space() + response_format + p.space()}) +
                      p.end();
             pure_content = false;
-        } else if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE && jinja_caps.supports_tool_calls) {
+        } else if (has_tools && inputs.tool_choice != ToolChoice::None && jinja_caps.supports_tool_calls) {
             parser = tools.build_parser(ctx);
             pure_content = false;
         } else {
@@ -242,14 +245,14 @@ common_peg_parser analyze_tools::build_tool_parser_json_native(parser_build_cont
     if (format.section_start.empty() && !format.per_call_start.empty()) {
         auto single_tool_parser =
             p.standard_json_tools(format.per_call_start, format.per_call_end, inputs.tools, inputs.parallel_tool_calls,
-                                  inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED, name_field, args_field,
+                                  inputs.tool_choice == ToolChoice::Required, name_field, args_field,
                                   format.tools_array_wrapped, format.fun_name_is_key, format.id_field,
                                   format.gen_id_field, format.parameter_order, format.openai_wrapper_trigger);
         tools_parser = p.trigger_rule("tool-calls", p.one_or_more(single_tool_parser + p.space()));
     } else {
         tools_parser =
             p.standard_json_tools(format.section_start, format.section_end, inputs.tools, inputs.parallel_tool_calls,
-                                  inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED, name_field, args_field,
+                                  inputs.tool_choice == ToolChoice::Required, name_field, args_field,
                                   format.tools_array_wrapped, format.fun_name_is_key, format.id_field,
                                   format.gen_id_field, format.parameter_order, format.openai_wrapper_trigger);
     }
@@ -344,7 +347,7 @@ common_peg_parser analyze_tools::build_tool_parser_tag_json(parser_build_context
         tool_choice |= p.rule("tool-" + name, func_parser);
     });
 
-    auto require_calls = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+    auto require_calls = inputs.tool_choice == ToolChoice::Required;
 
     common_peg_parser tool_calls = p.eps();
 
@@ -473,7 +476,7 @@ common_peg_parser analyze_tools::build_tool_parser_tag_tagged(parser_build_conte
         tool_choice |= p.rule("tool-" + name, func_parser);
     });
 
-    auto require_tools = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+    auto require_tools = inputs.tool_choice == ToolChoice::Required;
 
     common_peg_parser tool_calls = p.eps();
 

@@ -23,13 +23,6 @@ struct common_grammar_trigger {
     mfq_text_token token = TYLOINFER_TEXT_TOKEN_NULL;
 };
 
-enum common_reasoning_format {
-    COMMON_REASONING_FORMAT_NONE,
-    COMMON_REASONING_FORMAT_AUTO,
-    COMMON_REASONING_FORMAT_DEEPSEEK_LEGACY,
-    COMMON_REASONING_FORMAT_DEEPSEEK,
-};
-
 using mfq_text_tokens = std::vector<mfq_text_token>;
 
 std::string string_join(const std::vector<std::string>& values, const std::string& separator);

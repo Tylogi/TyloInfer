@@ -1,4 +1,4 @@
-#include "chat_adapter.h"
+#include "chat_runtime.h"
 
 #include "../result.h"
 #include "../tokenizer.h"
@@ -9,7 +9,9 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <iterator>
 #include <mutex>
+#include <stdexcept>
 #include <utility>
 
 namespace tyloi::engine {
@@ -17,96 +19,46 @@ namespace {
 
 using json = nlohmann::ordered_json;
 
-common_reasoning_format reasoning_format(ReasoningFormat format) {
+bool valid_reasoning_format(ReasoningFormat format) {
     switch (format) {
     case ReasoningFormat::None:
-        return COMMON_REASONING_FORMAT_NONE;
     case ReasoningFormat::Auto:
-        return COMMON_REASONING_FORMAT_AUTO;
     case ReasoningFormat::DeepSeek:
-        return COMMON_REASONING_FORMAT_DEEPSEEK;
     case ReasoningFormat::DeepSeekLegacy:
-        return COMMON_REASONING_FORMAT_DEEPSEEK_LEGACY;
+        return true;
     }
-    throw InferenceInputError(InferenceInputErrorCode::Invalid, "invalid reasoning format", "reasoning_format");
+    return false;
 }
 
-common_chat_tool_choice tool_choice(ChatToolChoice choice) {
+bool valid_tool_choice(ToolChoice choice) {
     switch (choice) {
-    case ChatToolChoice::Auto:
-        return COMMON_CHAT_TOOL_CHOICE_AUTO;
-    case ChatToolChoice::Required:
-        return COMMON_CHAT_TOOL_CHOICE_REQUIRED;
-    case ChatToolChoice::None:
-        return COMMON_CHAT_TOOL_CHOICE_NONE;
+    case ToolChoice::Auto:
+    case ToolChoice::Required:
+    case ToolChoice::None:
+        return true;
     }
-    throw InferenceInputError(InferenceInputErrorCode::Invalid, "invalid tool choice", "tool_choice");
+    return false;
 }
 
-common_chat_continuation continuation(ChatContinuation mode) {
+bool valid_continuation(Continuation mode) {
     switch (mode) {
-    case ChatContinuation::None:
-        return COMMON_CHAT_CONTINUATION_NONE;
-    case ChatContinuation::Auto:
-        return COMMON_CHAT_CONTINUATION_AUTO;
-    case ChatContinuation::Reasoning:
-        return COMMON_CHAT_CONTINUATION_REASONING;
-    case ChatContinuation::Content:
-        return COMMON_CHAT_CONTINUATION_CONTENT;
+    case Continuation::None:
+    case Continuation::Auto:
+    case Continuation::Reasoning:
+    case Continuation::Content:
+        return true;
     }
-    throw InferenceInputError(InferenceInputErrorCode::Invalid, "invalid continuation", "continue_final_message");
-}
-
-template <class To, class From> To convert_message(From&& source) {
-    To message;
-    message.role = std::move(source.role);
-    message.content = std::move(source.content);
-    message.content_parts.reserve(source.content_parts.size());
-    for (auto& part : source.content_parts)
-        message.content_parts.push_back({std::move(part.type), std::move(part.text)});
-    message.tool_calls.reserve(source.tool_calls.size());
-    for (auto& call : source.tool_calls)
-        message.tool_calls.push_back({std::move(call.name), std::move(call.arguments), std::move(call.id)});
-    message.reasoning_content = std::move(source.reasoning_content);
-    message.tool_name = std::move(source.tool_name);
-    message.tool_call_id = std::move(source.tool_call_id);
-    message.extra_fields = std::move(source.extra_fields);
-    return message;
-}
-
-common_chat_templates_inputs template_inputs(ChatTemplateInputs&& source) {
-    common_chat_templates_inputs inputs;
-    inputs.messages.reserve(source.messages.size());
-    for (auto& message : source.messages)
-        inputs.messages.push_back(convert_message<common_chat_msg>(std::move(message)));
-    inputs.grammar = std::move(source.grammar);
-    inputs.json_schema = std::move(source.json_schema);
-    inputs.add_generation_prompt = source.add_generation_prompt;
-    inputs.continue_final_message = continuation(source.continue_final_message);
-    inputs.use_jinja = source.use_jinja;
-    inputs.tools.reserve(source.tools.size());
-    for (auto& tool : source.tools)
-        inputs.tools.push_back({std::move(tool.name), std::move(tool.description), std::move(tool.parameters)});
-    inputs.tool_choice = tool_choice(source.tool_choice);
-    inputs.parallel_tool_calls = source.parallel_tool_calls;
-    inputs.reasoning_format = reasoning_format(source.reasoning_format);
-    inputs.enable_thinking = source.enable_thinking;
-    inputs.now = source.now;
-    inputs.chat_template_kwargs = std::move(source.chat_template_kwargs);
-    inputs.add_bos = source.add_bos;
-    inputs.add_eos = source.add_eos;
-    inputs.force_pure_content = source.force_pure_content;
-    return inputs;
+    return false;
 }
 
 } // namespace
 
-struct ChatParserPlan {
+struct ParserPlan {
     common_chat_parser_params params;
 };
 
-std::shared_ptr<const ChatParserPlan> make_chat_parser(common_chat_parser_params params) {
-    return std::make_shared<const ChatParserPlan>(std::move(params));
+std::shared_ptr<const ParserPlan> make_chat_parser(common_chat_parser_params params) {
+    return std::make_shared<const ParserPlan>(std::move(params));
 }
 
 struct ChatTemplates {
@@ -114,7 +66,7 @@ struct ChatTemplates {
     std::map<std::string, std::pair<std::string, bool>> prefix_policies;
     std::mutex prefix_policy_mutex;
 
-    std::pair<std::string, bool> prefix_policy(const common_chat_templates_inputs& inputs) {
+    std::pair<std::string, bool> prefix_policy(const TemplateInputs& inputs) {
         std::lock_guard<std::mutex> lock(prefix_policy_mutex);
         json key{{"kwargs", inputs.chat_template_kwargs},
                  {"thinking", inputs.enable_thinking},
@@ -130,7 +82,7 @@ struct ChatTemplates {
             auto probe = inputs;
             probe.messages.clear();
             probe.messages.emplace_back("user", "probe");
-            probe.continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
+            probe.continue_final_message = Continuation::None;
             probe.add_generation_prompt = true;
             const auto with = common_chat_templates_apply(handle.get(), probe).prompt;
             probe.add_generation_prompt = false;
@@ -162,16 +114,19 @@ std::string render_chat(ChatTemplates* templates, const MfqTokenizer& tokenizer,
                         InferenceRequest& work, bool capture_system, std::vector<std::int64_t>& system_prefix) {
     std::string prompt;
     common_chat_parser_params parser;
-    parser.reasoning_format = reasoning_format(chat.reasoning_format);
-    parser.reasoning_in_content = work.stream && chat.reasoning_format == ReasoningFormat::DeepSeekLegacy;
+    auto& inputs = chat.template_inputs;
+    if (!valid_reasoning_format(inputs.reasoning_format))
+        throw InferenceInputError(InferenceInputErrorCode::Invalid, "invalid reasoning format", "reasoning_format");
+    parser.reasoning_format = inputs.reasoning_format;
+    parser.reasoning_in_content = work.stream && inputs.reasoning_format == ReasoningFormat::DeepSeekLegacy;
     if (chat.preformatted_prompt) {
         prompt = std::move(*chat.preformatted_prompt);
         work.cache_plan.cache_output_tokens = true;
         parser.parse_tool_calls = false;
-        if (!chat.template_inputs.json_schema.empty()) {
+        if (!inputs.json_schema.empty()) {
             try {
-                work.token_constraint = make_grammar_constraint(
-                    tokenizer, json_schema_to_grammar(json::parse(chat.template_inputs.json_schema)));
+                work.token_constraint =
+                    make_grammar_constraint(tokenizer, json_schema_to_grammar(json::parse(inputs.json_schema)));
             } catch (const std::exception& error) {
                 throw InferenceInputError(InferenceInputErrorCode::Invalid, error.what(), "json_schema");
             }
@@ -182,7 +137,11 @@ std::string render_chat(ChatTemplates* templates, const MfqTokenizer& tokenizer,
                                       "the tokenizer has no chat template; provide input.preformatted_prompt",
                                       "messages");
         }
-        auto inputs = template_inputs(std::move(chat.template_inputs));
+        if (!valid_tool_choice(inputs.tool_choice))
+            throw InferenceInputError(InferenceInputErrorCode::Invalid, "invalid tool choice", "tool_choice");
+        if (!valid_continuation(inputs.continue_final_message))
+            throw InferenceInputError(InferenceInputErrorCode::Invalid, "invalid continuation",
+                                      "continue_final_message");
         if (chat.parallel_tool_calls) {
             inputs.parallel_tool_calls = *chat.parallel_tool_calls;
         } else {
@@ -192,15 +151,21 @@ std::string render_chat(ChatTemplates* templates, const MfqTokenizer& tokenizer,
         common_chat_params params;
         try {
             params = common_chat_templates_apply(templates->handle.get(), inputs);
-            work.token_constraint = make_chat_token_constraint(tokenizer, params);
             if (!params.parser.empty())
                 parser.parser.load(params.parser);
         } catch (const std::exception& error) {
             throw InferenceInputError(InferenceInputErrorCode::Invalid,
                                       std::string("chat template application failed: ") + error.what(), "messages");
         }
+        try {
+            work.token_constraint = make_chat_token_constraint(tokenizer, params);
+        } catch (const std::exception& error) {
+            throw InferenceInputError(InferenceInputErrorCode::Invalid,
+                                      std::string("chat template application failed: ") + error.what(),
+                                      inputs.json_schema.empty() ? "messages" : "json_schema");
+        }
         prompt = std::move(params.prompt);
-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_NONE && inputs.add_generation_prompt) {
+        if (inputs.continue_final_message == Continuation::None && inputs.add_generation_prompt) {
             const auto policy = templates->prefix_policy(inputs);
             const bool open_think =
                 !params.thinking_start_tag.empty() &&
@@ -216,27 +181,35 @@ std::string render_chat(ChatTemplates* templates, const MfqTokenizer& tokenizer,
                                           [](const auto& message) { return message.role != "system"; });
             if (end != inputs.messages.begin() && end != inputs.messages.end()) {
                 // Recurrent state can only be restored at a captured boundary.
-                // Re-render the system messages with the same tools and options.
-                inputs.messages.erase(end, inputs.messages.end());
-                const auto continuation = inputs.continue_final_message;
-                inputs.continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
-                inputs.add_generation_prompt = false;
-                inputs.grammar.clear();
-                inputs.json_schema.clear();
+                // Re-render only the leading system messages with the same tools and options, without mutating inputs.
+                TemplateInputs system_inputs;
+                system_inputs.messages.assign(inputs.messages.begin(), end);
+                system_inputs.add_generation_prompt = false;
+                system_inputs.continue_final_message = Continuation::None;
+                system_inputs.use_jinja = inputs.use_jinja;
+                system_inputs.tools = inputs.tools;
+                system_inputs.tool_choice = inputs.tool_choice;
+                system_inputs.parallel_tool_calls = inputs.parallel_tool_calls;
+                system_inputs.reasoning_format = inputs.reasoning_format;
+                system_inputs.enable_thinking = inputs.enable_thinking;
+                system_inputs.now = inputs.now;
+                system_inputs.chat_template_kwargs = inputs.chat_template_kwargs;
+                system_inputs.add_bos = inputs.add_bos;
+                system_inputs.add_eos = inputs.add_eos;
+                system_inputs.force_pure_content = inputs.force_pure_content;
                 try {
-                    const auto prefix = common_chat_templates_apply(templates->handle.get(), inputs).prompt;
+                    const auto prefix = common_chat_templates_apply(templates->handle.get(), system_inputs).prompt;
                     if (!prefix.empty() && prompt.starts_with(prefix))
                         system_prefix = tokenizer.tokenize(prefix, true);
                 } catch (const std::exception&) {
                     // Some templates require a user message.
                 }
-                inputs.continue_final_message = continuation;
             }
         }
         parser.format = params.format;
         parser.generation_prompt = std::move(params.generation_prompt);
         parser.parse_tool_calls = true;
-        parser.is_continuation = inputs.continue_final_message != COMMON_CHAT_CONTINUATION_NONE;
+        parser.is_continuation = inputs.continue_final_message != Continuation::None;
         for (const auto& text : params.preserved_tokens) {
             const auto tokens = tokenizer.tokenize(text, true);
             work.preserved_tokens.insert(tokens.begin(), tokens.end());
@@ -247,15 +220,17 @@ std::string render_chat(ChatTemplates* templates, const MfqTokenizer& tokenizer,
     return prompt;
 }
 
-bool needs_chat_parser(const ChatParserPlan& plan) {
+bool needs_chat_parser(const ParserPlan& plan) {
     const auto& parser = plan.params;
     return !parser.parser.empty() || !parser.generation_prompt.empty() ||
            parser.format != COMMON_CHAT_FORMAT_CONTENT_ONLY || parser.is_continuation || parser.debug;
 }
 
-ChatStream::ChatStream(std::shared_ptr<const ChatParserPlan> plan) : plan_(std::move(plan)) {
+ChatStream::ChatStream(std::shared_ptr<const ParserPlan> plan) : plan_(std::move(plan)) {
+    if (!plan_)
+        throw std::invalid_argument("chat stream requires a parser plan");
     if (plan_->params.is_continuation && !plan_->params.echo)
-        previous_ = convert_message<ChatMessage>(common_chat_parse("", true, plan_->params));
+        previous_ = common_chat_parse("", true, plan_->params);
 }
 
 bool ChatStream::grouped() const { return !plan_->params.parser.empty(); }
@@ -263,20 +238,18 @@ bool ChatStream::grouped() const { return !plan_->params.parser.empty(); }
 void ChatStream::parse(const std::string& generated, bool partial, const std::string& request_id,
                        InferenceResult& result, TokenOutput& output) {
     auto parsed = common_chat_parse(generated, partial, plan_->params);
-    if (parsed.empty())
+    if (message_empty(parsed))
         return;
     if (partial)
         parsed.tool_calls.clear();
-    parsed.set_tool_call_ids(tool_ids_, [&] { return "call_" + request_id + "_" + std::to_string(tool_ids_.size()); });
-    const auto previous = convert_message<common_chat_msg>(std::move(previous_));
-    for (auto& diff : common_chat_msg_diff::compute_diffs(previous, parsed)) {
-        auto& call = diff.tool_call_delta;
-        output.diffs.push_back({std::move(diff.reasoning_content_delta),
-                                std::move(diff.content_delta),
-                                diff.tool_call_index,
-                                {std::move(call.name), std::move(call.arguments), std::move(call.id)}});
-    }
-    previous_ = convert_message<ChatMessage>(std::move(parsed));
+    set_tool_call_ids(parsed, previous_, request_id);
+    auto diffs = compute_diffs(previous_, parsed);
+    if (output.diffs.empty())
+        output.diffs = std::move(diffs);
+    else
+        output.diffs.insert(output.diffs.end(), std::make_move_iterator(diffs.begin()),
+                            std::make_move_iterator(diffs.end()));
+    previous_ = std::move(parsed);
     result.text = previous_.content;
     result.reasoning_text = previous_.reasoning_content;
     result.tool_calls = previous_.tool_calls;

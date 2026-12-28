@@ -8,9 +8,9 @@ struct common_chat_parser_params;
 namespace tyloi::engine {
 
 class MfqTokenizer;
-struct ChatParserPlan;
+struct ParserPlan;
 
-std::shared_ptr<const ChatParserPlan> make_chat_parser(common_chat_parser_params params);
+std::shared_ptr<const ParserPlan> make_chat_parser(common_chat_parser_params params);
 MfqTokenConstraintPtr make_chat_token_constraint(const MfqTokenizer& tokenizer, const common_chat_params& params);
 
 } // namespace tyloi::engine

@@ -51,6 +51,7 @@ target_include_directories(mfq-tokenizer
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE
+        ${PROJECT_SOURCE_DIR}
         ${CMAKE_CURRENT_BINARY_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/chat
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -82,7 +83,7 @@ if(BUILD_TESTING)
     add_executable(mfq-tokenizer-test
         tests/mfq_text_runtime_test.cpp
     )
-    target_include_directories(mfq-tokenizer-test PRIVATE src)
+    target_include_directories(mfq-tokenizer-test PRIVATE src ${PROJECT_SOURCE_DIR})
     target_link_libraries(mfq-tokenizer-test PRIVATE mfq-tokenizer mfq::json)
     target_compile_features(mfq-tokenizer-test PRIVATE cxx_std_17)
     add_test(NAME mfq-tokenizer-test COMMAND mfq-tokenizer-test)

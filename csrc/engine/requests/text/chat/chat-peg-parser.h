@@ -9,9 +9,9 @@
 
 class common_chat_peg_mapper {
   public:
-    common_chat_msg& result;
+    tyloi::engine::Message& result;
 
-    common_chat_peg_mapper(common_chat_msg& msg) : result(msg) {}
+    common_chat_peg_mapper(tyloi::engine::Message& msg) : result(msg) {}
 
     virtual ~common_chat_peg_mapper() = default;
 
@@ -23,8 +23,8 @@ class common_chat_peg_mapper {
 
   private:
     // Tool call handling state
-    std::optional<common_chat_tool_call> pending_tool_call; // Tool call waiting for name
-    common_chat_tool_call* current_tool = nullptr;
+    std::optional<tyloi::engine::ToolCall> pending_tool_call; // Tool call waiting for name
+    tyloi::engine::ToolCall* current_tool = nullptr;
     int arg_count = 0;
     bool closing_quote_pending = false;
     std::string args_buffer; // Buffer to delay arguments until tool name is known
@@ -36,7 +36,7 @@ class common_chat_peg_mapper {
 
 class common_chat_peg_gemma4_mapper : public common_chat_peg_mapper {
   public:
-    common_chat_peg_gemma4_mapper(common_chat_msg& msg) : common_chat_peg_mapper(msg) {}
+    common_chat_peg_gemma4_mapper(tyloi::engine::Message& msg) : common_chat_peg_mapper(msg) {}
     virtual void from_ast(const common_peg_ast_arena& arena, const common_peg_parse_result& result);
 
   private:

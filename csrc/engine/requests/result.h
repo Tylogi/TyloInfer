@@ -65,7 +65,7 @@ struct InferenceMetrics {
 struct InferenceResult {
     std::string text;
     std::string reasoning_text;
-    std::vector<ChatToolCall> tool_calls;
+    std::vector<ToolCall> tool_calls;
     std::string finish_reason = "length";
     std::int32_t completion_tokens = 0;
     bool client_connected = true;
@@ -74,7 +74,7 @@ struct InferenceResult {
 
 struct TokenOutput {
     std::vector<std::int64_t> token_ids;
-    std::vector<ChatMessageDiff> diffs;
+    std::vector<MessageDiff> diffs;
 };
 
 struct PrefillProgress {

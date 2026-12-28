@@ -71,21 +71,21 @@ static tyloi::engine::ReasoningFormat reasoning_format_from_name(const std::stri
     throw std::runtime_error("Unknown reasoning format: " + format);
 }
 
-static tyloi::engine::ChatToolChoice chat_tool_choice_parse(const std::string& tool_choice) {
+static tyloi::engine::ToolChoice chat_tool_choice_parse(const std::string& tool_choice) {
     if (tool_choice == "auto") {
-        return tyloi::engine::ChatToolChoice::Auto;
+        return tyloi::engine::ToolChoice::Auto;
     }
     if (tool_choice == "none") {
-        return tyloi::engine::ChatToolChoice::None;
+        return tyloi::engine::ToolChoice::None;
     }
     if (tool_choice == "required") {
-        return tyloi::engine::ChatToolChoice::Required;
+        return tyloi::engine::ToolChoice::Required;
     }
     throw std::invalid_argument("Invalid tool_choice: " + tool_choice);
 }
 
-static std::vector<tyloi::engine::ChatMessage> chat_messages_parse(const json& messages) {
-    std::vector<tyloi::engine::ChatMessage> msgs;
+static std::vector<tyloi::engine::Message> chat_messages_parse(const json& messages) {
+    std::vector<tyloi::engine::Message> msgs;
 
     try {
         if (!messages.is_array()) {
@@ -97,7 +97,7 @@ static std::vector<tyloi::engine::ChatMessage> chat_messages_parse(const json& m
                 throw std::invalid_argument("Expected 'message' to be an object, got " + message.dump());
             }
 
-            tyloi::engine::ChatMessage msg;
+            tyloi::engine::Message msg;
             if (!message.contains("role")) {
                 throw std::invalid_argument("Missing 'role' in message: " + message.dump());
             }
@@ -118,7 +118,7 @@ static std::vector<tyloi::engine::ChatMessage> chat_messages_parse(const json& m
                         if (type != "text" && type != "media_marker") {
                             throw std::invalid_argument("Unsupported content part type: " + type.dump());
                         }
-                        tyloi::engine::ChatContentPart msg_part;
+                        tyloi::engine::ContentPart msg_part;
                         msg_part.type = type;
                         msg_part.text = part.at("text");
                         msg.content_parts.push_back(std::move(msg_part));
@@ -131,7 +131,7 @@ static std::vector<tyloi::engine::ChatMessage> chat_messages_parse(const json& m
             }
             if (has_tool_calls) {
                 for (const auto& tool_call : message.at("tool_calls")) {
-                    tyloi::engine::ChatToolCall tc;
+                    tyloi::engine::ToolCall tc;
                     if (!tool_call.contains("type")) {
                         throw std::invalid_argument("Missing tool call type: " + tool_call.dump());
                     }
@@ -188,8 +188,8 @@ static std::vector<tyloi::engine::ChatMessage> chat_messages_parse(const json& m
     return msgs;
 }
 
-static std::vector<tyloi::engine::ChatTool> chat_tools_parse(const json& tools) {
-    std::vector<tyloi::engine::ChatTool> result;
+static std::vector<tyloi::engine::Tool> chat_tools_parse(const json& tools) {
+    std::vector<tyloi::engine::Tool> result;
 
     try {
         if (!tools.is_null()) {
@@ -223,20 +223,20 @@ static std::vector<tyloi::engine::ChatTool> chat_tools_parse(const json& tools) 
     return result;
 }
 
-static tyloi::engine::ChatContinuation chat_continuation_parse(const json& value) {
+static tyloi::engine::Continuation chat_continuation_parse(const json& value) {
     if (value.is_boolean() && value.get<bool>()) {
-        return tyloi::engine::ChatContinuation::Auto;
+        return tyloi::engine::Continuation::Auto;
     }
     if (value.is_string()) {
         const auto value_str = value.get<std::string>();
         if (value_str == "reasoning_content") {
-            return tyloi::engine::ChatContinuation::Reasoning;
+            return tyloi::engine::Continuation::Reasoning;
         }
         if (value_str == "content") {
-            return tyloi::engine::ChatContinuation::Content;
+            return tyloi::engine::Continuation::Content;
         }
     }
-    return tyloi::engine::ChatContinuation::None;
+    return tyloi::engine::Continuation::None;
 }
 
 static tyloi::engine::ReasoningFormat request_reasoning_format(const json& body) {
@@ -324,9 +324,8 @@ static tyloi::engine::ChatInput parse_chat_input(const json& body, bool enable_t
     tyloi::engine::ChatInput result;
     auto& inputs = result.template_inputs;
     result.preformatted_prompt = request_preformatted_prompt(body);
-    result.reasoning_format = request_reasoning_format(body);
+    inputs.reasoning_format = request_reasoning_format(body);
     inputs.json_schema = request_json_schema(body);
-    inputs.reasoning_format = result.reasoning_format;
     inputs.enable_thinking = request_enable_thinking(body, enable_thinking_default);
     inputs.use_jinja = true;
     inputs.add_generation_prompt = boolean_field(body, "add_generation_prompt", true);
@@ -338,7 +337,7 @@ static tyloi::engine::ChatInput parse_chat_input(const json& body, bool enable_t
         if (body.contains("continue_final_message") && !body["continue_final_message"].is_null()) {
             inputs.continue_final_message = chat_continuation_parse(body["continue_final_message"]);
         }
-        if (inputs.continue_final_message != tyloi::engine::ChatContinuation::None && inputs.add_generation_prompt) {
+        if (inputs.continue_final_message != tyloi::engine::Continuation::None && inputs.add_generation_prompt) {
             throw ApiError(400, "invalid_request_error",
                            "add_generation_prompt and continue_final_message "
                            "cannot both be enabled",
@@ -364,18 +363,18 @@ static tyloi::engine::ChatInput parse_chat_input(const json& body, bool enable_t
             const std::string selected_name = tool_choice["function"]["name"];
             const auto selected =
                 std::find_if(inputs.tools.begin(), inputs.tools.end(),
-                             [&](const tyloi::engine::ChatTool& tool) { return tool.name == selected_name; });
+                             [&](const tyloi::engine::Tool& tool) { return tool.name == selected_name; });
             if (selected == inputs.tools.end()) {
                 throw ApiError(400, "invalid_request_error", "named tool_choice does not match any supplied tool",
                                "tool_choice");
             }
             inputs.tools = {*selected};
-            inputs.tool_choice = tyloi::engine::ChatToolChoice::Required;
+            inputs.tool_choice = tyloi::engine::ToolChoice::Required;
         } else {
             throw ApiError(400, "invalid_request_error", "tool_choice must be a string or function selector object",
                            "tool_choice");
         }
-        if (inputs.tool_choice == tyloi::engine::ChatToolChoice::Required && inputs.tools.empty()) {
+        if (inputs.tool_choice == tyloi::engine::ToolChoice::Required && inputs.tools.empty()) {
             throw ApiError(400, "invalid_request_error", "tool_choice required needs at least one tool", "tool_choice");
         }
         if (body.contains("chat_template_kwargs") && !body["chat_template_kwargs"].is_null()) {
@@ -759,7 +758,7 @@ static RequestInput decode_input(const json& body, bool chat, const MfqSamplingP
     return work;
 }
 
-static json chat_tool_calls_json(const std::vector<tyloi::engine::ChatToolCall>& tool_calls);
+static json chat_tool_calls_json(const std::vector<tyloi::engine::ToolCall>& tool_calls);
 
 static json runtime_generation_event(const std::string& event, const std::string& request_id, int64_t created,
                                      const std::string& model) {
@@ -791,7 +790,7 @@ static json runtime_generation_result(const std::string& request_id, int64_t cre
     };
 }
 
-static json chat_diff_json(const tyloi::engine::ChatMessageDiff& diff) {
+static json chat_diff_json(const tyloi::engine::MessageDiff& diff) {
     json delta = json::object();
     if (!diff.reasoning_content_delta.empty()) {
         delta["reasoning_content"] = diff.reasoning_content_delta;
@@ -820,8 +819,7 @@ static json chat_diff_json(const tyloi::engine::ChatMessageDiff& diff) {
     return delta;
 }
 
-static void apply_tool_call_delta(std::vector<tyloi::engine::ChatToolCall>& calls,
-                                  const tyloi::engine::ChatMessageDiff& diff) {
+static void apply_tool_call_delta(std::vector<tyloi::engine::ToolCall>& calls, const tyloi::engine::MessageDiff& diff) {
     if (calls.size() <= diff.tool_call_index)
         calls.resize(diff.tool_call_index + 1);
     auto& call = calls[diff.tool_call_index];
@@ -832,7 +830,7 @@ static void apply_tool_call_delta(std::vector<tyloi::engine::ChatToolCall>& call
     call.arguments += diff.tool_call_delta.arguments;
 }
 
-static json chat_tool_calls_json(const std::vector<tyloi::engine::ChatToolCall>& tool_calls) {
+static json chat_tool_calls_json(const std::vector<tyloi::engine::ToolCall>& tool_calls) {
     json out = json::array();
     for (const auto& tool_call : tool_calls) {
         out.push_back({
@@ -930,10 +928,10 @@ void throw_request_failure(const engine::Failed& failure) {
     throw error;
 }
 
-std::optional<std::vector<tyloi::engine::ChatMessageDiff>> CompletionStream::next() {
+std::optional<std::vector<tyloi::engine::MessageDiff>> CompletionStream::next() {
     if (terminal_)
         return {};
-    std::vector<tyloi::engine::ChatMessageDiff> diffs;
+    std::vector<tyloi::engine::MessageDiff> diffs;
     for (auto& event : request_->wait_for(std::chrono::milliseconds(100))) {
         std::visit(
             [&](auto& data) {

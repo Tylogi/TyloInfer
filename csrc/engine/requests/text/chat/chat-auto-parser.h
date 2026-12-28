@@ -51,15 +51,15 @@ namespace autoparser {
 template <class Value> struct generation_params {
     Value messages;
     Value tools;
-    common_chat_tool_choice tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
+    tyloi::engine::ToolChoice tool_choice = tyloi::engine::ToolChoice::Auto;
     Value json_schema;
     bool parallel_tool_calls = true;
-    common_reasoning_format reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+    tyloi::engine::ReasoningFormat reasoning_format = tyloi::engine::ReasoningFormat::Auto;
     bool stream = true;
     std::string grammar;
     bool add_generation_prompt = false;
-    common_chat_continuation continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
-    common_chat_msg continue_msg;
+    tyloi::engine::Continuation continue_final_message = tyloi::engine::Continuation::None;
+    tyloi::engine::Message continue_msg;
     bool enable_thinking = true;
     std::chrono::system_clock::time_point now = std::chrono::system_clock::now();
     Value extra_context;
@@ -70,7 +70,7 @@ template <class Value> struct generation_params {
     bool mark_input = true; // whether to mark input strings in the jinja context
 
     bool has_continuation() const {
-        return continue_final_message != COMMON_CHAT_CONTINUATION_NONE && !continue_msg.empty();
+        return continue_final_message != tyloi::engine::Continuation::None && !message_empty(continue_msg);
     }
 };
 

@@ -227,25 +227,33 @@ int main() try {
         require(render_effort(processor, false, R"("low")") == render_effort(processor, true, R"("low")"),
                 "explicit map effort was overridden");
     }
-    TokenizerFixture fixture;
-    TextProcessor recurrent(fixture.path.string(), fixture.vocabulary, "qwen4_exp");
-    {
+    require(TemplateInputs{}.reasoning_format == ReasoningFormat::None &&
+                ChatInput{}.template_inputs.reasoning_format == ReasoningFormat::Auto,
+            "standalone and request reasoning defaults changed");
+    TokenizerFixture schema_fixture("{% for message in messages %}{{ message['content'] }}{% endfor %}");
+    TextProcessor schema_processor(schema_fixture.path.string(), schema_fixture.vocabulary, "fixture");
+    for (bool preformatted : {true, false}) {
         InferenceInput input;
         input.sampling.max_tokens = 1;
         auto& chat = input.chat_input.emplace();
-        chat.preformatted_prompt = "hello";
+        if (preformatted)
+            chat.preformatted_prompt = "hello";
+        else
+            chat.template_inputs.messages.emplace_back("user", "hello");
         chat.template_inputs.json_schema = R"({"type":"string","minLength":1,"maxLength":2001})";
         bool rejected = false;
         try {
-            (void)recurrent.prepare(input, 1024);
+            (void)schema_processor.prepare(input, 1024);
         } catch (const InferenceInputError& error) {
             rejected = error.code == InferenceInputErrorCode::Invalid && error.field == "json_schema";
         }
         require(rejected, "oversized grammar was not rejected as invalid input");
         chat.template_inputs.json_schema = R"({"type":"string","minLength":1,"maxLength":2000})";
-        require(recurrent.prepare(input, 1024).token_constraint != nullptr,
+        require(schema_processor.prepare(input, 1024).token_constraint != nullptr,
                 "grammar at the repetition limit did not produce a constraint");
     }
+    TokenizerFixture fixture;
+    TextProcessor recurrent(fixture.path.string(), fixture.vocabulary, "qwen4_exp");
     {
         InferenceInput input;
         input.chat = false;

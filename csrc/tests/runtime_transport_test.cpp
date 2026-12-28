@@ -181,7 +181,7 @@ struct FakeEngine final : ScheduledEngine {
                 if (work.request.token_ids == std::vector<int64_t>{60} ||
                     work.request.token_ids == std::vector<int64_t>{61} ||
                     work.request.token_ids == std::vector<int64_t>{62}) {
-                    tyloi::engine::ChatMessageDiff diff;
+                    tyloi::engine::MessageDiff diff;
                     const auto marker = work.request.token_ids.front();
                     diff.content_delta.assign(
                         marker == 60 ? (work.steps == 2 ? 2000 : 6000) : (marker == 61 ? 1024 : 8192), 'x');
@@ -333,10 +333,9 @@ void test_chat_input_contract() {
         "tool_choice":"required","reasoning_format":"deepseek-legacy","add_generation_prompt":false
     })");
     const auto request = tyloi::protocol::parse_input(body.dump(), true, {});
-    assert(request.chat_input && request.chat_input->reasoning_format == ReasoningFormat::DeepSeekLegacy);
+    assert(request.chat_input);
     const auto& inputs = request.chat_input->template_inputs;
-    assert(inputs.reasoning_format == ReasoningFormat::DeepSeekLegacy &&
-           inputs.tool_choice == ChatToolChoice::Required);
+    assert(inputs.reasoning_format == ReasoningFormat::DeepSeekLegacy && inputs.tool_choice == ToolChoice::Required);
     assert(inputs.tools.at(0).parameters == R"({"type":"object"})");
     const auto& parts = inputs.messages.at(0).content_parts;
     assert(parts.at(0).text == "weather" && parts.at(1).type == "media_marker" && parts.at(1).text == "<image>");
@@ -345,10 +344,10 @@ void test_chat_input_contract() {
     const auto& call = reply.tool_calls.at(0);
     assert(call.id == "c" && call.name == "weather" && call.arguments == R"({"city":"LA"})");
     for (const auto& [value, expected] :
-         std::vector<std::pair<json, ChatContinuation>>{{true, ChatContinuation::Auto},
-                                                        {"reasoning_content", ChatContinuation::Reasoning},
-                                                        {"content", ChatContinuation::Content},
-                                                        {false, ChatContinuation::None}}) {
+         std::vector<std::pair<json, Continuation>>{{true, Continuation::Auto},
+                                                    {"reasoning_content", Continuation::Reasoning},
+                                                    {"content", Continuation::Content},
+                                                    {false, Continuation::None}}) {
         body["continue_final_message"] = value;
         const auto parsed = tyloi::protocol::parse_input(body.dump(), true, {});
         assert(parsed.chat_input && parsed.chat_input->template_inputs.continue_final_message == expected);

@@ -84,7 +84,7 @@ class ParityEngine final : public ScheduledEngine {
 
         const bool parallel =
             submitted.input.chat_input && submitted.input.chat_input->parallel_tool_calls.value_or(false);
-        tyloi::engine::ChatMessageDiff diff;
+        tyloi::engine::MessageDiff diff;
         diff.content_delta =
             "seed=" + std::to_string(submitted.input.sampling.seed) + ";parallel=" + (parallel ? "true" : "false");
         output.result.completion_tokens = 1;

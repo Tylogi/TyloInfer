@@ -88,7 +88,7 @@ add_library(mfq-engine STATIC
     requests/tokenizer.cpp
     models/source/tokenizer.cpp
     requests/text/hf_tokenizer.cpp
-    requests/text/chat_adapter.cpp
+    requests/text/chat_runtime.cpp
     requests/text/deepseek.cpp
     requests/text/minicpm.cpp
     requests/progress.cpp

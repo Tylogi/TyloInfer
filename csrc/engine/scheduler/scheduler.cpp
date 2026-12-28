@@ -76,7 +76,7 @@ std::size_t event_bytes(const EventData& data) {
             using T = std::decay_t<decltype(value)>;
             std::size_t bytes = sizeof(EngineEvent);
             if constexpr (std::is_same_v<T, OutputDelta>) {
-                bytes += value.token_ids.size() * sizeof(std::int64_t) + value.diffs.size() * sizeof(ChatMessageDiff);
+                bytes += value.token_ids.size() * sizeof(std::int64_t) + value.diffs.size() * sizeof(MessageDiff);
                 for (const auto& diff : value.diffs) {
                     bytes += diff.content_delta.size() + diff.reasoning_content_delta.size();
                     bytes += diff.tool_call_delta.name.size() + diff.tool_call_delta.arguments.size() +

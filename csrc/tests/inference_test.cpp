@@ -3,8 +3,10 @@
 #include "engine/requests/output.h"
 #include "engine/requests/tokenizer.h"
 #include "engine/requests/policy.h"
+#include "engine/requests/text/chat_runtime.h"
 #include "engine/requests/text/tests/parser.h"
 #include <cassert>
+#include <stdexcept>
 #include <utility>
 int main() {
     using namespace tyloi::engine;
@@ -136,6 +138,25 @@ int main() {
     check_stream(chat);
     chat.chat_parser = tyloi::test::content_parser();
     check_stream(chat);
+    try {
+        ChatStream invalid(nullptr);
+        assert(false);
+    } catch (const std::invalid_argument&) {
+    }
+    {
+        ChatStream stream(chat.chat_parser);
+        InferenceResult result;
+        TokenOutput output;
+        stream.parse("a", true, "retry", result, output);
+        try {
+            stream.parse("x", true, "retry", result, output);
+            assert(false);
+        } catch (const std::runtime_error&) {
+        }
+        stream.parse("ab", true, "retry", result, output);
+        assert(result.text == "ab" && output.diffs.size() == 2);
+        assert(output.diffs[0].content_delta == "a" && output.diffs[1].content_delta == "b");
+    }
     chat.stops.clear();
     chat.chat_parser = tyloi::test::reasoning_parser();
     InferenceOutput reasoning(chat, &tokenizer, "reasoning");

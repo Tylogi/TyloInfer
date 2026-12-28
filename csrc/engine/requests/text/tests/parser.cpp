@@ -7,14 +7,14 @@
 
 namespace tyloi::test {
 
-std::shared_ptr<const engine::ChatParserPlan> content_parser() {
+std::shared_ptr<const engine::ParserPlan> content_parser() {
     common_chat_parser_params params;
     params.parser = build_chat_peg_parser(
         [](common_chat_peg_builder& parser) { return parser.content(parser.rest()) + parser.end(); });
     return engine::make_chat_parser(std::move(params));
 }
 
-std::shared_ptr<const engine::ChatParserPlan> reasoning_parser() {
+std::shared_ptr<const engine::ParserPlan> reasoning_parser() {
     common_chat_parser_params params;
     params.parser = build_chat_peg_parser([](common_chat_peg_builder& parser) {
         return parser.reasoning(parser.literal("a")) + parser.content(parser.rest()) + parser.end();
@@ -22,7 +22,7 @@ std::shared_ptr<const engine::ChatParserPlan> reasoning_parser() {
     return engine::make_chat_parser(std::move(params));
 }
 
-std::shared_ptr<const engine::ChatParserPlan> tool_parser() {
+std::shared_ptr<const engine::ParserPlan> tool_parser() {
     common_chat_parser_params params;
     params.parser = build_chat_peg_parser([](common_chat_peg_builder& parser) {
         return parser.tool_open(parser.tool_name(parser.literal("record")) + "[ARGS]") +

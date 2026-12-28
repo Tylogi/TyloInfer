@@ -2,7 +2,7 @@
 
 #include "policy.h"
 #include "tokenizer.h"
-#include "text/chat_adapter.h"
+#include "text/chat_runtime.h"
 #include "text/media.h"
 
 #include <algorithm>

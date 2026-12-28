@@ -20,6 +20,9 @@
 
 namespace {
 
+using tyloi::engine::ReasoningFormat;
+using tyloi::engine::TemplateInputs;
+
 void require(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
@@ -243,7 +246,7 @@ void render_embedded_template(const char* path) {
     require(context != nullptr, "cannot load tokenizer metadata");
     require(mfq_text_get_chat_template(context.get(), nullptr) != nullptr, "tokenizer has no embedded chat template");
     auto templates = common_chat_templates_init(context.get(), "");
-    common_chat_templates_inputs inputs;
+    TemplateInputs inputs;
     inputs.messages = {{"user", "Suggest a short checklist for a library opening in the morning."}};
     const auto applied = common_chat_templates_apply(templates.get(), inputs);
     require(!applied.prompt.empty(), "embedded chat template rendered an empty prompt");
@@ -283,11 +286,11 @@ int main(int argc, char** argv) try {
     const char* source = mfq_text_get_chat_template(context, nullptr);
     require(source != nullptr, "missing chat template");
     auto templates = common_chat_templates_init(context, "");
-    common_chat_templates_inputs inputs;
+    TemplateInputs inputs;
     inputs.messages.push_back({"user", "hello"});
     const auto applied = common_chat_templates_apply(templates.get(), inputs);
     require(applied.prompt == "user: hello\nassistant: ", "chat template output mismatch");
-    common_chat_templates_inputs flexible_inputs;
+    TemplateInputs flexible_inputs;
     flexible_inputs.messages = {
         {"user", "first"},
         {"system", "late but supported"},
@@ -307,7 +310,7 @@ int main(int argc, char** argv) try {
     const auto strict_caps = common_chat_templates_get_caps(strict_templates.get());
     require(!strict_caps.at("supports_non_leading_system") && !strict_caps.at("supports_multiple_system_messages"),
             "strict system-message capabilities were not detected");
-    common_chat_templates_inputs late_system_inputs;
+    TemplateInputs late_system_inputs;
     late_system_inputs.messages = {
         {"system", "base"}, {"user", "first"}, {"assistant", "reply"}, {"system", "late"}, {"user", "second"},
     };
@@ -316,7 +319,7 @@ int main(int argc, char** argv) try {
                                           "user: second\nassistant: ",
             "late system-message fallback mismatch");
 
-    common_chat_templates_inputs distinct_role_inputs;
+    TemplateInputs distinct_role_inputs;
     distinct_role_inputs.messages = {
         {"system", "root policy"},
         {"user", "first"},
@@ -339,7 +342,7 @@ int main(int argc, char** argv) try {
                                            "{% endfor %}"
                                            "{% if add_generation_prompt %}assistant: {% endif %}";
     auto developer_templates = common_chat_templates_init(context, developer_template);
-    common_chat_templates_inputs developer_inputs;
+    TemplateInputs developer_inputs;
     developer_inputs.messages = {
         {"system", "root policy"},
         {"developer", "application policy"},
@@ -350,7 +353,7 @@ int main(int argc, char** argv) try {
                                         "user: hello\nassistant: ",
             "native developer role was collapsed");
 
-    common_chat_templates_inputs late_system_with_developer_inputs;
+    TemplateInputs late_system_with_developer_inputs;
     late_system_with_developer_inputs.messages = {
         {"system", "root policy"},      {"user", "first"},  {"developer", "application policy"},
         {"system", "late root policy"}, {"user", "second"},
@@ -374,15 +377,15 @@ int main(int argc, char** argv) try {
                                                       "{% else %}{{ '</think>' }}{% endif %}"
                                                       "{% endif %}";
     auto deepseek_templates = common_chat_templates_init(context, deepseek_single_turn_template);
-    common_chat_templates_inputs deepseek_inputs;
+    TemplateInputs deepseek_inputs;
     deepseek_inputs.messages = {{"user", "hello"}};
-    deepseek_inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+    deepseek_inputs.reasoning_format = ReasoningFormat::Auto;
     deepseek_inputs.enable_thinking = true;
     const auto deepseek_applied = common_chat_templates_apply(deepseek_templates.get(), deepseek_inputs);
     require(deepseek_applied.generation_prompt == "<｜Assistant｜><think>",
             "DeepSeek single-turn generation prompt mismatch");
     common_chat_parser_params deepseek_parser(deepseek_applied);
-    deepseek_parser.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+    deepseek_parser.reasoning_format = ReasoningFormat::Auto;
     deepseek_parser.parser.load(deepseek_applied.parser);
     const auto deepseek_partial = common_chat_parse("analysis", true, deepseek_parser);
     require(deepseek_partial.reasoning_content == "analysis" && deepseek_partial.content.empty(),
@@ -391,6 +394,16 @@ int main(int argc, char** argv) try {
     require(deepseek_complete.reasoning_content == "analysis" && deepseek_complete.content == "answer",
             "DeepSeek single-turn close marker was not parsed");
     deepseek_templates.reset();
+
+    tyloi::engine::Message previous, parsed;
+    previous.tool_calls = {{"lookup", "{", "stable"}};
+    parsed.tool_calls = {{"lookup", "{}", ""}, {"save", "{}", "provided"}, {"close", "{}", ""}};
+    set_tool_call_ids(parsed, previous, "test");
+    const auto diffs = compute_diffs(previous, parsed);
+    require(parsed.tool_calls[0].id == "stable" && diffs.size() == 3 && diffs[0].tool_call_delta.arguments == "}" &&
+                diffs[0].tool_call_delta.id.empty() && diffs[1].tool_call_delta.id == "provided" &&
+                diffs[2].tool_call_delta.id == "call_test_2",
+            "incremental tool calls lost their arguments or stable IDs");
 
     mfq_text_grammar* grammar =
         mfq_text_grammar_init_impl(vocab, "root ::= \"h\"", "root", false, nullptr, 0, nullptr, 0);

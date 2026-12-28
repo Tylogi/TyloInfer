@@ -122,7 +122,7 @@ class CompletionStream {
     CompletionStream(const engine::ScheduledEngine& engine, RequestWork work, std::string id);
     CompletionStream(std::shared_ptr<engine::Output> request, bool streaming, std::function<void()> cancel);
     ~CompletionStream();
-    std::optional<std::vector<tyloi::engine::ChatMessageDiff>> next();
+    std::optional<std::vector<tyloi::engine::MessageDiff>> next();
     void cancel();
     std::string progress() const;
     CompletionResult result;

@@ -8,6 +8,7 @@
 #include "json-schema-to-grammar.h"
 #include "log.h"
 
+#include "jinja/parser.h"
 #include "jinja/value.h"
 #include "jinja/runtime.h"
 #include "jinja/caps.h"
@@ -15,6 +16,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -31,6 +33,13 @@
 #include <utility>
 #include <vector>
 
+using tyloi::engine::Continuation;
+using tyloi::engine::Message;
+using tyloi::engine::MessageDiff;
+using tyloi::engine::ReasoningFormat;
+using tyloi::engine::TemplateInputs;
+using tyloi::engine::Tool;
+using tyloi::engine::ToolChoice;
 using json = nlohmann::ordered_json;
 using generation_params = autoparser::generation_params<json>;
 
@@ -70,11 +79,27 @@ static std::string string_diff(const std::string& last, const std::string& curre
     return current.substr(last.size());
 }
 
-static bool has_content_or_tool_calls(const common_chat_msg& msg) {
-    return !msg.content.empty() || !msg.tool_calls.empty();
+namespace tyloi::engine {
+
+bool message_empty(const Message& message) {
+    return message.content.empty() && message.content_parts.empty() && message.tool_calls.empty() &&
+           message.reasoning_content.empty() && message.tool_name.empty() && message.tool_call_id.empty() &&
+           message.extra_fields.empty();
 }
 
-std::string common_chat_msg::render_content(const std::string& delimiter) const {
+void set_tool_call_ids(Message& message, const Message& previous, const std::string& request_id) {
+    for (size_t i = 0; i < message.tool_calls.size(); ++i) {
+        auto& id = message.tool_calls[i].id;
+        if (i < previous.tool_calls.size() && !previous.tool_calls[i].id.empty())
+            id = previous.tool_calls[i].id;
+        else if (id.empty())
+            id = "call_" + request_id + "_" + std::to_string(i);
+    }
+}
+
+std::string render_content(const Message& message) {
+    const auto& content = message.content;
+    const auto& content_parts = message.content_parts;
     if (!content.empty() && !content_parts.empty()) {
         throw std::runtime_error("Cannot specify both content and content_parts");
     }
@@ -86,13 +111,15 @@ std::string common_chat_msg::render_content(const std::string& delimiter) const 
     for (const auto& part : content_parts) {
         if (part.type == "text") {
             if (!text.empty()) {
-                text += delimiter;
+                text += "\n\n";
             }
             text += part.text;
         }
     }
     return text;
 }
+
+} // namespace tyloi::engine
 
 common_chat_role common_chat_role_from_string(const std::string& role) {
     if (role == "system") {
@@ -126,14 +153,31 @@ const char* common_chat_role_to_string(common_chat_role role) {
     return "";
 }
 
-void common_chat_msg_delimiters::tokenize(const mfq_text_vocab* vocab) {
+bool MessageSpans::is_user_start(int32_t pos) const {
+    for (auto it = spans.begin(); it != spans.end(); ++it) {
+        if (it->role == COMMON_CHAT_ROLE_USER && pos == (int32_t)it->pos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int32_t MessageSpans::last_user_message_pos() const {
+    for (auto it = spans.rbegin(); it != spans.rend(); ++it) {
+        if (it->role == COMMON_CHAT_ROLE_USER) {
+            return (int32_t)it->pos;
+        }
+    }
+    return -1;
+}
+
+void MessageDelimiters::tokenize(const mfq_text_vocab* vocab) {
     for (auto& d : delimiters) {
         d.tokens = common_tokenize(vocab, d.delimiter, false, true);
     }
 }
 
-common_chat_msg_spans common_chat_msg_delimiters::split(const mfq_text_tokens& tokens,
-                                                        const std::map<size_t, size_t>& skips) const {
+MessageSpans MessageDelimiters::split(const mfq_text_tokens& tokens, const std::map<size_t, size_t>& skips) const {
     std::vector<std::pair<common_chat_role, size_t>> matches;
 
     auto skip = skips.begin();
@@ -157,7 +201,7 @@ common_chat_msg_spans common_chat_msg_delimiters::split(const mfq_text_tokens& t
 
     matches.emplace_back(COMMON_CHAT_ROLE_UNKNOWN, tokens.size());
 
-    common_chat_msg_spans spans;
+    MessageSpans spans;
     for (size_t i = 0; i + 1 < matches.size(); i++) {
         const auto& curr = matches[i];
         const auto& next = matches[i + 1];
@@ -167,7 +211,7 @@ common_chat_msg_spans common_chat_msg_delimiters::split(const mfq_text_tokens& t
     return spans;
 }
 
-static json msg_to_json_oaicompat(const common_chat_msg& msg, bool concat_typed_text = false) {
+static json msg_to_json_oaicompat(const Message& msg, bool concat_typed_text = false) {
     const auto& self = msg;
     if (!self.content.empty() && !self.content_parts.empty()) {
         throw std::runtime_error("Cannot specify both content and content_parts");
@@ -178,7 +222,8 @@ static json msg_to_json_oaicompat(const common_chat_msg& msg, bool concat_typed_
     if (!self.content.empty()) {
         jmsg["content"] = self.content;
     } else if (!self.content_parts.empty()) {
-        if (concat_typed_text || self.contains_media()) {
+        if (concat_typed_text || std::any_of(self.content_parts.begin(), self.content_parts.end(),
+                                             [](const auto& part) { return part.type == "media_marker"; })) {
             std::string text;
             bool last_was_media_marker = false;
             // join parts with newline, do not add newline before or after media markers
@@ -252,9 +297,8 @@ static json msg_to_json_oaicompat(const common_chat_msg& msg, bool concat_typed_
     return jmsg;
 }
 
-std::vector<common_chat_msg_diff> common_chat_msg_diff::compute_diffs(const common_chat_msg& msg_prv,
-                                                                      const common_chat_msg& msg_new) {
-    std::vector<common_chat_msg_diff> diffs;
+std::vector<MessageDiff> tyloi::engine::compute_diffs(const Message& msg_prv, const Message& msg_new) {
+    std::vector<MessageDiff> diffs;
     if (msg_new.tool_calls.size() > msg_prv.tool_calls.size()) {
         diffs.reserve(msg_new.tool_calls.size() - msg_prv.tool_calls.size() + 3);
     } else {
@@ -320,7 +364,14 @@ std::vector<common_chat_msg_diff> common_chat_msg_diff::compute_diffs(const comm
     return diffs;
 }
 
-using chat_template_caps = jinja::caps;
+common_chat_template::common_chat_template(const std::string& source, const std::string& bos_token,
+                                           const std::string& eos_token)
+    : bos_tok(bos_token), eos_tok(eos_token) {
+    auto tokens = jinja::lexer().tokenize(source);
+    prog = jinja::parse_from_tokens(tokens);
+    src = std::move(tokens.source);
+    caps = jinja::caps_get(prog);
+}
 
 struct common_chat_templates {
     bool add_bos;
@@ -331,21 +382,20 @@ struct common_chat_templates {
 };
 
 bool common_chat_templates_support_enable_thinking(const common_chat_templates* chat_templates) {
-    common_chat_templates_inputs inputs;
-    inputs.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
-    common_chat_msg msg;
+    TemplateInputs inputs;
+    Message msg;
     msg.role = "user";
     msg.content = "test";
     inputs.messages = {msg};
     inputs.enable_thinking = true;
     inputs.add_generation_prompt = true;
-    inputs.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
+    inputs.reasoning_format = ReasoningFormat::DeepSeek;
 
     auto params = common_chat_templates_apply(chat_templates, inputs);
     return params.supports_thinking;
 }
 
-static json render_message_to_json(const std::vector<common_chat_msg>& msgs, const jinja::caps& c) {
+static json render_message_to_json(const std::vector<Message>& msgs, const jinja::caps& c) {
     if (!c.supports_string_content && !c.supports_typed_content) {
         LOG_WRN("%s: Neither string content nor typed content is supported by the template. This is unexpected and may "
                 "lead to issues.\n",
@@ -377,15 +427,14 @@ static json render_message_to_json(const std::vector<common_chat_msg>& msgs, con
     return messages;
 }
 
-static json common_chat_msgs_to_json_oaicompat(const std::vector<common_chat_msg>& msgs,
-                                               bool concat_typed_text = false) {
+static json messages_to_json_oaicompat(const std::vector<Message>& msgs, bool concat_typed_text = false) {
     jinja::caps c;
     c.supports_string_content = true;
     c.supports_typed_content = !concat_typed_text;
     return render_message_to_json(msgs, c);
 }
 
-static json common_chat_tools_to_json_oaicompat(const std::vector<common_chat_tool>& tools) {
+static json tools_to_json_oaicompat(const std::vector<Tool>& tools) {
     if (tools.empty()) {
         return json();
     }
@@ -408,13 +457,13 @@ static json common_chat_tools_to_json_oaicompat(const std::vector<common_chat_to
 bool common_chat_verify_template(const std::string& tmpl, bool use_jinja) {
     if (use_jinja) {
         try {
-            common_chat_msg msg;
+            Message msg;
             msg.role = "user";
             msg.content = "test";
 
             auto tmpls = common_chat_templates_init(/* model= */ nullptr, tmpl);
 
-            common_chat_templates_inputs inputs;
+            TemplateInputs inputs;
             inputs.messages = {msg};
 
             common_chat_templates_apply(tmpls.get(), inputs);
@@ -429,10 +478,9 @@ bool common_chat_verify_template(const std::string& tmpl, bool use_jinja) {
     return res >= 0;
 }
 
-std::string common_chat_format_single(const struct common_chat_templates* tmpls,
-                                      const std::vector<common_chat_msg>& past_msg, const common_chat_msg& new_msg,
-                                      bool add_ass, bool use_jinja) {
-    common_chat_templates_inputs inputs;
+std::string common_chat_format_single(const struct common_chat_templates* tmpls, const std::vector<Message>& past_msg,
+                                      const Message& new_msg, bool add_ass, bool use_jinja) {
+    TemplateInputs inputs;
     inputs.use_jinja = use_jinja;
     inputs.add_bos = tmpls->add_bos;
     inputs.add_eos = tmpls->add_eos;
@@ -459,13 +507,13 @@ std::string common_chat_format_single(const struct common_chat_templates* tmpls,
 
 std::string common_chat_format_example(const struct common_chat_templates* tmpls, bool use_jinja,
                                        const std::map<std::string, std::string>& chat_template_kwargs) {
-    common_chat_templates_inputs inputs;
+    TemplateInputs inputs;
     inputs.use_jinja = use_jinja;
     inputs.add_bos = tmpls->add_bos;
     inputs.add_eos = tmpls->add_eos;
     inputs.chat_template_kwargs = chat_template_kwargs;
     auto add_simple_msg = [&](auto role, auto content) {
-        common_chat_msg msg;
+        Message msg;
         msg.role = role;
         msg.content = content;
         inputs.messages.push_back(msg);
@@ -639,21 +687,6 @@ const char* common_chat_format_name(common_chat_format format) {
     }
 }
 
-const char* common_reasoning_format_name(common_reasoning_format format) {
-    switch (format) {
-    case COMMON_REASONING_FORMAT_NONE:
-        return "none";
-    case COMMON_REASONING_FORMAT_AUTO:
-        return "auto";
-    case COMMON_REASONING_FORMAT_DEEPSEEK:
-        return "deepseek";
-    case COMMON_REASONING_FORMAT_DEEPSEEK_LEGACY:
-        return "deepseek-legacy";
-    default:
-        throw std::runtime_error("Unknown reasoning format");
-    }
-}
-
 static void foreach_function(const json& tools, const std::function<void(const json&)>& fn) {
     for (const auto& tool : tools) {
         if (!tool.contains("type") || tool.at("type") != "function" || !tool.contains("function")) {
@@ -758,7 +791,7 @@ common_chat_template_generation_prompt_impl(const common_chat_template& tmpl,
 
     generation_params params = inputs;
     params.add_generation_prompt = false;
-    params.continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
+    params.continue_final_message = Continuation::None;
     std::string no_gen_prompt =
         common_chat_template_direct_apply_impl(tmpl, params, adjusted_messages, tools_override, additional_context);
     params.add_generation_prompt = true;
@@ -827,7 +860,7 @@ static common_chat_params common_chat_params_init_ministral_3(const common_chat_
 
     auto has_tools = inputs.tools.is_array() && !inputs.tools.empty();
     auto has_response_format = inputs.json_schema.is_object() && !inputs.json_schema.empty();
-    auto extract_reasoning = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
+    auto extract_reasoning = inputs.reasoning_format != ReasoningFormat::None;
     auto include_grammar = true;
 
     data.supports_thinking = true;
@@ -848,8 +881,8 @@ static common_chat_params common_chat_params_init_ministral_3(const common_chat_
         const auto& msg = inputs.continue_msg;
 
         data.generation_prompt = "[THINK]" + msg.reasoning_content;
-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-            data.generation_prompt += "[/THINK]" + msg.render_content();
+        if (inputs.continue_final_message == Continuation::Content) {
+            data.generation_prompt += "[/THINK]" + render_content(msg);
         }
 
         data.prompt += data.generation_prompt;
@@ -869,7 +902,7 @@ static common_chat_params common_chat_params_init_ministral_3(const common_chat_
         }
 
         // Tool call parser
-        if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
+        if (has_tools && inputs.tool_choice != ToolChoice::None) {
             auto tool_choice = p.choice();
             foreach_function(inputs.tools, [&](const json& tool) {
                 const auto& function = tool.at("function");
@@ -881,7 +914,7 @@ static common_chat_params common_chat_params_init_ministral_3(const common_chat_
                                                p.tool_args(p.schema(p.json(), "tool-" + name + "-schema", schema)));
             });
 
-            auto min_calls = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? 1 : 0;
+            auto min_calls = inputs.tool_choice == ToolChoice::Required ? 1 : 0;
             auto max_calls = inputs.parallel_tool_calls ? -1 : 1;
             auto tool_calls = p.trigger_rule("tool-call", p.repeat("[TOOL_CALLS]" + tool_choice, min_calls, max_calls));
 
@@ -896,7 +929,7 @@ static common_chat_params common_chat_params_init_ministral_3(const common_chat_
     data.parser = parser.save();
 
     if (include_grammar) {
-        data.grammar_lazy = has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO;
+        data.grammar_lazy = has_tools && inputs.tool_choice == ToolChoice::Auto;
 
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
@@ -969,8 +1002,8 @@ static common_chat_params common_chat_params_init_gpt_oss(const common_chat_temp
         const auto& msg = inputs.continue_msg;
 
         data.generation_prompt = "<|start|>assistant<|channel|>analysis<|message|>" + msg.reasoning_content;
-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-            data.generation_prompt += "<|end|><|start|>assistant<|channel|>final<|message|>" + msg.render_content();
+        if (inputs.continue_final_message == Continuation::Content) {
+            data.generation_prompt += "<|end|><|start|>assistant<|channel|>final<|message|>" + render_content(msg);
         }
 
         data.prompt += data.generation_prompt;
@@ -978,8 +1011,8 @@ static common_chat_params common_chat_params_init_gpt_oss(const common_chat_temp
 
     auto has_tools = inputs.tools.is_array() && !inputs.tools.empty();
     auto has_response_format = !inputs.json_schema.is_null() && inputs.json_schema.is_object();
-    auto include_grammar = has_response_format || (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE);
-    auto extract_reasoning = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
+    auto include_grammar = has_response_format || (has_tools && inputs.tool_choice != ToolChoice::None);
+    auto extract_reasoning = inputs.reasoning_format != ReasoningFormat::None;
 
     auto parser = build_chat_peg_parser([&](common_chat_peg_builder& p) {
         auto start = p.rule("start", p.literal("<|start|>assistant"));
@@ -1017,7 +1050,7 @@ static common_chat_params common_chat_params_init_gpt_oss(const common_chat_temp
             return p.zero_or_more(start + analysis) + start + response_format;
         }
 
-        if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
+        if (has_tools && inputs.tool_choice != ToolChoice::None) {
             auto tool_choice = p.choice();
 
             foreach_function(inputs.tools, [&](const json& tool) {
@@ -1044,7 +1077,7 @@ static common_chat_params common_chat_params_init_gpt_oss(const common_chat_temp
 
             auto tool_call = p.trigger_rule("tool-call", tool_choice);
 
-            if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
+            if (inputs.tool_choice == ToolChoice::Required) {
                 return p.zero_or_more(start + any) + start + tool_call;
             }
 
@@ -1057,8 +1090,7 @@ static common_chat_params common_chat_params_init_gpt_oss(const common_chat_temp
     data.parser = parser.save();
 
     if (include_grammar) {
-        data.grammar_lazy =
-            !(has_response_format || (has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED));
+        data.grammar_lazy = !(has_response_format || (has_tools && inputs.tool_choice == ToolChoice::Required));
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
                 const auto& function = tool.at("function");
@@ -1117,8 +1149,8 @@ static common_chat_params common_chat_params_init_gemma4(const common_chat_templ
 
         data.generation_prompt = string_ends_with(data.prompt, "<turn|>\n") ? "<|turn>model\n" : "";
         data.generation_prompt += "<|channel>thought\n" + msg.reasoning_content;
-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-            data.generation_prompt += "<channel|>" + msg.render_content();
+        if (inputs.continue_final_message == Continuation::Content) {
+            data.generation_prompt += "<channel|>" + render_content(msg);
         }
 
         data.prompt += data.generation_prompt;
@@ -1126,8 +1158,8 @@ static common_chat_params common_chat_params_init_gemma4(const common_chat_templ
 
     auto has_tools = inputs.tools.is_array() && !inputs.tools.empty();
     auto has_response_format = !inputs.json_schema.is_null() && inputs.json_schema.is_object();
-    auto include_grammar = has_response_format || (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE);
-    auto extract_reasoning = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
+    auto include_grammar = has_response_format || (has_tools && inputs.tool_choice != ToolChoice::None);
+    auto extract_reasoning = inputs.reasoning_format != ReasoningFormat::None;
 
     auto parser = build_chat_peg_parser([&](common_chat_peg_builder& p) {
         auto start = p.rule("start", p.optional(p.literal("<|turn>model\n")));
@@ -1152,7 +1184,7 @@ static common_chat_params common_chat_params_init_gemma4(const common_chat_templ
             return start + p.optional(thought) + response_format;
         }
 
-        if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
+        if (has_tools && inputs.tool_choice != ToolChoice::None) {
             // Gemma4 tool calling syntax
             // Rules should match traversal logic in gemma4_to_json()
             p.rule("gemma4-string-content", p.until("<|\"|>"));
@@ -1196,10 +1228,10 @@ static common_chat_params common_chat_params_init_gemma4(const common_chat_templ
                                            })));
             });
 
-            auto tool_call = p.trigger_rule(
-                "tool-call", p.repeat("<|tool_call>call:" + tool_choice + "<tool_call|>",
-                                      /* min = */ inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? 1 : 0,
-                                      /* max = */ inputs.parallel_tool_calls ? -1 : 1));
+            auto tool_call =
+                p.trigger_rule("tool-call", p.repeat("<|tool_call>call:" + tool_choice + "<tool_call|>",
+                                                     /* min = */ inputs.tool_choice == ToolChoice::Required ? 1 : 0,
+                                                     /* max = */ inputs.parallel_tool_calls ? -1 : 1));
 
             auto scan_to_toolcall = p.rule("scan-to-toolcall", p.until("<|tool_call>"));
             auto content = p.rule("content", p.content(p.until_one_of({"<|channel>", "<channel|>", "<|tool_call>"})));
@@ -1218,8 +1250,7 @@ static common_chat_params common_chat_params_init_gemma4(const common_chat_templ
     data.parser = parser.save();
 
     if (include_grammar) {
-        data.grammar_lazy =
-            !(has_response_format || (has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED));
+        data.grammar_lazy = !(has_response_format || (has_tools && inputs.tool_choice == ToolChoice::Required));
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
                 const auto& function = tool.at("function");
@@ -1254,11 +1285,11 @@ static common_chat_params common_chat_params_init_functionary_v3_2(const common_
     };
 
     auto has_tools = inputs.tools.is_array() && !inputs.tools.empty();
-    auto include_grammar = has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE;
+    auto include_grammar = has_tools && inputs.tool_choice != ToolChoice::None;
 
     if (inputs.has_continuation()) {
         const auto& msg = inputs.continue_msg;
-        data.generation_prompt = "<|start_header_id|>assistant<|end_header_id|>\n\n>>>all\n" + msg.render_content();
+        data.generation_prompt = "<|start_header_id|>assistant<|end_header_id|>\n\n>>>all\n" + render_content(msg);
         data.prompt += data.generation_prompt;
     }
 
@@ -1276,7 +1307,7 @@ static common_chat_params common_chat_params_init_functionary_v3_2(const common_
         auto generation_prompt = p.literal("<|start_header_id|>assistant<|end_header_id|>\n\n>>>");
 
         // If no tools or tool_choice is NONE, just parse content
-        if (!has_tools || inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_NONE) {
+        if (!has_tools || inputs.tool_choice == ToolChoice::None) {
             // When no tools, just match the prefix and capture everything after
             return generation_prompt + content_until_end + p.end();
         }
@@ -1300,7 +1331,7 @@ static common_chat_params common_chat_params_init_functionary_v3_2(const common_
         auto content_and_tools = content_until_tool + tools_only;
 
         auto ret = p.eps();
-        if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
+        if (inputs.tool_choice == ToolChoice::Required) {
             if (inputs.parallel_tool_calls) {
                 ret = p.choice({content_and_tools, tools_only}) + p.end();
             } else {
@@ -1318,7 +1349,7 @@ static common_chat_params common_chat_params_init_functionary_v3_2(const common_
     data.parser = parser.save();
 
     if (include_grammar) {
-        data.grammar_lazy = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO;
+        data.grammar_lazy = inputs.tool_choice == ToolChoice::Auto;
 
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
@@ -1358,8 +1389,8 @@ static common_chat_params common_chat_params_init_kimi_k2(const common_chat_temp
     };
 
     auto has_tools = inputs.tools.is_array() && !inputs.tools.empty();
-    auto extract_reasoning = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
-    auto include_grammar = has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE;
+    auto extract_reasoning = inputs.reasoning_format != ReasoningFormat::None;
+    auto include_grammar = has_tools && inputs.tool_choice != ToolChoice::None;
 
     const std::string SECTION_BEGIN = "<|tool_calls_section_begin|>";
     const std::string SECTION_END = "<|tool_calls_section_end|>";
@@ -1378,8 +1409,8 @@ static common_chat_params common_chat_params_init_kimi_k2(const common_chat_temp
         const auto& msg = inputs.continue_msg;
 
         data.generation_prompt = GEN_PROMPT + THINK_START + msg.reasoning_content;
-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-            data.generation_prompt += THINK_END + msg.render_content();
+        if (inputs.continue_final_message == Continuation::Content) {
+            data.generation_prompt += THINK_END + render_content(msg);
         }
 
         data.prompt += data.generation_prompt;
@@ -1411,7 +1442,7 @@ static common_chat_params common_chat_params_init_kimi_k2(const common_chat_temp
         auto generation_prompt = p.literal(GEN_PROMPT);
 
         // Content only parser (no tools)
-        if (!has_tools || inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_NONE) {
+        if (!has_tools || inputs.tool_choice == ToolChoice::None) {
             return generation_prompt + reasoning + p.content(p.rest()) + end;
         }
 
@@ -1436,7 +1467,7 @@ static common_chat_params common_chat_params_init_kimi_k2(const common_chat_temp
         });
 
         // Tool calls section: <|tool_calls_section_begin|> tool_calls <|tool_calls_section_end|>
-        auto min_calls = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? 1 : 0;
+        auto min_calls = inputs.tool_choice == ToolChoice::Required ? 1 : 0;
         auto max_calls = inputs.parallel_tool_calls ? -1 : 1;
         // Use trigger_rule so grammar generator knows where to start generating rules
         auto tool_calls = p.rule(
@@ -1452,7 +1483,7 @@ static common_chat_params common_chat_params_init_kimi_k2(const common_chat_temp
     data.parser = parser.save();
 
     if (include_grammar) {
-        data.grammar_lazy = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO;
+        data.grammar_lazy = inputs.tool_choice == ToolChoice::Auto;
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
                 const auto& function = tool.at("function");
@@ -1511,15 +1542,15 @@ static common_chat_params common_chat_params_init_lfm2(const common_chat_templat
     auto has_response_format = !inputs.json_schema.is_null() && inputs.json_schema.is_object();
     // Gate by reasoning format and whether the template supports <think>
     auto extract_reasoning =
-        inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE && tmpl.source().find(THINK_START) != std::string::npos;
-    auto include_grammar = has_response_format || (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE);
+        inputs.reasoning_format != ReasoningFormat::None && tmpl.source().find(THINK_START) != std::string::npos;
+    auto include_grammar = has_response_format || (has_tools && inputs.tool_choice != ToolChoice::None);
 
     if (inputs.has_continuation()) {
         const auto& msg = inputs.continue_msg;
 
         data.generation_prompt = GEN_PROMPT + THINK_START + msg.reasoning_content;
-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-            data.generation_prompt += THINK_END + msg.render_content();
+        if (inputs.continue_final_message == Continuation::Content) {
+            data.generation_prompt += THINK_END + render_content(msg);
         }
 
         data.prompt += data.generation_prompt;
@@ -1534,7 +1565,7 @@ static common_chat_params common_chat_params_init_lfm2(const common_chat_templat
             reasoning = p.optional(THINK_START + p.reasoning(p.until(THINK_END)) + THINK_END);
         }
 
-        if (!has_tools || inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_NONE) {
+        if (!has_tools || inputs.tool_choice == ToolChoice::None) {
             if (has_response_format) {
                 auto response_format = p.content(p.schema(p.json(), "response-format-schema", inputs.json_schema));
                 return generation_prompt + reasoning + response_format + end;
@@ -1556,8 +1587,7 @@ static common_chat_params common_chat_params_init_lfm2(const common_chat_templat
     data.parser = parser.save();
 
     if (include_grammar) {
-        data.grammar_lazy =
-            !(has_response_format || (has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED));
+        data.grammar_lazy = !(has_response_format || (has_tools && inputs.tool_choice == ToolChoice::Required));
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
                 const auto& function = tool.at("function");
@@ -1593,17 +1623,17 @@ static common_chat_params common_chat_params_init_gigachat_v3(const common_chat_
 
     if (inputs.has_continuation()) {
         const auto& msg = inputs.continue_msg;
-        data.generation_prompt = "assistant<|role_sep|>\n" + msg.render_content();
+        data.generation_prompt = "assistant<|role_sep|>\n" + render_content(msg);
         data.prompt += data.generation_prompt;
     }
 
     auto has_tools = inputs.tools.is_array() && !inputs.tools.empty();
-    auto include_grammar = has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE;
+    auto include_grammar = has_tools && inputs.tool_choice != ToolChoice::None;
     const auto* tool_call_start_prefix = "<|message_sep|>\n\nfunction call<|role_sep|>\n";
 
     auto parser = build_chat_peg_parser([&](common_chat_peg_builder& p) {
         auto ret = p.eps();
-        if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
+        if (has_tools && inputs.tool_choice != ToolChoice::None) {
             // Build a choice of all available tools
             auto tool_choice = p.choice();
             for (const auto& tool : inputs.tools) {
@@ -1621,7 +1651,7 @@ static common_chat_params common_chat_params_init_gigachat_v3(const common_chat_
             }
 
             // Define the tool call structure
-            auto min_calls = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? 1 : 0;
+            auto min_calls = inputs.tool_choice == ToolChoice::Required ? 1 : 0;
             auto max_calls = 1; // parallel toolcalls are not supported
             auto tool_call = p.rule("tool-call", p.literal(tool_call_start_prefix) + tool_choice);
             auto tool_calls =
@@ -1640,7 +1670,7 @@ static common_chat_params common_chat_params_init_gigachat_v3(const common_chat_
     data.parser = parser.save();
 
     if (include_grammar) {
-        data.grammar_lazy = has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO;
+        data.grammar_lazy = has_tools && inputs.tool_choice == ToolChoice::Auto;
 
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
@@ -1720,8 +1750,8 @@ static common_chat_params common_chat_params_init_deepseek_v3_2(const common_cha
 
     auto has_tools = available_tools.is_array() && !available_tools.empty();
     auto has_response_format = !response_schema.is_null() && response_schema.is_object();
-    auto extract_reasoning = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
-    auto include_grammar = has_response_format || (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE);
+    auto extract_reasoning = inputs.reasoning_format != ReasoningFormat::None;
+    auto include_grammar = has_response_format || (has_tools && inputs.tool_choice != ToolChoice::None);
 
     const std::string DSML = "｜DSML｜";
     const std::string THINK_START = "<think>";
@@ -1740,8 +1770,8 @@ static common_chat_params common_chat_params_init_deepseek_v3_2(const common_cha
         const auto& msg = inputs.continue_msg;
 
         data.generation_prompt = GEN_PROMPT + THINK_START + msg.reasoning_content;
-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-            data.generation_prompt += THINK_END + msg.render_content();
+        if (inputs.continue_final_message == Continuation::Content) {
+            data.generation_prompt += THINK_END + render_content(msg);
         }
 
         data.prompt += data.generation_prompt;
@@ -1770,7 +1800,7 @@ static common_chat_params common_chat_params_init_deepseek_v3_2(const common_cha
             return generation_prompt + reasoning + response_format + end;
         }
 
-        if (!has_tools || inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_NONE) {
+        if (!has_tools || inputs.tool_choice == ToolChoice::None) {
             return generation_prompt + reasoning + p.content(p.rest()) + end;
         }
 
@@ -1836,7 +1866,7 @@ static common_chat_params common_chat_params_init_deepseek_v3_2(const common_cha
             tool_choice |= p.rule("tool-" + name, func_parser);
         });
 
-        auto require_tools = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+        auto require_tools = inputs.tool_choice == ToolChoice::Required;
 
         common_peg_parser tool_calls = p.eps();
         if (inputs.parallel_tool_calls) {
@@ -1859,8 +1889,7 @@ static common_chat_params common_chat_params_init_deepseek_v3_2(const common_cha
     data.parser = parser.save();
 
     if (include_grammar) {
-        data.grammar_lazy =
-            !(has_response_format || (has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED));
+        data.grammar_lazy = !(has_response_format || (has_tools && inputs.tool_choice == ToolChoice::Required));
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(available_tools, [&](const json& tool) {
                 const auto& function = tool.at("function");
@@ -1941,15 +1970,15 @@ static common_chat_params common_chat_params_init_cohere2moe(const common_chat_t
     };
 
     auto has_tools = inputs.tools.is_array() && !inputs.tools.empty();
-    auto extract_reasoning = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
-    auto include_grammar = has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE;
+    auto extract_reasoning = inputs.reasoning_format != ReasoningFormat::None;
+    auto include_grammar = has_tools && inputs.tool_choice != ToolChoice::None;
 
     if (inputs.has_continuation()) {
         const auto& msg = inputs.continue_msg;
 
         data.generation_prompt = GEN_PREFIX + THINK_START + msg.reasoning_content;
-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-            data.generation_prompt += THINK_END + TEXT_START + msg.render_content();
+        if (inputs.continue_final_message == Continuation::Content) {
+            data.generation_prompt += THINK_END + TEXT_START + render_content(msg);
         }
 
         data.prompt += data.generation_prompt;
@@ -1975,11 +2004,11 @@ static common_chat_params common_chat_params_init_cohere2moe(const common_chat_t
 
         auto text_content = p.literal(TEXT_START) + p.content(p.until(TEXT_END)) + p.optional(p.literal(TEXT_END));
 
-        if (!has_tools || inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_NONE) {
+        if (!has_tools || inputs.tool_choice == ToolChoice::None) {
             return generation_prompt + reasoning + text_content + p.optional(p.literal(TURN_END)) + end;
         }
 
-        auto require_tools = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+        auto require_tools = inputs.tool_choice == ToolChoice::Required;
 
         // <|START_ACTION|>[ {"tool_call_id": "0", "tool_name": "f", "parameters": {...}}, ... ]<|END_ACTION|>
         auto tool_calls = p.standard_json_tools(ACTION_START, ACTION_END, inputs.tools, inputs.parallel_tool_calls,
@@ -2001,7 +2030,7 @@ static common_chat_params common_chat_params_init_cohere2moe(const common_chat_t
     data.parser = parser.save();
 
     if (include_grammar) {
-        data.grammar_lazy = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO;
+        data.grammar_lazy = inputs.tool_choice == ToolChoice::Auto;
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
                 const auto& function = tool.at("function");
@@ -2025,9 +2054,8 @@ static common_chat_params common_chat_params_init_inkling2(const common_chat_tem
     const std::string invoke = "<|content_invoke_tool_json|>";
     const std::string message_end = "<|end_message|>";
     const std::string turn_end = "<|content_model_end_sampling|>";
-    const bool allow_tools =
-        inputs.tools.is_array() && !inputs.tools.empty() && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE;
-    const bool required = allow_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+    const bool allow_tools = inputs.tools.is_array() && !inputs.tools.empty() && inputs.tool_choice != ToolChoice::None;
+    const bool required = allow_tools && inputs.tool_choice == ToolChoice::Required;
 
     common_chat_params data;
     data.prompt = common_chat_template_direct_apply_impl(tmpl, inputs);
@@ -2048,7 +2076,7 @@ static common_chat_params common_chat_params_init_inkling2(const common_chat_tem
         const auto close = p.literal(message_end);
         const auto thought_header = p.literal(model + thinking);
         const auto thought_body = p.until(message_end);
-        const auto thought = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE
+        const auto thought = inputs.reasoning_format != ReasoningFormat::None
                                  ? thought_header + p.reasoning(thought_body) + close
                                  : p.content(thought_header + thought_body + close);
         const auto content_body = p.content(p.until_one_of({message_end, turn_end}));
@@ -2327,15 +2355,15 @@ static common_chat_params common_chat_params_init_minicpm5(const common_chat_tem
 
     auto has_tools = inputs.tools.is_array() && !inputs.tools.empty();
     auto has_response_format = inputs.json_schema.is_object() && !inputs.json_schema.empty();
-    auto extract_reasoning = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
-    auto include_grammar = has_response_format || (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE);
+    auto extract_reasoning = inputs.reasoning_format != ReasoningFormat::None;
+    auto include_grammar = has_response_format || (has_tools && inputs.tool_choice != ToolChoice::None);
 
     if (inputs.has_continuation()) {
         const auto& msg = inputs.continue_msg;
 
         data.generation_prompt = "<|im_start|>assistant\n<think>\n" + msg.reasoning_content;
-        if (inputs.continue_final_message == COMMON_CHAT_CONTINUATION_CONTENT) {
-            data.generation_prompt += "\n</think>\n\n" + msg.render_content();
+        if (inputs.continue_final_message == Continuation::Content) {
+            data.generation_prompt += "\n</think>\n\n" + render_content(msg);
         }
 
         data.prompt += data.generation_prompt;
@@ -2354,7 +2382,7 @@ static common_chat_params common_chat_params_init_minicpm5(const common_chat_tem
             return generation_prompt + reasoning + p.content(p.schema(p.json(), "response-format", inputs.json_schema));
         }
 
-        if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
+        if (has_tools && inputs.tool_choice != ToolChoice::None) {
             // CDATA lets a value carry characters that would otherwise close the tag (e.g.
             // </param>); capture the inner text only, excluding the CDATA markers.
             auto string_value = p.choice(
@@ -2419,8 +2447,7 @@ static common_chat_params common_chat_params_init_minicpm5(const common_chat_tem
     data.parser = parser.save();
 
     if (include_grammar) {
-        data.grammar_lazy =
-            !(has_response_format || (has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED));
+        data.grammar_lazy = !(has_response_format || (has_tools && inputs.tool_choice == ToolChoice::Required));
         data.grammar = build_grammar([&](const common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
                 const auto& function = tool.at("function");
@@ -2560,11 +2587,11 @@ std::optional<common_chat_params> common_chat_try_specialized_template(
 // Preserve the API message sequence for capable templates.  Templates with a
 // single leading instruction slot receive a render-only copy; developer
 // messages participate only when that template already lowers them to system.
-static std::optional<std::vector<common_chat_msg>> single_system_fallback(const std::vector<common_chat_msg>& messages,
-                                                                          bool map_developer_to_system,
-                                                                          bool supports_non_leading_system,
-                                                                          bool supports_multiple_system_messages) {
-    const auto is_instruction = [map_developer_to_system](const common_chat_msg& message) {
+static std::optional<std::vector<Message>> single_system_fallback(const std::vector<Message>& messages,
+                                                                  bool map_developer_to_system,
+                                                                  bool supports_non_leading_system,
+                                                                  bool supports_multiple_system_messages) {
+    const auto is_instruction = [map_developer_to_system](const Message& message) {
         return message.role == "system" || (map_developer_to_system && message.role == "developer");
     };
 
@@ -2585,9 +2612,9 @@ static std::optional<std::vector<common_chat_msg>> single_system_fallback(const 
         return std::nullopt;
     }
 
-    std::vector<const common_chat_msg*> system_messages;
-    std::vector<const common_chat_msg*> developer_messages;
-    std::vector<common_chat_msg> conversation;
+    std::vector<const Message*> system_messages;
+    std::vector<const Message*> developer_messages;
+    std::vector<Message> conversation;
     conversation.reserve(messages.size() - instruction_count);
     for (const auto& message : messages) {
         if (message.role == "system") {
@@ -2599,7 +2626,7 @@ static std::optional<std::vector<common_chat_msg>> single_system_fallback(const 
         }
     }
 
-    const auto join_content = [](const std::vector<const common_chat_msg*>& items) {
+    const auto join_content = [](const std::vector<const Message*>& items) {
         std::string result;
         for (const auto* item : items) {
             const auto rendered = msg_to_json_oaicompat(*item, true);
@@ -2615,7 +2642,7 @@ static std::optional<std::vector<common_chat_msg>> single_system_fallback(const 
 
     const std::string system_content = join_content(system_messages);
     const std::string developer_content = join_content(developer_messages);
-    common_chat_msg instruction;
+    Message instruction;
     instruction.role = "system";
     for (const auto* message : developer_messages) {
         for (const auto& field : message->extra_fields) {
@@ -2634,7 +2661,7 @@ static std::optional<std::vector<common_chat_msg>> single_system_fallback(const 
         instruction.content = !system_messages.empty() ? system_content : developer_content;
     }
 
-    std::vector<common_chat_msg> result;
+    std::vector<Message> result;
     result.reserve(conversation.size() + 1);
     result.push_back(std::move(instruction));
     result.insert(result.end(), std::make_move_iterator(conversation.begin()),
@@ -2643,13 +2670,12 @@ static std::optional<std::vector<common_chat_msg>> single_system_fallback(const 
 }
 
 static common_chat_params common_chat_templates_apply_jinja(const struct common_chat_templates* tmpls,
-                                                            const struct common_chat_templates_inputs& inputs) {
+                                                            const TemplateInputs& inputs) {
     generation_params params;
-    params.tools = common_chat_tools_to_json_oaicompat(inputs.tools);
+    params.tools = tools_to_json_oaicompat(inputs.tools);
     const bool has_message_scoped_tools =
-        std::any_of(inputs.messages.begin(), inputs.messages.end(), [](const common_chat_msg& msg) {
-            return msg.extra_fields.find("tools") != msg.extra_fields.end();
-        });
+        std::any_of(inputs.messages.begin(), inputs.messages.end(),
+                    [](const Message& msg) { return msg.extra_fields.find("tools") != msg.extra_fields.end(); });
     const auto& tmpl = (params.tools.is_array() || has_message_scoped_tools) && tmpls->template_tool_use
                            ? *tmpls->template_tool_use
                            : *tmpls->template_default;
@@ -2671,7 +2697,7 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
     params.add_eos = tmpls->add_eos;
 
     params.continue_final_message = inputs.continue_final_message;
-    if (params.continue_final_message != COMMON_CHAT_CONTINUATION_NONE) {
+    if (params.continue_final_message != Continuation::None) {
         params.add_generation_prompt = false;
 
         if (!effective_messages.empty()) {
@@ -2680,12 +2706,12 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
             params.messages.erase(params.messages.size() - 1);
         }
 
-        if (params.continue_final_message == COMMON_CHAT_CONTINUATION_AUTO && !effective_messages.empty()) {
+        if (params.continue_final_message == Continuation::Auto && !effective_messages.empty()) {
             // Resolve based on message content
-            params.continue_final_message = COMMON_CHAT_CONTINUATION_CONTENT;
+            params.continue_final_message = Continuation::Content;
             if (!params.continue_msg.reasoning_content.empty() && params.continue_msg.content.empty() &&
                 params.continue_msg.content_parts.empty()) {
-                params.continue_final_message = COMMON_CHAT_CONTINUATION_REASONING;
+                params.continue_final_message = Continuation::Reasoning;
             }
         }
     }
@@ -2722,7 +2748,7 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
     params.parallel_tool_calls = inputs.parallel_tool_calls;
 
     if (params.tools.is_array()) {
-        if (params.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE && !params.grammar.empty()) {
+        if (params.tool_choice != ToolChoice::None && !params.grammar.empty()) {
             throw std::runtime_error("Cannot specify grammar with tools");
         }
         if (caps.supports_tool_calls && !caps.supports_tools) {
@@ -2737,7 +2763,7 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
         // Create the result structure
         common_chat_params data;
         auto params_copy = params;
-        params_copy.reasoning_format = COMMON_REASONING_FORMAT_NONE;
+        params_copy.reasoning_format = ReasoningFormat::None;
         data.prompt = common_chat_template_direct_apply_impl(tmpl, params_copy);
         data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, params);
         data.format = COMMON_CHAT_FORMAT_PEG_NATIVE;
@@ -2757,7 +2783,7 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
         autoparser.analyze_template(tmpl);
         auto auto_params = autoparser::peg_generator::generate_parser(tmpl, params, autoparser);
 
-        common_chat_msg_delimiters delimiters;
+        MessageDelimiters delimiters;
         if (!autoparser.assistant_start.empty()) {
             delimiters.add(COMMON_CHAT_ROLE_ASSISTANT, autoparser.assistant_start);
         }
@@ -2786,7 +2812,7 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
 
 // Legacy template route (adhoc C++ implementation of known templates), forward to mfq_text_chat_apply_template.
 static common_chat_params common_chat_templates_apply_legacy(const struct common_chat_templates* tmpls,
-                                                             const struct common_chat_templates_inputs& inputs) {
+                                                             const TemplateInputs& inputs) {
     size_t alloc_size = 0;
     std::vector<mfq_text_chat_message> chat;
     std::vector<std::string> contents;
@@ -2852,18 +2878,18 @@ static common_chat_params common_chat_templates_apply_legacy(const struct common
 }
 
 common_chat_params common_chat_templates_apply(const struct common_chat_templates* tmpls,
-                                               const struct common_chat_templates_inputs& inputs) {
+                                               const TemplateInputs& inputs) {
     GGML_ASSERT(tmpls != nullptr);
     return inputs.use_jinja ? common_chat_templates_apply_jinja(tmpls, inputs)
                             : common_chat_templates_apply_legacy(tmpls, inputs);
 }
 
-common_chat_msg common_chat_parse(const std::string& input, bool is_partial, const common_chat_parser_params& params) {
+Message common_chat_parse(const std::string& input, bool is_partial, const common_chat_parser_params& params) {
     return common_chat_peg_parse(params.parser, input, is_partial, params);
 }
 
-common_chat_msg common_chat_peg_parse(const common_peg_arena& src_parser, const std::string& input, bool is_partial,
-                                      const common_chat_parser_params& params) {
+Message common_chat_peg_parse(const common_peg_arena& src_parser, const std::string& input, bool is_partial,
+                              const common_chat_parser_params& params) {
     const common_peg_arena& parser =
         src_parser.empty()
             ? build_chat_peg_parser([](common_chat_peg_builder& p) { return p.content(p.rest()) + p.end(); })
@@ -2891,7 +2917,7 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena& src_parser, const 
         // This allows streaming to work correctly for formats like FUNC_MARKDOWN_CODE_BLOCK
         if (is_partial && result.end > 0) {
             // Try to extract any partial results from what was successfully parsed
-            common_chat_msg msg;
+            Message msg;
             msg.role = "assistant";
             std::unique_ptr<common_chat_peg_mapper> mapper;
             if (params.format == COMMON_CHAT_FORMAT_PEG_GEMMA4) {
@@ -2915,7 +2941,7 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena& src_parser, const 
                                  common_chat_format_name(params.format) + " format");
     }
 
-    common_chat_msg msg;
+    Message msg;
     msg.role = "assistant";
 
     std::unique_ptr<common_chat_peg_mapper> mapper;
@@ -2932,7 +2958,7 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena& src_parser, const 
     }
 
     if (!is_partial) {
-        LOG_DBG("Parsed message: %s\n", common_chat_msgs_to_json_oaicompat({msg}).at(0).dump().c_str());
+        LOG_DBG("Parsed message: %s\n", messages_to_json_oaicompat({msg}).at(0).dump().c_str());
     }
     return msg;
 }

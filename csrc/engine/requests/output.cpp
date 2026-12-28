@@ -2,7 +2,7 @@
 
 #include "emitter.h"
 #include "tokenizer.h"
-#include "text/chat_adapter.h"
+#include "text/chat_runtime.h"
 
 #include <algorithm>
 #include <memory>
@@ -75,7 +75,7 @@ void InferenceOutput::ParserState::parse(bool partial, InferenceResult& result, 
     if (!stream) {
         result.text += piece;
         if (!piece.empty()) {
-            ChatMessageDiff diff;
+            MessageDiff diff;
             diff.content_delta = std::move(piece);
             output.diffs.push_back(std::move(diff));
         }
