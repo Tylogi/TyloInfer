@@ -1,4 +1,3 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
 import { expect, test } from '@playwright/test';
 import { mockStudioServer, localModel, hardware } from './mockServer';
 import { openModelSettings } from './modelSettings';
@@ -12,7 +11,7 @@ for (const language of ['zh-CN', 'en'] as const) {
     device.host.availableBytes = 0;
     await mockStudioServer(page, { language, models, hardware: device });
     for (const size of [16, 8, 0]) {
-      itemAt(device.devices, 0).availableBytes = size * 2 ** 30;
+      device.devices[0]!.availableBytes = size * 2 ** 30;
       const dialog = await openModelSettings(page, 'Model A', language);
       const memory = dialog.locator('.model-load-memory-available');
       await expect(memory).toHaveCount(1);

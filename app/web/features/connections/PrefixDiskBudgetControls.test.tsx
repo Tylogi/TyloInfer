@@ -10,10 +10,13 @@ const api = vi.hoisted(() => ({
   addJob: vi.fn(),
   discrete: false,
 }));
-vi.mock('../../api/resources/runtime', () => ({
-  runtimeApi: { memoryPolicy: api.policy, configureMemoryPolicy: api.configure },
+vi.mock('../../api/runtime', () => ({
+  memoryServices: {
+    memoryPolicy: api.policy,
+    configureMemoryPolicy: api.configure,
+    getJob: api.getJob,
+  },
 }));
-vi.mock('../../api/resources/jobs', () => ({ jobsApi: { getJob: api.getJob } }));
 vi.mock('../../app/RuntimeProvider', () => ({
   useRuntime: () => ({
     addJob: api.addJob,

@@ -6,12 +6,12 @@
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
-#include "engine/weights/encoding/tq/table.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
 #include <array>
 #include <cmath>

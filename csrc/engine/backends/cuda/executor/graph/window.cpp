@@ -21,8 +21,8 @@
 #include "engine/backends/cuda/native/dma_batch.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/error.h"
-#include "engine/backends/cpu/executor/expert_pool.h"
-#include "engine/weights/cache/routed_storage.h"
+#include "engine/ops/host_experts.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>

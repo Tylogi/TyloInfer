@@ -1,3 +1,4 @@
+#include "engine/weights/loader.h"
 #include "execution_fixture.h"
 #include "memory_tensor_source.h"
 #include "engine/io/path.h"
@@ -8,15 +9,13 @@
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/gguf/row_correction.h"
 #include "engine/ops/ffn.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/encoding/rows.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
-#include "engine/weights/moe/residency/startup_profile.h"
-#include "engine/weights/rows/gguf.h"
-#include "engine/weights/rows/stage.h"
-#include "engine/weights/source/row_residual.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/weights/tables/rows.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
+#include "engine/weights/moe/profile.h"
+#include "engine/weights/source/source.h"
 
 #include <algorithm>
 #include <array>
@@ -145,10 +144,10 @@ void check_dense(TestExecution& execution, std::shared_ptr<const RowResidualFile
             const auto source = make_source("weight", type, {rows, width}, residual, 0, rotation);
             const auto original = source.bytes;
             const auto auxiliary_source = make_source("auxiliary", type, {rows, width}, {}, .71);
-            auto loader = execution.weights.loader(source, {}, {.target = device});
+            auto loader = tyloi::weights::Loader(source, execution.weights, {}, {.target = device});
             const auto weight = loader.weight("weight");
             const auto auxiliary =
-                execution.weights.loader(auxiliary_source, {}, {.target = device}).weight("auxiliary");
+                tyloi::weights::Loader(auxiliary_source, execution.weights, {}, {.target = device}).weight("auxiliary");
             const auto* correction = weight.representation<GgmlQuantizedTensor>();
             require(correction && correction->correction && bool(correction->rotation) == rotation,
                     "GGUF weight loader did not attach the correction or rotation");
@@ -208,7 +207,7 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
     std::array<Tensor, 3> banks;
     for (std::size_t role = 0; role < banks.size(); ++role) {
         const auto& source = sources[role];
-        auto loader = execution.weights.loader(source, {}, {.target = device});
+        auto loader = tyloi::weights::Loader(source, execution.weights, {}, {.target = device});
         banks[role] = loader.routed(source.records[0].name, 0, experts, width, width);
     }
     execution.weights.finalize(0);

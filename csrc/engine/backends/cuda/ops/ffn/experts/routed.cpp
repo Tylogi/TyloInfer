@@ -8,13 +8,13 @@
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/ffn/experts/prefill.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
-#include "engine/weights/encoding/mfe.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/experts.h"
-#include "engine/weights/moe/prepare/projection.h"
-#include "engine/weights/moe/image_provider.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/tq/routed.h"
+#include "engine/backends/cuda/executor/residency/mfe.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/image_provider.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 
 #include <array>
 #include <climits>

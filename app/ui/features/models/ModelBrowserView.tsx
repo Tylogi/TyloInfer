@@ -38,7 +38,7 @@ import { RecommendedModelsView } from './RecommendedModelsView';
 import { recommendedCatalog } from './recommendedModels';
 import { repositoryLabel } from '@contracts/catalog/recommended';
 import { repositoryKey } from '@contracts/catalog/repository';
-import { RepositoryMetadata } from '../../services/repositoryMetadata';
+import { RepositoryMetadata } from '@contracts/services/repositoryMetadata';
 
 /** The download sources this build can submit jobs for; mirrors the server's submittable kinds. */
 const DOWNLOAD_PROVIDERS = ['huggingface', 'modelscope'] as const;
@@ -686,7 +686,8 @@ export function ModelBrowserView({
   const [officialSourceInfo, setOfficialSourceInfo] = useState<HubModelInfo | null>(null);
   const [sourceInfoKey, setSourceInfoKey] = useState('');
   const repositoryCache = useMemo(
-    () => services.repositoryCache ?? new RepositoryMetadata(modelsApi.hubModelInfo),
+    () =>
+      services.repositoryCache ?? new RepositoryMetadata(AbortController, modelsApi.hubModelInfo),
     [services.repositoryCache, modelsApi.hubModelInfo],
   );
   const [automaticSource, setAutomaticSource] = useState<OfficialModelSource | null>(null);

@@ -3,16 +3,14 @@
 #include "engine/backends/cuda/native/weight_upload.h"
 #include "engine/ops/ffn.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/encoding/fp8/channel.h"
-#include "engine/weights/encoding/sq/fp8_blob.h"
-#include "engine/weights/layer_stream.h"
-#include "engine/weights/fields.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/tensor/encoding/fp8/channel.h"
+#include "engine/tensor/encoding/sq/fp8_blob.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/float_bank.h"
-#include "engine/weights/prepare/channel_fp8.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/backends/cuda/executor/residency/float_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/channel_fp8.h"
 #include "memory_tensor_source.h"
 
 #include <algorithm>
@@ -48,7 +46,7 @@ static void check_dense_loading() {
     using namespace tyloi;
     MemoryTensorSource source;
     TestExecution execution;
-    const auto gpu = execution.weights.loader(source, {}, {.target = execution.device});
+    const auto gpu = tyloi::weights::Loader(source, execution.weights, {}, {.target = execution.device});
     const auto cpu = gpu.for_layer(Device(kCPU));
     const uint32_t rank = 2;
     const int64_t shape[] = {2, 2};
@@ -142,7 +140,7 @@ static void check_floating_expert_sources() {
         };
         auto& weights = execution.weights;
         weights.begin_load();
-        const auto cuda_loader = weights.loader(source, {}, {.target = execution.device});
+        const auto cuda_loader = tyloi::weights::Loader(source, weights, {}, {.target = execution.device});
         const auto cpu_loader = cuda_loader.for_layer(Device(kCPU));
         check(cpu_loader.routed_resident_bytes(name) == source.bytes.size() &&
                   cuda_loader.routed_resident_bytes(name) == 0,
@@ -209,7 +207,7 @@ static void check_floating_expert_prefill() {
         source.records.push_back({name, "BF16", "BF16", shape, source.bytes.size()});
 
     execution.weights.begin_load();
-    const auto loader = execution.weights.loader(source, {}, {.target = execution.device});
+    const auto loader = tyloi::weights::Loader(source, execution.weights, {}, {.target = execution.device});
     const std::array routed_gate_up{loader.routed(names[0], 0, experts, width, width),
                                     loader.routed(names[1], 0, experts, width, width)};
     const auto routed_down = loader.routed(names[2], 0, experts, width, width);
@@ -264,7 +262,7 @@ static void check_bounded_native_loading() {
         payload[i] = static_cast<std::uint8_t>(i ^ (i >> 12) ^ (i >> 22));
 
     TestExecution execution;
-    const auto gpu = execution.weights.loader(source, {}, {.target = execution.device});
+    const auto gpu = tyloi::weights::Loader(source, execution.weights, {}, {.target = execution.device});
     const auto cpu = gpu.for_layer(Device(kCPU));
     std::vector<std::size_t> reads;
     std::vector<const std::byte*> slots;
@@ -427,7 +425,7 @@ static void check_native_block_fp8_loading() {
     std::memcpy(source.bytes.data() + source.bytes.size() - 8, scales, 8);
     source.records[0] = {"weight", std::string(fp8sq::kNativeBlock128Dtype), "F8_E4M3",
                          std::vector<std::int64_t>{outputs, width}, source.bytes.size()};
-    const auto loader = execution.weights.loader(source, {}, {.target = execution.device});
+    const auto loader = tyloi::weights::Loader(source, execution.weights, {}, {.target = execution.device});
     const auto weight = loader.weight("weight");
     for (const auto tokens : {1, 4, 65}) {
         for (const auto type : {kFloat16, kFloat32, kBFloat16}) {

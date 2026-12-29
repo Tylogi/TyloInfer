@@ -1,8 +1,8 @@
 #include "deepseek_v4_model.h"
 
-#include "engine/weights/encoding/quant/nint_blob.h"
+#include "engine/tensor/encoding/quant/nint_blob.h"
 
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <cctype>

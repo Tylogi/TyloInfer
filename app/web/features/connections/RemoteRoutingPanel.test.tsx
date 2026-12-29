@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { connectionsApi } from '../../api/resources/connections';
+import { connectionsApi } from '../../api/connections';
 import type { RemoteNode } from '@contracts/api';
 import { RemoteRoutingPanel } from './RemoteRoutingPanel';
 

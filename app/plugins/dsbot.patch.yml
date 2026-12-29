@@ -1,5 +1,0 @@
-- id: connection
-  inject: [webStartup, webServer]
-- insert:
-    - id: tyloinfer-host
-      name: '@tyloinfer/dsh-plugin'

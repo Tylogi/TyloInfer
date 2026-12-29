@@ -1,6 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -33,16 +36,11 @@ struct HostMemorySample {
 // System/commit availability already excludes live allocations. Subtract
 // resident bytes only from an explicit process limit.
 inline std::size_t host_memory_headroom(const HostMemorySample& sample, std::uint64_t process_limit = 0) noexcept {
-    auto available = sample.available_host_bytes();
-    if (process_limit) {
-        const auto remaining = sample.resident_bytes < process_limit ? process_limit - sample.resident_bytes : 0;
-        if (remaining < available)
-            available = remaining;
-    }
-    const auto maximum = std::numeric_limits<std::size_t>::max();
-    return static_cast<std::size_t>(available > maximum ? maximum : available);
+    return sample.headroom(process_limit);
 }
 HostMemorySample sample_host_memory();
+std::size_t cuda_managed_kv_bytes() noexcept;
+std::size_t cuda_staging_bytes() noexcept;
 // Optional replicas must leave room for ordinary allocations and OS file I/O.
 inline std::size_t optional_host_cache_reserve(const HostMemorySample& sample, std::uint64_t process_limit,
                                                std::size_t working_bytes) noexcept {
@@ -85,4 +83,78 @@ std::size_t reclaim_host_caches(std::size_t bytes) noexcept;
 std::size_t reclaim_host(std::size_t bytes, std::uint64_t process_limit = 0) noexcept;
 std::size_t reclaim_host_duplicates(std::size_t bytes) noexcept;
 void restore_host_cache_margin() noexcept;
+
+// Optional CPU working-set residency for a complete, nonoverlapping live
+// allocation. The caller must release this lease before freeing its memory.
+std::shared_ptr<void> retain_host_working_set(void* allocation, std::size_t bytes) noexcept;
+
+enum class HostReleaseReason : std::size_t {
+    byte_full,
+    queue_full,
+    no_worker,
+    no_idle,
+    closed,
+    oversize,
+    unpooled,
+    count
+};
+struct HostReleaseProfile {
+    std::size_t calls = 0, bytes = 0;
+    double ms = 0;
+};
+
+// Optional per-thread host allocation diagnostics. No scheduler or device state.
+struct HostAllocationProfile {
+    bool release_enabled = false;
+    double pinned_ms = 0, pool_ms = 0, pool_wait_ms = 0, pool_locked_ms = 0;
+    double new_ms = 0, owner_ms = 0;
+    std::array<HostReleaseProfile, static_cast<std::size_t>(HostReleaseReason::count)> release{};
+    std::size_t pool_release_calls = 0, pool_release_bytes = 0;
+    std::size_t pool_retained_peak = 0, pool_idle_peak = 0, pool_pending_peak = 0;
+    std::size_t pool_pending_slots_peak = 0, pool_sync_at_full_queue = 0;
+    std::size_t pinned_calls = 0, pool_hits = 0, pool_misses = 0;
+    std::size_t new_calls = 0, new_bytes = 0, owner_calls = 0;
+};
+
+inline thread_local HostAllocationProfile* active_host_allocation_profile = nullptr;
+using HostAllocationClock = std::chrono::steady_clock;
+
+template <class Free> void profile_host_release(HostReleaseReason reason, std::size_t bytes, Free free) noexcept {
+    auto* profile = active_host_allocation_profile;
+    if (!profile || !profile->release_enabled) {
+        free();
+        return;
+    }
+    const auto started = HostAllocationClock::now();
+    free();
+    auto& entry = profile->release[static_cast<std::size_t>(reason)];
+    entry.ms += std::chrono::duration<double, std::milli>(HostAllocationClock::now() - started).count();
+    ++entry.calls;
+    entry.bytes += bytes;
+}
+
+class HostAllocationProbe {
+  public:
+    explicit HostAllocationProbe(HostAllocationProfile& profile) noexcept : previous_(active_host_allocation_profile) {
+        active_host_allocation_profile = &profile;
+    }
+    ~HostAllocationProbe() { active_host_allocation_profile = previous_; }
+    HostAllocationProbe(const HostAllocationProbe&) = delete;
+    HostAllocationProbe& operator=(const HostAllocationProbe&) = delete;
+
+  private:
+    HostAllocationProfile* previous_;
+};
+
+} // namespace tyloi
+
+namespace tyloi {
+inline std::atomic<std::size_t> tensor_host_bytes{0}, tensor_host_peak_bytes{0};
+inline void charge_tensor_host_bytes(std::size_t bytes) {
+    const auto used = tensor_host_bytes.fetch_add(bytes) + bytes;
+    auto peak = tensor_host_peak_bytes.load();
+    while (peak < used && !tensor_host_peak_bytes.compare_exchange_weak(peak, used)) {
+    }
+}
+
 } // namespace tyloi

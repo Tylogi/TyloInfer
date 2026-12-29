@@ -3,7 +3,7 @@
 #include "mlx_resource_telemetry.h"
 #include "mlx_deepseek_v41_engram.h"
 #include "gguf.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <array>

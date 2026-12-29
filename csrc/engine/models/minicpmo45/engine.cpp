@@ -14,13 +14,12 @@ namespace tyloi::cuda::minicpmo45 {
 
 Engine::Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor,
                tyloi::engine::Config config, std::shared_ptr<const ModelSource> source,
-               std::shared_ptr<weights::Memory> memory, std::unique_ptr<weights::Cache> weights,
-               std::unique_ptr<models::State> state, std::unique_ptr<tyloi::state::Sessions> sessions,
+               std::shared_ptr<weights::Memory> memory, std::unique_ptr<models::State> state, std::unique_ptr<tyloi::state::Sessions> sessions,
                std::unique_ptr<tyloi::engine::TextProcessor> text, models::ForwardOptions forward,
                std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<tyloi::engine::Batch> batch,
                std::unique_ptr<tyloi::Executor> predictor_execution)
     : tyloi::engine::Engine(std::move(model), std::move(executor), std::move(config), std::move(source),
-                            std::move(memory), std::move(weights), std::move(state), std::move(sessions),
+                            std::move(memory), std::move(state), std::move(sessions),
                             std::move(text), std::move(forward), std::move(graph), std::move(batch),
                             std::move(predictor_execution)) {}
 

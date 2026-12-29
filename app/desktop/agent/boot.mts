@@ -16,28 +16,68 @@ const privacyPatch = fileURLToPath(
 );
 if (!statSync(privacyPatch).isFile()) throw new Error('Missing Agent privacy settings.');
 
+// boot.mjs is staged as a standalone entry alongside the bundled packages.
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function manifest(name: string) {
-  return JSON.parse(
+  const value: unknown = JSON.parse(
     readFileSync(new URL(`./node_modules/${name}/package.json`, import.meta.url), 'utf8'),
   );
+  if (!object(value) || typeof value.version !== 'string' || !value.version)
+    throw new Error(`Invalid package manifest: ${name}`);
+  return { version: value.version, data: value };
 }
+
+function pluginManifest() {
+  const {
+    data: { engines, exports, dsh },
+  } = manifest(plugin);
+  if (
+    !object(engines) ||
+    typeof engines.dsh !== 'string' ||
+    !object(exports) ||
+    !object(exports['.']) ||
+    typeof exports['.'].default !== 'string' ||
+    typeof exports['./client'] !== 'string' ||
+    !object(dsh) ||
+    !object(dsh.bundle) ||
+    typeof dsh.bundle.patch !== 'string'
+  )
+    throw new Error('Invalid TyloInfer plugin manifest.');
+  return {
+    engine: engines.dsh,
+    files: [exports['.'].default, exports['./client'], dsh.bundle.patch],
+  };
+}
+
+interface WebServer {
+  getOrigin(): unknown;
+}
+interface WebEvents {
+  emit(server: WebServer, event: 'webserver/entry-url', origin: string, entries: unknown[]): void;
+}
+function isWebServer(value: unknown): value is WebServer {
+  return object(value) && typeof value.getOrigin === 'function';
+}
+function hasWebEvents(value: unknown): value is WebEvents {
+  return object(value) && typeof value.emit === 'function';
+}
+
 const dsh = manifest('@deepseek-ai/dsh');
-const bundle = manifest(plugin);
+const bundle = pluginManifest();
 if (
   [
     manifest(base).version,
     manifest(web).version,
     manifest('@deepseek-ai/dsh-app-boot').version,
-    bundle.engines.dsh,
+    bundle.engine,
   ].some((version) => version !== dsh.version)
 ) {
   throw new Error('The bundled DSH, Web and TyloInfer plugin versions are incompatible.');
 }
-for (const path of [
-  bundle.exports['.'].default,
-  bundle.exports['./client'],
-  bundle.dsh.bundle.patch,
-]) {
+for (const path of bundle.files) {
   if (!statSync(new URL(`./node_modules/${plugin}/${path}`, import.meta.url)).isFile())
     throw new Error('Incomplete TyloInfer plugin.');
 }
@@ -86,15 +126,21 @@ if (process.argv[2] === 'launch') {
     await shutdown.shutdown(1);
     throw new Error('The TyloInfer engine plugin did not start.');
   }
-  const webServer = ctx.get('webServer');
-  if (!webServer) {
+  const events: unknown = ctx;
+  const webServer: unknown = ctx.get('webServer');
+  if (!isWebServer(webServer) || !hasWebEvents(events)) {
     await shutdown.shutdown(1);
     throw new Error('The Agent profile did not start the Web Host.');
   }
-  const entries: { open: boolean; url: string }[] = [];
-  ctx.emit(webServer, 'webserver/entry-url', webServer.getOrigin(), entries);
-  const entry = entries.find((entry) => entry.open);
-  if (!entry) {
+  const origin = webServer.getOrigin();
+  if (typeof origin !== 'string') {
+    await shutdown.shutdown(1);
+    throw new Error('Invalid Web Host origin.');
+  }
+  const entries: unknown[] = [];
+  events.emit(webServer, 'webserver/entry-url', origin, entries);
+  const entry = entries.find((entry) => object(entry) && entry.open === true);
+  if (!object(entry) || typeof entry.url !== 'string') {
     await shutdown.shutdown(1);
     throw new Error('The Web Host did not supply a browser entry URL.');
   }

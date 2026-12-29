@@ -1,5 +1,5 @@
 #include "engine/models/source/model_graph.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <iostream>
 #include <stdexcept>

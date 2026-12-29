@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/encoding/quant/nint_rows.h"
+#include "engine/tensor/encoding/readers/nint_rows.h"
 #include <span>
 #include <mlx/mlx.h>
 

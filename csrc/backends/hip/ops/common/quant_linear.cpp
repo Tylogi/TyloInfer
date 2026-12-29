@@ -5,7 +5,7 @@
 #include "storage/weight_loader.h"
 #include "quant_linear.h"
 #include "tq_input_gate.h"
-#include "engine/weights/encoding/format_features.h"
+#include "engine/tensor/encoding/formats.h"
 
 #include "format.h"
 #include "fp8_sq.h"
@@ -16,8 +16,8 @@
 #include "vq.h"
 #include "mfq_format_compat.h"
 #include "mfe_expert_store.h"
-#include "nvq_codebooks.generated.h"
-#include "engine/weights/encoding/sq/mxfp4_decode.h"
+#include "engine/tensor/encoding/generated/nvq_codebooks.generated.h"
+#include "engine/tensor/encoding/sq/mxfp4_decode.h"
 
 #include <algorithm>
 #include <array>

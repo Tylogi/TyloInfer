@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/weights/cache/routed_cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
 
 #include <cstddef>
 #include <cstdint>

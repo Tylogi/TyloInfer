@@ -1,4 +1,4 @@
-#include "engine/weights/cache/metal_mfe.h"
+#include "engine/backends/metal/executor/residency/mfe.h"
 #include "mlx_projection_batch.h"
 #include "mlx_deepseek_v41_dspark.h"
 
@@ -7,7 +7,7 @@
 #include "mlx_deepseek_v41_attention.h"
 #include "mlx_dsa.h"
 #include "mlx_mx.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 #include "mlx_sparse_attention.h"
 #include "mlx_transformer.h"
 

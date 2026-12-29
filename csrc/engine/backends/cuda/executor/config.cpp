@@ -8,7 +8,7 @@
 #include "engine/load.h"
 #include "engine/models/load.h"
 #include "engine/models/metadata.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #include "engine/weights/moe/profile.h"
 
 #include <algorithm>
@@ -183,7 +183,7 @@ tyloi::models::LoadOptions model_options(const CudaLoadConfig& config, std::int6
             .kv_quantization = cuda_kv_quantization()};
 }
 
-static bool graph_allowed(const CudaLoadConfig& config, Executor& executor, const tyloi::weights::Cache& weights,
+static bool graph_allowed(const CudaLoadConfig& config, Executor& executor, const tyloi::Residency& weights,
                           const tyloi::models::Info& info, bool batch) {
     const auto routing = weights.routing();
     const bool streamed_graph =
@@ -197,7 +197,7 @@ static bool graph_allowed(const CudaLoadConfig& config, Executor& executor, cons
 }
 
 void configure_generation(tyloi::engine::Config& runtime, const CudaLoadConfig& config, Executor& executor,
-                          const tyloi::weights::Cache& weights, const tyloi::models::Info& info) {
+                          const tyloi::Residency& weights, const tyloi::models::Info& info) {
     runtime.profile_decode = config.profile_decode;
     runtime.profile_mtp = config.profile_mtp;
     runtime.trace_moe = config.trace_moe;

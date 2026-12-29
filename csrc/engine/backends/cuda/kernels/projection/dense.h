@@ -3,7 +3,7 @@
 #include <span>
 #include <vector>
 
-#include "engine/weights/encoding/quant/nint_tensor.h"
+#include "engine/tensor/encoding/quant/nint_tensor.h"
 ::tyloi::DenseTensor try_dense_f32_projection_cuda(const ::tyloi::DenseTensor& input,
                                                    const ::tyloi::DenseTensor& weight);
 ::tyloi::DenseTensor try_dense_bf16_projection_cuda(const ::tyloi::DenseTensor& input,

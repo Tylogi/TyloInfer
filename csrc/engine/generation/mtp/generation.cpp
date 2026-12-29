@@ -13,9 +13,9 @@
 #include "engine/models/common/mtp.h"
 #include "engine/models/source/model.h"
 #include "engine/requests/policy.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/workspace.h"
-#include "engine/memory/budget.h"
+#include "engine/residency.h"
+#include "engine/weights/layout/prefetch.h"
+#include "engine/budget.h"
 #include "engine/executor.h"
 #include "engine/ops/ops.h"
 #if TYLOINFER_HAS_CUDA
@@ -38,7 +38,7 @@
 
 namespace tyloi::engine {
 bool mtp::rollback_target(models::State& state, std::int64_t accepted, bool graph_enabled, Executor& executor,
-                          weights::Cache& weights, Budget& budget, Device device) {
+                          Residency& weights, Budget& budget, Device device) {
     auto scope = executor.enter();
     if (!graph_enabled) {
 #if TYLOINFER_HAS_CUDA
@@ -101,7 +101,7 @@ bool mtp::rollback_target(models::State& state, std::int64_t accepted, bool grap
 }
 
 mtp::PrimedHistory mtp::prime_history(const models::Mtp& model, models::MtpState& state, Executor& target_execution,
-                                      Executor& predictor_execution, weights::Cache& weights, Budget& budget,
+                                      Executor& predictor_execution, Residency& weights, Budget& budget,
                                       Device device, Tensor hidden, Tensor ids, Tensor positions,
                                       models::ForwardOptions options, bool measure) {
     options.serial_experts = false;
@@ -167,7 +167,7 @@ namespace {
 template <class T>
 std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initialized,
                              std::span<models::MtpState* const> predictors, Executor& predictor_execution,
-                             weights::Cache& weights, Budget& budget, Device device,
+                             Residency& weights, Budget& budget, Device device,
                              models::MtpStepMode mode = models::MtpStepMode::full, std::span<const int> depths = {}) {
     auto scope = ops::dense_scope(&predictor_execution, device);
     Capture capture(predictor_execution, weights, budget, device);
@@ -289,7 +289,7 @@ std::optional<T> drive_draft(StepSequence<T> job, int64_t depth, bool& initializ
 } // namespace
 
 Tensor mtp::run_block_draft(const models::Mtp& model, models::MtpState& predictor, Executor& execution,
-                            weights::Cache& weights, Budget& budget, Device device, const Tensor& ids, int depth,
+                            Residency& weights, Budget& budget, Device device, const Tensor& ids, int depth,
                             bool graph, const Tensor& context, bool& initialized) {
     if (context)
         budget.reserve(model.target_context_growth(predictor, predictor.position(), context.size(1)));
@@ -302,7 +302,7 @@ Tensor mtp::run_block_draft(const models::Mtp& model, models::MtpState& predicto
 }
 
 std::vector<Tensor> mtp::run_block_draft_batch(const models::Mtp& model, std::span<const models::MtpBlockRow> rows,
-                                               bool graph, Executor& execution, weights::Cache& weights, Budget& budget,
+                                               bool graph, Executor& execution, Residency& weights, Budget& budget,
                                                Device device, bool& initialized) {
     if (rows.size() < 2)
         return {};
@@ -335,7 +335,7 @@ std::unique_ptr<mtp::DepthPolicy> mtp::make_depth_policy(const models::Mtp& pred
     return predictor.depth_policy(maximum, state, cost);
 }
 
-mtp::DepthCost mtp::depth_cost(const models::Info& info, const weights::Cache& weights, bool graph_enabled) {
+mtp::DepthCost mtp::depth_cost(const models::Info& info, const Residency& weights, bool graph_enabled) {
     const auto routing = weights.routing();
     return {graph_enabled && info.decode_graph, routing.shared_slots || routing.needs_expert_staging ||
                                                     routing.storage_misses || info.streamed_weights ||
@@ -344,7 +344,7 @@ mtp::DepthCost mtp::depth_cost(const models::Info& info, const weights::Cache& w
 
 models::MtpDraft mtp::run_greedy_draft(const models::CausalModel& target, const models::Mtp& model, models::MtpRow row,
                                        int depth, const models::ForwardOptions& options, Executor& execution,
-                                       weights::Cache& weights, Budget& budget, Device device) {
+                                       Residency& weights, Budget& budget, Device device) {
     auto& predictor = *row.state;
     bool initialized = false;
     const std::array predictors{&predictor};
@@ -359,7 +359,7 @@ models::MtpDraft mtp::run_greedy_draft(const models::CausalModel& target, const 
 std::vector<models::MtpDraft> mtp::run_greedy_draft_batch(const models::CausalModel& target, const models::Mtp& model,
                                                           std::span<const models::MtpGreedyRow> rows,
                                                           const models::ForwardOptions& options, Executor& execution,
-                                                          weights::Cache& weights, Budget& budget, Device device) {
+                                                          Residency& weights, Budget& budget, Device device) {
     if (rows.empty())
         return {};
     std::vector<models::MtpState*> predictors;
@@ -399,7 +399,7 @@ std::vector<models::MtpTree> mtp::run_greedy_tree_batch(const models::CausalMode
                                                         std::span<const models::MtpGreedyRow> rows,
                                                         std::span<const models::MtpTreeInput> inputs,
                                                         const models::ForwardOptions& options, Executor& execution,
-                                                        weights::Cache& weights, Budget& budget, Device device) {
+                                                        Residency& weights, Budget& budget, Device device) {
     if (rows.size() != inputs.size())
         throw std::invalid_argument("tree proposal input count differs");
     if (rows.empty())
@@ -428,7 +428,7 @@ std::vector<models::MtpTree> mtp::run_greedy_tree_batch(const models::CausalMode
 std::optional<models::MtpStep> mtp::run_predictor_graph(const models::CausalModel& target, const models::Mtp& model,
                                                         models::MtpRow row, models::MtpStepMode mode,
                                                         const models::ForwardOptions& options, Executor& execution,
-                                                        weights::Cache& weights, Budget& budget, Device device,
+                                                        Residency& weights, Budget& budget, Device device,
                                                         bool& initialized) {
     if (!row.state || !row.hidden || row.hidden.device() != device)
         return std::nullopt;
@@ -442,7 +442,7 @@ std::optional<models::MtpStep> mtp::run_predictor_graph(const models::CausalMode
 std::optional<std::vector<models::MtpStep>>
 mtp::run_predictor_batch_graph(const models::CausalModel& target, const models::Mtp& model,
                                std::span<const models::MtpRow> rows, const models::ForwardOptions& options,
-                               Executor& execution, weights::Cache& weights, Budget& budget, Device device,
+                               Executor& execution, Residency& weights, Budget& budget, Device device,
                                bool& initialized) {
     if (rows.empty())
         return std::nullopt;
@@ -472,7 +472,7 @@ struct MtpOps {
     models::State& state;
     Executor& executor;
     Executor& predictor_execution;
-    weights::Cache& weights;
+    Residency& weights;
     Budget& budget;
     const ModelSource* source;
     models::Info info;
@@ -502,7 +502,7 @@ struct MtpOps {
     std::int64_t target_extent = 0, target_end = 0;
     std::optional<std::size_t> deferred_routed_restore;
     std::array<double, 6> target_profile{};
-    weights::Cache::Routes target_routes;
+    Residency::Routes target_routes;
 
     std::array<double, 6> target_costs() const {
         const auto timing = weights.routed_timings();
@@ -843,7 +843,7 @@ struct MtpOps {
         }
         // All prompt chunks and checkpoint pairs share one generation boundary.
         // Priming a history slice must not refill experts needed by later prompt work.
-        weights.prepare(weights::Cache::Stage::decode, device, source);
+        weights.prepare(Residency::Stage::decode, device, source);
         const auto restore_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - restore_started).count();
         std::cerr << "runtime_mtp_prefill target_ms=" << target_ms << " predictor_ms=" << predictor_ms
@@ -1886,7 +1886,7 @@ Generation speculative_sequence(MtpOps ops, InferenceRequest& request, Inference
 } // namespace
 
 Generation generate_mtp(const models::CausalModel& model, models::State& state, Executor& executor,
-                        Executor& predictor_execution, weights::Cache& weights, Budget& budget,
+                        Executor& predictor_execution, Residency& weights, Budget& budget,
                         const ModelSource* source, mtp::State& mtp_state, InferenceRequest& request,
                         InferenceOutput& output, std::int64_t prefill_chunk_size, std::int64_t prefill_compute_chunk,
                         double prefill_prepare_ms, const models::Prepared* prepared, std::size_t reused_tokens,

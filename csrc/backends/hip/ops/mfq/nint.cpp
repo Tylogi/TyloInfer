@@ -5,7 +5,8 @@
 #include "nint.h"
 #include "hip_execution.h"
 #include "format.h"
-#include "packed_nint.h"
+#include "engine/ops/host_projection.h"
+#include "engine/weights/tables/rows.h"
 #include "cpu_projection_rows.h"
 
 #include <algorithm>
@@ -22,7 +23,7 @@
 using mfq_tensor_backend::indexing::Slice;
 using namespace mfq::cuda::quant_format;
 
-mfq_tensor_backend::Tensor nint_row_embedding_lookup(const mfq::NintRows& table,
+mfq_tensor_backend::Tensor nint_row_embedding_lookup(const tyloi::NintRows& table,
                                                      const mfq_tensor_backend::Tensor& ids) {
     TYLOINFER_RUNTIME_CHECK(ids.is_cuda() && ids.scalar_type() == mfq_tensor_backend::kInt64,
                             "NINT row IDs must be CUDA int64");
@@ -40,9 +41,9 @@ mfq_tensor_backend::Tensor nint_row_embedding_lookup(const mfq::NintRows& table,
                                     std::numeric_limits<uint32_t>::max(),
                             "NINT row lookup batch exceeds bounds");
     auto host = ids.contiguous().cpu();
-    mfq::NintRowBatch selected;
-    table.append_rows(host.data_ptr<int64_t>(), static_cast<std::size_t>(host.numel()), selected,
-                      mfq_get_num_threads());
+    tyloi::NintRowBatch selected;
+    tyloi::weights::append_nint_rows(table, host.data_ptr<int64_t>(), static_cast<std::size_t>(host.numel()), selected,
+                                   mfq_get_num_threads());
     selected.validate();
     auto packed = cpu_u8_tensor(selected.packed(), {static_cast<int64_t>(selected.packed_nbytes())}).to(ids.device());
     std::vector<int32_t> words(selected.descriptors().size());
@@ -228,7 +229,7 @@ CpuProjectionRows make_cpu_projection_rows(const NintWeight& w) {
     p.nint_rows = mfq::cpu::packed_nint_rows_kernel();
     return p;
 }
-mfq_tensor_backend::Tensor nint_sharded_embedding_lookup(const std::vector<std::shared_ptr<mfq::NintRows>>& tables,
+mfq_tensor_backend::Tensor nint_sharded_embedding_lookup(const std::vector<std::shared_ptr<tyloi::NintRows>>& tables,
                                                          const std::vector<int64_t>& ids,
                                                          const std::vector<int64_t>& shape,
                                                          const mfq_tensor_backend::Device& device) {
@@ -254,17 +255,18 @@ mfq_tensor_backend::Tensor nint_sharded_embedding_lookup(const std::vector<std::
         selected[id / rows].push_back(id % rows);
         positions[id / rows].push_back(static_cast<int64_t>(i));
     }
-    std::vector<mfq::NintRowBatch> pieces(tables.size());
+    std::vector<tyloi::NintRowBatch> pieces(tables.size());
     mfq::host_parallel_for(0, static_cast<int64_t>(tables.size()), 1, mfq_get_num_threads(),
                            [&](int64_t first, int64_t last) {
                                for (auto s = first; s < last; ++s) {
                                    if (tables[s]->rows() != rows || tables[s]->width() != width)
                                        throw std::invalid_argument("NINT shard geometry mismatch");
                                    if (!selected[s].empty())
-                                       tables[s]->append_rows(selected[s].data(), selected[s].size(), pieces[s], 1);
+                                       tyloi::weights::append_nint_rows(*tables[s], selected[s].data(), selected[s].size(),
+                                                                      pieces[s], 1);
                                }
                            });
-    mfq::NintRowBatch batch;
+    tyloi::NintRowBatch batch;
     std::vector<int64_t> inverse(ids.size());
     int64_t at = 0;
     for (std::size_t s = 0; s < tables.size(); ++s) {

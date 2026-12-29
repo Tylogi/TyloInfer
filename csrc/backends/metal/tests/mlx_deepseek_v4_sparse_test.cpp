@@ -1,7 +1,7 @@
 #include "mlx_dsa.h"
 #include "mlx_sparse_attention.h"
 
-#include "mlx_detached_copy.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
 
 #include <algorithm>
 #include <cmath>

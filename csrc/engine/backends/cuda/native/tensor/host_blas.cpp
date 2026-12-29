@@ -1,4 +1,4 @@
-#include "engine/backends/cpu/native/host_parallel.h"
+#include "engine/memory/parallel.h"
 #include "host.h"
 
 #include <thread>

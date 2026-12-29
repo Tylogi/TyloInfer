@@ -1,6 +1,6 @@
 #include "engine/models/common/load.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/experts.h"
+#include "engine/weights/moe/spec.h"
 
 #include <stdexcept>
 #include <string>

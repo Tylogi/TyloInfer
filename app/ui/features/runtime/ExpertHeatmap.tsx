@@ -1,12 +1,12 @@
 import { memo, useMemo, useState } from 'react';
 import { Icon } from '../../primitives/display';
 import { formatNumber } from '@contracts/format/numbers';
-import type { ServingStatistics } from '@contracts/api/serving';
+import type { ServingSample } from '@contracts/api/serving';
 import { useSharedDisplay } from '../../primitives/presentation';
 import { expertCells, expertRows, sameExperts, type ExpertCell } from './expertMap';
 
 interface Props {
-  data?: ServingStatistics | null;
+  data?: ServingSample | null;
   model?: string;
 }
 

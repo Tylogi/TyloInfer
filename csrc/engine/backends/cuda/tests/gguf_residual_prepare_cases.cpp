@@ -12,8 +12,8 @@
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/ops/residual.h"
-#include "engine/weights/encoding/gguf/decode.h"
-#include "engine/weights/encoding/gguf_quant.h"
+#include "engine/tensor/encoding/ggml/decode.h"
+#include "engine/tensor/encoding/ggml/quant.h"
 
 #include <cmath>
 #include <cstddef>

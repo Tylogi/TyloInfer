@@ -5,9 +5,8 @@
 #include "mlx_gguf_layer_tensors.h"
 #include "mlx_hyper_connection.h"
 #include "mlx_sparse_attention.h"
-#include "mlx_weight_residency.h"
-#include "engine/weights/source/metadata.h"
-#include "tyloinfer/host_parallel.h"
+#include "engine/weights/source/meta.h"
+#include "engine/memory/parallel.h"
 
 #include <algorithm>
 #include <array>
@@ -260,7 +259,7 @@ struct EngramTable {
     std::vector<int> layers, sizes, offsets, mapping;
     mutable HostParallelPool io;
 
-    EngramTable(const GgufModelSource& source, const json& meta)
+    EngramTable(const models::GgufSource& source, const json& meta)
         : read(source.mapped_tensor_reader(engram_weight)), grams(meta.at("hy_v4_flash.ple.ngram_size").get<int>()),
           heads(meta.at("hy_v4_flash.ple.heads_per_ngram").get<int>()),
           width(meta.at("hy_v4_flash.embedding_length_per_layer_input").get<int>()),
@@ -1030,7 +1029,7 @@ struct MlxHy4Model::Weights {
     std::shared_ptr<QsaKvStore> offload;
     std::optional<DflyDraft> draft;
 
-    Weights(const MfqContainer& model, const GgufModelSource& source, const json& meta, Geometry config,
+    Weights(const MfqContainer& model, const models::GgufSource& source, const json& meta, Geometry config,
             const std::string& draft_path)
         : g(std::move(config)), token_embedding(MlxEmbedding::load(model, "model.token_embedding.weight")),
           output(MlxLinear::load(model, "model.output.weight")),
@@ -1077,7 +1076,7 @@ struct MlxHy4Model::Verification {
 };
 
 MlxHy4Model MlxHy4Model::load(const MfqContainer& model, int context, const std::string& draft_path) {
-    const auto* source = dynamic_cast<const GgufModelSource*>(model.native_source());
+    const auto* source = dynamic_cast<const models::GgufSource*>(model.native_source());
     if (!source || source->architecture() != "hy_v4_flash")
         throw std::invalid_argument("Hy4 Flash runtime requires a hy_v4_flash GGUF");
     const auto meta = json::parse(source->metadata().at("gguf_metadata"));

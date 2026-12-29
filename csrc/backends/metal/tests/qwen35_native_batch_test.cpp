@@ -5,7 +5,7 @@
 #include "engine/models/batch.h"
 #include "engine/models/qwen35/state.h"
 #include "engine/models/qwen35/mtp.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 
 #include <array>
 #include <cmath>

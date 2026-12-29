@@ -1,6 +1,6 @@
 #pragma once
 #include "backend.h"
-#include "engine/weights/encoding/tq/tensor.h"
+#include "engine/tensor/encoding/tq/tensor.h"
 #include "engine/backends/cuda/kernels/projection/tq/ops.h"
 #include <array>
 #include <cstddef>

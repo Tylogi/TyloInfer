@@ -6,7 +6,7 @@
 #include "engine/backends/metal/native/env.h"
 #include "native/mlx_native_gguf.h"
 #include "gguf_sources.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/backends/metal/native/device.h"
 #include "mlx_tensor.h"
 #include "mlx_transformer.h"

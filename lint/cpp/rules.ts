@@ -54,9 +54,11 @@ export function moduleOf(file: string): string {
 const json = /(?:^|\/)nlohmann\/json[^/]*\.hpp$/;
 const http = /(?:^|\/)httplib\.h$/;
 const mlx = /^(?:mlx\/|fmt\/|metal-cpp\/)/;
+const weightReaders = /^engine\/weights\/(?:source\/.*|moe\/profile)\.cpp$/;
 const jsonConsumers = [
+  weightReaders,
   /^(?:host|transport|tests|tools)\/.*\.cpp$/,
-  /^engine\/(?!(?:tensor|ops|scheduler|plugins)\/).*\.cpp$/,
+  /^engine\/(?!(?:tensor|ops|scheduler|plugins|weights)\/).*\.cpp$/,
 ];
 const sdk = {
   cuda: /^(?:(?:cuda|cublas|cudnn|cufft|curand|cusparse|cusolver|nvrtc|nccl)[^/]*\.h|(?:mma|vector_types|math_constants)\.h|(?:cuda|cub|thrust)\/)/,
@@ -91,7 +93,10 @@ export const firstPartyPattern =
 const publicRequests =
   /^engine\/requests\/(?:chat|capabilities|sampling|media|decision|constraint|request|result|progress)\.h$/;
 const text = /^engine\/requests\/text\/|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
-const backend = /^engine\/backends\/[^/]+\//;
+const backend = /^(?:engine\/)?backends\/[^/]+\//;
+const kernels = /^engine\/backends\/[^/]+\/kernels\//;
+const weightDependencies =
+  /^engine\/(?:weights\/|tensor\/(?:(?:types|tensor)\.h$|encoding\/)|memory\/(?:host|policy)\.h$|io\/(?:reader|path)\.h$|error\.h$)/;
 const basic =
   /^(?:cstddef|cstdint|cstdbool|climits|cfloat|stddef\.h|stdint\.h|stdbool\.h|limits\.h|float\.h|inttypes\.h|cinttypes)$/;
 const types = 'engine/tensor/types.h';
@@ -135,7 +140,8 @@ const directions: Direction[] = [
     allow: /^(?:engine|plugins)\//,
   },
   { from: /^engine\/(?!plugins\/)/, deny: /^plugins\// },
-  { from: /^engine\/(?:weights|models)\//, deny: backend },
+  { from: /^engine\/(?:models\/|residency\.h$)/, deny: backend },
+  { from: kernels, deny: /^engine\/backends\/[^/]+\/executor\// },
   { from: /^engine\/(?!requests\/)/, deny: text },
   {
     from: /^engine\/requests\/(?:processor|output|tokenizer|emitter|policy)\.h$/,
@@ -172,6 +178,14 @@ function forbiddenLocal(file: string, target: string): boolean {
     if (!from.test(file)) continue;
     if (deny?.test(target) || (allow && !allow.test(target))) return true;
   }
+  if (file.startsWith('engine/weights/')) {
+    if (target === 'engine/residency.h') return !/^engine\/weights\/loader\.(?:h|cpp)$/.test(file);
+    if (file.endsWith('.cpp') && /^engine\/(?:io\/|memory\/(?:parallel|pool)\.h$)/.test(target))
+      return false;
+    return !weightDependencies.test(target);
+  }
+  if (file.startsWith('engine/backends/') && backend.test(target))
+    return moduleOf(file) !== moduleOf(target);
   if (file.startsWith('optimizations/') && target.startsWith('optimizations/'))
     return moduleOf(file) !== moduleOf(target);
   if (
@@ -198,6 +212,7 @@ function forbiddenLocal(file: string, target: string): boolean {
 export function forbiddenEdge({ file, target, kind }: Edge): boolean {
   // A vendored nlohmann header and a fetched one have the same consumers.
   if (json.test(target)) return !jsonConsumers.some((pattern) => pattern.test(file));
+  if (file.startsWith('engine/weights/') && target === 'fstream') return !weightReaders.test(file);
   if (http.test(target)) return file !== httpSource;
   if (kind === 'local') return forbiddenLocal(file, target);
   if (kind === 'sdk') {
@@ -214,8 +229,18 @@ export function forbiddenEdge({ file, target, kind }: Edge): boolean {
   );
 }
 
-type Isolation = { from: RegExp; forbidden: (edge: Edge) => boolean };
+type Isolation = { from: RegExp; units?: boolean; forbidden: (edge: Edge) => boolean };
 export const isolation: Isolation[] = [
+  {
+    from: /^engine\/(?:weights\/|residency\.h$)/,
+    units: true,
+    forbidden: ({ target, kind }) => backend.test(target) || kind === 'sdk' || mlx.test(target),
+  },
+  {
+    from: /^engine\/weights\/(?!source\/.*\.cpp$|moe\/profile\.cpp$)/,
+    units: true,
+    forbidden: ({ target }) => json.test(target),
+  },
   { from: /^(?:engine|transport|host)\//, forbidden: ({ target }) => json.test(target) },
   {
     from: /^engine\/(?!backends\/[^/]+\/|requests\/text\/)/,
@@ -248,14 +273,16 @@ export function leaksHttp(file: string, target: string): boolean {
 
 export const hygieneRules = {
   engineHeaderMaxLines: 500,
-  kernelDirectory: /^engine\/backends\/[^/]+\/kernels\//,
+  kernelDirectory: kernels,
   headerLimits: new Map([
     [types, 150],
+    ['engine/residency.h', 300],
     ['engine/tensor/tensor.h', 300],
   ]),
   constants: /^\s*(?:0x[0-9a-f]+|\d+)(?:\s*,\s*(?:0x[0-9a-f]+|\d+))*\s*,?\s*$/i,
   controlledInc: ['engine/tensor/encoding/gyro/codebook_f16.inc'],
-  backendPattern: backend,
+  backendPattern: /^engine\/backends\/[^/]+\//,
+  misplacedBackend: /^engine\/backends\/[^/]+\/(?:weights|models)\//,
   cmakeRoot: 'cmake/',
   floating: /\$|\/refs\/heads\/|\/(?:main|master|HEAD)(?:[./]|$)/i,
   archive: /^https?:\/\/\S+(?:\.(?:zip|tgz|tar(?:\.\w+)?)|\/(?:tar\.gz|zip)\/\S+)$/i,

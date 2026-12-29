@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/bias.h"
+#include "engine/weights/loader.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 
 #include <optional>

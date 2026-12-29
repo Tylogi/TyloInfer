@@ -1,4 +1,4 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { itemAt } from './itemAt.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';

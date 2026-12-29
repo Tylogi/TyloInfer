@@ -11,13 +11,14 @@ interface HostReady {
 
 export function readyMessage(line: string): HostReady | undefined {
   if (!line.startsWith(prefix)) return;
-  let message: { url?: unknown } | null;
+  let message: unknown;
   try {
     message = JSON.parse(line.slice(prefix.length));
   } catch {
     return;
   }
-  const announcement = message?.url;
+  if (!message || typeof message !== 'object' || !('url' in message)) return;
+  const announcement = message.url;
   if (typeof announcement !== 'string') return;
   if (
     announcement !== announcement.trim() ||

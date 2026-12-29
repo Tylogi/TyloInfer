@@ -7,7 +7,7 @@
 #include "engine/models/source/model.h"
 #include "engine/backends/cuda/ops/rope/rope.h"
 #include "engine/models/common/ffn.h"
-#include "engine/weights/moe/experts.h"
+#include "engine/weights/moe/spec.h"
 
 #include <memory>
 #include <unordered_map>

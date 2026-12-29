@@ -1,11 +1,36 @@
 import type { CacheEntry, CacheInventory, ModelDescription } from '../api/native.ts';
 import type {
   PrefixCacheGroup,
+  PrefixCacheText,
   PrefixCacheInventory,
   PrefixCacheFilters,
 } from '../api/runtime-settings.ts';
 
 export type PrefixPage = { model: ModelDescription; page: CacheInventory; entries: CacheEntry[] };
+
+export function updatePrefixOwners(
+  owners: Map<string, string>,
+  pages: PrefixPage[],
+  namespace?: string,
+) {
+  if (namespace) owners.delete(namespace);
+  else owners.clear();
+  for (const { model, page } of pages) for (const ns of page.namespaces) owners.set(ns, model.id);
+}
+
+export function prefixText(
+  result: { text: string; tokens: number; characters: number },
+  offset: number,
+): PrefixCacheText {
+  const next = offset + result.text.length;
+  return {
+    available: true,
+    text: result.text,
+    total_tokens: result.tokens,
+    offset,
+    next_offset: next < result.characters ? next : null,
+  };
+}
 
 export function prefixInventory(
   pages: PrefixPage[],

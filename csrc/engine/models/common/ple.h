@@ -4,7 +4,7 @@
 #include "engine/ops/ops.h"
 #include "engine/ops/ple.h"
 #include "engine/ops/tree.h"
-#include "engine/weights/rows/stage.h"
+#include "engine/weights/tables/rows.h"
 
 #include <stdexcept>
 #include <algorithm>

@@ -101,7 +101,10 @@ endfunction()
 tyloinfer_add_core_test(tyloinfer-metadata-test metadata_test.cpp)
 target_link_libraries(tyloinfer-metadata-test PRIVATE mfq-formats)
 tyloinfer_add_core_test(tyloinfer-tq-rows-test tq_rows_test.cpp)
+tyloinfer_add_core_test(tyloinfer-nint-rows-test nint_rows_test.cpp)
+target_link_libraries(tyloinfer-nint-rows-test PRIVATE mfq-weight-source)
 tyloinfer_add_core_test(tyloinfer-engine-memory-metrics-test engine_memory_metrics_test.cpp)
+tyloinfer_add_core_test(tyloinfer-capture-drain-test capture_drain_test.cpp)
 tyloinfer_add_core_test(tyloinfer-packed-tq-cpu-test packed_tq_cpu_test.cpp)
 target_link_libraries(tyloinfer-packed-tq-cpu-test PRIVATE mfq-cpu-ops mfq-ggml)
 tyloinfer_add_core_test(tyloinfer-qsa-precision-policy-test qsa_precision_policy_test.cpp)
@@ -127,8 +130,10 @@ target_compile_features(tyloinfer-text-emitter-test PRIVATE cxx_std_17)
 add_test(NAME tyloinfer-text-emitter-test COMMAND tyloinfer-text-emitter-test)
 
 add_executable(tyloinfer-prefill-budget-test prefill_budget_test.cpp)
-target_link_libraries(tyloinfer-prefill-budget-test PRIVATE mfq-engine)
+tyloinfer_link_engine_test(tyloinfer-prefill-budget-test)
 target_compile_features(tyloinfer-prefill-budget-test PRIVATE cxx_std_20)
+target_compile_definitions(tyloinfer-prefill-budget-test PRIVATE
+    TYLOINFER_HAS_CUDA=$<BOOL:${TYLOINFER_BUILD_CUDA_ENGINE}>)
 add_test(NAME tyloinfer-prefill-budget-test COMMAND tyloinfer-prefill-budget-test)
 
 if(TARGET mfq-tokenizer)
@@ -166,7 +171,7 @@ add_test(NAME tyloinfer-gguf-qwen35-nextn-companion-test
 tyloinfer_add_core_test(tyloinfer-file-range-reader-test file_range_reader_test.cpp)
 tyloinfer_add_core_test(tyloinfer-mirrored-file-reader-test mirrored_file_reader_test.cpp)
 tyloinfer_add_core_test(tyloinfer-moe-dispatch-plan-test moe_dispatch_plan_test.cpp)
-target_link_libraries(tyloinfer-moe-dispatch-plan-test PRIVATE mfq-cpu-execution)
+target_link_libraries(tyloinfer-moe-dispatch-plan-test PRIVATE mfq-weight-source)
 tyloinfer_add_core_test(tyloinfer-host-parallel-test host_parallel_test.cpp)
 tyloinfer_add_core_test(tyloinfer-host-copy-profile-test host_copy_profile_test.cpp)
 tyloinfer_add_core_test(tyloinfer-host-working-set-test host_working_set_test.cpp)
@@ -175,7 +180,7 @@ target_link_libraries(tyloinfer-cpu-expert-pool-test PRIVATE mfq-cpu-execution)
 
 # Exercise the same CPU arithmetic used by the routed expert lane.
 add_executable(tyloinfer-gguf-cpu-arithmetic-test
-    gguf_cpu_arithmetic_test.cpp gguf_cpu_activation_cases.cpp gguf_cpu_quantize_cases.cpp)
+    ../engine/backends/cpu/tests/gguf_cpu_arithmetic_test.cpp ../engine/backends/cpu/tests/gguf_cpu_activation_cases.cpp ../engine/backends/cpu/tests/gguf_cpu_quantize_cases.cpp)
 target_link_libraries(tyloinfer-gguf-cpu-arithmetic-test PRIVATE mfq-gguf-cpu mfq-ggml mfq-ggml-internal-headers)
 target_compile_features(tyloinfer-gguf-cpu-arithmetic-test PRIVATE cxx_std_17)
 add_test(NAME tyloinfer-gguf-cpu-activation-test
@@ -355,4 +360,9 @@ add_test(NAME tyloinfer-gguf-cpu-balance-test COMMAND tyloinfer-gguf-cpu-balance
 
 if(CMAKE_GENERATOR STREQUAL "Ninja")
     add_test(NAME tyloinfer-selected-tests-test COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/selected_tests_test.cmake)
+endif()
+
+if(NOT TYLOINFER_BUILD_CUDA_ENGINE AND NOT TYLOINFER_BUILD_METAL_RUNTIME)
+    tyloinfer_add_core_test(tyloinfer-cpu-residency-test ../engine/backends/cpu/tests/cpu_residency_test.cpp)
+    tyloinfer_link_engine_test(tyloinfer-cpu-residency-test)
 endif()

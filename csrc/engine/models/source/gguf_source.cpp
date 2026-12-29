@@ -3,11 +3,11 @@
 #include "engine/models/lfm3/assets.h"
 #include "engine/models/source/gguf.h"
 #include "engine/models/source/legacy_names.h"
-#include "engine/weights/prepare/gguf.h"
-#include "engine/weights/source/mapped.h"
+#include "engine/weights/source/formats.h"
+#include "engine/weights/source/source.h"
 
 #include "engine/tensor/encoding/ggml/include/ggml.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <charconv>

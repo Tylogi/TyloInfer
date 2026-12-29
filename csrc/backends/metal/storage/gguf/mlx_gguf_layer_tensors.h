@@ -4,7 +4,8 @@
 #include "mlx_gguf.h"
 #include "mlx_tensor.h"
 #include "mlx_transformer.h"
-#include "tyloinfer/gguf_model_source.h"
+#include "engine/models/source/gguf_source.h"
+#include "engine/models/source/gguf.h"
 
 #include <string>
 
@@ -12,7 +13,7 @@ namespace tyloi::metal {
 
 class MlxGgufLayerTensors {
   public:
-    MlxGgufLayerTensors(const MfqContainer& model, const GgufModelSource& source, int layer)
+    MlxGgufLayerTensors(const MfqContainer& model, const models::GgufSource& source, int layer)
         : model_(model), source_(source), prefix_("blk." + std::to_string(layer) + ".") {}
 
     bool has(const std::string& name) const {
@@ -31,7 +32,7 @@ class MlxGgufLayerTensors {
   private:
     std::string canonical(const std::string& name, bool required = true) const {
         try {
-            return source_.canonical_tensor_name(prefix_ + name);
+            return models::gguf_name(prefix_ + name, source_.architecture());
         } catch (const std::invalid_argument&) {
             if (required)
                 throw;
@@ -39,7 +40,7 @@ class MlxGgufLayerTensors {
         }
     }
     const MfqContainer& model_;
-    const GgufModelSource& source_;
+    const models::GgufSource& source_;
     std::string prefix_;
 };
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/cache/routed_storage.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
 
 namespace tyloi::cuda {
 

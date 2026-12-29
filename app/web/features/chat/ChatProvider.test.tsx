@@ -1,4 +1,4 @@
-import type * as sessionsModule from '../../api/resources/sessions';
+import type * as sessionsModule from '../../api/sessions';
 import type { ChildrenProps } from '@ui/primitives/presentation';
 
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
@@ -14,7 +14,7 @@ import { ChatComposer } from './components/ChatComposer';
 import { ChatToolbar } from './components/ChatToolbar';
 import { SavedMessageList } from './SavedMessageList';
 import type { JobResource, Message, RuntimeModel, Session } from '@contracts/api';
-import { sessionsApi } from '../../api/resources/sessions';
+import { sessionsApi } from '../../api/sessions';
 import { studioConfirm } from '../../platform/studio';
 import { TooltipProvider } from '@ui/primitives/Tooltip';
 import { useJobStore } from '../../stores/jobStore';
@@ -63,7 +63,7 @@ vi.mock('../settings/SettingsProvider', () => ({
   }),
 }));
 
-vi.mock('../../api/resources/sessions', async (importOriginal) => {
+vi.mock('../../api/sessions', async (importOriginal) => {
   const actual = await importOriginal<typeof sessionsModule>();
   return {
     ...actual,
@@ -160,35 +160,44 @@ describe('ChatProvider conversation deletion confirmation', () => {
     expect(useDraftStore.getState().drafts).toEqual({});
   });
 
-  it('confirmation opened on the old connection cannot delete the new connection', async () => {
-    let confirm!: (accepted: boolean) => void;
-    vi.mocked(studioConfirm).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          confirm = resolve;
-        }),
-    );
-    const { result, rerender } = renderHook(() => useChat(), { wrapper });
-    await waitFor(() => {
-      expect(useConversationStore.getState().sessions).toHaveLength(2);
-    });
-    let deletion!: Promise<void>;
-    act(() => {
-      deletion = result.current.deleteAllConversations();
-    });
-    mockRuntime.connectionRevision = 2;
-    vi.mocked(sessionsApi.listSessions).mockResolvedValue([second]);
-    rerender();
-    await waitFor(() => {
+  it.each(['single', 'all', 'clear'])(
+    'confirmation opened on the old connection cannot delete chats on the new connection (%s)',
+    async (scope) => {
+      let confirm!: (accepted: boolean) => void;
+      vi.mocked(studioConfirm).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            confirm = resolve;
+          }),
+      );
+      const { result, rerender } = renderHook(() => useChat(), { wrapper });
+      await waitFor(() => {
+        expect(useConversationStore.getState().sessions).toHaveLength(2);
+      });
+      act(() => result.current.conversation.selectSession(second.id));
+      let deletion!: Promise<void>;
+      act(() => {
+        deletion =
+          scope === 'all'
+            ? result.current.deleteAllConversations()
+            : scope === 'clear'
+              ? result.current.clearActiveConversation()
+              : result.current.deleteConversation(second.id);
+      });
+      mockRuntime.connectionRevision = 2;
+      vi.mocked(sessionsApi.listSessions).mockResolvedValue([second]);
+      rerender();
+      await waitFor(() => {
+        expect(useConversationStore.getState().sessions).toEqual([second]);
+      });
+      await act(async () => {
+        confirm(true);
+        await deletion;
+      });
+      expect(sessionsApi.deleteSession).not.toHaveBeenCalled();
       expect(useConversationStore.getState().sessions).toEqual([second]);
-    });
-    await act(async () => {
-      confirm(true);
-      await deletion;
-    });
-    expect(sessionsApi.deleteSession).not.toHaveBeenCalled();
-    expect(useConversationStore.getState().sessions).toEqual([second]);
-  });
+    },
+  );
 });
 vi.mock('../../platform/studio', () => ({
   studioConfirm: vi.fn().mockResolvedValue(true),

@@ -1,7 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { runtimeApi } from '../api/resources/runtime';
-import { modelObjects } from '../api/resources/modelObjects';
-import { invalidateNativeState } from '../api/nativeState';
+import { runtimeApi } from '../api/runtime';
+import { modelObjects, invalidateNativeState } from '../api/state';
 import { setApiBaseUrl, setApiToken } from '../api/client';
 import type { ModelStatus } from '@contracts/api/native';
 

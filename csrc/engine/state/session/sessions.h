@@ -1,4 +1,5 @@
 #pragma once
+namespace tyloi { class Residency; }
 
 #include "engine/requests/result.h"
 #include "engine/state/session/media.h"
@@ -19,9 +20,7 @@ struct TextSessionState;
 namespace tyloi {
 class Executor;
 }
-namespace tyloi::weights {
-class Cache;
-}
+
 namespace tyloi::engine {
 class Budget;
 }
@@ -50,7 +49,7 @@ class Sessions {
     virtual bool prefer_host_capture() const noexcept { return host_snapshots(); }
     // A longer restored snapshot also reuses its shared prompt boundary.
     virtual void touch_prefix(std::span<const std::int64_t>, std::string_view) {}
-    SessionRestore restore_best(models::State& state, Executor& executor, weights::Cache& weights,
+    SessionRestore restore_best(models::State& state, Executor& executor, Residency& weights,
                                 engine::Budget& budget, models::Mtp* mtp, const std::string& session,
                                 const std::vector<std::int64_t>& prompt, std::size_t maximum_prefix,
                                 const std::string& input_key = {}, const std::function<void()>& before_restore = {},
@@ -69,7 +68,7 @@ class Sessions {
     virtual void reserve_ram(std::uint64_t bytes) = 0;
 };
 
-Tensor restore(models::State& state, TextSessionState held, Executor& executor, weights::Cache& weights,
+Tensor restore(models::State& state, TextSessionState held, Executor& executor, Residency& weights,
                engine::Budget& budget, models::Mtp* mtp);
 
 } // namespace tyloi::state

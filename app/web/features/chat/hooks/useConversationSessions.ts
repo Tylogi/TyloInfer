@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { sessionsApi } from '../../../api/resources/sessions';
+import { apiConnectionRevision } from '../../../api/client';
+import { sessionsApi } from '../../../api/sessions';
 import type { SessionMode } from '@contracts/api';
 import { useRuntime } from '../../../app/RuntimeProvider';
 import { errorMessage } from '@contracts/format/numbers';
@@ -195,8 +196,11 @@ export function useConversationSessions(enabled: boolean, generationBusy: boolea
       return [];
     const request = version.current;
     const epoch = useConversationStore.getState().epoch;
+    const connection = apiConnectionRevision();
     const isCurrent = () =>
-      request === version.current && epoch === useConversationStore.getState().epoch;
+      connection === apiConnectionRevision() &&
+      request === version.current &&
+      epoch === useConversationStore.getState().epoch;
     const deleted: string[] = [];
     setTransitioning(true);
     setError(null);

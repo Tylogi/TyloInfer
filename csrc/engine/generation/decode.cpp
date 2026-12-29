@@ -1,6 +1,7 @@
 #include "engine/generation/decode.h"
+#include "engine/generation/drain.h"
 #include "engine/models/causal_model.h"
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/requests/request.h"
 #include "engine/error.h"
@@ -110,7 +111,7 @@ models::DecodeOptions model_graph_policy(const models::Info& info, bool enabled)
     return options;
 }
 
-Capture::Capture(Executor& executor, weights::Cache& weights, Budget& budget, Device device,
+Capture::Capture(Executor& executor, Residency& weights, Budget& budget, Device device,
                  std::optional<std::size_t> dense_replay_growth)
     : executor_(executor), weights_(weights), budget_(budget), device_(device),
       dense_replay_growth_(dense_replay_growth) {}
@@ -204,13 +205,13 @@ void Capture::step(GraphRequest request, bool needs_routed_restore, std::optiona
             break;
         }
         if (!weights_.restore_graph_residency(device_, remaining) && needs_routed_restore)
-            weights_.prepare(weights::Cache::Stage::decode, device_, nullptr, remaining);
+            weights_.prepare(Residency::Stage::decode, device_, nullptr, remaining);
         break;
     }
     case GraphPhase::warmup:
         if (warmup_)
             throw std::logic_error("graph warmup already started");
-        warmup_ = std::make_unique<weights::Cache::Warmup>(weights_, true);
+        warmup_ = std::make_unique<Residency::Warmup>(weights_, true);
         break;
     case GraphPhase::target:
         if (!warmup_)
@@ -238,29 +239,16 @@ void Capture::finish() {
     }
 }
 void Capture::drain() {
-    std::exception_ptr failure;
-    try {
-        weights_.drain();
-    } catch (...) {
-        failure = std::current_exception();
-    }
-    try {
-        executor_.drain();
-    } catch (...) {
-        if (!failure)
-            failure = std::current_exception();
-    }
-    if (failure)
-        std::rethrow_exception(failure);
+    drain_owners(executor_, weights_);
 }
 
 namespace {
 std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job, models::State& state, Executor& executor,
-                                          weights::Cache& weights, Budget& budget, Device device, bool require_result,
+                                          Residency& weights, Budget& budget, Device device, bool require_result,
                                           std::optional<std::size_t> dense_replay_growth = std::nullopt,
                                           std::optional<std::size_t>* deferred_routed_restore = nullptr,
                                           std::int64_t rows = 0) {
-    const weights::Cache::PinnedRecovery required_pinned(weights, device);
+    const Residency::PinnedRecovery required_pinned(weights, device);
     GraphJobTrace trace(rows);
     Capture capture(executor, weights, budget, device, dense_replay_growth);
     auto work = executor.work();
@@ -334,7 +322,7 @@ std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job, mod
 } // namespace
 
 std::optional<models::Decoded> decode(const models::CausalModel& model, models::State& state, Executor& executor,
-                                      weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
+                                      Residency& weights, Budget& budget, const models::ForwardOptions& options,
                                       models::Input input, models::DecodeOptions decode_options,
                                       std::optional<std::size_t> dense_replay_growth,
                                       std::optional<std::size_t>* deferred_routed_restore) {
@@ -348,7 +336,7 @@ std::optional<models::Decoded> decode(const models::CausalModel& model, models::
         *raw = result->raw;
     return result;
 }
-void warmup(const models::CausalModel& model, models::State& state, Executor& executor, weights::Cache& weights,
+void warmup(const models::CausalModel& model, models::State& state, Executor& executor, Residency& weights,
             Budget& budget, Device device, models::DecodeOptions options) {
     (void)run_decode(model.warmup(state, options), state, executor, weights, budget, device, false);
 }

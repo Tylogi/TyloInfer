@@ -92,7 +92,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
     }
     graph_->invalidate();
     const auto reset = [&] {
-        exit_unmanaged_graph(state, *weights_, *budget_);
+        exit_unmanaged_graph(state, executor_->residency(), *budget_);
         budget_->reserve(state.reset_growth(1));
         state.reset(1);
     };
@@ -113,7 +113,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
         const auto key = "decision:" + readout + ":" + std::to_string(prefix) + ":" + decisions.cache_salt;
         auto reused =
             boundary
-                ? cache_->restore_best(state, *executor_, *weights_, *budget_, nullptr, "", read.prompt, boundary, key)
+                ? cache_->restore_best(state, *executor_, executor_->residency(), *budget_, nullptr, "", read.prompt, boundary, key)
                       .tokens
                 : 0;
         if (prefix && reused != prefix)
@@ -122,7 +122,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
             reset();
         std::optional<models::Prepared> prepared;
         if (media) {
-            Preparation preparation(model_->prepare(read.prompt, *media, state), *executor_, *weights_);
+            Preparation preparation(model_->prepare(read.prompt, *media, state), *executor_, executor_->residency());
             while (auto pending = preparation.advance(output, prepared))
                 co_yield *pending;
             if (output.stopped())
@@ -144,7 +144,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
             input.advance = true;
             input.bidirectional_prefix = read.bidirectional_prefix;
             input.discard_history = !reused && !offset && !boundary && count == total;
-            auto step = engine::prefill(*model_, state, *executor_, *weights_, *budget_, forward_options_,
+            auto step = engine::prefill(*model_, state, *executor_, executor_->residency(), *budget_, forward_options_,
                                         std::move(input), compute, output);
             if (output.stopped())
                 co_return;

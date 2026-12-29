@@ -1,6 +1,6 @@
-import type { ServingStatistics } from '@contracts/api/serving';
+import type { ServingSample } from '@contracts/api/serving';
 
-export type ExpertRow = NonNullable<ServingStatistics['activity'][number]['experts']>[number] & {
+export type ExpertRow = NonNullable<ServingSample['activity'][number]['experts']>[number] & {
   model: string;
   instance: string;
   key: string;
@@ -14,7 +14,7 @@ export interface ExpertCell {
   strength: number;
 }
 
-export function expertRows(data?: ServingStatistics | null, model?: string): ExpertRow[] {
+export function expertRows(data?: ServingSample | null, model?: string): ExpertRow[] {
   return (data?.activity ?? [])
     .filter((item) => !model || item.model === model)
     .flatMap((item) =>
@@ -63,8 +63,8 @@ export function expertCells(rows: ExpertRow[], limit = 640): ExpertCell[] {
 }
 
 export function sameExperts(
-  previous: ServingStatistics | null | undefined,
-  next: ServingStatistics | null | undefined,
+  previous: ServingSample | null | undefined,
+  next: ServingSample | null | undefined,
   model?: string,
 ) {
   const before = (previous?.activity ?? []).filter((item) => !model || item.model === model);

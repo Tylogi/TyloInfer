@@ -1,13 +1,13 @@
 #include "tq_projection_cases.h"
 
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/weights/encoding/tq/table.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/tq/image.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/weights/tables/tq.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
 #include <array>
 #include <cmath>
@@ -20,7 +20,7 @@
 #include "tests/packed_tq_fixture.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/ops/projection/host_experts.h"
-#include "engine/weights/tq/routed.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 
 #include <iostream>
 #include <array>

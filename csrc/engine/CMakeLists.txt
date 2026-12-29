@@ -13,7 +13,6 @@ set_target_properties(mfq-plugin-loader PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(mfq-engine STATIC
     config.cpp
-    weights/memory.cpp
     ops/tensor.cpp
     ops/storage.cpp
     ops/math.cpp
@@ -21,11 +20,11 @@ add_library(mfq-engine STATIC
     ops/rope.cpp
     ops/sampling.cpp
     ops/read.cpp
-    weights/prefetch.cpp
     engine.cpp
     executor.cpp
-    memory/budget.cpp
-    memory/kv.cpp
+    budget.cpp
+    weights/loader.cpp
+    kv.cpp
     ops/kv.cpp
     generation/batch/driver.cpp
     generation/batch/ops.cpp
@@ -144,3 +143,7 @@ target_link_libraries(mfq-engine PUBLIC
 set_target_properties(mfq-engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_link_libraries(mfq-engine PRIVATE mfq-tokenizer)
+
+if(NOT TYLOINFER_BUILD_CUDA_ENGINE AND NOT TYLOINFER_BUILD_METAL_RUNTIME)
+    target_sources(mfq-engine PRIVATE backends/cpu/executor/executor.cpp)
+endif()

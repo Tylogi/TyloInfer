@@ -2,7 +2,7 @@
 #include "moe_residency.h"
 #include "storage/moe_cached_source_internal.h"
 #include "tyloinfer/cpu_expert_pool.h"
-#include "host_memory_copy.h"
+#include "engine/memory/parallel.h"
 #include "tyloinfer/moe_residency_ranker.h"
 #include <algorithm>
 #include <array>

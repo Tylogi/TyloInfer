@@ -46,7 +46,7 @@ void qsa_reserved_staging_case() {
     auto weights = qsa_offload::make_weights(hidden, cfg);
     QsaFixture refused(execution.executor, weights, cfg), actual(execution.executor, weights, cfg);
     auto unplanned = std::make_unique<QsaFixture>(execution.executor, weights, cfg);
-    execution.executor.finalize_kv(execution.weights);
+    execution.executor.finalize_kv();
     const auto inputs = data({1, maximum, hidden}, 17, .4f);
     const auto history = tb::arange(6, inputs.options().dtype(tyloi::kInt64));
     // Seed the same committed KV without an eager attention recall creating
@@ -296,7 +296,7 @@ void qsa_kv_offload_case() {
             TestExecution reference_execution;
             auto owner_scope = execution.executor.enter();
             QsaFixture actual(execution.executor, weights, cfg), oracle(reference_execution.executor, weights, cfg);
-            execution.executor.finalize_kv(execution.weights);
+            execution.executor.finalize_kv();
             store = execution.executor.kv_offload();
             if (!store)
                 throw std::runtime_error("QSA parity requires the public SSD overflow owner");
@@ -385,7 +385,7 @@ void selection_pipeline_case(const std::vector<std::int64_t>& widths) {
     for (auto* group : {&parallel, &serial})
         for (std::size_t i = 0; i < widths.size(); ++i)
             group->lanes.push_back(std::make_unique<QsaFixture>(execution.executor, weights, config));
-    execution.executor.finalize_kv(execution.weights);
+    execution.executor.finalize_kv();
 
     auto input = data({layout.batch(), layout.width(), hidden}, 19, .7f);
     for (auto* group : {&parallel, &serial}) {

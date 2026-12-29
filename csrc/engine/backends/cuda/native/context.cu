@@ -7,7 +7,7 @@
 #include "prefill_allocations.h"
 #include "engine/error.h"
 #include "process_memory.h"
-#include "engine/memory/operation_timing.h"
+#include "engine/memory/policy.h"
 #include <cuda.h>
 
 #include <algorithm>

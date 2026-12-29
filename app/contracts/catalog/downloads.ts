@@ -1,17 +1,37 @@
 import type { JobResource } from '../api/index.ts';
-import type { Download } from '../api/downloads.ts';
+import type { DownloadSnapshot, DownloadRequest } from '../api/downloads.ts';
 
-export function downloadTarget(payload: Record<string, unknown>) {
+export function downloadTarget(kind: string, payload: Record<string, unknown>) {
+  const provider = kind.slice('download.'.length);
+  if (!kind.startsWith('download.') || (provider !== 'huggingface' && provider !== 'modelscope'))
+    throw new Error('Unknown download source.');
   const { repo_id: repository, destination, revision } = payload;
   if (typeof repository !== 'string' || !repository)
     throw new Error('Missing download repository.');
   if (destination != null && typeof destination !== 'string')
     throw new Error('Invalid download directory.');
-  return {
+  const input: DownloadRequest = {
+    provider,
     repository,
     directory: destination ?? repository.replace('/', '--'),
-    revision: typeof revision === 'string' ? revision : undefined,
+    ...(typeof revision === 'string' && revision ? { revision } : {}),
   };
+  const include = payload.include ?? [];
+  if (
+    !Array.isArray(include) ||
+    !include.every((pattern): pattern is string => typeof pattern === 'string')
+  )
+    throw new Error('Invalid download file patterns.');
+  return { input, include };
+}
+
+export function matchingDownloadFiles(files: { path: string }[], patterns: string[]) {
+  const selected = selectDownloadFiles(
+    files.map((file) => file.path),
+    patterns,
+  );
+  if (!selected.length) throw new Error('No matching files in this repository.');
+  return selected;
 }
 
 export function selectDownloadFiles(paths: string[], patterns: string[]): string[] {
@@ -34,7 +54,7 @@ export function selectDownloadFiles(paths: string[], patterns: string[]): string
   return paths.filter((path) => expressions.some((expression) => expression.test(path)));
 }
 
-export function downloadJob(d: Download): JobResource {
+export function downloadJob(d: DownloadSnapshot): JobResource {
   return {
     id: d.id,
     kind: `download.${d.source?.provider ?? 'huggingface'}`,

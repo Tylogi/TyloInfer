@@ -1,33 +1,6 @@
 import { maskCpp } from './includes.ts';
 import { cmakePattern, headerPattern, hygieneRules as rules, type Diagnostic } from './rules.ts';
 
-function isTemplateOrKernelHeader(file: string, source: string): boolean {
-  const code = maskCpp(source).replace(/^\s*#.*$/gm, '');
-  if (rules.kernelDirectory.test(file) && /\b(?:__device__|__global__|METAL_FUNC)\b/.test(code))
-    return true;
-
-  // Skip entire template bodies, but never let a helper template exempt a sibling definition.
-  let depth = 0;
-  let start = 0;
-  let template = false;
-  for (const { 0: token, index } of code.matchAll(/[{};]/g)) {
-    const declaration = code.slice(start, index).trim();
-    start = index + 1;
-    if (depth) {
-      if (token === '{') depth++;
-      if (token === '}') depth--;
-    } else if (token === '{') {
-      if (/^(?:inline\s+)?namespace\b/.test(declaration)) continue;
-      if (!/^template\s*<\s*[^>\s][\s\S]*>/.test(declaration)) return false;
-      template = true;
-      depth++;
-    } else if (token === ';' && declaration && !/^(?:using|template)\b/.test(declaration)) {
-      return false;
-    }
-  }
-  return template && depth === 0;
-}
-
 // Treat CMake quotes and bracket arguments as single tokens, including embedded '#' and ')'.
 function* declarations(source: string) {
   const tokens = /#?\[(=*)\[[\s\S]*?\]\1\]|#[^\n]*|"(?:\\.|[^"\\])*"|[()]|[^\s()#"]+/g;
@@ -69,6 +42,7 @@ export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
   for (const [file, source] of files) {
     const report = (line: number, summary: string, value?: number, evidence?: string[]) =>
       diagnostics.push({ rule: 'C4', file, line, summary, value, evidence });
+    if (rules.misplacedBackend.test(file)) report(1, 'weights and models belong under engine/');
     if (file.endsWith('.inc')) {
       if (!rules.controlledInc.includes(file) || !rules.constants.test(maskCpp(source))) {
         report(1, 'only approved constant codebooks may use .inc');
@@ -81,7 +55,10 @@ export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
       const fixed = rules.headerLimits.get(file);
       const limit = fixed ?? rules.engineHeaderMaxLines;
       const lines = source.split('\n').length - Number(source.endsWith('\n'));
-      if (lines > limit && (fixed || !isTemplateOrKernelHeader(file, source))) {
+      const deviceKernel =
+        rules.kernelDirectory.test(file) &&
+        /\b(?:__device__|__global__|METAL_FUNC)\b/.test(maskCpp(source));
+      if (lines > limit && !deviceKernel) {
         report(limit + 1, 'header exceeds ' + limit + ' lines', lines);
       }
     } else if (cmakePattern.test(file)) {

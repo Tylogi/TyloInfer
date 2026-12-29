@@ -1,5 +1,5 @@
 import { runtimeRealtimeUrl, runtimeRealtimeProtocols } from '../../api/client';
-import { selectModel } from '../../api/nativeState';
+import { selectModel } from '../../api/state';
 import { base64ToFloat32, float32ToBase64, wavBlob } from './audioCodec';
 import { AudioDevices } from './AudioDevices';
 import type { BufferedVoiceTurn, RealtimeCallbacks, RealtimeSessionConfig } from './realtimeTypes';
@@ -165,6 +165,10 @@ export class RealtimeAudioController {
       this.currentStepWasListen = false;
       this.callbacks.onState('processing');
     }
+    this.sendTextFrame(text, turnId);
+  }
+
+  private sendTextFrame(text: string, turnId: string) {
     if (this.socket?.readyState !== WebSocket.OPEN || !this.sessionReady) {
       this.pendingText.push({ text, turnId });
       return;
@@ -434,7 +438,7 @@ export class RealtimeAudioController {
       for (const item of this.outbound.splice(0)) {
         this.sendInput(item.samples, item, item.turnId);
       }
-      for (const item of this.pendingText.splice(0)) this.sendText(item.text, item.turnId);
+      for (const item of this.pendingText.splice(0)) this.sendTextFrame(item.text, item.turnId);
     } else if (event.kind === 'text') {
       const target = this.bufferForResponse(event);
       if (!target) return;

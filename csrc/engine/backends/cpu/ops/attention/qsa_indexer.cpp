@@ -1,6 +1,6 @@
-#include "qsa_indexer.h"
-#include "engine/backends/cpu/native/features.h"
-#include "engine/backends/cpu/native/host_parallel.h"
+#include "engine/ops/host_attention.h"
+#include "engine/memory/parallel.h"
+#include "engine/memory/parallel.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>

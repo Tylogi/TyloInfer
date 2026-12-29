@@ -1,8 +1,8 @@
 #include "mlx_projection_batch.h"
-#include "mlx_dflash2.h"
-#include "engine/weights/source/safetensors.h"
+#include "engine/backends/metal/ops/decode/mlx_dflash2.h"
+#include "engine/weights/source/formats.h"
 #include "engine/weights/memory.h"
-#include "engine/weights/encoding/metal.h"
+#include "engine/backends/metal/native/encoded.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
 #include "engine/state/session/prefix_blocks.h"
@@ -10,7 +10,7 @@
 #include "engine/backends/metal/native/kernel.h"
 #include "mlx_tensor.h"
 #include "engine/backends/metal/native/allocation.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/generation/mtp/policy.h"
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/native/env.h"
@@ -26,7 +26,7 @@
 #include <queue>
 #include <stdexcept>
 #include <unordered_set>
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 namespace tyloi::metal {
 namespace {

@@ -1,0 +1,175 @@
+import * as fixture from './page-fixtures';
+import type { PageView, PageValues } from '../page-api';
+import { artifactView } from '@contracts/format/native';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { ModelsContent } from '../models-page';
+import { SharedPresenters } from '../shared-presenters';
+import { createPageApi, PAGE_REFRESH_MS } from '../page-api';
+import { RpcError } from '../model-api';
+import { CoreError, usePageRead } from '../page-kit';
+
+it('dismisses only the current error and translates the next RPC failure', () => {
+  const notice = (error: Error) => (
+    <SharedPresenters tr={fixture.page.tr}>
+      <CoreError error={error} floating />
+    </SharedPresenters>
+  );
+  const { rerender } = render(notice(new Error('Offline')));
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }));
+  rerender(notice(new Error('Offline')));
+  expect(screen.queryByRole('alert')).toBeNull();
+  rerender(
+    notice(
+      new RpcError('tyloinfer/core-rejected', 'Rejected', {
+        core_error: {
+          code: 'listener_port_in_use',
+          message: 'Port conflict',
+          details: { port: 8990 },
+        },
+      }),
+    ),
+  );
+  expect(screen.getByRole('alert')).toHaveTextContent('Port 8990 is already in use');
+  rerender(notice(new Error('Offline')));
+  expect(screen.getByRole('alert')).toHaveTextContent('Offline');
+});
+
+it('reads the plugin model page on entry and explicit refresh only', async () => {
+  vi.useFakeTimers();
+  try {
+    const api = { ...fixture.api };
+    vi.spyOn(api, 'page').mockResolvedValue({});
+    const { rerender } = renderHook((key) => usePageRead(api, 'models', key), { initialProps: 0 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15000);
+    });
+    expect(api.page).toHaveBeenCalledTimes(1);
+    await act(() => {
+      rerender(1);
+      return Promise.resolve();
+    });
+    expect(api.page).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('ignores a late response after switching models', async () => {
+  const first = Promise.withResolvers<PageValues>();
+  const api = { ...fixture.api };
+  const page = vi
+    .spyOn(api, 'page')
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({
+      status: {
+        value: {
+          model: 'second',
+          source: 'native-instances',
+          active_requests: 0,
+          mtp_service_enabled: true,
+        },
+      },
+    });
+  const { result, rerender } = renderHook((model) => usePageRead(api, 'overview', 0, model), {
+    initialProps: 'first',
+  });
+  const signal = page.mock.calls[0]![2];
+  await act(() => {
+    rerender('second');
+    return Promise.resolve();
+  });
+  expect(signal?.aborted).toBe(true);
+  expect(page).toHaveBeenLastCalledWith(
+    'overview',
+    { status: { model: 'second' } },
+    expect.any(AbortSignal),
+  );
+  await act(() => {
+    first.resolve({});
+    return Promise.resolve();
+  });
+  expect(result.current.values.status?.value?.model).toBe('second');
+});
+
+it('shares the catalog across pages and shows it while the next read is pending', async () => {
+  const catalog = { directory: '/models', data: [{ id: 'model-id', name: 'Fixture' }] };
+  const next = Promise.withResolvers<typeof catalog>();
+  const call = vi.fn((_channel: string, _method: string, payload: Record<string, unknown>) =>
+    Promise.resolve({
+      ok: true as const,
+      value:
+        payload.resource === 'catalog'
+          ? catalog
+          : payload.resource === 'status'
+            ? { source: 'native-instances', active_requests: 0, mtp_service_enabled: true }
+            : { data: [] },
+    }),
+  );
+  const api = createPageApi({ rpc: { call } });
+  let refreshKey = 0;
+  const { result, rerender } = renderHook((view: PageView) => usePageRead(api, view, refreshKey), {
+    initialProps: 'models',
+  });
+  await act(() => Promise.resolve());
+  expect(result.current.values.catalog?.value).toBe(catalog);
+  await act(() => {
+    rerender('analysis');
+    return Promise.resolve();
+  });
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(result.current.values).toEqual({ catalog: { value: catalog } });
+
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + PAGE_REFRESH_MS);
+  call.mockImplementationOnce(async () => ({ ok: true as const, value: await next.promise }));
+  rerender('models');
+  expect(result.current.loading).toBe(true);
+  expect(result.current.values.catalog?.value).toBe(catalog);
+  const updated = { directory: '/models', data: [] };
+  await act(() => {
+    next.resolve(updated);
+    return Promise.resolve();
+  });
+  expect(result.current.loading).toBe(false);
+  expect(result.current.values.catalog?.value).toBe(updated);
+
+  api.invalidate();
+  refreshKey++;
+  rerender('models');
+  expect(result.current.values.catalog?.value).toBe(updated);
+  await act(() => Promise.resolve());
+  expect(result.current.values.catalog?.value).toBe(catalog);
+});
+
+it('shows the empty or detailed library only after the plugin receives the catalog', () => {
+  const { tr } = fixture.page;
+  const model = {
+    id: 'model-id',
+    name: 'Fixture',
+    source: 'local',
+    state: 'loaded',
+    bytes: 1024,
+    activeRequests: 0,
+    settings: {},
+  } as const;
+  const page = (values: PageValues) => (
+    <SharedPresenters tr={tr}>
+      <ModelsContent
+        {...fixture.page}
+        values={values}
+        state={{ ...fixture.state, models: [model] }}
+      />
+    </SharedPresenters>
+  );
+  const { rerender, container } = render(page({}));
+  expect(screen.queryByText('No local models yet')).toBeNull();
+  expect(container.querySelector('.model-row')).toBeNull();
+  rerender(page({ catalog: { value: { directory: '', data: [] } } }));
+  expect(screen.getByText('No local models yet')).toBeVisible();
+  expect(screen.getByPlaceholderText('Search model names')).toBeVisible();
+  rerender(page({ catalog: { value: { directory: '', data: [artifactView(model)] } } }));
+  expect(container.querySelectorAll('.model-row')).toHaveLength(1);
+  expect(container.querySelector('.model-library-panel .model-state.active')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Unload' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Configure model: Fixture' })).toBeEnabled();
+});

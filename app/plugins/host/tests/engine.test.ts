@@ -1,11 +1,9 @@
-import { itemAt } from '../../../contracts/tests/itemAt.ts';
 import {
   ReasoningEffortId,
   type ContentBlock,
   type RequestMessage,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm';
-import { SessionId } from '@deepseek-ai/dsh-session/types';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test, { type MockFunctionContext, type TestContext } from 'node:test';
@@ -18,7 +16,6 @@ import { InferenceService, type InferenceOptions } from '#plugin-inference/servi
 import type { Model } from '#plugin-inference/models/model';
 import { EngineAdapter, PROVIDER } from '#plugin-host/engine';
 import { createRpcHandler } from '#plugin-host/rpc';
-import { HttpListener } from '#plugin-server/listener';
 import { installLoopNotice } from '#plugin-host/loop-notice';
 import type { Message } from '#plugin-inference/types';
 import type { Hardware } from '#plugin-contracts/api/native';
@@ -34,7 +31,7 @@ import type { RpcPeer } from '#plugin-host/types';
 import type { RpcResult } from '#plugin-contracts/rpc/outcomes';
 import type { RuntimePolicy } from '#plugin-contracts/api/native';
 
-type LoopNotice = (sessionId: string, callId: string | undefined) => string | undefined;
+type SessionId = NonNullable<Parameters<EngineAdapter['stream']>[0]['sessionId']>;
 type Hook = (...args: unknown[]) => unknown;
 type ImageAttachment = Extract<ContentBlock, { type: 'image' }>['attachment'];
 type ProgressData = {
@@ -240,113 +237,6 @@ async function configurePolicy(
   const result = await call('policy/configure', payload, undefined, peer);
   return narrowRpcResult(result, isRuntimePolicy, 'policy/configure');
 }
-
-void test('plugin HTTP API shares models, listener changes, and authentication with the owner controls', async (t) => {
-  const f = await fixture(t);
-  const service = new HttpListener(f.runtime);
-  await service.api.listen('127.0.0.1', 0);
-  t.after(async () => {
-    await service.close();
-  });
-  const rpc = createRpcHandler(f.runtime, 'test', 5000, 300000, service);
-  const call = checkedCall(rpc, owner);
-  const info = await call('service/get', {});
-  assert.equal(info.ok, true);
-  if (!info.ok) return;
-  const base = info.value.openai_base_url;
-  await f.model.load({ contextSize: 512 });
-  const list: unknown = await (await fetch(base + '/models')).json();
-  assert.ok(
-    typeof list === 'object' && list !== null && 'data' in list && Array.isArray(list.data),
-  );
-  assert.ok(
-    list.data.some(
-      (model: unknown) =>
-        typeof model === 'object' && model !== null && 'id' in model && model.id === f.model.name,
-    ),
-  );
-  const enabled = await call('service/authentication', { enabled: true });
-  assert.equal(enabled.ok, true);
-  if (!enabled.ok) return;
-  assert.ok(enabled.value.token);
-  assert.equal((await fetch(base + '/models')).status, 401);
-  assert.equal(
-    (await fetch(base + '/models', { headers: { Authorization: 'Bearer ' + enabled.value.token } }))
-      .status,
-    200,
-  );
-  const changed = await call('service/authentication', {
-    enabled: true,
-    apiKey: 'test-custom-key',
-  });
-  assert.equal(changed.ok, true);
-  assert.equal(
-    (await fetch(base + '/models', { headers: { Authorization: 'Bearer ' + enabled.value.token } }))
-      .status,
-    401,
-  );
-  assert.equal(
-    (await fetch(base + '/models', { headers: { 'x-api-key': 'test-custom-key' } })).status,
-    200,
-  );
-  assert.equal(
-    (
-      await call('service/authentication', { enabled: false }, undefined, {
-        principal: { kind: 'guest' },
-      })
-    ).ok,
-    false,
-  );
-  assert.equal((await call('service/authentication', { enabled: false })).ok, true);
-  assert.equal((await fetch(base + '/models')).status, 200);
-  const occupied = new HttpListener(f.runtime);
-  await occupied.api.listen('127.0.0.1', 0);
-  t.after(async () => {
-    await occupied.close();
-  });
-  assert.equal((await call('service/listen', { host: '0.0.0.0' })).ok, false);
-  assert.equal((await call('service/listen', { port: 70000 })).ok, false);
-  const nextPort = occupied.api.address.port;
-  const saved = await call('service/listen', { port: nextPort });
-  assert.ok(saved.ok);
-  assert.equal(saved.value.port, info.value.port);
-  assert.equal(saved.value.configuredPort, nextPort);
-  assert.equal((await call('service/authentication', { enabled: true })).ok, true);
-  const network = await call('service/listen', { host: '0.0.0.0' });
-  assert.ok(network.ok);
-  assert.equal(network.value.host, '127.0.0.1');
-  assert.equal(network.value.configuredHost, '0.0.0.0');
-  assert.equal(network.value.configuredPort, nextPort);
-  assert.equal((await call('service/authentication', { enabled: false })).ok, false);
-  assert.equal((await call('service/listen', { host: '127.0.0.1' })).ok, true);
-  assert.equal((await call('service/authentication', { enabled: false })).ok, true);
-  assert.equal((await fetch(base + '/models')).status, 200);
-  await f.model.unload();
-  await call('models/load', { id: f.model.id, options: { contextSize: 512 } });
-  const jobs = await call('operations/list', {});
-  assert.equal(jobs.ok, true);
-  if (!jobs.ok) return;
-  assert.equal(jobs.value.jobs.length, 1);
-  assert.equal(jobs.value.jobs[0]!.status, 'succeeded');
-  assert.equal(JSON.stringify(jobs.value).includes(enabled.value.token), false);
-  await call('operations/remove', { id: jobs.value.jobs[0]!.id, confirmed: true });
-  assert.equal(f.model.describe().state, 'loaded');
-});
-
-void test('plugin startup uses an available port when the saved port is occupied', async (t) => {
-  const f = await fixture(t);
-  const occupied = new HttpListener(f.runtime);
-  const service = new HttpListener(f.runtime);
-  t.after(async () => {
-    await service.close();
-    await occupied.close();
-  });
-  const saved = await occupied.api.listen('127.0.0.1', 0, true);
-  await service.start();
-  assert.notEqual(service.api.address.port, saved.port);
-  assert.equal((await fetch(service.snapshot().openai_base_url + '/models')).status, 200);
-  assert.deepEqual(f.runtime.database.getSetting('listener', null), saved);
-});
 
 const owner = { principal: { kind: 'owner' } };
 const hardware = (): Promise<Hardware> =>
@@ -670,7 +560,7 @@ void test('plugin manages models and generates through stdio with HTTP unavailab
       maxTokens: 17,
       temperature: 0.25,
       system: 'Be concise',
-      sessionId: SessionId('conversation-1'),
+      sessionId: 'conversation-1' as SessionId,
     }),
   );
   assert.deepEqual(firstBlockEnd(chunks).block, {
@@ -696,7 +586,10 @@ void test('background title requests do not claim the conversation session', asy
   const adapter = new EngineAdapter(f.runtime.models, undefined, undefined, (id) =>
     id === 'conversation-1' ? idle.promise : undefined,
   );
-  const conversation = { ...request(f.model.id, 'Hello'), sessionId: SessionId('conversation-1') };
+  const conversation = {
+    ...request(f.model.id, 'Hello'),
+    sessionId: 'conversation-1' as SessionId,
+  };
   const title = {
     ...request(f.model.id, 'Title'),
     sessionId: conversation.sessionId,
@@ -731,7 +624,7 @@ void test('a tool reminder is delivered once and never leaks into the next promp
   const take = installLoopNotice({
     on,
     get: () => new Map([['local', local]]),
-  }) as LoopNotice;
+  });
   const repeat = () => {
     for (let i = 0; i < 3; ++i)
       emit(
@@ -749,7 +642,7 @@ void test('a tool reminder is delivered once and never leaks into the next promp
       );
   };
   const adapter = new EngineAdapter(f.runtime.models, undefined, undefined, undefined, take);
-  const sessionId = SessionId('local');
+  const sessionId = 'local' as SessionId;
   const initial = request(f.model.id, 'Inspect');
   const history: RequestMessage[] = [
     ...initial.messages,
@@ -800,7 +693,7 @@ void test('DSH reminders stay on their tool step and do not duplicate local noti
     reminder,
   ];
   const send = (messages: RequestMessage[]) =>
-    collect(adapter.stream({ ...original, sessionId: SessionId('local'), messages }));
+    collect(adapter.stream({ ...original, sessionId: 'local' as SessionId, messages }));
   await send(history);
   assert.deepEqual(
     generationCall(f.generate, 0).messages.map((message) => message.content),
@@ -830,7 +723,7 @@ void test('only unchanged tool cycles notify the local agent, with bounded remin
         ['local', local],
         ['other', other],
       ]),
-  }) as LoopNotice;
+  });
   const call = (name: string, result: number, agent = local, toolStep = {}, file = 'a') => {
     emit(
       'tools/result',
@@ -1341,7 +1234,7 @@ void test('RPC preserves uncertain writes and runtime locks survive until cleanu
     clearTimeout(keepAlive);
     release();
   }
-  await itemAt(method.mock.calls, 0).result;
+  await method.mock.calls[0]!.result;
   await f.runtime.close();
   await f.runtime.close();
   const reopened = await InferenceService.open(f.options);

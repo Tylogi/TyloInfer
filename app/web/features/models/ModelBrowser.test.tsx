@@ -1,5 +1,5 @@
 import type * as recommendedModelsModule from '@ui/features/models/recommendedModels';
-import { itemAt } from '../../../contracts/tests/itemAt.ts';
+import { itemAt } from '../../tests/itemAt.ts';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type {
@@ -8,8 +8,8 @@ import type {
   HubSystemProfile,
   OfficialModelList,
 } from '@contracts/api';
-import { modelsApi } from '../../api/resources/models';
-import { jobsApi } from '../../api/resources/jobs';
+import { modelsApi } from '../../api/models';
+import { jobsApi } from '../../api/jobs';
 import { ModelBrowser } from './ModelBrowser';
 import { useJobStore } from '../../stores/jobStore';
 import { serverCapabilities } from '@contracts/api/capabilities';
@@ -109,17 +109,18 @@ it('resolves a native repository and submits a download without keyword search r
   expect(onError).not.toHaveBeenCalled();
 });
 
-vi.mock('../../api/resources/models', () => ({
+vi.mock('../../api/models', () => ({
   modelsApi: {
     officialHubModels: vi.fn(),
     hubModelInfo: vi.fn(),
+    hubModelReadme: vi.fn(),
     resolveHubModel: vi.fn(),
     browseHubModels: vi.fn().mockResolvedValue({ data: [] }),
     probeDownloadSources: vi.fn().mockResolvedValue({ data: [] }),
     downloadReuse: vi.fn().mockResolvedValue({ reusable_files: {} }),
   },
 }));
-vi.mock('../../api/resources/jobs', () => ({ jobsApi: { createJob: vi.fn() } }));
+vi.mock('../../api/jobs', () => ({ jobsApi: { createJob: vi.fn() } }));
 
 function selectRepository(name: string) {
   const heading = screen.getByRole('button', { name: new RegExp('^' + name + '(?:GGUF|TQ)') });
@@ -711,7 +712,7 @@ it.each(['zh', 'en'])(
   },
 );
 
-it('uses the same nine-cell layout for third-party models', async () => {
+async function openCommunityRepository() {
   vi.mocked(modelsApi.officialHubModels).mockResolvedValue(catalog(false, true));
   vi.mocked(modelsApi.resolveHubModel).mockResolvedValue({
     provider: 'huggingface',
@@ -745,6 +746,36 @@ it('uses the same nine-cell layout for third-party models', async () => {
     fireEvent.click(screen.getByRole('button', { name: '查找' }));
     return Promise.resolve();
   });
+  return view;
+}
+
+it('sanitizes repository cards and resolves relative assets in the active browser', async () => {
+  vi.mocked(modelsApi.hubModelReadme).mockResolvedValue({
+    content:
+      '---\nprivate: metadata\n---\n# Documentation\n\n[Guide](guide.md)\n\n![Chart](chart.png)\n\n<svg><image href="https://invalid.test/track"/><a href="https://invalid.test/link"><text>SVG</text></a></svg><script>dangerous()</script><iframe src="https://invalid.test"></iframe><a href="javascript:alert(1)">Unsafe link</a>',
+  });
+  const { container } = await openCommunityRepository();
+  fireEvent.click(await screen.findByRole('tab', { name: '模型卡' }));
+  await screen.findByRole('heading', { name: 'Documentation' });
+  expect(
+    container.querySelector(
+      '.community-model-card :is(script, iframe, svg, image, a[href*="invalid.test"])',
+    ),
+  ).toBeNull();
+  expect(screen.queryByText('private: metadata')).not.toBeInTheDocument();
+  expect(screen.getByText('Unsafe link')).not.toHaveAttribute('href');
+  expect(screen.getByRole('link', { name: 'Guide' })).toHaveAttribute(
+    'href',
+    'https://huggingface.co/owner/model/blob/master/guide.md',
+  );
+  expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
+    'src',
+    'https://huggingface.co/owner/model/resolve/master/chart.png',
+  );
+});
+
+it('uses the same nine-cell layout for third-party models', async () => {
+  const view = await openCommunityRepository();
   expect(
     [...view.container.querySelectorAll('.model-metadata-grid > div > dt')].map(
       (item) => item.textContent,

@@ -30,7 +30,7 @@ extern "C" uint64_t mfq_tq_prefill_f32_workspace(ProjectionView,int);
 #include "core/axial_patch_vision.h"
 #include "core/grid_vision_component.h"
 #include "deepseek_v41/ops.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <algorithm>
 #include <cmath>
 #include <chrono>

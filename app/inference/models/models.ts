@@ -22,6 +22,8 @@ import { InputBudget } from './admission.ts';
 import { ModelPolicy } from './policy.ts';
 import type {
   CacheProfile,
+  DeletionPlan,
+  ModelAlias,
   GgufDetails,
   ModelsConfiguration,
   ModelResources,
@@ -719,10 +721,15 @@ export class Models {
     }
   }
 
-  aliases(): { alias: string; modelId: string }[] {
+  aliases(): ModelAlias[] {
     return this.database.connection
       .prepare('SELECT alias,model_id AS modelId FROM model_aliases ORDER BY alias')
-      .all() as { alias: string; modelId: string }[];
+      .all()
+      .map(({ alias, modelId }) => {
+        if (typeof alias !== 'string' || typeof modelId !== 'string')
+          throw new Error('Invalid stored model alias');
+        return { alias, modelId };
+      });
   }
 
   private checkIdentity(name: string, id: string, code: string) {
@@ -1130,9 +1137,7 @@ export class Models {
     return tqManifest(files[0]!, record?.tqParts, removable);
   }
 
-  async deletion(
-    record: ModelRecord,
-  ): Promise<{ token: string; files: FileEntry[]; bytes: number }> {
+  async deletion(record: ModelRecord): Promise<DeletionPlan> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'Remote model files cannot be deleted locally');
     const path = await realpath(record.path);

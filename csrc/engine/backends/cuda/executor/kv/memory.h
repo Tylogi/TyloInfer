@@ -1,9 +1,10 @@
 #pragma once
 
-#include "engine/memory/kv.h"
+#include "engine/memory/policy.h"
+#include "engine/state/kv/offload.h"
 #include "engine/state/kv/layout.h"
 #include "engine/backends/cuda/ops/attention/kv/hot_cache.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/weights/layout/prefetch.h"
 
 #include <map>
 #include <memory>
@@ -77,7 +78,7 @@ struct KvMemoryAllocation {
     std::vector<weights::KvRegion> expert_regions_;
     std::size_t initial_bytes() const;
     void materialize(const engine::KvOptions&, const engine::KvPlacement&, std::shared_ptr<state::KvOffloadStore>,
-                     weights::Cache* lending);
+                     Residency* lending);
     friend class KvMemoryManager;
 };
 
@@ -93,7 +94,7 @@ class KvMemoryManager {
     std::size_t spill_compact_indexes(Device device, std::size_t bytes);
     std::shared_ptr<PackedKvAllocation> add_packed(PackedKvLayout layout);
     // Cache outlives the manager and its allocations; call before expert arenas.
-    void finalize(weights::Cache& cache, std::size_t minimum_experts = 0);
+    void finalize(Residency& cache, std::size_t minimum_experts = 0);
     std::vector<std::pair<Device, std::size_t>> growth(std::int64_t tokens) const;
     void ensure(std::int64_t tokens);
     void bind_budget(engine::Budget* budget);
@@ -107,7 +108,7 @@ class KvMemoryManager {
 
   private:
     friend class QsaRamCache;
-    void finalize_packed(PackedKvAllocation&, weights::Cache&, std::size_t minimum_experts);
+    void finalize_packed(PackedKvAllocation&, Residency&, std::size_t minimum_experts);
     std::mutex qsa_stage_mutex_;
     std::map<int, std::weak_ptr<QsaSharedRamStageCache>> qsa_stage_caches_;
     engine::KvOptions options_;
@@ -117,7 +118,7 @@ class KvMemoryManager {
     std::shared_ptr<state::KvOffloadStore> offload_;
     engine::Budget* budget_ = nullptr;
     bool ready_ = false, automatic_ram_ = false;
-    weights::Cache* cache_ = nullptr;
+    Residency* cache_ = nullptr;
     bool lending_ = false;
     std::size_t gpu_budget_ = 0, ram_required_ = 0;
 };

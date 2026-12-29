@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { sessionsApi } from '../../../api/resources/sessions';
+import { apiConnectionRevision } from '../../../api/client';
+import { sessionsApi } from '../../../api/sessions';
 import type { ContentPart, Message, Session } from '@contracts/api';
 import { textParts, isMediaPart } from '../messageParts';
 import type { useConversationSessions } from './useConversationSessions';
@@ -31,7 +32,11 @@ export function useMessageActions({
   }, [conversation, blocked, generate, setBusy]);
 
   return useMemo(() => {
-    const current = (sessionId: string) => latest.current.conversation.isActiveSession(sessionId);
+    function sessionScope(sessionId: string) {
+      const connection = apiConnectionRevision();
+      const original = latest.current.conversation;
+      return () => connection === apiConnectionRevision() && original.isActiveSession(sessionId);
+    }
 
     async function saveEdit(
       message: Message,
@@ -44,6 +49,7 @@ export function useMessageActions({
       const index = messages.findIndex((item) => item.id === message.id);
       const text = draftText.trim();
       if (index < 0 || (!text && !message.parts.some(isMediaPart))) return false;
+      const current = sessionScope(active.id);
       setBusy(true);
       try {
         const rewound = await sessionsApi.rewindSession(
@@ -52,7 +58,7 @@ export function useMessageActions({
           message.id,
           false,
         );
-        if (!current(active.id)) return false;
+        if (!current()) return false;
         const parts: ContentPart[] = [
           ...(text ? [{ type: 'text' as const, text }] : []),
           ...message.parts.filter((part) => isMediaPart(part) || part.type === 'document'),
@@ -71,7 +77,7 @@ export function useMessageActions({
         await generate(rewound, parts, false);
         return true;
       } catch (cause) {
-        if (current(active.id)) setError(errorMessage(cause));
+        if (current()) setError(errorMessage(cause));
         return false;
       } finally {
         setBusy(false);
@@ -88,10 +94,11 @@ export function useMessageActions({
         .reverse()
         .find((item) => item.role === 'user');
       if (!user?.parts.length) return;
+      const current = sessionScope(active.id);
       setBusy(true);
       try {
         const rewound = await sessionsApi.rewindSession(active.id, active.revision, user.id, false);
-        if (!current(active.id)) return;
+        if (!current()) return;
         const previous = messages.slice(0, messages.indexOf(user) + 1);
         setSessions((items) =>
           items.map((session) => (session.id === rewound.id ? rewound : session)),
@@ -104,7 +111,7 @@ export function useMessageActions({
         );
         await generate(rewound, user.parts, false);
       } catch (cause) {
-        if (current(active.id)) setError(errorMessage(cause));
+        if (current()) setError(errorMessage(cause));
       } finally {
         setBusy(false);
       }

@@ -1,8 +1,9 @@
-import { itemAt } from '../../../contracts/tests/itemAt.ts';
+import { itemAt } from '../../tests/itemAt.ts';
 
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RealtimeCallbacks } from './realtimeTypes';
+import { loadVoiceHistory, VOICE_HISTORY_KEY } from './history';
 import { useVoiceConversation } from './useVoiceConversation';
 import { getVoiceLevel, resetVoiceLevel, setVoiceLevel, useVoiceLevel } from './voiceLevelStore';
 
@@ -14,7 +15,7 @@ const mockControllers = vi.hoisted(
     }[],
 );
 
-vi.mock('../../realtimeAudio', () => ({
+vi.mock('./RealtimeAudioController', () => ({
   RealtimeAudioController: class {
     stop: () => Promise<void>;
 
@@ -28,8 +29,8 @@ vi.mock('../../realtimeAudio', () => ({
 
     setPlayback() {}
   },
-  saveVoiceClip: vi.fn(),
 }));
+vi.mock('./clipStorage', () => ({ saveVoiceClip: vi.fn() }));
 
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ settings: { playbackEnabled: true, fullDuplex: false } }),
@@ -156,4 +157,25 @@ describe('语音音量独立订阅', () => {
     resetVoiceLevel();
     expect(getVoiceLevel()).toBe(0);
   });
+});
+
+it('keeps valid voice history when stored messages have invalid fields', () => {
+  const message = {
+    id: '1',
+    sessionId: 's',
+    role: 'assistant',
+    text: 'hello',
+    created_at: '2026-01-01',
+  };
+  localStorage.setItem(
+    VOICE_HISTORY_KEY,
+    JSON.stringify([
+      null,
+      message,
+      { ...message, text: 42 },
+      { ...message, audioId: [] },
+      { ...message, pending: 'yes' },
+    ]),
+  );
+  expect(loadVoiceHistory()).toEqual([message]);
 });

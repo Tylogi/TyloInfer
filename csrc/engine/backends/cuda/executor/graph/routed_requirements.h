@@ -3,7 +3,7 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
-#include "engine/weights/cache/routed_bank.h"
+#include "engine/backends/cuda/executor/residency/bank.h"
 
 namespace tyloi::cuda {
 

@@ -3,7 +3,7 @@
 #include "backend.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/fields.h"
+#include "engine/weights/loader.h"
 
 #include <memory>
 #include <stdexcept>

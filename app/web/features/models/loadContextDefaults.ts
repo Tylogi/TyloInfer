@@ -1,3 +1,4 @@
+import { isRecord } from '@contracts/api/protocol';
 import { loadContextDefaults } from '@contracts/rules/load-context';
 import { getApiBaseUrl } from '../../api/client';
 
@@ -9,16 +10,19 @@ function key(model?: string) {
 }
 
 export function readLoadContext(model?: string, legacyName?: string): LoadContextDefaults {
+  return readStoredLoadContext(model, legacyName) ?? loadContextDefaults(null);
+}
+
+export function readStoredLoadContext(model?: string, legacyName?: string) {
   try {
-    return loadContextDefaults(
-      JSON.parse(
-        localStorage.getItem(key(model)) ??
-          (legacyName ? localStorage.getItem(key(legacyName)) : null) ??
-          '{}',
-      ),
-    );
+    const raw =
+      localStorage.getItem(key(model)) ??
+      (legacyName ? localStorage.getItem(key(legacyName)) : null);
+    if (!raw) return;
+    const value: unknown = JSON.parse(raw);
+    if (isRecord(value)) return loadContextDefaults(value);
   } catch {
-    return loadContextDefaults(null);
+    return undefined;
   }
 }
 

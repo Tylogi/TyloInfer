@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 
 #include <cstdint>
 #include <functional>

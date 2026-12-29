@@ -1,6 +1,6 @@
 import { build } from 'vite';
 import postcss from 'postcss';
-import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { globSync, readFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { join, sep } from 'node:path';
@@ -11,8 +11,7 @@ import { privacyPatch } from './dsh-privacy.ts';
 
 const dist = new URL('../../dist/', import.meta.url);
 const root = fileURLToPath(new URL('.', import.meta.url));
-const dsbot = process.argv.includes('--dsbot');
-const output = new URL(dsbot ? './dist/dsbot/' : './dist/dsh/', import.meta.url);
+const output = new URL('./dist/dsh/', import.meta.url);
 const clientEntry = fileURLToPath(new URL('./client/client.tsx', import.meta.url));
 const uiSource = new URL('../ui/', import.meta.url);
 const uiRoot = fileURLToPath(uiSource).replaceAll('\\', '/');
@@ -91,7 +90,7 @@ const manifest = {
       ],
     },
   },
-  peerDependencies: { react: app.dependencies.react, 'react-dom': app.dependencies['react-dom'] },
+  peerDependencies: { react: app.dependencies.react },
 };
 
 // The Client shows the Studio presentation inside the host shell, so the shared
@@ -165,14 +164,14 @@ const result = await build({
       enforce: 'pre',
       resolveId(source, importer) {
         if (isBuiltin(source)) this.error(`Node module in plugin client: ${source}`);
-        if (!dsbot && /^(?:react-dom(?:\/|$)|@radix-ui\/)/.test(source))
+        if (/^(?:react-dom(?:\/|$)|@radix-ui\/)/.test(source))
           this.error(`Unsupported DSH client dependency: ${source}`);
         if (source === 'tyloinfer:studio-styles') return '\0tyloinfer:studio-styles';
         if (!importer?.replaceAll('\\', '/').startsWith(uiRoot)) return;
         if (source.endsWith('.css')) return '\0tyloinfer:empty-style';
         if (
-          /(?:SettingsProvider|stores\/jobStore|stores\/toastStore|RuntimeProvider|react-router)|\/api\/(?:client|resources\/)/.test(
-            source,
+          /(?:SettingsProvider|stores\/jobStore|stores\/toastStore|RuntimeProvider|react-router)|(?:^|\/)web\/api\//.test(
+            source.replaceAll('\\', '/'),
           )
         ) {
           throw new Error(`Shared presentation imports an application service: ${source}`);
@@ -194,7 +193,6 @@ const result = await build({
   define: {
     __TYLOINFER_PRODUCT_VERSION__: JSON.stringify(productVersion),
     __TYLOINFER_PLUGIN_NAME__: JSON.stringify(manifest.name),
-    __TYLOINFER_DSBOT__: JSON.stringify(dsbot),
   },
   esbuild: { jsx: 'transform' },
   resolve: {
@@ -219,10 +217,9 @@ if (chunks.length !== 1) throw new Error('Expected one self-contained Client fac
 
 await rm(output, { recursive: true, force: true });
 await mkdir(new URL('lib/', output), { recursive: true });
-const portal = dsbot ? "const createDSBotPortal = require('react-dom').createPortal;\n" : '';
 await writeFile(
   new URL(manifest.exports['./client'], output),
-  `window.__ModuleLoader__.load({ id: ${JSON.stringify(manifest.name)}, factory(require) {\nconst React = require('react');\n${portal}${chunks[0]!.code}\nreturn TyloInferClient;\n} });\n`,
+  `window.__ModuleLoader__.load({ id: ${JSON.stringify(manifest.name)}, factory(require) {\nconst React = require('react');\n${chunks[0]!.code}\nreturn TyloInferClient;\n} });\n`,
 );
 
 // Compose the HTTP listener at the package entry, outside the DSH host adapter.
@@ -257,12 +254,8 @@ await cp(new URL('server/', dist), new URL('server/', output), {
 await cp(new URL('./host/locale/', import.meta.url), new URL('host/locale/', output), {
   recursive: true,
 });
-if (dsbot) {
-  await copyFile(new URL('dsbot.patch.yml', import.meta.url), new URL('cordis.patch.yml', output));
-} else {
-  const patch = await readFile(new URL('cordis.patch.yml', import.meta.url), 'utf8');
-  await writeFile(new URL('cordis.patch.yml', output), patch.trimEnd() + '\n' + privacyPatch);
-  await writeFile(new URL('privacy.patch.yml', output), privacyPatch);
-}
+const patch = await readFile(new URL('cordis.patch.yml', import.meta.url), 'utf8');
+await writeFile(new URL('cordis.patch.yml', output), patch.trimEnd() + '\n' + privacyPatch);
+await writeFile(new URL('privacy.patch.yml', output), privacyPatch);
 await writeFile(new URL('package.json', output), JSON.stringify(manifest, null, 2) + '\n');
 console.log('CLIENT_BUILD_OK external_react=true factory_count=1');

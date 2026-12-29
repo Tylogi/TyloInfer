@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConnectionsPage } from './ConnectionsPage';
-import { runtimeApi } from '../../api/resources/runtime';
+import { runtimeApi } from '../../api/runtime';
 import { setApiBaseUrl, setBrowserServiceUrl } from '../../api/client';
 import type { StudioStatus } from '@contracts/desktop/studio';
 import { configureStudio } from '../../platform/studio';
@@ -29,12 +29,6 @@ vi.mock('../../app/RuntimeProvider', () => ({
 }));
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
-}));
-vi.mock('./MemorySettingsPanel', () => ({
-  MemorySettingsPanel: () => <div className="section-label">Memory plan</div>,
-}));
-vi.mock('./ContextManagementPanel', () => ({
-  ContextManagementPanel: () => <div className="section-label">Context management</div>,
 }));
 vi.mock('./PrefixCacheSettingsPanel', () => ({
   PrefixCacheSettingsPanel: () => <div className="section-label">Persistent prefix cache</div>,

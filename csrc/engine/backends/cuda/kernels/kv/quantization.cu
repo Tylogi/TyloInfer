@@ -1,21 +1,12 @@
-#include "env.h"
-#include "engine/config.h"
-#include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/native/resident_allocations.h"
-#include <stdexcept>
-#include <string>
-#include <math_constants.h>
+#include "engine/backends/cuda/ops/attention/kv/quantization.h"
+
 #include <cuda_fp16.h>
-#include "../../ops/attention/kv/quantization.h"
+#include <math_constants.h>
 
 #include <algorithm>
-#include <array>
-#include <cstdlib>
+#include <cmath>
 #include <limits>
-#include <map>
-#include <mutex>
-#include <tuple>
-#include <vector>
+#include <stdexcept>
 
 namespace tyloi::cuda {
 namespace {
@@ -28,79 +19,6 @@ int rotation_width(int dimension) {
     return width;
 }
 bool valid_bits(double b) { return b == 0 || b == 2 || b == 2.5 || b == 3 || b == 3.5 || b == 4 || b == 6 || b == 8; }
-struct Tables {
-    ::tyloi::DenseTensor centers, signs;
-};
-struct TableCache {
-    std::mutex mutex;
-    std::map<std::tuple<int, int, bool>, Tables> values;
-};
-Tables tables(int width, int bits, bool value, const ::tyloi::Device& device) {
-    static const auto owner = std::make_shared<const int>(0);
-    int ordinal = 0;
-    TYLOINFER_CUDA_CHECK(cudaGetDevice(&ordinal));
-    auto cache = Executor::current().operator_resources().get<TableCache>(
-        owner, ordinal, [] { return std::make_shared<TableCache>(); });
-    std::lock_guard guard(cache->mutex);
-    auto& cached = cache->values;
-    const auto key = std::make_tuple(width, bits, value);
-    if (auto found = cached.find(key); found != cached.end())
-        return found->second;
-    // Same deterministic sphere codebook and signed Hadamard rotation as Metal v1.
-    constexpr int grid = 32768;
-    const int levels = 1 << bits;
-    std::vector<double> points(grid), weights(grid), cumulative(grid);
-    double total = 0;
-    for (int i = 0; i < grid; ++i) {
-        const double x = -1.0 + 1e-6 + (2.0 - 2e-6) * i / (grid - 1);
-        points[i] = x;
-        weights[i] = std::pow(1.0 - x * x, (width - 3) / 2.0);
-        cumulative[i] = total += weights[i];
-    }
-    std::vector<float> centers(levels), signs(width);
-    for (int i = 0; i < levels; ++i) {
-        const auto at = std::lower_bound(cumulative.begin(), cumulative.end(), total * (i + 0.5) / levels);
-        centers[i] = float(points[std::min(grid - 1, int(at - cumulative.begin()))]);
-    }
-    for (int iteration = 0; iteration < 100; ++iteration) {
-        std::vector<double> sums(levels, 0), masses(levels, 0);
-        int cell = 0;
-        for (int i = 0; i < grid; ++i) {
-            while (cell + 1 < levels && points[i] > (centers[cell] + centers[cell + 1]) * 0.5)
-                ++cell;
-            sums[cell] += points[i] * weights[i];
-            masses[cell] += weights[i];
-        }
-        double change = 0;
-        for (int i = 0; i < levels; ++i)
-            if (masses[i] > 0) {
-                const float next = float(sums[i] / masses[i]);
-                change = std::max(change, std::abs(double(next - centers[i])));
-                centers[i] = next;
-            }
-        if (change < 1e-6)
-            break;
-    }
-    uint32_t state = 0x6d2b79f5u ^ uint32_t(width * 7919 + (value ? 1 : 0));
-    for (auto& sign : signs) {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        sign = state & 1 ? 1.f : -1.f;
-    }
-    const auto copy = [&](const std::vector<float>& source) {
-        auto cpu = ::tyloi::cuda::empty({int64_t(source.size())},
-                                        ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
-        std::copy(source.begin(), source.end(), cpu.data_ptr<float>());
-        return cpu.to(device);
-    };
-    const ResidentAllocationScope resident;
-    Tables result{copy(centers), copy(signs)};
-    // A cached table can be reused by a different execution stream.
-    TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(mfq_get_current_cuda_stream()));
-    cached.emplace(key, result);
-    return result;
-}
 __device__ float hadamard_value(float value, float* work, int width) {
     const int lane = threadIdx.x;
     const unsigned active = __activemask();
@@ -424,13 +342,11 @@ CacheView view(const ::tyloi::DenseTensor& data, const ::tyloi::DenseTensor& chu
 }
 } // namespace
 
-tyloi::state::KvQuantization cuda_kv_quantization() { return tyloi::engine::kv_quantization(); }
 int cuda_kv_packed_width(int d, int bits) {
     if (!(bits >= 2 && bits <= 8))
         throw std::runtime_error("invalid TurboQuant component bits");
     return 1 + (rotation_width(d) * bits + 31) / 32;
 }
-std::string cuda_kv_quantization_tag() { return tyloi::engine::kv_quantization_tag(); }
 ::tyloi::DenseTensor cuda_kv_encode(const ::tyloi::DenseTensor& source, int bits, bool value) {
     if (!(source.is_cuda() && source.dim() > 0))
         throw std::runtime_error("TurboQuant requires a CUDA tensor");
@@ -443,7 +359,7 @@ std::string cuda_kv_quantization_tag() { return tyloi::engine::kv_quantization_t
     const auto rows = input.numel() / d;
     if (!(rows <= std::numeric_limits<int>::max()))
         throw std::runtime_error("TurboQuant encode grid overflow");
-    auto table = tables(w, bits, value, source.device());
+    auto table = kv_quantization_tables(w, bits, value, source.device());
     if (rows)
         encode_kernel<<<unsigned(rows), w, 0, mfq_get_current_cuda_stream()>>>(
             input.data_ptr<float>(), reinterpret_cast<uint32_t*>(output.data_ptr()), table.centers.data_ptr<float>(),
@@ -464,7 +380,7 @@ std::string cuda_kv_quantization_tag() { return tyloi::engine::kv_quantization_t
     const auto rows = source.numel() / p;
     if (!(rows <= std::numeric_limits<int>::max()))
         throw std::runtime_error("TurboQuant decode grid overflow");
-    auto table = tables(w, bits, value, source.device());
+    auto table = kv_quantization_tables(w, bits, value, source.device());
     if (rows)
         decode_kernel<<<unsigned(rows), w, 0, mfq_get_current_cuda_stream()>>>(
             reinterpret_cast<const uint32_t*>(input.data_ptr()), output.data_ptr<float>(),
@@ -489,7 +405,7 @@ DenseTensor cuda_kv_decode_paged(const QuantizedKvPages& pages, int batch, int l
         throw std::runtime_error("TurboQuant decode grid overflow");
     MfqCudaGuard guard(pages.table.get_device());
     auto result = ::tyloi::cuda::empty({batch, pages.heads, length, d}, pages.table.options().dtype(dtype));
-    const auto table = tables(w, bits, value, pages.table.device());
+    const auto table = kv_quantization_tables(w, bits, value, pages.table.device());
     const auto cache = view({}, value ? pages.values : pages.keys, pages, packed);
     if (dtype == kFloat16)
         decode_paged_kernel<<<unsigned(rows), w, 0, mfq_get_current_cuda_stream()>>>(
@@ -518,7 +434,7 @@ DenseTensor cuda_kv_encode_latent(const DenseTensor& source, int latent, int rot
     auto output = cuda::empty(shape, source.options().dtype(kInt32));
     const auto launch = [&](int dim, int words, int input_offset, int output_offset) {
         const int rotation = rotation_width(dim);
-        const auto table = tables(rotation, bits, false, source.device());
+        const auto table = kv_quantization_tables(rotation, bits, false, source.device());
         encode_kernel<<<unsigned(rows), rotation, 0, mfq_get_current_cuda_stream()>>>(
             source.data_ptr<__half>() + input_offset, output.data_ptr<uint32_t>() + output_offset,
             table.centers.data_ptr<float>(), table.signs.data_ptr<float>(), dim, rotation, bits, words, width, packed);
@@ -553,7 +469,7 @@ DenseTensor cuda_kv_decode_latent(const DenseTensor& source, int latent, int rot
     auto output = cuda::empty(shape, source.options().dtype(kFloat16));
     const auto launch = [&](int dim, int input_offset, int output_offset) {
         const int rotation = rotation_width(dim);
-        const auto table = tables(rotation, bits, false, source.device());
+        const auto table = kv_quantization_tables(rotation, bits, false, source.device());
         decode_kernel<<<unsigned(rows), rotation, 0, mfq_get_current_cuda_stream()>>>(
             source.data_ptr<uint32_t>() + input_offset, output.data_ptr<__half>() + output_offset,
             table.centers.data_ptr<float>(), table.signs.data_ptr<float>(), dim, rotation, bits, packed, width,
@@ -638,8 +554,8 @@ void cuda_kv_write_paged(const QuantizedKvPages& pages, const ::tyloi::DenseTens
     auto pos = positions.defined() ? positions.to(::tyloi::kInt64).contiguous() : ::tyloi::DenseTensor{};
     auto len = lengths.defined() ? lengths.to(::tyloi::kInt64).contiguous() : ::tyloi::DenseTensor{};
     auto valid = mask.defined() ? mask.to(::tyloi::kFloat32).contiguous() : ::tyloi::DenseTensor{};
-    const auto kt = tables(w, quant.key_bits(), false, query.device()),
-               vt = tables(w, quant.value_bits(), true, query.device());
+    const auto kt = kv_quantization_tables(w, quant.key_bits(), false, query.device()),
+               vt = kv_quantization_tables(w, quant.value_bits(), true, query.device());
     auto kv = view(keys, pages.keys, pages, cuda_kv_packed_width(d, quant.key_bits()));
     auto vv = view(values, pages.values, pages, cuda_kv_packed_width(d, quant.value_bits()));
     if (hot.mapping) {

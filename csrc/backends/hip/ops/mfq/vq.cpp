@@ -4,9 +4,9 @@
 #include "vq.h"
 #include "hip_execution.h"
 #include "format.h"
-#include "nvq_codebooks.generated.h"
+#include "engine/tensor/encoding/generated/nvq_codebooks.generated.h"
 #include "quant_dot.h"
-#include "nvq_group.h"
+#include "engine/ops/host_projection.h"
 #include "cpu_projection_rows.h"
 
 using mfq_tensor_backend::indexing::Slice;

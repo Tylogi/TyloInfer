@@ -9,6 +9,7 @@ vi.mock('../ChatAttachmentsProvider', () => ({
   useChatAttachmentList: () => [],
 }));
 
+type Send = (text: string, accepted: () => void) => Promise<void>;
 const props = {
   sessionId: 'session-a',
   ready: true,
@@ -19,8 +20,8 @@ const props = {
   attachmentAccept: '',
   toolbar: null,
   tr: (_zh: string, en: string) => en,
-  onSend: vi.fn(async (_text: string, _accepted: () => void) => undefined),
-  onStop: vi.fn(async () => undefined),
+  onSend: vi.fn<Send>().mockResolvedValue(undefined),
+  onStop: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   onError: vi.fn(),
 };
 
@@ -65,9 +66,9 @@ it('提交失败不会丢失输入；业务接受后才清空草稿', async () =
   const user = userEvent.setup();
   const failure = new Error('upload failed');
   const send = vi
-    .fn()
+    .fn<Send>()
     .mockRejectedValueOnce(failure)
-    .mockImplementationOnce(async (_text, accepted) => accepted());
+    .mockImplementationOnce((_text, accepted) => Promise.resolve(accepted()));
   render(<ChatComposer {...props} onSend={send} />);
   await user.type(screen.getByRole('textbox'), 'keep me');
   await user.click(screen.getByRole('button', { name: 'Send' }));

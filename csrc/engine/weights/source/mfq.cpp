@@ -1,8 +1,8 @@
-#include "mfq.h"
 #include "engine/io/path.h"
-#include "engine/weights/encoding/error.h"
-#include "engine/weights/encoding/tensor_dtype.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/tensor/encoding/error.h"
+#include "engine/tensor/encoding/formats.h"
+#include "engine/weights/source/formats.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <cctype>
@@ -161,8 +161,7 @@ File read(const std::filesystem::path& requested) {
             auto manifest = tyloi::Metadata::parse(assets->second);
             if (manifest.is_object() && manifest.contains("assets") && manifest["assets"].is_object())
                 for (auto& [name, asset] : manifest["assets"].fields())
-                    if (asset.is_object() && asset.contains("record") &&
-                        asset["record"].is_string())
+                    if (asset.is_object() && asset.contains("record") && asset["record"].is_string())
                         asset["record"] = canonical_asset_name(asset["record"].get<std::string>());
             assets->second = manifest.dump();
         }

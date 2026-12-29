@@ -148,13 +148,13 @@ export interface ResponsePerformance {
   prefill_tps: number;
   multimodal_ms: number;
   model_prefill_ms: number;
-  processor_ms: number;
-  complete_prefill_ms: number;
-  complete_prefill_tps: number;
+  processor_ms?: number;
+  complete_prefill_ms?: number;
+  complete_prefill_tps?: number;
   decode_ms: number;
   decode_tps: number;
   generation_ms: number;
-  complete_generation_ms: number;
+  complete_generation_ms?: number;
   generation_tps: number;
   mtp_available?: boolean;
   mtp_used?: boolean;
@@ -183,7 +183,7 @@ export interface ResponsePerformance {
   mtp_target_ms?: number;
   mtp_head_ms?: number;
   mtp_rollback_ms?: number;
-  sampling: SamplingParams;
+  sampling: Omit<SamplingParams, 'enable_vision'> & { enable_vision?: boolean };
 }
 
 export interface ResponseResource {
@@ -208,26 +208,6 @@ export interface ResponseResource {
   } | null;
   created_at: string;
   completed_at?: string | null;
-}
-
-export interface GenerationPresetResource {
-  id: string;
-  name: string;
-  model?: string | null;
-  mode?: SessionMode | null;
-  settings: {
-    sampling: SamplingParams;
-    system_prompt?: string | null;
-    include_reasoning_history: boolean;
-    input_role: 'user' | 'tool';
-    tools: Record<string, unknown>[];
-    tool_choice: 'auto' | 'none' | 'required' | Record<string, unknown>;
-    response_format: { type: 'text' | 'json_object' | 'json_schema'; [key: string]: unknown };
-  };
-  context_size: number | null;
-  metadata: Record<string, unknown>;
-  created_at: string;
-  updated_at: string;
 }
 
 export interface StreamRequest {

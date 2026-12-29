@@ -6,12 +6,12 @@
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/ops/ffn.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/encoding/dense/blob.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/tensor/encoding/dense/blob.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/float_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/backends/cuda/executor/residency/float_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
 #include <algorithm>
 #include <array>
@@ -63,7 +63,7 @@ void check_floating_expert_graph_type(tyloi::ScalarType route_type) {
         source.records[0] = {names[role], "BF16", "BF16", shape, source.bytes.size()};
         std::memcpy(source.bytes.data(), header.data(), header.size());
         std::memcpy(source.bytes.data() + header.size(), payload.data_ptr(), payload.nbytes());
-        const auto loader = weights.loader(source, {}, {.target = execution.device});
+        const auto loader = tyloi::weights::Loader(source, weights, {}, {.target = execution.device});
         banks[role] = loader.routed(names[role], 0, experts, width, width);
         native[role] = loader.native(names[role]);
         images[role] = banks[role].representation<FloatingExpertBank>();

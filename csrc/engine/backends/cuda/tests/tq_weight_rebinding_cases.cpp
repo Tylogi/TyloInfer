@@ -6,10 +6,10 @@
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/encoding/tq/table.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/tq/image.h"
-#include "engine/weights/cache/routed_cache.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/tq/device.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
 
 #include <algorithm>
 #include <array>
@@ -22,8 +22,8 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/ops/ffn.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/layer_stream.h"
+#include "engine/residency.h"
+#include "engine/weights/loader.h"
 
 #include <algorithm>
 #include <array>
@@ -107,7 +107,7 @@ void verify_tq_weight_rebinding(const TqTable& table, Executor& executor) {
     int can_map = 0;
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, device.index));
     if (can_map) {
-        weights::Cache cache;
+        Residency cache;
         cache.register_dense(projections);
         const auto context = cuda::default_context(device.index);
         const auto old_limit = context->memory_stats().limit;
@@ -169,7 +169,7 @@ void verify_tq_weight_rebinding(const TqTable& table, Executor& executor) {
         auto group = std::make_shared<weights::DenseProjections>();
         group->gate_up = {host_weight(2 * rows).relocated(device), host_weight(3 * rows).relocated(device)};
         group->down = host_weight(4 * rows).relocated(device);
-        weights::Cache cache;
+        Residency cache;
         cache.register_dense(group);
         std::size_t bytes = group->down.backing_nbytes();
         for (const auto& weight : group->gate_up)

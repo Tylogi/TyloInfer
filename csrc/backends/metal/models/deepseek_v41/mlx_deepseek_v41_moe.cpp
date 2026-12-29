@@ -1,9 +1,9 @@
-#include "engine/weights/cache/metal_mfe.h"
+#include "engine/backends/metal/executor/residency/mfe.h"
 #include "engine/backends/metal/ops/mfq/mlx_moe.h"
 #include "mlx_deepseek_v41_moe.h"
 
 #include "engine/backends/metal/native/profile.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "mlx_moe_ops.h"
 #include "mlx_gguf_prefill.h"
 

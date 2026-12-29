@@ -1,4 +1,5 @@
 #pragma once
+namespace tyloi { class Residency; }
 
 #include "engine/models/input.h"
 #include "engine/models/metadata.h"
@@ -6,9 +7,7 @@
 namespace tyloi {
 class Executor;
 }
-namespace tyloi::weights {
-class Cache;
-}
+
 namespace tyloi::models {
 class CausalModel;
 class State;
@@ -21,7 +20,7 @@ class InferenceOutput;
 namespace tyloi::engine {
 
 /** Retire unmanaged graph storage before planning ordinary forward growth. */
-void exit_unmanaged_graph(models::State& state, weights::Cache& weights, Budget& budget);
+void exit_unmanaged_graph(models::State& state, Residency& weights, Budget& budget);
 
 /** Close the prompt's weight loan before decode takes ownership of the addresses. */
 void prepare_decode_residency(Budget& budget, Device device, models::State& state,
@@ -43,7 +42,7 @@ struct PrefillExecution {
 
 /** Drive a model's prefill job or its ordinary forward path with allocation reservations. */
 models::Prefill prefill(const models::CausalModel& model, models::State& state, Executor& executor,
-                        weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
+                        Residency& weights, Budget& budget, const models::ForwardOptions& options,
                         models::Input input, std::int64_t compute, InferenceOutput& output,
                         PrefillExecution execution = {});
 

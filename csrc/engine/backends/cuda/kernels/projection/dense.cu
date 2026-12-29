@@ -5,7 +5,7 @@
 #include "engine/backends/cuda/native/context.h"
 #include <stdexcept>
 #include <cublas_v2.h>
-#include "engine/weights/prepare/nint.h"
+#include "engine/tensor/encoding/quant/nint_tensor.h"
 #include "../../ops/qwen4_exp.h"
 
 #include <limits>

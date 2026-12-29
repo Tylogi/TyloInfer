@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/cache/activity.h"
+#include "engine/weights/moe/metrics.h"
 #include <mlx/array.h>
 
 #include <array>

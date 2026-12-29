@@ -15,6 +15,7 @@ add_library(mfq-qsa-kv-store STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/kv/qsa/ram_policy.h
     ${CMAKE_CURRENT_SOURCE_DIR}/kv/qsa/ram_store.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/kv/qsa/ram_store.h
+    ${PROJECT_SOURCE_DIR}/engine/backends/cpu/native/qsa_fitter.cpp
 )
 target_include_directories(mfq-qsa-kv-store PUBLIC
     ${PROJECT_SOURCE_DIR}

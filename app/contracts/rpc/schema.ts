@@ -14,6 +14,8 @@ import type {
 } from '../api/index.ts';
 import type {
   CacheInventory,
+  DeletionPlan,
+  ModelAliases,
   CacheProfile,
   EngineLogEntry,
   FileEntry,
@@ -29,7 +31,8 @@ import type {
   RuntimePolicy,
 } from '../api/native.ts';
 import type { OptimizationCatalog, OptimizationJob } from '../api/optimizations.ts';
-import type { GenerationEvent, JsonValue } from '../api/protocol.ts';
+import type { MetricRow } from '../api/runtime.ts';
+import type { JsonValue } from '../api/protocol.ts';
 import type { RuntimeMemoryPolicy } from '../api/runtime-settings.ts';
 import {
   isAbsolutePath as absolute,
@@ -269,7 +272,7 @@ export const coreResources = {
   engine: fields({ id: string, version: string }),
   models,
   resources: reply<ModelResources>((v) => integer()(v.loadedModels) && integer()(v.maxModels)),
-  aliases: fields({ aliases: list(fields({ alias, modelId: id })) }),
+  aliases: fields({ aliases: list(fields({ alias, modelId: id })) }) satisfies Guard<ModelAliases>,
   configuration,
   profiles: fields({
     profiles: list(
@@ -280,15 +283,7 @@ export const coreResources = {
   }),
   nodes: fields({ nodes: list(node) }),
   metrics: fields({
-    metrics: list(
-      reply<{
-        id: number;
-        modelId: string;
-        createdAt: string;
-        usage: GenerationEvent['usage'] | null;
-        metrics: GenerationEvent['metrics'] | null;
-      }>((v) => integer()(v.id) && id(v.modelId) && string(v.createdAt)),
-    ),
+    metrics: list(reply<MetricRow>((v) => integer()(v.id) && id(v.modelId) && string(v.createdAt))),
   }),
   downloads: fields({ downloads: list(download) }),
   download_directory: directory,
@@ -521,7 +516,7 @@ const schema = {
   'models/deletion': method(
     'read',
     byId,
-    fields({ token: text(512), files: list(file), bytes: integer() }),
+    fields({ token: text(512), files: list(file), bytes: integer() }) satisfies Guard<DeletionPlan>,
   ),
   'models/delete': method(
     'write',
@@ -542,7 +537,9 @@ const schema = {
   'models/cache-entries': method(
     'read',
     fields({ id }, { filters }),
-    reply<CacheInventory>((v) => list(object)(v.entries) && integer()(v.count)),
+    reply<CacheInventory>(
+      (v) => list(object)(v.entries) && integer()(v.count) && list(string)(v.namespaces),
+    ),
   ),
   'models/cache-text': method(
     'read',

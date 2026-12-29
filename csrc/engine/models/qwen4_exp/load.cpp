@@ -4,12 +4,11 @@
 #include "engine/models/qwen4_exp/components.h"
 #include "engine/models/qwen4_exp/layer.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/cache/workspace.h"
-#include "engine/weights/encoding/dense/blob.h"
+#include "engine/weights/layout/prefetch.h"
+#include "engine/tensor/encoding/dense/blob.h"
 #include "engine/weights/memory.h"
-#include "engine/weights/source/read.h"
-#include "engine/weights/group.h"
-#include "engine/weights/moe/experts.h"
+#include "engine/weights/source/source.h"
+#include "engine/weights/moe/spec.h"
 #include "engine/models/qwen4_exp/predictor.h"
 #include "engine/ops/ffn.h"
 #include "engine/ops/gdn.h"
@@ -21,7 +20,7 @@
 #include "engine/models/source/model_config.h"
 #include "engine/models/source/model_graph.h"
 #include "engine/models/source/model.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 
 #include <algorithm>
 #include <initializer_list>

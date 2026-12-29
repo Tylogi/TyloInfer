@@ -13,7 +13,7 @@
 #include "engine/ops/residual.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <iostream>
 #include <cmath>
 #include <cstring>

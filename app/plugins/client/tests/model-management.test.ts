@@ -1,8 +1,9 @@
-import assert from 'node:assert/strict';
-import test from 'node:test';
-import { createModelManager } from '../model-manager.ts';
-import { createModelApi } from '../model-api.ts';
-import type { RpcConnection } from '../types.ts';
+import { expect, it, vi } from 'vitest';
+import { createModelManager } from '../model-manager';
+import { createModelApi, RpcError } from '../model-api';
+import type { RpcConnection } from '../types';
+
+type Call = RpcConnection['rpc']['call'];
 const model = {
   id: 'model',
   name: 'Model',
@@ -13,150 +14,217 @@ const model = {
   settings: {},
 };
 const loaded = { ...model, state: 'loaded' };
-test('model loading returns its final descriptor without polling another resource', async (t) => {
-  const record = t.mock.fn();
-  const ready = Promise.withResolvers<void>();
-  const manager = createModelManager({
-    rpc: {
-      call: async (_channel, endpoint, payload) => {
-        record(endpoint, payload);
-        if (endpoint === 'core/read') return { ok: true, value: { models: [model] } };
-        await ready.promise;
-        return { ok: true, value: loaded };
-      },
-    },
-  });
-  t.after(() => {
-    manager.dispose();
-  });
+const catalog = { ok: true, value: { models: [model] } } as const;
+
+it('serializes writes and ignores a stale catalog after loading', async ({ onTestFinished }) => {
+  const read = Promise.withResolvers<Awaited<ReturnType<Call>>>();
+  const write = Promise.withResolvers<Awaited<ReturnType<Call>>>();
+  const call = vi
+    .fn<Call>()
+    .mockResolvedValueOnce(catalog)
+    .mockReturnValueOnce(read.promise)
+    .mockReturnValueOnce(write.promise);
+  const manager = createModelManager({ rpc: { call } });
+  onTestFinished(manager.dispose);
   await manager.refresh();
+  expect(await manager.load('missing')).toBeNull();
+  const stale = manager.refresh();
   const pending = manager.load('model', { contextSize: 4096 });
-  assert.equal(manager.getSnapshot().pending, 'model');
-  assert.equal(manager.getSnapshot().models[0]?.state, 'unloaded');
-  ready.resolve();
-  assert.deepEqual(await pending, loaded);
-  assert.equal(manager.getSnapshot().pending, null);
-  assert.equal(manager.getSnapshot().models[0]?.state, 'loaded');
-  assert.deepEqual(
-    record.mock.calls.map((call) => call.arguments),
-    [
-      ['core/read', { resource: 'models' }],
-      ['models/load', { id: 'model', options: { contextSize: 4096 } }],
-    ],
+  expect(manager.getSnapshot().pending).toBe('model');
+  expect(await manager.unload('model')).toBeNull();
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(call).toHaveBeenLastCalledWith(
+    '/tyloinfer',
+    'models/load',
+    { id: 'model', options: { contextSize: 4096 } },
+    expect.any(AbortSignal),
   );
+  write.resolve({ ok: true, value: loaded });
+  expect(await pending).toEqual(loaded);
+  read.resolve(catalog);
+  await stale;
+  expect(manager.getSnapshot()).toMatchObject({ pending: null, models: [loaded] });
 });
 
-test('simultaneous writes and unknown model identities do not dispatch', async (t) => {
-  const ready = Promise.withResolvers<void>();
-  let writes = 0;
-  const manager = createModelManager({
-    rpc: {
-      call: async (_channel, endpoint) => {
-        if (endpoint === 'core/read') return { ok: true, value: { models: [model] } };
-        writes++;
-        await ready.promise;
-        return { ok: true, value: loaded };
-      },
-    },
-  });
-  t.after(() => {
-    manager.dispose();
-  });
+it('blocks another write until a successful read and explicit review, even after reopening', async ({
+  onTestFinished,
+}) => {
+  const call = vi
+    .fn<Call>()
+    .mockResolvedValueOnce(catalog)
+    .mockRejectedValueOnce(new Error('Disconnected'))
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValueOnce(catalog)
+    .mockResolvedValueOnce({ ok: true, value: loaded });
+  const manager = createModelManager({ rpc: { call } }, sessionStorage);
   await manager.refresh();
-  assert.equal(await manager.load('missing'), null);
-  const pending = manager.load('model');
-  assert.equal(await manager.load('model'), null);
-  ready.resolve();
-  await pending;
-  assert.equal(writes, 1);
+  await manager.load('model');
+  expect(manager.getSnapshot().uncertainty).toEqual({ reviewed: false });
+  manager.dispose();
+  const reopened = createModelManager({ rpc: { call } }, sessionStorage);
+  onTestFinished(reopened.dispose);
+  vi.spyOn(reopened.pageApi, 'review').mockResolvedValue({ data: [] });
+  await reopened.refresh();
+  reopened.acknowledge();
+  expect(reopened.getSnapshot().uncertainty).toEqual({ reviewed: false });
+  await reopened.refresh();
+  expect(reopened.getSnapshot().uncertainty).toMatchObject({ reviewed: true });
+  expect(await reopened.load('model')).toBeNull();
+  expect(call).toHaveBeenCalledTimes(4);
+  reopened.acknowledge();
+  expect(sessionStorage.length).toBe(0);
+  expect(await reopened.load('model')).toEqual(loaded);
 });
 
-test('unknown write outcomes require successful refresh and explicit review before another write', async () => {
-  let writes = 0;
-  const saved = new Map<string, string>();
-  const storage = {
-    getItem: (key: string) => saved.get(key) ?? null,
-    setItem: saved.set.bind(saved),
-    removeItem: saved.delete.bind(saved),
-  };
-  const manager = createModelManager(
-    {
-      rpc: {
-        call: async (_channel, endpoint) => {
-          if (endpoint === 'core/read') return { ok: true, value: { models: [model] } };
-          writes++;
-          throw new Error('Disconnected');
-        },
-      },
-    },
-    storage,
-  );
-  try {
-    await manager.refresh();
-    await manager.load('model');
-    assert.equal(manager.getSnapshot().uncertainty?.reviewed, false);
-    manager.acknowledge();
-    assert.ok(manager.getSnapshot().uncertainty);
-    await manager.load('model');
-    assert.equal(writes, 1);
-    await manager.refresh();
-    assert.equal(manager.getSnapshot().uncertainty?.reviewed, true);
-    await manager.load('model');
-    assert.equal(writes, 1);
-    manager.acknowledge();
-    assert.equal(manager.getSnapshot().uncertainty, null);
-    assert.equal(saved.size, 0);
-  } finally {
-    manager.dispose();
-  }
+it.each([
+  null,
+  { ok: 'yes', value: loaded },
+  { ok: true, value: { operation_id: 'old' } },
+  { ok: true, value: { ...loaded, id: 'other' } },
+])('rejects invalid RPC replies (%j)', async (reply) => {
+  const rpc: RpcConnection['rpc'] = { call: () => Promise.resolve(catalog) };
+  // Inject a raw transport result before the SDK's typed boundary.
+  const transport: { call: (...args: Parameters<Call>) => Promise<unknown> } = rpc;
+  vi.spyOn(transport, 'call').mockResolvedValue(reply);
+  const api = createModelApi({ rpc });
+  await expect(api.list()).rejects.toMatchObject({ code: 'tyloinfer/core-invalid-response' });
+  await expect(api.load('model')).rejects.toMatchObject({ code: 'tyloinfer/outcome-unknown' });
 });
-test('an interrupted write review survives reopening the plugin', async () => {
-  const manager = createModelManager(
-    { rpc: { call: async () => ({ ok: true, value: { models: [model] } }) } },
-    { getItem: () => 'true' },
-  );
-  try {
-    assert.equal(manager.getSnapshot().uncertainty?.reviewed, false);
-    assert.equal(await manager.load('model'), null);
-  } finally {
-    manager.dispose();
-  }
-});
-test('invalid write replies and mismatched identities are uncertain, not successful', async () => {
-  for (const value of [
-    { operation_id: 'old', status: 'accepted' },
-    { ...loaded, id: 'other' },
-  ]) {
-    const api = createModelApi({ rpc: { call: async () => ({ ok: true, value }) } });
-    await assert.rejects(api.load('model'), { code: 'tyloinfer/outcome-unknown' });
-  }
-});
-await test('malformed RPC replies reject reads and leave write outcomes uncertain', async (t) => {
-  for (const reply of [null, { ok: 'yes', value: loaded }]) {
-    const rpc: RpcConnection['rpc'] = { call: () => Promise.resolve({ ok: true, value: model }) };
-    const api = createModelApi({ rpc });
-    t.mock.method(rpc, 'call', () => Promise.resolve(reply));
-    await assert.rejects(api.get('model'), { code: 'tyloinfer/core-invalid-response' });
-    await assert.rejects(api.load('model'), { code: 'tyloinfer/outcome-unknown' });
-  }
-});
-test('model unload and configuration use the same model identity', async (t) => {
-  const record = t.mock.fn();
-  const api = createModelApi({
-    rpc: {
-      call: async (_channel, endpoint, payload) => {
-        record(endpoint, payload);
-        return { ok: true, value: model };
-      },
-    },
-  });
+
+it('keeps model identity in unload and configuration requests', async () => {
+  const call = vi.fn<Call>().mockResolvedValue({ ok: true, value: model });
+  const api = createModelApi({ rpc: { call } });
   await api.unload('model', true);
   await api.configure('model', { pinned: true });
-  assert.deepEqual(
-    record.mock.calls.map((call) => call.arguments),
-    [
-      ['models/unload', { id: 'model', force: true }],
-      ['models/configure', { id: 'model', options: { pinned: true } }],
-    ],
+  expect(call.mock.calls.map(([, method, payload]) => [method, payload])).toEqual([
+    ['models/unload', { id: 'model', force: true }],
+    ['models/configure', { id: 'model', options: { pinned: true } }],
+  ]);
+});
+
+it.for(['install', 'configure'])(
+  'serializes optimization %s with model and page writes and never retries after a timeout',
+  async (action, { onTestFinished }) => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<Call>>>();
+    const call = vi
+      .fn<Call>()
+      .mockResolvedValueOnce(catalog)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(catalog);
+    const manager = createModelManager({ rpc: { call } }, sessionStorage);
+    onTestFinished(manager.dispose);
+    await manager.refresh();
+    const request =
+      action === 'install'
+        ? manager.optimizations.installOptimization('cuda', '1.0')
+        : manager.optimizations.configureOptimization('cuda', true);
+    expect(sessionStorage.getItem('tyloinfer.write-review')).toBe('true');
+    const next = vi.fn().mockResolvedValue(true);
+    expect(await manager.actions.run(next)).toBeNull();
+    expect(await manager.load('model')).toBeNull();
+    await manager.refresh();
+    expect(call).toHaveBeenCalledTimes(2);
+    pending.reject(new Error('Timed out'));
+    await expect(request).rejects.toMatchObject({ code: 'tyloinfer/outcome-unknown' });
+    const review = vi.spyOn(manager.pageApi, 'review').mockResolvedValue({ data: [] });
+    const stop = manager.watch();
+    await vi.waitFor(() => expect(manager.getSnapshot().loading).toBe(false));
+    stop();
+    expect(review).not.toHaveBeenCalled();
+    manager.acknowledge();
+    expect(await manager.actions.run(next)).toBeNull();
+    await expect(manager.optimizations.installOptimization('cuda', '1.1')).rejects.toThrow();
+    expect(call).toHaveBeenCalledTimes(3);
+    review.mockRejectedValueOnce(new Error('Failed to read downloads'));
+    await manager.refresh();
+    manager.acknowledge();
+    expect(manager.getSnapshot().uncertainty).toEqual({ reviewed: false });
+    expect(await manager.load('model')).toBeNull();
+    await manager.refresh();
+    expect(manager.getSnapshot().uncertainty).toMatchObject({ reviewed: true });
+    expect(await manager.actions.run(next)).toBeNull();
+    expect(next).not.toHaveBeenCalled();
+    manager.acknowledge();
+    expect(sessionStorage.length).toBe(0);
+    expect(await manager.actions.run(next)).toBe(true);
+    expect(next).toHaveBeenCalledOnce();
+  },
+);
+
+it('keeps the lock in memory without storage and ignores a superseded review', async ({
+  onTestFinished,
+}) => {
+  const call = vi.fn<Call>().mockResolvedValue(catalog);
+  const denied = () => {
+    throw new Error('Storage denied');
+  };
+  const manager = createModelManager(
+    { rpc: { call } },
+    { getItem: denied, setItem: denied, removeItem: denied },
   );
+  onTestFinished(manager.dispose);
+  await manager.refresh();
+  const pending = Promise.withResolvers<void>();
+  const change = manager.actions.run(() => pending.promise);
+  await expect(manager.optimizations.configureOptimization('cuda', true)).rejects.toThrow();
+  expect(await manager.unload('model')).toBeNull();
+  pending.reject(new RpcError('tyloinfer/outcome-unknown', 'Disconnected'));
+  await change;
+  const stale = Promise.withResolvers<{ data: [] }>();
+  const review = vi
+    .spyOn(manager.pageApi, 'review')
+    .mockReturnValueOnce(stale.promise)
+    .mockRejectedValueOnce(new Error('Offline'));
+  const first = manager.refresh();
+  await vi.waitFor(() => expect(review).toHaveBeenCalledOnce());
+  await manager.refresh();
+  stale.resolve({ data: [] });
+  await first;
+  manager.acknowledge();
+  expect(manager.getSnapshot().uncertainty).toEqual({ reviewed: false });
+  expect(await manager.unload('model')).toBeNull();
+});
+
+it.for(['install', 'configure'])(
+  'keeps optimization %s alive after its panel unmounts',
+  async (action, { onTestFinished }) => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<Call>>>();
+    const call = vi.fn<Call>().mockReturnValue(pending.promise);
+    const manager = createModelManager({ rpc: { call } });
+    onTestFinished(manager.dispose);
+    const panel = new AbortController();
+    const writing =
+      action === 'install'
+        ? manager.optimizations.installOptimization('cuda', '1', panel.signal)
+        : manager.optimizations.configureOptimization('cuda', true, panel.signal);
+    panel.abort();
+    expect(call.mock.calls[0]?.[3]?.aborted).toBe(false);
+    pending.resolve({
+      ok: true,
+      value: action === 'install' ? { id: 'job', status: 'queued' } : { id: 'cuda', enabled: true },
+    });
+    await writing;
+    expect(manager.getSnapshot()).toMatchObject({ busy: false, uncertainty: null });
+  },
+);
+
+it('restarts only one poll after remount while the old request is pending', async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const old = Promise.withResolvers<Awaited<ReturnType<Call>>>();
+  const call = vi.fn<Call>().mockReturnValueOnce(old.promise).mockResolvedValue(catalog);
+  const manager = createModelManager({ rpc: { call } });
+  onTestFinished(manager.dispose);
+  manager.watch()();
+  const stop = manager.watch();
+  await vi.advanceTimersByTimeAsync(1000);
+  old.resolve(catalog);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(call).toHaveBeenCalledTimes(4);
+  stop();
+  expect(vi.getTimerCount()).toBe(0);
 });

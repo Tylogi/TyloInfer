@@ -1,10 +1,11 @@
+#include "engine/weights/loader.h"
 #include "routed_loader_integration_cases.h"
 #include "tq_projection_cases.h"
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_cache.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,7 +18,7 @@
 #include "execution_fixture.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/models/common/load.h"
-#include "engine/weights/encoding/dense/blob.h"
+#include "engine/tensor/encoding/dense/blob.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -48,9 +49,9 @@ void verify_target_mlp_loan() {
             bytes[index] = 0x1c;
         source.add(name, "F16", {width, width}, std::move(bytes));
     }
-    weights::Cache cache;
+    Residency cache;
     cache.begin_load();
-    const auto loader = cache.loader(source, {}, {.target = device});
+    const auto loader = tyloi::weights::Loader(source, cache, {}, {.target = device});
     models::ModelConfig config;
     config.hidden_size = config.intermediate_size = width;
     const auto load = [&](DenseFfnRole role, Device placement) {

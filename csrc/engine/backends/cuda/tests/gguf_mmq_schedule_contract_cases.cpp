@@ -4,10 +4,10 @@
 #include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/backends/cuda/native/env.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/encoding/gguf/decode.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/tensor/encoding/ggml/decode.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
 namespace tyloi::cuda::test::gguf_mmq_schedule_contract {
 using gguf_storage_test::require;

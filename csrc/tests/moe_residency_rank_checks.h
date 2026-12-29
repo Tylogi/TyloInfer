@@ -1,5 +1,5 @@
 #pragma once
-#include "engine/weights/moe/residency/ranker.h"
+#include "engine/weights/moe/policy.h"
 #include <array>
 #include <cstdint>
 

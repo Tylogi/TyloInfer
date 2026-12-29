@@ -1,6 +1,6 @@
 #include "row_correction.h"
 #include "../../kernels/projection/gguf/residual/row_residual.h"
-#include "engine/weights/encoding/gguf/decode.h"
+#include "engine/tensor/encoding/ggml/decode.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include <climits>

@@ -2,12 +2,11 @@
 #include "mlx_affine_indirect.h"
 #include "mlx_affine_expert_cache_internal.h"
 #include "mlx_expert_segment_cache.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "mlx_moe_ops.h"
 #include "engine/backends/metal/native/resident_allocations.h"
-#include "engine/weights/encoding/mx/affine.h"
+#include "engine/tensor/encoding/mx/affine.h"
 #include "engine/weights/source/source.h"
-#include "engine/weights/source/read.h"
 
 #include <climits>
 #include <algorithm>

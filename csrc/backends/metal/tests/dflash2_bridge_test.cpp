@@ -5,11 +5,11 @@
 #include "engine/backends/metal/ops/mlx/mlx_affine.h"
 #include "engine/generation/mtp/sampling.h"
 #include "engine/models/dflash2/load.h"
-#include "engine/backends/metal/models/dflash2_tree_policy.h"
-#include "engine/backends/metal/models/dflash2_sampling.h"
-#include "backends/metal/models/dflash2/mlx_dflash2.h"
+#include "engine/backends/metal/ops/decode/dflash2_tree_policy.h"
+#include "engine/backends/metal/ops/decode/dflash2_sampling.h"
+#include "engine/backends/metal/ops/decode/mlx_dflash2.h"
 #include "engine/weights/memory.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <mlx/io.h>
 #include <algorithm>
 #include <array>

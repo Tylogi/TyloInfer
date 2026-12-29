@@ -1,6 +1,6 @@
 #include "qsa_indexer_cpu.h"
 #include "gguf_cpu.h"
-#include "tyloinfer/host_parallel.h"
+#include "engine/memory/parallel.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>

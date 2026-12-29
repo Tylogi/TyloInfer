@@ -1,6 +1,6 @@
 #include "prepare.h"
 
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 namespace tyloi::models {
 

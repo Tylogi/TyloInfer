@@ -24,7 +24,6 @@
 #endif
 
 #if TYLOINFER_CLI_CUDA
-#include "engine/memory/cuda_workspace.h"
 #include <cuda.h>
 #if defined(__linux__)
 #include <dlfcn.h>
@@ -281,7 +280,8 @@ std::string hardware() {
 #if TYLOINFER_CLI_CUDA
         {"backend", "cuda"},
         {"cudaWorkspace",
-         {{"managedKvBytes", cuda::workspace::managed_kv_bytes}, {"stagingBytes", cuda::workspace::staging_bytes}}},
+         {{"managedKvBytes", ::tyloi::cuda_managed_kv_bytes()},
+          {"stagingBytes", ::tyloi::cuda_staging_bytes()}}},
 #elif TYLOINFER_CLI_METAL
         {"backend", "metal"},
 #elif TYLOINFER_CLI_HIP

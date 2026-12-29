@@ -1,4 +1,4 @@
-#include "engine/weights/encoding/cpu_wait.h"
+#include "engine/memory/parallel.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/stream.h"

@@ -1,4 +1,4 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { itemAt } from './itemAt.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -396,7 +396,7 @@ void test('checkpoint KV capacity matches Python for placement, fractional quant
   const cases: OracleCase[] = [];
   for (const context of [0, 1, 7, 4097, 131072, 524288]) {
     for (const kvPlacement of ['auto', 'auto_ssd', 'ram', 'vram'] as const) {
-      for (const kvQuantizationBits of [0, 2, 2.5, 3.5, 4, 6, 8])
+      for (const kvQuantizationBits of [0, 2, 2.5, 3.5, 4, 6, 8] as const)
         cases.push({
           operation: 'checkpoint',
           context,

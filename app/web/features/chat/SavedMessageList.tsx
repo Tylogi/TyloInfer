@@ -128,7 +128,7 @@ const MessageRows = memo(function MessageRows({
                   <div>
                     <span>{response.performance.prefill_tokens} prompt tokens</span>
                     <span>{response.usage?.completion_tokens ?? 0} output tokens</span>
-                    {response.performance.processor_ms > 0 && (
+                    {(response.performance.processor_ms ?? 0) > 0 && (
                       <span>
                         {tr('媒体准备', 'Media preparation')}{' '}
                         {formatNumber(response.performance.processor_ms, 1)} ms

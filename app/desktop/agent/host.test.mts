@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { readyMessage, startHost } from './host.mts';
 
-test(
+void test(
   'Agent entry finishes loading while Electron readiness is still pending',
   { timeout: 5000 },
   async (t) => {
@@ -38,14 +38,13 @@ test(
       hooks.deregister();
     });
     await import('./main.mts');
-    const { app } = await import(electron);
-    assert.equal(app.waiting, true);
-    assert.equal(app.userData, join(home, '.tyloinfer', 'agent'));
-    assert.equal(app.sessionData, app.userData);
+    const { app } = await import('electron');
+    const userData = join(home, '.tyloinfer', 'agent');
+    assert.partialDeepStrictEqual(app, { waiting: true, userData, sessionData: userData });
   },
 );
 
-test('only the authenticated loopback announcement is accepted', () => {
+void test('only the authenticated loopback announcement is accepted', () => {
   const prefix = 'tyloinfer-agent ready: ';
   const valid = 'http://127.0.0.1:4321/?token=fixture';
   const announcement = (url: string) => prefix + JSON.stringify({ url });
@@ -66,7 +65,7 @@ test('only the authenticated loopback announcement is accepted', () => {
     assert.equal(readyMessage(announcement(invalid)), undefined, invalid);
 });
 
-test(
+void test(
   'closing the host sends EOF and waits for a graceful exit',
   { skip: process.platform === 'win32' },
   async () => {

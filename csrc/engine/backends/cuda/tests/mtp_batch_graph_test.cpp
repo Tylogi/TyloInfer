@@ -1,3 +1,4 @@
+#include "engine/weights/loader.h"
 #include "execution_fixture.h"
 #include "engine/backends/cuda/native/env.h"
 
@@ -8,7 +9,7 @@
 #include "engine/models/load.h"
 #include "engine/models/source/model.h"
 #include "engine/models/source/model_config.h"
-#include "engine/weights/placement.h"
+#include "engine/weights/layout/placement.h"
 
 #include <algorithm>
 #include <array>
@@ -88,7 +89,7 @@ int main(int argc, char** argv) try {
     if (paths.size() == 2)
         companions.push_back(paths.back());
     const auto source = open_model_source(paths.front(), std::move(companions));
-    const auto loader = execution.weights.loader(*source, {}, {.target = execution.device});
+    const auto loader = tyloi::weights::Loader(*source, execution.weights, {}, {.target = execution.device});
     LayerPlacementConfig placement{{execution.device.index}};
     auto model = tyloi::models::load(source, config_json(*source), loader, placement,
                                      {.context = capacity, .preallocate = true, .kv_quantization = kv});

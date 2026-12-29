@@ -5,12 +5,10 @@
 #include "engine/requests/sampling.h"
 #include "engine/models/input.h"
 #include "engine/generation/sequence.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
+#include <memory>
 #include <optional>
 
-namespace tyloi::weights {
-class Cache;
-}
 namespace tyloi::models {
 class CausalModel;
 class State;
@@ -26,7 +24,7 @@ models::DecodeOptions model_graph_policy(const models::Info& info, bool enabled)
 class Capture {
   public:
     /** Borrow resource owners that outlive this coordinator and its numerical jobs. */
-    Capture(Executor& executor, weights::Cache& weights, Budget& budget, Device device,
+    Capture(Executor& executor, Residency& weights, Budget& budget, Device device,
             std::optional<std::size_t> dense_replay_growth = std::nullopt);
     /** Restore any remaining warmup policy after the caller retires its job. */
     ~Capture();
@@ -40,22 +38,22 @@ class Capture {
 
   private:
     Executor& executor_;
-    weights::Cache& weights_;
+    Residency& weights_;
     Budget& budget_;
     Device device_;
     std::optional<std::size_t> dense_replay_growth_;
-    std::unique_ptr<weights::Cache::Warmup> warmup_;
+    std::unique_ptr<Residency::Warmup> warmup_;
     bool target_ = false;
 };
 
 /** Drive model-owned decode phases and return no value when ordinary forward is needed. */
 std::optional<models::Decoded> decode(const models::CausalModel& model, models::State& state, Executor& executor,
-                                      weights::Cache& weights, Budget& budget, const models::ForwardOptions& options,
+                                      Residency& weights, Budget& budget, const models::ForwardOptions& options,
                                       models::Input input, models::DecodeOptions decode_options,
                                       std::optional<std::size_t> dense_replay_growth = std::nullopt,
                                       std::optional<std::size_t>* deferred_routed_restore = nullptr);
 /** Drive optional model warmup phases within the execution owner. */
-void warmup(const models::CausalModel& model, models::State& state, Executor& executor, weights::Cache& weights,
+void warmup(const models::CausalModel& model, models::State& state, Executor& executor, Residency& weights,
             Budget& budget, Device device, models::DecodeOptions options);
 
 std::int64_t decode_bucket(std::int64_t planned_len, std::int64_t context_capacity);

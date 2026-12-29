@@ -5,7 +5,7 @@
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/ops/projection/prefill.h"
-#include "engine/weights/encoding/fp8/channel.h"
+#include "engine/tensor/encoding/fp8/channel.h"
 
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>

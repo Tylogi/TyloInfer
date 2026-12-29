@@ -1,7 +1,7 @@
 #include "execution_fixture.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
-#include "engine/weights/moe/residency/kv_expert_loan.h"
+#include "engine/backends/cuda/executor/residency/kv_expert_loan.h"
 
 #include <array>
 #include <atomic>

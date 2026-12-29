@@ -35,9 +35,13 @@ function dependencies(graph: Graph): Diagnostic[] {
         });
       }
     }
-    const rules = headerPattern.test(file) ? isolation.filter((rule) => rule.from.test(file)) : [];
+    const header = headerPattern.test(file);
+    const rules = isolation.filter((rule) => (header || rule.units) && rule.from.test(file));
     for (const { edge, line, chain } of paths(graph, file, true)) {
-      if (leaksHttp(file, edge.target) || rules.some((rule) => rule.forbidden(edge))) {
+      if (
+        leaksHttp(file, edge.target) ||
+        ((header || chain.length > 2) && rules.some((rule) => rule.forbidden(edge)))
+      ) {
         issues.push({
           rule: 'C3',
           file,

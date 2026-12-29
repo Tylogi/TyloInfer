@@ -37,6 +37,8 @@ await test('enforce app layers and keep build tools out of product code', async 
     "import '@server';",
   ];
   const forbiddenInUi = [
+    'void window.tyloinferStudio;',
+    "vi.stubGlobal('tyloinferStudio', {});",
     ...forbiddenInBrowser,
     "import '../web/index';",
     "import '../desktop/main';",
@@ -76,6 +78,7 @@ await test('enforce app layers and keep build tools out of product code', async 
     'const resource = { location: "/" }; void resource.location;',
   ];
   const forbiddenInNode = [
+    "import 'node:test';",
     "import 'react';",
     "import type { ReactNode } from 'react';",
     "import 'react/jsx-runtime';",
@@ -183,7 +186,273 @@ await test('enforce app layers and keep build tools out of product code', async 
       ],
     },
   };
+  const hostUi = [
+    "import type { createPortal } from 'react-dom';",
+    "export * from 'react-dom/client';",
+    "void import('@radix-ui/react-dialog');",
+  ];
+  const webEntries = [
+    "import '../App';",
+    "void import('../main.tsx');",
+    "export * from '../app/App.tsx';",
+    "import '../app/StudioShell';",
+  ];
+  const reverseImports = [
+    ...webEntries,
+    "import '../app/frame';",
+    "export * from '../features/chat';",
+  ];
+  const cases = {
+    'app/plugins/client/view.ts': {
+      forbidden: hostUi,
+      allowed: ["import 'tyloinfer:studio-styles';"],
+    },
+    'app/plugins/client/tests/page.test.ts': {
+      forbidden: [
+        ...hostUi,
+        'void globalThis.window.tyloinferStudio;',
+        "vi.stubGlobal('tyloinferStudio', {});",
+        "import 'node:test';",
+        "import '../../host/index';",
+        "import '../../../web/browser';",
+        "const require = loader; require('react-dom');",
+      ],
+      allowed: [
+        "import 'vitest';",
+        "import '@testing-library/react';",
+        "import '@ui/index';",
+        "import '../view';",
+      ],
+    },
+    'app/plugins/host/tests/host.test.ts': {
+      forbidden: [
+        "import '../../client/index';",
+        "import '#plugin-server/listener';",
+        "import 'vitest';",
+      ],
+      allowed: ["import 'node:test';", "import '../../../inference/index';"],
+    },
+    'app/desktop/studio/preload.test.mts': {
+      forbidden: [
+        "import '../../inference/index';",
+        "import '../../web/browser';",
+        'const source = getPath(); void import(source);',
+        "module.require('../../web/browser');",
+        "req('../../web/browser');",
+        "load('@inference-service');",
+        "createRequire(import.meta.url)('../../web/browser');",
+      ],
+      allowed: [
+        "import 'electron';",
+        "import '@contracts/data';",
+        "import 'node:assert';",
+        "import { createRequire, createRequire as create } from 'node:module';",
+        'const req = createRequire(import.meta.url);',
+        'const load = create(import.meta.url);',
+        "req('electron');",
+        "module.require('node:path');",
+        "function local(req: Function) { req('react'); }",
+      ],
+    },
+    'app/web/tests/page.test.tsx': {
+      forbidden: [
+        "import '../../plugins/client/index';",
+        "import type { T } from '../../inference/index';",
+        "vi.mock('../../plugins/client/index');",
+        "vi.unmock('../../plugins/client/index');",
+        "mocking.doUnmock('../../plugins/client/index');",
+        "mocking.stubGlobal('tyloinferStudio', {});",
+        "mocking.mock('../../plugins/client/index');",
+        "void vi.importActual('@server');",
+        "import '../e2e/setup';",
+        "vi.mock('../e2e/page.spec');",
+        "import 'node:fs';",
+        "import '@ui/tests/helper';",
+        "import '@contracts/tests/helper';",
+        "import '@playwright/test';",
+        'void window.tyloinferStudio;',
+      ],
+      allowed: [
+        "import { vi, vi as mocking } from 'vitest';",
+        "mocking.unmock('../browser');",
+        "function local(mocking: Mock) { mocking.mock('unrelated'); }",
+        "import '@testing-library/react';",
+        "import '@ui/index';",
+        "import './fixtures/data';",
+        "vi.mock('../browser');",
+      ],
+    },
+    'app/web/e2e/page.spec.ts': {
+      forbidden: [
+        "import '@inference-service';",
+        "import '../tests/fixtures/data';",
+        "import '../features/chat.test';",
+        "import 'node:path';",
+        "import 'vitest';",
+        'void process.env;',
+      ],
+      allowed: ["import '@playwright/test';", "import './setup';", "import '../browser';"],
+    },
+    'app/web/features/chat.test.tsx': {
+      forbidden: ["import '../../plugins/client/index';", "import 'fs';"],
+      allowed: ["import 'vitest';", "import '../tests/fixtures/data';"],
+    },
+    'app/web/main.tsx': {
+      forbidden: [],
+      allowed: ["import './App';", "import 'react-dom/client';", 'void <div />;'],
+    },
+    'app/web/App.tsx': {
+      forbidden: [],
+      allowed: ["import './app/StudioShell';", "import './features/chat';"],
+    },
+    'app/web/features/chat.ts': {
+      forbidden: [
+        ...webEntries,
+        "import 'vitest';",
+        "import './__tests__/helper';",
+        "import './fixtures/help';",
+        "import './__fixtures__/help';",
+        "import './__mocks__/help';",
+        "import './chat.fixture';",
+        "import './chat.test';",
+        "import.meta.glob('../../plugins/client/*.tsx');",
+        "import.meta.glob(['./*.css', '../../inference/*.ts']);",
+        "import.meta.glob('../tests/*.ts');",
+      ],
+      allowed: [
+        "import '../api/request';",
+        "import '../app/RuntimeProvider';",
+        "import 'react';",
+        "import 'zustand';",
+        "import.meta.glob('./images/*.svg');",
+        "import.meta.glob(['./*.css', '!./old.css']);",
+      ],
+    },
+    'app/web/app/frame.ts': {
+      forbidden: [
+        'void window.tyloinferStudio;',
+        'void (window as Window).tyloinferStudio;',
+        'void window!.tyloinferStudio;',
+        "void window['tyloinfer' + 'Studio'];",
+        'void window[key];',
+        "void ('tyloinferStudio' in window);",
+        'Reflect.get(window as Window, key);',
+        "Reflect.set(window, 'tyloinferStudio', stub);",
+        "Reflect.has(window, 'tyloinferStudio');",
+        "Object.getOwnPropertyDescriptor(window, 'tyloinferStudio');",
+        "void window?.['tyloinferStudio'];",
+        'void globalThis.tyloinferStudio;',
+        'void globalThis.window.tyloinferStudio;',
+        'const { tyloinferStudio: bridge } = self;',
+        '({tyloinferStudio: value} = window);',
+        'Object.assign(window, { tyloinferStudio: stub });',
+        "Object.defineProperty(window, 'tyloinferStudio', { value: stub });",
+      ],
+      allowed: [
+        "import '../platform/studio';",
+        "const key = 'tyloinferStudio' as const;",
+        "Object.is(window, 'tyloinferStudio');",
+        "Reflect.get(window, 'location');",
+        "void (window as Window)['loc' + 'ation'];",
+        'const local = (window: { tyloinferStudio: string }) => window.tyloinferStudio;',
+        'void window.location;',
+        'Object.assign(window, { unrelated: true });',
+        'Object.assign({}, { tyloinferStudio: stub });',
+      ],
+    },
+    'app/web/platform/studio.ts': {
+      forbidden: reverseImports,
+      allowed: ['void window.tyloinferStudio;'],
+    },
+    'app/web/platform/studio.test.ts': {
+      forbidden: reverseImports,
+      allowed: ['delete window.tyloinferStudio;', "vi.stubGlobal('tyloinferStudio', {});"],
+    },
+    'app/web/api/request.ts': {
+      forbidden: [
+        ...reverseImports,
+        "import '@ui/index';",
+        "import type { Model } from '../../ui/index';",
+        "import 'react';",
+        "import type { ReactNode } from 'react';",
+        "void import('react/jsx-runtime');",
+        "import 'react-dom/client';",
+        "import 'zustand';",
+        "export * from 'zustand/vanilla';",
+      ],
+      allowed: ["import '../platform/studio';", "import '@contracts/data';", "import 'fflate';"],
+    },
+    'app/web/api/nested/request.test.tsx': {
+      forbidden: [
+        "import 'react';",
+        "import 'zustand';",
+        "import '../../App';",
+        "import '@testing-library/react';",
+        'void <div />;',
+      ],
+      allowed: ["import 'vitest';", "import '../request';"],
+    },
+    'app/web/stores/state.ts': { forbidden: reverseImports, allowed: ["import '../api/request';"] },
+    'app/contracts/tests/data.test.tsx': {
+      forbidden: [
+        "import '@testing-library/react';",
+        "import 'react';",
+        'type Field = HTMLInputElement;',
+        'type View = React.ReactNode;',
+        'void console.log;',
+        'void fetch;',
+        'void <div />;',
+        'void import.meta.env;',
+        'void import.meta.dirname;',
+        "void import.meta['filename'];",
+        'const { env } = import.meta;',
+      ],
+      allowed: [
+        "import 'vitest';",
+        "import '../data';",
+        'type IDs = Array<number>;',
+        'void JSON.stringify(1);',
+        'function construct() { return new.target; }',
+      ],
+    },
+    'lint/ts/gate.test.mts': {
+      forbidden: [
+        "import '@contracts/data';",
+        "import '../../packaging/build';",
+        "import '../../scripts/tool.mjs';",
+      ],
+      allowed: ["import 'eslint';", "import 'node:test';", "import './layers.ts';"],
+    },
+  };
   const files = {
+    ...Object.fromEntries(
+      Object.entries(cases).map(([file, { forbidden, allowed }]) => [
+        file,
+        [...forbidden, ...allowed].join('\n'),
+      ]),
+    ),
+    'app/web/tests/strict.test.ts': [
+      '// @ts-nocheck',
+      '// @ts-ignore',
+      'export const n = 1;',
+      '// @ts-expect-error -- description does not allow suppression',
+      'export const other = 2;',
+      '/* eslint-disable */',
+      'const service = { run() {return this;} };',
+      '// eslint-disable-next-line @typescript-eslint/unbound-method',
+      'export const detached = service.run;',
+      'export const call = () => service.run(); // eslint-disable-line',
+      '/* eslint @typescript-eslint/unbound-method: "off" */',
+      'export const example = "// eslint-disable";',
+      '/* eslint-disable architecture/no-inline-overrides */',
+      '// eslint-disable-next-line @typescript-eslint/no-explicit-any',
+      'export type Unsafe = any;',
+      '/* eslint-enable */',
+      '/* global env */',
+      '/* globals env */',
+      '/* exported env */',
+    ].join('\n'),
+    'app/web/strict.ts': '// eslint-disable-next-line\nexport const x = 1;',
     ...Object.fromEntries(
       Object.entries(nodeCases).map(([file, { forbidden, allowed }]) => [
         file,
@@ -282,7 +551,7 @@ await test('enforce app layers and keep build tools out of product code', async 
     'vite.config.ts': 'export type Config = string;',
     'package.json': '{"version":"1.0.0"}',
     'packaging/build.ts': "import '../app/plugins/index';\nexport type Config = string;",
-    'scripts/tool.mjs': 'export {};',
+    'scripts/tool.mjs': '// @ts-ignore\nexport {};',
     'app/web/sample.test.mts': "import '@ui';",
     'app/plugins/sample.spec.ts': "import '@ui';",
     'app/web/e2e/setup.ts': "import '../../desktop/main';",
@@ -295,6 +564,7 @@ await test('enforce app layers and keep build tools out of product code', async 
           '@contracts/*': ['./app/contracts/*'],
           '@ui/*': ['./app/ui/*'],
           '@server': ['./app/server/index.ts'],
+          '#plugin-server/listener': ['./app/server/index.ts'],
           '@paths': ['./app/inference/data-dir.ts'],
           '@inference-service': ['./app/inference/index.ts'],
           '@ui': ['./app/web/index.ts'],
@@ -317,8 +587,35 @@ await test('enforce app layers and keep build tools out of product code', async 
     overrideConfigFile: resolve(import.meta.dirname, '../../eslint.config.mjs'),
     overrideConfig: { languageOptions: { parserOptions: { tsconfigRootDir: cwd } } },
   });
-  const tsFiles = Object.keys(files).filter((file) => /\.(?:ts|tsx|mts|cts)$/.test(file));
-  const results = await eslint.lintFiles(tsFiles);
+  const sources = Object.keys(files).filter((file) => /\.(?:ts|tsx|mts|cts|mjs)$/.test(file));
+  const results = await eslint.lintFiles(sources);
+  assert.equal(
+    results.reduce((count, result) => count + result.warningCount, 0),
+    0,
+  );
+  const diagnostics = (file: string) =>
+    results
+      .find((result) => result.filePath === join(cwd, file))
+      ?.messages.map((m) => `${m.line} ${m.ruleId}`);
+  assert.deepEqual(diagnostics('app/web/tests/strict.test.ts'), [
+    '1 @typescript-eslint/ban-ts-comment',
+    '2 @typescript-eslint/ban-ts-comment',
+    '4 @typescript-eslint/ban-ts-comment',
+    '6 architecture/no-inline-overrides',
+    '8 architecture/no-inline-overrides',
+    '9 @typescript-eslint/unbound-method',
+    '10 architecture/no-inline-overrides',
+    '11 architecture/no-inline-overrides',
+    '13 architecture/no-inline-overrides',
+    '14 architecture/no-inline-overrides',
+    '15 @typescript-eslint/no-explicit-any',
+    '16 architecture/no-inline-overrides',
+    '17 architecture/no-inline-overrides',
+    '18 architecture/no-inline-overrides',
+    '19 architecture/no-inline-overrides',
+  ]);
+  assert.deepEqual(diagnostics('app/web/strict.ts'), ['1 architecture/no-inline-overrides']);
+  assert.deepEqual(diagnostics('scripts/tool.mjs'), ['1 @typescript-eslint/ban-ts-comment']);
   const violations = results.flatMap(({ filePath, messages }) => {
     assert.deepEqual(
       messages.filter((m) => m.fatal),
@@ -339,6 +636,13 @@ await test('enforce app layers and keep build tools out of product code', async 
       ...Object.entries(nodeCases).flatMap(([file, { forbidden }]) =>
         [...forbiddenInNode, ...forbidden].map((_, i) => `${file}:${i + 1}`),
       ),
+      ...Object.entries(cases).flatMap(([file, { forbidden }]) =>
+        forbidden.map((_, i) => `${file}:${i + 1}`),
+      ),
+      'app/contracts/tests/helper.ts:1',
+      'app/inference/tests/helper.ts:1',
+      'app/plugins/sample.spec.ts:1',
+      'app/web/e2e/setup.ts:1',
       'app/local.ts:1',
       'app/inference/view.tsx:1',
       'app/web/index.ts:1',

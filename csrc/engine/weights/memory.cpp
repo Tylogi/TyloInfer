@@ -1,10 +1,6 @@
-#include "engine/weights/memory.h"
-#include "engine/weights/fields.h"
-
-#if TYLOINFER_HAS_CUDA
-#include "engine/backends/cuda/native/allocation.h"
-#endif
 #include "engine/tensor/tensor.h"
+#include "engine/weights/loader.h"
+#include "engine/weights/memory.h"
 
 #include <limits>
 #include <stdexcept>
@@ -73,13 +69,7 @@ std::size_t Memory::ple_bytes() const {
     return bytes;
 }
 
-LoadScope::LoadScope(Memory& ledger)
-    : previous_(loading_weight_memory)
-#if TYLOINFER_HAS_CUDA
-      ,
-      allocation_(std::make_shared<tyloi::cuda::AllocationScope>(ledger.weights_))
-#endif
-{
+LoadScope::LoadScope(Memory& ledger) : previous_(loading_weight_memory), allocation_(ledger.weights_) {
     loading_weight_memory = &ledger;
 }
 

@@ -11,7 +11,7 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/state/kv/qsa/ram_policy.h"
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/state/session/sessions.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"

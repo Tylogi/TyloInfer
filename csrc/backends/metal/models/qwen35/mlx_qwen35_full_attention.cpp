@@ -2,7 +2,7 @@
 #include "engine/backends/metal/ops/attention/attention.h"
 #include "engine/backends/metal/ops/attention/kv.h"
 #include "engine/backends/metal/native/profile.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "native/mlx_native_gguf.h"
 
 #include <cmath>

@@ -1,8 +1,10 @@
 #include "tq_cache_cases.h"
 
-#include "engine/weights/moe/residency/prefill_routes.h"
-#include "engine/weights/moe/residency/retention.h"
-#include "engine/weights/cache/routed_admission.h"
+#include "engine/weights/moe/metrics.h"
+#include "engine/weights/moe/cost.h"
+#include "engine/backends/cuda/executor/residency/admission_support.h"
+#include "engine/backends/cuda/executor/residency/admission_exchange.h"
+#include "engine/backends/cuda/executor/residency/admission_plan.h"
 #include <array>
 #include <cmath>
 #include <cstring>

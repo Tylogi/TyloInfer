@@ -1,3 +1,4 @@
+#include "engine/weights/loader.h"
 #include "deepseek_v41_ced_cases.h"
 #include "deepseek_v41_ced_fixture.h"
 #include "routed_loader_integration_cases.h"
@@ -65,7 +66,7 @@ void run_dspark_self_check() {
     random("mlp.shared_expert.up.weight", 32, 32);
     random("mlp.shared_expert.down.weight", 32, 32);
 
-    const auto loader = execution.weights.loader(source, {}, {.target = execution.device});
+    const auto loader = tyloi::weights::Loader(source, execution.weights, {}, {.target = execution.device});
     auto mtp = load_dspark_if_present(loader, config, matrix(8, 32), matrix(8, 32), 0.0);
     require(bool(mtp), "DSpark fixture did not load its predictor weights");
     auto state = mtp->make_state();

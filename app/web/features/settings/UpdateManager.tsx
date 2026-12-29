@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -299,20 +300,19 @@ interface ReleaseNotesProps {
 
 function ReleaseNotes({ notes, tr }: ReleaseNotesProps) {
   const root = useRef<HTMLDivElement>(null);
-  const html = useMemo(
-    () =>
-      DOMPurify.sanitize(marked.parse(notes, { async: false }), {
-        FORBID_TAGS: ['img', 'style', 'iframe', 'form', 'input', 'button'],
-        FORBID_ATTR: ['style', 'id', 'name'],
-      }),
-    [notes],
-  );
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
+    const clean = DOMPurify.sanitize(marked.parse(notes, { async: false }), {
+      USE_PROFILES: { html: true },
+      RETURN_DOM_FRAGMENT: true,
+      FORBID_TAGS: ['img', 'style', 'iframe', 'form', 'input', 'button'],
+      FORBID_ATTR: ['style', 'id', 'name'],
+    });
+    element.replaceChildren(clean);
     const openLink = (event: Event) => {
       const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
+      if (!(target instanceof Element)) return;
       const link = target.closest('a');
       if (!link) return;
       event.preventDefault();
@@ -322,14 +322,9 @@ function ReleaseNotes({ notes, tr }: ReleaseNotesProps) {
     return () => {
       element.removeEventListener('click', openLink);
     };
-  }, []);
+  }, [notes]);
   return notes.trim() ? (
-    <div
-      ref={root}
-      className="release-notes"
-      // eslint-disable-next-line react-dom/no-dangerously-set-innerhtml -- DOMPurify sanitizes the rendered Markdown above.
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    <div ref={root} className="release-notes" />
   ) : (
     <p className="version-note">
       {tr('该版本未提供说明。', 'No notes were published for this version.')}

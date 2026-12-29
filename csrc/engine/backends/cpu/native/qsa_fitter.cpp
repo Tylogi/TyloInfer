@@ -1,7 +1,7 @@
 #include "engine/tensor/encoding/qsa/tq_cpu.h"
 #include "engine/tensor/encoding/qsa/energy_allocation.h"
 #include "engine/tensor/encoding/ggml/include/ggml.h"
-#include "engine/backends/cpu/native/host_parallel.h"
+#include "engine/memory/parallel.h"
 #include <algorithm>
 #include <array>
 #include <cmath>

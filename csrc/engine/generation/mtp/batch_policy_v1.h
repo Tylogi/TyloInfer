@@ -1,5 +1,5 @@
 #pragma once
-#include "engine/generation/mtp/limits.h"
+#include "engine/memory/policy.h"
 
 // CUDA retains v1 exploration and parking. Each width learns its own actual
 // committed-token yield and complete cycle cost. Ordinary timing is refreshed

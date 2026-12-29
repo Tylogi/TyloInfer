@@ -1,4 +1,4 @@
-#include "engine/weights/cache/metal_mfe.h"
+#include "engine/backends/metal/executor/residency/mfe.h"
 #include "mlx_projection_batch.h"
 #include "mlx_qwen4_causal_lm.h"
 #include "engine/backends/metal/ops/attention/attention.h"
@@ -19,7 +19,7 @@
 #include "engine/backends/metal/ops/mfq/mlx_moe.h"
 #include "mlx_moe_ops.h"
 #include "mlx_nint_rows.h"
-#include "mlx_tq_rows.h"
+#include "engine/backends/metal/ops/tq_rows.h"
 #include "mlx_tq_expert_cache.h"
 #include "mlx_gguf_expert_cache.h"
 #include "mlx_gguf_prefill.h"
@@ -28,7 +28,7 @@
 #include "mfe_expert_store.h"
 #include "mlx_sparse_attention.h"
 #include "mlx_tensor.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/backends/metal/native/allocation.h"
 #include "mlx_mtp_lora.h"
 #include "engine/config.h"
@@ -36,9 +36,9 @@
 #include "mlx_resident_budget.h"
 #include "engine/state/session/prefix_blocks.h"
 #include "mlx_transformer.h"
-#include "engine/backends/cpu/native/host_parallel.h"
+#include "engine/memory/parallel.h"
 
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <mlx/compile.h>
 #include <dispatch/dispatch.h>
 

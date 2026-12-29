@@ -1,5 +1,5 @@
 #include "engine/models/source/hf_source.h"
-#include "engine/weights/encoding/mx/affine.h"
+#include "engine/tensor/encoding/mx/affine.h"
 #include "engine/models/source/mlx_names.h"
 #include <nlohmann/json.hpp>
 

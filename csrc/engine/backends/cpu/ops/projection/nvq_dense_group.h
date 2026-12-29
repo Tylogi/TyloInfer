@@ -1,5 +1,5 @@
 #pragma once
-#include "nvq_group.h"
+#include "engine/ops/host_projection.h"
 #include <algorithm>
 #include <cstring>
 

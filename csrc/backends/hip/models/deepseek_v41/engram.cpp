@@ -1,6 +1,6 @@
 #include "engram.h"
 #include "mfq_hip_context.h"
-#include "backends/cpu/native/host_parallel.h"
+#include "engine/memory/parallel.h"
 #include "source/mapped_prefetch_scope.h"
 #include "backends/cpu/storage/nint_row_cache.h"
 #include "runtime/nint_row_pipeline.h"
@@ -69,7 +69,7 @@ struct EngramTable::Impl {
     std::shared_ptr<TqRowTable> tq_table;
 
     Impl(const mfq::ModelSource& data, std::string tensor, std::uint64_t count, int columns, std::uint64_t values,
-         std::size_t cache_rows, std::shared_ptr<mfq::NintRows> nint)
+         std::size_t cache_rows, std::shared_ptr<tyloi::NintRows> nint)
         : source(data), name(std::move(tensor)), rows(count), value_bytes(values), width(columns), capacity(cache_rows),
           row_bytes(columns + columns / 32) {
         if (is_tq_row_table(source, name)) {
@@ -205,7 +205,7 @@ struct EngramTable::Impl {
 };
 
 EngramTable::EngramTable(const mfq::ModelSource& source, std::string name, std::uint64_t, std::int64_t rows, int width,
-                         std::uint64_t values, std::size_t capacity, std::shared_ptr<mfq::NintRows> nint)
+                         std::uint64_t values, std::size_t capacity, std::shared_ptr<tyloi::NintRows> nint)
     : impl_(std::make_unique<Impl>(source, std::move(name), rows, width, values, capacity, std::move(nint))) {}
 EngramTable::~EngramTable() = default;
 

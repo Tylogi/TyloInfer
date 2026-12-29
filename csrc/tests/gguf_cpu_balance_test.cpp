@@ -1,5 +1,5 @@
-﻿#include "engine/weights/moe/host/dispatch_plan.h"
-#include "engine/weights/prefetch.h"
+﻿#include "engine/weights/moe/cost.h"
+#include "engine/weights/layout/prefetch.h"
 #include "engine/backends/cuda/ops/projection/host_experts.h"
 #include <array>
 #include <atomic>

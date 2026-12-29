@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/tensor/tensor.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include <functional>
 #include <optional>
 #include <span>

@@ -1,6 +1,6 @@
 #include "engine/models/qwen35/batch.h"
 #include "engine/models/qwen35/forward.h"
-#include "engine/weights/moe/experts.h"
+#include "engine/weights/moe/spec.h"
 
 #include <algorithm>
 #include <limits>

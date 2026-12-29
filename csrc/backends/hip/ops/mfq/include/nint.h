@@ -3,7 +3,7 @@
 
 #include "../../../include/backend.h"
 #include "source/model_source.h"
-#include "engine/weights/encoding/quant/nint_rows.h"
+#include "engine/tensor/encoding/readers/nint_rows.h"
 
 #include <cstdint>
 #include <string>
@@ -12,8 +12,8 @@
 
 struct CudaProfiler;
 
-mfq_tensor_backend::Tensor nint_row_embedding_lookup(const mfq::NintRows& table, const mfq_tensor_backend::Tensor& ids);
-mfq_tensor_backend::Tensor nint_sharded_embedding_lookup(const std::vector<std::shared_ptr<mfq::NintRows>>& tables,
+mfq_tensor_backend::Tensor nint_row_embedding_lookup(const tyloi::NintRows& table, const mfq_tensor_backend::Tensor& ids);
+mfq_tensor_backend::Tensor nint_sharded_embedding_lookup(const std::vector<std::shared_ptr<tyloi::NintRows>>& tables,
                                                          const std::vector<int64_t>& ids,
                                                          const std::vector<int64_t>& shape,
                                                          const mfq_tensor_backend::Device& device);

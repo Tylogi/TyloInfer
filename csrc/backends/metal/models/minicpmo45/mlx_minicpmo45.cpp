@@ -6,12 +6,12 @@
 #include "mlx_multimodal.h"
 
 #include "engine/backends/metal/native/device.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 #include "mlx_tensor.h"
 #include "mlx_transformer.h"
 #include "engine/backends/metal/native/profile.h"
 
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <mlx/allocator.h>
 #include <mlx/backend/metal/device.h>

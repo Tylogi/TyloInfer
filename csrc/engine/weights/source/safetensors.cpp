@@ -1,8 +1,6 @@
-#include "engine/weights/source/safetensors.h"
-
-#include "engine/weights/source/metadata.h"
 #include "engine/io/path.h"
-#include "engine/weights/source/json.h"
+#include "engine/weights/source/formats.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <array>

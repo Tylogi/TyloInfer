@@ -1,12 +1,9 @@
 import type { ComponentProps } from 'react';
-import { modelsApi } from '../../api/resources/models';
+import { modelsApi } from '../../api/models';
 import { ModelLoadMemoryEstimateView } from '@ui/features/models/ModelLoadMemoryEstimateView';
-
-const readProfile = (id: string, signal: AbortSignal) =>
-  modelsApi.modelCacheProfile(id, signal, true);
 
 export function ModelLoadMemoryEstimate(
   props: Omit<ComponentProps<typeof ModelLoadMemoryEstimateView>, 'readProfile'>,
 ) {
-  return <ModelLoadMemoryEstimateView {...props} readProfile={readProfile} />;
+  return <ModelLoadMemoryEstimateView {...props} readProfile={modelsApi.modelCacheProfile} />;
 }

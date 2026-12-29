@@ -2,8 +2,7 @@
 #include "capture_fixture.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/ops/projection/tq/rows.h"
-#include "engine/weights/rows/tq.h"
-#include "engine/weights/encoding/rows.h"
+#include "engine/weights/tables/rows.h"
 #include "tests/packed_tq_fixture.h"
 #include <iostream>
 

@@ -2,9 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ModelAliasMapping } from '../features/connections/ModelAliasMapping';
 import { PrefixCacheControls } from '../features/connections/PrefixCacheControls';
-import { MemoryBudgetControls } from '../features/connections/MemoryBudgetControls';
-import { runtimeApi } from '../api/resources/runtime';
-import { jobsApi } from '../api/resources/jobs';
+import { memoryServices, runtimeApi } from '../api/runtime';
 import { useJobStore } from '../stores/jobStore';
 import { setApiBaseUrl } from '../api/client';
 import { toast } from '../stores/toastStore';
@@ -14,15 +12,17 @@ vi.mock('../features/settings/SettingsProvider', () => ({
   useSettings: () => ({ tr: (_zh: string, en: string) => en }),
 }));
 vi.mock('../app/RuntimeProvider', () => ({ useRuntime: () => state }));
-vi.mock('../api/resources/runtime', () => ({
+vi.mock('../api/runtime', () => ({
   runtimeApi: {
     modelAliases: vi.fn(),
     configureModelAliases: vi.fn(),
+  },
+  memoryServices: {
+    getJob: vi.fn(),
     memoryPolicy: vi.fn(),
     configureMemoryPolicy: vi.fn(),
   },
 }));
-vi.mock('../api/resources/jobs', () => ({ jobsApi: { getJob: vi.fn() } }));
 vi.mock('../stores/toastStore', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 beforeEach(() => {
@@ -32,15 +32,15 @@ beforeEach(() => {
   useJobStore.getState().setJobs([]);
   vi.mocked(runtimeApi.modelAliases).mockResolvedValue({ aliases: { first: 'fast' } });
   vi.mocked(runtimeApi.configureModelAliases).mockResolvedValue({ aliases: { first: 'fast' } });
-  vi.mocked(runtimeApi.memoryPolicy).mockResolvedValue({
+  vi.mocked(memoryServices.memoryPolicy).mockResolvedValue({
     model_limit_bytes: null,
     prefix_limit_bytes: null,
     prefix_directory: null,
     actual_prefix_directory: '/data/tyloinfer/prefix-cache',
   });
-  vi.mocked(runtimeApi.configureMemoryPolicy).mockResolvedValue({ operation_id: 'plan' });
-  vi.mocked(jobsApi.getJob).mockResolvedValue({ id: 'plan' } as Awaited<
-    ReturnType<typeof jobsApi.getJob>
+  vi.mocked(memoryServices.configureMemoryPolicy).mockResolvedValue({ operation_id: 'plan' });
+  vi.mocked(memoryServices.getJob).mockResolvedValue({ id: 'plan' } as Awaited<
+    ReturnType<typeof memoryServices.getJob>
   >);
 });
 afterEach(() => {
@@ -73,57 +73,36 @@ it('always displays the actual managed directory and allows a manual location wi
   expect(screen.getByText('/data/tyloinfer/prefix-cache', { exact: false })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
   await waitFor(() => {
-    expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledExactlyOnceWith({
+    expect(memoryServices.configureMemoryPolicy).toHaveBeenCalledExactlyOnceWith({
       prefix_directory: '/cache/prefix',
-    });
-  });
-});
-
-it('defaults to automatic budgets and submits explicit aggregate limits', async () => {
-  render(<MemoryBudgetControls residency="96 GiB" />);
-  const model = screen.getByRole('combobox', { name: 'Total model residency mode' });
-  await waitFor(() => {
-    expect(model).toBeEnabled();
-  });
-  expect(model).toHaveValue('automatic');
-  expect(screen.getByRole('combobox', { name: 'Prefix RAM allowance mode' })).toHaveValue(
-    'automatic',
-  );
-  fireEvent.change(model, { target: { value: 'manual' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Apply budgets' }));
-  await waitFor(() => {
-    expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledExactlyOnceWith({
-      total_limit_bytes: null,
-      model_limit_bytes: 64 * 2 ** 30,
-      prefix_limit_bytes: null,
     });
   });
 });
 
 it('does not fetch an old cache-directory job from a different server', async () => {
   const { promise, resolve } =
-    Promise.withResolvers<Awaited<ReturnType<typeof runtimeApi.configureMemoryPolicy>>>();
-  vi.mocked(runtimeApi.configureMemoryPolicy).mockReturnValueOnce(promise);
+    Promise.withResolvers<Awaited<ReturnType<typeof memoryServices.configureMemoryPolicy>>>();
+  vi.mocked(memoryServices.configureMemoryPolicy).mockReturnValueOnce(promise);
   render(<PrefixCacheControls budget={100 * 2 ** 30} />);
   await screen.findByText('/data/tyloinfer/prefix-cache', { exact: false });
   fireEvent.change(screen.getByLabelText('SSD budget mode'), { target: { value: 'manual' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
   await waitFor(() => {
-    expect(runtimeApi.configureMemoryPolicy).toHaveBeenCalledOnce();
+    expect(memoryServices.configureMemoryPolicy).toHaveBeenCalledOnce();
   });
   setApiBaseUrl('https://second.invalid');
   await act(() => {
     resolve({ operation_id: 'old-plan' });
     return Promise.resolve();
   });
-  expect(jobsApi.getJob).not.toHaveBeenCalled();
+  expect(memoryServices.getJob).not.toHaveBeenCalled();
   expect(state.addJob).not.toHaveBeenCalled();
   expect(toast.success).not.toHaveBeenCalled();
 });
 
 it('does not add an old cache-directory job after navigating away', async () => {
-  let resolve!: (value: Awaited<ReturnType<typeof jobsApi.getJob>>) => void;
-  vi.mocked(jobsApi.getJob).mockReturnValueOnce(
+  let resolve!: (value: Awaited<ReturnType<typeof memoryServices.getJob>>) => void;
+  vi.mocked(memoryServices.getJob).mockReturnValueOnce(
     new Promise((done) => {
       resolve = done;
     }),
@@ -133,11 +112,11 @@ it('does not add an old cache-directory job after navigating away', async () => 
   fireEvent.change(screen.getByLabelText('SSD budget mode'), { target: { value: 'manual' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
   await waitFor(() => {
-    expect(jobsApi.getJob).toHaveBeenCalledOnce();
+    expect(memoryServices.getJob).toHaveBeenCalledOnce();
   });
   view.unmount();
   await act(() => {
-    resolve({ id: 'old-plan' } as Awaited<ReturnType<typeof jobsApi.getJob>>);
+    resolve({ id: 'old-plan' } as Awaited<ReturnType<typeof memoryServices.getJob>>);
     return Promise.resolve();
   });
   expect(state.addJob).not.toHaveBeenCalled();
@@ -174,7 +153,7 @@ it.each(['aliases', 'directory'])(
         }),
       );
     else
-      vi.mocked(runtimeApi.configureMemoryPolicy).mockReturnValueOnce(
+      vi.mocked(memoryServices.configureMemoryPolicy).mockReturnValueOnce(
         new Promise((_, fail) => {
           reject = fail;
         }),

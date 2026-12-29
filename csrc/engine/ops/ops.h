@@ -26,6 +26,7 @@ struct RecurrentView;
 }
 
 namespace tyloi::ops {
+enum class MlpActivation { silu_gated, gelu_gated, relu_squared };
 
 // Storage and views select the compiled CPU, CUDA or Metal implementation.
 // Basic math, reductions, normalization and activations also accept Metal.
@@ -419,7 +420,7 @@ Tensor add(const Tensor& input, std::int64_t offset);
 
 // MLP activation selected by the model config. relu_squared consumes a single
 // Up projection, so it has no gate branch and no SwiGLU clamp.
-enum class MlpActivation { silu_gated, gelu_gated, relu_squared };
+
 
 enum class RouterActivation { softmax, sigmoid, sqrt_softplus };
 struct MoeRouting {

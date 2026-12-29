@@ -22,13 +22,13 @@ vi.mock('../settings/SettingsProvider', () => ({
     updateSettings: vi.fn(),
   }),
 }));
-vi.mock('../../api/resources/runtime', () => ({
+vi.mock('../../api/runtime', () => ({
   runtimeApi: { runtimeListener: state.listener },
 }));
 vi.mock('./RuntimeHero', () => ({ RuntimeHero: () => null }));
 vi.mock('@ui/features/runtime/MemoryHierarchy', () => ({ MemoryHierarchy: () => null }));
-vi.mock('./useServingStatistics', () => ({
-  useServingStatistics: (scope: string) => {
+vi.mock('@ui/features/runtime/useServingFeed', () => ({
+  useServingFeed: (_read: unknown, scope: string) => {
     state.scope = scope;
     return { data: state.data, error: null };
   },

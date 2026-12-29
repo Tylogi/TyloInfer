@@ -1,4 +1,4 @@
-import { itemAt } from '../../../contracts/tests/itemAt.ts';
+import { itemAt } from '../../tests/itemAt.ts';
 
 import { describe, expect, it } from 'vitest';
 import { base64ToFloat32, float32ToBase64, StreamingLinearResampler, wavBlob } from './audioCodec';

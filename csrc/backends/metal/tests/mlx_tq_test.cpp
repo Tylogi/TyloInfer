@@ -1,5 +1,5 @@
 #include "mlx_tq.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include "mlx_tensor.h"
 #include "mfq_container.h"
 #include "qwen35_model.h"
@@ -8,13 +8,13 @@
 #include "mlx_nemotron_h_moe.h"
 #include "mlx_moe.h"
 #include "mlx_moe_ops.h"
-#include "mlx_tq_rows.h"
+#include "engine/backends/metal/ops/tq_rows.h"
 #include "mlx_quantized_row_store.h"
 #include "mlx_tq_expert_cache.h"
 #include "mlx_resource_telemetry.h"
-#include "mlx_weight_residency.h"
-#include "mlx_indirect_weight_residency.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/resident_allocations.h"
+#include "engine/backends/metal/native/indirect.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/backends/metal/native/profile.h"
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/native/env.h"
@@ -2720,7 +2720,7 @@ static void check_indirect_residency_boundary() {
 
     const auto first = ones({64}, float32), second = full({64}, .5f, float32);
     eval(first, second);
-    std::shared_ptr<MlxWeightResidency> residency = MlxWeightResidency::retain_arrays({first, second}, 1 << 20, true);
+    std::shared_ptr<ResidentAllocations> residency = ResidentAllocations::retain_arrays({first, second}, 1 << 20, true);
     const auto original = residency->bytes();
     bool rejected = false;
     try {
@@ -2767,12 +2767,12 @@ static void check_indirect_residency_boundary() {
     }
     {
         std::weak_ptr<array::Data> allocation;
-        std::unique_ptr<MlxWeightResidency> owner;
+        std::unique_ptr<ResidentAllocations> owner;
         {
             const std::array<float, 64> bytes{};
             const array temporary(bytes.data(), Shape{64}, float32);
             allocation = temporary.data_shared_ptr();
-            owner = MlxWeightResidency::retain_arrays({temporary}, 1 << 20, true);
+            owner = ResidentAllocations::retain_arrays({temporary}, 1 << 20, true);
         }
         if (allocation.expired())
             throw std::runtime_error("indirect residency released its external allocation owner");
@@ -2781,12 +2781,12 @@ static void check_indirect_residency_boundary() {
             throw std::runtime_error("indirect residency leaked its external allocation owner");
     }
     for (int cycle = 0; cycle < 8; ++cycle) {
-        std::weak_ptr<MlxWeightResidency> pending;
+        std::weak_ptr<ResidentAllocations> pending;
         std::weak_ptr<array::Data> pending_handle;
         std::vector<array> outputs;
         {
-            std::shared_ptr<MlxWeightResidency> owner =
-                MlxWeightResidency::retain_arrays({first, second}, 1 << 20, true);
+            std::shared_ptr<ResidentAllocations> owner =
+                ResidentAllocations::retain_arrays({first, second}, 1 << 20, true);
             const array temporary_handle(addresses.data(), Shape{8}, uint64);
             pending_handle = temporary_handle.data_shared_ptr();
             register_indirect_weight_pool(temporary_handle, owner);

@@ -1,3 +1,4 @@
+#include "engine/weights/loader.h"
 #include "deepseek_v41_ced_cases.h"
 #include "deepseek_v41_ced_fixture.h"
 #include "routed_loader_integration_cases.h"
@@ -7,11 +8,11 @@
 #include "engine/models/session/cache.h"
 #include "engine/requests/output.h"
 #include "engine/requests/request.h"
-#include "engine/weights/cache/workspace.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/encoding/gguf_quant.h"
-#include "engine/weights/moe/ggml_bank.h"
+#include "engine/weights/layout/prefetch.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/tensor/encoding/ggml/quant.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
 
 #include <algorithm>
 #include <array>
@@ -52,7 +53,7 @@ void check_ordinary_prefill_workspace_loan() {
                tyloi::cuda::test::RoutedLoaderSource::Bytes(bytes));
     auto& weights = execution.weights;
     weights.begin_load();
-    const auto loader = weights.loader(source, {}, {.target = execution.device});
+    const auto loader = tyloi::weights::Loader(source, weights, {}, {.target = execution.device});
     const auto donor = loader.routed("workspace.experts.gate.weight", 0, 1, rows, width);
     const auto* bank = donor.representation<GgmlExpertBank>();
     require(bank, "DeepSeek workspace donor did not load as a routed bank");

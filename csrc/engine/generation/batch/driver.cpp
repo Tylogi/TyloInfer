@@ -1,13 +1,13 @@
 #include "engine/generation/batch/driver.h"
 #include "engine/error.h"
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/executor.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/workspace.h"
-#include "engine/weights/moe/residency/retention.h"
+#include "engine/residency.h"
+#include "engine/weights/layout/prefetch.h"
+#include "engine/weights/moe/cost.h"
 #if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/executor/graph/verification_readout.h"
 #endif
@@ -93,7 +93,7 @@ void submit_batch(Executor& executor, std::span<const models::Decoded> outputs,
     submit_batch(executor, std::span<const Tensor>{retained}, states);
 }
 
-std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& executor, weights::Cache& weights,
+std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& executor, Residency& weights,
                                            Budget& budget, Device device, std::vector<models::BatchState*> states,
                                            std::vector<Tensor> ids,
                                            std::span<const models::VerificationRow> verification,
@@ -116,7 +116,7 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
     const auto started = profile_verification ? Clock::now() : Clock::time_point{};
     double planning_ms = 0, graph_ms = 0;
     std::size_t graph_events = 0;
-    const weights::Cache::PinnedRecovery required_pinned(weights, device);
+    const Residency::PinnedRecovery required_pinned(weights, device);
     Capture capture(executor, weights, budget, device);
     auto work = executor.work();
     std::unique_ptr<weights::Loan> loan;
@@ -233,10 +233,10 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
     }
 }
 
-std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& executor, weights::Cache& weights,
+std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& executor, Residency& weights,
                                                 Budget& budget, Device device,
                                                 const std::vector<models::BatchRow>& rows, bool greedy) {
-    const weights::Cache::PinnedRecovery required_pinned(weights, device);
+    const Residency::PinnedRecovery required_pinned(weights, device);
     Capture capture(executor, weights, budget, device);
     std::unique_ptr<models::Batch::Plan> plan;
     StepSequence<std::unique_ptr<models::Batch::Plan>> job;
@@ -276,7 +276,7 @@ std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& 
     }
 }
 
-std::optional<Tensor> capture_batch(models::Batch& batch, Executor& executor, weights::Cache& weights, Budget& budget,
+std::optional<Tensor> capture_batch(models::Batch& batch, Executor& executor, Residency& weights, Budget& budget,
                                     Device device, const std::vector<models::BatchRow>& rows, const Tensor& host_ids,
                                     bool greedy, const models::Batch::Plan& plan, bool needs_routed_restore,
                                     std::optional<std::size_t>* deferred_workspace,

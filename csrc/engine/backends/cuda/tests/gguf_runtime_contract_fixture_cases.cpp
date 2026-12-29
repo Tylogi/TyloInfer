@@ -2,20 +2,20 @@
 #include "gguf_combined_contract_cases.h"
 #include "gguf_storage_fixture.h"
 #include "engine/models/source/hf_source.h"
-#include "engine/weights/source/row_residual.h"
-#include "engine/weights/encoding/gguf/decode.h"
-#include "engine/weights/rows/gguf.h"
+#include "engine/weights/source/source.h"
+#include "engine/tensor/encoding/ggml/decode.h"
+#include "engine/weights/tables/rows.h"
 #include "engine/backends/cuda/ops/gguf/rotation.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/ops/ffn.h"
 #include "engine/weights/loader.h"
 #include "engine/backends/cuda/native/env.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <iostream>
 #include <bit>
@@ -225,7 +225,7 @@ Layer::Layer(const source::Source& source, const std::string& prefix, bool resid
     width = shape[2];
     owner.begin_load();
     owner.configure(0, {}, false, {});
-    auto loader = owner.loader(source, {}, {.target = Device(kCUDA, mfq_current_cuda_device())});
+    auto loader = tyloi::weights::Loader(source, owner, {}, {.target = Device(kCUDA, mfq_current_cuda_device())});
     gate_up[0] = loader.routed(prefix + "gate", 0, experts, hidden, width, "gate");
     gate_up[1] = loader.routed(prefix + "up", 0, experts, hidden, width, "up");
     down = loader.routed(prefix + "down", 0, experts, width, hidden, "down");

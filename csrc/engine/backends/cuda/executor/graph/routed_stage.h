@@ -5,10 +5,10 @@
 #include "engine/backends/cuda/executor/graph/routed_requirements.h"
 #include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/image_provider.h"
-#include "engine/weights/moe/host/dispatch_plan.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/image_provider.h"
+#include "engine/weights/moe/cost.h"
 #include <atomic>
 #include <cassert>
 #include <climits>

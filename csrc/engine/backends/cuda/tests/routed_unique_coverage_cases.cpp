@@ -1,7 +1,7 @@
 #include "routed_unique_coverage_cases.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/residency/prefill_routes.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/weights/moe/policy.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 

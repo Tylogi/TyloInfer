@@ -6,7 +6,7 @@
 #include "engine/models/common/prefill_rows.h"
 #include "engine/config.h"
 #include "engine/ops/mhc.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/weights/layout/prefetch.h"
 
 #if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"

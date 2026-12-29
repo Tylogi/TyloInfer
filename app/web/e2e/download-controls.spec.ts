@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { mockRepository } from './catalogFixtures';
-import { mockStudioServer } from './mockServer';
+import { postData, mockStudioServer } from './mockServer';
 
 test('checked prefix control retains its paint and state across focus and a failed poll', async ({
   page,
@@ -59,10 +59,10 @@ test('switching the repository source keeps existing files out of the download q
 }) => {
   await mockStudioServer(page);
   await mockRepository(page, ['model-Q4_K_M.gguf']);
-  const requests: string[] = [];
+  const requests: unknown[] = [];
   await page.route('**/api/downloads', (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
-    requests.push(route.request().postDataJSON().provider);
+    requests.push(postData(route.request()).provider);
     return route.fulfill({
       status: 409,
       json: { error: { code: 'download_already_exists', message: 'already exists' } },

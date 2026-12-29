@@ -26,10 +26,23 @@ export default defineConfig({
       },
     },
   ],
-  webServer: {
-    command: 'pnpm run preview:studio --host 127.0.0.1 --port 5187 --strictPort',
-    url: 'http://127.0.0.1:5187',
-    reuseExistingServer: false,
-    timeout: 60_000,
-  },
+  webServer: [
+    {
+      command: 'pnpm run preview:studio --host 127.0.0.1 --port 5187 --strictPort',
+      url: 'http://127.0.0.1:5187',
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+    {
+      command: 'node app/server/tests/fixtures/studio.ts',
+      url: 'http://127.0.0.1:5188/health',
+      reuseExistingServer: false,
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+      env: {
+        TYLOINFER_SMOKE_TOKEN: '',
+        HF_ENDPOINT: 'http://127.0.0.1:1',
+        MODELSCOPE_ENDPOINT: 'http://127.0.0.1:1',
+      },
+    },
+  ],
 });

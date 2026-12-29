@@ -3,11 +3,11 @@
 // Native Qwen4-Exp model graph and generation lifecycle.
 
 #include "mfq_container.h"
-#include "../dflash2/mlx_dflash2.h"
+#include "engine/backends/metal/ops/decode/mlx_dflash2.h"
 #include "mlx_mtp.h"
 #include "mlx_prefix_cache.h"
 #include "mlx_transformer.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 #include "mlx_ssd_expert_cache.h"
 #include "mlx_qsa_kv_offload.h"
 #include "mlx_grid_vision.h"

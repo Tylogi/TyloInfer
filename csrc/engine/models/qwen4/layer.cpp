@@ -1,6 +1,6 @@
 #include "engine/models/qwen4/layer.h"
 #include "engine/models/qwen4/state.h"
-#include "engine/weights/moe/batch.h"
+#include "engine/weights/moe/spec.h"
 
 #include <stdexcept>
 #include <utility>

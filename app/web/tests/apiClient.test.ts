@@ -1,4 +1,5 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { mediaApi } from '../api/media';
+import { itemAt } from './itemAt.ts';
 
 import { afterEach, expect, it, vi } from 'vitest';
 import {
@@ -14,7 +15,7 @@ import {
   setBrowserServiceUrl,
   verifyApiToken,
 } from '../api/client';
-import { jobsApi } from '../api/resources/jobs';
+import { jobsApi } from '../api/jobs';
 
 type TestFetch = (
   input: RequestInfo | URL,
@@ -190,4 +191,56 @@ it('reads native download event history with cancellation', async () => {
     'https://test.invalid/api/downloads/job-a/events',
   );
   expect(itemAt(fetchMock.mock.calls, 0)[1].signal).toBe(controller.signal);
+});
+
+it('broadcasts media authentication and server replacement errors through the shared client', async ({
+  onTestFinished,
+}) => {
+  const auth = vi.fn(),
+    changed = vi.fn();
+  onTestFinished(onAuthenticationRequired(auth));
+  onTestFinished(onServerInstanceChanged(changed));
+  const fetchMock = vi
+    .fn<TestFetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'server_instance_changed',
+            message: 'Replaced',
+            details: {},
+            retryable: false,
+          },
+        }),
+        { status: 409 },
+      ),
+    );
+  vi.stubGlobal('fetch', fetchMock);
+  await expect(
+    mediaApi.uploadMedia(new File(['a'], 'a.png', { type: 'image/png' })),
+  ).rejects.toMatchObject({ status: 401 });
+  expect(auth).toHaveBeenCalledOnce();
+  await expect(mediaApi.fetchMedia('image')).rejects.toMatchObject({
+    code: 'server_instance_changed',
+  });
+  expect(changed).toHaveBeenCalledOnce();
+});
+
+it('does not reset authentication when a cancelled job poll receives a late 401', async ({
+  onTestFinished,
+}) => {
+  const auth = vi.fn();
+  onTestFinished(onAuthenticationRequired(auth));
+  const controller = new AbortController();
+  const response = Promise.withResolvers<Response>();
+  const fetchMock = vi.fn<TestFetch>().mockReturnValue(response.promise);
+  vi.stubGlobal('fetch', fetchMock);
+  const pending = jobsApi.streamJobEvents('job', vi.fn(), controller.signal);
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+  expect(itemAt(fetchMock.mock.calls, 0)[1].signal).toBe(controller.signal);
+  controller.abort();
+  response.resolve(new Response(null, { status: 401 }));
+  await expect(pending).rejects.toThrow();
+  expect(auth).not.toHaveBeenCalled();
 });

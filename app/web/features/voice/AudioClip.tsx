@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { loadVoiceClip } from '../../realtimeAudio';
+import { loadVoiceClip } from './clipStorage';
 
 interface AudioClipProps {
   audioId: string;

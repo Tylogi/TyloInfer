@@ -6,7 +6,7 @@
 #include "engine/backends/metal/native/allocation.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/weights/memory.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <mlx/allocator.h>
 #include <algorithm>
 #include <climits>

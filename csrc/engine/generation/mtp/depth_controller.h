@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../prefill/activity.h"
-#include "engine/generation/mtp/limits.h"
+#include "engine/memory/policy.h"
 #include "batch_policy.h"
 #include "batch_policy_v1.h"
 

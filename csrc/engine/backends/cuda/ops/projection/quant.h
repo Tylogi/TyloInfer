@@ -161,3 +161,8 @@ void nvq_ffn_swiglu_quant_ws_cuda(::tyloi::DenseTensor gate_indices, ::tyloi::De
                                           ::tyloi::DenseTensor gate, int64_t neuron_len, int64_t gs, int64_t sub_bits,
                                           int64_t format, int64_t sign_mode, int64_t mode, ::tyloi::DenseTensor qx,
                                           ::tyloi::DenseTensor xscale);
+
+namespace tyloi::cuda {
+class Collectives;
+Tensor fp32_group(Collectives& collectives, int primary, std::span<const Tensor> weights);
+}

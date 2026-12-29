@@ -15,7 +15,7 @@ const asset = (name: string, url = downloads + name) => ({
   digest: `sha256:${checksum}`,
 });
 
-test('the catalog only offers verified assets for the selected Studio package', () => {
+void test('the catalog only offers verified assets for the selected Studio package', () => {
   const installer = 'TyloInfer_0.2.0_x64-setup.exe';
   const portable = 'TyloInfer_0.2.0_x64-portable.zip';
   const dmg = 'TyloInfer_0.2.0_arm64.dmg';
@@ -37,7 +37,7 @@ test('the catalog only offers verified assets for the selected Studio package', 
   assert.equal(normalizeRelease({ ...release, tag_name: 'agent-v0.2.0' }, 'win32', false), null);
 });
 
-test('existing update preferences and catalog are reused without fetching', async (t) => {
+void test('existing update preferences and catalog are reused without fetching', async (t) => {
   const localData = await mkdtemp(join(tmpdir(), 'tyloinfer-studio-updates-'));
   t.after(() => rm(localData, { recursive: true, force: true }));
   const oldLauncher = process.env.TYLOINFER_STUDIO_LAUNCHER;
@@ -83,7 +83,7 @@ test('existing update preferences and catalog are reused without fetching', asyn
   );
 });
 
-test('only verified Windows downloads are published and cached bytes are checked again before install', async (t) => {
+void test('only verified Windows downloads are published and cached bytes are checked again before install', async (t) => {
   const localData = await mkdtemp(join(tmpdir(), 'tyloinfer-studio-download-'));
   t.after(() => rm(localData, { recursive: true, force: true }));
   const oldLauncher = process.env.TYLOINFER_STUDIO_LAUNCHER;

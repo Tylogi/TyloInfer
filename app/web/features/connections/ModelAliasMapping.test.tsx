@@ -1,7 +1,7 @@
 import { ModelAliasMappingView } from '@ui/features/connections/ModelAliasMappingView';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { runtimeApi } from '../../api/resources/runtime';
+import { runtimeApi } from '../../api/runtime';
 import { ApiError } from '../../api/client';
 import { ModelAliasMapping } from './ModelAliasMapping';
 

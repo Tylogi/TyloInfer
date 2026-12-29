@@ -1,7 +1,6 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
+import chatStyles from '../features/chat/chat.css?inline';
+import { itemAt } from './itemAt.ts';
 
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useChatAutoScroll } from '../features/chat/hooks/useChatAutoScroll';
@@ -231,35 +230,27 @@ it('历史推理默认折叠，流式推理默认展开且只显示当前会话'
 });
 
 it('聊天容器拥有垂直滚动，推理正文不引入独立限高滚动区', () => {
-  const style = document.createElement('style');
-  style.textContent = readFileSync(
-    resolve(import.meta.dirname, '../features/chat/chat.css'),
-    'utf8',
+  render(
+    <>
+      <style>{chatStyles}</style>
+      <section className="chat-view">
+        <div className="message-scroller" data-testid="scroll">
+          <div className="message-list">
+            <details className="reasoning" open>
+              <summary>Thinking</summary>
+              <div className="rich-text">Long reasoning</div>
+            </details>
+          </div>
+        </div>
+      </section>
+    </>,
   );
-  document.head.append(style);
-  try {
-    const rules = Array.from(style.sheet!.cssRules).filter(
-      (rule): rule is CSSStyleRule => rule instanceof CSSStyleRule,
-    );
-    const declarations = (selector: string) =>
-      rules.filter((rule) => rule.selectorText === selector).map((rule) => rule.style);
-    expect(declarations('.chat-view').length).toBeGreaterThan(0);
-    expect(declarations('.message-list').length).toBeGreaterThan(0);
-    expect(
-      declarations('.message-scroller').some(
-        (rule) => rule.getPropertyValue('overflow-y') === 'auto',
-      ),
-    ).toBe(true);
-    expect(declarations('.reasoning .rich-text').length).toBeGreaterThan(0);
-    for (const selector of ['.reasoning', '.reasoning .rich-text']) {
-      expect(declarations(selector).length).toBeGreaterThan(0);
-      for (const rule of declarations(selector)) {
-        expect(rule.getPropertyValue('max-height')).toBe('');
-        expect(rule.getPropertyValue('overflow-y')).toBe('');
-        expect(rule.getPropertyValue('overflow')).toBe('');
-      }
-    }
-  } finally {
-    style.remove();
+  expect(getComputedStyle(screen.getByTestId('scroll')).overflowY).toBe('auto');
+  const text = screen.getByText('Long reasoning');
+  for (const element of [text, text.closest('details')!]) {
+    const style = getComputedStyle(element);
+    expect(['', 'none']).toContain(style.maxHeight);
+    expect(['', 'visible']).toContain(style.overflowY);
+    expect(['', 'visible']).toContain(style.overflow);
   }
 });

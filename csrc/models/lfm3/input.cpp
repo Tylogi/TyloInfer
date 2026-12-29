@@ -1,7 +1,7 @@
 #include "input.h"
 #include "request.h"
-#include "engine/weights/source/metadata.h"
-#include "engine/weights/source/safetensors.h"
+#include "engine/weights/source/meta.h"
+#include "engine/weights/source/formats.h"
 #include "ggml.h"
 #include "gguf.h"
 #include <algorithm>

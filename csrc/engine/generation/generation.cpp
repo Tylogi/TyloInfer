@@ -1,5 +1,5 @@
 #include "engine/engine.h"
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/prefill/prefill.h"
 #include "engine/generation/prefill/preparation.h"
@@ -17,7 +17,7 @@
 #include "engine/scheduler/request.h"
 #include "engine/models/source/model.h"
 #include "engine/state/session/sessions.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 
 #include <algorithm>
 #include <chrono>
@@ -145,7 +145,7 @@ struct Plain {
     tyloi::Executor& executor;
     Budget& budget;
     Decode& graph;
-    weights::Cache& weights;
+    Residency& weights;
     const models::Info& info;
     const Config& config;
     const models::ForwardOptions& forward_options;
@@ -214,7 +214,7 @@ struct Plain {
         }
         // The first graph can retry a partial return after measuring scratch.
         dense_restore_pending = needs_model_graph && weights.has_borrowed_dense();
-        weights.prepare(::tyloi::weights::Cache::Stage::decode, config.device, source);
+        weights.prepare(::tyloi::Residency::Stage::decode, config.device, source);
         graph_active = config.decode_graph.enabled && (!prepared || !prepared->transformed()) &&
                        !input.token_constraint && info.decode_graph && info.graph == models::GraphOwner::executor &&
                        graph.graph && input.sampling.max_tokens >= config.decode_graph.minimum_generation_tokens &&
@@ -374,7 +374,7 @@ struct Native {
     tyloi::Executor& executor;
     Budget& budget;
     Decode& graph;
-    weights::Cache& weights;
+    Residency& weights;
     const models::Info& info;
     const Config& config;
     const models::ForwardOptions& forward_options;
@@ -690,7 +690,7 @@ StepSequence<EventData> Engine::generate(const RequestId& id, Request& request) 
             throw std::logic_error("batch generation is unavailable");
         return batch_->generate(id, request.input, *request.output);
     }
-    return generate_prepared(Native{*model_, *request.state, *executor_, *budget_, *graph_, *weights_, model_info_,
+    return generate_prepared(Native{*model_, *request.state, *executor_, *budget_, *graph_, executor_->residency(), model_info_,
                                     config_, forward_options_, source_.get(), *cache_, mtp_state_, model_->predictor(),
                                     predictor_execution_.get()},
                              request.input, *request.output);

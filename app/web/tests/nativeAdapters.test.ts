@@ -1,25 +1,28 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
-import { applyModelAliases } from '@ui/services/applyModelAliases';
+import { itemAt } from './itemAt.ts';
+import { applyModelAliases } from '@contracts/services/applyModelAliases';
 import { selectRuntime } from '@contracts/format/runtime';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../api/client';
-import { cached, invalidateNativeState, nativeStatus } from '../api/nativeState';
-import { canonicalJson, inspect } from '../api/nativeModels';
+import { cached, invalidateNativeState, nativeStatus, modelObjects } from '../api/state';
+import { canonicalJson, inspect, modelsApi } from '../api/models';
 import { getOperation, operationList, startOperation } from '../api/operations';
 import { resolveRuntimeHero } from '@ui/features/runtime/runtimeHeroState';
-import { modelsApi } from '../api/resources/models';
-import { runtimeApi } from '../api/resources/runtime';
-import { jobsApi, selectDownloadFiles } from '../api/resources/jobs';
-import { sessionsApi } from '../api/resources/sessions';
-import { presetsApi } from '../api/resources/presets';
-import { modelObjects } from '../api/resources/modelObjects';
-import { hubApi } from '../api/resources/hub';
+import { runtimeApi } from '../api/runtime';
+import { selectDownloadFiles } from '@contracts/catalog/downloads';
+import { jobsApi } from '../api/jobs';
+import * as client from '../api/client';
+import { mediaApi } from '../api/media';
+import { sessionsApi } from '../api/sessions';
 import { repositoryLabel } from '@contracts/catalog/recommended';
 import { recommendedCatalog, groupRecommendations } from '@ui/features/models/recommendedModels';
-import { summarizeInspection } from '../../inference/models/analysis';
 import { analysisView, artifactView } from '@contracts/format/native';
-import type { LoadPlan, ModelAnalysis, ModelDescription } from '../api/resources/modelObjects';
-import type { LoadOptions } from '@contracts/api/native';
+import type {
+  ModelSummary,
+  LoadOptions,
+  LoadPlan,
+  ModelAnalysis,
+  ModelDescription,
+} from '@contracts/api/native';
 import type { HubModel, OfficialModels } from '@contracts/api/hub';
 
 type JsonObject = Record<string, unknown>;
@@ -284,13 +287,21 @@ it('restores inline attachments and exact tool arguments without requesting empt
 });
 
 it('renders the registered summaries without scanning the directory or requesting analysis', async () => {
-  const summary = summarizeInspection({
-    ...inspection,
-    tensors: {
-      'model.block.0.mlp.experts.down.weight': { nbytes: 64, dtype: 'Q8_0' },
-      'model.block.0.position_embedding.weight': { nbytes: 32 },
-    },
-  });
+  const summary: ModelSummary = {
+    architecture: 'qwen4_exp',
+    contextCapacity: 262144,
+    defaultContextSize: 32768,
+    yarn: { supported: false, native: null, maximum: null, factor: 1 },
+    sparseAttention: true,
+    qsaCacheSupported: true,
+    structuredDecisions: false,
+    companionRequired: false,
+    shards: 1,
+    tensorCount: 2,
+    dtypes: ['Q8_0'],
+    pleBytes: 32,
+    weights: { dense: 0, experts: 64, embedding: 0 },
+  };
   handler = () => ({ models: ['a', 'b', 'c'].map((id) => ({ ...model, id, summary })) });
   const artifacts = await modelsApi.modelArtifacts(false, true);
   expect(calls.map((call) => call.path)).toEqual(['/api/models?components=true']);
@@ -670,19 +681,19 @@ it('keeps ordinary KV quantization on the ordinary native option', async () => {
     settings: {},
   };
   vi.spyOn(modelObjects, 'analysis').mockResolvedValue(analysisWithoutQsa);
-  vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue(loadPlan);
+  const plan = vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue(loadPlan);
   const { signal } = new AbortController();
   await modelsApi.modelLoadPlan(
     'model-a',
     { precision: 8, preallocate: false, reserve: 10, streamed_jev: false },
     signal,
   );
-  expect(modelObjects.loadPlan).toHaveBeenCalledWith(
+  expect(plan).toHaveBeenCalledWith(
     'model-a',
     expect.objectContaining({ kvQuantizationBits: 8 }),
     signal,
   );
-  expect(itemAt(vi.mocked(modelObjects.loadPlan).mock.calls, 0)[1]).not.toHaveProperty('qsaMode');
+  expect(itemAt(plan.mock.calls, 0)[1]).not.toHaveProperty('qsaMode');
 });
 
 it.each([
@@ -722,13 +733,12 @@ it('keeps every recommended repository and its mirrors selectable through the na
     tags: [],
     files: [],
   };
-  vi.spyOn(hubApi, 'officialLocal').mockResolvedValue(officialModels);
-  vi.spyOn(hubApi, 'get').mockResolvedValue(hubModel);
-  handler = () => ({
-    host: { totalBytes: 64 * 2 ** 30 },
-    devices: [],
-    memoryArchitecture: 'discrete',
-  });
+  handler = (path) => {
+    if (path === '/api/hub/official/local') return officialModels;
+    if (path.startsWith('/api/hub/')) return hubModel;
+    expect(path).toBe('/api/hardware');
+    return { host: { totalBytes: 64 * 2 ** 30 }, devices: [], memoryArchitecture: 'discrete' };
+  };
   const catalog = await modelsApi.officialHubModels();
   const groups = groupRecommendations(recommendedCatalog(catalog.data));
   const flash = groups.find((g) => g.name === 'Qwen3.8-Flash-Next')!;
@@ -850,53 +860,6 @@ it('preserves session model selection and multimodal references in the native sc
   expect(itemAt(calls, 0).body).toEqual({
     title: 'Chat',
     metadata: { model: 'Sample', mode: 'text' },
-  });
-});
-
-it('converts saved sampling presets both ways without losing MTP or zero temperature', async () => {
-  handler = (_path, _method, body) => ({
-    id: 'preset',
-    ...(isRecord(body) ? body : {}),
-    createdAt: '',
-    updatedAt: '',
-  });
-  const preset = await presetsApi.createGenerationPreset({
-    name: 'Test',
-    model: 'Sample',
-    mode: 'text',
-    metadata: {},
-    context_size: null,
-    settings: {
-      sampling: {
-        max_tokens: 256,
-        temperature: 0,
-        top_p: 1,
-        top_k: 0,
-        presence_penalty: 0,
-        frequency_penalty: 0,
-        repetition_penalty: 1,
-        enable_thinking: true,
-        enable_vision: false,
-        enable_mtp: true,
-      },
-      system_prompt: null,
-      include_reasoning_history: false,
-      input_role: 'user',
-      tools: [],
-      tool_choice: 'auto',
-      response_format: { type: 'text' },
-    },
-  });
-  expect(field(itemAt(calls, 0).body, 'options')).toMatchObject({
-    enableMtp: true,
-    temperature: 0,
-    maxTokens: 256,
-  });
-  expect(field(itemAt(calls, 0).body, 'options')).not.toHaveProperty('max_tokens');
-  expect(preset.settings.sampling).toMatchObject({
-    enable_mtp: true,
-    temperature: 0,
-    max_tokens: 256,
   });
 });
 
@@ -1085,4 +1048,348 @@ it('rejects invalid download targets before contacting a repository', async () =
     jobsApi.createJob('download.modelscope', { repo_id: 'owner/model', destination: {} }),
   ).rejects.toThrow('Invalid download directory');
   expect(calls).toHaveLength(0);
+});
+
+it('decodes HTTP metrics and separate usage into request snapshots even when telemetry is missing', async () => {
+  const createdAt = '2026-01-01T00:00:00Z';
+  const usage = { prompt_tokens: 60, completion_tokens: 21, total_tokens: 81 };
+  handler = (path) => {
+    if (path === '/api/models') return { models: [{ ...model, id: 'b' }] };
+    expect(path).toBe('/api/metrics?limit=3');
+    return {
+      metrics: [
+        {
+          id: 1,
+          modelId: 'a',
+          createdAt: '2025-01-01T00:00:00Z',
+          usage: null,
+          metrics: { decode_ms: 100, prefill_ms: 200 },
+        },
+        { id: 2, modelId: 'a', createdAt, usage, metrics: null },
+        {
+          id: 3,
+          modelId: 'b',
+          createdAt,
+          usage,
+          metrics: {
+            prefill_ms: 300,
+            decode_ms: 1000,
+            first_step_tokens: 1,
+            finish_reason: 'stop',
+          },
+        },
+      ],
+    };
+  };
+  const all = await runtimeApi.runtimeMetrics(3);
+  expect((await runtimeApi.runtimeMetrics(3, undefined, 2)).map((row) => row.sequence)).toEqual([
+    3,
+  ]);
+  expect(all).toHaveLength(3);
+  const first = itemAt(all, 0).values.last_request;
+  expect(first?.id).toBe('1');
+  expect(first?.decode_tps).toBeUndefined();
+  expect(first?.prefill_tps).toBeUndefined();
+  const rows = await runtimeApi.runtimeMetrics(3, undefined, 1);
+  expect(rows).toMatchObject([
+    {
+      sequence: 2,
+      instance_id: 'a',
+      values: { last_request: { id: '2', ...usage, completed_at: Date.parse(createdAt) / 1000 } },
+    },
+    {
+      sequence: 3,
+      instance_id: 'b',
+      model: model.name,
+      values: {
+        last_request: {
+          id: '3',
+          ...usage,
+          decode_tps: 20,
+          prefill_tps: 200,
+          finish_reason: 'stop',
+        },
+      },
+    },
+  ]);
+});
+
+it('separates repository metadata for different server instances on the same address', async () => {
+  let source = 'first';
+  handler = () => ({
+    provider: 'huggingface',
+    repository: 'org/model',
+    revision: 'main',
+    files: [],
+    description: source,
+    tags: [],
+    likes: 0,
+    downloads: 0,
+  });
+  const read = () => modelsApi.hubModelInfo('huggingface', 'org/model', 'main');
+  setApiServerInstance(source);
+  expect((await read()).description).toBe(source);
+  source = 'second';
+  expect((await read()).description).toBe('first');
+  setApiServerInstance(source);
+  expect((await read()).description).toBe('second');
+  expect(calls).toHaveLength(2);
+});
+
+it.each([
+  [undefined, null],
+  ['model_context_limit', 'model_limit'],
+  ['device_memory_unavailable', 'memory_unavailable'],
+  ['kv_memory_insufficient', 'memory_limit'],
+  ['unknown', null],
+])('maps native plan reason %s to %s', async (reason, expected) => {
+  const base = handler;
+  handler = (path, method, body) =>
+    path.endsWith('/load-plan')
+      ? { contextSize: 512, cacheMode: 'legacy', usable: !reason, reason }
+      : base(path, method, body);
+  const result = await modelsApi.modelLoadPlan(model.id, {
+    reserve: 10,
+    preallocate: false,
+    streamed_jev: false,
+  });
+  expect(result.reason).toBe(expected);
+});
+
+it.each([false, true])(
+  'replaces old context and QSA overrides in serialized settings (enabled=%s)',
+  async (enabled) => {
+    const base = handler;
+    let settings: unknown = {
+      pinned: true,
+      contextSize: 4096,
+      qsaKvBudgetBytes: 32,
+      qsaKvRamBudgetBytes: 16,
+    };
+    handler = (path, method, body) => {
+      if (path === '/api/models') return { models: [{ ...model, settings }] };
+      if (path === '/api/models/configuration') return { defaults: {} };
+      if (path.endsWith('/configuration')) {
+        settings = body;
+        return { ...model, settings };
+      }
+      return base(path, method, body);
+    };
+    const job = await runtimeApi.configureContext(null, model.id, undefined, {
+      enabled,
+      budget_bytes: 64,
+      ram_budget_bytes: null,
+    });
+    await vi.waitFor(() =>
+      expect(operationList().find((item) => item.id === job.id)?.status).toBe('succeeded'),
+    );
+    expect(settings).toMatchObject({ pinned: true, automaticContext: true });
+    expect(settings).not.toHaveProperty('contextSize');
+    expect(settings).not.toHaveProperty('qsaKvRamBudgetBytes');
+    const policy = await runtimeApi.contextPolicy();
+    expect(policy.model_overrides).toEqual({});
+    if (enabled) {
+      expect(settings).toHaveProperty('qsaKvBudgetBytes', 64);
+      expect(policy.model_qsa_kv_offload?.[model.name]).toMatchObject({
+        enabled: true,
+        budget_bytes: 64,
+      });
+    } else {
+      expect(settings).not.toHaveProperty('qsaKvBudgetBytes');
+      expect(policy.model_qsa_kv_offload).toEqual({});
+    }
+  },
+);
+
+it('keeps simultaneous events from both models in a single snapshot', async () => {
+  const time = '2026-01-01T00:00:00.000Z';
+  handler = (path) => {
+    if (path === '/api/models') return { models: [model, { ...model, id: 'model-b' }] };
+    if (path === '/api/models/model-a/logs')
+      return {
+        logs: [
+          { time, message: 'first' },
+          { time, message: 'second' },
+        ],
+      };
+    if (path === '/api/models/model-b/logs') return { logs: [{ time, message: 'new' }] };
+    throw new Error(path);
+  };
+  const events = await runtimeApi.runtimeLogs(500);
+  expect(events).toHaveLength(3);
+  expect(events).toContainEqual(
+    expect.objectContaining({ instance_id: 'model-b', message: 'new' }),
+  );
+});
+
+it('does not query another server for model status when serving totals arrive late', async () => {
+  handler = (path) => {
+    if (path !== '/api/metrics/summary?scope=session') throw new Error(path);
+    setApiServerInstance('next');
+    return {};
+  };
+  await expect(runtimeApi.servingStatistics('session')).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(calls).toHaveLength(1);
+});
+
+it.each([true, false])(
+  'replaces a saved QSA mode when configuring quantization (enabled=%s)',
+  async (enabled) => {
+    const base = handler;
+    let settings: unknown;
+    handler = (path, method, body) => {
+      if (path === '/api/models')
+        return { models: [{ ...model, settings: { qsaMode: 'affine8', pinned: true } }] };
+      if (path.endsWith('/configuration')) {
+        settings = body;
+        return { ...model, settings };
+      }
+      return base(path, method, body);
+    };
+    const job = await runtimeApi.configureContext(4096, model.id, undefined, undefined, {
+      enabled,
+      bits: 4,
+      algorithm: 'turboquant',
+    });
+    await vi.waitFor(() =>
+      expect(operationList().find((item) => item.id === job.id)?.status).toBe('succeeded'),
+    );
+    expect(settings).toMatchObject({ pinned: true, contextSize: 4096 });
+    if (enabled) {
+      expect(settings).toHaveProperty('qsaMode', 'tq4');
+      expect(settings).not.toHaveProperty('kvQuantizationBits');
+    } else {
+      expect(settings).toHaveProperty('kvQuantizationBits', 0);
+      expect(settings).not.toHaveProperty('qsaMode');
+    }
+  },
+);
+
+it('aborts all readers of pending shared requests when the connection changes', async () => {
+  const read = vi.fn(
+    (signal: AbortSignal) =>
+      new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')));
+      }),
+  );
+  const readers = [cached('old', read), cached('old', read)];
+  expect(read).toHaveBeenCalledTimes(1);
+  setApiServerInstance('other');
+  await expect(cached('old', () => Promise.resolve(42))).resolves.toBe(42);
+  expect(read.mock.calls[0]?.[0].aborted).toBe(true);
+  for (const reader of readers) await expect(reader).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it.each(['update', 'rewind', 'fork'])('stops %s before writing to a new server', async (action) => {
+  vi.spyOn(sessionsApi, 'getSession').mockImplementation(async () => {
+    await Promise.resolve();
+    setApiServerInstance('new');
+    return {
+      id: 'a',
+      model: 'm',
+      mode: 'text',
+      state: 'idle',
+      revision: 1,
+      runtime_instance_id: null,
+      title: 'old',
+      metadata: {},
+      created_at: '',
+      updated_at: '',
+    };
+  });
+  vi.spyOn(sessionsApi, 'listMessages').mockImplementation(async () => {
+    await Promise.resolve();
+    setApiServerInstance('new');
+    return [];
+  });
+  const pending =
+    action === 'update'
+      ? sessionsApi.updateSession('a', { title: 'new' })
+      : action === 'rewind'
+        ? sessionsApi.rewindSession('a', 1, 'm', false)
+        : sessionsApi.forkSession('a', 'm');
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(calls).toHaveLength(0);
+});
+
+it('stops document metadata lookup when the document server changes', async () => {
+  const request = vi.spyOn(client, 'request').mockImplementationOnce(() => {
+    setApiServerInstance('new');
+    return Promise.resolve({ text: 'old', createdAt: '' });
+  });
+  await expect(mediaApi.createDocument('a', 'doc')).rejects.toMatchObject({ name: 'AbortError' });
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('retains native request_metrics_json in saved responses and normalizes MTP flags', async () => {
+  const usage = { prompt_tokens: 48, completion_tokens: 10, total_tokens: 58 };
+  const metrics = {
+    prefill_tokens: 40,
+    cached_tokens: 8,
+    ttft_ms: 200,
+    first_step_ms: 50,
+    first_step_tokens: 1,
+    prefill_ms: 100,
+    prefill_tps: 400,
+    multimodal_ms: 50,
+    model_prefill_ms: 150,
+    decode_ms: 1000,
+    decode_tps: 10,
+    generation_ms: 1200,
+    generation_tps: 8.33,
+    sampling: {
+      max_tokens: 4096,
+      temperature: 0.7,
+      top_k: 20,
+      top_p: 0.8,
+      presence_penalty: 0,
+      frequency_penalty: 0,
+      repetition_penalty: 1,
+      seed: -1,
+      enable_thinking: true,
+      enable_mtp: false,
+      mtp_max_draft_tokens: 3,
+    },
+  };
+  handler = () => ({
+    requests: [
+      { mtp_available: 1, mtp_used: 0, mtp_cycles: 0 },
+      { mtp_available: 0 },
+      { mtp_available: true, mtp_used: false, processor_ms: 42 },
+      { mtp_available: 2 },
+    ].map((flags, index) => ({
+      requestId: String(index),
+      state: 'completed',
+      outputMessageIds: [],
+      metrics: { ...metrics, ...flags, usage },
+    })),
+  });
+  expect(await sessionsApi.listResponses('a', undefined, Promise.resolve([]))).toMatchObject([
+    { usage, performance: { ...metrics, mtp_available: true, mtp_used: false, mtp_cycles: 0 } },
+    { performance: { mtp_available: false } },
+    { performance: { mtp_available: true, mtp_used: false, processor_ms: 42 } },
+    { performance: null },
+  ]);
+});
+
+it('rejects malformed session modes and performance data from stored history', async () => {
+  handler = (path) =>
+    path.endsWith('/requests')
+      ? {
+          requests: [
+            {
+              requestId: 'r',
+              state: 'completed',
+              outputMessageIds: [],
+              metrics: { usage: { prompt_tokens: 'bad' }, sampling: 'bad' },
+            },
+          ],
+        }
+      : { metadata: { mode: 'bad' } };
+  expect((await sessionsApi.getSession('a')).mode).toBe('text');
+  expect(await sessionsApi.listResponses('a', undefined, Promise.resolve([]))).toMatchObject([
+    { usage: null, performance: null },
+  ]);
 });

@@ -4,9 +4,9 @@
 #include "env.h"
 #include "engine/backends/cuda/ops/row_stage.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
-#include "engine/weights/prefetch.h"
-#include "engine/weights/rows/tq.h"
-#include "engine/weights/tq/image.h"
+#include "engine/weights/layout/prefetch.h"
+#include "engine/weights/tables/rows.h"
+#include "engine/backends/cuda/executor/residency/tq/device.h"
 #include "engine/backends/cuda/native/memory.h"
 
 #include <algorithm>

@@ -1,7 +1,7 @@
 #include "engine/ops/qsa.h"
 #include "engine/ops/tree.h"
 #include "engine/weights/memory.h"
-#include "backends/metal/runtime/mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "backends/metal/models/flash_next/qwen4_ops.h"
 #include "engine/models/session/state.h"
 #include "engine/state/sequence.h"

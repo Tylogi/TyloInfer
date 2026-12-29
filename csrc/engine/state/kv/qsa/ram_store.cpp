@@ -1,6 +1,6 @@
 #include "engine/state/kv/qsa/ram_store.h"
-#include "engine/weights/encoding/readers/window.h"
-#include "engine/backends/cpu/native/host_parallel.h"
+#include "engine/io/read_window.h"
+#include "engine/memory/parallel.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>

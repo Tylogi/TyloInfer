@@ -1,8 +1,7 @@
 #include "qwen35_model.h"
 
-#include "engine/weights/encoding/quant/nint_blob.h"
-#include "engine/weights/encoding/fp8/channel.h"
-#include "tyloinfer/loop_layer_plan.h"
+#include "engine/tensor/encoding/quant/nint_blob.h"
+#include "engine/tensor/encoding/fp8/channel.h"
 
 #include "mlx_legacy_tensor_compat.h"
 

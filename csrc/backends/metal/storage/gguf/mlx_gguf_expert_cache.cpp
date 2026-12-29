@@ -5,14 +5,13 @@
 #include "mlx_gguf_expert_cache_internal.h"
 #include "mlx_expert_segment_cache.h"
 #include "mlx_expert_segment_cache_internal.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "mlx_expert_activity.h"
 #include "mlx_resource_telemetry.h"
 #include "mlx_moe_ops.h"
 #include "engine/backends/metal/native/resident_allocations.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/weights/source/source.h"
-#include "engine/weights/source/read.h"
 #include "engine/weights/memory.h"
 #include <algorithm>
 #include <array>

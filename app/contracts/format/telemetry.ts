@@ -1,6 +1,16 @@
-import type { Hardware, ModelStatus, ResourceSample } from '../api/native.ts';
+import type {
+  EngineLogEntry,
+  ModelDescription,
+  Hardware,
+  ModelStatus,
+  ResourceSample,
+} from '../api/native.ts';
 import { isRecord } from '../api/protocol.ts';
 import type {
+  MetricRow,
+  RuntimeMetricSnapshot,
+  RuntimeLogEntry,
+  RuntimeRequestMetrics,
   ServingRequestActivity,
   ServingStatistics,
   RuntimeResources,
@@ -125,4 +135,59 @@ export function resourceView(h: Hardware, sample: ResourceSample): RuntimeResour
     disks: [],
     weights: [],
   };
+}
+
+function requestMetrics(row: MetricRow): RuntimeRequestMetrics {
+  const ms = Date.parse(row.createdAt);
+  const completion = row.usage?.completion_tokens;
+  const prompt = row.usage?.prompt_tokens;
+  const cached =
+    record(row.usage?.prompt_tokens_details).cached_tokens ?? row.metrics?.cached_tokens;
+  const prefill =
+    row.metrics?.prefill_tokens ??
+    (isFiniteNumber(prompt) ? Math.max(0, prompt - Math.max(0, numeric(cached))) : undefined);
+  return {
+    ...row.metrics,
+    ...row.usage,
+    id: String(row.id),
+    finish_reason:
+      typeof row.metrics?.finish_reason === 'string' ? row.metrics.finish_reason : undefined,
+    completed_at: Number.isFinite(ms) ? ms / 1000 : undefined,
+    decode_tps:
+      isFiniteNumber(completion) && numeric(row.metrics?.decode_ms) > 0
+        ? (Math.max(0, completion - numeric(row.metrics?.first_step_tokens)) * 1000) /
+          numeric(row.metrics?.decode_ms)
+        : undefined,
+    prefill_tps:
+      isFiniteNumber(prefill) && numeric(row.metrics?.prefill_ms) > 0
+        ? (prefill * 1000) / numeric(row.metrics?.prefill_ms)
+        : undefined,
+  };
+}
+
+export function metricSnapshot(
+  row: MetricRow,
+  models: readonly ModelDescription[],
+): RuntimeMetricSnapshot {
+  return {
+    sequence: row.id,
+    model: models.find((model) => model.id === row.modelId)?.name,
+    instance_id: row.modelId,
+    captured_at: row.createdAt,
+    values: { last_request: requestMetrics(row) },
+  };
+}
+
+export function modelLogEntries(
+  model: ModelDescription,
+  logs: EngineLogEntry[],
+): RuntimeLogEntry[] {
+  return logs.map((row) => ({
+    sequence: Date.parse(row.time),
+    instance_id: model.id,
+    fields: { model: model.name },
+    created_at: row.time,
+    message: row.message,
+    level: 'info',
+  }));
 }

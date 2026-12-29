@@ -1,7 +1,7 @@
 #include "mlx_csa2.h"
 #include "mlx_deepseek_v41_engram.h"
 #include "mlx_deepseek_v41_mhc.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "mlx_dsa_cache_ops.h"
 #include "mlx_dsa.h"
 #include "mlx_transformer.h"

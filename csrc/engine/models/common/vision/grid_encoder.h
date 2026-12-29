@@ -2,7 +2,7 @@
 #include "engine/models/input.h"
 #include "engine/generation/sequence.h"
 
-#include "engine/weights/fields.h"
+#include "engine/weights/loader.h"
 #include "engine/ops/ops.h"
 #include "engine/models/common/vision/grid_vision.h"
 #include "engine/requests/media.h"
@@ -118,10 +118,10 @@ class Encoder {
         }
     };
 
-    Encoder(::tyloi::weights::Cache& weights, GridVisionConfig config, ::tyloi::Tensor patch_weight,
+    Encoder(::tyloi::Residency& weights, GridVisionConfig config, ::tyloi::Tensor patch_weight,
             ::tyloi::Tensor patch_bias, ::tyloi::Tensor position_weight, std::vector<Layer> blocks);
 
-    ::tyloi::weights::Cache& weights_;
+    ::tyloi::Residency& weights_;
     GridVisionConfig config_;
     ::tyloi::Tensor patch_weight_, patch_bias_, position_weight_;
     std::vector<Layer> blocks_;
@@ -147,10 +147,10 @@ class Vision {
   private:
     StepSequence<Tensor> encode(std::span<const float> pixels, GridShape grid, Device target) const;
     Tensor project(const Tensor& patches, Device target) const;
-    Vision(weights::Cache& weights, Encoder encoder, Norm merger_norm, weights::BiasWeight merger_up,
+    Vision(Residency& weights, Encoder encoder, Norm merger_norm, weights::BiasWeight merger_up,
            weights::BiasWeight merger_down, int64_t image_token_id, int64_t video_token_id);
 
-    ::tyloi::weights::Cache& weights_;
+    ::tyloi::Residency& weights_;
     Encoder encoder_;
     Norm merger_norm_;
     weights::BiasWeight merger_up_;

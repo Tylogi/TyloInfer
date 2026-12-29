@@ -54,6 +54,11 @@ export interface KvSettings {
   qsaMode?: QsaCacheMode;
 }
 
+// CUDA otherwise defaults a compatible QSA layout to Affine8, even with zero TurboQuant bits.
+export function requestedQsaMode(settings: KvSettings) {
+  return settings.qsaMode ?? (settings.kvQuantizationBits === 0 ? 'legacy' : undefined);
+}
+
 type KvCacheComponent = ModelCacheProfile['components'][number];
 export class KvRuleError extends ServerError {
   constructor(code: string, message: string) {
@@ -80,7 +85,7 @@ export function nativeKvPrecisions(
   kind: unknown,
   decision = false,
   backend: KvBackend = 'metal',
-): number[] {
+): KvBits[] {
   if (decision && (kind === 'lfm3' || kind === 'lfm3_d1')) return [];
   if (usesRelativeKv(kind)) return backend === 'cuda' ? [8] : [];
   return KV_SUPPORT[backend].bits
@@ -111,7 +116,7 @@ export function validateKvSettings(
       'kv_dynamic_unavailable',
       'Dynamic KV requires a GPU-resident, non-streamed cache',
     );
-  if (bits && !nativeKvPrecisions(kind, decision, backend).includes(bits))
+  if (bits && !nativeKvPrecisions(kind, decision, backend).some((value) => value === bits))
     throw new KvRuleError(
       'kv_quantization_unavailable',
       'The model does not support the requested KV precision',
@@ -187,7 +192,7 @@ export class KvBudget {
     const text = this.object(config.text_config ?? config);
     const modelType = text.model_type ?? config.model_type;
     const kind = typeof modelType === 'string' ? modelType : '';
-    const requested = settings.qsaMode;
+    const requested = requestedQsaMode(settings);
     if (requested === 'legacy') return requested;
     if (
       !requested &&

@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useRuntime } from '../../app/RuntimeProvider';
 import { useConnectionScope } from '../../app/useConnectionScope';
-import { runtimeApi } from '../../api/resources/runtime';
-import { jobsApi } from '../../api/resources/jobs';
+import { runtimeApi } from '../../api/runtime';
+import { jobsApi } from '../../api/jobs';
 import { getApiBaseUrl } from '../../api/client';
 import { ModelContextSettings } from '../runtime/ModelContextSettings';
 import { jevEndpoint } from '../runtime/endpoint';

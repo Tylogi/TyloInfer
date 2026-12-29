@@ -1,12 +1,11 @@
 #include "engine/backends/cuda/ops/gguf/rows.h"
 #include "backend.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
-#include "engine/backends/cuda/native/allocation.h"
+#include "engine/weights/memory.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/row_stage.h"
-#include "engine/weights/rows/gguf.h"
-#include "engine/weights/rows/gguf_read.h"
+#include "engine/weights/tables/rows.h"
 
 #include <algorithm>
 #include <climits>
@@ -133,7 +132,7 @@ class GgufRowStage final : public RowStage {
         if (!read_)
             read_ = std::make_shared<weights::GgufRead>(tables_, rows_);
         const ResidentAllocationScope resident;
-        const AllocationScope allocation;
+        const tyloi::weights::AllocationScope allocation;
         const MfqCudaGuard guard(device_);
         context_ = default_context(device_.index);
         const auto stream = retain_stream();

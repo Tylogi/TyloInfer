@@ -130,12 +130,14 @@ void Executor::set_memory_limit(Device device, std::size_t bytes) {
 
 void Executor::drain() {
     require_current("drain");
+    residency_.drain();
     metal::drain(*stream_);
 }
 
 void Executor::clear() {
     require_current("clear");
     drain();
+    residency_.reset();
     metal::clear_cache();
 }
 

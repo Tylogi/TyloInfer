@@ -1,7 +1,7 @@
 #include "engine/requests/token_type.h"
 #include "serving.h"
 #include "engine.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/executor/executor.h"
@@ -9,7 +9,7 @@
 #include "engine/engine.h"
 #include "engine/requests/tokenizer.h"
 #include "engine/scheduler/request.h"
-#include "engine/weights/source/gguf.h"
+#include "engine/weights/source/formats.h"
 
 #include <nlohmann/json.hpp>
 

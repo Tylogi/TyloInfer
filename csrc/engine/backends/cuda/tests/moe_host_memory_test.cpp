@@ -1,5 +1,5 @@
 #include "engine/memory/host.h"
-#include "engine/weights/moe/host/policy.h"
+#include "engine/weights/moe/policy.h"
 
 #include <iostream>
 #include <stdexcept>

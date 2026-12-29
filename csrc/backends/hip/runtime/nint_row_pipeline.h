@@ -1,6 +1,6 @@
 #pragma once
 #include "../../hip/include/backend.h"
-#include "engine/weights/encoding/quant/nint_rows.h"
+#include "engine/tensor/encoding/readers/nint_rows.h"
 #include <memory>
 namespace mfq {
 class NintRowCache;
@@ -21,7 +21,7 @@ class NintRowStage {
 };
 class NintRowPipeline {
   public:
-    explicit NintRowPipeline(std::vector<std::shared_ptr<mfq::NintRows>>,
+    explicit NintRowPipeline(std::vector<std::shared_ptr<tyloi::NintRows>>,
                              std::shared_ptr<mfq::NintRowCache> cache = {});
     ~NintRowPipeline();
     void issue(const std::vector<int64_t>& ids, const std::vector<int64_t>& shape, bool early_prefix = false);

@@ -12,8 +12,8 @@
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "engine/generation/prefill/budget.h"
 #include "engine/memory/host.h"
-#include "engine/memory/budget.h"
-#include "engine/backends/cpu/native/host_parallel.h"
+#include "engine/budget.h"
+#include "engine/memory/parallel.h"
 #include "engine/tensor/encoding/qsa/tq_cpu.h"
 #include <algorithm>
 #include <atomic>

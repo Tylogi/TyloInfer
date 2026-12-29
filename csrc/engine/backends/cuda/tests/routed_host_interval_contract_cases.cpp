@@ -1,8 +1,8 @@
 #include "routed_expert_cases.h"
 
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_host.h"
-#include "engine/weights/cache/routed_cache.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/host.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
 
 #include <array>
 #include <cmath>

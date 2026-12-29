@@ -10,7 +10,6 @@
 @import '../ui/features/connections/connections.css';
 @import './features/settings/update-manager.css';
 @import '../ui/features/models/model-browser.css';
-@import './features/jobs/jobs.css';
 @import '../ui/features/analysis/analysis.css';
 @import './features/chat/chat.css';
 @import '../ui/styles/dialogs.css';

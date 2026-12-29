@@ -1,0 +1,25 @@
+import { MemoryBudgetControlsView } from '@ui/features/connections/MemoryBudgetControlsView';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { page } from './page-fixtures';
+import { ServiceContent } from '../service-page';
+import { SharedPresenters } from '../shared-presenters';
+
+vi.mock('@ui/features/connections/MemoryBudgetControlsView', () => ({
+  MemoryBudgetControlsView: vi.fn(() => null),
+}));
+vi.mock('@ui/features/connections/PrefixCacheControlsView', () => ({
+  PrefixCacheControlsView: () => null,
+}));
+
+it('rejects an unknown local memory operation as a Promise', async () => {
+  render(
+    <SharedPresenters tr={page.tr}>
+      <ServiceContent {...page} />
+    </SharedPresenters>,
+  );
+  fireEvent.click(screen.getByRole('tab', { name: 'Cache' }));
+  const services = vi.mocked(MemoryBudgetControlsView).mock.calls[0]?.[0].services;
+  if (!services) throw new Error('Memory services were not mounted');
+  await expect(services.getJob('missing')).rejects.toThrow('Unknown local operation');
+});

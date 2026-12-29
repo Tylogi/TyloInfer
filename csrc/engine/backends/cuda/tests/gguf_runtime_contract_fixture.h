@@ -3,12 +3,12 @@
 #include "gguf_combined_contract_cases.h"
 #include "gguf_storage_fixture.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
-#include "engine/weights/prepare/gguf_weight.h"
+#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
 #include "engine/models/source/model.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/encoding/gguf_quant.h"
-#include "engine/weights/source/row_residual.h"
+#include "engine/residency.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/tensor/encoding/ggml/quant.h"
+#include "engine/weights/source/source.h"
 #include "engine/tensor/encoding/ggml/tensor.h"
 
 #include <array>
@@ -80,7 +80,7 @@ GgmlQuantizedTensor load(const source::Source& source, const std::string& name, 
                          std::int64_t last = -1, std::int64_t column_first = 0, std::int64_t column_last = -1);
 
 struct Layer {
-    weights::Cache owner;
+    Residency owner;
     std::array<Tensor, 2> gate_up;
     Tensor down;
     std::shared_ptr<weights::RoutedExpertCache> cache;

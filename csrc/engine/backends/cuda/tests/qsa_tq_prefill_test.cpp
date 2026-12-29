@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>

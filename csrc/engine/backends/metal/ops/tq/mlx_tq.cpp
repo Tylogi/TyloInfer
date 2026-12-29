@@ -9,8 +9,8 @@
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/native/profile.h"
-#include "mlx_tq_rows.h"
-#include "engine/weights/encoding/tq/rows.h"
+#include "engine/backends/metal/ops/tq_rows.h"
+#include "engine/tensor/encoding/readers/tq_rows.h"
 
 #include <mlx/allocator.h>
 #include <algorithm>

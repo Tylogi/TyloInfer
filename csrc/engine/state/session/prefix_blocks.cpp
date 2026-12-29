@@ -1,7 +1,7 @@
 #include "prefix_blocks.h"
 #include "../disk_budget.h"
-#include "engine/weights/encoding/readers/window.h"
-#include "engine/io/file_range_reader.h"
+#include "engine/io/read_window.h"
+#include "engine/io/reader.h"
 #include "engine/io/path.h"
 
 #include <algorithm>

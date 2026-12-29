@@ -1,12 +1,11 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import chat from '../features/chat/chat.css?inline';
+import overrides from '../styles/overrides.css?inline';
+import selects from '@ui/styles/selects.css?inline';
 import { expect, it } from 'vitest';
 
 it('keeps chat mode and reasoning selects the same height as toolbar buttons', () => {
   const style = document.createElement('style');
-  style.textContent = ['features/chat/chat.css', 'styles/overrides.css', '../ui/styles/selects.css']
-    .map((path) => readFileSync(resolve(import.meta.dirname, '../', path), 'utf8'))
-    .join('\n');
+  style.textContent = [chat, overrides, selects].join('\n');
   const toolbar = document.createElement('div');
   toolbar.className = 'composer-toolbar';
   const button = document.createElement('button');

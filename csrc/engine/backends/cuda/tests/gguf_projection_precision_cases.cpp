@@ -7,7 +7,7 @@
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/projection/prefill.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
-#include "engine/weights/encoding/gguf_quant.h"
+#include "engine/tensor/encoding/ggml/quant.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 
 #include <algorithm>

@@ -1,7 +1,7 @@
 #include "hf.h"
 
 #include "mlx_names.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <stdexcept>
 #include <string>

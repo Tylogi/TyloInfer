@@ -1,4 +1,5 @@
-#include "mlx_memory_residency.h"
+#include "engine/backends/metal/native/resident_allocations.h"
+#include "engine/backends/metal/native/memory.h"
 #include "engine/backends/metal/native/pinned.h"
 
 #include <mlx/allocator.h>
@@ -84,48 +85,49 @@ int main() {
     if (page_info(released))
         throw std::runtime_error("pinned pool destruction retained its mapping");
     using mlx::core::array;
-    using tyloi::metal::MlxMemoryResidency;
+    tyloi::metal::AllocationScope::Log log;
+    tyloi::metal::AllocationScope scope(&log);
     constexpr std::size_t limit = 128 << 20;
     constexpr int bytes = 96 << 20;
     mlx::core::set_default_device(mlx::core::Device::gpu);
     if (!__builtin_available(macOS 15, *))
         return 0;
-    MlxMemoryResidency::configure(limit);
+    tyloi::metal::set_wired_limit(limit);
     auto allocate = [](int size) {
         auto value = array(mlx::core::allocator::malloc(size), mlx::core::Shape{size}, mlx::core::uint8);
         std::memset(value.data<std::uint8_t>(), 1, size);
-        tyloi::metal::MlxWeightResidency::track(value);
+        tyloi::metal::AllocationScope::record(value);
         return value;
     };
     std::optional<array> scratch{allocate(bytes)};
     std::optional<array> weights{allocate(bytes)};
-    const auto saturated = MlxMemoryResidency::wired_bytes();
+    const auto saturated = tyloi::metal::wired_memory();
     scratch.reset();
     mlx::core::clear_cache();
-    const auto before = MlxMemoryResidency::wired_bytes();
+    const auto before = tyloi::metal::wired_memory();
     assert(before < bytes);
     mlx::core::set_wired_limit(limit);
-    assert(MlxMemoryResidency::wired_bytes() == before);
-    MlxMemoryResidency::refresh();
-    const auto after = MlxMemoryResidency::wired_bytes();
+    assert(tyloi::metal::wired_memory() == before);
+    tyloi::metal::refresh_residency();
+    const auto after = tyloi::metal::wired_memory();
     assert(after >= bytes && after <= limit);
     bool weight_budget_rejected = false;
     try {
-        tyloi::metal::MlxWeightResidency::finish_load(bytes - 1);
+        tyloi::metal::ResidentAllocations::take(log, bytes - 1);
     } catch (const std::runtime_error&) {
         weight_budget_rejected = true;
     }
     assert(weight_budget_rejected);
-    tyloi::metal::MlxWeightResidency::begin_load();
-    tyloi::metal::MlxWeightResidency::track(*weights);
+    log.clear();
+    tyloi::metal::AllocationScope::record(*weights);
     auto alias = mlx::core::reshape(*weights, mlx::core::Shape{bytes / 2, 2});
     mlx::core::eval(alias);
-    tyloi::metal::MlxWeightResidency::track(alias);
-    auto residency = tyloi::metal::MlxWeightResidency::finish_load(limit);
+    tyloi::metal::AllocationScope::record(alias);
+    auto residency = tyloi::metal::ResidentAllocations::take(log, limit);
     assert(residency && residency->bytes() == weights->buffer_size());
     assert(weights->data<std::uint8_t>()[0] == 1);
     assert(weights->data<std::uint8_t>()[bytes - 1] == 1);
-    assert(!tyloi::metal::MlxWeightResidency::finish_load(limit));
+    assert(!tyloi::metal::ResidentAllocations::take(log, limit));
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     assert(residency->bytes() == weights->buffer_size());
     assert(weights->data<std::uint8_t>()[0] == 1);
@@ -134,7 +136,7 @@ int main() {
     std::optional<array> excess{allocate(bytes)};
     bool rejected = false;
     try {
-        MlxMemoryResidency::refresh();
+        tyloi::metal::refresh_residency();
     } catch (const std::runtime_error&) {
         rejected = true;
     }

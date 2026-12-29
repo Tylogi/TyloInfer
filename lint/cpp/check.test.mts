@@ -160,11 +160,14 @@ await test('C1 applies the JSON consumer matrix even when the library resolves i
     'engine/backends/cuda/tests/loader.cpp',
     'tools/convert.cpp',
     'engine/weights/moe/profile.cpp',
+    'engine/weights/source/meta.cpp',
     'engine/models/example/assets.cpp',
     'engine/requests/dsml.cpp',
   ];
   const forbidden = [
     'engine/tensor/format.cpp',
+    'engine/weights/loader.cpp',
+    'engine/weights/source/meta.h',
     'engine/ops/config.cpp',
     'engine/scheduler/options.cpp',
     'engine/plugins/load.cpp',
@@ -278,7 +281,7 @@ await test('C4 checks actual lines, template definitions, numeric codebooks and 
     'engine/tensor/types.h': '\n'.repeat(150),
     'engine/tensor/tensor.h': '\r\n'.repeat(300),
     'engine/ok.h': '\n'.repeat(500),
-    'engine/box.hpp': '/* doc */\n' + template + '\n'.repeat(500),
+    'engine/box.hpp': '/* doc */\n' + template + '\n'.repeat(497),
     'engine/backends/cuda/x_internal.h': '',
     [codebook]: '/* data */ 0x100, 0xff,\n',
   });
@@ -309,7 +312,7 @@ await test('C4 checks actual lines, template definitions, numeric codebooks and 
   assert.equal(issues.filter((d) => d.file.endsWith('.inc')).length, 2);
 });
 
-await test('C4 distinguishes pure templates and kernels from headers with small template helpers', (t) => {
+await test('C4 applies the header limit to template fragments and exempts only device kernels', (t) => {
   const helper = 'template<class T> T identity(T value) { return value; }\n';
   const concrete = 'class Cache {\n' + '  void update() {}\n'.repeat(500) + '};\n';
   const { scan } = fixture(t, {
@@ -322,11 +325,20 @@ await test('C4 distinguishes pure templates and kernels from headers with small 
       'template<class T> struct Box {\n' +
       '  T get() { return {}; }\n'.repeat(500) +
       '};\n}\n',
+    'engine/backends/cuda/executor/plans.h': helper.repeat(501),
+    'engine/backends/cuda/kernels/host.h': '// __device__\n' + helper.repeat(500),
     'engine/backends/cuda/kernels/device.cuh': '__device__ int get() { return 0; }\n'.repeat(501),
   });
   assert.deepEqual(
     scan(1).diagnostics.map((d) => d.file),
-    ['csrc/engine/models/inline.h', 'csrc/engine/models/mixed.h', 'csrc/engine/weights/cache.h'],
+    [
+      'csrc/engine/backends/cuda/executor/plans.h',
+      'csrc/engine/backends/cuda/kernels/host.h',
+      'csrc/engine/models/inline.h',
+      'csrc/engine/models/mixed.h',
+      'csrc/engine/models/pure.hpp',
+      'csrc/engine/weights/cache.h',
+    ],
   );
 });
 
@@ -436,11 +448,11 @@ await test('C5 uses each target’s -I and -isystem roots through shared headers
 await test('C5 counts a TU once per heavy header, orders shortest paths and filters only fan-out', (t) => {
   const { root, write, scan, run } = fixture(t, {
     'tests/bridge.h':
-      '#include "jinja/runtime.h"\n#include "peg-parser.h"\n#include "fp8_blob.h"\n#include <nlohmann/json.hpp>',
+      '#include "jinja/runtime.h"\n#include "peg-parser.h"\n#include "engine/tensor/encoding/sq/fp8_blob.h"\n#include <nlohmann/json.hpp>',
     'tests/long.h': '#include "bridge.h"',
     'tests/jinja/runtime.h': '',
     'tests/peg-parser.h': '',
-    'tests/fp8_blob.h': '',
+    'engine/tensor/encoding/sq/fp8_blob.h': '',
     'tests/unused.hpp': '#include "bridge.h"',
   });
   const commands = [];
@@ -541,4 +553,104 @@ await test('C2 ratchets cyclic edges even when the shortest cycle stays unchange
   assert.deepEqual(smaller.diagnostics, []);
   scan(0, '--write-baseline', ...base);
   scan(0, ...base);
+});
+
+await test('C1/C3 isolate residency and weights including indirect device dependencies in units', (t) => {
+  const { scan } = fixture(t, {
+    'engine/residency.h': '#include "bridge.h"\n#include "backends/cpu/x.h"',
+    'engine/weights/loader.h': '#include "bridge.h"',
+    'engine/weights/loader.cpp': '#include "bridge.h"\n#include <hip/hip_runtime.h>',
+    'engine/backends/cpu/x.h': '',
+    'engine/bridge.h':
+      '#include "backends/cpu/x.h"\n#include <cuda.h>\n#include <mlx/mlx.h>\n#include <fstream>\n#include <nlohmann/json.hpp>',
+  });
+  const { diagnostics } = scan(1);
+  for (const file of ['residency.h', 'weights/loader.h', 'weights/loader.cpp']) {
+    const found = diagnostics.filter((d) => d.file === 'csrc/engine/' + file);
+    assert.equal(found.filter((d) => d.rule === 'C3').length, file.endsWith('.cpp') ? 4 : 5);
+    if (file !== 'weights/loader.h') assert(found.some((d) => d.rule === 'C1'));
+  }
+});
+
+await test('C4 keeps residency thin and rejects backend copies of weights and models', (t) => {
+  const { scan, write } = fixture(t, {
+    'engine/residency.h': '\n'.repeat(300),
+    'engine/backends/cuda/executor/residency/cache.cpp': '',
+  });
+  scan(0);
+  write('engine/residency.h', '\n'.repeat(301));
+  write('engine/backends/cuda/weights/a.cu', '');
+  write('engine/backends/metal/models/a.h', '');
+  assert.deepEqual(
+    scan(1).diagnostics.map((d) => d.rule),
+    ['C4', 'C4', 'C4'],
+  );
+});
+
+await test('C1 limits weight headers, readers and loader assembly to their dependencies', (t) => {
+  const { scan, write } = fixture(t, {
+    'engine/weights/loader.h': '#include "residency.h"\n#include "tensor/encoding/dense/blob.h"',
+    'engine/weights/loader.cpp': '#include "residency.h"\n#include "memory/parallel.h"',
+    'engine/weights/source/source.h': '#include "io/reader.h"\n#include "memory/host.h"',
+    'engine/weights/source/meta.cpp': '#include <nlohmann/json.hpp>\n#include <fstream>',
+    'engine/weights/moe/profile.cpp': '#include <nlohmann/json.hpp>\n#include <fstream>',
+    'engine/weights/tables/rows.cpp': '#include "io/window.h"\n#include "memory/pool.h"',
+  });
+  const forbidden = [
+    'models/x.h',
+    'generation/x.h',
+    'scheduler/x.h',
+    'state/x.h',
+    'ops/x.h',
+    'engine.h',
+    'config.h',
+    'budget.h',
+    'residency.h',
+    'memory/parallel.h',
+    'memory/pool.h',
+    'io/window.h',
+  ];
+  for (const name of [...forbidden, 'tensor/encoding/dense/blob.h', 'io/reader.h', 'memory/host.h'])
+    write('engine/' + name, '');
+  scan(0);
+  write('engine/weights/moe/spec.h', forbidden.map((name) => '#include "' + name + '"').join('\n'));
+  write(
+    'engine/weights/moe/policy.cpp',
+    '#include <fstream>\n#include <nlohmann/json.hpp>\n#include "budget.h"',
+  );
+  const issues = scan(1).diagnostics;
+  assert(issues.every((d) => d.rule === 'C1'));
+  assert.equal(issues.filter((d) => d.file.endsWith('spec.h')).length, forbidden.length);
+  assert.equal(issues.filter((d) => d.file.endsWith('policy.cpp')).length, 3);
+});
+
+await test('C1 forbids cross-device includes and kernel dependencies on executors', (t) => {
+  const { scan } = fixture(t, {
+    'engine/backends/cuda/executor/cache.h': '#include "../native/x.h"',
+    'engine/backends/cuda/native/x.h': '',
+    'engine/backends/metal/ops/x.cpp': '#include "../../cuda/native/x.h"',
+    'engine/backends/cuda/kernels/x.cu': '#include "../executor/cache.h"\n#include "../native/x.h"',
+  });
+  assert.deepEqual(
+    scan(1).diagnostics.map((d) => d.summary),
+    [
+      'forbidden include engine/backends/cuda/executor/cache.h',
+      'forbidden include engine/backends/cuda/native/x.h',
+    ],
+  );
+});
+
+await test('C3 catches legacy backend includes through shared headers', (t) => {
+  const { scan } = fixture(t, {
+    'engine/weights/source/meta.cpp': '#include "io/reader.h"',
+    'engine/residency.h': '#include "io/reader.h"',
+    'engine/io/reader.h': '#include "backends/hip/legacy.h"',
+    'backends/hip/legacy.h': '',
+  });
+  const leaks = scan(1).diagnostics.filter((d) => d.rule === 'C3');
+  assert.deepEqual(
+    leaks.map((d) => d.file),
+    ['csrc/engine/residency.h', 'csrc/engine/weights/source/meta.cpp'],
+  );
+  assert(leaks.every((d) => d.summary === 'leaks backends/hip/legacy.h'));
 });

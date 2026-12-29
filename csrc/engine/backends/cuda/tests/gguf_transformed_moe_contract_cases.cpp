@@ -2,9 +2,9 @@
 #include "gguf_runtime_contract_fixture.h"
 #include "gguf_storage_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
-#include "engine/weights/moe/batch.h"
+#include "engine/weights/moe/spec.h"
 #include "engine/ops/ffn.h"
-#include "engine/weights/rows/gguf.h"
+#include "engine/weights/tables/rows.h"
 #include <iostream>
 
 namespace tyloi::cuda::test::gguf_runtime_contract {

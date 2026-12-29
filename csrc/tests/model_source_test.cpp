@@ -1,13 +1,13 @@
 #include "engine/models/source/generated_assets.h"
-#include "engine/weights/encoding/sq/fp8_blob.h"
+#include "engine/tensor/encoding/sq/fp8_blob.h"
 #include "engine/models/source/hf_source.h"
 #include "engine/models/source/mfq.h"
 #include "engine/models/source/mfq_source.h"
 #include "engine/models/source/model_config.h"
-#include "engine/weights/source/mapped.h"
-#include "engine/weights/encoding/tq/rows.h"
-#include "engine/weights/encoding/error.h"
-#include "engine/weights/moe/residency/startup_profile.h"
+#include "engine/weights/source/source.h"
+#include "engine/tensor/encoding/readers/tq_rows.h"
+#include "engine/tensor/encoding/error.h"
+#include "engine/weights/moe/profile.h"
 
 #include <algorithm>
 #include <array>

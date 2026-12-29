@@ -1,3 +1,4 @@
+import mark from '@ui/assets/tylogi-ai-lab-mark.svg';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { FailureView } from './FailurePage';
@@ -20,6 +21,9 @@ it('显示完整故障信息并执行恢复操作', () => {
     />,
   );
 
+  const alert = screen.getByRole('alert', { name: '界面遇到错误' });
+  expect(alert).toHaveTextContent('TyloInfer');
+  expect(alert.querySelector('img')).toHaveAttribute('src', mark);
   expect(screen.getByRole('heading', { name: '界面遇到错误' })).toBeTruthy();
   fireEvent.click(screen.getByText('查看错误详情'));
   expect(screen.getByText('render failed')).toBeTruthy();

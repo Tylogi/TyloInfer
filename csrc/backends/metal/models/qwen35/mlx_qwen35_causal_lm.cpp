@@ -2,7 +2,7 @@
 #include "mlx_legacy_tensor_compat.h"
 #include "mlx_mtp.h"
 #include "engine/backends/metal/native/profile.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/backends/metal/native/stream.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/ops/tensor.h"
@@ -32,20 +32,18 @@ using mlx::core::Shape;
 
 array load_decision_weight(const ModelSource& source, int hidden) {
     namespace mx = mlx::core;
-    if (!source.has_asset(kDecisionReadoutAsset))
-        throw std::invalid_argument("trained decision model is missing readout.safetensors");
-    const auto bytes = source.read_asset(kDecisionReadoutAsset);
-    const auto [dtype, values] = parse_decision_readout(bytes, hidden);
+    const auto matrix = models::read_decision_matrix(source, hidden);
+    const auto values = std::span(matrix.bytes).subspan(matrix.offset);
     const Shape shape{255, hidden};
     auto weight = [&] {
-        if (dtype == "F32") {
+        if (matrix.dtype == kFloat32) {
             std::vector<float> data(values.size() / sizeof(float));
             std::memcpy(data.data(), values.data(), values.size());
             return array(data.data(), shape, mx::float32);
         }
         std::vector<std::uint16_t> data(values.size() / sizeof(std::uint16_t));
         std::memcpy(data.data(), values.data(), values.size());
-        return mx::astype(mx::view(array(data.data(), shape, mx::uint16), dtype == "BF16" ? mx::bfloat16 : mx::float16),
+        return mx::astype(mx::view(array(data.data(), shape, mx::uint16), matrix.dtype == kBFloat16 ? mx::bfloat16 : mx::float16),
                           mx::float32);
     }();
     weight.eval();
@@ -296,7 +294,7 @@ MlxQwen35CausalLm MlxQwen35CausalLm::load(const MfqContainer& model, const Confi
                                           const Qwen35TensorNames& names) {
     const auto& runtime_config = config;
     const auto* source = model.native_source();
-    auto decision = source ? decision_model_spec(*source) : std::nullopt;
+    auto decision = source ? models::decision_spec(*source) : std::nullopt;
     const bool trained_readout = decision && !decision->vocabulary_readout;
     std::optional<array> decision_weight;
     if (trained_readout)
@@ -383,7 +381,7 @@ MlxQwen35CausalLm::MlxQwen35CausalLm(Config config, MlxEmbedding embedding, std:
                                      MlxRmsNorm output_norm, std::optional<MlxLinear> output,
                                      mlx::core::Dtype activation_dtype, std::optional<MlxQwen35MtpModule> mtp,
                                      std::optional<MlxGridVisionPromptComponent> vision,
-                                     std::optional<DecisionModelSpec> decision, std::optional<array> decision_readout)
+                                     std::optional<models::DecisionSpec> decision, std::optional<array> decision_readout)
     : config_(std::move(config)), embedding_(std::move(embedding)), layers_(std::move(layers)),
       output_norm_(std::move(output_norm)), output_(std::move(output)), activation_dtype_(activation_dtype),
       mtp_(std::move(mtp)), vision_(std::move(vision)), decision_(std::move(decision)),
@@ -458,7 +456,7 @@ tyloi::engine::DecisionResult MlxQwen35CausalLm::decide(const tyloi::engine::Dec
             (spec.max_tokens && tokens > *spec.max_tokens) || tokens > 1048576 - total || read.labels.empty() ||
             read.labels.size() > 255)
             throw std::invalid_argument("invalid decision prompt or label count");
-        if (spec.attention == DecisionAttention::prefix_bidirectional &&
+        if (spec.attention == models::DecisionAttention::prefix_bidirectional &&
             (!read.state_tokens || read.state_tokens >= tokens))
             throw std::invalid_argument("decision state boundary is outside the prompt");
         if (std::any_of(read.prompt.begin(), read.prompt.end(),
@@ -479,8 +477,8 @@ tyloi::engine::DecisionResult MlxQwen35CausalLm::decide(const tyloi::engine::Dec
         const int tokens = static_cast<int>(read.prompt.size());
         const std::vector<std::int32_t> ids(read.prompt.begin(), read.prompt.end());
         const array input(ids.data(), {1, tokens}, mx::int32);
-        const int boundary = spec.attention == DecisionAttention::bidirectional ? -1
-                             : spec.attention == DecisionAttention::prefix_bidirectional
+        const int boundary = spec.attention == models::DecisionAttention::bidirectional ? -1
+                             : spec.attention == models::DecisionAttention::prefix_bidirectional
                                  ? static_cast<int>(read.state_tokens)
                                  : 0;
         auto hidden = backbone_forward(embed_tokens(input), nullptr, false, 0, boundary);

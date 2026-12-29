@@ -2,7 +2,7 @@
 
 #include "engine/requests/constraint.h"
 #include "mfq_container.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 #include "mlx_transformer.h"
 
 #include <cstdint>

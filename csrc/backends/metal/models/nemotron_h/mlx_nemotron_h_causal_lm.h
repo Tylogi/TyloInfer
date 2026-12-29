@@ -6,7 +6,7 @@
 #include "mlx_nemotron_h_linear_attention.h"
 #include "mlx_nemotron_h_moe.h"
 #include "mlx_nemotron_h_vision.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 
 #include <cstddef>
 #include <cstdint>

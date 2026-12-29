@@ -1,5 +1,5 @@
 #pragma once
-#include "engine/weights/moe/host/dispatch_plan.h"
+#include "engine/weights/moe/cost.h"
 #include <stdexcept>
 
 inline int dispatch_reuse_checks() {

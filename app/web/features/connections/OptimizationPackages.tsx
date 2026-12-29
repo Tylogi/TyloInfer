@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router';
 import { OptimizationPackagesView } from '@ui/features/connections/OptimizationPackagesView';
-import { optimizationApi } from '../../api/resources/optimizations';
+import { optimizationApi } from '../../api/connections';
 import { useSettings } from '../settings/SettingsProvider';
 interface OptimizationPackagesProps {
   mode?: 'manage' | 'download';

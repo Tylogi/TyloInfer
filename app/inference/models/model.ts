@@ -19,7 +19,7 @@ import { analyzeInspection } from './analysis.ts';
 import { type MediaCache, prepareMedia, type VideoCache } from '../media/prepare.ts';
 import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
-import { validateKvSettings, kvBackend } from '../../contracts/rules/kv.ts';
+import { validateKvSettings, kvBackend, requestedQsaMode } from '../../contracts/rules/kv.ts';
 import { validateLoadOptions, withoutManualKv } from '../../contracts/rules/load-context.ts';
 import { LoadPlanner } from './load-plan.ts';
 import { storageUnavailable } from './model-files.ts';
@@ -51,7 +51,8 @@ export function mergeLoadSettings(saved: LoadOptions, options: LoadOptions): Loa
   // A newly selected codec supersedes the other codec saved by an earlier load.
   if (options.qsaMode && options.qsaMode !== 'legacy' && options.kvQuantizationBits === undefined)
     delete settings.kvQuantizationBits;
-  if (options.kvQuantizationBits && options.qsaMode === undefined) delete settings.qsaMode;
+  if (options.kvQuantizationBits !== undefined && options.qsaMode === undefined)
+    delete settings.qsaMode;
   return settings;
 }
 
@@ -465,7 +466,7 @@ export class Model {
             : settings.kvVramPreallocated
               ? 1
               : 0,
-        TYLOINFER_QSA_CACHE_MODE: settings.qsaMode,
+        TYLOINFER_QSA_CACHE_MODE: cuda ? requestedQsaMode(settings) : undefined,
         TYLOINFER_SERVER_RESIDENT_BUDGET_BYTES: reservation ?? undefined,
         TYLOINFER_RUNTIME_DISABLE_PREFIX_CACHE: settings.prefixCache === false ? 1 : undefined,
         TYLOINFER_RUNTIME_PREFIX_CACHE_RAM_BYTES: settings.prefixCacheRamBytes,

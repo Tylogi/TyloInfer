@@ -1,11 +1,11 @@
 #pragma once
 
 #include "engine/generation/prefill/budget.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/prepare/prefill_uploads.h"
-#include "engine/weights/moe/prepare/projection.h"
-#include "engine/weights/moe/routed_groups.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/prepare/prefill_uploads.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/routed_groups.h"
 
 #include <numeric>
 

@@ -1,11 +1,13 @@
 #include "routed_backup_fixture.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
-#include "engine/weights/cache/routed_admission.h"
+#include "engine/backends/cuda/executor/residency/admission_support.h"
+#include "engine/backends/cuda/executor/residency/admission_exchange.h"
+#include "engine/backends/cuda/executor/residency/admission_plan.h"
 #include "engine/memory/host.h"
-#include "engine/weights/cache/routed_bank.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
+#include "engine/backends/cuda/executor/residency/bank.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
 #include "engine/backends/cuda/native/env.h"
 
 #include <atomic>

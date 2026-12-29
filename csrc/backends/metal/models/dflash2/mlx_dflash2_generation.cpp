@@ -1,4 +1,4 @@
-#include "mlx_dflash2.h"
+#include "engine/backends/metal/ops/decode/mlx_dflash2.h"
 #include "../flash_next/mlx_qwen4_causal_lm.h"
 #include "../qwen35/mlx_qwen35_causal_lm.h"
 #include "engine/generation/mtp/policy.h"

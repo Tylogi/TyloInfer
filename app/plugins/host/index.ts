@@ -6,7 +6,7 @@ import { InferenceService } from '../../inference/service.ts';
 import { EngineAdapter, PROVIDER } from './engine.ts';
 import type { GenerationDefaults } from '../../contracts/api/native.ts';
 import { createRpcHandler } from './rpc.ts';
-import { installLoopNotice } from './loop-notice.ts';
+import { installLoopNotice, type LoopEvents } from './loop-notice.ts';
 import type { Listener, RpcPeer, RpcHandler } from './types.ts';
 
 // Cordis declares FiberState.ACTIVE as a compile-time enum, not a JS export.
@@ -30,7 +30,7 @@ interface HostLoaderEntry {
   fiber?: { state: number };
 }
 
-interface HostContext {
+interface HostContext extends LoopEvents {
   connection: {
     rpc: {
       handle(channel: string, handler: RpcHandler): void | (() => Promise<void>);

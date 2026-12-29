@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/executor.h"
-#include "engine/weights/encoding/format_features.h"
+#include "engine/tensor/encoding/formats.h"
 
 namespace tyloi::cuda {
 class Executor;

@@ -1,4 +1,4 @@
-#include "engine/weights/encoding/tensor_dtype.h"
+#include "engine/tensor/encoding/formats.h"
 
 #include <cassert>
 

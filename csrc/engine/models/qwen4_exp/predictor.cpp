@@ -7,7 +7,7 @@
 #include "engine/ops/residual.h"
 #include "engine/ops/ffn.h"
 #include "engine/ops/qsa.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/weights/layout/prefetch.h"
 #include <algorithm>
 #include <array>
 #include <limits>

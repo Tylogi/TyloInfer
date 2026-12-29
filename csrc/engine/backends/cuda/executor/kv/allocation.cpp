@@ -4,7 +4,7 @@
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/vmm.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 
 #include <algorithm>
 #include <cstring>
@@ -173,7 +173,7 @@ void KvMemoryAllocation::ensure(int64_t tokens) {
 }
 
 void KvMemoryAllocation::materialize(const engine::KvOptions& policy, const engine::KvPlacement& placement,
-                                     std::shared_ptr<state::KvOffloadStore> store, weights::Cache* lending) {
+                                     std::shared_ptr<state::KvOffloadStore> store, Residency* lending) {
     const auto cells = placement.cells;
     const auto shape = [&](int64_t w) { return std::vector<int64_t>{1, layout.heads, layout.maximum, w}; };
     auto index_options = options;

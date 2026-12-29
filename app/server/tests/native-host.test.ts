@@ -1399,7 +1399,7 @@ void test(
     const runtime = await InferenceService.open({ directory, executable });
     try {
       const model = await runtime.models.register(path);
-      for (const bits of [8, 3.5]) {
+      for (const bits of [8, 3.5] as const) {
         await model.load({ contextSize: 2048, kvPlacement: 'ram', kvQuantizationBits: bits });
         const status = (await model.status()).runtime;
         assert.equal(status?.kv_quantization_supported, 1);

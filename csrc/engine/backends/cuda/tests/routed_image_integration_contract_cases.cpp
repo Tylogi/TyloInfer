@@ -1,5 +1,6 @@
+#include "engine/ops/ffn.h"
 #include "routed_expert_cases.h"
-#include "engine/weights/moe/residency/startup_profile.h"
+#include "engine/weights/moe/profile.h"
 
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
@@ -9,13 +10,13 @@
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/residency/retention.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/weights/moe/cost.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/weights/source/source.h"
 
 #include <algorithm>
@@ -37,7 +38,7 @@
 
 #include "routed_resident_overlap_cases.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #include "engine/weights/loader.h"
 
 #include <limits>
@@ -180,7 +181,7 @@ class Source final : public source::Source {
 
 struct Layer {
     Source source;
-    weights::Cache owner;
+    Residency owner;
     std::array<Tensor, 3> projections;
     std::array<const weights::RoutedExpertBank*, 3> banks{};
     std::array<std::string, 3> names;
@@ -198,7 +199,7 @@ struct Layer {
         source.add(unused, 2, 7, 256, 7);
         owner.begin_load();
         owner.configure(8192, {}, false, {});
-        const auto loader = owner.loader(source, {}, {.target = device});
+        const auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
         for (int role = 0; role < 3; ++role) {
             projections[role] = loader.routed(names[role], 0, experts, role == 2 ? width : hidden,
                                               role == 2 ? hidden : width, roles[role]);

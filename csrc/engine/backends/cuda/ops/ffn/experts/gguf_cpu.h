@@ -1,12 +1,11 @@
 #pragma once
 
-#include "engine/backends/cpu/native/gguf_cpu.h"
-#include "engine/backends/cpu/native/gguf_cpu_activation.h"
+#include "engine/ops/host_projection.h"
 #include "engine/backends/cuda/executor/graph/routed.h"
 #include "engine/backends/cuda/ops/ffn/experts/host.h"
 #include "engine/backends/cuda/ops/ffn/mlp.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/moe/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
 
 namespace tyloi::cuda::gguf {
 

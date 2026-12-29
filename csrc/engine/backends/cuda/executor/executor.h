@@ -1,4 +1,8 @@
 #pragma once
+#include "engine/residency.h"
+namespace tyloi {
+class Residency;
+}
 
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/ops/attention/attention.h"
@@ -21,7 +25,6 @@
 
 class TqExec;
 namespace tyloi::weights {
-class Cache;
 class LayerStream;
 } // namespace tyloi::weights
 namespace tyloi::state {
@@ -57,12 +60,13 @@ class Executor : public tyloi::Executor {
     };
     std::weak_ptr<const BudgetLink> budget_link() const noexcept { return budget_; }
     tyloi::engine::Metrics metrics() const override;
+    Residency& residency() override { return residency_; }
     void drain() override;
     void clear() override;
     std::size_t transient_storage_bytes() const noexcept override;
     bool can_pause() const override;
     void release_transient_storage() override;
-    std::unique_ptr<MemoryLoan> lend(weights::Cache&, Device, std::size_t, std::size_t contiguous_bytes = 0) override;
+    std::unique_ptr<MemoryLoan> lend(Device, std::size_t, std::size_t contiguous_bytes = 0) override;
     // Set the default device during loading, before publication or concurrent submissions.
     void set_primary(int primary) noexcept { primary_ = primary; }
     std::unique_ptr<tyloi::Executor::Scope> enter(int device);
@@ -73,7 +77,7 @@ class Executor : public tyloi::Executor {
     /** Create the root executor's KV owner before model loading. */
     void init_kv(const engine::KvOptions& policy, bool explicit_policy = false);
     /** Finalize KV mappings after model loading and publish them to the weight cache. */
-    void finalize_kv(tyloi::weights::Cache& weights);
+    void finalize_kv();
     void bind_layer_stream(const std::shared_ptr<weights::LayerStream>& stream);
     void stage_layer(std::size_t index);
     std::shared_ptr<KvMemoryManager> kv_memory() const noexcept { return kv_memory_.lock(); }
@@ -202,6 +206,7 @@ class Executor : public tyloi::Executor {
     Collectives& collectives_;
     std::unique_ptr<RouteStats> owned_routes_;
     RouteStats& routes_;
+    Residency residency_;
     std::weak_ptr<KvMemoryManager> kv_memory_;
     std::weak_ptr<state::KvOffloadStore> kv_offload_;
     std::shared_ptr<KvMemoryManager> owned_kv_memory_;

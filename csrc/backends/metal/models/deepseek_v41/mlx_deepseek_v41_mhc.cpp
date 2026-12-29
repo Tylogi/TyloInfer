@@ -1,6 +1,6 @@
 #include "mlx_deepseek_v41_mhc.h"
 #include "mlx_hyper_connection.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 
 #include <algorithm>
 #include <cmath>

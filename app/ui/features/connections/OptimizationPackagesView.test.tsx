@@ -4,9 +4,9 @@ import type { OptimizationServices } from '@contracts/services';
 import { OptimizationPackagesView } from './OptimizationPackagesView';
 
 const tr = (zh: string) => zh;
-function services(): OptimizationServices<AbortSignal> {
+function services() {
   return {
-    optimizations: vi.fn().mockResolvedValue({
+    optimizations: vi.fn<OptimizationServices<AbortSignal>['optimizations']>().mockResolvedValue({
       backend: 'cuda',
       data: [
         {
@@ -20,16 +20,22 @@ function services(): OptimizationServices<AbortSignal> {
         },
       ],
     }),
-    installOptimization: vi.fn().mockResolvedValue({ id: 'install', status: 'queued' }),
-    configureOptimization: vi.fn().mockResolvedValue({ enabled: false }),
-    optimizationJob: vi.fn().mockResolvedValue({ id: 'install', status: 'succeeded' }),
-  };
+    installOptimization: vi
+      .fn<OptimizationServices<AbortSignal>['installOptimization']>()
+      .mockResolvedValue({ id: 'install', status: 'queued' }),
+    configureOptimization: vi
+      .fn<OptimizationServices<AbortSignal>['configureOptimization']>()
+      .mockResolvedValue({ enabled: false }),
+    optimizationJob: vi
+      .fn<OptimizationServices<AbortSignal>['optimizationJob']>()
+      .mockResolvedValue({ id: 'install', status: 'succeeded' }),
+  } satisfies OptimizationServices<AbortSignal>;
 }
 
 it('updates the server before reporting a saved package preference', async () => {
   const api = services();
   let finish: (() => void) | undefined;
-  vi.mocked(api.configureOptimization).mockImplementation(
+  api.configureOptimization.mockImplementation(
     () =>
       new Promise((resolve) => {
         finish = () => {
@@ -49,7 +55,7 @@ it('updates the server before reporting a saved package preference', async () =>
 
 it('waits for the install job and restores progress after the page is reopened', async () => {
   const api = services();
-  vi.mocked(api.optimizations).mockResolvedValue({
+  api.optimizations.mockResolvedValue({
     backend: 'cuda',
     data: [],
     active_install: { id: 'install', status: 'running', progress: 0.4 },
@@ -69,7 +75,7 @@ it('waits for the install job and restores progress after the page is reopened',
 
 it('keeps loaded package updates disabled in downloads', async () => {
   const api = services();
-  vi.mocked(api.optimizations).mockResolvedValue({
+  api.optimizations.mockResolvedValue({
     backend: 'cuda',
     data: [
       {
@@ -90,7 +96,7 @@ it('keeps loaded package updates disabled in downloads', async () => {
 
 it('starts one install on an explicit click and does not retry a rejected write', async () => {
   const api = services();
-  vi.mocked(api.installOptimization).mockRejectedValue(new Error('Download rejected'));
+  api.installOptimization.mockRejectedValue(new Error('Download rejected'));
   render(<OptimizationPackagesView services={api} tr={tr} mode="download" />);
   fireEvent.click(await screen.findByRole('button', { name: '更新' }));
   await screen.findByText('Download rejected');

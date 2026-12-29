@@ -15,7 +15,7 @@
 #include "mfe_expert_store.h"
 #include "moe_quant_range_source.h"
 
-std::shared_ptr<mfq::NintRows> load_nint_row_table(const mfq::ModelSource& source, const std::string& name,
+std::shared_ptr<tyloi::NintRows> load_nint_row_table(const mfq::ModelSource& source, const std::string& name,
                                                    bool prefer_mapping) {
     throw std::runtime_error("Legacy MFQ tensor formats are no longer supported");
 }

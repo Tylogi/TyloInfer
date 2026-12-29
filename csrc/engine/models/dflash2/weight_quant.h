@@ -1,7 +1,7 @@
 #pragma once
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/weights/encoding/gguf_quant.h"
+#include "engine/tensor/encoding/ggml/quant.h"
 #include <algorithm>
 #include <stdexcept>
 #include <type_traits>

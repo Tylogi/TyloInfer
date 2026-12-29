@@ -1,5 +1,5 @@
 #include "routed_expert_cases.h"
-#include "engine/weights/cache/routed_cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/ops/ffn/experts/gguf_cpu.h"
 #include "gguf_storage_fixture.h"
 

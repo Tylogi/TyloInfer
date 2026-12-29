@@ -1,6 +1,6 @@
 ﻿#pragma once
 #include "config.h"
-#include "engine/weights/source/tensor.h"
+#include "engine/weights/source/source.h"
 #include <cstdint>
 #include <filesystem>
 #include <memory>

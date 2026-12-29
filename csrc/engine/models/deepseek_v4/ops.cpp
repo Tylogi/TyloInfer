@@ -8,8 +8,7 @@
 #include "engine/models/common/load.h"
 #include "engine/models/source/model_graph.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/experts.h"
-#include "engine/weights/prepare/quant.h"
+#include "engine/weights/moe/spec.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/models/deepseek_v4/load.h"
@@ -93,7 +92,7 @@ void load_layer(Layer& layer, const tyloi::weights::Loader& weights, const Confi
             if (!(weight.dim() == 2 && weight.size(0) == output_dim && weight.size(1) == c.hidden_size))
                 throw std::runtime_error("FP32 compressor projection shape mismatch");
         }
-        layer.compressor.projection = tyloi::weights::fp32_group(collectives, primary, projection);
+        layer.compressor.projection = tyloi::cuda::fp32_group(collectives, primary, projection);
         layer.compressor.ape = std::make_shared<DenseTensor>(
             weights.tensor(p + "attention.compressor.position").dense().to(::tyloi::kFloat32).contiguous());
         layer.compressor.norm = std::make_shared<DenseTensor>(
@@ -110,7 +109,7 @@ void load_layer(Layer& layer, const tyloi::weights::Loader& weights, const Confi
             if (!(weight.dim() == 2 && weight.size(0) == 2 * c.index_head_dim && weight.size(1) == c.hidden_size))
                 throw std::runtime_error("FP32 compressor projection shape mismatch");
         }
-        layer.indexer_compressor.projection = tyloi::weights::fp32_group(collectives, primary, projection);
+        layer.indexer_compressor.projection = tyloi::cuda::fp32_group(collectives, primary, projection);
         layer.indexer_compressor.ape = std::make_shared<DenseTensor>(
             weights.tensor(p + "attention.indexer.compressor.position").dense().to(::tyloi::kFloat32).contiguous());
         layer.indexer_compressor.norm = std::make_shared<DenseTensor>(

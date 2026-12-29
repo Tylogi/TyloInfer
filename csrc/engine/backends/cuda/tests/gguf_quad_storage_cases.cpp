@@ -1,6 +1,6 @@
 #include "gguf_storage_cases.h"
 #include "gguf_storage_fixture.h"
-#include "engine/weights/prepare/gguf_weight.h"
+#include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
 #include <iostream>
 
 namespace gguf_storage_test {
@@ -14,8 +14,8 @@ void run_quad_compute_storage() {
                                  GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S,   GGML_TYPE_Q2_K};
     const auto cpu = tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);
     {
-        tyloi::cuda::AllocationScope::Log allocations;
-        const tyloi::cuda::AllocationScope track(allocations);
+        tyloi::weights::AllocationScope::Log allocations;
+        const tyloi::weights::AllocationScope track(allocations);
         Source source;
         source.add("w", {16, 4096}, GGML_TYPE_IQ2_XXS);
         auto weight = load_quad(source, "w", mfq_current_cuda_device());

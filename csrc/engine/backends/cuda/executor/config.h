@@ -1,11 +1,12 @@
 #pragma once
+namespace tyloi { class Residency; }
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/config.h"
 #include "engine/ops/ops.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/options.h"
-#include "engine/weights/placement.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/weights/layout/placement.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -14,9 +15,7 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi::weights {
-class Cache;
-}
+
 namespace tyloi::engine {
 struct LoadOptions;
 }
@@ -67,7 +66,7 @@ void configure_load(CudaLoadConfig& config, const tyloi::engine::LoadOptions& op
 tyloi::models::LoadOptions model_options(const CudaLoadConfig& config, std::int64_t context, bool components,
                                          bool transposed);
 void configure_generation(tyloi::engine::Config& runtime, const CudaLoadConfig& config, Executor& executor,
-                          const tyloi::weights::Cache& weights, const tyloi::models::Info& info);
+                          const tyloi::Residency& weights, const tyloi::models::Info& info);
 
 std::pair<CudaLoadConfig, Executor::Options> load_cuda_execution_config();
 std::vector<tyloi::Device> cuda_devices(const CudaLoadConfig& config);

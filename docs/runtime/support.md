@@ -92,7 +92,7 @@ the internal SSD.
 
 The native Metal worker continuously batches eligible Flash-Next requests,
 including ordinary decode, native MTP, and DFlash2. See
-[Metal native serving](../architecture/runtime.md#speculative-decoding) for the required
+[Metal native serving](../architecture/csrc/engine/runtime.md#speculative-decoding) for the required
 weights, setup, and request parameters.
 
 ### AMD GPUs and ROCm (HIP)

@@ -1,5 +1,6 @@
+import { remoteNodeView, remoteNodeInput } from '@contracts/format/connections';
 import type { RemoteNodeServices, MemoryPolicyServices } from '@contracts/services';
-import { applyModelAliases } from '@ui/services/applyModelAliases';
+import { applyModelAliases } from '@contracts/services/applyModelAliases';
 import { modelAliasMap } from '@contracts/format/model-aliases';
 import type { PageProps } from './client';
 import type { JobResource } from '@contracts/api';
@@ -19,6 +20,8 @@ export function ServiceContent({
   values,
   models,
   api,
+  optimizations,
+  state,
   write,
   tr,
   openSettings,
@@ -84,28 +87,9 @@ export function ServiceContent({
   };
   const remoteServices: RemoteNodeServices = {
     remoteNodes: async (refresh) =>
-      (await api.read('nodes', { refresh })).nodes.map((n) => ({
-        ...n,
-        api_key_env: n.keyEnvironment,
-        healthy: n.health?.healthy ?? false,
-        models: Object.keys(n.models ?? {}),
-        active_requests: 0,
-        metrics: {},
-        last_checked_at: n.health?.checkedAt,
-        error: n.health?.error,
-        created_at: '',
-        updated_at: '',
-      })),
-    createRemoteNode: (n) =>
-      write.run(() =>
-        api.saveNode({
-          id: crypto.randomUUID(),
-          name: n.name,
-          url: n.url,
-          enabled: n.enabled,
-          keyEnvironment: n.api_key_env || undefined,
-        }),
-      ),
+      (await api.read('nodes', { refresh })).nodes.map(remoteNodeView),
+    createRemoteNode: (node) =>
+      write.run(() => api.saveNode(remoteNodeInput(node, crypto.randomUUID()))),
     deleteRemoteNode: (id) => write.run(() => api.deleteNode(id)),
   };
   const controls = {
@@ -242,6 +226,7 @@ export function ServiceContent({
           <TMPanel className="server-settings-panel">
             <div className="setting-list">
               <MemoryBudgetControlsView
+                key={refreshKey}
                 residency={
                   runtime?.memory_architecture === 'discrete'
                     ? tr('显存', 'VRAM')
@@ -267,7 +252,8 @@ export function ServiceContent({
       {section === 'optimizations' && (
         <div className="server-page">
           <OptimizationPackagesView
-            services={api}
+            services={optimizations}
+            reviewedCatalog={state.uncertainty?.catalog}
             tr={tr}
             disabled={blocked}
             onDownload={() => {

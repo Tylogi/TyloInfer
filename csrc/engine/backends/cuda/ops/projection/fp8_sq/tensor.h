@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/prepare/sq.h"
+#include "engine/tensor/encoding/sq/tensor.h"
 #include "engine/backends/cuda/kernels/projection/sq/fp8.h"
 
 ::tyloi::DenseTensor sq_matmul_cpu(const tyloi::Fp8SqTensor& weight, ::tyloi::DenseTensor input);

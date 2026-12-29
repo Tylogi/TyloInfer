@@ -1,4 +1,4 @@
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 
 #include <algorithm>
 #include <chrono>

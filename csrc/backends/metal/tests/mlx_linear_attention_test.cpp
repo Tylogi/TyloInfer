@@ -1,5 +1,5 @@
 #include "mlx_linear_attention.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/backends/metal/native/device.h"
 
 #include <algorithm>

@@ -9,10 +9,10 @@ import {
   setApiToken,
   setBrowserServiceUrl,
 } from '../api/client';
-import { runtimeApi } from '../api/resources/runtime';
+import { runtimeApi } from '../api/runtime';
 import { saveStudioCredential } from '../platform/studio';
 import { useJobStore } from '../stores/jobStore';
-import { invalidateNativeState } from '../api/nativeState';
+import { invalidateNativeState } from '../api/state';
 import { RuntimeProvider } from './RuntimeProvider';
 import { StudioShell } from './StudioShell';
 

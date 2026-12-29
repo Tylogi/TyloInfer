@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <limits>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -34,4 +36,23 @@ MoeCacheProfile load_moe_cache_profile(const std::string& path);
 void validate_moe_cache_profile(const MoeCacheProfile& profile, const std::unordered_map<int, int>& layer_experts);
 std::vector<MoeProfileCandidate> order_moe_profile_candidates(const MoeCacheProfile& profile, bool cold_to_hot);
 
+struct MoeCacheProfile;
+namespace source {
+class Source;
+}
 } // namespace tyloi
+
+namespace tyloi::weights {
+
+struct ExpertStartupProfile {
+    int experts_per_layer = 0;
+    std::span<const std::uint16_t> ranks;
+    const MoeCacheProfile* explicit_profile = nullptr;
+};
+
+ExpertStartupProfile expert_startup_profile(const std::unordered_map<std::string, std::string>& metadata);
+ExpertStartupProfile expert_startup_profile(const source::Source& source);
+
+std::span<const std::uint16_t> flash_next_expert_profile() noexcept;
+
+} // namespace tyloi::weights

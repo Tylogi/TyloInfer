@@ -10,8 +10,8 @@
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/ops/ffn.h"
 #include "engine/generation/sequence.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_storage.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
 #include <array>
 #include <climits>
 #include <cstring>

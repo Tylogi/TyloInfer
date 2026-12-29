@@ -1,3 +1,4 @@
+#include "engine/ops/ffn.h"
 #include "routed_expert_cases.h"
 
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
@@ -7,13 +8,15 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_admission.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/admission_support.h"
+#include "engine/backends/cuda/executor/residency/admission_exchange.h"
+#include "engine/backends/cuda/executor/residency/admission_plan.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/weights/source/source.h"
 
 #include <algorithm>
@@ -34,9 +37,9 @@
 
 #include "routed_resident_overlap_cases.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/prefetch.h"
+#include "engine/weights/layout/prefetch.h"
 
 #include <atomic>
 #include <future>
@@ -146,9 +149,9 @@ class Source final : public source::Source {
     }
 };
 
-std::array<Tensor, 3> load(weights::Cache& owner, Source& source, Device device) {
+std::array<Tensor, 3> load(Residency& owner, Source& source, Device device) {
     owner.begin_load();
-    const auto loader = owner.loader(source, {}, {.target = device});
+    const auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
     std::array<Tensor, 3> result;
     for (int role = 0; role < 3; ++role)
         result[role] = loader.routed(source.records[role].name, 0, SourceState::experts, SourceState::width,
@@ -162,7 +165,7 @@ void graph_source_retry(Executor& executor, Device device) {
     {
         Source source;
         source_lifetime = source.state;
-        weights::Cache owner;
+        Residency owner;
         const auto banks = load(owner, source, device);
         const auto pool = weights::expert_images(banks[0], device)->cache;
         pool_lifetime = pool;
@@ -251,7 +254,7 @@ void outstanding_cache(Executor& executor, Device device) {
         {
             Source source;
             source_lifetime = source.state;
-            auto owner = std::make_unique<weights::Cache>();
+            auto owner = std::make_unique<Residency>();
             const auto banks = load(*owner, source, device);
             std::array<const weights::RoutedExpertBank*, 3> images;
             std::size_t charge = 0;
@@ -270,7 +273,7 @@ void outstanding_cache(Executor& executor, Device device) {
             }
             const auto ids = cuda::full({16, 1}, double(expert), TensorOptions{}.device(kCPU).dtype(kInt32));
             {
-                weights::Cache::Routes routes;
+                Residency::Routes routes;
                 routes.begin(*owner, 16);
                 pool->observe_routes(images, ids, 0, 16, false, 0, 1);
                 routes.resolve(16, false);

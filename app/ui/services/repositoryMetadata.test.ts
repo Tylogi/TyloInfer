@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { HubModelInfo, OfficialModelSource } from '@contracts/api';
-import { RepositoryMetadata } from './repositoryMetadata';
+import { RepositoryMetadata } from '@contracts/services/repositoryMetadata';
 
 const source = (name: string): OfficialModelSource => ({
   provider: 'huggingface',
@@ -29,7 +29,7 @@ it('limits background reads, prioritizes selection, and shares pending requests'
   const load = vi.fn<MetadataLoad>(
     (_provider, repo) => new Promise<HubModelInfo>((resolve) => finish.set(repo, resolve)),
   );
-  const cache = new RepositoryMetadata(load);
+  const cache = new RepositoryMetadata(AbortController, load);
   cache.preload(['a', 'b', 'c'].map(source));
   expect(load).toHaveBeenCalledTimes(2);
   const selected = cache.read(source('c'));
@@ -49,7 +49,7 @@ it('cancels queued work and excludes aborted responses from the cache', async ()
     (_provider, _repo, _revision, _signal) =>
       new Promise<HubModelInfo>((resolve) => finish.push(resolve)),
   );
-  const cache = new RepositoryMetadata(load);
+  const cache = new RepositoryMetadata(AbortController, load);
   cache.preload(['a', 'b', 'c'].map(source));
   const selected = cache.read(source('a'));
   const cancelled = expect(selected).rejects.toMatchObject({ name: 'AbortError' });
@@ -69,7 +69,7 @@ it('cancels queued work and excludes aborted responses from the cache', async ()
 it('refreshes expired metadata and allows an explicit retry after background failure', async () => {
   vi.useFakeTimers();
   const load = vi.fn().mockResolvedValue(info('a'));
-  const cache = new RepositoryMetadata(load);
+  const cache = new RepositoryMetadata(AbortController, load);
   await cache.read(source('a'));
   await cache.read(source('a'));
   expect(load).toHaveBeenCalledTimes(1);

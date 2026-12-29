@@ -4,7 +4,7 @@
 #include "engine/models/common/load.h"
 #include "engine/ops/ops.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/tq/source.h"
+#include "engine/weights/tables/tq.h"
 
 #include <algorithm>
 #include <array>

@@ -2,13 +2,11 @@
 #include "engine/memory/host.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/stream.h"
-#include "engine/backends/cpu/native/host_parallel.h"
-#include "engine/weights/source/mapped.h"
-#include "engine/weights/source/read.h"
-#include "engine/weights/rows/source.h"
-#include "engine/weights/rows/cache.h"
-#include "engine/weights/tq/source.h"
-#include "engine/weights/cache/workspace.h"
+#include "engine/memory/parallel.h"
+#include "engine/weights/source/source.h"
+#include "engine/weights/tables/rows.h"
+#include "engine/weights/tables/tq.h"
+#include "engine/weights/layout/prefetch.h"
 #include "engine/backends/cuda/ops/projection/tq/rows.h"
 
 #include <condition_variable>

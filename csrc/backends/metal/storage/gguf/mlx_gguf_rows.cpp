@@ -1,5 +1,5 @@
 #include "mlx_gguf_rows.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 
 #include <climits>
 #include <stdexcept>

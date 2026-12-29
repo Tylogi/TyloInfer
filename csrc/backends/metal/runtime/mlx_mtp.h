@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/requests/constraint.h"
-#include "mlx_sampling.h"
+#include "engine/backends/metal/ops/mlx_sampling.h"
 #include "engine/generation/mtp/depth_controller.h"
 #include "engine/generation/sequence.h"
 

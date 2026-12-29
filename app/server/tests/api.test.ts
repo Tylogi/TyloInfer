@@ -1,4 +1,4 @@
-import { itemAt } from '../../contracts/tests/itemAt.ts';
+import { itemAt } from './itemAt.ts';
 import type { Listing } from '../../contracts/format/directories.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -1552,7 +1552,7 @@ for (const action of ['cancel', 'forced unload', 'queue overflow']) {
       const model = await f.models.get((await f.models.list())[0]!.id);
       const session = f.sessions.create({});
       const blocked = Promise.withResolvers<void>();
-      const event = HttpRequest.prototype.event;
+      const event = Object.getOwnPropertyDescriptors(HttpRequest.prototype).event.value!;
       t.mock.method(
         HttpRequest.prototype,
         'event',
@@ -1701,7 +1701,7 @@ for (const action of ['forced unload', 'cancel', 'disconnect']) {
           return resume.promise;
         };
         if (phase === 'load') t.mock.method(model, 'load').mock.mockImplementationOnce(park);
-        const event = HttpRequest.prototype.event;
+        const event = Object.getOwnPropertyDescriptors(HttpRequest.prototype).event.value!;
         t.mock.method(
           HttpRequest.prototype,
           'event',

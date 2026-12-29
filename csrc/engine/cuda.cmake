@@ -17,35 +17,31 @@ function(mfq_configure_cuda_engine_target target)
 endfunction()
 
 set(TYLOINFER_CUDA_LOADING_SOURCES
-    ${PROJECT_SOURCE_DIR}/engine/weights/tq/load.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/tq/image.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/tq/cache.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/tq/routed.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/encoding/rows.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/source.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/cache.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/tq.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/gguf.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/gguf_read.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/packet.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/stage.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/rows/rows.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/loader.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/cache/routed.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/cache/routed_cache.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/cache/routed_images.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/cache/workspace.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/group.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/format.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/prepare/quant.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/prepare/channel_fp8.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/prepare/gguf_weight.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/moe/experts.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/moe/batch.cpp
-    ${PROJECT_SOURCE_DIR}/engine/weights/moe/matrix_bank.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/tq/load.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/tq/device.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/tq/cache.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/tq/routed.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/rows/tq.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/rows/gguf_read.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/rows/packet.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/rows/stage.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/loader.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/routed.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/cache.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/images.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/workspace.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/storage.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/admission.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/kv_expert_loan.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/group.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/format.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/prepare/quant.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/prepare/channel_fp8.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/prepare/gguf_weight.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/experts.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/batch.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/executor/residency/matrix_bank.cpp
 )
-    list(APPEND TYLOINFER_CUDA_LOADING_SOURCES
-        ${PROJECT_SOURCE_DIR}/engine/weights/moe/disabled.cpp)
 add_library(mfq-cuda-loading OBJECT ${TYLOINFER_CUDA_LOADING_SOURCES})
 mfq_configure_cuda_engine_target(mfq-cuda-loading)
 target_compile_definitions(mfq-cuda-loading PRIVATE NOMINMAX TYLOINFER_HAS_CUDA=1 TYLOINFER_HAS_METAL=0)

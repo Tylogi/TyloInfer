@@ -4,6 +4,7 @@
 
 #include <mlx/backend/metal/device.h>
 #include <mlx/primitives.h>
+#include <mlx/ops.h>
 
 #include <cstring>
 #include <limits>
@@ -14,6 +15,19 @@
 #include <utility>
 
 namespace tyloi::metal {
+
+mlx::core::array detached_copy(const mlx::core::array& source) {
+    if (source.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error("Metal clone tensor element count exceeds int32 limit");
+    }
+    // MLX may elide copy() when the result is otherwise identical to its input.
+    // Cache snapshots must own a distinct allocation because live cache updates
+    // can write through aliases. Appending and then slicing off one sentinel forces
+    // a new backing allocation without applying arithmetic to the tensor values.
+    auto flat = mlx::core::reshape(source, {-1});
+    auto storage = mlx::core::concatenate({flat, mlx::core::zeros({1}, source.dtype())}, 0);
+    return mlx::core::reshape(mlx::core::slice(storage, {0}, {static_cast<int>(source.size())}), source.shape());
+}
 
 ScalarType scalar_type(mlx::core::Dtype dtype) {
     namespace mx = mlx::core;

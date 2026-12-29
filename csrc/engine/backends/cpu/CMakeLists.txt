@@ -1,37 +1,5 @@
-# Thread primitives do not pull in expert scheduling or model loading.
-find_package(Threads REQUIRED)
-add_library(mfq-host-parallel STATIC
-    native/host_parallel.cpp
-    native/host_parallel.h
-    native/host_copy.cpp
-    native/host_copy.h
-    native/host_working_set.cpp
-    native/host_working_set.h
-    native/features.cpp
-    native/features.h
-    native/host_memory_copy.cpp
-    native/host_memory_copy.h
-    native/topology.cpp
-    native/topology.h
-    native/cpu_affinity_win.h
-)
-target_include_directories(mfq-host-parallel PRIVATE
-    ${PROJECT_SOURCE_DIR}
-)
-target_compile_features(mfq-host-parallel PUBLIC cxx_std_17)
-target_link_libraries(mfq-host-parallel PUBLIC Threads::Threads)
-set_target_properties(mfq-host-parallel PROPERTIES POSITION_INDEPENDENT_CODE ON)
-add_library(mfq::host-parallel ALIAS mfq-host-parallel)
-
-if(MSVC)
-    target_compile_options(mfq-host-parallel PRIVATE /EHsc)
-endif()
-
 add_library(mfq-cpu-execution STATIC
     executor/expert_pool.cpp
-    executor/expert_pool.h
-    native/measure.cpp
-    native/measure.h
 )
 target_include_directories(mfq-cpu-execution PRIVATE
     ${PROJECT_SOURCE_DIR}
@@ -43,7 +11,6 @@ set_target_properties(mfq-cpu-execution PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # Compressed host math; shared by CUDA offload and other host consumers.
 add_library(mfq-cpu-ops STATIC
     ops/tensor.cpp
-    ops/tensor.h
     ops/attention/qsa_indexer.cpp
     ops/projection/packed_tq.cpp
 )
@@ -58,22 +25,20 @@ target_compile_features(mfq-cpu-ops PRIVATE cxx_std_20)
 set_target_properties(mfq-cpu-ops PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$")
-    target_sources(mfq-host-parallel PRIVATE native/host_memory_copy_avx2.cpp)
-    target_compile_definitions(mfq-host-parallel PRIVATE TYLOINFER_CPU_PACKED_AVX2=1)
     target_sources(mfq-cpu-ops PRIVATE ops/attention/qsa_indexer_avx2.cpp)
     target_sources(mfq-cpu-ops PRIVATE ops/projection/packed_tq_avx2.cpp ops/projection/packed_tq_factored_avx2.cpp)
     target_compile_definitions(mfq-cpu-ops PRIVATE TYLOINFER_CPU_PACKED_AVX2=1)
     if(MSVC)
         set_source_files_properties(ops/projection/packed_tq_avx2.cpp ops/projection/packed_tq_factored_avx2.cpp PROPERTIES
             COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
-        set_source_files_properties(native/host_memory_copy_avx2.cpp ops/attention/qsa_indexer_avx2.cpp PROPERTIES
+        set_source_files_properties(ops/attention/qsa_indexer_avx2.cpp PROPERTIES
             COMPILE_OPTIONS "/arch:AVX2;/fp:precise")
     else()
         set_source_files_properties(ops/projection/packed_tq_avx2.cpp PROPERTIES
             COMPILE_OPTIONS "-mavx2;-mf16c;-mno-fma;-ffp-contract=off")
         set_source_files_properties(ops/projection/packed_tq_factored_avx2.cpp PROPERTIES
             COMPILE_OPTIONS "-mavx2;-mf16c;-mfma;-ffp-contract=off")
-        set_source_files_properties(native/host_memory_copy_avx2.cpp ops/attention/qsa_indexer_avx2.cpp PROPERTIES
+        set_source_files_properties(ops/attention/qsa_indexer_avx2.cpp PROPERTIES
             COMPILE_OPTIONS "-mavx2;-ffp-contract=off")
     endif()
 endif()

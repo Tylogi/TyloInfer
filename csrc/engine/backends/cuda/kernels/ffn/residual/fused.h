@@ -1,5 +1,5 @@
 #pragma once
-#include "engine/weights/prepare/nint.h"
+#include "engine/tensor/encoding/quant/nint_tensor.h"
 #include "trace.h"
 #include <vector>
 

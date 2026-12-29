@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/weights/moe/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
 #include <array>
 #include <optional>
 #include <vector>

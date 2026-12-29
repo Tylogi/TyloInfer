@@ -1,8 +1,8 @@
 #pragma once
 
-#include "engine/weights/encoding/mfe.h"
+#include "engine/backends/cuda/executor/residency/mfe.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/moe/prepare/dispatch.h"
+#include "engine/backends/cuda/executor/residency/prepare/dispatch.h"
 #include "engine/backends/cuda/ops/ffn/activation.h"
 #include "engine/backends/cuda/ops/ffn/experts/routes.h"
 #include "engine/backends/cuda/ops/projection/mmq.h"

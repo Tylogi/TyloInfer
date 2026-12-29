@@ -67,24 +67,25 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
       controller.abort();
     };
   }, [model, modelsApi, attempt]);
-  const html = useMemo(() => {
-    if (!content) return '';
+  const imageFallback = tr('外部图片未加载', 'External image not loaded');
+  const fragment = useMemo(() => {
+    if (!content) return null;
     const markdown = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
     const clean = DOMPurify.sanitize(marked.parse(markdown, { async: false }), {
+      USE_PROFILES: { html: true },
+      RETURN_DOM_FRAGMENT: true,
       FORBID_TAGS: ['style', 'iframe', 'form', 'input', 'button', 'video', 'audio'],
       FORBID_ATTR: ['style', 'id', 'name', 'srcset'],
     });
-    const document = new DOMParser().parseFromString(clean, 'text/html');
     const repository =
       model.provider === 'huggingface'
         ? `https://huggingface.co/${model.repo_id}`
         : `https://modelscope.cn/models/${model.repo_id}`;
-    for (const element of document.querySelectorAll('a[href], img[src]')) {
+    for (const element of clean.querySelectorAll('a[href], img[src]')) {
       const attribute = element.tagName === 'IMG' ? 'src' : 'href';
       if (attribute === 'src' && !allowRemoteImages) {
         const label = document.createElement('span');
-        label.textContent =
-          element.getAttribute('alt') || tr('外部图片未加载', 'External image not loaded');
+        label.textContent = element.getAttribute('alt') || imageFallback;
         element.replaceWith(label);
         continue;
       }
@@ -105,9 +106,14 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
         element.removeAttribute(attribute);
       }
     }
-    return document.body.innerHTML;
-  }, [content, model.provider, model.repo_id, model.revision, allowRemoteImages, tr]);
-  const markup = useMemo(() => ({ __html: html }), [html]);
+    return clean;
+  }, [content, model.provider, model.repo_id, model.revision, allowRemoteImages, imageFallback]);
+  const showCard = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element && fragment) element.replaceChildren(fragment.cloneNode(true));
+    },
+    [fragment],
+  );
   if (loading)
     return (
       <div className="community-placeholder" role="status">
@@ -135,7 +141,7 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
         </button>
       </div>
     );
-  if (!html)
+  if (!fragment?.hasChildNodes())
     return (
       <div className="community-placeholder">
         {tr('此仓库未提供模型卡。', 'This repository has no model card.')}
@@ -146,8 +152,7 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
       className="community-model-card"
       role="button"
       tabIndex={0}
-      // eslint-disable-next-line react-dom/no-dangerously-set-innerhtml -- DOMPurify sanitizes the rendered Markdown above.
-      dangerouslySetInnerHTML={markup}
+      ref={showCard}
       onClick={(event) => {
         const link = (event.target as HTMLElement).closest('a[href]');
         if (!link) return;

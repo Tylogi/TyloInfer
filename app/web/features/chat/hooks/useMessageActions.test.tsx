@@ -1,8 +1,9 @@
-import { itemAt } from '../../../../contracts/tests/itemAt.ts';
+import { itemAt } from '../../../tests/itemAt.ts';
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { sessionsApi } from '../../../api/resources/sessions';
+import { setApiServerInstance } from '../../../api/client';
+import { sessionsApi } from '../../../api/sessions';
 import type { Message, ResponseResource, Session } from '@contracts/api';
 import { useMessageActions } from './useMessageActions';
 import type { useConversationSessions } from './useConversationSessions';
@@ -110,6 +111,17 @@ it('重新生成回退到目标回答前的用户消息，保留附件并使用�
   );
   expect(setMessages).toHaveBeenCalledExactlyOnceWith([user]);
   expect(generate).toHaveBeenCalledExactlyOnceWith(rewound, user.parts, false);
+  vi.mocked(sessionsApi.rewindSession).mockImplementationOnce(() => {
+    setApiServerInstance('replacement');
+    return Promise.resolve(rewound);
+  });
+  try {
+    await act(async () => result.current.regenerate(assistant));
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(setMessages).toHaveBeenCalledTimes(1);
+  } finally {
+    setApiServerInstance('');
+  }
 });
 
 it('重新生成回退失败时不修改历史也不发起生成', async () => {

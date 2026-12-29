@@ -1,7 +1,7 @@
 #pragma once
 
 #include "mlx_moe_ops.h"
-#include "engine/weights/encoding/format_features.h"
+#include "engine/tensor/encoding/formats.h"
 
 #include <cstddef>
 #include <cstdint>

@@ -1,8 +1,8 @@
 #include "engine/backends/cuda/ops/ffn/tq/routed.h"
-#include "engine/weights/tq/routed.h"
+#include "engine/backends/cuda/executor/residency/tq/routed.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "backend.h"
 
 #include "engine/backends/cuda/ops/projection/tq/layout.h"

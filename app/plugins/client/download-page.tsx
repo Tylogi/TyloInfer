@@ -1,5 +1,5 @@
 import type { PageProps } from './client';
-import type { DownloadRequest, Download } from '@contracts/api/downloads';
+import type { DownloadRequest, DownloadSnapshot } from '@contracts/api/downloads';
 import type { Resources } from '@contracts/rpc/schema';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ModelBrowserView } from '@ui/features/models/ModelBrowserView.tsx';
@@ -7,27 +7,36 @@ import { DownloadQueueView, isActiveDownload } from '@ui/features/models/Downloa
 import { Icon } from '@ui/primitives/display.tsx';
 import { formatBytes } from '@contracts/format/numbers';
 import { CoreError } from './page-kit.tsx';
-import { ConfirmationDialog } from './ConfirmationDialog.tsx';
+import { ConfirmationDialog } from '@ui/primitives/ConfirmationDialog';
 import { SharedPresenters } from './shared-presenters.tsx';
 import { downloadServices } from './download-services';
 import { downloadJob } from '@contracts/catalog/downloads';
 import { OptimizationPackagesView } from '@ui/features/connections/OptimizationPackagesView';
 
-type DownloadUpdate = Download[] | ((current: Download[]) => Download[]);
+type DownloadUpdate = DownloadSnapshot[] | ((current: DownloadSnapshot[]) => DownloadSnapshot[]);
 type DownloadLocation = Resources['download_directory']['directory'];
 interface PendingConfirmation {
   refreshKey: number;
   request: DownloadRequest;
-  resolve: (value: Download | null) => void;
+  resolve: (value: DownloadSnapshot | null) => void;
 }
 
-export function DownloadsContent({ values, api, tr, refreshKey, write, initialTab }: PageProps) {
+export function DownloadsContent({
+  values,
+  api,
+  optimizations,
+  state,
+  tr,
+  refreshKey,
+  write,
+  initialTab,
+}: PageProps) {
   const [tab, setTab] = useState(initialTab);
   const [error, setError] = useState('');
   const downloadSource = values.downloads?.value?.downloads;
   const [downloadOverride, setDownloadOverride] = useState<{
-    source: Download[] | undefined;
-    value: Download[];
+    source: DownloadSnapshot[] | undefined;
+    value: DownloadSnapshot[];
   } | null>(null);
   const downloads =
     downloadOverride !== null && downloadOverride.source === downloadSource
@@ -119,7 +128,7 @@ export function DownloadsContent({ values, api, tr, refreshKey, write, initialTa
   }, [api, activeIds, setDownloads]);
   const requestConfirmation = useCallback(
     (request: DownloadRequest) =>
-      new Promise<Download | null>((resolve) => {
+      new Promise<DownloadSnapshot | null>((resolve) => {
         setPendingConfirmation((current) => {
           if (current?.refreshKey === refreshKey) {
             resolve(null);
@@ -216,7 +225,13 @@ export function DownloadsContent({ values, api, tr, refreshKey, write, initialTa
           tab={tab}
           onTabChange={setTab}
           optimizationDownloads={
-            <OptimizationPackagesView services={api} tr={tr} disabled={blocked} mode="download" />
+            <OptimizationPackagesView
+              services={optimizations}
+              reviewedCatalog={state.uncertainty?.catalog}
+              tr={tr}
+              disabled={blocked}
+              mode="download"
+            />
           }
           downloadQueue={
             <DownloadQueueView

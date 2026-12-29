@@ -1,6 +1,5 @@
 #include "engine/models/common/moe.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/experts.h"
+#include "engine/weights/moe/spec.h"
 
 #include <stdexcept>
 

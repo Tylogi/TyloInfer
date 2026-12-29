@@ -3,8 +3,8 @@
 #include "engine/backends/cuda/executor/routed_prefill.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
-#include "engine/weights/moe/image_provider.h"
-#include "engine/weights/moe/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/image_provider.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
 
 namespace tyloi::cuda {
 

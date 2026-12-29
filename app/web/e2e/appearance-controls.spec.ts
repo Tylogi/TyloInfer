@@ -42,7 +42,7 @@ for (const language of ['en', 'zh-CN'] as const) {
     await controls.getByRole('button', { name: 'Automatic language', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'system');
     expect(
-      await page.evaluate(() =>
+      await page.evaluate((): unknown =>
         JSON.parse(localStorage.getItem('tyloinfer.studio.generation.v1')!),
       ),
     ).toMatchObject({ theme: 'system', language: 'system' });

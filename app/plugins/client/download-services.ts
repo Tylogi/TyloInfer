@@ -1,19 +1,26 @@
 import { isHttpUrl } from '@contracts/rules/network';
 import type { ModelBrowserServices } from '@contracts/services';
-import { hubSummary, hubInfo, officialCatalog } from '@contracts/catalog/repository';
-import { downloadJob, downloadTarget, selectDownloadFiles } from '@contracts/catalog/downloads';
+import {
+  browseParams,
+  browseResults,
+  reuseInput,
+  reuseView,
+  hubInfo,
+  officialCatalog,
+} from '@contracts/catalog/repository';
+import { downloadJob, downloadTarget, matchingDownloadFiles } from '@contracts/catalog/downloads';
 import { useDownloadReuseView } from '@ui/features/models/useDownloadReuseView';
-import { RepositoryMetadata } from '@ui/services/repositoryMetadata';
+import { RepositoryMetadata } from '@contracts/services/repositoryMetadata';
 import type { PageApi } from './page-api';
-import type { DownloadRequest, Download } from '@contracts/api/downloads';
+import type { DownloadRequest, DownloadSnapshot } from '@contracts/api/downloads';
 import type { HubProvider, OfficialModels } from '@contracts/api/hub';
 import type { HubDownloadReuseRequest } from '@contracts/api';
 
-const repositories = new WeakMap<PageApi, RepositoryMetadata>();
+const repositories = new WeakMap<PageApi, RepositoryMetadata<AbortSignal>>();
 
 export function downloadServices(
   api: PageApi,
-  create: (request: DownloadRequest) => Promise<Download | null>,
+  create: (request: DownloadRequest) => Promise<DownloadSnapshot | null>,
 ): ModelBrowserServices<AbortSignal> {
   async function catalogWithHardware(request: Promise<OfficialModels>, signal?: AbortSignal) {
     const [catalog, hardware] = await Promise.all([
@@ -38,24 +45,11 @@ export function downloadServices(
   ) => hubInfo(await info(provider, repository, revision, signal));
   let repositoryCache = repositories.get(api);
   if (!repositoryCache) {
-    repositoryCache = new RepositoryMetadata(hubModelInfo);
+    repositoryCache = new RepositoryMetadata(AbortController, hubModelInfo);
     repositories.set(api, repositoryCache);
   }
   const reuse = async (request: HubDownloadReuseRequest, signal?: AbortSignal) => {
-    const result = await api.reuse(
-      {
-        provider: request.provider,
-        repository: request.repo_id,
-        ...(request.revision ? { revision: request.revision } : {}),
-        directory: request.destination,
-      },
-      signal,
-    );
-    return {
-      reusable_files: Object.fromEntries(
-        result.files.filter((file) => file.reusable).map((file) => [file.path, file.bytes]),
-      ),
-    };
+    return reuseView((await api.reuse(reuseInput(request), signal)).files);
   };
   return {
     repositoryCache,
@@ -80,53 +74,19 @@ export function downloadServices(
       }),
       browseHubModels: async (provider, query, options) => {
         const result = await api.search(
-          {
-            provider,
-            query,
-            ...(options.formats.length === 1 ? { format: options.formats[0] } : {}),
-            ...(options.sort !== 'relevance' ? { sort: options.sort } : {}),
-            ...(options.cursor ? { cursor: options.cursor } : {}),
-          },
+          { provider, query, ...browseParams(options) },
           options.signal,
         );
-        const models = result.models.filter(
-          (model) =>
-            options.formats.length !== 2 ||
-            options.formats.some(
-              (format) =>
-                model.tags.includes(format) ||
-                model.repository.toLowerCase().endsWith(`-${format}`),
-            ),
-        );
-        return {
-          data: (options.direction === 'asc' ? [...models].reverse() : models).map(hubSummary),
-          next_cursor: result.next,
-        };
+        return browseResults(result, options);
       },
       probeDownloadSources: () =>
         Promise.reject(new Error('Automatic source speed checks are unavailable.')),
     },
     createJob: async (kind, payload) => {
-      if (!/^download\.(huggingface|modelscope)$/.test(kind))
-        throw new Error('Unknown download source.');
-      const provider = kind.slice(9) as DownloadRequest['provider'];
-      const { repository, directory, revision } = downloadTarget(payload);
-      const model = await info(provider, repository, revision);
-      const files =
-        Array.isArray(payload.include) && payload.include.length
-          ? selectDownloadFiles(
-              model.files.map((file) => file.path),
-              payload.include as string[],
-            )
-          : undefined;
-      if (files && !files.length) throw new Error('No matching files in this repository.');
-      const result = await create({
-        provider,
-        repository,
-        ...(revision ? { revision } : {}),
-        directory,
-        ...(files ? { files } : {}),
-      });
+      const { input, include } = downloadTarget(kind, payload);
+      const model = await info(input.provider, input.repository, input.revision);
+      if (include.length) input.files = matchingDownloadFiles(model.files, include);
+      const result = await create(input);
       return result ? downloadJob(result) : null;
     },
     useDownloadReuse: (payload, refreshKey) => useDownloadReuseView(payload, refreshKey, reuse),

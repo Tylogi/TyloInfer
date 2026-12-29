@@ -8,7 +8,7 @@
 #include "grid_vision.h"
 #include "mfq_container.h"
 #include "nemotron_h_model.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <cmath>

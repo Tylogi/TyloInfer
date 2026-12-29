@@ -1,6 +1,5 @@
 import { isRecord } from '../../contracts/api/protocol.ts';
-import { itemAt } from '../../contracts/tests/itemAt.ts';
-import { expect, test, type Request } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 import { download } from './catalogFixtures';
 import { mockStudioServer } from './mockServer';
 
@@ -8,6 +7,24 @@ function postData(request: Request): Record<string, unknown> {
   const parsed: unknown = request.postDataJSON();
   if (!isRecord(parsed)) throw new Error('Expected a JSON object request body');
   return parsed;
+}
+
+async function mockDownloads(page: Page) {
+  const downloads: Record<string, unknown>[] = [];
+  const queued = (source: Record<string, unknown>) => ({ ...download(), source, status: 'queued' });
+  await page.route('**/api/downloads', (route) => {
+    if (route.request().method() === 'GET')
+      return route.fulfill({ json: { downloads: downloads.map(queued) } });
+    if (route.request().method() !== 'POST') return route.fallback();
+    const source = postData(route.request());
+    downloads.push(source);
+    return route.fulfill({ json: queued(source) });
+  });
+  await page.route('**/api/downloads/transfer', (route) => {
+    const source = downloads[0];
+    return source ? route.fulfill({ json: queued(source) }) : route.fallback();
+  });
+  return downloads;
 }
 
 test('browses repositories, selects one quantization and reads model cards without leaving the downloader', async ({
@@ -90,15 +107,7 @@ test('browses repositories, selects one quantization and reads model cards witho
       });
     },
   );
-  const downloads: Record<string, unknown>[] = [];
-  await page.route('**/api/downloads', (route) => {
-    if (route.request().method() !== 'POST') return route.fallback();
-    const source = postData(route.request());
-    downloads.push(source);
-    return route.fulfill({
-      json: { ...download(), source, status: 'queued' },
-    });
-  });
+  const downloads = await mockDownloads(page);
   await page.goto('/model-hub');
   await page.getByRole('tab', { name: 'Model browser', exact: true }).click();
   const inspector = page.getByRole('region', { name: 'Model details' });
@@ -212,15 +221,7 @@ test('downloads a complete model folder as one task without sibling weights', as
       },
     }),
   );
-  const downloads: Record<string, unknown>[] = [];
-  await page.route('**/api/downloads', (route) => {
-    if (route.request().method() !== 'POST') return route.fallback();
-    const source = postData(route.request());
-    downloads.push(source);
-    return route.fulfill({
-      json: { ...download(), source, status: 'queued' },
-    });
-  });
+  const downloads = await mockDownloads(page);
   await page.goto('/model-hub');
   await page.getByRole('tab', { name: 'Model browser', exact: true }).click();
   const inspector = page.getByRole('region', { name: 'Model details' });
@@ -233,7 +234,7 @@ test('downloads a complete model folder as one task without sibling weights', as
     revision: 'main',
     files: expect.arrayContaining(names),
   });
-  expect(itemAt(downloads, 0).files).toHaveLength(names.length);
+  expect(downloads[0]!.files).toHaveLength(names.length);
   await expect(page.locator('.download-circle-count')).toHaveText('1');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,

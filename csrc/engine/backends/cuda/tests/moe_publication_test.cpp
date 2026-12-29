@@ -3,7 +3,7 @@
 #include "engine/backends/cuda/kernels/projection/gguf/input.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/kernels/projection/gguf/routes/expert_copy.h"
-#include "engine/weights/cache/routed_upload_slots.h"
+#include "engine/backends/cuda/executor/residency/upload_slots.h"
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <array>

@@ -1,12 +1,23 @@
-import { itemAt } from '../../../contracts/tests/itemAt.ts';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { itemAt } from '../../tests/itemAt.ts';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LogsPage } from './LogsPage';
-import { runtimeApi } from '../../api/resources/runtime';
-import { jobsApi } from '../../api/resources/jobs';
+import { useLogHistory } from './useLogHistory';
+import { onAuthenticationRequired } from '../../api/client';
+import { invalidateNativeState } from '../../api/state';
+import { runtimeApi } from '../../api/runtime';
+import { jobsApi } from '../../api/jobs';
 import { useJobStore } from '../../stores/jobStore';
 import { studioConfirm } from '../../platform/studio';
-import { mergeRequestRecords, requestRecords } from './useLogHistory';
+import { mergeRequestRecords, requestRecords } from '@ui/features/runtime/requestRecords';
 import type {
   JobResource,
   RuntimeInstance,
@@ -666,45 +677,130 @@ it('does not clear the new server when an old confirmation is accepted after swi
   expect(useJobStore.getState().jobs).toHaveLength(1);
 });
 
-it('fetches only new records after the initial window and merges them without duplicates', async () => {
+it('refreshes the event snapshot and merges incremental request records', async () => {
   vi.useFakeTimers();
   render(<LogsPage />);
   await act(() => Promise.resolve());
-  vi.mocked(runtimeApi.runtimeLogs).mockResolvedValue([event(4, 'info', 'New event')]);
+  vi.mocked(runtimeApi.runtimeLogs).mockResolvedValue([
+    event(1, 'info', 'Model loaded'),
+    event(4, 'info', 'New event'),
+  ]);
   vi.mocked(runtimeApi.runtimeMetrics).mockResolvedValue([snapshot(3, 'b')]);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(4000);
   });
-  expect(itemAt(vi.mocked(runtimeApi.runtimeLogs).mock.calls, 1)[2]).toBe(3);
-  expect(itemAt(vi.mocked(runtimeApi.runtimeMetrics).mock.calls, 1)[2]).toEqual(expect.any(String));
+  expect(itemAt(vi.mocked(runtimeApi.runtimeMetrics).mock.calls, 1)[2]).toBe(2);
   expect(screen.getByText('Model loaded')).toBeInTheDocument();
   expect(screen.getByText('New event')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: /Requests/ }));
   expect(document.querySelectorAll('.log-request-record')).toHaveLength(2);
 });
 
-it('catches up to the latest window when more than 500 events accumulate between polls', async () => {
+function mockLogFetch() {
+  vi.mocked(runtimeApi.runtimeLogs).mockRestore();
+  invalidateNativeState();
+  return vi.spyOn(globalThis, 'fetch');
+}
+
+it('keeps the latest 500 distinct events as a full 1000-row model log rolls', async () => {
   vi.useFakeTimers();
-  const view = render(<LogsPage />);
-  await act(() => Promise.resolve());
-  vi.mocked(runtimeApi.runtimeLogs)
-    .mockResolvedValueOnce(
-      Array.from({ length: 500 }, (_, i) => event(i + 4, 'info', `backlog-${i + 4}`)),
-    )
-    .mockResolvedValueOnce(
-      Array.from({ length: 500 }, (_, i) => event(i + 504, 'info', `latest-${i + 504}`)),
-    );
+  const base = Date.now() - 2000;
+  let start = 0;
+  mockLogFetch().mockImplementation((url) =>
+    Promise.resolve(
+      Response.json(
+        url === '/api/models'
+          ? { models: [{ id: 'a', name: 'A' }] }
+          : {
+              logs: Array.from({ length: 1000 }, (_, i) => ({
+                time: new Date(base + start + i).toISOString(),
+                message: String(start + i),
+              })),
+            },
+      ),
+    ),
+  );
+  const { result } = renderHook(() => useLogHistory(false));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(result.current.logs[0]?.message).toBe('999');
+  start = 1;
   await act(async () => {
     await vi.advanceTimersByTimeAsync(4000);
   });
-  expect(itemAt(vi.mocked(runtimeApi.runtimeLogs).mock.calls, 2)[2]).toBeUndefined();
-  expect(view.container.querySelectorAll('.log-event-record')).toHaveLength(500);
-  expect(view.container.querySelector('.log-record')).toHaveTextContent('latest-1003');
-  expect(screen.queryByText('backlog-503')).not.toBeInTheDocument();
+  expect(result.current.logs.map((row) => row.message)).toEqual(
+    Array.from({ length: 500 }, (_, i) => String(1000 - i)),
+  );
+});
+
+it('keeps late events from another model even behind the newest timestamp', async () => {
+  vi.useFakeTimers();
+  const time = stamp();
+  let second = false;
+  mockLogFetch().mockImplementation((url) => {
+    if (url === '/api/models') return Promise.resolve(Response.json({ models: state.instances }));
+    const logs =
+      url === '/api/models/a/logs'
+        ? [{ time, message: 'latest' }]
+        : second
+          ? [{ time: new Date(Date.parse(time) - 1).toISOString(), message: 'delayed' }]
+          : [];
+    return Promise.resolve(Response.json({ logs }));
+  });
+  const { result } = renderHook(() => useLogHistory(false));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(result.current.logs.map((row) => row.message)).toEqual(['latest']);
+  second = true;
   await act(async () => {
     await vi.advanceTimersByTimeAsync(4000);
   });
-  expect(itemAt(vi.mocked(runtimeApi.runtimeLogs).mock.calls, 3)[2]).toBe(1003);
+  expect(result.current.logs.map((row) => row.message)).toEqual(['latest', 'delayed']);
+});
+
+it('aborts an exclusive model listing on unmount and ignores its late 401', async ({
+  onTestFinished,
+}) => {
+  const reset = vi.fn();
+  onTestFinished(onAuthenticationRequired(reset));
+  const pending = Promise.withResolvers<Response>();
+  const fetchMock = mockLogFetch().mockReturnValue(pending.promise);
+  const view = renderHook(() => useLogHistory(false));
+  const [path, init] = itemAt(fetchMock.mock.calls, 0);
+  expect(path).toBe('/api/models');
+  view.unmount();
+  pending.resolve(new Response(null, { status: 401 }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(reset).not.toHaveBeenCalled();
+  expect(init?.signal?.aborted).toBe(true);
+});
+
+it('keeps the shared model request alive while another log reader still needs it', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const fetchMock = mockLogFetch().mockReturnValue(pending.promise);
+  const first = renderHook(() => useLogHistory(false));
+  const second = renderHook(() => useLogHistory(false));
+  expect(fetchMock).toHaveBeenCalledOnce();
+  const signal = itemAt(fetchMock.mock.calls, 0)[1]?.signal;
+  first.unmount();
+  await act(async () => {});
+  expect(signal?.aborted).toBe(false);
+  pending.resolve(Response.json({ models: [] }));
+  await waitFor(() => expect(second.result.current.updatedAt).not.toBeNull());
+  expect(second.result.current.error).toBe('');
+});
+
+it('keeps identical messages independently expandable when timestamps also match', async () => {
+  const entry = event(42, 'info', 'Repeated');
+  vi.mocked(runtimeApi.runtimeLogs).mockResolvedValue([entry, entry]);
+  render(<LogsPage />);
+  const rows = await screen.findAllByRole('button', { name: /Repeated/ });
+  expect(rows).toHaveLength(2);
+  fireEvent.click(itemAt(rows, 1));
+  expect(itemAt(rows, 0)).toHaveAttribute('aria-expanded', 'false');
+  expect(itemAt(rows, 1)).toHaveAttribute('aria-expanded', 'true');
 });
 
 it('does not move the last retrieved timestamp when both history queries fail', async () => {
@@ -722,7 +818,7 @@ it('does not move the last retrieved timestamp when both history queries fail', 
   expect(screen.getByRole('status')).toHaveTextContent('events offline');
 });
 
-it('does not start backlog catch-up against a new server after the old query resolves', async () => {
+it('ignores a late event snapshot from the previous server', async () => {
   vi.useFakeTimers();
   const view = render(<LogsPage />);
   await act(async () => {});
@@ -835,4 +931,56 @@ it('coalesces repeated manual refresh clicks while server job history is pending
   await waitFor(() => {
     expect(button).toBeEnabled();
   });
+});
+
+it('keeps requests from successive polls with distinct IDs at the same millisecond', async () => {
+  vi.useFakeTimers();
+  const first = snapshot(41);
+  const second = {
+    ...first,
+    sequence: 42,
+    values: { last_request: { ...first.values.last_request, id: 'request-two' } },
+  };
+  const read = vi.mocked(runtimeApi.runtimeMetrics);
+  read
+    .mockResolvedValueOnce([first])
+    .mockImplementation((_limit, _signal, after) =>
+      Promise.resolve([first, second].filter((row) => row.sequence > (after ?? 0))),
+    );
+  render(<LogsPage />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(8000);
+  });
+  expect(read.mock.calls.map((call) => call[2])).toEqual([undefined, 41, 42]);
+  fireEvent.click(screen.getByRole('tab', { name: /Requests/ }));
+  expect(screen.getByText('request-one')).toBeVisible();
+  expect(screen.getByText('request-two')).toBeVisible();
+});
+
+it('keeps the higher sequence when a timestamp tie crosses the 500-request cutoff', async () => {
+  vi.useFakeTimers();
+  const time = Date.now() / 1000;
+  const row = (sequence: number): RuntimeMetricSnapshot => ({
+    sequence,
+    instance_id: 'a',
+    captured_at: stamp(),
+    values: {
+      last_request: { id: String(sequence), completed_at: sequence <= 42 ? time : time + 1 },
+    },
+  });
+  vi.mocked(runtimeApi.runtimeMetrics)
+    .mockResolvedValueOnce([row(41)])
+    .mockResolvedValueOnce([row(42)])
+    .mockResolvedValueOnce(Array.from({ length: 499 }, (_, index) => row(43 + index)));
+  const { result } = renderHook(() => useLogHistory(false));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4000);
+  });
+  const tied = result.current.requests.map((record) => record.request.id);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4000);
+  });
+  expect(result.current.requests).toHaveLength(500);
+  expect(result.current.requests.at(-1)?.request.id).toBe('42');
+  expect(tied).toEqual(['42', '41']);
 });

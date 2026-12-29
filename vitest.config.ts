@@ -23,8 +23,27 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'web',
+          css: { include: [/\.css\?inline/] },
           setupFiles: ['./tests/setup.ts'],
           include: ['**/*.test.{ts,tsx}'],
+        },
+      },
+      {
+        extends: true,
+        root: fileURLToPath(new URL('./app/plugins/client', import.meta.url)),
+        test: {
+          name: 'plugins-client',
+          environment: 'jsdom',
+          setupFiles: ['./tests/setup.ts'],
+          include: ['tests/**/*.test.{ts,tsx}'],
+        },
+      },
+      {
+        extends: true,
+        root: fileURLToPath(new URL('./packaging/tests', import.meta.url)),
+        test: {
+          name: 'dsh-bundle',
+          include: ['dsh*.test.tsx'],
         },
       },
       {

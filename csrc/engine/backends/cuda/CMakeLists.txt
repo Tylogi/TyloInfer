@@ -321,6 +321,7 @@ set(TYLOINFER_CUDA_OP_SOURCES
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/profile.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/collectives.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/attention.cpp
+    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/kv/quantization.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/kv/cache.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/kv/storage.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/ops/attention/kv/gather.cpp
@@ -396,7 +397,7 @@ set_source_files_properties(
 function(tyloinfer_rescan_cuda_engine target)
     if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
         target_link_libraries(${target} PRIVATE
-            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,tyloinfer-d1-serving,tyloinfer-d1-kernels>")
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,mfq-model-source,mfq-weight-source,tyloinfer-d1-serving,tyloinfer-d1-kernels>")
     endif()
 endfunction()
 
@@ -701,12 +702,7 @@ if(BUILD_TESTING)
     target_include_directories(mfq-flash-next-test PRIVATE
         ${TYLOINFER_CUDA_ROOT}
         ${PROJECT_SOURCE_DIR}
-        ${TYLOINFER_REPOSITORY_ROOT}
-        ${TYLOINFER_CUDA_ROOT}/models
-        ${TYLOINFER_CUDA_ROOT}/ops/common/include
-        ${TYLOINFER_CUDA_ROOT}/ops/tq/include
-        ${TYLOINFER_CUDA_ROOT}/ops/mfq/include
-        ${TYLOINFER_CUDA_ROOT}/../../core)
+        ${TYLOINFER_REPOSITORY_ROOT})
 endif()
 
 if(BUILD_TESTING)

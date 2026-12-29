@@ -54,13 +54,12 @@ function PrefixCacheSettings({
   const [error, setError] = useState('');
   const [operationId, setOperationId] = useState('');
   const [previous, setPrevious] = useState<CacheSettings | null>(null);
-  const pending =
-    writeBlocked ||
-    jobs.some(
-      (job) =>
-        job.kind === 'runtime.memory.configure' &&
-        ['queued', 'running', 'cancelling'].includes(job.status),
-    );
+  const configuring = jobs.some(
+    (job) =>
+      job.kind === 'runtime.memory.configure' &&
+      ['queued', 'running', 'cancelling'].includes(job.status),
+  );
+  const pending = writeBlocked || configuring;
   const operation = jobs.find((job) => job.id === operationId);
   const failed = useEffectEvent((cause: unknown) => setError(errorMessage(cause, tr)));
   function restore(value: CacheSettings) {
@@ -86,7 +85,7 @@ function PrefixCacheSettings({
     );
   }
   useEffect(() => {
-    if (pending) return;
+    if (configuring) return;
     let disposed = false;
     void readPolicy()
       .then((policy) => {
@@ -124,7 +123,7 @@ function PrefixCacheSettings({
     return () => {
       disposed = true;
     };
-  }, [pending, connectionRevision, operation?.status, budget]);
+  }, [configuring, connectionRevision, operation?.status, budget]);
   const bytes = manualBudget ? Math.round(Number(draft) * 2 ** 30) : null;
   const ramBytes = ramManual ? Math.round(Number(ramDraft) * 2 ** 30) : null;
   const ramValid =
@@ -364,7 +363,7 @@ function PrefixCacheSettings({
           disabled={!applied || busy || !valid || !changed}
           onClick={() => void apply()}
         >
-          {busy ? tr('应用中…', 'Applying…') : tr('应用', 'Apply')}
+          {saving || configuring ? tr('应用中…', 'Applying…') : tr('应用', 'Apply')}
         </button>
       </div>
       {(error || !valid) && (

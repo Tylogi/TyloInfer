@@ -1,6 +1,6 @@
 #include "engine/models/common/linear.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/sharded.h"
+#include "engine/weights/layout/placement.h"
 
 #include <stdexcept>
 

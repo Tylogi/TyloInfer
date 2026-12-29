@@ -1,5 +1,5 @@
 import type { SamplingParams } from './sessions.ts';
-import type { ApiErrorBody } from './protocol.ts';
+import type { ApiErrorBody, GenerationEvent } from './protocol.ts';
 import type { KvBits, KvPlacement } from '../rules/kv.ts';
 import type { ModelCapabilities } from './capabilities.ts';
 export type { ModelCapabilities, RuntimeCapabilities, ModelFeatureSet } from './capabilities.ts';
@@ -349,6 +349,14 @@ export interface RuntimeInstance {
     target_context: number;
   };
   error?: ApiErrorBody['error'] | null;
+}
+
+export interface MetricRow {
+  id: number;
+  modelId: string;
+  createdAt: string;
+  usage: GenerationEvent['usage'] | null;
+  metrics: GenerationEvent['metrics'] | null;
 }
 
 export interface RuntimeMetricSnapshot {

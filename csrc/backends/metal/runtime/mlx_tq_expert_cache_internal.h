@@ -1,6 +1,6 @@
 #pragma once
 #include "mlx_tq_expert_cache.h"
-#include "mlx_tq_rows.h"
+#include "engine/backends/metal/ops/tq_rows.h"
 #include "engine/weights/source/source.h"
 #include <array>
 #include <optional>

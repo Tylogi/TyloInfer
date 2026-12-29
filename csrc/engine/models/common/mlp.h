@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/ops/ops.h"
-#include "engine/weights/fields.h"
+#include "engine/weights/loader.h"
 
 #include <memory>
 #include <vector>

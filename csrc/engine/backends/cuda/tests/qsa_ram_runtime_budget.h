@@ -1,10 +1,10 @@
 #pragma once
 
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/memory/budget.h"
+#include "engine/budget.h"
 #include "engine/models/session/snapshot.h"
 #include "engine/state/session/sessions.h"
-#include "engine/weights/cache/cache.h"
+#include "engine/residency.h"
 #include "engine/weights/memory.h"
 
 namespace qsa_ram_runtime {
@@ -30,8 +30,8 @@ struct BoundBudget {
     tyloi::cuda::Executor& executor = tyloi::cuda::Executor::current();
     RecordingSessions sessions;
     tyloi::weights::Memory memory;
-    tyloi::weights::Cache weights;
-    tyloi::engine::Budget budget{executor, memory, weights, sessions,
+    tyloi::Residency& weights = executor.residency();
+    tyloi::engine::Budget budget{executor, memory, sessions,
                                  tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device())};
 
     BoundBudget() { executor.bind_budget(&budget); }

@@ -1,6 +1,7 @@
+#include "engine/ops/ffn.h"
 #include "tq_cache_cases.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
-#include "engine/weights/moe/residency/startup_profile.h"
+#include "engine/weights/moe/profile.h"
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
@@ -17,11 +18,11 @@
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/backends/cuda/kernels/projection/dense.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/encoding/tq/table.h"
-#include "engine/weights/moe/residency/prefill_routes.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
+#include "engine/weights/moe/metrics.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include <algorithm>
 #include <array>
 #include <cmath>

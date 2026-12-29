@@ -15,6 +15,7 @@ std::shared_ptr<const RecurrentRows> recurrent_rows(const Tensor& value);
 
 // Arrays stay lazy; borrowed references live as long as the Tensor representation.
 tyloi::Tensor tensor(mlx::core::array value);
+mlx::core::array detached_copy(const mlx::core::array& source);
 // Only the unmodified id tensor produced by top-k carries this domain.
 Tensor topk_ids(mlx::core::array ids, std::int64_t experts);
 bool is_topk_ids(const Tensor& ids, std::int64_t experts);

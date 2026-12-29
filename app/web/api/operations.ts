@@ -1,10 +1,10 @@
 import { loadJobProgress, type LoadProgress } from '@contracts/format/load-progress';
 import type { JobResource } from '@contracts/api';
 import { ApiError, apiConnectionRevision } from './client';
-import { invalidateNativeState } from './nativeState';
+import { invalidateNativeState } from './state';
 
 const operations = new Map<string, JobResource>();
-const progress = new Map<string, () => Promise<LoadProgress | undefined>>();
+const progress = new Map<string, (signal?: AbortSignal) => Promise<LoadProgress | undefined>>();
 let scope = -1;
 function current() {
   const next = apiConnectionRevision();
@@ -19,7 +19,7 @@ export function startOperation(
   kind: string,
   payload: Record<string, unknown>,
   run: () => Promise<unknown>,
-  poll?: () => Promise<LoadProgress | undefined>,
+  poll?: (signal?: AbortSignal) => Promise<LoadProgress | undefined>,
 ): JobResource {
   const origin = current(),
     now = new Date().toISOString();
@@ -70,11 +70,14 @@ export function startOperation(
     });
   return { ...job };
 }
-export async function getOperation(id: string): Promise<JobResource | undefined> {
+export async function getOperation(
+  id: string,
+  signal?: AbortSignal,
+): Promise<JobResource | undefined> {
   const origin = current(),
     job = operations.get(id);
   if (!job) return;
-  const value = await progress.get(id)?.();
+  const value = await progress.get(id)?.(signal);
   if (origin !== current() || operations.get(id) !== job) return;
   if (value && job.status === 'running') {
     Object.assign(job, loadJobProgress(value));

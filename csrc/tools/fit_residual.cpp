@@ -10,11 +10,10 @@
 #include <sstream>
 #include <random>
 #include "engine/tensor/encoding/gyro/format.h"
-#include "engine/weights/encoding/gguf/decode.h"
-#include "engine/weights/encoding/gguf_quant.h"
-#include "engine/weights/prepare/gguf.h"
-#include "engine/weights/source/gguf.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/tensor/encoding/ggml/decode.h"
+#include "engine/tensor/encoding/ggml/quant.h"
+#include "engine/weights/source/formats.h"
+#include "engine/weights/source/meta.h"
 
 #include <algorithm>
 #include <cctype>

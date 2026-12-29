@@ -2,7 +2,7 @@
 
 #include "engine/backends/cuda/ops/projection/host_experts.h"
 #include "engine/backends/cuda/executor/graph/routed.h"
-#include "engine/weights/cache/routed_bank.h"
+#include "engine/backends/cuda/executor/residency/bank.h"
 
 #include <array>
 #include <functional>

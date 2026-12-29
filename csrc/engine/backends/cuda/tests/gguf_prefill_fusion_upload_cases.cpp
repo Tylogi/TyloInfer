@@ -1,5 +1,5 @@
 #include "gguf_prefill_fusion_cases.h"
-#include "engine/weights/moe/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
@@ -11,11 +11,11 @@
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/generation/sequence.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_storage.h"
-#include "engine/weights/cache/routed_startup.h"
-#include "engine/weights/moe/prepare/prefill_uploads.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/storage.h"
+#include "engine/backends/cuda/executor/residency/startup.h"
+#include "engine/backends/cuda/executor/residency/prepare/prefill_uploads.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/weights/source/source.h"
 #include <algorithm>
 #include <array>

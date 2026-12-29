@@ -1,3 +1,4 @@
+#include "engine/residency.h"
 #include "routed_graph_route_dtype_cases.h"
 
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
@@ -9,14 +10,14 @@
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
-#include "engine/weights/encoding/tq/table.h"
-#include "engine/weights/moe/residency/prefill_routes.h"
-#include "engine/weights/moe/residency/retention.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/routed_images.h"
-#include "engine/weights/moe/ggml_bank.h"
-#include "engine/weights/moe/prepare/projection.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
+#include "engine/weights/moe/metrics.h"
+#include "engine/weights/moe/cost.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/backends/cuda/executor/residency/images.h"
+#include "engine/backends/cuda/executor/residency/ggml_bank.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/weights/source/source.h"
 
 #include <algorithm>

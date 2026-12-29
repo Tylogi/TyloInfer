@@ -1,5 +1,7 @@
+#include "engine/ops/ffn.h"
+#include "engine/weights/loader.h"
 #include "tq_cache_cases.h"
-#include "engine/weights/moe/residency/startup_profile.h"
+#include "engine/weights/moe/profile.h"
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/routed.h"
@@ -14,15 +16,15 @@
 #include "engine/backends/cuda/ops/projection/tq/layout.h"
 #include "engine/backends/cuda/kernels/moe/raw.h"
 #include "engine/ops/ops.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/encoding/tq/table.h"
-#include "engine/weights/moe/residency/prefill_routes.h"
-#include "engine/weights/moe/residency/retention.h"
-#include "engine/weights/tq/cache.h"
-#include "engine/weights/cache/routed_cache.h"
-#include "engine/weights/cache/cache.h"
-#include "engine/weights/moe/prepare/projection.h"
-#include "engine/backends/cpu/ops/projection/packed_tq.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/tensor/encoding/readers/tq_table.h"
+#include "engine/weights/moe/metrics.h"
+#include "engine/weights/moe/cost.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/cache.h"
+#include "engine/residency.h"
+#include "engine/backends/cuda/executor/residency/prepare/projection.h"
+#include "engine/ops/host_projection.h"
 #include "gguf_cpu_expert_contract_cases.h"
 #include "gguf_storage_fixture.h"
 #include "routed_graph_route_dtype_cases.h"
@@ -418,10 +420,10 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
     const auto wire = table->slice_rows(0, experts * width);
     for (const auto* name : names)
         source.add(name, "TQ", {experts, width, width}, wire);
-    weights::Cache owner;
+    Residency owner;
     owner.begin_load();
     owner.configure(budget, {}, false, {});
-    const auto loader = owner.loader(source, {}, {.target = device});
+    const auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
     const auto bank = [&](int role) { return loader.routed(names[role], 0, experts, width, width); };
     const std::array gate_up{bank(0), bank(1)};
     const auto down = bank(2);
@@ -613,11 +615,11 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
         fixture::write_ids(ids, replay_ids[0]);
         struct Interrupted {};
         try {
-            weights::Cache::Warmup startup(owner, false);
+            Residency::Warmup startup(owner, false);
             check(!cache->learning_enabled() && cache->cpu_cost_learning_enabled(),
                   "startup warmup disabled CPU cost learning with route heat");
             {
-                weights::Cache::Warmup nested(owner, true);
+                Residency::Warmup nested(owner, true);
                 check(!cache->learning_enabled() && cache->cpu_cost_learning_enabled(),
                       "nested warmup changed the cost or route policy");
             }
@@ -660,7 +662,7 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
               "an interrupted warmup did not restore ordinary learning");
         cache->set_learning(false);
         {
-            weights::Cache::Warmup explicitly_frozen(owner, false);
+            Residency::Warmup explicitly_frozen(owner, false);
             check(!cache->learning_enabled() && !cache->cpu_cost_learning_enabled(),
                   "startup calibration overrode an explicit learning disable");
         }

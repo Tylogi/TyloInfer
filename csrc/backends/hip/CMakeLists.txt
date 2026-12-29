@@ -267,6 +267,7 @@ add_library(mfq-hip-runtime STATIC
 add_library(mfq::hip-runtime ALIAS mfq-hip-runtime)
 mfq_configure_hip_runtime_target(mfq-hip-runtime)
 target_link_libraries(mfq-hip-runtime PRIVATE
+    mfq-weight-source
     hip::host
     hipblas
     mfq-hip-core
@@ -336,7 +337,6 @@ if(BUILD_TESTING)
     # units: hipcc accepts <<<>>> launches, and tests/cuda_compat maps the
     # cuda_* runtime API names onto hip.
     set(TYLOINFER_HIP_TEST_INCLUDES
-        ${TYLOINFER_REPOSITORY_ROOT}/csrc/core
         ${TYLOINFER_HIP_ROOT}/tests/cuda_compat
         ${TYLOINFER_REPOSITORY_ROOT}
         ${PROJECT_SOURCE_DIR}

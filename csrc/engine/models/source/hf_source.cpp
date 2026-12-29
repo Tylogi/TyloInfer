@@ -1,17 +1,14 @@
 #include "hf_source.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include "engine/io/path.h"
 #include "decision.h"
 
-#include "engine/weights/source/assets.h"
-#include "engine/weights/source/json.h"
-#include "engine/weights/source/safetensors.h"
-#include "engine/weights/source/read.h"
+#include "engine/weights/source/formats.h"
+#include "engine/weights/source/source.h"
 
 #include "engine/models/source/hf.h"
 #include "engine/models/source/generated_assets.h"
 #include "engine/models/source/mlx_names.h"
-#include "engine/weights/prepare/hf.h"
 
 #include <algorithm>
 #include <array>

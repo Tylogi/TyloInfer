@@ -1,7 +1,7 @@
 #include "routes.h"
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
-#include "engine/weights/encoding/format_features.h"
+#include "engine/tensor/encoding/formats.h"
 #include <algorithm>
 #include <atomic>
 #include <stdexcept>

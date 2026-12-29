@@ -2,7 +2,7 @@
 #include "mlx_hyper_connection.h"
 #include "mlx_resident_budget.h"
 #include "mlx_staged_attention.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 
 #include <algorithm>
 #include <cmath>

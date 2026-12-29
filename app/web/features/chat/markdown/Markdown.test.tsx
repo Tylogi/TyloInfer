@@ -19,7 +19,7 @@ describe('Markdown', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('完整和流式输出都净化事件属性、脚本与危险链接', async () => {
+  it('完整和流式输出都净化事件属性、脚本与危险链接', () => {
     const text =
       '<img src="x" onerror="alert(1)"><script>alert(1)</script>[link](javascript:alert(1))';
     const view = render(<Markdown text={text} live />);
@@ -30,7 +30,7 @@ describe('Markdown', () => {
     expect(view.container.querySelector('[onerror]')).toBeNull();
   });
 
-  it('未闭合代码块完成后有一个复制按钮，卸载时清理限频任务', async () => {
+  it('未闭合代码块完成后有一个复制按钮，卸载时清理限频任务', () => {
     vi.useFakeTimers();
     const view = render(<Markdown text={'```js\nconst a = 1;'} live />);
     expect(screen.queryByRole('button')).not.toBeInTheDocument();

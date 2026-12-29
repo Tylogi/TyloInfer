@@ -3,10 +3,10 @@
 #include "engine/models/source/hf_source.h"
 #include "engine/ops/ffn.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/batch.h"
-#include "engine/weights/moe/matrix_bank.h"
+#include "engine/weights/moe/spec.h"
+#include "engine/backends/cuda/executor/residency/matrix_bank.h"
 
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 #include <array>
 #include <chrono>
@@ -102,7 +102,7 @@ void check_native_expert_sources() {
         models::HfSource source(directory.path);
         TestExecution execution;
         execution.weights.begin_load();
-        const auto loader = execution.weights.loader(source, {}, {.target = execution.device});
+        const auto loader = tyloi::weights::Loader(source, execution.weights, {}, {.target = execution.device});
         std::array<Tensor, 2> gate_up{loader.routed(names[0], 0, experts, width, width),
                                       loader.experts(names[1], true, 0)};
         const auto down = loader.routed(names[2], 0, experts, width, width);

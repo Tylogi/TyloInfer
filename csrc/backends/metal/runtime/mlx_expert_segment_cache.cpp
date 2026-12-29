@@ -1,3 +1,4 @@
+#include "engine/weights/moe/lru.h"
 #include "mlx_expert_segment_cache.h"
 #include "mlx_expert_activity.h"
 #include "mlx_expert_segment_cache_internal.h"
@@ -6,10 +7,9 @@
 #include "engine/backends/metal/native/resident_allocations.h"
 #include "engine/backends/metal/native/allocation.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
-#include "engine/backends/cpu/native/host_parallel.h"
-#include "engine/weights/cache/lru.h"
+#include "engine/memory/parallel.h"
+#include "engine/weights/moe/policy.h"
 #include "engine/weights/source/source.h"
-#include "engine/weights/source/read.h"
 
 #include <algorithm>
 #include <atomic>

@@ -1,6 +1,6 @@
 #include "mmq.h"
 #include "quant_linear.h"
-#include "engine/weights/encoding/format_features.h"
+#include "engine/tensor/encoding/formats.h"
 #include "engine/backends/cuda/ops/projection/quant.h"
 
 #include <stdexcept>

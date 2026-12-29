@@ -3,7 +3,7 @@
 #include "engine/models/session/snapshot.h"
 #include "engine/models/common/load.h"
 #include "engine/weights/loader.h"
-#include "engine/weights/moe/experts.h"
+#include "engine/weights/moe/spec.h"
 #include "ops.h"
 #include "vision.h"
 #include "engine/models/session/codec.h"

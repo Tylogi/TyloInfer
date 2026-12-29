@@ -1,6 +1,6 @@
 #pragma once
 #include "backend.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <string>
 #include <vector>
 namespace mfq::cuda::tests {

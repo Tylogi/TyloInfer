@@ -1,7 +1,7 @@
 #pragma once
 
-#include "engine/weights/placement.h"
-#include "engine/weights/load_progress.h"
+#include "engine/weights/layout/placement.h"
+#include "engine/weights/loader.h"
 
 #include <cstddef>
 #include <cstdint>

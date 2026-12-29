@@ -10,6 +10,7 @@ interface OptimizationPackagesViewProps {
   services: OptimizationServices<AbortSignal>;
   tr: (zh: string, en: string) => string;
   disabled?: boolean;
+  reviewedCatalog?: OptimizationCatalog;
   mode?: 'manage' | 'download';
   onDownload?: () => void;
 }
@@ -18,12 +19,13 @@ export function OptimizationPackagesView({
   services,
   tr,
   disabled = false,
+  reviewedCatalog,
   mode = 'manage',
   onDownload,
 }: OptimizationPackagesViewProps) {
-  const [catalog, setCatalog] = useState<OptimizationCatalog | null>(null);
+  const [catalog, setCatalog] = useState<OptimizationCatalog | null>(reviewedCatalog ?? null);
   const [busy, setBusy] = useState(false);
-  const [job, setJob] = useState<OptimizationJob | null>(null);
+  const [job, setJob] = useState<OptimizationJob | null>(reviewedCatalog?.active_install ?? null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const lifetime = useRef<AbortController | null>(null);
@@ -33,13 +35,17 @@ export function OptimizationPackagesView({
   const downloading = mode === 'download';
   const items = catalog?.data?.filter((item) => downloading || item.installed) ?? [];
 
-  const [source, setSource] = useState({ services, mode });
-  if (source.services !== services || source.mode !== mode) {
-    setSource({ services, mode });
-    setCatalog(null);
+  const [source, setSource] = useState({ services, mode, reviewedCatalog });
+  if (
+    source.services !== services ||
+    source.mode !== mode ||
+    source.reviewedCatalog !== reviewedCatalog
+  ) {
+    setSource({ services, mode, reviewedCatalog });
+    setCatalog(reviewedCatalog ?? null);
     setBusy(false);
     setError('');
-    setJob(null);
+    setJob(reviewedCatalog?.active_install ?? null);
     setNotice('');
   }
   const loadError = useEffectEvent(() =>
@@ -49,6 +55,7 @@ export function OptimizationPackagesView({
     const controller = new AbortController();
     lifetime.current = controller;
     pending.current = false;
+    if (reviewedCatalog) return () => controller.abort();
     void services
       .optimizations(downloading, controller.signal)
       .then((value) => {
@@ -64,7 +71,7 @@ export function OptimizationPackagesView({
     return () => {
       controller.abort();
     };
-  }, [services, downloading]);
+  }, [services, downloading, reviewedCatalog]);
 
   useEffect(() => {
     if (!job || terminal.has(job.status) || !lifetime.current) return;

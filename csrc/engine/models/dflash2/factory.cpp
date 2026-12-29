@@ -3,7 +3,7 @@
 #include "engine/models/dflash2/model.h"
 #endif
 #if TYLOINFER_HAS_METAL
-#include "engine/backends/metal/models/dflash2.h"
+#include "engine/models/dflash2/metal.h"
 #endif
 
 namespace tyloi::models::dflash2 {

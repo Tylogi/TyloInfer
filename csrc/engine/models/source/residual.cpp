@@ -3,9 +3,9 @@
 
 #include "engine/models/source/gguf.h"
 #include "engine/models/source/gguf_source.h"
-#include "engine/weights/encoding/gguf_quant.h"
-#include "engine/weights/source/json.h"
-#include "engine/weights/source/row_residual.h"
+#include "engine/tensor/encoding/ggml/quant.h"
+#include "engine/weights/source/meta.h"
+#include "engine/weights/source/source.h"
 #include <limits>
 #include <stdexcept>
 

@@ -16,7 +16,7 @@
 #include <vector>
 #include <utility>
 
-#include "backends/cpu/native/host_parallel.h"
+#include "engine/memory/parallel.h"
 #include "../../hip/include/mfq_hip_context.h"
 #include "../../hip/include/mfq_native_tensor.h"
 #include "mfq_hip_compat.h"

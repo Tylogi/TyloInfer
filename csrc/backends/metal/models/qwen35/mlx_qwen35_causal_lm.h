@@ -1,8 +1,7 @@
 #pragma once
 
 #include "engine/requests/constraint.h"
-#include "tyloinfer/decision_model.h"
-#include "decision.h"
+#include "engine/models/source/decision.h"
 #include "mlx_hyper_connection.h"
 #include "mlx_qwen35_full_attention.h"
 #include "mlx_qwen35_linear_attention.h"
@@ -87,7 +86,7 @@ class MlxQwen35CausalLm {
                       std::optional<MlxLinear> output, mlx::core::Dtype activation_dtype = mlx::core::float16,
                       std::optional<MlxQwen35MtpModule> mtp = std::nullopt,
                       std::optional<MlxGridVisionPromptComponent> vision = std::nullopt,
-                      std::optional<DecisionModelSpec> decision = std::nullopt,
+                      std::optional<models::DecisionSpec> decision = std::nullopt,
                       std::optional<mlx::core::array> decision_readout = std::nullopt);
 
     // token_ids must be a non-empty [batch,tokens] array. Cached calls append
@@ -221,7 +220,7 @@ class MlxQwen35CausalLm {
     mlx::core::Dtype activation_dtype_;
     std::optional<MlxQwen35MtpModule> mtp_;
     std::optional<MlxGridVisionPromptComponent> vision_;
-    std::optional<DecisionModelSpec> decision_;
+    std::optional<models::DecisionSpec> decision_;
     std::optional<mlx::core::array> decision_readout_;
     MlxMtpGenerationStats last_mtp_stats_;
     tyloi::engine::mtp::PolicyState mtp_policy_state_;

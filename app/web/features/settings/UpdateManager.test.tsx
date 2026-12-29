@@ -1,6 +1,7 @@
+import type * as Studio from '../../platform/studio';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { UpdateStatusArgs, StudioUpdateStatus } from '@contracts/desktop/studio';
+import { beforeEach, expect, it, vi } from 'vitest';
+import type { StudioUpdateStatus } from '@contracts/desktop/studio';
 import { UpdateManager, useStudioUpdates } from './UpdateManager';
 
 const tr = (_zh: string, en: string) => en;
@@ -9,7 +10,7 @@ const release = {
   tag: 'v0.3.3',
   name: 'Release title',
   notes:
-    '# Improvements\n\n- Faster inference\n<script>alert(1)</script><img src=x onerror=alert(1)>',
+    '# Improvements\n\n- Faster inference\n<script>alert(1)</script><img src=x onerror=alert(1)><svg><image href="https://invalid.test/track"/><a href="https://invalid.test/link"><text>SVG</text></a></svg><a href="https://github.com/">Guide</a>',
   published_at: '2026-10-10T00:00:00Z',
   page_url: 'https://github.com/Tylogi/TyloInfer/releases/tag/v0.3.3',
   prerelease: false,
@@ -44,20 +45,24 @@ const status: StudioUpdateStatus = {
 
 beforeEach(() => {
   localStorage.clear();
+  native.isStudio.mockReturnValue(false);
 });
-afterEach(() => {
-  delete window.tyloinferStudio;
-});
+const native = vi.hoisted(() => ({
+  isStudio: vi.fn(() => false),
+  openStudioExternal: vi.fn(() => Promise.resolve()),
+  studioUpdateStatus: vi.fn<(force?: boolean) => Promise<StudioUpdateStatus>>(),
+  studioUpdateProgress: vi.fn(() => Promise.resolve(null)),
+  downloadStudioVersion: vi.fn(() => Promise.resolve()),
+  installStudioVersion: vi.fn(() => Promise.resolve()),
+  studioConfirm: vi.fn(() => Promise.resolve(false)),
+}));
+vi.mock('../../platform/studio', async (importOriginal) => ({
+  ...(await importOriginal<typeof Studio>()),
+  ...native,
+}));
 function bridge(snapshot = status) {
-  const native = {
-    studioUpdateStatus: vi.fn((_options: UpdateStatusArgs) => Promise.resolve(snapshot)),
-    studioUpdateProgress: vi.fn(() => Promise.resolve(null)),
-    studioUpdateDownload: vi.fn(() => Promise.resolve()),
-    studioUpdateInstall: vi.fn(() => Promise.resolve()),
-    studioConfirm: vi.fn(() => Promise.resolve(false)),
-  };
-  Object.assign(window, { tyloinferStudio: native });
-  return native;
+  native.isStudio.mockReturnValue(true);
+  native.studioUpdateStatus.mockResolvedValue(snapshot);
 }
 const actions = () => ({
   busy: null,
@@ -140,7 +145,13 @@ it('shows Release notes without executable markup, and filters experimental entr
   expect(screen.getByRole('heading', { name: 'Improvements' })).toBeInTheDocument();
   expect(screen.getByText('Faster inference')).toBeInTheDocument();
   expect(screen.queryByText('v0.4.0')).not.toBeInTheDocument();
-  expect(container.querySelectorAll('script,img')).toHaveLength(0);
+  expect(
+    container.querySelectorAll('.release-notes :is(script,img,svg,image,a[href*="invalid.test"])'),
+  ).toHaveLength(0);
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  screen.getByRole('link', { name: 'Guide' }).append(icon);
+  expect(fireEvent.click(icon)).toBe(false);
+  expect(native.openStudioExternal).toHaveBeenCalledWith('https://github.com/');
   fireEvent.click(screen.getByRole('button', { name: 'Download' }));
   expect(callbacks.download).toHaveBeenCalledWith('v0.3.3');
 });
@@ -157,20 +168,20 @@ it('browsers can read notes without offering installation or downloads', () => {
 });
 
 it('auto-downloads a newer Release once but never silently installs or restarts', async () => {
-  const native = bridge({ ...status, automatic_download: true });
+  bridge({ ...status, automatic_download: true });
   const onError = vi.fn();
   renderHook(() => useStudioUpdates(onError));
   await waitFor(() => {
-    expect(native.studioUpdateDownload).toHaveBeenCalledOnce();
+    expect(native.downloadStudioVersion).toHaveBeenCalledOnce();
   });
   await waitFor(() => {
     expect(native.studioUpdateStatus).toHaveBeenCalledTimes(2);
   });
-  expect(native.studioUpdateInstall).not.toHaveBeenCalled();
+  expect(native.installStudioVersion).not.toHaveBeenCalled();
 });
 
 it('development builds never auto-download even when the preference was saved', async () => {
-  const native = bridge({
+  bridge({
     ...status,
     current_version: '0.3.2+dev.12345678.modified',
     current_release: false,
@@ -181,11 +192,11 @@ it('development builds never auto-download even when the preference was saved', 
   await waitFor(() => {
     expect(result.current.status).not.toBeNull();
   });
-  expect(native.studioUpdateDownload).not.toHaveBeenCalled();
+  expect(native.downloadStudioVersion).not.toHaveBeenCalled();
 });
 
 it('does not download an already-cached update', async () => {
-  const native = bridge({
+  bridge({
     ...status,
     automatic_download: true,
     installed_versions: [
@@ -205,11 +216,11 @@ it('does not download an already-cached update', async () => {
   await waitFor(() => {
     expect(result.current.status).not.toBeNull();
   });
-  expect(native.studioUpdateDownload).not.toHaveBeenCalled();
+  expect(native.downloadStudioVersion).not.toHaveBeenCalled();
 });
 
 it('rechecks immediately when the connection comes back online', async () => {
-  const native = bridge();
+  bridge();
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
   await waitFor(() => {
@@ -220,23 +231,23 @@ it('rechecks immediately when the connection comes back online', async () => {
     return Promise.resolve();
   });
   await waitFor(() => {
-    expect(native.studioUpdateStatus).toHaveBeenLastCalledWith({ force: true });
+    expect(native.studioUpdateStatus).toHaveBeenLastCalledWith(true);
   });
 });
 
 it('declining installation never switches a version', async () => {
-  const native = bridge();
+  bridge();
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
   await waitFor(() => {
     expect(result.current.status).not.toBeNull();
   });
   await act(() => result.current.install('0.3.3', tr));
-  expect(native.studioUpdateInstall).not.toHaveBeenCalled();
+  expect(native.installStudioVersion).not.toHaveBeenCalled();
 });
 
 it('disabled automatic checks do not retry on online events', async () => {
-  const native = bridge({ ...status, automatic_check: false });
+  bridge({ ...status, automatic_check: false });
   const onError = vi.fn();
   const { result } = renderHook(() => useStudioUpdates(onError));
   await waitFor(() => {

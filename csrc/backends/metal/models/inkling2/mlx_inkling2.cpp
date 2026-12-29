@@ -3,12 +3,13 @@
 
 #include "mfq_container.h"
 #include "mlx_gguf_layer_tensors.h"
-#include "mlx_detached_copy.h"
+#include "engine/backends/metal/native/tensor/tensor.h"
 #include "mlx_staged_attention.h"
 #include "mlx_tensor.h"
-#include "engine/weights/source/metadata.h"
-#include "tyloinfer/gguf_model_source.h"
-#include "tyloinfer/loop_layer_plan.h"
+#include "engine/weights/source/meta.h"
+#include "engine/models/source/gguf_source.h"
+#include "engine/models/common/loop.h"
+#include "engine/models/source/model_config.h"
 
 #include <algorithm>
 #include <limits>
@@ -371,13 +372,13 @@ struct Geometry {
     int context, hidden, vocab, heads, kv_heads, dim, relative, extent, window;
     int block, loop_start, loop_end, experts, routes, log_floor;
     float eps, q_clip, r_clip, log_alpha, expert_scale, situ, situ_linear, logit_cap;
-    LoopLayerPlan loop;
+    models::LoopLayerPlan loop;
     std::vector<bool> sliding;
 };
 
-Geometry geometry(const GgufModelSource& source, int context) {
+Geometry geometry(const models::GgufSource& source, int context) {
     const auto meta = json::parse(source.metadata().at("gguf_metadata"));
-    const auto config = json::parse(source.model_config_json());
+    const auto config = json::parse(models::config_json(source));
     const auto integer = [&](const char* name) { return meta.at(std::string("inkling2_loop.") + name).get<int>(); };
     const auto number = [&](const char* name) { return meta.at(std::string("inkling2_loop.") + name).get<float>(); };
     const auto head_count = [&](const char* field) {
@@ -413,7 +414,7 @@ Geometry geometry(const GgufModelSource& source, int context) {
                number("activation.situ_beta"),
                number("activation.situ_linear_beta"),
                number("final_logit_softcapping"),
-               LoopLayerPlan(layers, begin, end, count, LoopLayerNumbering::physical),
+               models::LoopLayerPlan(layers, begin, end, count, models::LoopLayerNumbering::physical),
                meta.at("inkling2_loop.attention.sliding_window_pattern").get<std::vector<bool>>()};
     if (context <= 0 || context > integer("context_length") || g.hidden <= 0 || g.vocab <= 0 || g.heads <= 0 ||
         g.kv_heads <= 0 || g.heads % g.kv_heads || g.dim != integer("attention.value_length") || g.dim <= 0 ||
@@ -638,7 +639,7 @@ struct MlxInkling2Model::Weights {
     array output_query;
     std::vector<Layer> layers;
 
-    Weights(const MfqContainer& model, const GgufModelSource& source, Geometry g)
+    Weights(const MfqContainer& model, const models::GgufSource& source, Geometry g)
         : geometry(std::move(g)), embedding(MlxEmbedding::load(model, "model.token_embedding.weight")),
           embedding_norm(load_dense_array(model.record("model.token_embedding_norm.weight").dtype,
                                           model.read("model.token_embedding_norm.weight")),
@@ -656,7 +657,7 @@ struct MlxInkling2Model::Weights {
 };
 
 MlxInkling2Model MlxInkling2Model::load(const MfqContainer& model, int context) {
-    const auto* source = dynamic_cast<const GgufModelSource*>(model.native_source());
+    const auto* source = dynamic_cast<const models::GgufSource*>(model.native_source());
     if (!source || source->architecture() != "inkling2_loop")
         throw std::invalid_argument("Inkling runtime requires an inkling2_loop GGUF");
     return MlxInkling2Model(std::make_shared<Weights>(model, *source, geometry(*source, context)));

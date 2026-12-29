@@ -1,8 +1,8 @@
 #include "host.h"
 #include "env.h"
 #include "tensor.h"
-#include "engine/memory/pageable_storage_pool.h"
-#include "engine/memory/host_allocation_profile.h"
+#include "engine/memory/pool.h"
+#include "engine/memory/host.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -18,7 +18,7 @@
 namespace tyloi::cuda {
 namespace {
 
-void destroy_host_storage(void*, PageableStoragePool::Block block) noexcept {
+void destroy_host_storage(void*, PageablePool::Block block) noexcept {
     ::operator delete(block.data, std::align_val_t{64});
     tensor_host_bytes.fetch_sub(block.bytes);
 }
@@ -31,13 +31,13 @@ std::shared_ptr<TensorStorage> allocate_cpu_storage(std::size_t bytes, bool pinn
     const auto allocation_bytes = std::max<std::size_t>(bytes, 1);
     void* pointer = nullptr;
     std::shared_ptr<void> owner;
-    if (allocation_bytes >= PageableStoragePool::min_pool_block &&
-        allocation_bytes <= PageableStoragePool::max_pool_block) {
+    if (allocation_bytes >= PageablePool::min_pool_block &&
+        allocation_bytes <= PageablePool::max_pool_block) {
         // Keep only a bounded idle working set. SSD expert churn can reuse
         // these pages instead of repeatedly freeing and faulting megabytes.
         // Live views retain the allocation; pinned storage uses its own path.
         static auto pool = [] {
-            auto value = std::make_shared<PageableStoragePool>(destroy_host_storage);
+            auto value = std::make_shared<PageablePool>(destroy_host_storage);
             register_host_cache(value);
             return value;
         }();
@@ -62,7 +62,7 @@ std::shared_ptr<TensorStorage> allocate_cpu_storage(std::size_t bytes, bool pinn
             if (!reported.load(std::memory_order_relaxed) && !reported.exchange(true, std::memory_order_relaxed))
                 std::fprintf(stderr,
                              "tensor_host_storage_pool scope=first_reuse enabled=1 max_idle_bytes=%zu bytes=%zu\n",
-                             PageableStoragePool::default_budget, block.bytes);
+                             PageablePool::default_budget, block.bytes);
         }
         pointer = block.data;
         const auto before_owner = profile ? HostAllocationClock::now() : HostAllocationClock::time_point{};

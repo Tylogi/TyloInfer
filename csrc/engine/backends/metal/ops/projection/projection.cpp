@@ -3,7 +3,7 @@
 #include "dense.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/ops/tensor.h"
-#include "engine/weights/encoding/metal.h"
+#include "engine/backends/metal/native/encoded.h"
 #include "backends/metal/runtime/mlx_tensor.h"
 #include "backends/metal/runtime/mlx_projection_batch.h"
 #include "engine/backends/metal/ops/ffn/projection.h"

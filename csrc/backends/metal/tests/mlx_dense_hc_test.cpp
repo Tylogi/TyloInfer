@@ -1,6 +1,6 @@
 #include "qwen4_ops.h"
 #include "mlx_transformer.h"
-#include "mlx_kernel_prepare.h"
+#include "engine/backends/metal/native/kernel_prepare.h"
 
 #include <cmath>
 #include <iostream>

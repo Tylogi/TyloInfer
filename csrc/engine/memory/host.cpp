@@ -1,9 +1,12 @@
 #include "host.h"
+#include "engine/memory/policy.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <mutex>
+#include <iterator>
+#include <map>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -228,3 +231,195 @@ tyloi::HostMemorySample tyloi::sample_host_memory() {
 }
 
 std::size_t tyloi::trim_host_cache() noexcept { return trim_allocator_storage(); }
+std::size_t tyloi::cuda_managed_kv_bytes() noexcept { return memory::managed_kv_bytes; }
+std::size_t tyloi::cuda_staging_bytes() noexcept { return memory::staging_bytes; }
+
+#if defined(_WIN32)
+namespace {
+struct WorkingSetSettings {
+    SIZE_T minimum = 0, maximum = 0;
+    DWORD flags = 0;
+    bool operator==(const WorkingSetSettings& other) const noexcept {
+        return minimum == other.minimum && maximum == other.maximum && flags == other.flags;
+    }
+};
+bool read_working_set_settings(WorkingSetSettings& settings) noexcept {
+    return GetProcessWorkingSetSizeEx(GetCurrentProcess(), &settings.minimum, &settings.maximum, &settings.flags) !=
+           FALSE;
+}
+bool write_working_set_settings(const WorkingSetSettings& settings) noexcept {
+    return SetProcessWorkingSetSizeEx(GetCurrentProcess(), settings.minimum, settings.maximum, settings.flags) !=
+           FALSE;
+}
+bool add_working_set_bytes(SIZE_T first, SIZE_T second, SIZE_T& result) noexcept {
+    if (second > std::numeric_limits<SIZE_T>::max() - first)
+        return false;
+    result = first + second;
+    return true;
+}
+struct WorkingSetManager {
+    std::mutex mutex;
+    std::map<std::uintptr_t, SIZE_T> regions;
+    SIZE_T page = 0, live = 0;
+    WorkingSetSettings original, applied;
+    bool initialized = false, owned = true;
+
+    WorkingSetManager() noexcept {
+        SYSTEM_INFO info{};
+        GetSystemInfo(&info);
+        page = info.dwPageSize;
+        initialized = page && read_working_set_settings(original) && original.minimum <= original.maximum;
+        applied = original;
+    }
+    bool desired(SIZE_T bytes, WorkingSetSettings& result) const noexcept {
+        result = original;
+        if (!add_working_set_bytes(original.minimum, bytes, result.minimum))
+            return false;
+        result.minimum = std::max(result.minimum, applied.minimum);
+        if (original.flags & QUOTA_LIMITS_HARDWS_MAX_ENABLE) {
+            if (result.minimum > original.maximum)
+                return false;
+        } else {
+            if (!add_working_set_bytes(original.maximum, bytes, result.maximum))
+                return false;
+            result.maximum = std::max(result.maximum, applied.maximum);
+        }
+        return true;
+    }
+    bool change(WorkingSetSettings target, SIZE_T incoming = 0, bool preserve_resident = false) noexcept {
+        if (!owned)
+            return true;
+        WorkingSetSettings current;
+        if (!read_working_set_settings(current))
+            return false;
+        if (!(current == applied)) {
+            owned = false;
+            return true;
+        }
+        if (target == applied)
+            return true;
+        if (preserve_resident && !(original.flags & QUOTA_LIMITS_HARDWS_MAX_ENABLE)) {
+            PROCESS_MEMORY_COUNTERS memory{};
+            memory.cb = sizeof(memory);
+            SIZE_T retained;
+            if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)) ||
+                !add_working_set_bytes(memory.WorkingSetSize, incoming, retained))
+                return false;
+            target.maximum = std::max(target.maximum, retained);
+            if (!read_working_set_settings(current))
+                return false;
+            if (!(current == applied)) {
+                owned = false;
+                return true;
+            }
+        }
+        if (!write_working_set_settings(target))
+            return false;
+        applied = target;
+        WorkingSetSettings actual;
+        if (!read_working_set_settings(actual))
+            return false;
+        applied = actual;
+        return true;
+    }
+    void rollback(const WorkingSetSettings& previous) noexcept {
+        if (owned && !(previous == applied))
+            (void)change(previous);
+    }
+    void restore_idle() noexcept {
+        if (owned)
+            (void)change(original, 0, true);
+    }
+    void release(std::uintptr_t first, SIZE_T bytes) noexcept {
+        try {
+            const std::lock_guard<std::mutex> lock(mutex);
+            (void)VirtualUnlock(reinterpret_cast<void*>(first), bytes);
+            const auto found = regions.find(first);
+            if (found == regions.end())
+                return;
+            live -= found->second;
+            regions.erase(found);
+            if (!live)
+                restore_idle();
+        } catch (...) {
+            (void)VirtualUnlock(reinterpret_cast<void*>(first), bytes);
+        }
+    }
+    ~WorkingSetManager() {
+        if (!live && initialized && owned)
+            rollback(original);
+    }
+};
+
+std::shared_ptr<WorkingSetManager> working_set_manager() {
+    static const auto manager = std::make_shared<WorkingSetManager>();
+    return manager;
+}
+
+struct WorkingSetLease {
+    std::shared_ptr<WorkingSetManager> manager;
+    std::uintptr_t first = 0;
+    SIZE_T bytes = 0;
+    bool locked = false;
+    explicit WorkingSetLease(std::shared_ptr<WorkingSetManager> value) : manager(std::move(value)) {}
+    ~WorkingSetLease() {
+        if (locked)
+            manager->release(first, bytes);
+    }
+};
+} // namespace
+
+std::shared_ptr<void> tyloi::retain_host_working_set(void* allocation, std::size_t bytes) noexcept {
+    if (!allocation || !bytes)
+        return {};
+    try {
+        auto manager = working_set_manager();
+        if (!manager->initialized)
+            return {};
+        const auto address = reinterpret_cast<std::uintptr_t>(allocation);
+        const auto limit = std::numeric_limits<std::uintptr_t>::max();
+        if (bytes - 1 > limit - address)
+            return {};
+        const auto first = address - address % manager->page;
+        const auto last = address + bytes - 1;
+        const auto remainder = manager->page - 1 - last % manager->page;
+        if (remainder >= limit - last)
+            return {};
+        const auto end = last + remainder + 1;
+        const auto covered = static_cast<SIZE_T>(end - first);
+        auto lease = std::make_shared<WorkingSetLease>(manager);
+        const std::lock_guard<std::mutex> lock(manager->mutex);
+        const auto next = manager->regions.lower_bound(first);
+        if (next != manager->regions.end() && next->first < end)
+            return {};
+        if (next != manager->regions.begin()) {
+            const auto previous = std::prev(next);
+            if (previous->second > first - previous->first)
+                return {};
+        }
+        SIZE_T live;
+        if (!add_working_set_bytes(manager->live, covered, live))
+            return {};
+        WorkingSetSettings target;
+        if (manager->owned && !manager->desired(live, target))
+            return {};
+        const auto inserted = manager->regions.emplace(first, covered).first;
+        if ((manager->owned && !manager->change(target, covered, true)) ||
+            !VirtualLock(reinterpret_cast<void*>(first), covered)) {
+            manager->regions.erase(inserted);
+            if (!manager->live)
+                manager->restore_idle();
+            return {};
+        }
+        manager->live = live;
+        lease->first = first;
+        lease->bytes = covered;
+        lease->locked = true;
+        return lease;
+    } catch (...) {
+        return {};
+    }
+}
+#else
+std::shared_ptr<void> tyloi::retain_host_working_set(void*, std::size_t) noexcept { return {}; }
+#endif

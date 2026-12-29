@@ -12,7 +12,7 @@
 #include <cstdlib>
 #include <limits>
 #include <map>
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 #include <optional>
 #include <variant>
 

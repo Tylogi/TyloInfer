@@ -1,6 +1,6 @@
 #include "mlx_gguf.h"
 #include "mfq_container.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 namespace tyloi::metal {
 void MlxGgufWeight::configure_hadamard(const MfqContainer& model, const std::string& name) {

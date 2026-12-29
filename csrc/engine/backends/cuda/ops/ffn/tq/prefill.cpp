@@ -5,7 +5,7 @@
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/projection/tq/layout.h"
-#include "engine/weights/tq/cache.h"
+#include "engine/backends/cuda/executor/residency/tq/cache.h"
 
 #include <cstdio>
 #include <climits>

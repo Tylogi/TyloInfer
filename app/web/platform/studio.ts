@@ -22,6 +22,20 @@ export function isStudio(): boolean {
   return window.tyloinferStudio !== undefined;
 }
 
+export function studioWindowControls():
+  | Pick<
+      StudioBridge,
+      | 'windowIsMaximized'
+      | 'windowMinimize'
+      | 'windowToggleMaximize'
+      | 'windowClose'
+      | 'windowSetTheme'
+      | 'onWindowMaximizedChanged'
+    >
+  | undefined {
+  return window.tyloinferStudio;
+}
+
 export async function studioCustomTitlebar(): Promise<boolean> {
   const bridge = window.tyloinferStudio;
   return bridge ? bridge.studioCustomTitlebar() : false;

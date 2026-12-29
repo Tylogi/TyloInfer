@@ -32,7 +32,7 @@ The standalone server, Studio and Agent share `~/.tyloinfer/` by default. Use `-
 
 On upgrade, the server reuses an existing catalog in its original directory when the default directory has no catalog. If Studio and the CLI already have separate catalogs, each keeps its own.
 
-Load plans estimate GPU, RAM, and SSD requirements. The native engine reports actual allocation failures. [Load planning design](../architecture/server.md#6-downloads-and-model-operations)
+Load plans estimate GPU, RAM, and SSD requirements. The native engine reports actual allocation failures. [Load planning design](../architecture/app/server/README.md#6-downloads-and-model-operations)
 
 ## Listener and authentication
 
@@ -57,7 +57,7 @@ Use `GET /api/models?components=true` to include them in the catalog. A compatib
 loads with its model by default. Set `companionPaths` to an empty array for text-only loading or supply explicit
 companion paths. Select a separate prediction head with `mtpModelId` only when the model has no built-in head.
 
-The OpenAI and Anthropic endpoints are `/v1/chat/completions` and `/v1/messages`. Both use the same listener and reject unsupported request fields. [API overview](../architecture/server.md#7-interfaces)
+The OpenAI and Anthropic endpoints are `/v1/chat/completions` and `/v1/messages`. Both use the same listener and reject unsupported request fields. [API overview](../architecture/app/server/README.md#7-interfaces)
 
 ## Model and backend support
 
@@ -152,7 +152,7 @@ bounded expert residency, while DeepSeek V4.1 can stream Engram storage from
 the internal SSD.
 
 The native Metal worker continuously batches eligible Flash-Next requests,
-including ordinary decode, native MTP, and DFlash2. [Speculative decoding](../architecture/runtime.md#speculative-decoding)
+including ordinary decode, native MTP, and DFlash2. [Speculative decoding](../architecture/csrc/engine/runtime.md#speculative-decoding)
 
 #### AMD GPUs and ROCm (HIP)
 
@@ -166,7 +166,7 @@ and several families (DeepSeek V4, GLM DSA sparse, MiniCPM-o 4.5) remain
 stubbed.
 
 MiniCPM-o setup and modality details are in the
-[MiniCPM-o 4.5 runtime guide](../architecture/runtime.md#minicpm-o-45-runtime).
+[MiniCPM-o 4.5 runtime guide](../architecture/csrc/engine/runtime.md#minicpm-o-45-runtime).
 
 [Build requirements and backend selection](build.md#backend-requirements)
 
@@ -217,7 +217,7 @@ In PowerShell, use `curl.exe` and put each command on one line. For native MTP
 or DFlash2, load a compatible model and draft, set `"enableMtp": true` in
 `options`, and set `mtpMaxDraftTokens` if you need a fixed draft-depth cap.
 Run each mode in a fresh process and check the returned `metrics` for the mode
-actually used. [Speculative decoding](../architecture/runtime.md#speculative-decoding)
+actually used. [Speculative decoding](../architecture/csrc/engine/runtime.md#speculative-decoding)
 
 ### Timing
 
@@ -237,4 +237,4 @@ directory and measure its first request again. Keep later requests and
 prefix-hit measurements separate. Preserve each
 sample and use a consistent summary, such as the median. Match expert residency,
 KV settings and concurrency across engines; measure
-[continuous batching](../architecture/cuda.md#flash-next-continuous-batching) separately.
+[continuous batching](../architecture/csrc/engine/backends/cuda/README.md#flash-next-continuous-batching) separately.

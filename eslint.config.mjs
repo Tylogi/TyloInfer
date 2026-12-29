@@ -5,7 +5,7 @@ import a11y from 'eslint-plugin-jsx-a11y-x';
 import dom from 'eslint-plugin-react-dom';
 import hooks from 'eslint-plugin-react-hooks';
 import ts from 'typescript-eslint';
-import { layers } from './lint/ts/layers.ts';
+import { layers, noInlineOverrides } from './lint/ts/layers.ts';
 
 export default defineConfig(
   globalIgnores([
@@ -20,6 +20,37 @@ export default defineConfig(
     'app/plugins/lib/',
     'app/web/artifacts/',
   ]),
+  {
+    linterOptions: { noInlineConfig: true },
+    // ESLint also warns for each ignored directive. Keep the matching rule error.
+    processor: {
+      meta: { name: 'architecture/inline-diagnostics' },
+      supportsAutofix: true,
+      preprocess: (source) => [source],
+      postprocess: ([messages]) =>
+        messages.filter(
+          (m) =>
+            m.severity !== 1 ||
+            m.ruleId !== null ||
+            !m.message.includes("'noInlineConfig'") ||
+            !messages.some(
+              (error) =>
+                error.ruleId === 'architecture/no-inline-overrides' &&
+                error.severity === 2 &&
+                error.line === m.line &&
+                error.column === m.column,
+            ),
+        ),
+    },
+    plugins: {
+      architecture: { rules: { layers, 'no-inline-overrides': noInlineOverrides } },
+      '@typescript-eslint': ts.plugin,
+    },
+    rules: {
+      'architecture/no-inline-overrides': 'error',
+      '@typescript-eslint/ban-ts-comment': ['error', { 'ts-expect-error': true }],
+    },
+  },
   {
     files: ['scripts/**/*.mjs'],
     extends: [js.configs.recommended],
@@ -36,9 +67,11 @@ export default defineConfig(
     files: ['**/*.{ts,tsx,mts,cts}'],
     extends: [js.configs.recommended, ts.configs.recommendedTypeChecked],
     languageOptions: {
-      parserOptions: { project: './tsconfig.json', tsconfigRootDir: import.meta.dirname },
+      // Use the supplied text even for CLI --stdin with an existing filename.
+      parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
     },
     rules: {
+      '@typescript-eslint/unbound-method': 'error',
       '@typescript-eslint/consistent-type-imports': 'error',
       '@typescript-eslint/no-unused-vars': [
         'error',
@@ -55,9 +88,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['app/**/*.{ts,tsx,mts,cts}'],
-    ignores: ['**/tests/**', '**/*.test.*', '**/*.spec.*', 'app/web/e2e/**'],
-    plugins: { architecture: { rules: { layers } } },
+    files: ['{app,lint}/**/*.{ts,tsx,mts,cts}'],
     rules: { 'architecture/layers': 'error' },
   },
   {
@@ -89,14 +120,6 @@ export default defineConfig(
       'jsx-a11y-x/img-redundant-alt': 'error',
       'jsx-a11y-x/no-noninteractive-tabindex': 'error',
     },
-  },
-  {
-    files: [
-      '**/tests/**/*.{ts,tsx,mts,cts}',
-      '**/*.{test,spec}.{ts,tsx,mts,cts}',
-      'app/web/e2e/**/*.{ts,tsx}',
-    ],
-    rules: { '@typescript-eslint/unbound-method': 'off' },
   },
   prettier,
 );

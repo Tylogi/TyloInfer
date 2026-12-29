@@ -2,7 +2,7 @@
 #include "models/deepseek_v41/vision.h"
 #include "storage/session_state.h"
 #include "engine/generation.h"
-#include "engine/weights/source/metadata.h"
+#include "engine/weights/source/meta.h"
 
 namespace mfq::cuda::tests {
 inline std::vector<Tensor> dsv41_model(const tyloi::Metadata& p) {
