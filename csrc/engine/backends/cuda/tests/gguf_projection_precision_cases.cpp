@@ -1,3 +1,4 @@
+#include "gguf_storage_fixture.h"
 #include "gguf_projection_cases.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/batch.h"
@@ -79,24 +80,10 @@ void check_tensorcore_setting() {
 
 TensorOptions host_options() { return TensorOptions{}.device(kCPU).dtype(kFloat32); }
 
-DenseTensor fixture_image(ggml_type format, int rows, int columns, bool large_q4_scale = false) {
-    const auto stride = gguf::row_bytes(format, columns);
-    auto image = cuda::empty({static_cast<int64_t>(rows * stride)}, host_options().dtype(kUInt8));
-    auto* bytes = image.data_ptr<std::uint8_t>();
-    const bool compact = format >= GGML_TYPE_PTQ1_0;
-    for (std::size_t i = 0; i < image.nbytes(); ++i)
-        bytes[i] = compact ? std::uint8_t(i * 29 + i / 7 + 17) : std::uint8_t((i * 29 + i / 11 + 7) & 63);
-    if (compact || large_q4_scale) {
-        const std::uint16_t scale = large_q4_scale ? 0x7bff : 0x3000;
-        const auto scale_offset = format == GGML_TYPE_PTQ1_0 ? 26 : 0;
-        for (std::size_t i = 0; i < image.nbytes(); i += ggml_type_size(format))
-            std::memcpy(bytes + i + scale_offset, &scale, sizeof(scale));
-    }
-    return image;
-}
+using gguf_storage_test::fixture_image;
 
 DenseTensor reference_rows(const DenseTensor& image, ggml_type format, int rows, int columns) {
-    ggml_quantize_init(format);
+    // Dequantization reads static codebooks. Only encoders need the expensive search tables.
     const auto* traits = ggml_get_type_traits(format);
     require(format == GGML_TYPE_Q8_K || (traits && traits->to_float), "GGUF format lacks an independent CPU decoder");
     auto decoded = cuda::empty({rows, columns}, host_options());
@@ -259,6 +246,8 @@ void run_all_format_prefill() {
                     const auto input = test_input(rows, columns).to(kCUDA, dtype);
                     const auto rounded = input.cpu().to(kFloat32).contiguous();
                     const auto target = dtype == kFloat16 ? bank.to(kFloat16).to(kFloat32) : bank;
+                    const float* input_values = rounded.data_ptr<float>();
+                    const float* weight_values = target.data_ptr<float>();
                     const auto check = [&] {
                         const auto result = gg::project(weight, input, false).cpu().to(kFloat32).contiguous();
                         double error = 0, norm = 0;
@@ -266,8 +255,8 @@ void run_all_format_prefill() {
                             for (int out = 0; out < outputs; ++out) {
                                 double expected = 0, magnitude = 0;
                                 for (int k = 0; k < columns; ++k) {
-                                    const double term = double(rounded.data_ptr<float>()[row * columns + k]) *
-                                                        target.data_ptr<float>()[out * columns + k];
+                                    const double term =
+                                        double(input_values[row * columns + k]) * weight_values[out * columns + k];
                                     expected += term;
                                     magnitude += std::abs(term);
                                 }

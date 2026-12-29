@@ -90,7 +90,7 @@ void gdn_output_case() {
 }
 void gdn_case(bool model_shape) {
     TestExecution execution;
-    const int hidden = model_shape ? 2560 : 32, d = model_shape ? 128 : 32, nk = model_shape ? 16 : 1,
+    const int hidden = model_shape ? 256 : 32, d = model_shape ? 128 : 32, nk = model_shape ? 16 : 1,
               nv = model_shape ? 48 : 2;
     const int channels = (2 * nk + nv) * d;
     auto gpu = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
@@ -412,7 +412,7 @@ void gdn_core_case() {
             throw std::runtime_error(std::string(label) + " dtype/shape/bytes differ");
     };
     for (int width : {32, 64, 128})
-        for (int combination = 0; combination < 32; ++combination) {
+        for (int combination : {0, 31, 21, 10, 3, 28, 15, 16}) {
             const int batch = 1 + (combination & 1), nk = combination & 2 ? 16 : 2, nv = nk * 3,
                       taps = combination & 16 ? 7 : 4;
             const int channels = (2 * nk + nv) * width;

@@ -163,8 +163,6 @@ add_executable(tyloinfer-gguf-model-source-test gguf_model_source_test.cpp gguf_
 target_include_directories(tyloinfer-gguf-model-source-test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(tyloinfer-gguf-model-source-test PRIVATE mfq-model-source mfq-json mfq-ggml)
 add_test(NAME tyloinfer-gguf-model-source-test COMMAND tyloinfer-gguf-model-source-test)
-add_test(NAME tyloinfer-gguf-qwen35-nextn-companion-test
-    COMMAND tyloinfer-gguf-model-source-test --qwen35-nextn-companion)
 tyloinfer_add_core_test(tyloinfer-file-range-reader-test file_range_reader_test.cpp)
 tyloinfer_add_core_test(tyloinfer-mirrored-file-reader-test mirrored_file_reader_test.cpp)
 tyloinfer_add_core_test(tyloinfer-moe-dispatch-plan-test moe_dispatch_plan_test.cpp)

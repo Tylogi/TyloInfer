@@ -334,7 +334,8 @@ static void tiled_quad_projection_check() {
     const auto stream = tyloi::cuda::current_stream().stream();
     const auto row_bytes = static_cast<std::int64_t>(gg::q8_row_bytes(columns));
     for (const auto type : {GGML_TYPE_Q2_K, GGML_TYPE_IQ2_XS}) {
-        const auto weight = quantized_weight(type, 36, columns);
+        const auto weight = gguf_storage_test::packed_weight(type, 36, columns,
+                                                             gguf_storage_test::fixture_image(type, 36, columns), true);
         for (const std::int64_t rows : {9, 12, 17}) {
             const auto input = values({rows, columns}, tyloi::kFloat32);
             auto packet = tyloi::cuda::empty({rows * row_bytes}, input.options().dtype(tyloi::kUInt8));
@@ -512,12 +513,11 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (check == "--interleaved-projection-check" || check == "--iq4-decode-consistency-check") {
-        check_interleaved_projections();
-        if (check == "--interleaved-projection-check")
+        if (check == "--interleaved-projection-check") {
+            check_interleaved_projections();
             check_split_projection_groups();
-        if (check == "--interleaved-projection-check")
             check_shared_projection_inputs();
-        else
+        } else
             check_iq4_mixed_group();
         TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
         ggml_quantize_free();

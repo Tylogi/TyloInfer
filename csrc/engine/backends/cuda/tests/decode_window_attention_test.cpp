@@ -10,7 +10,6 @@
 #include "attention_runtime_fixture.h"
 #include "engine/backends/cuda/ops/attention/kv/quantization.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
-#include "tests/packed_tq_fixture.h"
 
 #include <algorithm>
 #include <cmath>
@@ -138,7 +137,8 @@ void qsa_case(int width, int heads, int maximum, int budget = 8) {
                               cuda_kv_quantization()};
     auto weights = tyloi::cuda::test::qsa_offload::make_weights(hidden, cfg);
     QsaFixture actual(execution.executor, weights, cfg), oracle(execution.executor, weights, cfg);
-    auto inputs = data({1, maximum, hidden}, 17, .4f);
+    // The maximum is a capacity limit. The replay sequence consumes at most 40 rows.
+    auto inputs = data({1, 40, hidden}, 17, .4f);
     auto history = tb::arange(6, inputs.options().dtype(tyloi::kInt64));
     actual.forward(inputs.narrow(1, 0, 6), history, history, true);
     oracle.forward(inputs.narrow(1, 0, 6), history, history, true);

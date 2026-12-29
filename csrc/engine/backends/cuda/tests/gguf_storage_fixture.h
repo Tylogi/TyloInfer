@@ -77,6 +77,7 @@ class Source final : public tyloi::source::Source, public TensorImages {
 tyloi::GgmlQuantizedTensor load_canonical(const Source& source, const std::string& name, int device);
 tyloi::GgmlQuantizedTensor load_quad(const Source& source, const std::string& name, int device);
 bool complete_quad_rows(const tyloi::GgmlQuantizedTensor& weight);
+tyloi::DenseTensor fixture_image(ggml_type format, int rows, int columns, bool large_q4_scale = false);
 tyloi::GgmlQuantizedTensor packed_weight(ggml_type type, int rows, int columns, const tyloi::DenseTensor& bytes,
                                          bool quad);
 tyloi::GgmlQuantizedTensor quantized_weight(ggml_type type, int rows, int columns, bool quad = true);

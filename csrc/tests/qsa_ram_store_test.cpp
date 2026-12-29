@@ -793,16 +793,21 @@ void check_admit_view(const std::filesystem::path& root) {
     std::cout << "Direct admission views: original padded spans, all precisions, no temporary arrays, "
                  "stale/budget/failure publication PASS\n";
 }
+tq::RamKvStoreConfig read_config(const std::filesystem::path& root, bool borrowed) {
+    tq::RamKvStoreConfig cfg;
+    cfg.pressure.canonical_tier = tq::RamKvTier::Tq4;
+    cfg.pressure.ssd_enabled = true;
+    cfg.prefix_enabled = borrowed;
+    tyloi::cache::QsaKvStoreConfig disk_config;
+    disk_config.directory = (root / (borrowed ? "prefix" : "session")).string();
+    disk_config.buffer_bytes = disk_config.budget_bytes = 4096;
+    cfg.session_ssd = std::make_shared<tyloi::cache::QsaKvStore>(disk_config);
+    return cfg;
+}
+
 void check_read_views(const std::filesystem::path& root) {
     for (bool borrowed : {false, true}) {
-        tq::RamKvStoreConfig cfg;
-        cfg.pressure.canonical_tier = tq::RamKvTier::Tq4;
-        cfg.pressure.ssd_enabled = true;
-        cfg.prefix_enabled = borrowed;
-        tyloi::cache::QsaKvStoreConfig disk_config;
-        disk_config.directory = (root / (borrowed ? "prefix" : "session")).string();
-        disk_config.buffer_bytes = disk_config.budget_bytes = 4096;
-        cfg.session_ssd = std::make_shared<tyloi::cache::QsaKvStore>(disk_config);
+        const auto cfg = read_config(root, borrowed);
         bool waiting = false, fail = false;
         unsigned allocations = 0;
         std::size_t backing_capacity = 0;
@@ -887,14 +892,7 @@ void check_read_views(const std::filesystem::path& root) {
 }
 void check_read_into(const std::filesystem::path& root) {
     for (bool borrowed : {false, true}) {
-        tq::RamKvStoreConfig cfg;
-        cfg.pressure.canonical_tier = tq::RamKvTier::Tq4;
-        cfg.pressure.ssd_enabled = true;
-        cfg.prefix_enabled = borrowed;
-        tyloi::cache::QsaKvStoreConfig file;
-        file.directory = (root / (borrowed ? "prefix" : "session")).string();
-        file.buffer_bytes = file.budget_bytes = 4096;
-        cfg.session_ssd = std::make_shared<tyloi::cache::QsaKvStore>(file);
+        const auto cfg = read_config(root, borrowed);
         tq::MicroblockImage raw;
         raw.key.assign(129, 37);
         raw.value.assign(127, 53);

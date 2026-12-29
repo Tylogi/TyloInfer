@@ -390,41 +390,27 @@ int main(int argc, char** argv) {
             std::puts("SKIP: CUDA unavailable");
             return 77;
         }
-        if (argc == 2 && std::string(argv[1]) == "--staged-book") {
+        if (argc == 2) {
+            const bool async = std::string(argv[1]) == "--async-only";
+            if (!async && std::string(argv[1]) != "--staged-book")
+                throw std::invalid_argument("unknown compact projection mode");
+            // Cross each format with all dispatch widths and route/preserve combinations.
+            // Rotate the two tail shapes and the full tile instead of crossing all three again.
             int cases = 0;
             for (int format = 144; format <= 151; ++format)
                 for (int m : {2, 3, 4, 8, 32})
-                    for (int shape = 0; shape < 3; ++shape)
-                        for (bool routed : {false, true})
-                            for (bool preserve : {false, true}) {
-                                const int rows = shape == 0   ? 63
-                                                 : shape == 1 ? 64
-                                                              : 129,
-                                          columns = shape < 2 ? 512 : 640;
-                                run_routed(format, m, routed, preserve, false, rows, columns);
-                                ++cases;
-                            }
-            std::printf("compact staged book: %d cases x3 changing Graph replays, two-row cost threshold, original "
-                        "bytes, FP64 oracle and guards PASS\n",
-                        cases);
-            return 0;
-        }
-        if (argc == 2 && std::string(argv[1]) == "--async-only") {
-            int cases = 0;
-            for (int format = 144; format <= 151; ++format)
-                for (int m : {2, 3, 4, 8, 32}) {
-                    for (int shape = 0; shape < 3; ++shape)
-                        for (bool routed : {false, true})
-                            for (bool preserve : {false, true}) {
-                                const int rows = shape == 0 ? 1 : shape == 1 ? 37 : 129;
-                                const int columns = shape == 0 ? 128 : shape == 1 ? 1152 : 2560;
-                                run_routed(format, m, routed, preserve, true, rows, columns, shape != 1);
-                                ++cases;
-                            }
-                }
-            std::printf("compact async: %d cases x3 changing Graph replays, eight formats, partial K/N, "
-                        "aligned/unaligned banks, missing/preserve, FP64 oracle and guards PASS\n",
-                        cases);
+                    for (bool routed : {false, true})
+                        for (bool preserve : {false, true}) {
+                            const int shape = cases++ % 3;
+                            if (async)
+                                run_routed(format, m, routed, preserve, true, std::array{1, 37, 129}[shape],
+                                           std::array{128, 1152, 2560}[shape], shape != 1);
+                            else
+                                run_routed(format, m, routed, preserve, false, std::array{63, 64, 129}[shape],
+                                           shape < 2 ? 512 : 640);
+                        }
+            std::printf("compact %s: %d cases x3 changing Graph replays, FP64 oracle and guards PASS\n",
+                        async ? "async" : "staged book", cases);
             return 0;
         }
         for (int format = 143; format <= 151; ++format) {

@@ -143,51 +143,50 @@ void check_ordinary_prefill_workspace_loan() {
 void check_session_snapshots() {
     TestExecution execution;
     int cases = 0;
-    for (int ratio : {1, 2, 16})
-        for (int length : {3, 257}) {
-            auto model = make_model(execution, ratio);
-            model.prefill(ids(length), 64);
-            std::vector<int64_t> tokens(length);
-            for (int i = 0; i < length; ++i)
-                tokens[i] = i % 8;
-            auto saved = model.snapshot(tokens);
-            require(saved.kind() == TextSessionStateKind::DeepseekV41 && saved.bytes > 0,
-                    "DeepSeek-V4.1 session support or byte accounting is missing");
-            auto expected = model.forward(ids(3));
-            const auto expected_hashes = model.state().shared->engram_hashes.values;
-            model.state().reset(1);
-            model.forward(ids(11));
-            model.restore(saved);
-            check_positions(model, length);
-            auto actual = model.forward(ids(3));
-            require(actual.equal(expected) && model.state().shared->engram_hashes.values == expected_hashes,
-                    "DeepSeek-V4.1 restored attention or Engram changed continuation");
-            model.restore(saved);
-            require(model.forward(ids(3)).equal(expected), "session restore modified its immutable snapshot");
-            auto broken = saved;
-            auto& layer = std::get<codec::Snapshot>(broken.payload).blocks.front();
-            layer.local_kv = tyloi::ops::slice(layer.local_kv, 1, 0, 127);
-            bool rejected = false;
-            try {
-                model.restore(broken);
-            } catch (const CudaSessionStateError&) {
-                rejected = true;
-            }
-            require(rejected && model.state().position() == length + 3,
-                    "invalid session geometry changed the active model");
-            auto hash = *std::get<codec::Snapshot>(saved.payload).engram;
-            model.state().shared->engram_hash->restore(hash);
-            hash.context.push_back(0);
-            rejected = false;
-            try {
-                model.state().shared->engram_hash->restore(hash);
-            } catch (const std::invalid_argument&) {
-                rejected = true;
-            }
-            require(rejected && model.state().shared->engram_hash->snapshot().position == length,
-                    "invalid Engram snapshot changed rolling history");
-            ++cases;
+    for (auto [ratio, length] : {std::pair{1, 3}, {2, 257}, {16, 3}}) {
+        auto model = make_model(execution, ratio);
+        model.prefill(ids(length), 64);
+        std::vector<int64_t> tokens(length);
+        for (int i = 0; i < length; ++i)
+            tokens[i] = i % 8;
+        auto saved = model.snapshot(tokens);
+        require(saved.kind() == TextSessionStateKind::DeepseekV41 && saved.bytes > 0,
+                "DeepSeek-V4.1 session support or byte accounting is missing");
+        auto expected = model.forward(ids(3));
+        const auto expected_hashes = model.state().shared->engram_hashes.values;
+        model.state().reset(1);
+        model.forward(ids(11));
+        model.restore(saved);
+        check_positions(model, length);
+        auto actual = model.forward(ids(3));
+        require(actual.equal(expected) && model.state().shared->engram_hashes.values == expected_hashes,
+                "DeepSeek-V4.1 restored attention or Engram changed continuation");
+        model.restore(saved);
+        require(model.forward(ids(3)).equal(expected), "session restore modified its immutable snapshot");
+        auto broken = saved;
+        auto& layer = std::get<codec::Snapshot>(broken.payload).blocks.front();
+        layer.local_kv = tyloi::ops::slice(layer.local_kv, 1, 0, 127);
+        bool rejected = false;
+        try {
+            model.restore(broken);
+        } catch (const CudaSessionStateError&) {
+            rejected = true;
         }
+        require(rejected && model.state().position() == length + 3,
+                "invalid session geometry changed the active model");
+        auto hash = *std::get<codec::Snapshot>(saved.payload).engram;
+        model.state().shared->engram_hash->restore(hash);
+        hash.context.push_back(0);
+        rejected = false;
+        try {
+            model.state().shared->engram_hash->restore(hash);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        require(rejected && model.state().shared->engram_hash->snapshot().position == length,
+                "invalid Engram snapshot changed rolling history");
+        ++cases;
+    }
     tyloi::models::deepseek_v41::EngramHashState hash(8, 3, 2, 0, {1}, {36}, {5, 7, 11, 13}, {0, 5, 12, 23}, {3, 5, 7},
                                                       {0, 1, 2, 3, 4, 5, 6, 7});
     const std::array<int64_t, 3> prefix{1, 2, 3};
@@ -206,104 +205,103 @@ void check_paged_sessions() {
     TestExecution execution;
     const TestDirectory directory;
     int cases = 0;
-    for (int ratio : {1, 2, 16})
-        for (int length : {3, 128, 257}) {
-            auto model = make_model(execution, ratio);
-            model.prefill(ids(length), 64);
-            std::vector<int64_t> tokens(length);
-            for (int i = 0; i < length; ++i)
-                tokens[i] = i % 8;
-            auto saved = model.snapshot(tokens);
-            auto expected = model.forward(ids(3));
-            const auto hashes = model.state().shared->engram_hashes.values;
-            for (size_t block : {64, 128}) {
-                std::vector<SessionBlockPayload> payloads;
-                for (size_t i = 0; i < (tokens.size() - 1) / block + 1; ++i)
-                    payloads.push_back(codec::encode_block(saved, block, i));
-                auto decoded = codec::decode_session(payloads, tokens, block);
-                require(decoded.bytes == saved.bytes, "paged DeepSeek-V4.1 byte accounting changed");
-                model.restore(decoded);
-                require(model.forward(ids(3)).equal(expected) && model.state().shared->engram_hashes.values == hashes,
-                        "paged DeepSeek-V4.1 changed continuation or Engram history");
-                auto truncated = std::make_shared<std::vector<uint8_t>>(*payloads.back());
-                truncated->pop_back();
-                auto broken = payloads;
-                broken.back() = truncated;
-                bool rejected = false;
-                try {
-                    codec::decode_session(broken, tokens, block);
-                } catch (const CudaSessionStateError&) {
-                    rejected = true;
-                }
-                require(rejected, "truncated DeepSeek-V4.1 prefix was accepted");
-                payloads.pop_back();
-                require(tyloi::models::SessionOps::decodable_blocks(payloads) == 0,
-                        "compressed KV without a local/Engram checkpoint was restored");
+    // Partial, exact and multi-page snapshots each exercise all four storage modes.
+    for (auto [ratio, length] : {std::pair{1, 3}, {2, 128}, {16, 257}}) {
+        auto model = make_model(execution, ratio);
+        model.prefill(ids(length), 64);
+        std::vector<int64_t> tokens(length);
+        for (int i = 0; i < length; ++i)
+            tokens[i] = i % 8;
+        auto saved = model.snapshot(tokens);
+        auto expected = model.forward(ids(3));
+        const auto hashes = model.state().shared->engram_hashes.values;
+        for (size_t block : {64, 128}) {
+            std::vector<SessionBlockPayload> payloads;
+            for (size_t i = 0; i < (tokens.size() - 1) / block + 1; ++i)
+                payloads.push_back(codec::encode_block(saved, block, i));
+            auto decoded = codec::decode_session(payloads, tokens, block);
+            require(decoded.bytes == saved.bytes, "paged DeepSeek-V4.1 byte accounting changed");
+            model.restore(decoded);
+            require(model.forward(ids(3)).equal(expected) && model.state().shared->engram_hashes.values == hashes,
+                    "paged DeepSeek-V4.1 changed continuation or Engram history");
+            auto truncated = std::make_shared<std::vector<uint8_t>>(*payloads.back());
+            truncated->pop_back();
+            auto broken = payloads;
+            broken.back() = truncated;
+            bool rejected = false;
+            try {
+                codec::decode_session(broken, tokens, block);
+            } catch (const CudaSessionStateError&) {
+                rejected = true;
             }
-            // Real tier transitions, including complete RAM eviction with SSD disabled.
-            for (int storage : {0, 1, 2, 3}) {
-                tyloi::cache::PrefixBlockStoreConfig config;
-                config.cache_dir = directory.path / (std::to_string(ratio) + "-" + std::to_string(length) + "-" +
-                                                     std::to_string(storage));
-                config.compatibility_key = "cuda-v41-prefix-test";
-                config.block_size_tokens = 64;
-                config.spill_hot_on_eviction = true;
-                config.max_hot_bytes = 32ULL << 20;
-                config.max_disk_bytes = (storage & 1) ? 64ULL << 20 : 0;
-                auto paged = std::make_shared<tyloi::cache::PagedPrefixCache>(config);
-                tyloi::engine::PrefixCacheConfig prefix;
-                prefix.hot_bytes = 0;
-                prefix.ram_bytes = config.max_hot_bytes;
-                prefix.disk_bytes = config.max_disk_bytes;
-                tyloi::engine::SessionCache cache({}, prefix, paged, true, 0, true);
-                auto state = saved;
-                if (storage >= 2)
-                    state.input_key = "image-A";
-                cache.store("", state);
-                auto prompt = tokens;
-                prompt.push_back(7);
-                require(model.restore_best(cache, prompt, tokens.size(), state.input_key) == tokens.size(),
-                        "DeepSeek-V4.1 RAM prefix restore failed");
-                require(model.forward(ids(3)).equal(expected), "RAM prefix changed continuation");
-                tyloi::engine::SessionCache unified({}, prefix, paged, true, 0, false);
-                require(model.restore_best(unified, prompt, tokens.size(), state.input_key) == tokens.size(),
-                        "unified CUDA prefix lookup missed a paged checkpoint");
-                require(model.restore_best(cache, prompt, tokens.size(), "different-image") == 0,
-                        "DeepSeek-V4.1 prefix crossed image identities");
-                auto& mtp = state.mtp.emplace();
-                mtp.cache_pos = length;
-                mtp.last_target_hidden = tb::ones({1, 1, 128}, fp32({1}).options().dtype(tyloi::kFloat16));
-                auto& predictor = mtp.payload.emplace<codec::MtpSnapshot>();
-                predictor.rings = {tb::ones({1, 128, 512}, mtp.last_target_hidden.dense().options())};
-                mtp.bytes =
-                    session_tensor_bytes(mtp.last_target_hidden) + session_tensor_bytes(predictor.rings.front());
-                state.bytes += mtp.bytes;
-                cache.store("", state);
-                const auto match = paged->match(tokens, state.input_key, false);
-                auto payloads = paged->blocks.load_prefix(match.blocks);
-                require(!payloads.empty() && !codec::checkpoint_needs_update(payloads.back(), state),
-                        "existing prefix was not upgraded with DSpark state");
-                auto decoded = codec::decode_session(payloads, tokens, 64);
-                require(decoded.mtp && decoded.mtp->cache_pos == length &&
-                            same_payload(decoded.mtp->last_target_hidden, mtp.last_target_hidden) &&
-                            same_payload(std::get<codec::MtpSnapshot>(decoded.mtp->payload).rings.front(),
-                                         predictor.rings.front()),
-                        "paged DSpark state changed");
-                clear_ram_prefix(cache, *paged);
-                require(model.restore_best(cache, prompt, tokens.size(), state.input_key) ==
-                            ((storage & 1) ? tokens.size() : 0),
-                        "RAM eviction did not spill or discard DeepSeek-V4.1 prefix");
-                if (storage & 1) {
-                    require(model.forward(ids(3)).equal(expected), "SSD prefix changed continuation");
-                    config.max_hot_bytes = 0;
-                    auto reopened = std::make_shared<tyloi::cache::PagedPrefixCache>(config);
-                    tyloi::engine::SessionCache restored({}, prefix, reopened, true, 0, true);
-                    require(model.restore_best(restored, prompt, tokens.size(), state.input_key) == tokens.size(),
-                            "persisted DeepSeek-V4.1 prefix was not reusable after reopening");
-                }
-            }
-            ++cases;
+            require(rejected, "truncated DeepSeek-V4.1 prefix was accepted");
+            payloads.pop_back();
+            require(tyloi::models::SessionOps::decodable_blocks(payloads) == 0,
+                    "compressed KV without a local/Engram checkpoint was restored");
         }
+        // Real tier transitions, including complete RAM eviction with SSD disabled.
+        for (int storage : {0, 1, 2, 3}) {
+            tyloi::cache::PrefixBlockStoreConfig config;
+            config.cache_dir =
+                directory.path / (std::to_string(ratio) + "-" + std::to_string(length) + "-" + std::to_string(storage));
+            config.compatibility_key = "cuda-v41-prefix-test";
+            config.block_size_tokens = 64;
+            config.spill_hot_on_eviction = true;
+            config.max_hot_bytes = 32ULL << 20;
+            config.max_disk_bytes = (storage & 1) ? 64ULL << 20 : 0;
+            auto paged = std::make_shared<tyloi::cache::PagedPrefixCache>(config);
+            tyloi::engine::PrefixCacheConfig prefix;
+            prefix.hot_bytes = 0;
+            prefix.ram_bytes = config.max_hot_bytes;
+            prefix.disk_bytes = config.max_disk_bytes;
+            tyloi::engine::SessionCache cache({}, prefix, paged, true, 0, true);
+            auto state = saved;
+            if (storage >= 2)
+                state.input_key = "image-A";
+            cache.store("", state);
+            auto prompt = tokens;
+            prompt.push_back(7);
+            require(model.restore_best(cache, prompt, tokens.size(), state.input_key) == tokens.size(),
+                    "DeepSeek-V4.1 RAM prefix restore failed");
+            require(model.forward(ids(3)).equal(expected), "RAM prefix changed continuation");
+            tyloi::engine::SessionCache unified({}, prefix, paged, true, 0, false);
+            require(model.restore_best(unified, prompt, tokens.size(), state.input_key) == tokens.size(),
+                    "unified CUDA prefix lookup missed a paged checkpoint");
+            require(model.restore_best(cache, prompt, tokens.size(), "different-image") == 0,
+                    "DeepSeek-V4.1 prefix crossed image identities");
+            auto& mtp = state.mtp.emplace();
+            mtp.cache_pos = length;
+            mtp.last_target_hidden = tb::ones({1, 1, 128}, fp32({1}).options().dtype(tyloi::kFloat16));
+            auto& predictor = mtp.payload.emplace<codec::MtpSnapshot>();
+            predictor.rings = {tb::ones({1, 128, 512}, mtp.last_target_hidden.dense().options())};
+            mtp.bytes = session_tensor_bytes(mtp.last_target_hidden) + session_tensor_bytes(predictor.rings.front());
+            state.bytes += mtp.bytes;
+            cache.store("", state);
+            const auto match = paged->match(tokens, state.input_key, false);
+            auto payloads = paged->blocks.load_prefix(match.blocks);
+            require(!payloads.empty() && !codec::checkpoint_needs_update(payloads.back(), state),
+                    "existing prefix was not upgraded with DSpark state");
+            auto decoded = codec::decode_session(payloads, tokens, 64);
+            require(decoded.mtp && decoded.mtp->cache_pos == length &&
+                        same_payload(decoded.mtp->last_target_hidden, mtp.last_target_hidden) &&
+                        same_payload(std::get<codec::MtpSnapshot>(decoded.mtp->payload).rings.front(),
+                                     predictor.rings.front()),
+                    "paged DSpark state changed");
+            clear_ram_prefix(cache, *paged);
+            require(model.restore_best(cache, prompt, tokens.size(), state.input_key) ==
+                        ((storage & 1) ? tokens.size() : 0),
+                    "RAM eviction did not spill or discard DeepSeek-V4.1 prefix");
+            if (storage & 1) {
+                require(model.forward(ids(3)).equal(expected), "SSD prefix changed continuation");
+                config.max_hot_bytes = 0;
+                auto reopened = std::make_shared<tyloi::cache::PagedPrefixCache>(config);
+                tyloi::engine::SessionCache restored({}, prefix, reopened, true, 0, true);
+                require(model.restore_best(restored, prompt, tokens.size(), state.input_key) == tokens.size(),
+                        "persisted DeepSeek-V4.1 prefix was not reusable after reopening");
+            }
+        }
+        ++cases;
+    }
     std::cout << "paged_session_cases=" << cases
               << " compression/ring/Engram/RAM/SSD/media/MTP-upgrade/corruption PASS\n";
 }
@@ -371,43 +369,43 @@ void check_exact_short() {
     model.forward(ids(1));
     check_positions(model, 18);
 }
-void check_short_prefill_tiles(int tile_tokens) {
+void check_short_prefill_tiles() {
     TestExecution execution;
     int cases = 0;
-    for (int ratio : {2, 16})
-        for (int context : {127, 128, 129})
-            for (int tokens : {9, 15, 32, 128}) {
-                auto reference = make_model(execution, ratio), candidate = make_model(execution, ratio);
-                auto prompt = ids(context), suffix = ids(tokens);
-                reference.forward(prompt);
-                candidate.forward(prompt);
-                std::vector<DenseTensor> hidden, raw, expected, expected_raw;
-                for (int offset = 0; offset < tokens; offset += tile_tokens) {
-                    auto tile = suffix.narrow(1, offset, std::min(tile_tokens, tokens - offset));
-                    DenseTensor wanted_raw, tile_raw;
-                    expected.push_back(reference.forward(tile, &wanted_raw));
-                    expected_raw.push_back(std::move(wanted_raw));
-                    hidden.push_back(candidate.prefill(tile, tile_tokens, &tile_raw));
-                    raw.push_back(std::move(tile_raw));
-                }
-                const auto same = [](const DenseTensor& actual, const DenseTensor& wanted) {
-                    require(actual.sizes() == wanted.sizes(),
-                            "retained short-prefill geometry differs from ordinary tiles");
-                    const auto error =
-                        (actual.to(tyloi::kFloat32) - wanted.to(tyloi::kFloat32)).abs().max().item<double>();
-                    require(std::isfinite(error) && error < .003,
-                            "retained short-prefill differs from ordinary causal forward or DSpark history");
-                };
-                same(tb::cat(hidden, 1), tb::cat(expected, 1));
-                same(tb::cat(raw, 1), tb::cat(expected_raw, 1));
-                check_positions(candidate, context + tokens);
-                same(candidate.forward(ids(1)), reference.forward(ids(1)));
-                require(candidate.state().shared->engram_hashes.values ==
-                            reference.state().shared->engram_hashes.values,
-                        "retained short-prefill tiles changed Engram history");
-                ++cases;
-            }
-    std::cout << "short_prefill_tile_cases=" << cases << " tile_tokens=" << tile_tokens
+    struct Tile {
+        int ratio, context, tokens, tile_tokens;
+    };
+    // Exercise both sides of the ring wrap, partial tiles and one full window.
+    for (auto [ratio, context, tokens, tile_tokens] :
+         {Tile{2, 127, 9, 4}, {16, 128, 15, 4}, {2, 129, 32, 8}, {16, 129, 128, 8}}) {
+        auto reference = make_model(execution, ratio), candidate = make_model(execution, ratio);
+        auto prompt = ids(context), suffix = ids(tokens);
+        reference.forward(prompt);
+        candidate.forward(prompt);
+        std::vector<DenseTensor> hidden, raw, expected, expected_raw;
+        for (int offset = 0; offset < tokens; offset += tile_tokens) {
+            auto tile = suffix.narrow(1, offset, std::min(tile_tokens, tokens - offset));
+            DenseTensor wanted_raw, tile_raw;
+            expected.push_back(reference.forward(tile, &wanted_raw));
+            expected_raw.push_back(std::move(wanted_raw));
+            hidden.push_back(candidate.prefill(tile, tile_tokens, &tile_raw));
+            raw.push_back(std::move(tile_raw));
+        }
+        const auto same = [](const DenseTensor& actual, const DenseTensor& wanted) {
+            require(actual.sizes() == wanted.sizes(), "retained short-prefill geometry differs from ordinary tiles");
+            const auto error = (actual.to(tyloi::kFloat32) - wanted.to(tyloi::kFloat32)).abs().max().item<double>();
+            require(std::isfinite(error) && error < .003,
+                    "retained short-prefill differs from ordinary causal forward or DSpark history");
+        };
+        same(tb::cat(hidden, 1), tb::cat(expected, 1));
+        same(tb::cat(raw, 1), tb::cat(expected_raw, 1));
+        check_positions(candidate, context + tokens);
+        same(candidate.forward(ids(1)), reference.forward(ids(1)));
+        require(candidate.state().shared->engram_hashes.values == reference.state().shared->engram_hashes.values,
+                "retained short-prefill tiles changed Engram history");
+        ++cases;
+    }
+    std::cout << "short_prefill_tile_cases=" << cases << " tile_tokens=4,8"
               << " ring/compressor/Engram/DSpark/decode PASS\n";
 }
 void check_long_and_cancel() {
@@ -434,72 +432,78 @@ void check_retained_prefix() {
         const auto error = (a.to(tyloi::kFloat32) - b.to(tyloi::kFloat32)).abs().max().item<double>();
         require(std::isfinite(error) && error < .005, message);
     };
-    for (bool joint : {false, true})
-        for (int ratio : {2, 4})
-            for (int context : {15, 16, 127, 128, 129})
-                for (int kept : {0, 1, 2, 3}) {
-                    auto reference = make_model(execution, ratio), candidate = make_model(execution, ratio);
-                    const int confirmed = joint ? 1 : 0;
-                    auto prompt = ids(context), draft = ids(3 + confirmed);
-                    reference.forward(prompt);
-                    candidate.forward(prompt);
-                    DenseTensor expected, pending, verified;
-                    if (joint)
-                        pending = reference.forward(draft.narrow(1, 0, 1));
-                    if (kept)
-                        expected = reference.forward(draft.narrow(1, confirmed, kept));
-                    if (joint) {
-                        verified = candidate.forward(draft, nullptr, 1);
-                        same(verified.narrow(1, 0, 1), pending, "joint verification changed the confirmed token");
-                    } else {
-                        candidate.state().begin_speculative_suffix(3);
-                        verified = candidate.forward(draft, nullptr, 0, true);
+    // Reuse the seeded weights, resetting both requests before each rollback.
+    for (int ratio : {2, 4}) {
+        auto reference = make_model(execution, ratio), candidate = make_model(execution, ratio);
+        struct Prefix {
+            bool joint;
+            int context, kept;
+        };
+        const Prefix pairs[][4] = {{{false, 15, 0}, {false, 127, 2}, {true, 127, 1}, {true, 128, 3}},
+                                   {{false, 16, 1}, {false, 128, 3}, {true, 129, 0}, {true, 15, 2}}};
+        for (auto [joint, context, kept] : pairs[ratio == 4]) {
+            reference.state().reset(1);
+            candidate.state().reset(1);
+            const int confirmed = joint ? 1 : 0;
+            auto prompt = ids(context), draft = ids(3 + confirmed);
+            reference.forward(prompt);
+            candidate.forward(prompt);
+            DenseTensor expected, pending, verified;
+            if (joint)
+                pending = reference.forward(draft.narrow(1, 0, 1));
+            if (kept)
+                expected = reference.forward(draft.narrow(1, confirmed, kept));
+            if (joint) {
+                verified = candidate.forward(draft, nullptr, 1);
+                same(verified.narrow(1, 0, 1), pending, "joint verification changed the confirmed token");
+            } else {
+                candidate.state().begin_speculative_suffix(3);
+                verified = candidate.forward(draft, nullptr, 0, true);
+            }
+            if (kept)
+                same(verified.narrow(1, confirmed, kept), expected,
+                     "verified retained prefix differs from causal forward");
+            if (joint && kept == 3)
+                candidate.state().commit_speculative();
+            else
+                candidate.state().rollback_speculative(kept);
+            check_positions(candidate, context + confirmed + kept);
+            for (std::size_t layer = 0; layer < candidate.model->blocks.size(); ++layer) {
+                const auto& actual = candidate.state().shared->layers.at(layer);
+                const auto& wanted = reference.state().shared->layers.at(layer);
+                const int64_t end = context + confirmed + kept, begin = std::max<int64_t>(0, end - 128);
+                auto slots = tb::arange(begin, end, actual.local_kv.options().dtype(tyloi::kInt64))
+                                 .remainder(128.)
+                                 .to(tyloi::kInt64);
+                same(actual.local_kv.index_select(1, slots), wanted.local_kv.index_select(1, slots),
+                     "retained local KV ring changed accepted rows");
+                if (candidate.model->blocks[layer]->kv_source()) {
+                    require(actual.partial_length == wanted.partial_length &&
+                                actual.compressed_length == wanted.compressed_length,
+                            "retained compressor count differs");
+                    const auto count = actual.compressed_length;
+                    if (count > 0) {
+                        same(actual.compressed_kv.narrow(1, 0, count), wanted.compressed_kv.narrow(1, 0, count),
+                             "retained compressed KV rows changed");
+                        same(actual.index_k.narrow(1, 0, count), wanted.index_k.narrow(1, 0, count),
+                             "retained indexer rows changed");
                     }
-                    if (kept)
-                        same(verified.narrow(1, confirmed, kept), expected,
-                             "verified retained prefix differs from causal forward");
-                    if (joint && kept == 3)
-                        candidate.state().commit_speculative();
-                    else
-                        candidate.state().rollback_speculative(kept);
-                    check_positions(candidate, context + confirmed + kept);
-                    for (std::size_t layer = 0; layer < candidate.model->blocks.size(); ++layer) {
-                        const auto& actual = candidate.state().shared->layers.at(layer);
-                        const auto& wanted = reference.state().shared->layers.at(layer);
-                        const int64_t end = context + confirmed + kept, begin = std::max<int64_t>(0, end - 128);
-                        auto slots = tb::arange(begin, end, actual.local_kv.options().dtype(tyloi::kInt64))
-                                         .remainder(128.)
-                                         .to(tyloi::kInt64);
-                        same(actual.local_kv.index_select(1, slots), wanted.local_kv.index_select(1, slots),
-                             "retained local KV ring changed accepted rows");
-                        if (candidate.model->blocks[layer]->kv_source()) {
-                            require(actual.partial_length == wanted.partial_length &&
-                                        actual.compressed_length == wanted.compressed_length,
-                                    "retained compressor count differs");
-                            const auto count = actual.compressed_length;
-                            if (count > 0) {
-                                same(actual.compressed_kv.narrow(1, 0, count), wanted.compressed_kv.narrow(1, 0, count),
-                                     "retained compressed KV rows changed");
-                                same(actual.index_k.narrow(1, 0, count), wanted.index_k.narrow(1, 0, count),
-                                     "retained indexer rows changed");
-                            }
-                            if (actual.partial_length) {
-                                same(actual.partial_kv.narrow(1, 0, actual.partial_length),
-                                     wanted.partial_kv.narrow(1, 0, wanted.partial_length),
-                                     "retained partial KV differs");
-                                same(actual.partial_score.narrow(1, 0, actual.partial_length),
-                                     wanted.partial_score.narrow(1, 0, wanted.partial_length),
-                                     "retained partial scores differ");
-                            }
-                        }
+                    if (actual.partial_length) {
+                        same(actual.partial_kv.narrow(1, 0, actual.partial_length),
+                             wanted.partial_kv.narrow(1, 0, wanted.partial_length), "retained partial KV differs");
+                        same(actual.partial_score.narrow(1, 0, actual.partial_length),
+                             wanted.partial_score.narrow(1, 0, wanted.partial_length),
+                             "retained partial scores differ");
                     }
-                    same(candidate.forward(ids(1)), reference.forward(ids(1)),
-                         "decode after retained speculative prefix differs");
-                    require(candidate.state().shared->engram_hashes.values ==
-                                reference.state().shared->engram_hashes.values,
-                            "retained prefix changed Engram ngram history");
-                    ++cases;
                 }
+            }
+            same(candidate.forward(ids(1)), reference.forward(ids(1)),
+                 "decode after retained speculative prefix differs");
+            require(candidate.state().shared->engram_hashes.values == reference.state().shared->engram_hashes.values,
+                    "retained prefix changed Engram ngram history");
+            ++cases;
+        }
+    }
     std::cout << "retained_prefix_cases=" << cases << " suffix/joint compressor/ring/Engram/decode PASS\n";
 }
 

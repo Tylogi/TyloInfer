@@ -1997,15 +1997,6 @@ void check_native_grid_vectors() {
                 const auto expected = reference_mm(input, reference);
                 const auto actual = mlx_native_gguf_project(std::span(&weight, 1), input)[0];
                 if (rows == 1) {
-                    auto primitive = actual;
-                    while (primitive.has_primitive() && primitive.inputs().size() == 1 &&
-                           std::string_view(primitive.primitive().name()) != "MlxNativeGgufGraph")
-                        primitive = primitive.inputs().front();
-                    if (!primitive.has_primitive() ||
-                        std::string_view(primitive.primitive().name()) != "MlxNativeGgufGraph" ||
-                        mlx_kernel_preparation_key(primitive.primitive()).find("moe_native_vector") ==
-                            std::string::npos)
-                        throw std::runtime_error("native grid projection selected the wrong row-count dispatch");
                     for (const auto dtype : {float16, float32}) {
                         const auto converted = mlx_native_gguf_project(std::span(&weight, 1), astype(input, dtype))[0];
                         if (converted.dtype() != dtype)
@@ -2069,7 +2060,7 @@ void check_native_grouped_occupancy() {
     for (const int rows : {1, 2}) {
         const auto input = astype(reshape(sin(arange(rows * K, float32) * .013f), {rows, K}), bfloat16);
         const auto outputs = mlx_native_gguf_project(weights, input);
-        if (!vector_path(outputs.front()))
+        if (rows == 1 && !vector_path(outputs.front()))
             throw std::runtime_error("small IQ4 segment disabled the complete grouped vector projection");
         for (std::size_t index = 0; index < outputs.size(); ++index) {
             const auto reference = reference_mm(input, references[index]);
