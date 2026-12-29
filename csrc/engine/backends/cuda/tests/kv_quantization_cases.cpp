@@ -190,6 +190,7 @@ void kv_quantization_case() {
     int device = 0, major = 0;
     TYLOINFER_CUDA_CHECK(cudaGetDevice(&device));
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
+    int mma_cases = 0;
     if (major >= 7) {
         constexpr int d = 256, kv_heads = 2;
         for (const int ratio : {4, 6, 8})
@@ -206,10 +207,14 @@ void kv_quantization_case() {
                 const auto reference =
                     cuda_kv_attention(q, k, v, tyloi::state::KvQuantization{8}, {}, {}, prefix, {}, length);
                 equal(fast, reference, "TurboQuant MMA causal prefill and append");
+                ++mma_cases;
             }
+        if (!mma_cases)
+            throw std::runtime_error("no TurboQuant MMA prefill geometry ran");
     }
-    std::cout << "TurboQuant 7 levels, 6 widths: size, reconstruction, dense/sparse CPU oracle, paged KV and MMA "
-                 "prefill PASS\n";
+    std::cout
+        << "TurboQuant 7 levels, 6 widths: size, reconstruction, dense/sparse CPU oracle, paged KV PASS, MMA cases="
+        << mma_cases << "\n";
 }
 
 } // namespace tyloi::cuda::test::decode_kv_quant

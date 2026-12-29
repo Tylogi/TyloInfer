@@ -85,44 +85,6 @@ static std::vector<std::uint8_t> rotate_rows(const std::vector<std::uint8_t>& bl
     return output;
 }
 
-template <typename Weight>
-static void chained(const Weight& weight, const array& input, const std::vector<array>& schedule, int width,
-                    const std::string& name, const char* implementation, int repeats = 3, int first_repeat = 0) {
-    auto gain = array(.001f, input.dtype());
-    gain.eval();
-    for (int repeat = first_repeat; repeat < first_repeat + repeats; ++repeat) {
-        const auto begin = std::chrono::steady_clock::now();
-        auto source = input;
-        for (const auto& ids : schedule) {
-            auto output = weight.routed_matmul(source, ids);
-            const bool shared = input.ndim() == 2 && input.shape(0) == ids.shape(0);
-            auto feedback = shared
-                                ? reshape(slice(reshape(output, {-1}), {0}, {int(input.size())}), input.shape())
-                                : reshape(slice(output, {0, 0, 0}, {ids.shape(0), ids.shape(1), width}), input.shape());
-            source = add(input, multiply(feedback, gain));
-        }
-        const auto built = std::chrono::steady_clock::now();
-        source.eval();
-        const auto end = std::chrono::steady_clock::now();
-        std::cout << tyloi::Metadata{{"name", name},
-                                    {"implementation", implementation},
-                                    {"chained", true},
-                                    {"repeat", repeat},
-                                    {"build_ms", std::chrono::duration<double, std::milli>(built - begin).count() /
-                                                     schedule.size()},
-                                    {"eval_ms",
-                                     std::chrono::duration<double, std::milli>(end - built).count() / schedule.size()},
-                                    {"boundary",
-                                     "dependent projections plus identical input-feedback operations; one final wait"}}.dump()
-                  << std::endl;
-    }
-}
-
-struct RoutedBenchmarkCall {
-    std::function<array(const array&, const array&)> call;
-    array routed_matmul(const array& x, const array& ids) const { return call(x, ids); }
-};
-
 static std::vector<std::uint8_t> random_blob(int rows, int logical_width, std::uint32_t seed, int group_size = 512,
                                              bool columns = false) {
     const int width = (logical_width + 255) / 256 * 256, groups = (width + group_size - 1) / group_size;
@@ -2087,7 +2049,7 @@ static void check_routed_preparation() {
     }
 }
 
-static void check_topk(bool benchmark = false) {
+static void check_topk() {
     for (auto dtype : {float16, bfloat16, float32})
         for (int rows : {1, 2, 4, 6, 8, 16}) {
             auto base = astype(reshape(sin(arange(rows * 512, float32) * array(.7919f)), {rows, 512}), dtype);
@@ -2099,38 +2061,6 @@ static void check_topk(bool benchmark = false) {
             check(grouped.weights, plain.weights, 0.f);
             if (plain.groups || bool(grouped.groups) != (rows > 1))
                 throw std::runtime_error("TQ ungrouped router metadata differs");
-            if (!benchmark || dtype != float16)
-                continue;
-            auto chain = [&](bool groups) {
-                auto value = base;
-                for (int i = 0; i < 64; ++i) {
-                    auto result = run(value, groups);
-                    auto feedback = reshape(slice(reshape(result.weights, {-1}), {0}, {1}), {});
-                    value = astype(base + feedback * array(.001f), dtype);
-                }
-                return value;
-            };
-            chain(false).eval();
-            chain(true).eval();
-            for (int repeat = 0; repeat < 3; ++repeat)
-                for (int phase = 0; phase < 2; ++phase) {
-                    const bool groups = bool(phase ^ (repeat & 1));
-                    auto output = chain(groups);
-                    const auto started = std::chrono::steady_clock::now();
-                    output.eval();
-                    std::cout
-                        << tyloi::Metadata{{"kind", "router_metadata_screen"},
-                                    {"rows", rows},
-                                    {"route_groups", groups},
-                                    {"repeat", repeat},
-                                    {"chained_us", std::chrono::duration<double, std::micro>(
-                                                       std::chrono::steady_clock::now() - started)
-                                                           .count() /
-                                                       64},
-                                    {"boundary",
-                                     "64 dependent top-k operations plus identical scalar feedback; one final wait"}}.dump()
-                        << std::endl;
-                }
         }
 }
 
@@ -2662,43 +2592,6 @@ static void check_expert_cache_containers() {
     std::filesystem::remove(path);
 }
 
-static void paired(const RoutedBenchmarkCall& weight, const array& input, const std::vector<array>& schedule, int width,
-                   const std::string& name, const char* implementation) {
-    for (int i = 0; i < 8; ++i)
-        weight.routed_matmul(input, schedule[i]).eval();
-    for (int repeat = 0; repeat < 3; ++repeat) {
-        const auto begin = std::chrono::steady_clock::now();
-        for (const auto& ids : schedule)
-            weight.routed_matmul(input, ids).eval();
-        std::cout << tyloi::Metadata{{"name", name},
-                                    {"implementation", implementation},
-                                    {"repeat", repeat},
-                                    {"ms",
-                                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin)
-                                             .count() /
-                                         schedule.size()},
-                                    {"boundary", "native graph+dispatch+GPU completion"}}.dump()
-                  << std::endl;
-    }
-    chained(weight, input, schedule, width, name, implementation);
-    for (int repeat = 0; repeat < 3; ++repeat) {
-        std::vector<array> outputs;
-        for (const auto& ids : schedule)
-            outputs.push_back(weight.routed_matmul(input, ids));
-        const auto begin = std::chrono::steady_clock::now();
-        eval(outputs);
-        std::cout << tyloi::Metadata{{"name", name},
-                                    {"implementation", implementation},
-                                    {"queued", true},
-                                    {"repeat", repeat},
-                                    {"eval_ms",
-                                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin)
-                                             .count() /
-                                         schedule.size()}}.dump()
-                  << std::endl;
-    }
-}
-
 static void check_indirect_residency_boundary() {
     const auto previous_limit = set_wired_limit(std::size_t{1} << 30);
     auto& sets = metal::device(Device::gpu).residency_sets();
@@ -2906,7 +2799,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 3 && std::string(argv[2]) == "--topk") {
-            check_topk(true);
+            check_topk();
             return 0;
         }
         if (argc == 3 && std::string(argv[2]) == "--expert-containers") {
@@ -2928,25 +2821,15 @@ int main(int argc, char** argv) {
             check_shared_expansion_tiles();
             return 0;
         }
-        const bool matrix_bench = argc >= 3 && std::string(argv[argc - 1]) == "--matrix";
-        if (matrix_bench)
-            --argc;
-        if (argc < 2 || argc > 4)
-            throw std::runtime_error(
-                "usage: mfq-metal-tq-test fixture.mfq [qwen-reference.mfq [deepseek-reference.mfq]]");
+        const bool checks_only = argc == 3 && std::string(argv[2]) == "--checks-only";
+        if (argc != 2 && !checks_only)
+            throw std::runtime_error("usage: mfq-metal-tq-test fixture.mfq [--checks-only]");
         MfqContainer model(argv[1]);
         for (const auto& [name, record] : model.records()) {
             if (record.dtype == "TQ" && inspect_qwen35_tensor_metadata(model, name).shape != model.tq_shape(name))
                 throw std::runtime_error("TQ model metadata shape differs");
         }
         check_expert_containers();
-        const bool checks_only = argc == 3 && std::string(argv[2]) == "--checks-only";
-        std::unique_ptr<MfqContainer> reference;
-        if (argc >= 3 && !checks_only)
-            reference = std::make_unique<MfqContainer>(argv[2]);
-        std::unique_ptr<MfqContainer> deepseek_reference;
-        if (argc == 4)
-            deepseek_reference = std::make_unique<MfqContainer>(argv[3]);
         check_expert_cache(model);
         check_expert_cache_containers();
         check_topk();
@@ -3319,82 +3202,8 @@ int main(int argc, char** argv) {
         std::cout << "TQ native DeepSeek MoE smoke passed\n";
         if (checks_only)
             return 0;
-        if (mfq::mfq_compat_enabled && matrix_bench) {
-            for (const auto architecture : {"qwen", "deepseek"}) {
-                const bool qwen = std::string(architecture) == "qwen";
-                const auto* baseline = qwen ? reference.get() : deepseek_reference.get();
-                if (!baseline)
-                    continue;
-                const int topk = qwen ? 10 : 6;
-                for (const auto projection : {"gate", "down", "gate_up"}) {
-                    const bool pair = std::string(projection) == "gate_up";
-                    const bool down = std::string(projection) == "down";
-                    const auto key = std::string(architecture) + "." + (pair ? "gate" : projection);
-                    auto op = MlxTqWeight::load(model, key);
-                    auto up =
-                        pair ? std::optional<MlxTqWeight>(MlxTqWeight::load(model, std::string(architecture) + ".up"))
-                             : std::nullopt;
-                    std::vector<std::int32_t> experts(op.experts());
-                    std::iota(experts.begin(), experts.end(), 0);
-                    auto old =
-                        MlxMfeWeight::from_blob(baseline->read("model.block.0.mlp.experts." +
-                                                               std::string(pair ? "gate" : projection) + ".weight"))
-                            .select_experts(experts);
-                    if (pair) {
-                        auto old_up = MlxMfeWeight::from_blob(baseline->read("model.block.0.mlp.experts.up.weight"))
-                                          .select_experts(experts);
-                        old = MlxMfeWeight::concatenate_projections({old, old_up}).materialize_packed_projections();
-                    }
-                    RoutedBenchmarkCall current{[&](const array& x, const array& ids) {
-                        return pair ? op.swiglu(*up, x, ids) : op.routed_matmul(x, ids);
-                    }};
-                    RoutedBenchmarkCall legacy{[&](const array& x, const array& ids) {
-                        return pair ? old.routed_swiglu(x, ids) : old.routed_matmul(x, ids);
-                    }};
-                    for (int tokens : {1, 2, 4, 6, 8, 16, 32, 256, 1024}) {
-                        const int steps = tokens <= 16 ? 64 : tokens <= 256 ? 8 : 2;
-                        std::mt19937 rng(20261022);
-                        std::vector<array> schedule;
-                        for (int step = 0; step < steps; ++step) {
-                            std::vector<int> ids;
-                            for (int token = 0; token < tokens; ++token) {
-                                std::vector<int> selected;
-                                while (int(selected.size()) < topk) {
-                                    int expert = rng() % op.experts();
-                                    if (std::find(selected.begin(), selected.end(), expert) == selected.end())
-                                        selected.push_back(expert);
-                                }
-                                ids.insert(ids.end(), selected.begin(), selected.end());
-                            }
-                            schedule.emplace_back(ids.begin(), Shape{tokens, topk}, int32);
-                            schedule.back().eval();
-                        }
-                        auto shape = down ? Shape{tokens, topk, op.input_size()} : Shape{tokens, op.input_size()};
-                        auto x = reshape(
-                            astype(sin(arange(tokens * (down ? topk : 1) * op.input_size(), float32)), float16), shape);
-                        x.eval();
-                        for (const auto& ids : schedule) {
-                            legacy.routed_matmul(x, ids).eval();
-                            current.routed_matmul(x, ids).eval();
-                        }
-                        auto name = std::string(architecture) + "." + projection + ".M" + std::to_string(tokens);
-                        for (int repeat = 0; repeat < 3; ++repeat) {
-                            if (repeat % 2 == 0) {
-                                chained(legacy, x, schedule, op.input_size(), name, "legacy", 1, repeat);
-                                chained(current, x, schedule, op.input_size(), name, "TQ", 1, repeat);
-                            } else {
-                                chained(current, x, schedule, op.input_size(), name, "TQ", 1, repeat);
-                                chained(legacy, x, schedule, op.input_size(), name, "legacy", 1, repeat);
-                            }
-                        }
-                    }
-                }
-            }
-            return 0;
-        }
-        auto byte_counts = tyloi::Metadata::parse(model.header().extra_json.at("benchmark_expert_bytes"));
         for (const auto architecture : {"qwen", "deepseek"}) {
-            for (const auto projection : {"gate", "up", "down"}) {
+            for (const auto projection : {"gate", "down"}) {
                 std::string name = std::string(architecture) + "." + projection;
                 auto op = MlxTqWeight::load(model, name);
                 int topk = std::string(architecture) == "qwen" ? 10 : 6;
@@ -3403,7 +3212,6 @@ int main(int argc, char** argv) {
                     reshape(astype(sin(arange(inputs * op.input_size(), float32)), float16), {inputs, op.input_size()});
                 x.eval();
                 std::vector<array> schedule;
-                double selected_bytes = 0;
                 std::mt19937 rng(20261022);
                 for (int step = 0; step < 64; ++step) {
                     std::vector<int> ids;
@@ -3413,161 +3221,25 @@ int main(int argc, char** argv) {
                             ids.push_back(id);
                     }
                     schedule.emplace_back(ids.begin(), Shape{1, topk}, int32);
-                    for (int id : ids)
-                        selected_bytes += byte_counts.at(name).at(id).get<double>();
-                    schedule.back().eval();
                 }
-                for (int i = 0; i < 8; ++i)
-                    op.routed_matmul(x, schedule[i]).eval();
-                const auto* baseline = std::string(architecture) == "qwen" ? reference.get() : deepseek_reference.get();
-                const char* baseline_name = std::string(architecture) == "qwen" ? "V3-XXS legacy" : "Q3 legacy";
-                if (mfq::mfq_compat_enabled && baseline) {
-                    std::vector<std::int32_t> selected(op.experts());
-                    std::iota(selected.begin(), selected.end(), 0);
-                    auto old = MlxMfeWeight::from_blob(
-                                   baseline->read("model.block.0.mlp.experts." + std::string(projection) + ".weight"))
-                                   .select_experts(selected);
-                    auto old_x = inputs == topk ? reshape(x, {1, topk, op.input_size()}) : x;
-                    for (int i = 0; i < 8; ++i)
-                        old.routed_matmul(old_x, schedule[i]).eval();
-                    for (int repeat = 0; repeat < 3; ++repeat) {
-                        const auto start = std::chrono::steady_clock::now();
-                        for (auto& ids : schedule)
-                            old.routed_matmul(old_x, ids).eval();
-                        std::cout << tyloi::Metadata{{"name", name},
-                                                    {"baseline", baseline_name},
-                                                    {"repeat", repeat},
-                                                    {"ms", std::chrono::duration<double, std::milli>(
-                                                               std::chrono::steady_clock::now() - start)
-                                                                   .count() /
-                                                               schedule.size()},
-                                                    {"boundary", "native graph+dispatch+GPU completion"}}.dump()
-                                  << std::endl;
-                    }
-                    chained(old, old_x, schedule, op.input_size(), name, baseline_name);
-                    for (int repeat = 0; repeat < 3; ++repeat) {
-                        std::vector<array> results;
-                        for (auto& ids : schedule)
-                            results.push_back(old.routed_matmul(old_x, ids));
-                        const auto start = std::chrono::steady_clock::now();
-                        eval(results);
-                        std::cout << tyloi::Metadata{{"name", name},
-                                                    {"baseline", baseline_name},
-                                                    {"queued", true},
-                                                    {"repeat", repeat},
-                                                    {"eval_ms", std::chrono::duration<double, std::milli>(
-                                                                    std::chrono::steady_clock::now() - start)
-                                                                        .count() /
-                                                                    schedule.size()}}.dump()
-                                  << std::endl;
-                    }
-                    if (std::string(projection) == "gate") {
-                        auto old_up = MlxMfeWeight::from_blob(baseline->read("model.block.0.mlp.experts.up.weight"))
-                                          .select_experts(selected);
-                        auto pair =
-                            MlxMfeWeight::concatenate_projections({old, old_up}).materialize_packed_projections();
-                        paired(RoutedBenchmarkCall{[&](const array& values, const array& ids) {
-                                   return pair.routed_swiglu(values, ids);
-                               }},
-                               x, schedule, op.input_size(), std::string(architecture) + ".gate_up", baseline_name);
-                    }
-                }
-                for (int repeat = 0; repeat < 3; ++repeat) {
-                    const auto start = std::chrono::steady_clock::now();
-                    double build_ms = 0;
-                    for (auto& ids : schedule) {
-                        const auto begin = std::chrono::steady_clock::now();
-                        auto result = op.routed_matmul(x, ids);
-                        build_ms +=
-                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
-                        result.eval();
-                    }
-                    double ms =
-                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() /
-                        schedule.size();
-                    const double bytes = selected_bytes / schedule.size();
-                    std::cout
-                        << tyloi::Metadata{{"name", name},
-                                          {"ms", ms},
-                                          {"gb_s", bytes / ms / 1e6},
-                                          {"repeat", repeat},
-                                          {"bytes", bytes},
-                                          {"mtp", false},
-                                          {"build_ms", build_ms / schedule.size()},
-                                          {"boundary", "native graph+dispatch+GPU completion"},
-                                          {"bytes_definition",
-                                           "unique packed words+descriptors+scales touched; not hardware traffic"}}.dump()
-                        << '\n';
-                }
-                chained(op, x, schedule, op.input_size(), name, "TQ");
                 if (std::string(projection) == "down") {
                     auto weights = full({1, topk}, 1.f / topk, float32);
                     weights.eval();
                     for (const auto& ids : schedule)
                         check(op.routed_matmul_reduce(x, ids, weights),
                               moe_weighted_reduce(op.routed_matmul(x, ids), weights), 0.f);
-                    for (bool fused : {false, true}) {
-                        RoutedBenchmarkCall call{[&](const array& values, const array& ids) {
-                            auto output = fused ? op.routed_matmul_reduce(values, ids, weights)
-                                                : moe_weighted_reduce(op.routed_matmul(values, ids), weights);
-                            return broadcast_to(reshape(output, {1, 1, op.output_size()}), {1, topk, op.output_size()});
-                        }};
-                        paired(call, x, schedule, op.input_size(), std::string(architecture) + ".down_reduce",
-                               fused ? "TQ selected reduction" : "TQ separate reduction");
-                    }
-                }
-                for (int repeat = 0; repeat < 3; ++repeat) {
-                    const auto begin = std::chrono::steady_clock::now();
-                    std::vector<array> queued;
-                    for (auto& ids : schedule)
-                        queued.push_back(op.routed_matmul(x, ids));
-                    const auto built = std::chrono::steady_clock::now();
-                    eval(queued);
-                    const auto end = std::chrono::steady_clock::now();
-                    std::cout << tyloi::Metadata{{"name", name},
-                                                {"queued", true},
-                                                {"repeat", repeat},
-                                                {"build_ms",
-                                                 std::chrono::duration<double, std::milli>(built - begin).count() /
-                                                     schedule.size()},
-                                                {"eval_ms",
-                                                 std::chrono::duration<double, std::milli>(end - built).count() /
-                                                 schedule.size()}}.dump()
-                              << '\n';
                 }
                 if (std::string(projection) == "gate") {
                     auto up = MlxTqWeight::load(model, std::string(architecture) + ".up");
-                    paired(RoutedBenchmarkCall{[&](const array& values, const array& ids) {
-                               return op.swiglu(up, values, ids);
-                           }},
-                           x, schedule, op.input_size(), std::string(architecture) + ".gate_up", "TQ separate banks");
                     auto combined = MlxTqWeight::concatenate_projections({op, up});
                     for (const auto& ids : schedule)
                         check(combined.swiglu_split(x, ids), op.swiglu(up, x, ids), 0.f);
-                    paired(RoutedBenchmarkCall{[&](const array& values, const array& ids) {
-                               return combined.swiglu_split(values, ids);
-                           }},
-                           x, schedule, op.input_size(), std::string(architecture) + ".gate_up", "TQ unified bank");
                     std::vector<MlxLinear> projections{MlxLinear(op.expert_view(0)), MlxLinear(up.expert_view(1)),
                                                        MlxLinear(combined.expert_view(2))};
                     MlxProjectionBatch batch({&projections[0], &projections[1], &projections[2]});
                     auto batched = batch(x);
                     for (std::size_t p = 0; p < projections.size(); ++p)
                         check(batched[p], projections[p](x), 0.f);
-                    for (bool fused : {false, true}) {
-                        RoutedBenchmarkCall call{[&](const array& values, const array&) {
-                            auto results = fused ? batch(values)
-                                                 : std::vector<array>{projections[0](values), projections[1](values),
-                                                                      projections[2](values)};
-                            return concatenate(results, -1);
-                        }};
-                        auto ids = zeros({1, 1}, int32);
-                        ids.eval();
-                        std::vector<array> dense_schedule(64, ids);
-                        paired(call, x, dense_schedule, op.input_size(),
-                               std::string(architecture) + ".projection_batch",
-                               fused ? "TQ unified rows" : "TQ independent launches");
-                    }
                 }
             }
         }

@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include "engine/backends/cuda/kernels/attention_mma_verify.h"
 #include "engine/backends/cuda/native/context.h"
@@ -31,6 +32,11 @@ int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
         return 77;
+    int major = 0;
+    TYLOINFER_NATIVE_CUDA_CHECK(
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, mfq_current_cuda_device()));
+    if (major < 7)
+        return test_check::skip_test("FP16 MMA requires Volta or newer");
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
     const auto stream = mfq_current_cuda_stream();
@@ -58,21 +64,22 @@ int main() try {
         auto lens = ::tyloi::cuda::tensor(std::vector<int64_t>{64, 65}, cpu.dtype(::tyloi::kInt64)).to(::tyloi::kCUDA);
         const double scale = 1. / std::sqrt(double(width));
         ::tyloi::DenseTensor output;
+        bool used_mma = false;
         const auto body = [&] {
             output = try_attention_mma_verify_cuda(q, k, v, lens, scale, capacity);
-            if (output.defined())
+            used_mma = output.defined();
+            if (used_mma)
                 output = output.transpose(1, 2);
             else
                 output = attention_cache_swa_planned_cuda(q, k, v, lens, scale, capacity, capacity);
         };
-        if (try_attention_mma_verify_cuda(q, k, v, lens, scale, capacity).defined())
-            ++active;
         const auto check = [&] {
             auto reference = attention_cache_swa_cuda(q, k, v, lens, scale, capacity);
             worst = std::max(worst, close(output, reference));
             ++cases;
         };
         body();
+        active += used_mma;
         check();
         if (dynamic) {
             tyloi::cuda::DecodeWindow graph(stream);
@@ -111,6 +118,8 @@ int main() try {
             for (int tokens : {3, 8})
                 run(width, ratio, tokens, 192, false);
     run(256, 6, 4, 192, false, true);
+    if (!active)
+        throw std::runtime_error("no MMA verification geometry ran");
     std::cout << "cached verification attention checks PASS cases=" << cases << " active_mma_geometries=" << active
               << " max_error=" << worst << '\n';
     return 0;

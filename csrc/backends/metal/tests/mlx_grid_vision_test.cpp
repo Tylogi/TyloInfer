@@ -87,8 +87,7 @@ std::vector<float> identity(int width) {
 
 void test_canonical_schema() {
     using tyloi::GridVisionTensorRole;
-    require(tyloi::grid_vision_canonical_name(GridVisionTensorRole::patch_weight) ==
-                "vision.patch_embedding.weight",
+    require(tyloi::grid_vision_canonical_name(GridVisionTensorRole::patch_weight) == "vision.patch_embedding.weight",
             "canonical patch role mismatch");
     require(tyloi::grid_vision_canonical_name(GridVisionTensorRole::block_mlp_up_weight, 12) ==
                 "vision.block.12.mlp.up.weight",
@@ -170,7 +169,7 @@ void test_small_canonical_tower() {
         {name(GridVisionTensorRole::block_mlp_down_weight), dense_blob({4, 4}, identity(4))},
         {name(GridVisionTensorRole::merger_norm_weight), dense_blob({4}, ones)},
         {name(GridVisionTensorRole::merger_norm_bias), dense_blob({4}, zero4)},
-        {name(GridVisionTensorRole::merger_mlp_up_weight), dense_blob({4, 4}, zeros(16))},
+        {name(GridVisionTensorRole::merger_mlp_up_weight), dense_blob({4, 4}, identity(4))},
         {name(GridVisionTensorRole::merger_mlp_down_weight), dense_blob({4, 4}, identity(4))},
     };
     const auto path = std::filesystem::temp_directory_path() / "mfq-grid-vision-canonical-test.mfq";
@@ -203,7 +202,10 @@ void test_small_canonical_tower() {
         for (int index = 0; index < 4; ++index) {
             require(std::abs(patches[index] - (11.0f * (index + 1))) < 1e-5f,
                     "canonical tower patch/position result mismatch");
-            require(std::abs(output.merged_features.data<float>()[index]) < 1e-6f,
+            // Identity projections leave LayerNorm([11,22,33,44]) followed by exact GELU.
+            const double z = (11.0 * (index + 1) - 27.5) / std::sqrt(151.25 + config.layer_norm_eps);
+            const double expected = .5 * z * (1.0 + std::erf(z / std::sqrt(2.0)));
+            require(std::abs(output.merged_features.data<float>()[index] - expected) < 1e-5,
                     "canonical tower merger result mismatch");
         }
     } catch (...) {
@@ -234,48 +236,23 @@ void test_real_legacy_qwen38(const std::filesystem::path& path) {
     auto one_block = tyloi::metal::MlxGridVisionEncoder::load(model, one_block_config).encode(media);
     auto one_block_float = mlx::core::astype(one_block, mlx::core::float32);
     mlx::core::eval(one_block_float);
-    double one_block_sum = 0.0;
-    for (std::size_t index = 0; index < one_block_float.size(); ++index) {
-        one_block_sum += one_block_float.data<float>()[index];
-    }
-    std::cout << "real Qwen one-block sum=" << one_block_sum << " first8=";
-    for (int index = 0; index < 8; ++index) {
-        if (index)
-            std::cout << ',';
-        std::cout << one_block_float.data<float>()[index];
-    }
-    std::cout << "\n";
+    const auto check_features = [](const mlx::core::array& features) {
+        double energy = 0;
+        for (std::size_t i = 0; i < features.size(); ++i) {
+            const double value = features.data<float>()[i];
+            energy += value * value;
+        }
+        require(std::isfinite(energy) && energy > 0, "empty or nonfinite Qwen vision features");
+    };
+    check_features(one_block_float);
     auto output = tower.forward(media);
     auto patch_float = mlx::core::astype(output.patch_features, mlx::core::float32);
     auto merged_float = mlx::core::astype(output.merged_features, mlx::core::float32);
     mlx::core::eval(patch_float, merged_float);
     require(output.patch_features.shape() == mlx::core::Shape{4, 1152}, "real Qwen patch output shape mismatch");
     require(output.merged_features.shape() == mlx::core::Shape{1, 5120}, "real Qwen merged output shape mismatch");
-    const auto* merged = merged_float.data<float>();
-    const auto* patch_values = patch_float.data<float>();
-    double patch_sum = 0.0;
-    for (std::size_t index = 0; index < patch_float.size(); ++index) {
-        patch_sum += patch_values[index];
-    }
-    std::cout << "real Qwen patch sum=" << patch_sum << " first8=";
-    for (int index = 0; index < 8; ++index) {
-        if (index)
-            std::cout << ',';
-        std::cout << patch_values[index];
-    }
-    std::cout << "\n";
-    double sum = 0.0;
-    for (std::size_t index = 0; index < merged_float.size(); ++index) {
-        require(std::isfinite(static_cast<float>(merged[index])), "real Qwen merged output is not finite");
-        sum += merged[index];
-    }
-    std::cout << "real Qwen merged sum=" << sum << " first8=";
-    for (int index = 0; index < 8; ++index) {
-        if (index)
-            std::cout << ',';
-        std::cout << merged[index];
-    }
-    std::cout << "\n";
+    check_features(patch_float);
+    check_features(merged_float);
 }
 
 } // namespace

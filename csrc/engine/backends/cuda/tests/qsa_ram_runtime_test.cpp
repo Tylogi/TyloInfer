@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "qsa_ram_runtime_cases.h"
 #include "tensor_comparison.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
@@ -189,7 +190,8 @@ int main(int argc, char** argv) try {
                                     .string(),
                                 foreground);
     prefill_loan_lifetime();
-    (void)prefill_allocation_plan_regression();
+    if (!prefill_allocation_plan_regression())
+        return test_check::skip_test("QSA allocation plan requires 512 MiB available device memory");
     long_prefill_operand_reuse();
     prefill_layer_bytes(
         (std::filesystem::path(argc > 1 ? argv[1] : "qsa-ram-runtime-ssd-test-data") / "prefill-layer").string());

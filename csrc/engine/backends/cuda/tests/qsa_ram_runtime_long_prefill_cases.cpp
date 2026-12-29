@@ -78,10 +78,8 @@ bool prefill_allocation_plan_regression() {
     const auto context = cuda::default_context(mfq_current_cuda_device());
     const auto stream = mfq_current_cuda_stream();
     context->reclaim_idle_memory();
-    if (context->available_memory() < 512 * MiB) {
-        std::cout << "SKIP: QSA allocation-plan fixture needs 512 MiB of available device memory\n";
+    if (context->available_memory() < 512 * MiB)
         return false;
-    }
     struct Environment {
         std::vector<std::pair<const char*, std::optional<std::string>>> saved;
         void set(const char* key, const char* value) {

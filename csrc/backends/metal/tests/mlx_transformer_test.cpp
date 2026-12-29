@@ -652,7 +652,9 @@ int main() {
                                 throw std::runtime_error("staged attention accepted unsupported mask or scale");
                         }
         std::cout << "staged_attention_fixtures=" << staged_attention_fixtures << std::endl;
-        if (staged_attention_fixtures) {
+        if (!staged_attention_fixtures)
+            throw std::runtime_error("no staged attention geometry ran");
+        {
             tyloi::metal::MlxKernelPreparation preparation(128, 128);
             preparation.collect([&] {
                 const auto q = zeros({1, 24, 8, 256}, float16);

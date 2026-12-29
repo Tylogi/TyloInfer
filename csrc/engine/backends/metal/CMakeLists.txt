@@ -587,6 +587,34 @@ add_test(NAME tyloinfer-metal-gguf-native-hyper-no-nax-test
     COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-hyper)
 add_test(NAME tyloinfer-metal-gguf-no-nax-test
     COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test>)
+set_tests_properties(
+    tyloinfer-metal-gguf-test
+    tyloinfer-metal-gguf-iq1-s-test
+    tyloinfer-metal-gguf-iq1-m-test
+    tyloinfer-metal-gguf-native-iq1-test
+    tyloinfer-metal-gguf-native-iq4-vector-test
+    tyloinfer-metal-gguf-native-grid-vector-test
+    tyloinfer-metal-gguf-native-long-expansion-test
+    tyloinfer-metal-gguf-native-grid-decoder-exact-test
+    tyloinfer-metal-gguf-native-grouped-occupancy-test
+    tyloinfer-metal-gguf-native-grouped-occupancy-no-nax-test
+    tyloinfer-metal-gguf-native-dense-test
+    tyloinfer-metal-gguf-normalized-projections-test
+    tyloinfer-metal-gguf-native-dense-no-nax-test
+    tyloinfer-metal-gguf-native-iq1-no-nax-test
+    tyloinfer-metal-gguf-split-test
+    tyloinfer-metal-gguf-heterogeneous-test
+    tyloinfer-metal-gguf-gyro-test
+    tyloinfer-metal-gguf-gyro-dense-test
+    tyloinfer-metal-gguf-gyro-dense-no-nax-test
+    tyloinfer-metal-gguf-gyro-no-nax-test
+    tyloinfer-metal-gguf-heterogeneous-no-nax-test
+    tyloinfer-metal-gguf-native-stack-test
+    tyloinfer-metal-gguf-native-hyper-test
+    tyloinfer-metal-gguf-native-stack-no-nax-test
+    tyloinfer-metal-gguf-native-hyper-no-nax-test
+    tyloinfer-metal-gguf-no-nax-test
+    PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(tyloinfer-metal-gguf-cache-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_expert_cache_test.cpp)
 add_executable(tyloinfer-metal-gguf-deepseek41-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_deepseek41_test.cpp)
 target_link_libraries(tyloinfer-metal-gguf-deepseek41-test PRIVATE mfq-metal-runtime mfq-ggml mfq::json)

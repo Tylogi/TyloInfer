@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "mlx_gguf.h"
 #include "mlx_gguf_rows.h"
 #include "mlx_gguf_prefill.h"
@@ -1261,10 +1262,10 @@ void check_compact_contraction() {
             }
     }
 }
-void check_split_projection() {
+bool check_split_projection() {
     constexpr int K = 2048;
     if (!gguf_expert_prefill_available(zeros({65, K}, float16)) || metal_apple_gpu_core_count() == 0)
-        return;
+        return false;
     const std::vector<MlxGgufWeight> weights{
         MlxGgufWeight::from_bytes("GGUF_Q4_K", packed(GGML_TYPE_Q4_K, K, 64), {64, K}),
         MlxGgufWeight::from_bytes("GGUF_Q6_K", packed(GGML_TYPE_Q6_K, K, 128), {128, K}),
@@ -1333,6 +1334,7 @@ void check_split_projection() {
     compare((*result)[0], mixed[0].matmul(source), 0.f, "GGUF partitioned mixed segment");
     compare((*result)[1], mixed[1].matmul(source), 0.f, "GGUF unpartitioned mixed segment");
     std::cout << "GGUF single/mixed split publication and independent references passed\n";
+    return true;
 }
 
 void check_grouped_shared() {
@@ -2734,7 +2736,8 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if (std::string_view(argv[1]) == "splits") {
-                check_split_projection();
+                if (!check_split_projection())
+                    return test_check::skip_test("Metal split projection unavailable");
                 return 0;
             }
             if (std::string_view(argv[1]) == "heterogeneous") {

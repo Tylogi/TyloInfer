@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "mlx_deepseek_v4_hc.h"
 #include "mlx_deepseek_v41_mhc.h"
 #include "mlx_transformer.h"
@@ -47,10 +48,7 @@ void require_close(const std::vector<float>& actual, const std::vector<float>& e
                    const std::string& label) {
     require(actual.size() == expected.size(), label + " size mismatch");
     for (std::size_t index = 0; index < actual.size(); ++index) {
-        if (std::fabs(actual[index] - expected[index]) > tolerance) {
-            throw std::runtime_error(label + " mismatch at " + std::to_string(index) + ": actual=" +
-                                     std::to_string(actual[index]) + " expected=" + std::to_string(expected[index]));
-        }
+        test_check::require_close(actual[index], expected[index], tolerance, label.c_str());
     }
 }
 

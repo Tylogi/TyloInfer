@@ -176,6 +176,7 @@ void check_attention_logical_prefix() {
                         ++cases;
                     }
                 }
+    check(cases > 0, "no logical-prefix MMA geometry ran");
     std::cout << "Logical-prefix attention: " << cases << " changing Graph/reference cases passed; " << skipped
               << " variants unavailable with current MMA resources\n";
 }

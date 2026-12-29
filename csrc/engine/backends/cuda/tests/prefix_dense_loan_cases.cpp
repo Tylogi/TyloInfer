@@ -80,11 +80,6 @@ void verify_prefix_dense_loan() {
     using prefix_dense_loan_detail::require;
     TestExecution test;
     const auto device = test.device;
-    int can_map = 0;
-    TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, device.index));
-    if (!can_map)
-        return;
-
     auto context = cuda::default_context(device.index);
     const auto original_limit = context->memory_stats().limit;
     const auto size = std::size_t(8) << 20;

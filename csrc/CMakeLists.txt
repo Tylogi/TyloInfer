@@ -20,6 +20,7 @@ endif()
 project(mfq_cpp_runtime LANGUAGES CXX)
 
 include(CTest)
+option(TYLOINFER_ENABLE_REAL_WEIGHT_TESTS "Build integration tests requiring external model weights" OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CMAKE_CXX_STANDARD 17)

@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "capture_fixture.h"
 #include "engine/backends/cuda/executor/gdn_recorded_replay_batch.h"
 #include "engine/backends/cuda/executor/executor.h"
@@ -266,9 +267,9 @@ static void check_projected_verification() {
                                 throw std::runtime_error("Batched GDN output projection geometry differs");
                             // The packed projection chooses a different GEMM tile width.
                             for (int64_t i = 0; i < actual.numel(); ++i)
-                                if (std::abs(actual.data_ptr<float>()[i] - wanted.data_ptr<float>()[i]) >
-                                    2e-6f + 1e-5f * std::abs(wanted.data_ptr<float>()[i]))
-                                    throw std::runtime_error("Batched GDN output projection differs");
+                                test_check::require_close(actual.data_ptr<float>()[i], wanted.data_ptr<float>()[i],
+                                                          2e-6f + 1e-5f * std::abs(wanted.data_ptr<float>()[i]),
+                                                          "Batched GDN output projection differs");
                         } else
                             exact(projected.dense(), expected[lane].dense(),
                                   "Precomputed GDN verification output differs");
