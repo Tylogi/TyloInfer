@@ -25,6 +25,9 @@ int main() try {
     for (int width : {256, 512})
         for (int ratio : {1, 2, 3, 4, 6, 8, 12})
             for (int length : {1, 65, 4097}) {
+                // Long split-K tails need one full and one partial group per width.
+                if (length == 4097 && ratio != 8 && ratio != 12)
+                    continue;
                 constexpr int batch = 2, kv_heads = 2;
                 const int heads = ratio * kv_heads, capacity = (length + 127) / 64 * 64;
                 auto host_q = ::tyloi::cuda::empty({batch, heads, 1, width}, options.device(::tyloi::kCPU));

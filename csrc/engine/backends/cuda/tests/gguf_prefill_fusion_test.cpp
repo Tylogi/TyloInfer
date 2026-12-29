@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "gguf_prefill_fusion_cases.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
@@ -51,6 +52,12 @@ int main(int argc, char** argv) try {
     const MfqCudaGuard guard(0);
     tyloi::cuda::Executor executor({}, 0);
     auto execution = executor.enter();
+    if (prefix_loan || row_graph) {
+        int can_map = 0;
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, 0));
+        if (!can_map)
+            return test_check::skip_test("host memory mapping unavailable");
+    }
     if (prefix_loan) {
         tyloi::cuda::test::verify_prefix_dense_loan();
         return 0;
@@ -67,10 +74,6 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (row_graph) {
-        int can_map = 0;
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, 0));
-        if (!can_map)
-            return 77;
         test_batch_graph_inputs();
         test_row_graph_upload();
         return 0;
@@ -354,6 +357,7 @@ int main(int argc, char** argv) try {
             }
         }
     TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
+    require(cases > 0, "no fused RMS gated prefill geometry ran");
     std::cout << "Fused prefill RMS/layout/Sigmoid/SiLU/scale PASS cases=" << cases << " resource_skips=" << skipped
               << " worst_relative=" << worst << "; nested and cross-stream input sharing PASS\n";
     std::cout << "Scaled GEMM and fused restore/residual/RMS exact checks PASS" << std::endl;

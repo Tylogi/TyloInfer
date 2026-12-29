@@ -25,7 +25,7 @@ export function maskCpp(source: string): string {
   });
 }
 
-function* includes(source: string) {
+export function* includes(source: string) {
   // The preprocessor splices lines before recognizing even a // comment.
   const splices: number[] = [];
   let removed = 0;

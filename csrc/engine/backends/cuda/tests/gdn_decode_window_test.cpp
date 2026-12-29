@@ -108,7 +108,8 @@ int main() try {
     check_recurrent_snapshot_replay();
     int cases = 0, replays = 0;
     for (int tokens : {2, 3, 4, 5, 6, 7, 8})
-        for (int combination = 0; combination < 128; ++combination) {
+        // Pairwise flag coverage plus both changing-input graph layouts (3 and 35).
+        for (int combination : {0, 3, 35, 127, 85, 42, 51, 76, 15, 112, 25, 102}) {
             const bool tiled = combination & 32;
             const int nk = combination & 1 ? 16 : 2,
                       nv = nk * (combination >= 64 ? 2

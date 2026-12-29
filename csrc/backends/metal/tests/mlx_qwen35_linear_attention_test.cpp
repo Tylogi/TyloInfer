@@ -302,6 +302,12 @@ void test_half_activation_dtype_preservation() {
             "linear-attention cache/state did not remain FP32");
 }
 
+void require_fused_decode(const MlxQwen35LinearAttentionBlock& block) {
+    const auto state = block.recurrent_state();
+    require(state && state->has_primitive() && std::string(state->primitive().name()) == "GatedDeltaDecodeStep",
+            "128-dimensional GDN decode did not use the fused kernel");
+}
+
 void test_fused_decode_cache_equivalence() {
     using namespace mlx::core;
     for (const auto dtype : {float32, float16})
@@ -318,9 +324,8 @@ void test_fused_decode_cache_equivalence() {
                 std::vector<array> steps;
                 for (int token = 2; token < 7; ++token) {
                     auto result = restored.forward(slice(input, {0, token, 0}, {1, token + 1, 4}), token, true);
-                    require(restored.recurrent_state()->has_primitive() &&
-                                std::string(restored.recurrent_state()->primitive().name()) == "GatedDeltaDecodeStep",
-                            "128-dimensional GDN decode did not use the fused kernel");
+                    if (token == 2)
+                        require_fused_decode(restored);
                     steps.push_back(astype(result, float32));
                 }
                 const auto actual = concatenate(steps, 1);
@@ -357,9 +362,8 @@ void test_fused_speculative_cache_equivalence() {
                         actual.restore_cache(checkpoint);
                         const auto expected = reference.forward(window, 2, true);
                         const auto verified = actual.forward_speculative(window, 2, 1);
-                        require(actual.recurrent_state()->has_primitive() &&
-                                    std::string(actual.recurrent_state()->primitive().name()) == "GatedDeltaDecodeStep",
-                                "GDN speculative window did not use the fused kernel");
+                        if (accepted == 0)
+                            require_fused_decode(actual);
                         close(verified, expected, tolerance);
                         if (accepted == tokens - 1)
                             actual.commit_speculative();

@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "engine/generation/step.h"
 #include "engine/scheduler/request.h"
 #include "transport.h"
@@ -12,7 +13,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <cassert>
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -23,6 +23,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+using test_check::require;
 
 using Json = nlohmann::json;
 using namespace std::chrono_literals;
@@ -125,7 +127,7 @@ std::string line_request(const std::string& id, const std::string& op, const Jso
 void write_all(int fd, const char* data, std::size_t size) {
     while (size != 0) {
         const auto written = ::write(fd, data, size);
-        assert(written > 0);
+        require(written > 0);
         data += written;
         size -= static_cast<std::size_t>(written);
     }
@@ -134,7 +136,7 @@ void write_all(int fd, const char* data, std::size_t size) {
 using tyloi::ipc::Reader;
 Json next(Reader& reader) {
     std::string line;
-    assert(reader.next(line));
+    require(reader.next(line));
     return Json::parse(line);
 }
 
@@ -142,16 +144,16 @@ void wait_clean_exit(pid_t child) {
     int status;
     for (int i = 0; i < 300; ++i) {
         const auto waited = ::waitpid(child, &status, WNOHANG);
-        assert(waited == 0 || waited == child);
+        require(waited == 0 || waited == child);
         if (waited == child) {
-            assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+            require(WIFEXITED(status) && WEXITSTATUS(status) == 0);
             return;
         }
         std::this_thread::sleep_for(10ms);
     }
     ::kill(child, SIGKILL);
     ::waitpid(child, &status, 0);
-    assert(false && "transport did not drain and exit");
+    require(false && "transport did not drain and exit");
 }
 
 struct Channels {
@@ -161,15 +163,15 @@ struct Channels {
 
 Channels spawn_stdio(bool managed) {
     int input[2], output[2];
-    assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, input) == 0);
-    assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, output) == 0);
+    require(::socketpair(AF_UNIX, SOCK_STREAM, 0, input) == 0);
+    require(::socketpair(AF_UNIX, SOCK_STREAM, 0, output) == 0);
     const auto child = ::fork();
-    assert(child >= 0);
+    require(child >= 0);
     if (!child) {
         ::close(input[0]);
         ::close(output[0]);
-        assert(::dup2(input[1], STDIN_FILENO) >= 0);
-        assert(::dup2(output[1], STDOUT_FILENO) >= 0);
+        require(::dup2(input[1], STDIN_FILENO) >= 0);
+        require(::dup2(output[1], STDOUT_FILENO) >= 0);
         ::close(input[1]);
         ::close(output[1]);
         std::optional<MfqIpcSession> session;
@@ -191,7 +193,7 @@ Channels spawn_stdio(bool managed) {
     ::close(output[1]);
     for (const int fd : {input[0], output[0]}) {
         timeval timeout{3, 0};
-        assert(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0);
+        require(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0);
     }
     return {input[0], output[0], child};
 }
@@ -201,56 +203,56 @@ void send_request(int fd, const std::string& line) { write_all(fd, line.data(), 
 void test_managed_channels() {
     auto [control, inference, child] = spawn_stdio(true);
     Reader commands(control), results(inference);
-    assert(next(commands).at("transport") == "dual");
+    require(next(commands).at("transport") == "dual");
     send_request(control, line_request("h", "health"));
-    assert(next(commands).at("data").at("status") == "ok");
+    require(next(commands).at("data").at("status") == "ok");
 
     // Leave a reply larger than the socket buffer unread. Control must still answer.
     const std::string large_id(1024 * 1024, 'x');
     send_request(inference, line_request(large_id, "count_tokens", {{"prompt", "hi"}}));
     send_request(inference, line_request("cancel-me", "generate", generate_request({{"seed", 7}})));
     const auto registered = next(commands);
-    assert(registered.at("id") == "cancel-me" && registered.at("data").at("event") == "request.registered");
+    require(registered.at("id") == "cancel-me" && registered.at("data").at("event") == "request.registered");
     send_request(control, line_request("s", "status"));
-    assert(next(commands).at("id") == "s");
+    require(next(commands).at("id") == "s");
     send_request(control, line_request("cancel", "request.cancel", {{"target_id", "cancel-me"}}));
     auto ack = next(commands), release = next(commands);
     if (release.at("id") == "cancel")
         std::swap(ack, release);
-    assert(ack.at("id") == "cancel" && ack.at("data").at("accepted") == true);
-    assert(release.at("id") == "cancel-me" && release.at("data").at("event") == "request.released");
+    require(ack.at("id") == "cancel" && ack.at("data").at("accepted") == true);
+    require(release.at("id") == "cancel-me" && release.at("data").at("event") == "request.released");
     // Reuse the released ID while inference output is still blocked.
     send_request(inference, line_request("cancel-me", "count_tokens", {{"prompt", "new"}}));
-    assert(next(results).at("id") == large_id);
+    require(next(results).at("id") == large_id);
     const auto event = next(results);
-    assert(event.at("id") == "cancel-me");
+    require(event.at("id") == "cancel-me");
     if (event.at("type") == "event") {
-        assert(event.at("data").at("finish_reason") == "cancelled");
-        assert(next(results).at("type") == "done");
+        require(event.at("data").at("finish_reason") == "cancelled");
+        require(next(results).at("type") == "done");
     } else {
-        assert(event.at("type") == "error" && event.at("error").at("code") == "cancelled");
+        require(event.at("type") == "error" && event.at("error").at("code") == "cancelled");
     }
     const auto reused = next(results);
-    assert(reused.at("id") == "cancel-me" && reused.at("type") == "result");
-    assert(reused.at("data").at("prompt_tokens") == 3);
+    require(reused.at("id") == "cancel-me" && reused.at("type") == "result");
+    require(reused.at("data").at("prompt_tokens") == 3);
     ::shutdown(control, SHUT_WR);
     wait_clean_exit(child);
     std::string extra;
-    assert(!commands.next(extra) && !results.next(extra));
+    require(!commands.next(extra) && !results.next(extra));
     ::close(control);
     ::close(inference);
 }
 
 int free_port() {
     const auto socket = ::socket(AF_INET, SOCK_STREAM, 0);
-    assert(socket >= 0);
+    require(socket >= 0);
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
-    assert(::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0);
+    require(::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0);
     socklen_t length = sizeof address;
-    assert(::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+    require(::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &length) == 0);
     const auto port = ntohs(address.sin_port);
     ::close(socket);
     return port;
@@ -303,12 +305,12 @@ std::optional<HttpResponse> http_request(int port, const std::string& method, co
     }
     const auto header = response.substr(0, header_end);
     const auto status_start = header.find(' ');
-    assert(status_start != std::string::npos);
+    require(status_start != std::string::npos);
     const auto status_end = header.find(' ', status_start + 1);
     const auto status = std::stoi(header.substr(status_start + 1, status_end - status_start - 1));
     const std::string length_marker = "Content-Length:";
     const auto length_start = header.find(length_marker);
-    assert(length_start != std::string::npos);
+    require(length_start != std::string::npos);
     const auto length_value = header.find_first_not_of(' ', length_start + length_marker.size());
     const auto length_end = header.find("\r\n", length_value);
     const auto length = static_cast<std::size_t>(std::stoull(header.substr(length_value, length_end - length_value)));
@@ -342,79 +344,79 @@ void run_http_child(int port) {
 void test_transport_parity() {
     const auto port = free_port();
     const auto child = ::fork();
-    assert(child >= 0);
+    require(child >= 0);
     if (!child)
         run_http_child(port);
     auto [input, output, worker] = spawn_stdio(false);
     Reader reader(output);
-    assert(next(reader).at("type") == "ready");
+    require(next(reader).at("type") == "ready");
     const auto deadline = std::chrono::steady_clock::now() + 3s;
     while (!http_request(port, "GET", "/runtime/status")) {
-        assert(std::chrono::steady_clock::now() < deadline);
+        require(std::chrono::steady_clock::now() < deadline);
         std::this_thread::sleep_for(10ms);
     }
     const auto health = http_request(port, "GET", "/runtime/health", {}, false);
-    assert(health && health->status == 200);
+    require(health && health->status == 200);
     const std::string bytes =
         line_request("health", "health") + line_request("count", "count_tokens", {{"prompt", "猫"}});
     const auto split = bytes.find("猫") + 1;
     write_all(input, bytes.data(), split);
     const auto status = next(reader);
-    assert(status.at("id") == "health");
-    assert(status.at("data").at("status") == health->body.at("status"));
-    assert(status.at("data").at("model_type") == health->body.at("model_type"));
+    require(status.at("id") == "health");
+    require(status.at("data").at("status") == health->body.at("status"));
+    require(status.at("data").at("model_type") == health->body.at("model_type"));
     const auto generate = generate_request({{"max_new_tokens", 1}, {"seed", 42}});
     send_request(input, bytes.substr(split) + line_request("generate", "generate", generate));
     const auto count = next(reader);
-    assert(count.at("id") == "count" && count.at("data").at("prompt_tokens") == 3);
-    assert(count.at("data").at("context_size") == 512);
-    assert(count.at("data") == http_request(port, "POST", "/runtime/count_tokens", {{"prompt", "猫"}}).value().body);
+    require(count.at("id") == "count" && count.at("data").at("prompt_tokens") == 3);
+    require(count.at("data").at("context_size") == 512);
+    require(count.at("data") == http_request(port, "POST", "/runtime/count_tokens", {{"prompt", "猫"}}).value().body);
     const auto event = next(reader);
-    assert(event.at("id") == "generate" && event.at("type") == "event");
+    require(event.at("id") == "generate" && event.at("type") == "event");
     const auto& data = event.at("data");
     const auto http = http_request(port, "POST", "/runtime/generate", generate).value();
-    assert(data.at("output").at("text") == "seed=42;parallel=true");
+    require(data.at("output").at("text") == "seed=42;parallel=true");
     for (const auto* field : {"output", "finish_reason", "usage"})
-        assert(data.at(field) == http.body.at(field));
-    assert(next(reader).at("type") == "done");
+        require(data.at(field) == http.body.at(field));
+    require(next(reader).at("type") == "done");
     send_request(input, line_request("trim", "cache.trim"));
     const auto trim = next(reader);
-    assert(trim.at("data").at("target_bytes") == 0);
-    assert(trim.at("data") == http_request(port, "POST", "/runtime/cache/trim", Json::object()).value().body);
+    require(trim.at("data").at("target_bytes") == 0);
+    require(trim.at("data") == http_request(port, "POST", "/runtime/cache/trim", Json::object()).value().body);
     const Json cache{{"target_bytes", nullptr}, {"disk_target_bytes", nullptr}, {"ram_target_bytes", nullptr}};
     send_request(input, line_request("cache", "cache.budget", cache));
-    assert(next(reader).at("data").at("target_bytes") == 0);
+    require(next(reader).at("data").at("target_bytes") == 0);
     const Json memory{{"target_bytes", nullptr}, {"weight_target_bytes", nullptr}};
-    assert(http_request(port, "POST", "/runtime/memory/budget", memory).value().status == 200);
+    require(http_request(port, "POST", "/runtime/memory/budget", memory).value().status == 200);
     const auto check_error = [&](std::string op, const Json& params) {
         send_request(input, line_request("bad-" + op, op, params));
         const auto frame = next(reader);
         const auto error = http_request(port, "POST", "/runtime/" + op, params).value();
-        assert(frame.at("type") == "error" && frame.at("id") == "bad-" + op);
-        assert(error.status == 400 && error.body.at("error") == frame.at("error"));
-        assert(frame.at("error").at("code") == "invalid_request_error");
-        assert(frame.at("error").at("status_code") == 400 && !frame.at("error").at("retryable").get<bool>());
+        require(frame.at("type") == "error" && frame.at("id") == "bad-" + op);
+        require(error.status == 400 && error.body.at("error") == frame.at("error"));
+        require(frame.at("error").at("code") == "invalid_request_error");
+        require(frame.at("error").at("status_code") == 400 && !frame.at("error").at("retryable").get<bool>());
     };
     check_error("count_tokens", {{"prompt", std::string(262142, 'x') + "猫"}});
     check_error("generate", generate_request({{"seed", -1}}));
     send_request(input, line_request("metrics", "status"));
     for (const auto& stats : {next(reader).at("data"), http_request(port, "GET", "/runtime/status").value().body}) {
-        assert(stats.at("total_requests") == 1);
-        assert(stats.at("failed_requests") == 0);
-        assert(stats.at("active_requests") == 0);
+        require(stats.at("total_requests") == 1);
+        require(stats.at("failed_requests") == 0);
+        require(stats.at("active_requests") == 0);
     }
     const auto denied_status = http_request(port, "GET", "/runtime/status", {}, false).value();
-    assert(denied_status.status == 401 && denied_status.body.at("error").at("type") == "authentication_error");
+    require(denied_status.status == 401 && denied_status.body.at("error").at("type") == "authentication_error");
     for (const auto* path : {"/runtime/cache/clear", "/runtime/reload", "/runtime/shutdown"}) {
         const auto denied = http_request(port, "POST", path, {}, false).value();
-        assert(denied.status == 401 && denied.body.at("error").at("type") == "authentication_error");
+        require(denied.status == 401 && denied.body.at("error").at("type") == "authentication_error");
     }
     send_request(input, line_request("stop", "shutdown"));
-    assert(next(reader).at("id") == "stop");
+    require(next(reader).at("id") == "stop");
     wait_clean_exit(worker);
     ::close(input);
     ::close(output);
-    assert(http_request(port, "POST", "/runtime/shutdown").value().status == 200);
+    require(http_request(port, "POST", "/runtime/shutdown").value().status == 200);
     wait_clean_exit(child);
 }
 } // namespace

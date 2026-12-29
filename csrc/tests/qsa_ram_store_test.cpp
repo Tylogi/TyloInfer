@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "qsa_reader_fixture.h"
 #include "engine/state/kv/qsa/ram_store.h"
 #include "engine/state/kv/qsa_sequence.h"
@@ -7,7 +8,6 @@
 #include "engine/state/session/prefix_cache.h"
 #endif
 #include <algorithm>
-#include <cassert>
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
@@ -18,6 +18,8 @@
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
+
+using test_check::require;
 
 namespace tq = tyloinfer::qsa;
 tq::RamKvImagePtr allocate(const tq::MicroblockImage& input) {
@@ -182,26 +184,26 @@ void check_deferred_reads(const std::filesystem::path& root) {
         },
         [](const auto&) {});
     store.append(image(19, 256, 4), {1024, 512, 256}, 1);
-    assert(store.stats().resident_target_bytes == 256);
+    require(store.stats().resident_target_bytes == 256);
     store.truncate(0);
-    assert(store.stats().resident_target_bytes == 0);
+    require(store.stats().resident_target_bytes == 0);
     store.append(image(19, 256, 4), {1024, 512, 256}, 1);
-    assert(store.maintain(0).fits() && store.graph_reads_supported());
+    require(store.maintain(0).fits() && store.graph_reads_supported());
     store.touch({0}, 90);
     const auto source = store.source(0);
     const auto before_allocations = allocations, before_encodes = encodes;
     device_waiting = true;
     const auto bytes = store.read_cpu(source);
     device_waiting = false;
-    assert(bytes.key.front() == 19 && !store.resident(0));
-    assert(allocations == before_allocations && encodes == before_encodes && store.stats().ssd_read_bytes == 256);
+    require(bytes.key.front() == 19 && !store.resident(0));
+    require(allocations == before_allocations && encodes == before_encodes && store.stats().ssd_read_bytes == 256);
     const auto reads = cfg.session_ssd->stats().read_bytes;
     store.admit_read(0, source.generation, bytes, 0);
     store.admit_read(0, source.generation, bytes, 255);
-    assert(allocations == before_allocations && !store.resident(0));
+    require(allocations == before_allocations && !store.resident(0));
     store.append_at_tier(image(23, 1024, 0), {1024, 512, 256}, tq::RamKvTier::Fp16, 1);
     store.admit_read(0, source.generation, bytes, 1024);
-    assert(allocations == before_allocations && !store.resident(0) && store.stats().ram_bytes == 1024);
+    require(allocations == before_allocations && !store.resident(0) && store.stats().ram_bytes == 1024);
     store.truncate(1);
     store.append(image(31, 256, 4), {1024, 512, 256}, 1);
     tq::RamKvImage borrowed;
@@ -214,18 +216,18 @@ void check_deferred_reads(const std::filesystem::path& root) {
     borrowed.key_state_bits = bytes.key_state_bits;
     borrowed.value_state_bits = bytes.value_state_bits;
     store.admit_read(0, source.generation, borrowed, 256, false);
-    assert(allocations == before_allocations && !store.resident(0) && store.resident(1));
+    require(allocations == before_allocations && !store.resident(0) && store.resident(1));
     {
         auto selected = store.lease({1}, 40);
         store.admit_read(0, source.generation, bytes, 256);
-        assert(allocations == before_allocations && !store.resident(0));
+        require(allocations == before_allocations && !store.resident(0));
     }
     store.admit_read(0, source.generation, bytes, 256);
-    assert(store.resident(0) && store.resident(0)->key[0] == 19 && store.stats().promoted_blocks == 1);
-    assert(allocations == before_allocations + 1 && !store.resident(1));
+    require(store.resident(0) && store.resident(0)->key[0] == 19 && store.stats().promoted_blocks == 1);
+    require(allocations == before_allocations + 1 && !store.resident(1));
     store.truncate(1);
-    assert(cfg.session_ssd->stats().read_bytes == reads && store.stats().ssd_read_bytes == 256);
-    assert(store.maintain(0).fits());
+    require(cfg.session_ssd->stats().read_bytes == reads && store.stats().ssd_read_bytes == 256);
+    require(store.maintain(0).fits());
     const auto old = store.source(0);
     device_waiting = true;
     const auto stale = store.read_cpu(old);
@@ -233,25 +235,25 @@ void check_deferred_reads(const std::filesystem::path& root) {
     store.truncate(0);
     store.append(image(71, 256, 4), {1024, 512, 256}, 99);
     store.admit_read(0, old.generation, stale, 256);
-    assert(store.resident(0)->key[0] == 71);
+    require(store.resident(0)->key[0] == 71);
     store.truncate(0);
     auto fp16 = std::make_shared<tq::RamKvBacking>();
     fp16->key_bytes = fp16->value_bytes = 512;
     fp16->tier = tq::RamKvTier::Fp16;
     qsa_test::reader(*fp16).read_range = [](std::size_t, std::size_t) { return std::vector<std::uint8_t>(1024, 37); };
     store.append(image(37, 256, 4), {1024, 512, 256}, 1, fp16);
-    assert(store.maintain(0).fits() && store.graph_reads_supported());
+    require(store.maintain(0).fits() && store.graph_reads_supported());
     const auto packed = store.snapshot(1);
     store.truncate(0);
-    assert(store.graph_reads_supported());
+    require(store.graph_reads_supported());
     store.restore(*packed, 0, true);
-    assert(store.graph_reads_supported());
+    require(store.graph_reads_supported());
     const auto original = store.read(0, 256);
-    assert(original->key[0] == 37 && original->key_bits == 0 && original->bytes() == 1024);
-    assert(!store.resident(0) && store.graph_reads_supported());
-    assert(store.maintain(0).fits() && store.graph_reads_supported());
+    require(original->key[0] == 37 && original->key_bits == 0 && original->bytes() == 1024);
+    require(!store.resident(0) && store.graph_reads_supported());
+    require(store.maintain(0).fits() && store.graph_reads_supported());
     store.truncate(0);
-    assert(store.graph_reads_supported());
+    require(store.graph_reads_supported());
     std::cout << "Deferred SSD reads: no backend allocation/encoding, single read/admission, stale generation and "
                  "original-precision prefix eligibility PASS\n";
 }
@@ -270,28 +272,28 @@ void check_session_read_window(const std::filesystem::path& root) {
         requests.push_back({blocks[2 * i], destinations[i].data() + 16, 1024});
     requests.push_back({blocks[0], destinations.back().data() + 16, 1024});
     std::reverse(requests.begin(), requests.end());
-    assert(!tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
+    require(!tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
     const auto before = store.stats();
     store.read_into_batch(requests);
     const auto random = store.stats();
     {
         tyloinfer::ScopedFileReadWindow recovery;
-        assert(tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
+        require(tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
         {
             tyloinfer::ScopedFileReadWindow nested(false);
-            assert(!tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
+            require(!tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
         }
-        assert(tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
+        require(tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
         store.read_into_batch(requests);
     }
     const auto sequential = store.stats();
-    assert(!tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
-    assert(sequential.reads - random.reads < random.reads - before.reads);
-    assert(sequential.read_bytes - random.read_bytes <= 2 * requests.size() * 1024);
+    require(!tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
+    require(sequential.reads - random.reads < random.reads - before.reads);
+    require(sequential.read_bytes - random.read_bytes <= 2 * requests.size() * 1024);
     for (unsigned i = 0; i < destinations.size(); ++i) {
         const auto expected = i < 48 ? std::uint8_t(2 * i) : 0;
         for (unsigned at = 0; at < 1056; ++at)
-            assert(destinations[i][at] == (at < 16 || at >= 1040 ? 0xc7 : expected));
+            require(destinations[i][at] == (at < 16 || at >= 1040 ? 0xc7 : expected));
     }
     auto invalid = requests;
     invalid.back().bytes++;
@@ -299,10 +301,10 @@ void check_session_read_window(const std::filesystem::path& root) {
     try {
         tyloinfer::ScopedFileReadWindow recovery;
         store.read_into_batch(invalid);
-        assert(false);
+        require(false);
     } catch (const std::invalid_argument&) {
     }
-    assert(store.stats().reads == reads);
+    require(store.stats().reads == reads);
     std::cout << "Session recovery: exact gaps/duplicates/reversed destinations/guards, bounded amplification, nested "
                  "disable and prevalidation PASS\n";
 }
@@ -340,8 +342,8 @@ void check_shared_read_source(const std::filesystem::path& root) {
     cfg.session_ssd = disk(root);
     tq::RamKvStore store(cfg, allocate, encode, [](const auto&) {});
     store.restore(state, 0, true);
-    assert(!vectors && !direct);
-    assert(store.backing(0)->source == store.backing(1)->source);
+    require(!vectors && !direct);
+    require(store.backing(0)->source == store.backing(1)->source);
     std::weak_ptr<const tq::RamKvReadSource> retained = source;
     source.reset();
     data.reset();
@@ -350,12 +352,12 @@ void check_shared_read_source(const std::filesystem::path& root) {
         std::vector<std::uint8_t> output(273, 0xa5);
         const auto block = store.source(id);
         store.read_cpu_into(block, output.data(), 271);
-        assert(direct == id + 1 && !vectors && output[0] == (id ? 71 : 31) && output[128] == output[0]);
-        assert(output[144] == (id ? 89 : 53) && output[270] == output[144] && output[271] == 0xa5 &&
-               output[272] == 0xa5);
+        require(direct == id + 1 && !vectors && output[0] == (id ? 71 : 31) && output[128] == output[0]);
+        require(output[144] == (id ? 89 : 53) && output[270] == output[144] && output[271] == 0xa5 &&
+                output[272] == 0xa5);
         try {
             store.read_cpu_into(block, output.data(), 270);
-            assert(false);
+            require(false);
         } catch (const std::out_of_range&) {
         }
     }
@@ -363,45 +365,45 @@ void check_shared_read_source(const std::filesystem::path& root) {
         const auto owner = retained.lock();
         const auto before = direct;
         owner->read_into(owner->bytes, nullptr, 0);
-        assert(direct == before);
-        assert(owner->read(owner->bytes, 0).empty());
+        require(direct == before);
+        require(owner->read(owner->bytes, 0).empty());
         try {
             owner->read_into(0, nullptr, 1);
-            assert(false);
+            require(false);
         } catch (const std::invalid_argument&) {
         }
         try {
             owner->read(SIZE_MAX, 1);
-            assert(false);
+            require(false);
         } catch (const std::out_of_range&) {
         }
         try {
             owner->read(owner->bytes - 1, 2);
-            assert(false);
+            require(false);
         } catch (const std::out_of_range&) {
         }
         auto fallback = *owner;
         fallback.read_range_into = {};
         std::vector<std::uint8_t> output(256);
         fallback.read_into(7, output.data(), output.size());
-        assert(vectors == 1 && output[0] == 31 && output[255] == 53);
+        require(vectors == 1 && output[0] == 31 && output[255] == 53);
         fallback.read_range = [](std::size_t, std::size_t) { return std::vector<std::uint8_t>(1); };
         try {
             fallback.read(7, 256);
-            assert(false);
+            require(false);
         } catch (const std::runtime_error&) {
         }
         try {
             fallback.read_into(7, output.data(), 256);
-            assert(false);
+            require(false);
         } catch (const std::runtime_error&) {
         }
         tq::RamKvReadSource only_direct = *owner;
         only_direct.read_range = {};
-        assert(only_direct.read(277, 256).front() == 71);
+        require(only_direct.read(277, 256).front() == 71);
     }
     store.truncate(0);
-    assert(retained.expired());
+    require(retained.expired());
     std::cout << "Shared immutable byte sources, independent slices, retained lifetime, padded direct/vector reads and "
                  "bounds PASS\n";
 }
@@ -441,25 +443,25 @@ void check_mixed_precision_recall(const std::filesystem::path& root) {
         const auto raw = store.read_cpu(source);
         const auto before = allocations;
         store.admit_read(0, source.generation, raw, size - 1);
-        assert(allocations == before && !store.resident(0));
+        require(allocations == before && !store.resident(0));
         auto recalled = store.read(0, size - 1, false);
-        assert(recalled->bytes() == size && recalled->key_bits == bits &&
-               !std::memcmp(recalled->key, original->key, size / 2));
-        assert(!std::memcmp(recalled->value, original->value, size / 2) && !encodes &&
-               !store.stats().ssd_written_bytes);
+        require(recalled->bytes() == size && recalled->key_bits == bits &&
+                !std::memcmp(recalled->key, original->key, size / 2));
+        require(!std::memcmp(recalled->value, original->value, size / 2) && !encodes &&
+                !store.stats().ssd_written_bytes);
         store.admit_read(0, source.generation, raw, size);
-        assert(store.resident(0)->bytes() == size && store.stats().tokens[tier] == 4 &&
-               store.generation(0) == source.generation);
-        assert(store.graph_reads_supported() && !encodes);
+        require(store.resident(0)->bytes() == size && store.stats().tokens[tier] == 4 &&
+                store.generation(0) == source.generation);
+        require(store.graph_reads_supported() && !encodes);
         if (tier < 2) {
             const auto promoted = store.generation(0);
-            assert(store.maintain(256, false).fits() && store.stats().tokens[2] == 4);
+            require(store.maintain(256, false).fits() && store.stats().tokens[2] == 4);
             const auto compact = store.generation(0);
-            assert(compact > promoted);
-            assert(store.maintain(0).fits() && store.generation(0) > compact);
-            assert(store.backing(0) == backing && !store.stats().ssd_written_bytes);
+            require(compact > promoted);
+            require(store.maintain(0).fits() && store.generation(0) > compact);
+            require(store.backing(0) == backing && !store.stats().ssd_written_bytes);
             store.admit_read(0, compact, raw, size);
-            assert(!store.resident(0));
+            require(!store.resident(0));
         }
     }
     std::cout << "Mixed FP16/Affine8/TQ4 SSD recall: original bytes, no fitting/copy, actual tier budget, promotion "
@@ -506,7 +508,7 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
     const auto encode_batch = [&](const auto& input, tq::RamKvTier tier) {
         ++codec_calls;
         largest = std::max(largest, input.size());
-        assert(input.size() <= batch);
+        require(input.size() <= batch);
         std::vector<tq::RamKvImagePtr> result;
         for (const auto& source : input) {
             const auto value = image(source->key[0], tier == tq::RamKvTier::Affine8 ? 4096 : 2048,
@@ -525,11 +527,11 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
             if (reject)
                 throw std::runtime_error("Sparse restore publication failure");
             for (const auto& change : changes)
-                assert(change.id == published++);
+                require(change.id == published++);
         }
     });
     const auto observer = [&](std::size_t id) {
-        assert(id == visited++ && store.stats().blocks <= id);
+        require(id == visited++ && store.stats().blocks <= id);
         if (fail && id == 1024)
             throw std::runtime_error("Sparse restore companion read failure");
     };
@@ -544,38 +546,38 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
     restore();
     if (codec_calls > 2)
         throw std::runtime_error("Sparse restore submitted too many codec batches: " + std::to_string(codec_calls));
-    assert(largest == batch && visited == blocks && published == blocks);
-    assert(store.stats().ram_bytes == budget && store.stats().tokens[2] == batch * 4 &&
-           store.stats().tokens[3] == (blocks - batch) * 4);
-    assert(store.stats().ssd_written_bytes == 0 && peak <= budget + batch * (8192 + 4096));
+    require(largest == batch && visited == blocks && published == blocks);
+    require(store.stats().ram_bytes == budget && store.stats().tokens[2] == batch * 4 &&
+            store.stats().tokens[3] == (blocks - batch) * 4);
+    require(store.stats().ssd_written_bytes == 0 && peak <= budget + batch * (8192 + 4096));
     for (std::size_t id = 0; id < blocks; ++id)
         if (id % 8 == 0) {
             const auto expected = image(unsigned(id), 2048, 4), actual = store.resident(id);
-            assert(actual && actual->key_bytes == expected->key_bytes && actual->value_bytes == expected->value_bytes);
-            assert(!std::memcmp(actual->key, expected->key, actual->key_bytes) &&
-                   !std::memcmp(actual->value, expected->value, actual->value_bytes));
+            require(actual && actual->key_bytes == expected->key_bytes && actual->value_bytes == expected->value_bytes);
+            require(!std::memcmp(actual->key, expected->key, actual->key_bytes) &&
+                    !std::memcmp(actual->value, expected->value, actual->value_bytes));
         }
     fail = true;
     try {
         restore();
-        assert(false);
+        require(false);
     } catch (const std::runtime_error&) {
     }
-    assert(store.stats().blocks <= visited && live == 0);
+    require(store.stats().blocks <= visited && live == 0);
     fail = false;
     reject = true;
     try {
         restore();
-        assert(false);
+        require(false);
     } catch (const std::runtime_error&) {
     }
-    assert(store.stats().blocks == 0 && live == 0);
+    require(store.stats().blocks == 0 && live == 0);
     reject = false;
     restore();
-    assert(store.stats().blocks == blocks);
+    require(store.stats().blocks == blocks);
     recording = false;
     store.truncate(0);
-    assert(live == 0);
+    require(live == 0);
     // Both foreground callbacks may enter shared resource admission. Reenter
     // a method that takes both store locks to verify payload staging has left
     // them, then check that an interrupted batch publishes no images.
@@ -586,7 +588,7 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
         store.restore_foreground(
             snapshot, budget, true, observer,
             [&](const auto& bytes, std::size_t remaining) {
-                assert(remaining && remaining <= batch);
+                require(remaining && remaining <= batch);
                 if (!allocated++)
                     store.reserve_metadata(blocks);
                 return counted(bytes);
@@ -598,20 +600,20 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
                 return encode_batch(source, tier);
             },
             0);
-        assert(allocated == batch);
+        require(allocated == batch);
     };
     try {
         foreground(true);
-        assert(false);
+        require(false);
     } catch (const std::runtime_error&) {
     }
-    assert(!published && !live && !store.stats().blocks);
+    require(!published && !live && !store.stats().blocks);
     foreground(false);
-    assert(published == blocks && visited == blocks && largest == batch && store.stats().ram_bytes == budget &&
-           store.stats().tokens[3] == (blocks - batch) * 4);
+    require(published == blocks && visited == blocks && largest == batch && store.stats().ram_bytes == budget &&
+            store.stats().tokens[3] == (blocks - batch) * 4);
     recording = false;
     store.truncate(0);
-    assert(live == 0);
+    require(live == 0);
     std::cout << "Sparse restore batches: bounded codec calls/temporary bytes, ordered observers/publication, exact "
                  "data and failure/retry PASS\n";
 }
@@ -646,55 +648,55 @@ void check_restore_observer(const std::filesystem::path& root) {
     });
     std::size_t visited = 0;
     const auto observer = [&](std::size_t id) {
-        assert(id == visited++);
+        require(id == visited++);
         // Observers run outside the entry mutex, even for SSD-only blocks.
-        assert(store.stats().blocks <= id);
+        require(store.stats().blocks <= id);
         if (fail && id == 512)
             throw std::runtime_error("Injected companion archive failure");
     };
     store.restore(snapshot, 0, true, false, observer);
-    assert(visited == 513 && reads == 0 && store.stats().tokens[3] == 513 * 4 && publications == 2);
+    require(visited == 513 && reads == 0 && store.stats().tokens[3] == 513 * 4 && publications == 2);
     visited = 0;
     std::size_t allocations = 0;
     const auto batched = [&](const auto& bytes, std::size_t remaining) {
-        assert(remaining == (allocations < 512 ? 512 - allocations : 1));
+        require(remaining == (allocations < 512 ? 512 - allocations : 1));
         ++allocations;
         return allocate(bytes);
     };
     store.restore(snapshot, 0, true, false, observer, batched);
-    assert(allocations == 0 && visited == 513 && reads == 0);
+    require(allocations == 0 && visited == 513 && reads == 0);
     visited = 0;
     store.restore(snapshot, 513 * 256, true, false, observer, batched);
-    assert(allocations == 513 && reads == 513 && visited == 513);
+    require(allocations == 513 && reads == 513 && visited == 513);
     reads = 0;
     visited = 0;
     store.restore(snapshot, 513 * 256, true, false, observer);
-    assert(visited == 513 && reads == 513 && store.resident(512)->key[0] == 0);
+    require(visited == 513 && reads == 513 && store.resident(512)->key[0] == 0);
     fail = true;
     visited = 0;
     try {
         store.restore(snapshot, 513 * 256, true, false, observer);
-        assert(false);
+        require(false);
     } catch (const std::runtime_error&) {
     }
-    assert(store.stats().blocks == 512);
+    require(store.stats().blocks == 512);
     fail = false;
     visited = 0;
     store.restore(snapshot, 513 * 256, true, false, observer);
-    assert(visited == 513 && store.stats().blocks == 513 && store.resident(17)->key[0] == 17);
+    require(visited == 513 && store.stats().blocks == 513 && store.resident(17)->key[0] == 17);
     store.truncate(0);
     reject = true;
     visited = 0;
     try {
         store.restore(snapshot, 513 * 256, true, false, observer);
-        assert(false);
+        require(false);
     } catch (const std::runtime_error&) {
     }
-    assert(store.stats().blocks == 0 && store.stats().ram_bytes == 0);
+    require(store.stats().blocks == 0 && store.stats().ram_bytes == 0);
     reject = false;
     visited = 0;
     store.restore(snapshot, 513 * 256, true, false, observer);
-    assert(visited == 513 && store.stats().blocks == 513 && store.maintain(0).fits());
+    require(visited == 513 && store.stats().blocks == 513 && store.maintain(0).fits());
     std::cout << "Interleaved restore: ordered RAM/SSD observers, no needless SSD reads, failure/retry PASS\n";
 }
 void check_admit_view(const std::filesystem::path& root) {
@@ -739,7 +741,7 @@ void check_admit_view(const std::filesystem::path& root) {
                     throw std::runtime_error("View publication failure");
             },
             [&](const tq::RamKvImage& source) -> tq::RamKvImagePtr {
-                assert(source.key == view.key && source.value == view.value && source.key_state_bits == 14);
+                require(source.key == view.key && source.value == view.value && source.key_state_bits == 14);
                 if (skip)
                     return {};
                 ++allocations;
@@ -760,7 +762,7 @@ void check_admit_view(const std::filesystem::path& root) {
         const auto generation = store.generation(0);
         store.admit_read(0, generation, view, size - 1);
         store.admit_read(0, generation + 1, view, size);
-        assert(allocations == 0 && !store.resident(0));
+        require(allocations == 0 && !store.resident(0));
         skip = true;
         store.admit_read(0, generation, view, size);
         skip = false;
@@ -769,38 +771,43 @@ void check_admit_view(const std::filesystem::path& root) {
         fail = true;
         try {
             store.admit_read(0, generation, view, size);
-            assert(false);
+            require(false);
         } catch (const std::runtime_error&) {
         }
-        assert(allocations == 1 && !store.resident(0) && store.stats().ram_bytes == 0);
+        require(allocations == 1 && !store.resident(0) && store.stats().ram_bytes == 0);
         fail = false;
         reject = true;
         try {
             store.admit_read(0, generation, view, size);
-            assert(false);
+            require(false);
         } catch (const std::runtime_error&) {
         }
-        assert(allocations == 2 && !store.resident(0) && store.generation(0) == generation);
+        require(allocations == 2 && !store.resident(0) && store.generation(0) == generation);
         reject = false;
         store.admit_read(0, generation, view, size);
-        assert(allocations == 3 && store.stats().tokens[tier] == 4 && store.stats().ram_bytes == size);
+        require(allocations == 3 && store.stats().tokens[tier] == 4 && store.stats().ram_bytes == size);
         const auto resident = store.resident(0);
-        assert(resident->key[0] == 31 && resident->value[0] == 73 && resident->key_state_bits == 14 &&
-               resident->value_state_bits == 16);
+        require(resident->key[0] == 31 && resident->value[0] == 73 && resident->key_state_bits == 14 &&
+                resident->value_state_bits == 16);
     }
     std::cout << "Direct admission views: original padded spans, all precisions, no temporary arrays, "
                  "stale/budget/failure publication PASS\n";
 }
+tq::RamKvStoreConfig read_config(const std::filesystem::path& root, bool borrowed) {
+    tq::RamKvStoreConfig cfg;
+    cfg.pressure.canonical_tier = tq::RamKvTier::Tq4;
+    cfg.pressure.ssd_enabled = true;
+    cfg.prefix_enabled = borrowed;
+    tyloi::cache::QsaKvStoreConfig disk_config;
+    disk_config.directory = (root / (borrowed ? "prefix" : "session")).string();
+    disk_config.buffer_bytes = disk_config.budget_bytes = 4096;
+    cfg.session_ssd = std::make_shared<tyloi::cache::QsaKvStore>(disk_config);
+    return cfg;
+}
+
 void check_read_views(const std::filesystem::path& root) {
     for (bool borrowed : {false, true}) {
-        tq::RamKvStoreConfig cfg;
-        cfg.pressure.canonical_tier = tq::RamKvTier::Tq4;
-        cfg.pressure.ssd_enabled = true;
-        cfg.prefix_enabled = borrowed;
-        tyloi::cache::QsaKvStoreConfig disk_config;
-        disk_config.directory = (root / (borrowed ? "prefix" : "session")).string();
-        disk_config.buffer_bytes = disk_config.budget_bytes = 4096;
-        cfg.session_ssd = std::make_shared<tyloi::cache::QsaKvStore>(disk_config);
+        const auto cfg = read_config(root, borrowed);
         bool waiting = false, fail = false;
         unsigned allocations = 0;
         std::size_t backing_capacity = 0;
@@ -830,7 +837,7 @@ void check_read_views(const std::filesystem::path& root) {
                     throw std::runtime_error("View publication failed");
             });
         store.append(image(19, 256, 4), {1024, 512, 256}, 1, borrowed ? backing : nullptr);
-        assert(store.maintain(0).fits());
+        require(store.maintain(0).fits());
         cfg.session_ssd->flush();
         auto source = store.source(0);
         const auto allocated = allocations;
@@ -838,61 +845,54 @@ void check_read_views(const std::filesystem::path& root) {
         waiting = true;
         auto view = store.read_cpu_view(source, &retained);
         waiting = false;
-        assert(allocations == allocated && view.owner && retained >= view.bytes());
+        require(allocations == allocated && view.owner && retained >= view.bytes());
         if (borrowed)
-            assert(retained == backing_capacity && retained > view.bytes());
-        assert(view.key_bytes == 128 && view.value_bytes == 128 && view.value == view.key + 128);
-        assert(view.key[0] == 19 && view.value[0] == 26 && view.key_bits == 4 && view.value_bits == 4);
-        assert(store.stats().ssd_read_bytes == 256);
+            require(retained == backing_capacity && retained > view.bytes());
+        require(view.key_bytes == 128 && view.value_bytes == 128 && view.value == view.key + 128);
+        require(view.key[0] == 19 && view.value[0] == 26 && view.key_bits == 4 && view.value_bits == 4);
+        require(store.stats().ssd_read_bytes == 256);
         store.admit_read(0, source.generation, view, 255);
-        assert(allocations == allocated && !store.resident(0));
+        require(allocations == allocated && !store.resident(0));
         fail = true;
         try {
             store.admit_read(0, source.generation, view, 256);
-            assert(false);
+            require(false);
         } catch (const std::runtime_error&) {
         }
-        assert(!store.resident(0) && store.stats().ram_bytes == 0 && store.stats().promoted_blocks == 0);
+        require(!store.resident(0) && store.stats().ram_bytes == 0 && store.stats().promoted_blocks == 0);
         fail = false;
         store.admit_read(0, source.generation, view, 256);
-        assert(store.resident(0)->key[0] == 19 && store.resident(0)->value[0] == 26);
+        require(store.resident(0)->key[0] == 19 && store.resident(0)->value[0] == 26);
         const auto before = store.stats().ssd_read_bytes;
         auto resident_source = store.source(0);
         std::size_t resident_charge = 99;
         auto resident_view = store.read_cpu_view(resident_source, &resident_charge);
-        assert(!resident_charge && resident_view.key == resident_source.image->key &&
-               store.stats().ssd_read_bytes == before);
+        require(!resident_charge && resident_view.key == resident_source.image->key &&
+                store.stats().ssd_read_bytes == before);
         auto weak = std::weak_ptr<const void>(view.owner);
         store.truncate(0);
         source = {};
         resident_source = {};
         backing.reset();
-        assert(view.key[0] == 19 && resident_view.value[0] == 26 && !weak.expired());
+        require(view.key[0] == 19 && resident_view.value[0] == 26 && !weak.expired());
         view = {};
         if (borrowed)
-            assert(weak.expired());
+            require(weak.expired());
         tq::RamKvSnapshotBlock invalid;
         retained = 99;
         try {
             store.read_cpu_view(invalid, &retained);
-            assert(false);
+            require(false);
         } catch (const std::runtime_error&) {
         }
-        assert(!retained && store.stats().ssd_read_bytes == before);
+        require(!retained && store.stats().ssd_read_bytes == before);
     }
     std::cout << "Retained CPU KV views: session/prefix lifetime, allocation capacity, resident accounting and failed "
                  "admission PASS\n";
 }
 void check_read_into(const std::filesystem::path& root) {
     for (bool borrowed : {false, true}) {
-        tq::RamKvStoreConfig cfg;
-        cfg.pressure.canonical_tier = tq::RamKvTier::Tq4;
-        cfg.pressure.ssd_enabled = true;
-        cfg.prefix_enabled = borrowed;
-        tyloi::cache::QsaKvStoreConfig file;
-        file.directory = (root / (borrowed ? "prefix" : "session")).string();
-        file.buffer_bytes = file.budget_bytes = 4096;
-        cfg.session_ssd = std::make_shared<tyloi::cache::QsaKvStore>(file);
+        const auto cfg = read_config(root, borrowed);
         tq::MicroblockImage raw;
         raw.key.assign(129, 37);
         raw.value.assign(127, 53);
@@ -916,7 +916,7 @@ void check_read_into(const std::filesystem::path& root) {
             return bytes;
         };
         qsa_test::reader(*backing).read_range_into = [&](std::size_t, std::uint8_t* output, std::size_t count) {
-            assert(count == 256);
+            require(count == 256);
             ++direct_reads;
             std::fill(output, output + 129, 37);
             std::fill(output + 129, output + count, 53);
@@ -934,22 +934,22 @@ void check_read_into(const std::filesystem::path& root) {
             });
         store.append(original, {256, 256, 256}, 1, borrowed ? backing : nullptr);
         original.reset();
-        assert(store.maintain(0).fits());
+        require(store.maintain(0).fits());
         cfg.session_ssd->flush();
         const auto source = store.source(0);
         auto buffer = std::make_shared<std::vector<std::uint8_t>>(273, 0x6a);
         const auto reads = store.stats().ssd_read_bytes;
         try {
             store.read_cpu_into(source, buffer->data(), 270);
-            assert(false);
+            require(false);
         } catch (const std::out_of_range&) {
         }
-        assert(store.stats().ssd_read_bytes == reads && buffer->front() == 0x6a);
+        require(store.stats().ssd_read_bytes == reads && buffer->front() == 0x6a);
         store.read_cpu_into(source, buffer->data(), buffer->size());
-        assert(!vector_reads && direct_reads == unsigned(borrowed));
-        assert(buffer->at(128) == 37 && buffer->at(144) == 53 && buffer->at(270) == 53);
-        assert(buffer->at(271) == 0x6a && buffer->at(272) == 0x6a && !allocations);
-        assert(store.stats().ssd_read_bytes == 256);
+        require(!vector_reads && direct_reads == unsigned(borrowed));
+        require(buffer->at(128) == 37 && buffer->at(144) == 53 && buffer->at(270) == 53);
+        require(buffer->at(271) == 0x6a && buffer->at(272) == 0x6a && !allocations);
+        require(store.stats().ssd_read_bytes == 256);
         auto image = std::make_shared<tq::RamKvImage>();
         image->owner = buffer;
         image->key = buffer->data();
@@ -962,18 +962,18 @@ void check_read_into(const std::filesystem::path& root) {
         fail = true;
         try {
             store.admit_read(0, source.generation, image, 256);
-            assert(false);
+            require(false);
         } catch (const std::runtime_error&) {
         }
-        assert(!store.resident(0) && store.stats().ram_bytes == 0 && !allocations);
+        require(!store.resident(0) && store.stats().ram_bytes == 0 && !allocations);
         fail = false;
         store.admit_read(0, source.generation, image, 256);
-        assert(store.resident(0) == image && !allocations && store.stats().promoted_blocks == 1);
+        require(store.resident(0) == image && !allocations && store.stats().promoted_blocks == 1);
         std::vector<std::uint8_t> resident(273, 0x6a);
         store.read_cpu_into(store.source(0), resident.data(), resident.size());
-        assert(std::equal(resident.begin(), resident.begin() + 129, buffer->begin()));
-        assert(std::equal(resident.begin() + 144, resident.begin() + 271, buffer->begin() + 144));
-        assert(resident[271] == 0x6a && resident[272] == 0x6a && store.stats().ssd_read_bytes == 256);
+        require(std::equal(resident.begin(), resident.begin() + 129, buffer->begin()));
+        require(std::equal(resident.begin() + 144, resident.begin() + 271, buffer->begin() + 144));
+        require(resident[271] == 0x6a && resident[272] == 0x6a && store.stats().ssd_read_bytes == 256);
     }
     std::cout << "Direct CPU KV reads: session/prefix, padded K/V, bounded writes and allocation-free admission PASS\n";
 }
@@ -995,22 +995,22 @@ void check_batch_reads(const std::filesystem::path& root) {
     invalid.back().bytes--;
     try {
         file->read_into_batch(invalid);
-        assert(false);
+        require(false);
     } catch (const std::invalid_argument&) {
     }
-    assert(file->stats().reads == before.reads && outputs.back().front() == 0xa7);
+    require(file->stats().reads == before.reads && outputs.back().front() == 0xa7);
     file->read_into_batch(reads);
-    assert(file->stats().reads == before.reads + 1);
-    assert(file->stats().read_bytes - before.read_bytes == 9 * 129 + 36);
+    require(file->stats().reads == before.reads + 1);
+    require(file->stats().read_bytes - before.read_bytes == 9 * 129 + 36);
     for (unsigned i = 0; i < 9; ++i) {
-        assert(std::all_of(outputs[i].begin(), outputs[i].begin() + 129 + i, [&](auto b) { return b == 31 + i; }));
-        assert(outputs[i][129 + i] == 0xa7);
+        require(std::all_of(outputs[i].begin(), outputs[i].begin() + 129 + i, [&](auto b) { return b == 31 + i; }));
+        require(outputs[i][129 + i] == 0xa7);
     }
     // Duplicates and gaps retain their own destinations without reading gaps.
     std::vector<std::uint8_t> duplicate(129), gap(137);
     file->read_into_batch(
         {{blocks[0], duplicate.data(), 129}, {blocks[8], gap.data(), 137}, {blocks[0], outputs[0].data(), 129}});
-    assert(duplicate.front() == 31 && gap.back() == 39);
+    require(duplicate.front() == 31 && gap.back() == 39);
 
     const auto group_size = std::size_t{4};
     const auto row_bytes = std::size_t{16};
@@ -1027,22 +1027,22 @@ void check_batch_reads(const std::filesystem::path& root) {
     const std::vector<std::size_t> selected{3, 0, 2, 4, 4};
     const std::array<std::uint8_t, 14> expected{12, 13, 14, 15, 0, 1, 2, 3, 8, 9, 10, 11, 16, 16};
     for (const auto* snapshot : {&open_tail, &sealed}) {
-        assert(snapshot->read_groups(selected, 17, gathered.data(), gathered.size()) == expected.size());
+        require(snapshot->read_groups(selected, 17, gathered.data(), gathered.size()) == expected.size());
         for (std::size_t i = 0; i < expected.size(); ++i)
-            assert(std::all_of(gathered.begin() + i * row_bytes, gathered.begin() + (i + 1) * row_bytes,
-                               [&](auto value) { return value == expected[i]; }));
-        assert(gathered[expected.size() * row_bytes] == 0xa7);
-        assert(snapshot->read_groups({1, 2}, 10, gathered.data(), gathered.size()) == 6);
-        assert(gathered[5 * row_bytes] == 9 && gathered[6 * row_bytes] == 2);
+            require(std::all_of(gathered.begin() + i * row_bytes, gathered.begin() + (i + 1) * row_bytes,
+                                [&](auto value) { return value == expected[i]; }));
+        require(gathered[expected.size() * row_bytes] == 0xa7);
+        require(snapshot->read_groups({1, 2}, 10, gathered.data(), gathered.size()) == 6);
+        require(gathered[5 * row_bytes] == 9 && gathered[6 * row_bytes] == 2);
     }
     try {
         sealed.read_groups({4}, 16, gathered.data(), gathered.size());
-        assert(false);
+        require(false);
     } catch (const std::out_of_range&) {
     }
     try {
         sealed.read_groups({0, 1}, 19, gathered.data(), row_bytes);
-        assert(false);
+        require(false);
     } catch (const std::out_of_range&) {
     }
 
@@ -1077,15 +1077,15 @@ void check_batch_reads(const std::filesystem::path& root) {
     undersized.back().capacity = 142;
     try {
         store.read_cpu_into_batch(undersized);
-        assert(false);
+        require(false);
     } catch (const std::out_of_range&) {
     }
-    assert(a.front() == 0xa7 && !prefix_reads && !store.stats().ssd_read_bytes);
+    require(a.front() == 0xa7 && !prefix_reads && !store.stats().ssd_read_bytes);
     store.read_cpu_into_batch(requests);
-    assert(a[0] == 11 && a[128] == 18 && a[256] == 0xa7);
-    assert(b[66] == 32 && b[80] == 32 && b[142] == 32 && b[143] == 0xa7);
-    assert(c[66] == 55 && c[80] == 55 && c[142] == 55 && c[143] == 0xa7);
-    assert(prefix_reads == 1 && store.stats().ssd_read_bytes == 260);
+    require(a[0] == 11 && a[128] == 18 && a[256] == 0xa7);
+    require(b[66] == 32 && b[80] == 32 && b[142] == 32 && b[143] == 0xa7);
+    require(c[66] == 55 && c[80] == 55 && c[142] == 55 && c[143] == 0xa7);
+    require(prefix_reads == 1 && store.stats().ssd_read_bytes == 260);
     store.read_cpu_into_batch({});
     file->read_into_batch({});
     std::cout << "Batched original KV reads: contiguous coalescing, reversed order, duplicates, mixed "
@@ -1111,25 +1111,25 @@ void check_bulk_touches(const std::filesystem::path& root) {
         const auto epoch = 2 + (round * 29) % 73;
         if (round % 2) {
             const auto leases = store.lease(ids, epoch);
-            assert(leases.size() == ids.size());
+            require(leases.size() == ids.size());
             for (unsigned i = 0; i < ids.size(); ++i)
-                assert(leases[i].id == ids[i] && leases[i].image == store.resident(ids[i]));
+                require(leases[i].id == ids[i] && leases[i].image == store.resident(ids[i]));
         } else
             store.touch(ids, epoch);
         for (auto id : ids)
             accesses[id] = std::max(accesses[id], std::uint64_t(epoch));
         const auto snapshot = store.snapshot(count);
         for (unsigned id = 0; id < count; ++id)
-            assert(snapshot->blocks[id].access == accesses[id]);
+            require(snapshot->blocks[id].access == accesses[id]);
     }
     try {
         store.touch({0, count}, 10000);
-        assert(false);
+        require(false);
     } catch (const std::out_of_range&) {
     }
     try {
         (void)store.lease({1, count}, 10000);
-        assert(false);
+        require(false);
     } catch (const std::out_of_range&) {
     }
     std::vector<std::size_t> order;
@@ -1138,16 +1138,16 @@ void check_bulk_touches(const std::filesystem::path& root) {
     std::sort(order.begin(), order.end(),
               [&](auto a, auto b) { return accesses[a] != accesses[b] ? accesses[a] < accesses[b] : a < b; });
     for (unsigned i = 0; i < count; ++i) {
-        assert(store.maintain((count - i - 1) * 256).fits());
-        assert(!store.resident(order[i]));
+        require(store.maintain((count - i - 1) * 256).fits());
+        require(!store.resident(order[i]));
         if (i + 1 < count)
-            assert(store.resident(order[i + 1]));
+            require(store.resident(order[i + 1]));
     }
     store.truncate(0);
     store.append(image(19, 256, 4), {1024, 512, 256}, 1);
     store.touch({0, 0}, 90);
-    assert(store.maintain(0).fits());
-    assert(store.read(0, 256)->key[0] == 19 && store.resident(0));
+    require(store.maintain(0).fits());
+    require(store.read(0, 256)->key[0] == 19 && store.resident(0));
     std::cout << "Bulk RAM leases: duplicate/order preservation, interleaved and old epochs, invalid IDs, exact LRU "
                  "ties and ID reuse PASS\n";
 }
@@ -1192,37 +1192,37 @@ void check_random_prefix_batch() {
     invalid.back().capacity = 50;
     try {
         store.read_cpu_into_batch(invalid, false);
-        assert(false);
+        require(false);
     } catch (const std::out_of_range&) {
     }
-    assert(!single && !batches && !transferred && output[0][0] == 0xa5);
+    require(!single && !batches && !transferred && output[0][0] == 0xa5);
     store.read_cpu_into_batch(reads, false);
-    assert(single == 0 && batches == 1 && transferred == 108 && store.stats().ssd_read_bytes == 108);
+    require(single == 0 && batches == 1 && transferred == 108 && store.stats().ssd_read_bytes == 108);
     for (std::size_t at = 0; at < reads.size(); ++at) {
         const auto offset = blocks[at].backing->offset;
-        assert(std::equal(output[at].begin(), output[at].begin() + 17, bytes.begin() + offset));
-        assert(std::equal(output[at].begin() + 32, output[at].begin() + 51, bytes.begin() + offset + 17));
-        assert(output[at][51] == 0xa5 && output[at].back() == 0xa5);
+        require(std::equal(output[at].begin(), output[at].begin() + 17, bytes.begin() + offset));
+        require(std::equal(output[at].begin() + 32, output[at].begin() + 51, bytes.begin() + offset + 17));
+        require(output[at][51] == 0xa5 && output[at].back() == 0xa5);
     }
     source->read_ranges_into = {};
     store.read_cpu_into_batch(reads, false);
-    assert(single == 3 && batches == 1 && transferred == 216);
+    require(single == 3 && batches == 1 && transferred == 216);
     const auto before = single;
     std::vector<tyloi::ReadSpan> bad{{0, reinterpret_cast<std::byte*>(output[0].data()), 1}, {0, nullptr, 1}};
     try {
         source->read_into_batch(bad);
-        assert(false);
+        require(false);
     } catch (const std::invalid_argument&) {
     }
-    assert(single == before);
+    require(single == before);
     source->read_ranges_into = [](const auto&) { throw std::runtime_error("expected batch source error"); };
     try {
         store.read_cpu_into_batch(reads, false);
-        assert(false);
+        require(false);
     } catch (const std::runtime_error& e) {
-        assert(std::string(e.what()) == "expected batch source error");
+        require(std::string(e.what()) == "expected batch source error");
     }
-    assert(store.stats().ssd_read_bytes == 216);
+    require(store.stats().ssd_read_bytes == 216);
     source->read_ranges_into = read_batch;
     tq::RamKvSnapshot snapshot;
     snapshot.blocks = blocks;
@@ -1232,11 +1232,11 @@ void check_random_prefix_batch() {
     store.restore_reserved(
         snapshot, 108, false,
         [&](std::size_t id) {
-            assert(id == restored);
+            require(id == restored);
             ++restored;
         },
         [](const auto& layout, std::size_t remaining) {
-            assert(layout.key_bytes == 17 && layout.value_bytes == 19 && remaining > 0);
+            require(layout.key_bytes == 17 && layout.value_bytes == 19 && remaining > 0);
             auto storage = std::make_shared<std::vector<std::uint8_t>>(64, 0xa5);
             auto image = std::make_shared<tq::RamKvImage>(layout);
             image->owner = storage;
@@ -1244,14 +1244,14 @@ void check_random_prefix_batch() {
             image->value = storage->data() + 32;
             return image;
         });
-    assert(restored == blocks.size() && batches == 2 && single == before && transferred == 324);
-    assert(store.stats().ssd_read_bytes == 216 && store.stats().ram_bytes == 108);
+    require(restored == blocks.size() && batches == 2 && single == before && transferred == 324);
+    require(store.stats().ssd_read_bytes == 216 && store.stats().ram_bytes == 108);
     for (std::size_t id = 0; id < blocks.size(); ++id) {
         const auto image = store.resident(id);
         const auto offset = blocks[id].backing->offset;
-        assert(std::equal(image->key, image->key + 17, bytes.data() + offset));
-        assert(std::equal(image->value, image->value + 19, bytes.data() + offset + 17));
-        assert(image->value[19] == 0xa5);
+        require(std::equal(image->key, image->key + 17, bytes.data() + offset));
+        require(std::equal(image->value, image->value + 19, bytes.data() + offset + 17));
+        require(image->value[19] == 0xa5);
     }
     std::cout << "Random prefix batch exact ranges/duplicates/padding, prevalidation, legacy fallback and failure "
                  "propagation PASS\n";
@@ -1266,7 +1266,7 @@ void check_shared_prefix_restore() {
     for (unsigned i = 0; i < 3; ++i)
         original.append(image(10 + i, 256, 4), sizes, i);
     auto subset = original.snapshot(2, 1);
-    assert(subset->blocks.size() == 2 && subset->blocks[0].image == original.resident(1));
+    require(subset->blocks.size() == 2 && subset->blocks[0].image == original.resident(1));
     auto backing = std::make_shared<tq::RamKvBacking>();
     backing->key_bytes = backing->value_bytes = 128;
     backing->key_bits = backing->value_bits = 4;
@@ -1275,7 +1275,7 @@ void check_shared_prefix_restore() {
         return std::vector<std::uint8_t>(count, 0x3a);
     };
     subset->bind_prefix(0, backing);
-    assert(!original.backing(0) && original.backing(1) == backing && !original.backing(2));
+    require(!original.backing(0) && original.backing(1) == backing && !original.backing(2));
     subset = original.snapshot(2, 1);
     std::vector<tq::RamKvImagePtr> shared;
     for (const auto& block : subset->blocks) {
@@ -1307,9 +1307,9 @@ void check_shared_prefix_restore() {
             throw std::runtime_error("Shared prefix requested another allocation");
         },
         &shared);
-    assert(!allocations && !encodes && !reservations);
-    assert(restored.resident(0) == shared[0] && restored.resident(1) == shared[1]);
-    assert(restored.stats().ram_bytes == 512 && restored.stats().shared_prefix_ram_bytes == 512);
+    require(!allocations && !encodes && !reservations);
+    require(restored.resident(0) == shared[0] && restored.resident(1) == shared[1]);
+    require(restored.stats().ram_bytes == 512 && restored.stats().shared_prefix_ram_bytes == 512);
     restored.relocate([](const auto& images) {
         std::vector<tq::RamKvRelocation> changed;
         for (std::size_t i = 0; i < images.size(); ++i) {
@@ -1319,12 +1319,12 @@ void check_shared_prefix_restore() {
         }
         return changed;
     });
-    assert(restored.stats().ram_bytes == 512 && restored.stats().shared_prefix_ram_bytes == 0);
+    require(restored.stats().ram_bytes == 512 && restored.stats().shared_prefix_ram_bytes == 0);
     restored.truncate(0);
-    assert(restored.stats().ram_bytes == 0 && restored.stats().shared_prefix_ram_bytes == 0);
+    require(restored.stats().ram_bytes == 0 && restored.stats().shared_prefix_ram_bytes == 0);
     try {
         original.snapshot(3, 1);
-        assert(false);
+        require(false);
     } catch (const std::out_of_range&) {
     }
 }
@@ -1352,34 +1352,34 @@ void check_shared_prefix_registry(const std::filesystem::path& directory) {
     tq::RamKvPrefixImages registry;
     registry.remember(source, resident);
     auto lease = registry.find(source.blocks[0]);
-    assert(lease && lease != resident.blocks[0].image && lease->shared_prefix_allocation);
-    assert(lease->key == resident.blocks[0].image->key && lease->owner == resident.blocks[0].image->owner);
+    require(lease && lease != resident.blocks[0].image && lease->shared_prefix_allocation);
+    require(lease->key == resident.blocks[0].image->key && lease->owner == resident.blocks[0].image->owner);
     auto second = source;
     second.blocks[0].image = lease;
     registry.remember(source, second);
     second.blocks.clear();
     lease.reset();
     lease = registry.find(source.blocks[0]);
-    assert(lease && lease->key == resident.blocks[0].image->key && lease->shared_prefix_allocation);
+    require(lease && lease->key == resident.blocks[0].image->key && lease->shared_prefix_allocation);
     auto changed = source.blocks[0];
     auto altered = std::make_shared<tq::RamKvBacking>(*backing);
     changed.backing = altered;
     altered->key_state_bits = 14;
-    assert(!registry.find(changed));
+    require(!registry.find(changed));
     altered->key_state_bits = 16;
     altered->offset = 256;
-    assert(!registry.find(changed));
+    require(!registry.find(changed));
     altered->offset = 0;
     auto other = std::make_shared<tq::RamKvReadSource>(*reader);
     other->file_reader = std::make_shared<tyloi::FileRangeReader>(path, tyloi::FileReadMode::Buffered);
     altered->source = other;
-    assert(!registry.find(changed));
+    require(!registry.find(changed));
     resident.blocks.clear();
-    assert(!allocation.expired());
-    assert(lease->key[0] == 19);
+    require(!allocation.expired());
+    require(lease->key[0] == 19);
     lease.reset();
-    assert(allocation.expired());
-    assert(!registry.find(source.blocks[0]));
+    require(allocation.expired());
+    require(!registry.find(source.blocks[0]));
 }
 void check_relocation() {
     bool fail = false;
@@ -1405,34 +1405,34 @@ void check_relocation() {
     fail = true;
     try {
         store.relocate(relocate);
-        assert(false);
+        require(false);
     } catch (const std::runtime_error&) {
     }
-    assert(store.resident(1) == before->blocks[1].image && store.stats().ram_bytes == stats.ram_bytes);
+    require(store.resident(1) == before->blocks[1].image && store.stats().ram_bytes == stats.ram_bytes);
     fail = false;
-    assert(store.relocate(relocate) == 1);
+    require(store.relocate(relocate) == 1);
     const auto after = store.snapshot(4);
     for (unsigned i = 0; i < 4; ++i) {
-        assert(after->blocks[i].generation == before->blocks[i].generation &&
-               after->blocks[i].access == before->blocks[i].access);
-        assert(after->blocks[i].tier == before->blocks[i].tier &&
-               after->blocks[i].read().key == before->blocks[i].read().key);
+        require(after->blocks[i].generation == before->blocks[i].generation &&
+                after->blocks[i].access == before->blocks[i].access);
+        require(after->blocks[i].tier == before->blocks[i].tier &&
+                after->blocks[i].read().key == before->blocks[i].read().key);
     }
-    assert(after->blocks[1].image != before->blocks[1].image && published.size() == 1 &&
-           published[0].previous == before->blocks[1].image && published[0].image == after->blocks[1].image);
-    assert(store.stats().tokens == stats.tokens && store.stats().ram_bytes == stats.ram_bytes);
+    require(after->blocks[1].image != before->blocks[1].image && published.size() == 1 &&
+            published[0].previous == before->blocks[1].image && published[0].image == after->blocks[1].image);
+    require(store.stats().tokens == stats.tokens && store.stats().ram_bytes == stats.ram_bytes);
     try {
         store.relocate(
             [](const auto& images) { return std::vector<tq::RamKvRelocation>{{0, images[0]}, {0, images[0]}}; });
-        assert(false);
+        require(false);
     } catch (const std::invalid_argument&) {
     }
     try {
         store.relocate([](const auto&) { return std::vector<tq::RamKvRelocation>{{0, image(1, 512, 4)}}; });
-        assert(false);
+        require(false);
     } catch (const std::invalid_argument&) {
     }
-    assert(store.resident(1) == after->blocks[1].image && store.stats().ram_bytes == stats.ram_bytes);
+    require(store.resident(1) == after->blocks[1].image && store.stats().ram_bytes == stats.ram_bytes);
     std::cout << "Immutable RAM relocation: exact encoding, generations, LRU, old reader lifetime and publication "
                  "failure/retry PASS\n";
 }
@@ -1481,25 +1481,25 @@ void check_native_file_batch(const std::filesystem::path& root, bool packed = fa
             bytes.fill(0xa5);
         const auto before = store.stats().ssd_read_bytes;
         read_batch(reads, sequential);
-        assert(store.stats().ssd_read_bytes - before == blocks.size() * 36);
+        require(store.stats().ssd_read_bytes - before == blocks.size() * 36);
         for (std::size_t i = 0; i < blocks.size(); ++i) {
             const auto offset = 31 + blocks[i].backing->offset;
             const auto& input = data[i % 3];
-            assert(output[i].front() == 0xa5 && output[i].back() == 0xa5);
-            assert(std::equal(output[i].begin() + 1, output[i].begin() + 18, input.begin() + offset));
-            assert(std::equal(output[i].begin() + (packed ? 18 : 33), output[i].begin() + (packed ? 37 : 52),
-                              input.begin() + offset + 17));
+            require(output[i].front() == 0xa5 && output[i].back() == 0xa5);
+            require(std::equal(output[i].begin() + 1, output[i].begin() + 18, input.begin() + offset));
+            require(std::equal(output[i].begin() + (packed ? 18 : 33), output[i].begin() + (packed ? 37 : 52),
+                               input.begin() + offset + 17));
         }
     }
     const auto scalar = sources[0]->read(3, 37);
-    assert(std::equal(scalar.begin(), scalar.end(), data[0].begin() + 34));
+    require(std::equal(scalar.begin(), scalar.end(), data[0].begin() + 34));
     sources[0]->file_offset = UINT64_MAX;
     try {
         read_batch(reads, false);
-        assert(false);
+        require(false);
     } catch (const std::out_of_range&) {
     }
-    assert(store.stats().ssd_read_bytes == blocks.size() * 72);
+    require(store.stats().ssd_read_bytes == blocks.size() * 72);
     std::cout << "Retained multi-file QSA batch, unaligned K/V, exact accounting and offset overflow PASS\n";
 }
 void check_sequential_file_reads(const std::filesystem::path& root, bool packed = false) {
@@ -1553,25 +1553,25 @@ void check_sequential_file_reads(const std::filesystem::path& root, bool packed 
             const auto* key =
                 blocks[i].image ? blocks[i].image->key : data[i / 65].data() + 31 + blocks[i].backing->offset;
             const auto* value = blocks[i].image ? blocks[i].image->value : key + 17;
-            assert(output[i].front() == 0xa5 && output[i].back() == 0xa5);
-            assert(std::equal(output[i].begin() + 1, output[i].begin() + 18, key));
-            assert(std::equal(output[i].begin() + (packed ? 18 : 33), output[i].begin() + (packed ? 37 : 52), value));
+            require(output[i].front() == 0xa5 && output[i].back() == 0xa5);
+            require(std::equal(output[i].begin() + 1, output[i].begin() + 18, key));
+            require(std::equal(output[i].begin() + (packed ? 18 : 33), output[i].begin() + (packed ? 37 : 52), value));
         }
     };
     for (auto& bytes : output)
         bytes.fill(0xa5);
     read_batch(reads, true);
     check();
-    assert(store.stats().ssd_read_bytes == 3 * 64 * 36);
+    require(store.stats().ssd_read_bytes == 3 * 64 * 36);
     tyloi::FileReadStats file_stats;
     for (const auto& source : sources)
         tyloi::add_file_read_stats(file_stats, source->file_reader->stats());
-    assert(file_stats.calls == 3 && file_stats.logical_bytes >= 3 * 64 * 36 &&
-           file_stats.logical_bytes <= 2 * 3 * 64 * 36);
-    assert(tq::RamKvStore::sequential_read_workspace(reads.size()) >= reads.size() * sizeof(tyloi::ReadSpan));
+    require(file_stats.calls == 3 && file_stats.logical_bytes >= 3 * 64 * 36 &&
+            file_stats.logical_bytes <= 2 * 3 * 64 * 36);
+    require(tq::RamKvStore::sequential_read_workspace(reads.size()) >= reads.size() * sizeof(tyloi::ReadSpan));
     try {
         (void)tq::RamKvStore::sequential_read_workspace(SIZE_MAX);
-        assert(false);
+        require(false);
     } catch (const std::overflow_error&) {
     }
     // Unordered destinations use the original serial scatter path.
@@ -1585,19 +1585,19 @@ void check_sequential_file_reads(const std::filesystem::path& root, bool packed 
     auto first = reads[0], last = reads[65];
     last.destination = first.destination;
     read_batch({first, last}, true);
-    assert(std::equal(output[0].begin() + 1, output[0].begin() + 18, data[1].begin() + 31));
-    assert(std::equal(output[0].begin() + (packed ? 18 : 33), output[0].begin() + (packed ? 37 : 52),
-                      data[1].begin() + 48));
+    require(std::equal(output[0].begin() + 1, output[0].begin() + 18, data[1].begin() + 31));
+    require(std::equal(output[0].begin() + (packed ? 18 : 33), output[0].begin() + (packed ? 37 : 52),
+                       data[1].begin() + 48));
     // A failed native read joins every worker before destinations are reused.
     std::filesystem::resize_file(root / "1", 32);
     const auto before_failure = store.stats().ssd_read_bytes;
     try {
         read_batch(reads, true);
-        assert(false);
+        require(false);
     } catch (const std::runtime_error&) {
     }
     const auto after_failure = store.stats().ssd_read_bytes;
-    assert(after_failure >= before_failure && after_failure - before_failure <= 2 * 64 * 36);
+    require(after_failure >= before_failure && after_failure - before_failure <= 2 * 64 * 36);
     {
         std::ofstream stream(root / "1", std::ios::binary | std::ios::trunc);
         stream.write(reinterpret_cast<const char*>(data[1].data()), data[1].size());
@@ -1606,7 +1606,7 @@ void check_sequential_file_reads(const std::filesystem::path& root, bool packed 
         bytes.fill(0xa5);
     read_batch(reads, true);
     check();
-    assert(store.stats().ssd_read_bytes - after_failure == 3 * 64 * 36);
+    require(store.stats().ssd_read_bytes - after_failure == 3 * 64 * 36);
     std::cout << "Sequential file KV: bounded gapped reads, mixed RAM, scatter order and failure/retry PASS\n";
 }
 void check_batched_ssd(const std::filesystem::path& root) {
@@ -1637,7 +1637,7 @@ void check_batched_ssd(const std::filesystem::path& root) {
             auto reader = std::async(std::launch::async, [&] {
                 for (unsigned round = 0; round < 4; ++round)
                     for (unsigned id = 0; id < retained.size(); ++id)
-                        assert(*store.read(retained[id]) == payload(2 * id + 1));
+                        require(*store.read(retained[id]) == payload(2 * id + 1));
             });
             // Reuse differently positioned holes while another thread reads the
             // surviving blocks through this same descriptor's seek cursor.
@@ -1649,14 +1649,14 @@ void check_batched_ssd(const std::filesystem::path& root) {
             store.flush();
             reader.get();
             for (unsigned id = 0; id < replacements.size(); ++id)
-                assert(*store.read(replacements[id]) == payload(192 + id));
-            assert(store.stats().written_bytes == total && !store.stats().pending_bytes && !store.stats().hot_bytes);
+                require(*store.read(replacements[id]) == payload(192 + id));
+            require(store.stats().written_bytes == total && !store.stats().pending_bytes && !store.stats().hot_bytes);
             initial.clear();
             retained.clear();
             replacements.clear();
             auto restarted = store.write(payload(997));
             store.flush();
-            assert(*store.read(restarted) == payload(997));
+            require(*store.read(restarted) == payload(997));
         }));
     for (auto& job : jobs)
         job.get();
@@ -1670,7 +1670,7 @@ void check_batched_ssd(const std::filesystem::path& root) {
         file << '#' << tyloi::cache::disk_volume(root) << ' ' << std::numeric_limits<std::uint64_t>::max();
     }
     tyloi::cache::DiskBudgetLock lease(lease_path);
-    assert(lease.locked());
+    require(lease.locked());
     const auto* previous = std::getenv("TYLOINFER_DISK_BUDGET_DIR");
     const auto saved = previous ? std::string(previous) : std::string{};
     const auto set_budget = [](const std::string& value) {
@@ -1693,7 +1693,7 @@ void check_batched_ssd(const std::filesystem::path& root) {
         } catch (const std::runtime_error&) {
             failed = true;
         }
-        assert(failed && !blocked->stats().written_bytes);
+        require(failed && !blocked->stats().written_bytes);
     } catch (...) {
         set_budget(saved);
         throw;
@@ -1704,7 +1704,7 @@ void check_batched_ssd(const std::filesystem::path& root) {
 }
 #if defined(TYLOINFER_TEST_PREFIX_BORROW)
 void check_prefix_reclamation(const std::filesystem::path& root) {
-    assert(!tyloi::cache::make_ram_prefix_reclaimer({}));
+    require(!tyloi::cache::make_ram_prefix_reclaimer({}));
     for (bool ssd : {false, true}) {
         tyloi::cache::PrefixBlockStoreConfig cfg;
         cfg.cache_dir = root / (ssd ? "ssd" : "ram");
@@ -1723,10 +1723,10 @@ void check_prefix_reclamation(const std::filesystem::path& root) {
                 cache->store({}, tokens, 4, std::make_shared<std::vector<std::uint8_t>>(256, std::uint8_t(i))));
         }
         cache->blocks.pin(hashes);
-        assert(cache->metrics().hot_bytes == 1024);
-        assert(reclaim(0) == 0 && cache->metrics().hot_bytes == 1024);
-        assert(reclaim(300) == 512 && cache->metrics().hot_bytes == 512);
-        assert(reclaim(4096) == 512 && cache->metrics().hot_bytes == 0);
+        require(cache->metrics().hot_bytes == 1024);
+        require(reclaim(0) == 0 && cache->metrics().hot_bytes == 1024);
+        require(reclaim(300) == 512 && cache->metrics().hot_bytes == 512);
+        require(reclaim(4096) == 512 && cache->metrics().hot_bytes == 0);
         for (int i = 0; i < 4; ++i) {
             const auto bytes = cache->blocks.load(hashes[i]);
             if (bool(bytes) != ssd) {
@@ -1736,11 +1736,11 @@ void check_prefix_reclamation(const std::filesystem::path& root) {
                                          " failed_writes=" + std::to_string(state.failed_writes));
             }
             if (bytes)
-                assert(*bytes == std::vector<std::uint8_t>(256, std::uint8_t(i)));
+                require(*bytes == std::vector<std::uint8_t>(256, std::uint8_t(i)));
         }
         std::weak_ptr<tyloi::cache::PagedPrefixCache> weak = cache;
         cache.reset();
-        assert(weak.expired() && reclaim(1024) == 0);
+        require(weak.expired() && reclaim(1024) == 0);
     }
     std::cout << "RAM prefix pressure: partial/full LRU eviction, SSD spill, RAM-only discard and weak lifetime PASS\n";
 }
@@ -1785,11 +1785,11 @@ void check_indexed_precision_planning() {
                         expected_changes.emplace_back(id, action.to);
                 recording = true;
                 const auto actual = store.maintain(budget, false);
-                assert(changes == expected_changes);
-                assert(actual.ram_bytes == expected.ram_bytes && actual.tokens == expected.tokens);
-                assert(actual.minimum_fp16 == expected.minimum_fp16 &&
-                       actual.minimum_affine8 == expected.minimum_affine8);
-                assert(actual.needs_ssd == expected.needs_ssd && actual.needs_readers == expected.needs_readers);
+                require(changes == expected_changes);
+                require(actual.ram_bytes == expected.ram_bytes && actual.tokens == expected.tokens);
+                require(actual.minimum_fp16 == expected.minimum_fp16 &&
+                        actual.minimum_affine8 == expected.minimum_affine8);
+                require(actual.needs_ssd == expected.needs_ssd && actual.needs_readers == expected.needs_readers);
                 ++cases;
             }
     std::cout
@@ -1825,12 +1825,12 @@ void check_protected_floor_planning() {
                 }
                 const auto expected = tq::plan_ram_pressure(blocks, budget, cfg.pressure);
                 const auto actual = store.maintain(budget, false);
-                assert(expected.actions.empty() && actual.actions.empty());
-                assert(actual.ram_bytes == expected.ram_bytes && actual.tokens == expected.tokens);
-                assert(actual.minimum_fp16 == expected.minimum_fp16 &&
-                       actual.minimum_affine8 == expected.minimum_affine8);
-                assert(actual.needs_ssd == expected.needs_ssd && actual.needs_readers == expected.needs_readers);
-                assert(store.stats().quantized_blocks == 0 && store.stats().spilled_blocks == 0);
+                require(expected.actions.empty() && actual.actions.empty());
+                require(actual.ram_bytes == expected.ram_bytes && actual.tokens == expected.tokens);
+                require(actual.minimum_fp16 == expected.minimum_fp16 &&
+                        actual.minimum_affine8 == expected.minimum_affine8);
+                require(actual.needs_ssd == expected.needs_ssd && actual.needs_readers == expected.needs_readers);
+                require(store.stats().quantized_blocks == 0 && store.stats().spilled_blocks == 0);
             }
     std::cout << "Protected precision floors: RAM-only planning, partial batches and reader eligibility PASS\n";
 }
@@ -1849,22 +1849,22 @@ int main(int argc, char** argv) try {
         const auto before_reserve = store.stats();
         store.reserve_metadata(4096);
         store.reserve_metadata(128);
-        assert(store.stats().blocks == before_reserve.blocks && store.stats().ram_bytes == before_reserve.ram_bytes);
-        assert(store.generation(0) == generation && store.resident(17) == resident);
+        require(store.stats().blocks == before_reserve.blocks && store.stats().ram_bytes == before_reserve.ram_bytes);
+        require(store.generation(0) == generation && store.resident(17) == resident);
         store.touch({17}, 5000);
-        assert(store.lease({17}, 5001).front().image == resident);
-        assert(store.release_idle_metadata() == 0 && store.stats().blocks == 257);
+        require(store.lease({17}, 5001).front().image == resident);
+        require(store.release_idle_metadata() == 0 && store.stats().blocks == 257);
         store.truncate(0);
-        assert(store.release_idle_metadata() > 0 && !store.release_idle_metadata());
+        require(store.release_idle_metadata() > 0 && !store.release_idle_metadata());
         store.reserve_metadata(4096);
-        assert(store.stats().blocks == 0 && store.stats().ram_bytes == 0 && store.release_idle_metadata() > 0);
-        assert(snapshot->blocks[17].read().key.front() == 17);
+        require(store.stats().blocks == 0 && store.stats().ram_bytes == 0 && store.release_idle_metadata() > 0);
+        require(snapshot->blocks[17].read().key.front() == 17);
         // An append preference must not reject a checkpoint which fits the
         // real RAM cap when its current format has no lower tier available.
         store.restore(*snapshot, 257 * 256, false, false, {}, {}, 256);
-        assert(store.stats().blocks == 257 && store.generation(0) > generation && store.resident(17)->key[0] == 17);
+        require(store.stats().blocks == 257 && store.generation(0) > generation && store.resident(17)->key[0] == 17);
         store.truncate(0);
-        assert(store.release_idle_metadata() > 0);
+        require(store.release_idle_metadata() > 0);
         std::cout << "Idle metadata returns capacity without changing active data, snapshot readers or rollback "
                      "generations PASS\n";
     }
@@ -1934,9 +1934,9 @@ int main(int argc, char** argv) try {
         const auto usage = live_floor.stats();
         // An append cannot raise a budget-capped floor by increasing SSD
         // history. Publish the affordable batch while retaining the new row.
-        assert(usage.tokens[0] == 33 * 4 && usage.tokens[1] == 96 * 4 && usage.tokens[2] == 512 * 4);
-        assert(!result.fits() && !result.needs_readers && usage.ram_bytes == 32 * 1024 + 96 * 512 + 512 * 256 + 1024 &&
-               live_floor.resident(640)->key[0] == 99);
+        require(usage.tokens[0] == 33 * 4 && usage.tokens[1] == 96 * 4 && usage.tokens[2] == 512 * 4);
+        require(!result.fits() && !result.needs_readers && usage.ram_bytes == 32 * 1024 + 96 * 512 + 512 * 256 + 1024 &&
+                live_floor.resident(640)->key[0] == 99);
     }
     {
         tq::RamKvSnapshot snapshot;
@@ -1945,7 +1945,7 @@ int main(int argc, char** argv) try {
         config.pressure.canonical_tier = tq::RamKvTier::Tq4;
         tq::RamKvStore imported(config, allocate, encode, [](const auto&) {});
         imported.restore(snapshot, 256, false);
-        assert(imported.resident(0)->key_bits == 4 && imported.resident(0)->bytes() == 256);
+        require(imported.resident(0)->key_bits == 4 && imported.resident(0)->bytes() == 256);
     }
     auto session = disk(root / "session"), prefix = disk(root / "prefix");
     {
@@ -1957,24 +1957,24 @@ int main(int argc, char** argv) try {
         for (unsigned id = 0; id < 3; ++id)
             selected.append(image(id + 7, 256, 4), {1024, 512, 256}, 1);
         auto leases = selected.lease({0, 1}, 10);
-        assert(leases.size() == 2 && leases[0].generation == selected.generation(0));
+        require(leases.size() == 2 && leases[0].generation == selected.generation(0));
         const auto pressure = selected.maintain(256);
-        assert(!pressure.fits() && pressure.needs_readers && selected.resident(0) && selected.resident(1) &&
-               !selected.resident(2));
+        require(!pressure.fits() && pressure.needs_readers && selected.resident(0) && selected.resident(1) &&
+                !selected.resident(2));
         try {
             (void)selected.lease({0, 3}, 100);
-            assert(false);
+            require(false);
         } catch (const std::out_of_range&) {
         }
         leases.clear();
-        assert(selected.maintain(256).fits());
-        assert(!selected.resident(0) && selected.resident(1));
+        require(selected.maintain(256).fits());
+        require(!selected.resident(0) && selected.resident(1));
         leases = selected.lease({0, 1, 1}, 20);
-        assert(leases.size() == 2 && leases[0].id == 1 && leases[1].image == leases[0].image);
+        require(leases.size() == 2 && leases[0].id == 1 && leases[1].image == leases[0].image);
         const auto old = leases[0].generation;
         selected.truncate(0);
         selected.append(image(19, 256, 4), {1024, 512, 256}, 1);
-        assert(leases[0].image->key[0] == 8 && selected.resident(0)->key[0] == 19 && selected.generation(0) > old);
+        require(leases[0].image->key[0] == 8 && selected.resident(0)->key[0] == 19 && selected.generation(0) > old);
     }
     {
         tq::RamKvStoreConfig config;
@@ -1988,22 +1988,22 @@ int main(int argc, char** argv) try {
         });
         indexed.append(image(7, 256, 4), {1024, 512, 256}, 1);
         indexed.append(image(8, 256, 4), {1024, 512, 256}, 1);
-        assert(indexed.maintain(256).fits());
+        require(indexed.maintain(256).fits());
         indexed.touch({0}, 2);
         reject = true;
         try {
             (void)indexed.read(0, 256);
-            assert(false);
+            require(false);
         } catch (const std::runtime_error&) {
         }
-        assert(!indexed.resident(0) && indexed.resident(1));
+        require(!indexed.resident(0) && indexed.resident(1));
         reject = false;
-        assert(indexed.read(0, 256)->key[0] == 7 && !indexed.resident(1));
+        require(indexed.read(0, 256)->key[0] == 7 && !indexed.resident(1));
         indexed.truncate(0);
         indexed.append(image(9, 256, 4), {1024, 512, 256}, 1);
         indexed.touch({0}, 3);
-        assert(indexed.maintain(0).fits());
-        assert(indexed.read(0, 256)->key[0] == 9);
+        require(indexed.maintain(0).fits());
+        require(indexed.read(0, 256)->key[0] == 9);
     }
     {
         std::promise<void> started, resume;
@@ -2033,7 +2033,7 @@ int main(int argc, char** argv) try {
         tq::RamKvStore indexed(config, allocate, encode, [](const auto&) {});
         indexed.append(image(77, 256, 4), {1024, 512, 256}, 1, backing);
         indexed.append(image(77, 256, 4), {1024, 512, 256}, 1, backing);
-        assert(indexed.maintain(256).fits());
+        require(indexed.maintain(256).fits());
         indexed.touch({0}, 2);
         const auto generation = indexed.generation(0);
         auto read = std::async(std::launch::async, [&] { return indexed.read(0, 256); });
@@ -2050,7 +2050,7 @@ int main(int argc, char** argv) try {
         indexed.touch({0}, 60);
         indexed.touch({1}, 40);
         (void)indexed.read(1, 256);
-        assert(indexed.resident(0) == image && !indexed.resident(1));
+        require(indexed.resident(0) == image && !indexed.resident(1));
     }
     auto first = image(0);
     std::vector<std::uint8_t> packed(first->key, first->key + first->key_bytes);
@@ -2074,15 +2074,15 @@ int main(int argc, char** argv) try {
         publications += changes.size();
     });
     for (unsigned id = 0; id < 10240; ++id)
-        assert(store.append(image(id), {1024, 512, 256}, 1, id == 0 ? backing : nullptr) == id);
+        require(store.append(image(id), {1024, 512, 256}, 1, id == 0 ? backing : nullptr) == id);
     first.reset();
     const auto before = store.stats();
-    assert(before.ram_bytes == 10240 * 1024 && before.tokens[0] == 40960);
+    require(before.ram_bytes == 10240 * 1024 && before.tokens[0] == 40960);
     const auto result = store.maintain(2 << 20);
     const auto after = store.stats();
-    assert(result.fits() && result.ram_bytes == after.ram_bytes && after.ram_bytes <= 2 << 20);
-    assert(after.tokens[0] >= result.minimum_fp16 && after.tokens[1] >= result.minimum_affine8 && after.tokens[3] > 0);
-    assert(after.tokens[0] < result.minimum_fp16 + 2048 && after.tokens[1] < result.minimum_affine8 + 2048);
+    require(result.fits() && result.ram_bytes == after.ram_bytes && after.ram_bytes <= 2 << 20);
+    require(after.tokens[0] >= result.minimum_fp16 && after.tokens[1] >= result.minimum_affine8 && after.tokens[3] > 0);
+    require(after.tokens[0] < result.minimum_fp16 + 2048 && after.tokens[1] < result.minimum_affine8 + 2048);
     {
         auto snapshot = store.snapshot(10240);
         auto restore_config = c;
@@ -2090,22 +2090,22 @@ int main(int argc, char** argv) try {
         tq::RamKvStore restored(restore_config, allocate, encode, [](const auto&) {});
         restored.restore(*snapshot, 1536 << 10, true);
         const auto stats = restored.stats();
-        assert(stats.blocks == 10240 && stats.ram_bytes <= 1536 << 10);
+        require(stats.blocks == 10240 && stats.ram_bytes <= 1536 << 10);
         const auto restored_policy = restored.maintain(1536 << 10);
-        assert(restored_policy.fits() && stats.tokens[0] >= restored_policy.minimum_fp16 &&
-               stats.tokens[1] >= restored_policy.minimum_affine8 && stats.tokens[3] > 0);
-        assert(restored.read(0, 0, false)->key[0] == 0);
+        require(restored_policy.fits() && stats.tokens[0] >= restored_policy.minimum_fp16 &&
+                stats.tokens[1] >= restored_policy.minimum_affine8 && stats.tokens[3] > 0);
+        require(restored.read(0, 0, false)->key[0] == 0);
         try {
             restored.restore(*snapshot, 64 << 10, true);
-            assert(false);
+            require(false);
         } catch (const std::runtime_error&) {
         }
-        assert(restored.stats().blocks == 10240);
+        require(restored.stats().blocks == 10240);
     }
-    assert(after.prefix_reused_bytes == 256 && store.backing(0) == backing);
-    assert(!store.resident(0));
+    require(after.prefix_reused_bytes == 256 && store.backing(0) == backing);
+    require(!store.resident(0));
     session->flush();
-    assert(session->stats().written_bytes == after.ssd_written_bytes);
+    require(session->stats().written_bytes == after.ssd_written_bytes);
     // Borrowed prefix storage is kept alive without any second SSD write.
     const auto prefix_written = prefix->stats().written_bytes;
     prefix.reset();
@@ -2113,30 +2113,30 @@ int main(int argc, char** argv) try {
     store.touch({0}, 100);
     const auto saved = store.stats();
     auto restored = store.read(0, 2 << 20);
-    assert(restored && restored->key[0] == 0 && restored->value[0] == 7);
-    assert(store.resident(0) && store.stats().ram_bytes <= 2 << 20 && store.stats().promoted_blocks == 1);
-    assert(store.stats().spilled_blocks > saved.spilled_blocks);
-    assert(store.backing(0)->store->stats().written_bytes == prefix_written);
+    require(restored && restored->key[0] == 0 && restored->value[0] == 7);
+    require(store.resident(0) && store.stats().ram_bytes <= 2 << 20 && store.stats().promoted_blocks == 1);
+    require(store.stats().spilled_blocks > saved.spilled_blocks);
+    require(store.backing(0)->store->stats().written_bytes == prefix_written);
     restored.reset();
     // A caller-held reader cannot be quantized or selected as an admission victim.
     const auto pinned = store.resident(0);
     store.touch({0}, 0);
     store.maintain(1 << 20);
-    assert(store.resident(0) == pinned);
+    require(store.resident(0) == pinned);
     const auto old_generation = store.generation(0);
     const auto offered_prefix = store.backing(0);
-    assert(offered_prefix);
+    require(offered_prefix);
     store.truncate(0);
-    assert(store.stats().ram_bytes == 0);
+    require(store.stats().ram_bytes == 0);
     store.append(image(17), {1024, 512, 256}, 1);
-    assert(store.generation(0) > old_generation);
+    require(store.generation(0) > old_generation);
     fail = true;
     try {
         store.append(image(18), {1024, 512, 256}, 1);
-        assert(false);
+        require(false);
     } catch (const std::runtime_error&) {
     }
-    assert(store.stats().blocks == 1 && store.resident(0)->key[0] == 17);
+    require(store.stats().blocks == 1 && store.resident(0)->key[0] == 17);
     fail = false;
     // With prefix disabled, an offered prefix extent is ignored. Spilling
     // and re-reading use only this session's SSD store.
@@ -2146,11 +2146,11 @@ int main(int argc, char** argv) try {
     fixed.session_ssd = session;
     tq::RamKvStore no_prefix(fixed, allocate, encode, [](const auto&) {});
     no_prefix.append(image(9, 256, 4), {1024, 512, 256}, 1, offered_prefix);
-    assert(!no_prefix.backing(0));
-    assert(no_prefix.maintain(0).fits());
-    assert(no_prefix.backing(0)->store == session);
-    assert(no_prefix.read(0, 0)->key[0] == 9 && !no_prefix.resident(0));
-    assert(no_prefix.stats().prefix_reused_bytes == 0);
+    require(!no_prefix.backing(0));
+    require(no_prefix.maintain(0).fits());
+    require(no_prefix.backing(0)->store == session);
+    require(no_prefix.read(0, 0)->key[0] == 9 && !no_prefix.resident(0));
+    require(no_prefix.stats().prefix_reused_bytes == 0);
     {
         auto affine8 = fixed;
         affine8.pressure.canonical_tier = tq::RamKvTier::Affine8;
@@ -2183,7 +2183,7 @@ int main(int argc, char** argv) try {
         tq::RamKvStore restored(affine8, allocate, unexpected_encode, [](const auto&) {});
         restored.restore(*snapshot, 0, false);
         const auto recalled = restored.read(3, 0, false);
-        assert(restored.stats().tokens[3] == 16 && recalled->key_bits == 254 && recalled->key[0] == 34);
+        require(restored.stats().tokens[3] == 16 && recalled->key_bits == 254 && recalled->key[0] == 34);
     }
     // New online blocks accumulate in Affine8. A TQ4 target consumes one
     // complete2048-token batch and leaves the partial next batch untouched.
@@ -2193,12 +2193,12 @@ int main(int argc, char** argv) try {
     for (unsigned i = 0; i < 513; ++i)
         pending.append_at_tier(image(i, 512, 254), {1024, 512, 256}, tq::RamKvTier::Affine8, i);
     const auto batch = pending.maintain(512 * 256 + 512);
-    assert(batch.fits() && pending.stats().tokens[1] == 4 && pending.stats().tokens[2] == 2048);
-    assert((batch.tokens == std::array<std::uint64_t, 4>{0, 4, 2048, 0}));
-    assert(pending.stats().quantized_blocks == 512 && pending.resident(512)->key_bits == 254);
+    require(batch.fits() && pending.stats().tokens[1] == 4 && pending.stats().tokens[2] == 2048);
+    require((batch.tokens == std::array<std::uint64_t, 4>{0, 4, 2048, 0}));
+    require(pending.stats().quantized_blocks == 512 && pending.resident(512)->key_bits == 254);
     pending.truncate(0);
     const auto empty = pending.maintain(0);
-    assert(empty.fits() && empty.ram_bytes == 0 && (empty.tokens == std::array<std::uint64_t, 4>{}));
+    require(empty.fits() && empty.ram_bytes == 0 && (empty.tokens == std::array<std::uint64_t, 4>{}));
     // A touch while the background codec runs invalidates its LRU decision.
     std::mutex mutex;
     std::condition_variable cv;
@@ -2231,8 +2231,8 @@ int main(int argc, char** argv) try {
         cv.notify_all();
     }
     const auto interrupted = task.get();
-    assert(!interrupted.fits() && interrupted.ram_bytes == 4096 && interrupted.needs_readers);
-    assert(concurrent.stats().quantized_blocks == 0);
+    require(!interrupted.fits() && interrupted.ram_bytes == 4096 && interrupted.needs_readers);
+    require(concurrent.stats().quantized_blocks == 0);
     // Growth during a completed batch requires another plan. It must not be
     // reported as an impossible protected-floor budget while savings remain.
     entered = false;
@@ -2262,7 +2262,7 @@ int main(int argc, char** argv) try {
         resume = true;
         cv.notify_all();
     }
-    assert(growth.get().fits() && growing.stats().ram_bytes <= 3072 && growing.stats().blocks == 5);
+    require(growth.get().fits() && growing.stats().ram_bytes <= 3072 && growing.stats().blocks == 5);
     // An optional TQ4 conversion target must never spill SSD data when a
     // concurrent append leaves less than one complete next codec batch.
     entered = false;
@@ -2295,9 +2295,9 @@ int main(int argc, char** argv) try {
         cv.notify_all();
     }
     const auto partial = conversion.get();
-    assert(!partial.fits() && optional.stats().tokens[1] == 4 && optional.stats().tokens[2] == 2048);
-    assert(optional.stats().spilled_blocks == 0 && optional.stats().ssd_written_bytes == 0);
-    assert(optional.maintain(512 * 256 + 512).fits());
+    require(!partial.fits() && optional.stats().tokens[1] == 4 && optional.stats().tokens[2] == 2048);
+    require(optional.stats().spilled_blocks == 0 && optional.stats().ssd_written_bytes == 0);
+    require(optional.maintain(512 * 256 + 512).fits());
 #if defined(TYLOINFER_TEST_PREFIX_BORROW)
     // The borrowed range survives replacement and cache destruction. Clear
     // succeeds after every QSA owner releases the file lease.
@@ -2317,12 +2317,12 @@ int main(int argc, char** argv) try {
         hash = paged->store({}, tokens, 4, payload);
         paged->blocks.flush();
         auto range = paged->blocks.borrow(hash);
-        assert(range && range->payload_bytes == payload->size());
-        assert(range->read_range(101, 256) ==
-               std::vector<std::uint8_t>(payload->begin() + 101, payload->begin() + 357));
+        require(range && range->payload_bytes == payload->size());
+        require(range->read_range(101, 256) ==
+                std::vector<std::uint8_t>(payload->begin() + 101, payload->begin() + 357));
         try {
             range->read_range(4090, 7);
-            assert(false);
+            require(false);
         } catch (const std::out_of_range&) {
         }
         auto borrowed = std::make_shared<tq::RamKvBacking>();
@@ -2338,12 +2338,12 @@ int main(int argc, char** argv) try {
         borrowed_store.append(packed_image, {1024, 512, 256}, 1, borrowed);
         packed_image.reset();
         const auto session_bytes = session->stats().written_bytes;
-        assert(borrowed_store.maintain(0).fits() && borrowed_store.stats().prefix_reused_bytes == 256);
-        assert(borrowed_store.stats().ssd_written_bytes == 0 && session->stats().written_bytes == session_bytes);
+        require(borrowed_store.maintain(0).fits() && borrowed_store.stats().prefix_reused_bytes == 256);
+        require(borrowed_store.stats().ssd_written_bytes == 0 && session->stats().written_bytes == session_bytes);
         auto replacement = std::make_shared<std::vector<std::uint8_t>>(4096, 0x55);
         paged->replace({}, tokens, 4, replacement);
         paged->blocks.flush();
-        assert(paged->blocks.borrow(hash)->read_range(101, 1)[0] == 0x55);
+        require(paged->blocks.borrow(hash)->read_range(101, 1)[0] == 0x55);
         bool clear_blocked = false;
         try {
             paged->blocks.clear();
@@ -2352,32 +2352,32 @@ int main(int argc, char** argv) try {
                 throw;
             clear_blocked = true;
         }
-        assert(clear_blocked);
-        assert(paged->blocks.borrow(hash)->read_range(101, 1)[0] == 0x55);
+        require(clear_blocked);
+        require(paged->blocks.borrow(hash)->read_range(101, 1)[0] == 0x55);
         std::vector<std::uint8_t> original_key(128), original_value(128);
-        assert(range->read_ranges_into);
+        require(range->read_ranges_into);
         range->read_ranges_into({{229, reinterpret_cast<std::byte*>(original_value.data()), 128},
                                  {101, reinterpret_cast<std::byte*>(original_key.data()), 128}});
-        assert(original_key[0] == 37 && original_value[0] == 44);
-        assert(std::equal(original_key.begin(), original_key.end(), payload->begin() + 101) &&
-               std::equal(original_value.begin(), original_value.end(), payload->begin() + 229));
+        require(original_key[0] == 37 && original_value[0] == 44);
+        require(std::equal(original_key.begin(), original_key.end(), payload->begin() + 101) &&
+                std::equal(original_value.begin(), original_value.end(), payload->begin() + 229));
         paged.reset();
         payload.reset();
         range.reset();
         borrowed.reset();
         auto borrowed_image = borrowed_store.read(0, 0, false);
-        assert(borrowed_image->key[0] == 37 && borrowed_image->value[0] == 44);
-        assert(!borrowed_store.resident(0) && borrowed_store.stats().ssd_read_bytes == 256);
+        require(borrowed_image->key[0] == 37 && borrowed_image->value[0] == 44);
+        require(!borrowed_store.resident(0) && borrowed_store.stats().ssd_read_bytes == 256);
         auto snapshot = borrowed_store.snapshot(1);
         const auto captured_generation = borrowed_store.generation(0);
         borrowed_store.truncate(0);
         borrowed_store.restore(*snapshot, 0, true);
-        assert(borrowed_store.stats().blocks == 1 && borrowed_store.generation(0) > captured_generation);
-        assert(borrowed_store.stats().ssd_written_bytes == 0 && borrowed_store.read(0, 0, false)->key[0] == 37);
+        require(borrowed_store.stats().blocks == 1 && borrowed_store.generation(0) > captured_generation);
+        require(borrowed_store.stats().ssd_written_bytes == 0 && borrowed_store.read(0, 0, false)->key[0] == 37);
         tq::RamKvStore session_only(fixed, allocate, encode, [](const auto&) {});
         session_only.restore(*snapshot, 0, false);
-        assert(session_only.backing(0)->store == session && session_only.stats().ssd_written_bytes == 256);
-        assert(session_only.stats().prefix_reused_bytes == 0 && session_only.read(0, 0, false)->key[0] == 37);
+        require(session_only.backing(0)->store == session && session_only.stats().ssd_written_bytes == 256);
+        require(session_only.stats().prefix_reused_bytes == 0 && session_only.read(0, 0, false)->key[0] == 37);
         // Publish a prefix backing to an immutable live version. A later reset
         // and ID reuse must never attach that old backing to the new KV block.
         tq::RamKvStore live(fixed, allocate, encode, [](const auto&) {});
@@ -2385,19 +2385,19 @@ int main(int argc, char** argv) try {
         auto live_snapshot = live.snapshot(1);
         auto durable = snapshot->blocks[0].backing;
         live_snapshot->bind_prefix(0, durable);
-        assert(live.backing(0) == durable && !live_snapshot->blocks[0].image);
+        require(live.backing(0) == durable && !live_snapshot->blocks[0].image);
         const auto written = session->stats().written_bytes;
-        assert(live.maintain(0).fits() && live.stats().ssd_written_bytes == 0 &&
-               session->stats().written_bytes == written);
+        require(live.maintain(0).fits() && live.stats().ssd_written_bytes == 0 &&
+                session->stats().written_bytes == written);
         live.truncate(0);
         live.append(image(9, 256, 4), {1024, 512, 256}, 2);
         live_snapshot->bind_prefix(0, durable);
-        assert(!live.backing(0) && live.resident(0)->key[0] == 9);
+        require(!live.backing(0) && live.resident(0)->key[0] == 9);
     }
     tyloi::cache::PagedPrefixCache reopened(paged_config);
-    assert(reopened.blocks.borrow(hash));
+    require(reopened.blocks.borrow(hash));
     reopened.blocks.clear();
-    assert(!reopened.blocks.borrow(hash) && reopened.metrics().disk_blocks == 0);
+    require(!reopened.blocks.borrow(hash) && reopened.metrics().disk_blocks == 0);
 #endif
     std::cout << "QSA RAM pressure execution, real SSD/prefix reuse, hot promotion, reader leases, rollback "
                  "generations and concurrent touch PASS publications="

@@ -92,25 +92,22 @@ int main() {
                     gemma.moe_intermediate_size == 48,
                 "Gemma4 config was not normalized");
 
-        const auto glm = tyloi::models::glm_dsa::Config::from_json(R"({
+        auto glm_json = nlohmann::json::parse(R"({
             "model_type":"glm_dsa","vocab_size":128,"hidden_size":64,
             "intermediate_size":192,"num_hidden_layers":3,
             "num_attention_heads":4,"num_key_value_heads":4,
             "max_position_embeddings":4096,"head_dim":16,
             "indexer_types":["full","shared","full"],
             "mlp_layer_types":["dense","sparse","dense"]})");
+        const auto glm = tyloi::models::glm_dsa::Config::from_json(glm_json.dump());
         require(glm.indexer_types.size() == 3 && glm.indexer_types[1] == "shared" && glm.mlp_layer_types[1] == "sparse",
                 "GLM DSA config was not normalized");
 
         bool rejected = false;
         try {
-            static_cast<void>(tyloi::models::glm_dsa::Config::from_json(R"({
-                "model_type":"glm_dsa","vocab_size":128,"hidden_size":64,
-                "intermediate_size":192,"num_hidden_layers":3,
-                "num_attention_heads":4,"num_key_value_heads":4,
-                "max_position_embeddings":4096,"head_dim":16,
-                "indexer_types":["shared","full","full"],
-                "mlp_layer_types":["dense","dense","dense"]})"));
+            glm_json["indexer_types"] = {"shared", "full", "full"};
+            glm_json["mlp_layer_types"] = {"dense", "dense", "dense"};
+            static_cast<void>(tyloi::models::glm_dsa::Config::from_json(glm_json.dump()));
         } catch (const std::runtime_error&) {
             rejected = true;
         }
@@ -160,20 +157,18 @@ int main() {
         require(minicpm.version == "4.5" && !minicpm.attention_bias && !minicpm.use_sliding_window,
                 "MiniCPM-o config was not normalized");
 
-        const auto nope = tyloi::models::ModelConfig::from_json(R"({
+        auto nope_json = nlohmann::json::parse(R"({
             "model_type":"nemotron_h","vocab_size":128,"hidden_size":64,
             "num_hidden_layers":2,"num_attention_heads":4,
             "num_key_value_heads":2,"max_position_embeddings":4096,
             "head_dim":16,"positional_encoding":"none"})");
+        const auto nope = tyloi::models::ModelConfig::from_json(nope_json.dump());
         require(nope.positional_encoding == tyloi::models::PositionalEncoding::none && nope.rotary_dim == 0,
                 "NoPE model config retained a rotary dimension");
         rejected = false;
         try {
-            static_cast<void>(tyloi::models::ModelConfig::from_json(R"({
-                "model_type":"nemotron_h","vocab_size":128,"hidden_size":64,
-                "num_hidden_layers":2,"num_attention_heads":4,
-                "num_key_value_heads":2,"max_position_embeddings":4096,
-                "head_dim":16,"positional_encoding":"absolute"})"));
+            nope_json["positional_encoding"] = "absolute";
+            static_cast<void>(tyloi::models::ModelConfig::from_json(nope_json.dump()));
         } catch (const std::runtime_error&) {
             rejected = true;
         }

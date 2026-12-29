@@ -224,7 +224,6 @@
   "[C1] csrc/engine/backends/cuda/kernels/ggml/vendors/hip.h forbidden include hip/hip_fp8.h": 1,
   "[C1] csrc/engine/backends/cuda/kernels/moe/routed_snapshot.h forbidden include plugins/cuda/route_group.h": 1,
   "[C1] csrc/engine/backends/cuda/kernels/projection/tq/ops.h forbidden include plugins/cuda/trellis.h": 1,
-  "[C1] csrc/engine/backends/cuda/tests/decode_window_attention_test.cpp forbidden include tests/packed_tq_fixture.h": 1,
   "[C1] csrc/engine/backends/cuda/tests/decode_window_ple_cases.cpp forbidden include tests/packed_tq_fixture.h": 1,
   "[C1] csrc/engine/backends/cuda/tests/gguf_row_correction_test.cpp forbidden include tests/row_residual_fixture.h": 1,
   "[C1] csrc/engine/backends/cuda/tests/gguf_row_residual_test.cpp forbidden include tests/row_residual_fixture.h": 1,

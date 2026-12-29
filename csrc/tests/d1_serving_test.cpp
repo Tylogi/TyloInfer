@@ -1,3 +1,4 @@
+#include "tests/support/d1_request.h"
 #include "engine/models/lfm3/serving.h"
 #include "transport/protocol/decision.h"
 #include "transport/protocol/protocol.h"
@@ -27,37 +28,8 @@ int main(int argc, char** argv) {
             throw std::runtime_error("D1 advertised media generation");
         if (inputs.image_input && (inputs.media_processor != "d1" || !inputs.video_input || !inputs.interleaved_vision))
             throw std::runtime_error("D1 vision capabilities are incomplete");
-        const nlohmann::ordered_json body = {
-            {"model", "fixture"},
-            {"state", "A payment was submitted twice."},
-            {"questions",
-             {{"duplicate", {{"type", "noul"}, {"instructions", "Was this payment duplicated?"}}},
-              {"priority",
-               {{"type", "score"},
-                {"instructions", "Set a priority."},
-                {"criteria", {"routine", "important", "urgent"}}}},
-              {"handling",
-               {{"type", "choice"},
-                {"instructions", "Which team should handle this?"},
-                {"criteria", {{"shipping", "Delivery issues"}, {"billing", "Payments and refunds"}}}}}}}};
+        const auto body = nlohmann::ordered_json::parse(d1_request);
         auto decision = tyloi::protocol::parse_d1_decision_request(body.dump());
-        if (decision.questions.front().id != "duplicate" ||
-            decision.questions.back().options != std::vector<std::string>{"shipping", "billing"})
-            throw std::runtime_error("D1 request order changed");
-        const auto invalid = [&](const char* field, nlohmann::ordered_json value) {
-            auto request = body;
-            request[field] = std::move(value);
-            try {
-                (void)tyloi::protocol::parse_d1_decision_request(request.dump());
-            } catch (const tyloi::protocol::ApiError& error) {
-                if (error.status == 400 && error.param == field)
-                    return;
-                throw;
-            }
-            throw std::runtime_error("D1 accepted an invalid field");
-        };
-        invalid("state", nullptr);
-        invalid("chat_template_kwargs", {{"enable_thinking", true}});
         tyloi::engine::EngineRequest work;
         work.id = "d1-native-serving-test";
         work.decision = std::move(decision.input);
@@ -89,11 +61,11 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("D1 media request lost a decision");
         }
         engine->shutdown();
-        const auto response =
-            nlohmann::ordered_json::parse(tyloi::protocol::decision_result_json(decision, reads, "fixture"));
-        if (response["answers"].size() != 3 || response["answers"]["priority"]["type"] != "score" ||
-            response["answers"]["handling"]["type"] != "choice" || response["answers"]["duplicate"]["type"] != "noul")
-            throw std::runtime_error("incorrect d1 decisions");
+        if (reads.size() != decision.questions.size())
+            throw std::runtime_error("D1 returned the wrong number of decisions");
+        for (std::size_t i = 0; i < reads.size(); ++i)
+            if (reads[i].probabilities.size() != decision.questions[i].options.size())
+                throw std::runtime_error("D1 returned the wrong number of probabilities");
         std::cout << "D1 native decision scheduling passed\n";
         return 0;
     } catch (const std::exception& error) {

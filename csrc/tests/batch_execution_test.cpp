@@ -1,12 +1,14 @@
+#include "tests/support/check.h"
 #include "engine/generation/batch/batch.h"
 #include "engine/models/batch.h"
 #include "engine/generation/mtp/policy.h"
 #include "engine/backends/cuda/executor/graph/shared.h"
 
 #include <algorithm>
-#include <cassert>
 #include <initializer_list>
 #include <utility>
+
+using test_check::require;
 
 namespace {
 void check_shared_graph_lifetime() {
@@ -30,24 +32,24 @@ void check_shared_graph_lifetime() {
         surviving.bind(binding);
         departing.bind(binding);
         next = surviving.make_serial_variant(retired);
-        assert(next->resource->window.packet == packet);
-        assert(binding->resource && retired == 0);
+        require(next->resource->window.packet == packet);
+        require(binding->resource && retired == 0);
     }
-    assert(!binding->resource && retired == 1);
-    assert(next->resource->window.packet == packet);
+    require(!binding->resource && retired == 1);
+    require(next->resource->window.packet == packet);
     surviving.bind(next);
     auto replacement = surviving.make_serial_variant(retired);
-    assert(replacement->resource->window.packet == packet);
+    require(replacement->resource->window.packet == packet);
     surviving.bind(replacement);
     surviving.clear();
-    assert(!next->resource && !replacement->resource && retired == 3);
+    require(!next->resource && !replacement->resource && retired == 3);
     surviving.clear();
-    assert(retired == 3);
+    require(retired == 3);
     auto independent = surviving.make_serial_variant(retired);
-    assert(independent->resource->window.packet != packet);
+    require(independent->resource->window.packet != packet);
     surviving.bind(independent);
     surviving.clear();
-    assert(!independent->resource && retired == 4);
+    require(!independent->resource && retired == 4);
 }
 
 using namespace tyloi::engine;
@@ -91,7 +93,7 @@ struct NumericalOps {
             log.retired.push_back(row->id);
     }
     Sample prefill(const Row& row, PrefillChunk& chunk) {
-        assert(chunk.offset == row->prefill_offset);
+        require(chunk.offset == row->prefill_offset);
         if (row->prefill_cancelled())
             throw std::runtime_error("prefill cancelled");
         if (log.admission_limit && chunk.count > log.admission_limit) {
@@ -144,9 +146,9 @@ struct NumericalOps {
         return {.token = next};
     }
     void accept(const Row& row, const Sample&, std::span<const std::int64_t> tokens) {
-        assert(!tokens.empty());
-        assert(row->history.back() == tokens.back());
-        assert(tokens.size() <= std::size_t(row->generation_limit - row->produced));
+        require(!tokens.empty());
+        require(row->history.back() == tokens.back());
+        require(tokens.size() <= std::size_t(row->generation_limit - row->produced));
     }
     void report(const Row&, InferenceOutput&) {}
     std::int64_t cache_length(const Row& row) { return row->prompt.size() + row->produced; }
@@ -183,7 +185,7 @@ class Lane {
         } catch (const mtp::InvalidLogits&) {
             failed = done = true;
         } catch (const InferenceInputError& error) {
-            assert(error.code == InferenceInputErrorCode::ContextLength);
+            require(error.code == InferenceInputErrorCode::ContextLength);
             failed = done = true;
         }
     }
@@ -214,9 +216,9 @@ void check_staggered_prefill() {
     tick(batch, {&a, &b, &c});
     for (int step = 0; step < 32 && !batch.empty(); ++step)
         tick(batch, {&a, &b, &c});
-    assert(a.done && b.done && c.done && batch.empty());
-    assert((log.prefill_widths == std::vector<std::size_t>{1, 3}));
-    assert(a.tokens == b.tokens && b.tokens == c.tokens && a.tokens.size() == 5);
+    require(a.done && b.done && c.done && batch.empty());
+    require((log.prefill_widths == std::vector<std::size_t>{1, 3}));
+    require(a.tokens == b.tokens && b.tokens == c.tokens && a.tokens.size() == 5);
 }
 
 void check_restored_leader() {
@@ -226,9 +228,9 @@ void check_restored_leader() {
     tick(batch, {&a});
     for (int step = 0; step < 32 && !batch.empty(); ++step)
         tick(batch, {&a, &b, &c});
-    assert(a.done && b.done && c.done && batch.empty());
-    assert((log.prefill_widths == std::vector<std::size_t>{3}));
-    assert(a.tokens == b.tokens && b.tokens == c.tokens && a.tokens.size() == 5);
+    require(a.done && b.done && c.done && batch.empty());
+    require((log.prefill_widths == std::vector<std::size_t>{3}));
+    require(a.tokens == b.tokens && b.tokens == c.tokens && a.tokens.size() == 5);
 }
 
 void check_shortened_admission() {
@@ -237,9 +239,9 @@ void check_shortened_admission() {
     Lane lane(batch, "resized", 8, 3);
     for (int step = 0; step < 30 && !lane.done; ++step)
         tick(batch, {&lane});
-    assert(lane.done && !lane.failed && batch.empty());
-    assert((log.prefill == decltype(log.prefill){{"resized", 0}, {"resized", 3}, {"resized", 6}}));
-    assert((lane.tokens == std::vector<std::int64_t>{10, 11, 12}));
+    require(lane.done && !lane.failed && batch.empty());
+    require((log.prefill == decltype(log.prefill){{"resized", 0}, {"resized", 3}, {"resized", 6}}));
+    require((lane.tokens == std::vector<std::int64_t>{10, 11, 12}));
 }
 
 void check_staggered_decode() {
@@ -248,17 +250,17 @@ void check_staggered_decode() {
     Lane a(batch, "ordinary", 2, 8), b(batch, "speculative", 6, 5);
     for (int step = 0; step < 20 && a.tokens.empty(); ++step)
         tick(batch, {&a});
-    assert((a.tokens == std::vector<std::int64_t>{10} && b.tokens.empty()));
+    require((a.tokens == std::vector<std::int64_t>{10} && b.tokens.empty()));
     const auto began = a.tokens.size();
     for (int step = 0; step < 20 && b.tokens.empty(); ++step)
         tick(batch, {&b});
-    assert((b.tokens == std::vector<std::int64_t>{10} && a.tokens.size() == began));
+    require((b.tokens == std::vector<std::int64_t>{10} && a.tokens.size() == began));
     for (int step = 0; step < 40 && !batch.empty(); ++step)
         tick(batch, {&a, &b});
-    assert(batch.empty() && log.retired.size() == 2);
-    assert((a.tokens == std::vector<std::int64_t>{10, 11, 12, 13, 14, 15, 16, 17}));
-    assert((b.tokens == std::vector<std::int64_t>{10, 11, 12, 13, 14}));
-    assert(std::ranges::count(log.decode, std::vector<std::string>{"ordinary", "speculative"}) == 2);
+    require(batch.empty() && log.retired.size() == 2);
+    require((a.tokens == std::vector<std::int64_t>{10, 11, 12, 13, 14, 15, 16, 17}));
+    require((b.tokens == std::vector<std::int64_t>{10, 11, 12, 13, 14}));
+    require(std::ranges::count(log.decode, std::vector<std::string>{"ordinary", "speculative"}) == 2);
 }
 
 void check_packed_failure(BatchLog::Failure failure) {
@@ -269,16 +271,16 @@ void check_packed_failure(BatchLog::Failure failure) {
     for (int step = 0; step < 40 && (!a.done || !b.done); ++step)
         tick(batch, {&a, &b});
     const bool whole_group = failure == BatchLog::Failure::prefill_group;
-    assert(batch.empty() && a.failed == whole_group && b.failed);
-    assert(b.tokens.empty() && a.tokens.size() == (whole_group ? 0 : 5));
-    assert((log.discarded ==
-            (whole_group ? std::vector<std::string>{"restored", "pressure"} : std::vector<std::string>{"pressure"})));
-    assert((log.prefill.front() == std::pair<std::string, std::int64_t>{"restored", 2}));
+    require(batch.empty() && a.failed == whole_group && b.failed);
+    require(b.tokens.empty() && a.tokens.size() == (whole_group ? 0 : 5));
+    require((log.discarded ==
+             (whole_group ? std::vector<std::string>{"restored", "pressure"} : std::vector<std::string>{"pressure"})));
+    require((log.prefill.front() == std::pair<std::string, std::int64_t>{"restored", 2}));
     if (whole_group)
-        assert(log.published.empty());
+        require(log.published.empty());
     else
-        assert((log.published == std::vector<std::pair<std::string, bool>>{
-                                     {"restored", true}, {"pressure", false}, {"restored", true}}));
+        require((log.published == std::vector<std::pair<std::string, bool>>{
+                                      {"restored", true}, {"pressure", false}, {"restored", true}}));
 }
 
 void check_isolated_decode_failure(BatchLog::Failure failure) {
@@ -287,15 +289,15 @@ void check_isolated_decode_failure(BatchLog::Failure failure) {
     Lane a(batch, "survivor"), b(batch, "pressure");
     for (int step = 0; step < 40 && (!a.done || !b.done); ++step)
         tick(batch, {&a, &b});
-    assert(batch.empty() && !a.failed && b.failed);
-    assert((a.tokens == std::vector<std::int64_t>{10, 11, 12, 13, 14}));
-    assert((b.tokens == std::vector<std::int64_t>{10}));
-    assert((log.retired == std::vector<std::string>{"pressure", "survivor"}));
+    require(batch.empty() && !a.failed && b.failed);
+    require((a.tokens == std::vector<std::int64_t>{10, 11, 12, 13, 14}));
+    require((b.tokens == std::vector<std::int64_t>{10}));
+    require((log.retired == std::vector<std::string>{"pressure", "survivor"}));
     log.failure = BatchLog::Failure::none;
     Lane next(batch, "next");
     for (int step = 0; step < 40 && !next.done; ++step)
         tick(batch, {&next});
-    assert(batch.empty() && !next.failed && next.tokens.size() == 5);
+    require(batch.empty() && !next.failed && next.tokens.size() == 5);
 }
 
 void check_decode_failure_boundary(bool cleanup_failure, bool recovery_failure = false) {
@@ -311,14 +313,14 @@ void check_decode_failure_boundary(bool cleanup_failure, bool recovery_failure =
         } catch (const std::exception& error) {
             caught = true;
             if (!cleanup_failure) {
-                assert(dynamic_cast<const tyloi::ResourceExhausted*>(&error));
-                assert(std::string(error.what()) == "injected execution failure");
+                require(dynamic_cast<const tyloi::ResourceExhausted*>(&error));
+                require(std::string(error.what()) == "injected execution failure");
             } else {
-                assert(std::string(error.what())
-                           .find(recovery_failure ? "injected recovery failure" : "injected retire failure") !=
-                       std::string::npos);
-                assert(std::string(error.what()).find("initial failure: ") != std::string::npos);
-                assert(std::string(error.what()).find("injected raw capacity") != std::string::npos);
+                require(std::string(error.what())
+                            .find(recovery_failure ? "injected recovery failure" : "injected retire failure") !=
+                        std::string::npos);
+                require(std::string(error.what()).find("initial failure: ") != std::string::npos);
+                require(std::string(error.what()).find("injected raw capacity") != std::string::npos);
                 bool original = false;
                 try {
                     std::rethrow_if_nested(error);
@@ -326,14 +328,14 @@ void check_decode_failure_boundary(bool cleanup_failure, bool recovery_failure =
                     original = source.code == InferenceInputErrorCode::ContextLength &&
                                std::string(source.what()).find("injected raw capacity") != std::string::npos;
                 }
-                assert(original);
+                require(original);
             }
         }
     }
-    assert(caught);
+    require(caught);
     a.generation = {};
     b.generation = {};
-    assert(batch.empty());
+    require(batch.empty());
 }
 
 void check_cancel_during_prefill() {
@@ -343,11 +345,11 @@ void check_cancel_during_prefill() {
     a.output.poll_cancellation = [&] { a.output.result.cancelled = true; };
     for (int step = 0; step < 20 && !a.done; ++step)
         tick(batch, {&a});
-    assert(a.done && !a.failed && a.tokens.empty() && batch.empty());
-    assert((log.discarded == std::vector<std::string>{"cancelled"}));
+    require(a.done && !a.failed && a.tokens.empty() && batch.empty());
+    require((log.discarded == std::vector<std::string>{"cancelled"}));
     for (int step = 0; step < 20 && !b.done; ++step)
         tick(batch, {&b});
-    assert(b.done && !b.failed && !b.tokens.empty() && batch.empty());
+    require(b.done && !b.failed && !b.tokens.empty() && batch.empty());
 }
 
 void check_cancel_paused_lane() {
@@ -357,49 +359,49 @@ void check_cancel_paused_lane() {
     for (int step = 0; step < 20 && (a.tokens.empty() || b.tokens.empty()); ++step)
         tick(batch, {&a, &b});
     const auto emitted = a.tokens;
-    assert(!emitted.empty() && !b.tokens.empty());
+    require(!emitted.empty() && !b.tokens.empty());
     a.output.result.cancelled = true;
     a.advance();
     for (int step = 0; step < 20 && !b.done; ++step)
         tick(batch, {&b});
-    assert(batch.empty() && a.done && b.done && !b.failed);
-    assert(a.tokens == emitted && b.tokens.size() == 5);
-    assert((log.retired == std::vector<std::string>{"cancelled", "survivor"}));
+    require(batch.empty() && a.done && b.done && !b.failed);
+    require(a.tokens == emitted && b.tokens.size() == 5);
+    require((log.retired == std::vector<std::string>{"cancelled", "survivor"}));
 }
 
 void check_graph_capture_runway() {
     using tyloi::models::BatchRow;
     BatchRow rows[]{{.remaining = 5, .eligible = true}, {.remaining = 1, .eligible = false}};
-    assert(!tyloi::models::batch_graph_has_runway(rows, 16));
+    require(!tyloi::models::batch_graph_has_runway(rows, 16));
     rows[0].short_continuation = true;
-    assert(tyloi::models::batch_graph_has_runway(rows, 16));
+    require(tyloi::models::batch_graph_has_runway(rows, 16));
     rows[0].remaining = 1;
-    assert(!tyloi::models::batch_graph_has_runway(rows, 16));
+    require(!tyloi::models::batch_graph_has_runway(rows, 16));
     rows[0].remaining = 2;
     rows[1].eligible = true;
-    assert(!tyloi::models::batch_graph_has_runway(rows, 16));
+    require(!tyloi::models::batch_graph_has_runway(rows, 16));
 }
 
 void check_compatible_verification_groups() {
     using tyloi::models::verification_group_size;
     using tyloi::models::VerificationRow;
     std::vector<VerificationRow> rows{{{30, 31, 32}, 7}, {{10}, 1}, {{40, 41, 42}, 3}, {{20}, 4}};
-    assert(verification_group_size(rows) == 1);
+    require(verification_group_size(rows) == 1);
     std::stable_sort(rows.begin(), rows.end(),
                      [](const auto& left, const auto& right) { return left.tokens.size() < right.tokens.size(); });
     const std::span<const VerificationRow> packed(rows);
-    assert(verification_group_size(packed) == 2);
-    assert(verification_group_size(packed.subspan(2)) == 2);
-    assert(verification_group_size(packed.last(0)) == 0);
-    assert(rows[0].tokens.front() == 10 && rows[1].tokens.front() == 20);
-    assert(rows[2].tokens.front() == 30 && rows[3].tokens.front() == 40);
+    require(verification_group_size(packed) == 2);
+    require(verification_group_size(packed.subspan(2)) == 2);
+    require(verification_group_size(packed.last(0)) == 0);
+    require(rows[0].tokens.front() == 10 && rows[1].tokens.front() == 20);
+    require(rows[2].tokens.front() == 30 && rows[3].tokens.front() == 40);
 
     rows.erase(rows.begin());
-    assert(verification_group_size(rows) == 1);
-    assert(verification_group_size(std::span<const VerificationRow>(rows).subspan(1)) == 2);
-    assert(rows[1].remaining == 7 && rows[2].remaining == 3);
+    require(verification_group_size(rows) == 1);
+    require(verification_group_size(std::span<const VerificationRow>(rows).subspan(1)) == 2);
+    require(rows[1].remaining == 7 && rows[2].remaining == 3);
     rows[2].tokens.resize(2);
-    assert(verification_group_size(std::span<const VerificationRow>(rows).subspan(1)) == 1);
+    require(verification_group_size(std::span<const VerificationRow>(rows).subspan(1)) == 1);
 }
 } // namespace
 

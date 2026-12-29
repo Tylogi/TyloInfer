@@ -130,6 +130,23 @@ bool complete_quad_rows(const tyloi::GgmlQuantizedTensor& weight) {
            weight.quad_row_begin + weight.out <= weight.quad_storage_rows / 4 * 4;
 }
 
+tyloi::DenseTensor fixture_image(ggml_type format, int rows, int columns, bool large_q4_scale) {
+    using namespace tyloi;
+    const auto stride = gguf::row_bytes(format, columns);
+    auto image = cuda::empty({static_cast<int64_t>(rows * stride)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+    auto* bytes = image.data_ptr<std::uint8_t>();
+    const bool compact = format >= GGML_TYPE_PTQ1_0;
+    for (std::size_t i = 0; i < image.nbytes(); ++i)
+        bytes[i] = compact ? std::uint8_t(i * 29 + i / 7 + 17) : std::uint8_t((i * 29 + i / 11 + 7) & 63);
+    if (compact || large_q4_scale) {
+        const std::uint16_t scale = large_q4_scale ? 0x7bff : 0x3000;
+        const auto scale_offset = format == GGML_TYPE_PTQ1_0 ? 26 : 0;
+        for (std::size_t i = 0; i < image.nbytes(); i += ggml_type_size(format))
+            std::memcpy(bytes + i + scale_offset, &scale, sizeof(scale));
+    }
+    return image;
+}
+
 tyloi::GgmlQuantizedTensor packed_weight(ggml_type type, int rows, int columns, const tyloi::DenseTensor& bytes,
                                          bool quad) {
     tyloi::GgmlQuantizedTensor weight;

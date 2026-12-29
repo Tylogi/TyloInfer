@@ -163,9 +163,11 @@ void check_tail_rope() {
     TestExecution execution;
     const auto options = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
     int cases = 0;
+    // 1024 * 64 * (512 / 2) pairs still exceed the 65535-block grid by one block.
+    constexpr int large = 1024;
     for (auto dtype : {tyloi::kFloat16, tyloi::kFloat32})
-        for (int tokens : {1, 6, 129, 4080}) {
-            const int heads = tokens == 4080 ? 64 : 3, width = tokens == 4080 ? 512 : 96;
+        for (int tokens : {1, 6, 129, large}) {
+            const int heads = tokens == large ? 64 : 3, width = tokens == large ? 512 : 96;
             auto x = tb::full({1, tokens, heads, width}, .25, options.dtype(dtype)).transpose(1, 2);
             auto positions = tb::arange(tokens, options.dtype(tyloi::kInt64));
             auto angles = tb::arange(tokens * 32, options).reshape({tokens, 32}) * .013;
@@ -174,8 +176,7 @@ void check_tail_rope() {
             auto rotated = glm_interleaved_rope_cuda(tail, positions, cosine, sine, 64);
             auto expected = tb::cat({head, rotated}, -1).contiguous();
             auto actual = dsv4_tail_rope_cuda(x, positions, cosine, sine, 64);
-            require((actual.to(tyloi::kFloat32) - expected.to(tyloi::kFloat32)).abs().max().item<float>() == 0,
-                    "fused strided tail RoPE differs from materialized rotation");
+            require(actual.equal(expected), "fused strided tail RoPE differs from materialized rotation");
             ++cases;
         }
     std::cout << "tail_rope_cases=" << cases << " FP16/FP32 strided/large-grid exact PASS\n";

@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "engine/scheduler/scheduler.h"
 #include "engine/scheduler/admission.h"
 #include "engine/generation/step.h"
@@ -18,7 +19,6 @@
 #include <limits>
 #include <array>
 #include <atomic>
-#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -29,6 +29,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+using test_check::require;
 using namespace tyloi::engine;
 using namespace std::chrono_literals;
 using json = nlohmann::ordered_json;
@@ -103,7 +105,7 @@ template <typename Function> void expect_api_error(Function&& function) {
     } catch (const tyloi::protocol::ApiError&) {
         rejected = true;
     }
-    assert(rejected);
+    require(rejected);
 }
 
 struct FakeEngine final : ScheduledEngine {
@@ -137,11 +139,11 @@ struct FakeEngine final : ScheduledEngine {
     void check_thread() {
         if (owner == std::thread::id{})
             owner = std::this_thread::get_id();
-        assert(owner == std::this_thread::get_id());
+        require(owner == std::this_thread::get_id());
     }
     void prepare_request(Request& request, bool batched) override {
         check_thread();
-        assert(active.size() < 2);
+        require(active.size() < 2);
         tyloi::engine::prepare_request(request, nullptr, describe(), batched, true);
         active.emplace(request.submitted.id, Work{request.submitted});
     }
@@ -209,7 +211,7 @@ struct FakeEngine final : ScheduledEngine {
     }
     void unload_model() override {
         check_thread();
-        assert(active.empty());
+        require(active.empty());
         loaded = false;
     }
     ControlResult control_command(ControlRequest) override {
@@ -225,7 +227,7 @@ class TestScheduler final : public Scheduler {
     explicit TestScheduler(FakeEngine& engine, Limits limits = {})
         : Scheduler(engine, limits), reloader_([this, &engine] {
               while (auto job = next_reload()) {
-                  assert(engine.active.empty());
+                  require(engine.active.empty());
                   if (job->context == 13) {
                       job->reply.set_exception(std::make_exception_ptr(std::runtime_error("load failed")));
                   } else {
@@ -258,20 +260,20 @@ int drain(const std::shared_ptr<Output>& handle, bool cancelled = false, bool fa
     while (!handle->done())
         for (const auto& event : handle->wait()) {
             if (const auto* delta = std::get_if<OutputDelta>(&event.data))
-                assert(delta->token_ids == std::vector<int64_t>({1, 2, 3}));
+                require(delta->token_ids == std::vector<int64_t>({1, 2, 3}));
             if (terminal(event.data)) {
                 ++terminals;
-                assert(std::holds_alternative<Cancelled>(event.data) == cancelled);
-                assert(std::holds_alternative<Failed>(event.data) == failed);
+                require(std::holds_alternative<Cancelled>(event.data) == cancelled);
+                require(std::holds_alternative<Failed>(event.data) == failed);
                 if (const auto* completed = std::get_if<Completed>(&event.data)) {
-                    assert(completed->metrics.mtp.available);
-                    assert(completed->metrics.mtp.cycles == std::stoul(event.id));
-                    assert(completed->metrics.cached_tokens == 16 + std::stoul(event.id));
+                    require(completed->metrics.mtp.available);
+                    require(completed->metrics.mtp.cycles == std::stoul(event.id));
+                    require(completed->metrics.cached_tokens == 16 + std::stoul(event.id));
                 }
             }
         }
-    assert(terminals == 1);
-    assert(handle->wait().empty());
+    require(terminals == 1);
+    require(handle->wait().empty());
     return terminals;
 }
 void test_decode_timing() {
@@ -284,25 +286,25 @@ void test_decode_timing() {
     InferenceResult result;
     result.completion_tokens = 6;
     const auto values = tyloi::protocol::request_metric_values(result, metrics);
-    assert(std::abs(values.ttft_ms - 10.0) < 1e-12);
-    assert(std::abs(values.decode_ms - 50.0) < 1e-12);
-    assert(std::abs(values.decode_tps - 100.0) < 1e-12);
-    assert(values.generation_ms >= 80.0);
-    assert(values.generation_ms - values.ttft_ms - values.decode_ms >= 20.0);
+    require(std::abs(values.ttft_ms - 10.0) < 1e-12);
+    require(std::abs(values.decode_ms - 50.0) < 1e-12);
+    require(std::abs(values.decode_tps - 100.0) < 1e-12);
+    require(values.generation_ms >= 80.0);
+    require(values.generation_ms - values.ttft_ms - values.decode_ms >= 20.0);
     result.cancelled = true;
-    assert(tyloi::protocol::request_metric_values(result, metrics).decode_ms == values.decode_ms);
+    require(tyloi::protocol::request_metric_values(result, metrics).decode_ms == values.decode_ms);
     InferenceMetrics single;
     single.mark_token();
     result.completion_tokens = 1;
     const auto one = tyloi::protocol::request_metric_values(result, single);
-    assert(one.decode_ms == 0.0 && one.decode_tps == 0.0);
+    require(one.decode_ms == 0.0 && one.decode_tps == 0.0);
     result.completion_tokens = 0;
     const auto empty = tyloi::protocol::request_metric_values(result, InferenceMetrics{});
-    assert(empty.decode_ms == 0.0 && empty.decode_tps == 0.0);
+    require(empty.decode_ms == 0.0 && empty.decode_tps == 0.0);
 }
 void test_token_count_contract() {
     using namespace tyloi::protocol;
-    assert(parse_token_count_request(json{{"prompt", "raw <s> text"}}.dump()).prompt == "raw <s> text");
+    require(parse_token_count_request(json{{"prompt", "raw <s> text"}}.dump()).prompt == "raw <s> text");
     for (const auto& invalid : std::vector<json>{json::array(),
                                                  json::object(),
                                                  {{"prompt", ""}},
@@ -315,11 +317,11 @@ void test_token_count_contract() {
         } catch (const ApiError&) {
             rejected = true;
         }
-        assert(rejected);
+        require(rejected);
     }
     const auto counted = parse_json(token_count_json(TokenCount{2100, 2048}));
-    assert(counted["prompt_tokens"] == 2100 && counted["context_size"] == 2048);
-    assert(counted["tokenization"] == "raw-no-special-tokens");
+    require(counted["prompt_tokens"] == 2100 && counted["context_size"] == 2048);
+    require(counted["tokenization"] == "raw-no-special-tokens");
 }
 
 void test_chat_input_contract() {
@@ -333,16 +335,16 @@ void test_chat_input_contract() {
         "tool_choice":"required","reasoning_format":"deepseek-legacy","add_generation_prompt":false
     })");
     const auto request = tyloi::protocol::parse_input(body.dump(), true, {});
-    assert(request.chat_input);
+    require(request.chat_input);
     const auto& inputs = request.chat_input->template_inputs;
-    assert(inputs.reasoning_format == ReasoningFormat::DeepSeekLegacy && inputs.tool_choice == ToolChoice::Required);
-    assert(inputs.tools.at(0).parameters == R"({"type":"object"})");
+    require(inputs.reasoning_format == ReasoningFormat::DeepSeekLegacy && inputs.tool_choice == ToolChoice::Required);
+    require(inputs.tools.at(0).parameters == R"({"type":"object"})");
     const auto& parts = inputs.messages.at(0).content_parts;
-    assert(parts.at(0).text == "weather" && parts.at(1).type == "media_marker" && parts.at(1).text == "<image>");
+    require(parts.at(0).text == "weather" && parts.at(1).type == "media_marker" && parts.at(1).text == "<image>");
     const auto& reply = inputs.messages.at(1);
-    assert(reply.reasoning_content == "check" && reply.extra_fields.at("task") == R"({"id":2})");
+    require(reply.reasoning_content == "check" && reply.extra_fields.at("task") == R"({"id":2})");
     const auto& call = reply.tool_calls.at(0);
-    assert(call.id == "c" && call.name == "weather" && call.arguments == R"({"city":"LA"})");
+    require(call.id == "c" && call.name == "weather" && call.arguments == R"({"city":"LA"})");
     for (const auto& [value, expected] :
          std::vector<std::pair<json, Continuation>>{{true, Continuation::Auto},
                                                     {"reasoning_content", Continuation::Reasoning},
@@ -350,7 +352,7 @@ void test_chat_input_contract() {
                                                     {false, Continuation::None}}) {
         body["continue_final_message"] = value;
         const auto parsed = tyloi::protocol::parse_input(body.dump(), true, {});
-        assert(parsed.chat_input && parsed.chat_input->template_inputs.continue_final_message == expected);
+        require(parsed.chat_input && parsed.chat_input->template_inputs.continue_final_message == expected);
     }
 }
 
@@ -366,50 +368,50 @@ void test_benchmark_input_contract() {
                  {"tool_choice", "none"}};
     for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
         auto prompt = generated_body(chat, architecture).at("mfq_preformatted_prompt").get<std::string>();
-        assert(prompt.find("weather") == std::string::npos);
-        assert(prompt.find("test input") != std::string::npos);
+        require(prompt.find("weather") == std::string::npos);
+        require(prompt.find("test input") != std::string::npos);
     }
     auto tool_request = chat;
     tool_request["tool_choice"] = "auto";
-    assert(!parse_input(generated_text(tool_request), true, {}).chat_input->parallel_tool_calls.has_value());
+    require(!parse_input(generated_text(tool_request), true, {}).chat_input->parallel_tool_calls.has_value());
     tool_request["parallel_tool_calls"] = nullptr;
-    assert(generated_body(tool_request, "deepseek_v4")
-               .at("mfq_preformatted_prompt")
-               .get<std::string>()
-               .find("at most one tool") == std::string::npos);
+    require(generated_body(tool_request, "deepseek_v4")
+                .at("mfq_preformatted_prompt")
+                .get<std::string>()
+                .find("at most one tool") == std::string::npos);
     for (bool parallel : {false, true}) {
         tool_request["parallel_tool_calls"] = parallel;
         auto parsed = parse_input(generated_text(tool_request), true, {});
-        assert(parsed.chat_input && parsed.chat_input->parallel_tool_calls == parallel);
+        require(parsed.chat_input && parsed.chat_input->parallel_tool_calls == parallel);
         for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
             auto rendered = generated_body(tool_request, architecture).at("mfq_preformatted_prompt").get<std::string>();
-            assert((rendered.find("at most one tool") != std::string::npos) == !parallel);
+            require((rendered.find("at most one tool") != std::string::npos) == !parallel);
         }
     }
     chat["input"]["messages"].push_back(
         {{"role", "assistant"}, {"reasoning_content", "private"}, {"content", "answer"}});
     chat["input"]["messages"].push_back({{"role", "user"}, {"content", "followup"}});
     auto prompt = generated_body(chat, "deepseek_v4").at("mfq_preformatted_prompt").get<std::string>();
-    assert(prompt.find("private") == std::string::npos && prompt.find("answer") != std::string::npos);
-    assert(generated_body(params, "deepseek_v4").at("mfq_preformatted_prompt") == "test input");
+    require(prompt.find("private") == std::string::npos && prompt.find("answer") != std::string::npos);
+    require(generated_body(params, "deepseek_v4").at("mfq_preformatted_prompt") == "test input");
     auto body = generated_body(params);
     const auto input = parse_input(body.dump(), true, {});
-    assert(!input.prefix_cache_enabled && input.benchmark_prompt_tokens == 32);
+    require(!input.prefix_cache_enabled && input.benchmark_prompt_tokens == 32);
     body.erase("mfq_benchmark_prompt_tokens");
     body.erase("mfq_prefix_cache_enabled");
     const auto normal = parse_input(body.dump(), true, {});
-    assert(normal.prefix_cache_enabled && !normal.benchmark_prompt_tokens);
+    require(normal.prefix_cache_enabled && !normal.benchmark_prompt_tokens);
     const auto defaults = default_sampling_params({});
-    assert(defaults.max_tokens == 65536);
+    require(defaults.max_tokens == 65536);
     const auto automatic = parse_input(body.dump(), true, defaults);
-    assert(automatic.default_output_limit && automatic.sampling.max_tokens == 65536);
+    require(automatic.default_output_limit && automatic.sampling.max_tokens == 65536);
     (void)parse_seed(json{{"seed", nullptr}}.dump());
     auto seeded = params;
     for (const auto& seed : std::vector<json>{0, 42, std::numeric_limits<std::uint64_t>::max()}) {
-        assert(parse_seed(json{{"seed", seed}}.dump()) == seed.get<std::uint64_t>());
+        require(parse_seed(json{{"seed", seed}}.dump()) == seed.get<std::uint64_t>());
         seeded["sampling"]["seed"] = seed;
         const auto input = parse_input(generated_text(seeded), true, defaults);
-        assert(input.sampling.seed == seed.get<std::uint64_t>());
+        require(input.sampling.seed == seed.get<std::uint64_t>());
     }
     for (const auto& invalid : std::vector<json>{-1, -42, 0.5, true, "1"}) {
         expect_api_error([&] { (void)parse_seed(json{{"seed", invalid}}.dump()); });
@@ -418,12 +420,12 @@ void test_benchmark_input_contract() {
     }
     auto limited = body;
     limited["max_tokens"] = 8192;
-    assert(!parse_input(limited.dump(), true, defaults).default_output_limit);
+    require(!parse_input(limited.dump(), true, defaults).default_output_limit);
     limited["max_completion_tokens"] = 131072;
     const auto explicit_limit = parse_input(limited.dump(), true, defaults);
-    assert(!explicit_limit.default_output_limit && explicit_limit.sampling.max_tokens == 131072);
+    require(!explicit_limit.default_output_limit && explicit_limit.sampling.max_tokens == 131072);
     limited["max_completion_tokens"] = nullptr;
-    assert(parse_input(limited.dump(), true, defaults).default_output_limit);
+    require(parse_input(limited.dump(), true, defaults).default_output_limit);
     for (const auto& invalid : std::vector<json>{
              {{"mfq_benchmark_prompt_tokens", 0},
               {"mfq_prefix_cache_enabled", false},
@@ -438,7 +440,7 @@ void test_benchmark_input_contract() {
         } catch (const ApiError&) {
             rejected = true;
         }
-        assert(rejected);
+        require(rejected);
     }
 }
 
@@ -447,18 +449,18 @@ void test_cached_video_media_contract() {
     const std::string first_hash(64, 'a');
     const std::string second_hash(64, 'b');
     const auto uncached = parse_mfq_vision(grid_media(std::nullopt).dump());
-    assert(uncached.pixel_shape == std::vector<std::int64_t>({5, 4}));
-    assert(uncached.cached_video_hashes.empty());
+    require(uncached.pixel_shape == std::vector<std::int64_t>({5, 4}));
+    require(uncached.cached_video_hashes.empty());
     auto cached = grid_media(std::vector<std::string>{first_hash, ""});
     const auto parsed = parse_mfq_vision(cached.dump());
-    assert(parsed.pixel_shape == std::vector<std::int64_t>({3, 4}));
-    assert(parsed.pixel_values.size() == 12);
-    assert(parsed.cached_video_hashes == std::vector<std::string>({first_hash, ""}));
+    require(parsed.pixel_shape == std::vector<std::int64_t>({3, 4}));
+    require(parsed.pixel_values.size() == 12);
+    require(parsed.cached_video_hashes == std::vector<std::string>({first_hash, ""}));
 
     const auto all_cached =
         parse_mfq_vision(grid_media(std::vector<std::string>{first_hash, second_hash}, false).dump());
-    assert(all_cached.pixel_shape == std::vector<std::int64_t>({0, 4}));
-    assert(all_cached.pixel_values.empty());
+    require(all_cached.pixel_shape == std::vector<std::int64_t>({0, 4}));
+    require(all_cached.pixel_values.empty());
 
     auto wrong_count = grid_media(std::vector<std::string>{first_hash});
     expect_api_error([&] { (void)parse_mfq_vision(wrong_count.dump()); });
@@ -474,7 +476,7 @@ void test_cached_video_media_contract() {
     MfqModelCapabilities model;
     model.image_input = model.video_input = model.interleaved_vision = true;
     const auto accepted = parse_media(cached.dump(), true, model);
-    assert(accepted.cached_video_hashes == parsed.cached_video_hashes);
+    require(accepted.cached_video_hashes == parsed.cached_video_hashes);
     model.interleaved_vision = false;
     expect_api_error([&] { (void)parse_media(cached.dump(), true, model); });
 }
@@ -485,12 +487,12 @@ void test_decision_media_contract() {
     info.multimodal = info.decisions = true;
     info.capabilities.media_processor = "fixture";
     info.capabilities.image_input = info.capabilities.video_input = info.capabilities.interleaved_vision = true;
-    assert(!decision_capabilities(info).image_input);
+    require(!decision_capabilities(info).image_input);
     info.decision_capabilities = info.capabilities;
     info.capabilities = {};
     info.multimodal = false;
     const auto capabilities = decision_capabilities(info);
-    assert(capabilities.image_input && capabilities.video_input && !info.capabilities.image_input);
+    require(capabilities.image_input && capabilities.video_input && !info.capabilities.image_input);
     auto body =
         nlohmann::ordered_json::parse(R"({"state":"look","questions":{"z":{"type":"noul"},"a":{"type":"noul"}}})");
     const auto original = body.dump();
@@ -500,12 +502,12 @@ void test_decision_media_contract() {
     expect_api_error(parse);
     body["media_prompt"] = "<image><video><video>";
     auto decision = parse();
-    assert(decision.input.model_format_request == original && decision.questions.front().id == "z");
-    assert(work.input.media && work.input.media->pixel_values.size() == 20);
-    assert(work.input.prompt == body["media_prompt"].get<std::string>());
+    require(decision.input.model_format_request == original && decision.questions.front().id == "z");
+    require(work.input.media && work.input.media->pixel_values.size() == 20);
+    require(work.input.prompt == body["media_prompt"].get<std::string>());
     EngineRequest second;
     (void)parse_runtime_decision(second, body.dump(), capabilities, false);
-    assert(second.input.media && second.input.media->video_grid.size() == 6);
+    require(second.input.media && second.input.media->video_grid.size() == 6);
     expect_api_error([&] { parse_runtime_decision(second, body.dump(), {}, false); });
     body["mfq_multimodal"] = grid_media(std::vector<std::string>{std::string(64, 'a'), ""});
     expect_api_error(parse);
@@ -517,7 +519,7 @@ void test_probability_contract() {
     using namespace tyloi::protocol;
     const auto request =
         parse_score_request(json{{"prompt", "Q:\nA:"}, {"continuations", {"A", "B"}}, {"mode", "next_token"}}.dump());
-    assert(request.next_token && request.prompt == "Q:\nA:" && request.continuations.size() == 2);
+    require(request.next_token && request.prompt == "Q:\nA:" && request.continuations.size() == 2);
     for (const auto& invalid : std::vector<json>{{{"prompt", ""}, {"continuations", {"A"}}},
                                                  {{"prompt", "x"}, {"continuations", json::array()}},
                                                  {{"prompt", "x"}, {"continuations", {1}}},
@@ -530,10 +532,10 @@ void test_probability_contract() {
         } catch (const ApiError& error) {
             rejected = error.status == 400;
         }
-        assert(rejected);
+        require(rejected);
     }
     const auto result = parse_json(likelihood_result_json({3, {{{1, 2}, {-1., -2.}, -3.}}}));
-    assert(result["log_base"] == "e" && result["scores"][0]["log_likelihood"] == -3);
+    require(result["log_base"] == "e" && result["scores"][0]["log_likelihood"] == -3);
 }
 
 void test_live_request_metrics() {
@@ -544,21 +546,21 @@ void test_live_request_metrics() {
         first.progress("one", json{{"generated_tokens", 6}}.dump());
         second.progress("two", json{{"processed_tokens", 2048}}.dump());
         auto value = parse_json(store.snapshot({}, 512, false));
-        assert(value["live_requests"].size() == 2);
-        assert(value["live_requests"]["one"]["generated_tokens"] == 6);
+        require(value["live_requests"].size() == 2);
+        require(value["live_requests"]["one"]["generated_tokens"] == 6);
         first.complete("one", true, true, 10, {}, {});
         value = parse_json(store.snapshot({}, 512, false));
-        assert(value["live_requests"].size() == 1);
-        assert(value["live_requests"].contains("two"));
+        require(value["live_requests"].size() == 1);
+        require(value["live_requests"].contains("two"));
     }
-    assert(parse_json(store.snapshot({}, 512, false))["live_requests"].empty());
+    require(parse_json(store.snapshot({}, 512, false))["live_requests"].empty());
     FakeEngine engine;
     TestScheduler scheduler(engine);
     CompletionStream completion(scheduler.submit(request(0, 2)), false, [&] { scheduler.cancel_request("0"); });
     while (completion.next()) {
     }
-    assert(parse_json(completion.progress())["generated_tokens"] == 6);
-    assert(completion.metrics.cached_tokens == 16);
+    require(parse_json(completion.progress())["generated_tokens"] == 6);
+    require(completion.metrics.cached_tokens == 16);
 }
 
 void test_live_decode_rate() {
@@ -576,21 +578,21 @@ void test_live_decode_rate() {
     result.completion_tokens = 53;
     DecodeRate rate;
     auto value = request_activity("request", 1100, result, metrics, rate, false, first + 500ms);
-    assert(value.decode_tps == 100 && value.average_decode_tps == 100 && value.peak_decode_tps == 100);
-    assert(value.prefill_tps == 2000 && value.cached_tokens == 100 && value.elapsed_seconds == 5.5);
+    require(value.decode_tps == 100 && value.average_decode_tps == 100 && value.peak_decode_tps == 100);
+    require(value.prefill_tps == 2000 && value.cached_tokens == 100 && value.elapsed_seconds == 5.5);
     result.completion_tokens = 128;
     metrics.last_token = first + 1s;
     value = request_activity("request", 1100, result, metrics, rate, false, first + 1s);
-    assert(value.decode_tps == 150 && value.average_decode_tps == 125 && value.peak_decode_tps == 150);
+    require(value.decode_tps == 150 && value.average_decode_tps == 125 && value.peak_decode_tps == 150);
     value = request_activity("request", 1100, result, metrics, rate, false, first + 1500ms);
-    assert(value.decode_tps == 0 && value.peak_decode_tps == 150);
+    require(value.decode_tps == 0 && value.peak_decode_tps == 150);
     value = request_activity("request", 1100, result, metrics, rate, true, first + 6s);
-    assert(value.decode_tps == 125 && value.average_decode_tps == 125 && value.phase == "completed");
+    require(value.decode_tps == 125 && value.average_decode_tps == 125 && value.phase == "completed");
     result.completion_tokens = 3;
     metrics.last_token = first;
     DecodeRate single;
     value = request_activity("single", 1100, result, metrics, single, true, first);
-    assert(value.decode_tps == 0 && value.peak_decode_tps == 0);
+    require(value.decode_tps == 0 && value.peak_decode_tps == 0);
 }
 
 void test_verification_refusal() {
@@ -621,14 +623,14 @@ void test_verification_refusal() {
                     throw InferenceInputError(InferenceInputErrorCode::ContextLength, "verification admission");
                 },
                 rewind);
-            assert(false);
+            require(false);
         } catch (const InferenceInputError& error) {
-            assert(error.code == InferenceInputErrorCode::ContextLength);
+            require(error.code == InferenceInputErrorCode::ContextLength);
         }
-        assert(routes.expired());
+        require(routes.expired());
         for (auto* row : rows)
-            assert(row->position == 7 && !row->tree && !row->tree_depth && row->drafts.empty() &&
-                   row->proposals.empty() && row->compact_proposals.empty());
+            require(row->position == 7 && !row->tree && !row->tree_depth && row->drafts.empty() &&
+                    row->proposals.empty() && row->compact_proposals.empty());
         rows.pop_back();
         verify_draft_round(
             rows,
@@ -645,7 +647,7 @@ void test_verification_refusal() {
     auto peer = scheduler.submit(request(1));
     drain(peer);
     drain(first);
-    assert(continued && scheduler.status().healthy);
+    require(continued && scheduler.status().healthy);
 }
 
 void test_draft_isolation() {
@@ -674,17 +676,17 @@ void test_draft_isolation() {
                     bad.proposals.push_back(mtp::probabilities(
                         ops::tensor(std::array<float, 2>{nan, -std::numeric_limits<float>::infinity()}, cpu), params));
             };
-            assert(!bad.sample_draft(depth, 1, draw, [&](auto base) { position = base; }));
-            assert(position == 7 && depth == 1 && bad.drafts.empty() && bad.proposals.empty() &&
-                   bad.compact_proposals.empty());
-            assert(peer.sample_draft(
+            require(!bad.sample_draft(depth, 1, draw, [&](auto base) { position = base; }));
+            require(position == 7 && depth == 1 && bad.drafts.empty() && bad.proposals.empty() &&
+                    bad.compact_proposals.empty());
+            require(peer.sample_draft(
                 healthy_depth, 0,
                 [&] {
                     auto proposal = mtp::probabilities(ops::tensor(std::array<float, 2>{0, 10}, cpu), params);
                     peer.drafts.push_back(mtp::sample(proposal, .5));
                 },
-                [](auto) { assert(false); }));
-            assert(healthy_depth == 3 && peer.drafts == std::vector<std::int32_t>{1});
+                [](auto) { require(false); }));
+            require(healthy_depth == 3 && peer.drafts == std::vector<std::int32_t>{1});
         }
         checked = true;
     };
@@ -693,17 +695,17 @@ void test_draft_isolation() {
     auto peer = scheduler.submit(request(1));
     drain(peer);
     drain(first);
-    assert(checked && scheduler.status().healthy);
+    require(checked && scheduler.status().healthy);
 }
 
 #ifndef _WIN32
 void test_dsml_transport() {
     auto* output = std::tmpfile();
-    assert(output);
+    require(output);
     const auto original = dup(STDOUT_FILENO);
-    assert(dup2(fileno(output), STDOUT_FILENO) >= 0);
+    require(dup2(fileno(output), STDOUT_FILENO) >= 0);
     prepare_mfq_stdio_transport();
-    assert(dup2(original, STDOUT_FILENO) >= 0);
+    require(dup2(original, STDOUT_FILENO) >= 0);
     close(original);
     for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
         FakeEngine engine;
@@ -712,7 +714,7 @@ void test_dsml_transport() {
             R"({"id":"bad","op":"generate","params":{"input":{"messages":[{"role":"user","content":"hello"}]},"template":{"reasoning_effort":"minimal"}}})"
             "\n");
         auto* saved = std::cin.rdbuf(input.rdbuf());
-        assert(make_mfq_stdio_transport({.model_type = architecture})->run(engine) == 0);
+        require(make_mfq_stdio_transport({.model_type = architecture})->run(engine) == 0);
         std::cin.rdbuf(saved);
         engine.shutdown();
     }
@@ -723,11 +725,11 @@ void test_dsml_transport() {
         const auto event = json::parse(line);
         if (event.value("id", "") != "bad")
             continue;
-        assert(event.at("error").at("status_code") == 400);
-        assert(event.at("error").at("code") == "invalid_request_error");
+        require(event.at("error").at("status_code") == 400);
+        require(event.at("error").at("code") == "invalid_request_error");
         ++rejected;
     }
-    assert(rejected == 2);
+    require(rejected == 2);
     std::fclose(output);
 }
 #endif
@@ -740,7 +742,7 @@ int main() {
         engine.start();
         throw std::runtime_error("leave live scheduler");
     } catch (const std::runtime_error& error) {
-        assert(std::string(error.what()) == "leave live scheduler");
+        require(std::string(error.what()) == "leave live scheduler");
     }
     for (const auto* architecture : {"deepseek_v4", "deepseek_v41"}) {
         using Json = nlohmann::ordered_json;
@@ -752,9 +754,9 @@ int main() {
                 message[key] = Json{{"bad", 1}};
             try {
                 render_dsml(architecture, Json::array({message}).dump(), options.dump());
-                assert(false);
+                require(false);
             } catch (const std::invalid_argument& error) {
-                assert(std::string(error.what()).find(key) != std::string::npos);
+                require(std::string(error.what()).find(key) != std::string::npos);
             }
         }
     }
@@ -789,8 +791,8 @@ int main() {
         engine.resume = true;
         drain(handle);
         const auto completed = scheduler.snapshot();
-        assert(completed.requests == 0 && completed.input_bytes == 0);
-        assert(busy);
+        require(completed.requests == 0 && completed.input_bytes == 0);
+        require(busy);
         drain(scheduler.submit(request(1, 1)));
     }
     {
@@ -814,10 +816,10 @@ int main() {
             rejected = true;
         }
         engine.resume = true;
-        assert(!rejected);
+        require(!rejected);
         drain(handle, true);
         const auto cancelled = scheduler.snapshot();
-        assert(cancelled.requests == 0 && cancelled.input_bytes == 0);
+        require(cancelled.requests == 0 && cancelled.input_bytes == 0);
         drain(scheduler.submit(request(1, 1)));
     }
     {
@@ -833,17 +835,17 @@ int main() {
         pixels.push_back(0);
         try {
             scheduler.submit(input);
-            assert(false);
+            require(false);
         } catch (const AdmissionError& error) {
-            assert(error.reason == AdmissionError::Reason::too_large);
+            require(error.reason == AdmissionError::Reason::too_large);
         }
         pixels.pop_back();
         input.input.prompt.resize(limits.input_bytes);
         try {
             scheduler.submit(input);
-            assert(false);
+            require(false);
         } catch (const AdmissionError& error) {
-            assert(error.reason == AdmissionError::Reason::too_large);
+            require(error.reason == AdmissionError::Reason::too_large);
         }
         input.input.prompt.clear();
         drain(scheduler.submit(input));
@@ -859,18 +861,18 @@ int main() {
         const auto started = Clock::now();
         for (int index = 0; index < 1000; ++index) {
             const auto snapshot = scheduler.snapshot();
-            assert(snapshot.status.healthy && snapshot.engine == Metrics({{"released", 0}}));
+            require(snapshot.status.healthy && snapshot.engine == Metrics({{"released", 0}}));
         }
-        assert(Clock::now() - started < 100ms);
-        assert(engine.advances[0] == 0);
+        require(Clock::now() - started < 100ms);
+        require(engine.advances[0] == 0);
         engine.resume = true;
         drain(handle);
         // A terminal response must already expose post-cleanup resources.
         // Reading status must not require a later blocking control command.
-        assert(scheduler.snapshot().engine == Metrics({{"released", 1}}));
-        assert(scheduler.snapshot().last_request);
-        assert(scheduler.snapshot().last_request->id == "0");
-        assert(scheduler.snapshot().last_request->phase == "completed");
+        require(scheduler.snapshot().engine == Metrics({{"released", 1}}));
+        require(scheduler.snapshot().last_request);
+        require(scheduler.snapshot().last_request->id == "0");
+        require(scheduler.snapshot().last_request->phase == "completed");
     }
     {
         FakeEngine engine;
@@ -879,22 +881,22 @@ int main() {
         auto fast = scheduler.submit(request(1));
         drain(fast);
         const auto paused = engine.advances[0].load();
-        assert(paused > 0 && paused < 12);
+        require(paused > 0 && paused < 12);
         auto another = scheduler.submit(request(2, 3));
         drain(another);
-        assert(engine.advances[0] == paused);
+        require(engine.advances[0] == paused);
         drain(slow);
         auto blocked = scheduler.submit(request(3, 100));
         while (engine.advances[3] == 0)
             std::this_thread::yield();
-        assert(scheduler.cancel_request("3"));
-        assert(!scheduler.cancel_request("unknown"));
+        require(scheduler.cancel_request("3"));
+        require(!scheduler.cancel_request("unknown"));
         drain(blocked, true);
         auto session = request(4, 100);
         session.input.cache_plan.session_id = "session";
         auto handle = scheduler.submit(session);
-        assert(scheduler.session({SessionCommand::Kind::trim}).count == 7);
-        assert(scheduler.session({SessionCommand::Kind::budget}).count == 7);
+        require(scheduler.session({SessionCommand::Kind::trim}).count == 7);
+        require(scheduler.session({SessionCommand::Kind::budget}).count == 7);
         for (const auto kind :
              {SessionCommand::Kind::clear, SessionCommand::Kind::memory_budget, SessionCommand::Kind::refresh}) {
             bool rejected = false;
@@ -903,7 +905,7 @@ int main() {
             } catch (const std::runtime_error&) {
                 rejected = true;
             }
-            assert(rejected);
+            require(rejected);
         }
         session.id = "5";
         bool conflict = false;
@@ -912,14 +914,14 @@ int main() {
         } catch (const std::invalid_argument&) {
             conflict = true;
         }
-        assert(conflict);
+        require(conflict);
         conflict = false;
         try {
             scheduler.session({SessionCommand::Kind::close, "session"});
         } catch (const std::runtime_error&) {
             conflict = true;
         }
-        assert(conflict);
+        require(conflict);
         for (const auto& fork : {SessionCommand{SessionCommand::Kind::fork, "session", "other"},
                                  SessionCommand{SessionCommand::Kind::fork, "other", "session"}}) {
             conflict = false;
@@ -928,13 +930,13 @@ int main() {
             } catch (const std::runtime_error&) {
                 conflict = true;
             }
-            assert(conflict);
+            require(conflict);
         }
-        assert(scheduler.cancel_session("session"));
+        require(scheduler.cancel_session("session"));
         drain(handle, true);
         auto anonymous = scheduler.submit(request(5, 100));
-        assert(scheduler.session({SessionCommand::Kind::close, "session"}).count == 7);
-        assert(!scheduler.cancel_session(""));
+        require(scheduler.session({SessionCommand::Kind::close, "session"}).count == 7);
+        require(!scheduler.cancel_session(""));
         drain(anonymous);
         auto deadline = request(6, 100);
         deadline.deadline = Clock::now() + 15ms;
@@ -944,9 +946,9 @@ int main() {
         auto active = scheduler.submit(request(7, 100));
         auto queued = scheduler.submit(request(8, 100));
         auto waiting = scheduler.submit(request(9, 100));
-        assert(scheduler.cancel_request("9"));
+        require(scheduler.cancel_request("9"));
         drain(waiting, true);
-        assert(scheduler.reload(64) == 64 && engine.reloads == 1);
+        require(scheduler.reload(64) == 64 && engine.reloads == 1);
         drain(active, true);
         drain(queued, true);
         auto shutdown = scheduler.submit(request(10, 100));
@@ -963,12 +965,12 @@ int main() {
         while (!output->done())
             for (const auto& event : output->wait()) {
                 if (const auto* failure = std::get_if<Failed>(&event.data)) {
-                    assert(failure->code == "resource_exhausted" && failure->retryable);
-                    assert(failure->message == "graph reservation refused");
+                    require(failure->code == "resource_exhausted" && failure->retryable);
+                    require(failure->message == "graph reservation refused");
                     failed = true;
                 }
             }
-        assert(failed && engine.released == 1 && scheduler.status().healthy);
+        require(failed && engine.released == 1 && scheduler.status().healthy);
         drain(scheduler.submit(request(1)));
     }
     {
@@ -980,8 +982,8 @@ int main() {
         auto second = scheduler.submit(bad);
         drain(first, false, true);
         drain(second, false, true);
-        assert(!scheduler.status().healthy);
-        assert(engine.active.empty());
+        require(!scheduler.status().healthy);
+        require(engine.active.empty());
     }
     {
         FakeEngine engine;
@@ -991,9 +993,9 @@ int main() {
         auto slow = scheduler.submit(large);
         drain(scheduler.submit(request(1, 4)));
         const auto paused = engine.advances[0].load();
-        assert(paused >= 2 && paused <= 3);
+        require(paused >= 2 && paused <= 3);
         drain(scheduler.submit(request(2, 4)));
-        assert(engine.advances[0] == paused);
+        require(engine.advances[0] == paused);
         scheduler.cancel_request("0");
         drain(slow, true); // reserved terminal space remains available
         auto oversized = request(3);
@@ -1001,23 +1003,23 @@ int main() {
         auto bad = scheduler.submit(oversized);
         drain(scheduler.submit(request(4, 4)));
         drain(bad, false, true);
-        assert(engine.released == 5);
+        require(engine.released == 5);
         bool failed = false;
         try {
             scheduler.reload(13);
         } catch (const std::runtime_error&) {
             failed = true;
         }
-        assert(failed);
+        require(failed);
         failed = false;
         try {
             scheduler.submit(request(5));
         } catch (const std::runtime_error&) {
             failed = true;
         }
-        assert(failed);
-        assert(scheduler.reload(64) == 64);
-        assert(scheduler.status().healthy);
+        require(failed);
+        require(scheduler.reload(64) == 64);
+        require(scheduler.status().healthy);
         drain(scheduler.submit(request(6, 4)));
     }
     {
@@ -1034,11 +1036,11 @@ int main() {
             for (const auto& event : slow->wait()) {
                 outputs += std::holds_alternative<OutputDelta>(event.data);
                 if (terminal(event.data)) {
-                    assert(std::holds_alternative<Completed>(event.data));
+                    require(std::holds_alternative<Completed>(event.data));
                     ++terminals;
                 }
             }
-        assert(outputs == 4 && terminals == 1);
+        require(outputs == 4 && terminals == 1);
     }
     {
         FakeEngine engine;
@@ -1051,6 +1053,6 @@ int main() {
             std::this_thread::yield();
         scheduler.shutdown();
         drain(slow); // shutdown must not wait for the consumer to drain
-        assert(scheduler.snapshot().requests == 0);
+        require(scheduler.snapshot().requests == 0);
     }
 }

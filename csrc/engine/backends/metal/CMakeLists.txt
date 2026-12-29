@@ -419,25 +419,25 @@ add_executable(tyloinfer-metal-kv-ring-test
 target_link_libraries(tyloinfer-metal-kv-ring-test PRIVATE mfq-metal-engine mfq-mlx)
 target_compile_features(tyloinfer-metal-kv-ring-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-kv-ring-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-kv-ring-test COMMAND tyloinfer-metal-kv-ring-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-kv-ring-test)
 add_executable(tyloinfer-metal-loop-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/loop_bridge_test.cpp)
 target_link_libraries(tyloinfer-metal-loop-bridge-test PRIVATE mfq-metal-engine mfq-mlx)
 target_compile_features(tyloinfer-metal-loop-bridge-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-loop-bridge-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-loop-bridge-test COMMAND tyloinfer-metal-loop-bridge-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-loop-bridge-test)
 add_executable(tyloinfer-metal-latent-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/latent_bridge_test.cpp)
 target_link_libraries(tyloinfer-metal-latent-bridge-test PRIVATE mfq-metal-engine mfq-mlx)
 target_compile_features(tyloinfer-metal-latent-bridge-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-latent-bridge-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-latent-bridge-test COMMAND tyloinfer-metal-latent-bridge-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-latent-bridge-test)
 add_executable(tyloinfer-metal-qwen35-native-batch-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/qwen35_native_batch_test.cpp)
 target_link_libraries(tyloinfer-metal-qwen35-native-batch-test PRIVATE mfq-metal-engine mfq-mlx mfq::json)
 target_compile_features(tyloinfer-metal-qwen35-native-batch-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-qwen35-native-batch-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-qwen35-native-batch-test COMMAND tyloinfer-metal-qwen35-native-batch-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-qwen35-native-batch-test)
 add_executable(tyloinfer-metal-weight-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/weight_bridge_test.cpp)
 target_link_libraries(tyloinfer-metal-weight-bridge-test PRIVATE mfq-metal-engine mfq-mlx mfq-ggml mfq::json)
@@ -445,25 +445,25 @@ target_include_directories(tyloinfer-metal-weight-bridge-test PRIVATE
     "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src" ${TYLOINFER_METAL_INCLUDE_DIRS})
 target_compile_features(tyloinfer-metal-weight-bridge-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-weight-bridge-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-weight-bridge-test COMMAND tyloinfer-metal-weight-bridge-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-weight-bridge-test)
 add_executable(tyloinfer-metal-gdn-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/gdn_bridge_test.cpp)
 target_link_libraries(tyloinfer-metal-gdn-bridge-test PRIVATE mfq-metal-engine mfq-mlx mfq-ggml)
 target_compile_features(tyloinfer-metal-gdn-bridge-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gdn-bridge-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-gdn-bridge-test COMMAND tyloinfer-metal-gdn-bridge-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-gdn-bridge-test)
 add_executable(tyloinfer-metal-dflash2-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/dflash2_bridge_test.cpp)
 target_link_libraries(tyloinfer-metal-dflash2-bridge-test PRIVATE mfq-metal-engine mfq-mlx mfq::json)
 target_compile_features(tyloinfer-metal-dflash2-bridge-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-dflash2-bridge-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-dflash2-bridge-test COMMAND tyloinfer-metal-dflash2-bridge-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-dflash2-bridge-test)
 add_executable(tyloinfer-metal-qsa-bridge-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/qsa_bridge_test.cpp)
 target_link_libraries(tyloinfer-metal-qsa-bridge-test PRIVATE mfq-metal-engine mfq-mlx)
 target_compile_features(tyloinfer-metal-qsa-bridge-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-qsa-bridge-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-qsa-bridge-test COMMAND tyloinfer-metal-qsa-bridge-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-qsa-bridge-test)
 endif()
 
 option(TYLOINFER_BUILD_LEGACY_METAL_TOOLS "Build frozen pre-convergence Metal diagnostic tools" OFF)
@@ -534,17 +534,17 @@ add_executable(tyloinfer-metal-dflash2-test ${PROJECT_SOURCE_DIR}/backends/metal
 target_link_libraries(tyloinfer-metal-dflash2-test PRIVATE mfq-metal-engine mfq::json)
 target_compile_features(tyloinfer-metal-dflash2-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-dflash2-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-dflash2-test COMMAND tyloinfer-metal-dflash2-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-dflash2-test)
 
 target_link_libraries(tyloinfer-metal-affine-test PRIVATE mfq-metal-runtime)
 target_compile_features(tyloinfer-metal-affine-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-affine-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-affine-test COMMAND tyloinfer-metal-affine-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-affine-test)
 add_executable(tyloinfer-metal-channel-fp8-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_channel_fp8_test.cpp)
 target_link_libraries(tyloinfer-metal-channel-fp8-test PRIVATE mfq-metal-runtime)
 target_compile_features(tyloinfer-metal-channel-fp8-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-channel-fp8-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-channel-fp8-test COMMAND tyloinfer-metal-channel-fp8-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-channel-fp8-test)
 
 add_executable(tyloinfer-metal-gguf-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_test.cpp)
 target_include_directories(tyloinfer-metal-gguf-test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ops/gguf/native")
@@ -552,107 +552,89 @@ target_link_libraries(tyloinfer-metal-gguf-test PRIVATE mfq-metal-runtime mfq-gg
 target_include_directories(tyloinfer-metal-gguf-test PRIVATE "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src")
 target_compile_features(tyloinfer-metal-gguf-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gguf-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-gguf-test COMMAND tyloinfer-metal-gguf-test)
-add_test(NAME tyloinfer-metal-gguf-iq1-s-test COMMAND tyloinfer-metal-gguf-test iq1_s)
-add_test(NAME tyloinfer-metal-gguf-iq1-m-test COMMAND tyloinfer-metal-gguf-test iq1_m)
-add_test(NAME tyloinfer-metal-gguf-native-iq1-test COMMAND tyloinfer-metal-gguf-test native-iq1)
-add_test(NAME tyloinfer-metal-gguf-native-iq4-vector-test COMMAND tyloinfer-metal-gguf-test native-iq4-vector)
-add_test(NAME tyloinfer-metal-gguf-native-grid-vector-test COMMAND tyloinfer-metal-gguf-test native-grid-vector)
-add_test(NAME tyloinfer-metal-gguf-native-long-expansion-test COMMAND tyloinfer-metal-gguf-test native-long-expansion)
-add_test(NAME tyloinfer-metal-gguf-native-grid-decoder-exact-test COMMAND tyloinfer-metal-gguf-test native-grid-decoder-exact)
-add_test(NAME tyloinfer-metal-gguf-native-grouped-occupancy-test COMMAND tyloinfer-metal-gguf-test native-grouped-occupancy)
-add_test(NAME tyloinfer-metal-gguf-native-grouped-occupancy-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-grouped-occupancy)
-add_test(NAME tyloinfer-metal-gguf-native-dense-test COMMAND tyloinfer-metal-gguf-test native-dense)
-add_test(NAME tyloinfer-metal-gguf-normalized-projections-test COMMAND tyloinfer-metal-gguf-test normalized-projections)
-add_test(NAME tyloinfer-metal-gguf-native-dense-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-dense)
-add_test(NAME tyloinfer-metal-gguf-native-iq1-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-iq1)
-add_test(NAME tyloinfer-metal-gguf-split-test COMMAND tyloinfer-metal-gguf-test splits)
-add_test(NAME tyloinfer-metal-gguf-heterogeneous-test COMMAND tyloinfer-metal-gguf-test heterogeneous)
-add_test(NAME tyloinfer-metal-gguf-gyro-test COMMAND tyloinfer-metal-gguf-test gyro)
-add_test(NAME tyloinfer-metal-gguf-gyro-dense-test COMMAND tyloinfer-metal-gguf-test gyro-dense)
-add_test(NAME tyloinfer-metal-gguf-gyro-dense-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> gyro-dense)
-add_test(NAME tyloinfer-metal-gguf-gyro-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> gyro)
-add_test(NAME tyloinfer-metal-gguf-heterogeneous-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> heterogeneous)
-add_test(NAME tyloinfer-metal-gguf-native-stack-test COMMAND tyloinfer-metal-gguf-test native-stack)
-add_test(NAME tyloinfer-metal-gguf-native-hyper-test COMMAND tyloinfer-metal-gguf-test native-hyper)
-add_test(NAME tyloinfer-metal-gguf-native-stack-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-stack)
-add_test(NAME tyloinfer-metal-gguf-native-hyper-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-hyper)
-add_test(NAME tyloinfer-metal-gguf-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test>)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-test)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-iq1-s-test tyloinfer-metal-gguf-test iq1_s)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-iq1-m-test tyloinfer-metal-gguf-test iq1_m)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-iq1-test tyloinfer-metal-gguf-test native-iq1)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-iq4-vector-test tyloinfer-metal-gguf-test native-iq4-vector)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-grid-vector-test tyloinfer-metal-gguf-test native-grid-vector)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-long-expansion-test tyloinfer-metal-gguf-test native-long-expansion)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-grid-decoder-exact-test tyloinfer-metal-gguf-test native-grid-decoder-exact)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-grouped-occupancy-test tyloinfer-metal-gguf-test native-grouped-occupancy)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-grouped-occupancy-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-grouped-occupancy)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-dense-test tyloinfer-metal-gguf-test native-dense)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-normalized-projections-test tyloinfer-metal-gguf-test normalized-projections)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-dense-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-dense)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-iq1-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-iq1)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-split-test tyloinfer-metal-gguf-test splits)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-heterogeneous-test tyloinfer-metal-gguf-test heterogeneous)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-gyro-test tyloinfer-metal-gguf-test gyro)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-gyro-dense-test tyloinfer-metal-gguf-test gyro-dense)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-gyro-dense-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> gyro-dense)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-gyro-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> gyro)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-heterogeneous-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> heterogeneous)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-stack-test tyloinfer-metal-gguf-test native-stack)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-hyper-test tyloinfer-metal-gguf-test native-hyper)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-stack-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-stack)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-native-hyper-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test> native-hyper)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-test>)
 add_executable(tyloinfer-metal-gguf-cache-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_expert_cache_test.cpp)
 add_executable(tyloinfer-metal-gguf-deepseek41-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_deepseek41_test.cpp)
 target_link_libraries(tyloinfer-metal-gguf-deepseek41-test PRIVATE mfq-metal-runtime mfq-ggml mfq::json)
 target_include_directories(tyloinfer-metal-gguf-deepseek41-test PRIVATE "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src")
 target_compile_features(tyloinfer-metal-gguf-deepseek41-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gguf-deepseek41-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-gguf-deepseek41-test COMMAND tyloinfer-metal-gguf-deepseek41-test)
-add_test(NAME tyloinfer-metal-gguf-deepseek41-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-deepseek41-test>)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-deepseek41-test)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-deepseek41-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-deepseek41-test>)
 add_executable(tyloinfer-metal-gguf-gyro-rotation-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_gyro_test.cpp)
 target_link_libraries(tyloinfer-metal-gguf-gyro-rotation-test PRIVATE mfq-metal-runtime mfq-ggml)
 target_compile_features(tyloinfer-metal-gguf-gyro-rotation-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gguf-gyro-rotation-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-gguf-gyro-rotation-test COMMAND tyloinfer-metal-gguf-gyro-rotation-test)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-gyro-rotation-test)
 add_executable(tyloinfer-metal-gguf-projection-moe-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_projection_moe_test.cpp)
 target_link_libraries(tyloinfer-metal-gguf-projection-moe-test PRIVATE mfq-metal-runtime mfq-ggml)
 target_include_directories(tyloinfer-metal-gguf-projection-moe-test PRIVATE "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src")
 target_compile_features(tyloinfer-metal-gguf-projection-moe-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gguf-projection-moe-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-gguf-projection-moe-test COMMAND tyloinfer-metal-gguf-projection-moe-test)
-add_test(NAME tyloinfer-metal-gguf-projection-alignment-test COMMAND tyloinfer-metal-gguf-projection-moe-test check-alignment)
-add_test(NAME tyloinfer-metal-gguf-projection-shared-test COMMAND tyloinfer-metal-gguf-projection-moe-test check-shared)
-add_test(NAME tyloinfer-metal-gguf-projection-cache-test COMMAND tyloinfer-metal-gguf-projection-moe-test check-cache)
-set_tests_properties(tyloinfer-metal-gguf-projection-shared-test PROPERTIES SKIP_RETURN_CODE 77)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-projection-moe-test)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-projection-alignment-test tyloinfer-metal-gguf-projection-moe-test check-alignment)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-projection-shared-test tyloinfer-metal-gguf-projection-moe-test check-shared)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-projection-cache-test tyloinfer-metal-gguf-projection-moe-test check-cache)
 add_executable(tyloinfer-metal-gguf-staged-pair-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_staged_pair_test.cpp)
 target_link_libraries(tyloinfer-metal-gguf-staged-pair-test PRIVATE mfq-metal-runtime mfq-ggml)
 mfq_configure_metal(tyloinfer-metal-gguf-staged-pair-test)
 set_target_properties(tyloinfer-metal-gguf-staged-pair-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-gguf-staged-pair-test COMMAND tyloinfer-metal-gguf-staged-pair-test)
-add_test(NAME tyloinfer-metal-gguf-projection-alignment-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-projection-moe-test> check-alignment)
-add_test(NAME tyloinfer-metal-gguf-projection-moe-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-projection-moe-test>)
-add_test(NAME tyloinfer-metal-gguf-gyro-rotation-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-gyro-rotation-test>)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-staged-pair-test)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-projection-alignment-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-projection-moe-test> check-alignment)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-projection-moe-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-projection-moe-test>)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-gyro-rotation-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-gyro-rotation-test>)
 target_link_libraries(tyloinfer-metal-gguf-cache-test PRIVATE mfq-metal-runtime mfq-ggml mfq::json)
 target_include_directories(tyloinfer-metal-gguf-cache-test PRIVATE "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src")
 target_compile_features(tyloinfer-metal-gguf-cache-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-gguf-cache-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-gguf-cache-test COMMAND tyloinfer-metal-gguf-cache-test)
-add_test(NAME tyloinfer-metal-gguf-cache-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-cache-test>)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-cache-test)
+tyloinfer_test(gpu-heavy tyloinfer-metal-gguf-cache-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-cache-test>)
 add_executable(tyloinfer-metal-affine-cache-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_affine_expert_cache_test.cpp)
 target_link_libraries(tyloinfer-metal-affine-cache-test PRIVATE mfq-metal-runtime mfq::json)
 target_compile_features(tyloinfer-metal-affine-cache-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-affine-cache-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-affine-cache-test COMMAND tyloinfer-metal-affine-cache-test)
-add_test(NAME tyloinfer-metal-affine-cache-no-nax-test
-    COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-affine-cache-test>)
+tyloinfer_test(gpu-fast tyloinfer-metal-affine-cache-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-affine-cache-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-affine-cache-test>)
 add_executable(tyloinfer-metal-compiled-prepare-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_compiled_prepare_test.cpp)
 target_link_libraries(tyloinfer-metal-compiled-prepare-test PRIVATE mfq-metal-runtime)
 target_compile_features(tyloinfer-metal-compiled-prepare-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-compiled-prepare-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-compiled-prepare-test COMMAND tyloinfer-metal-compiled-prepare-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-compiled-prepare-test)
 add_executable(tyloinfer-metal-cached-kernel-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_cached_kernel_test.cpp)
 target_link_libraries(tyloinfer-metal-cached-kernel-test PRIVATE mfq-metal-runtime)
 target_compile_features(tyloinfer-metal-cached-kernel-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-cached-kernel-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-cached-kernel-test COMMAND tyloinfer-metal-cached-kernel-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-cached-kernel-test)
 endif()
-target_include_directories(mfq-metal-runtime PRIVATE
-    ${TYLOINFER_METAL_INCLUDE_DIRS}
-)
-target_include_directories(mfq-metal-runtime PRIVATE
-    ${CMAKE_CURRENT_BINARY_DIR}
+target_include_directories(mfq-metal-runtime
+    PUBLIC ${TYLOINFER_METAL_INCLUDE_DIRS}
+    PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
 )
 target_link_libraries(mfq-metal-runtime PRIVATE
     mfq-metal-engine
@@ -720,27 +702,24 @@ target_include_directories(mfq-metal-tq-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
 target_compile_features(mfq-metal-tq-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-tq-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 if(BUILD_TESTING)
-    add_test(NAME tyloinfer-metal-tq-nemotron-test COMMAND mfq-metal-tq-test --nemotron)
-    add_test(NAME tyloinfer-metal-tq-container-test COMMAND mfq-metal-tq-test unused --expert-containers)
-    add_test(NAME tyloinfer-metal-tq-streamed-expert-test COMMAND mfq-metal-tq-test --streamed-experts)
-    add_test(NAME tyloinfer-metal-tq-streamed-expert-no-nax-test
-        COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:mfq-metal-tq-test> --streamed-experts)
-    add_test(NAME tyloinfer-metal-tq-indirect-residency-test COMMAND mfq-metal-tq-test --indirect-residency)
-    add_test(NAME tyloinfer-metal-tq-prefill-reduction-test COMMAND mfq-metal-tq-test --prefill-reduction)
-    add_test(NAME tyloinfer-metal-tq-projection-cache-test COMMAND mfq-metal-tq-test --projection-cache)
-    add_test(NAME tyloinfer-metal-tq-projection-cache-no-nax-test
-        COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:mfq-metal-tq-test> --projection-cache)
-    add_test(NAME tyloinfer-metal-tq-expansion-vector-test COMMAND mfq-metal-tq-test --expansion-vectors)
-    add_test(NAME tyloinfer-metal-tq-column-input-test COMMAND mfq-metal-tq-test --column-inputs)
-    add_test(NAME tyloinfer-metal-tq-gated-residual-test COMMAND mfq-metal-tq-test --gated-residual)
-    add_test(NAME tyloinfer-metal-tq-gated-residual-no-nax-test
-        COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:mfq-metal-tq-test> --gated-residual)
-    add_test(NAME tyloinfer-metal-tq-compact-reuse-test COMMAND mfq-metal-tq-test --compact-reuse)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-nemotron-test mfq-metal-tq-test --nemotron)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-container-test mfq-metal-tq-test unused --expert-containers)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-streamed-expert-test mfq-metal-tq-test --streamed-experts)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-streamed-expert-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:mfq-metal-tq-test> --streamed-experts)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-indirect-residency-test mfq-metal-tq-test --indirect-residency)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-prefill-reduction-test mfq-metal-tq-test --prefill-reduction)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-projection-cache-test mfq-metal-tq-test --projection-cache)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-projection-cache-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:mfq-metal-tq-test> --projection-cache)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-expansion-vector-test mfq-metal-tq-test --expansion-vectors)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-column-input-test mfq-metal-tq-test --column-inputs)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-gated-residual-test mfq-metal-tq-test --gated-residual)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-gated-residual-no-nax-test ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:mfq-metal-tq-test> --gated-residual)
+    tyloinfer_test(gpu-heavy tyloinfer-metal-tq-compact-reuse-test mfq-metal-tq-test --compact-reuse)
 endif()
 add_executable(mfq-qsa-kv-offload-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/qsa_kv_offload_test.cpp ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_paged_session_codec.cpp)
 target_link_libraries(mfq-qsa-kv-offload-test PRIVATE mfq-metal-runtime mfq::json)
 target_compile_features(mfq-qsa-kv-offload-test PRIVATE cxx_std_20)
-add_test(NAME mfq-qsa-kv-offload-test COMMAND mfq-qsa-kv-offload-test)
+tyloinfer_test(gpu-fast mfq-qsa-kv-offload-test)
 
 endif()
 
@@ -766,8 +745,8 @@ if(TARGET mfq-transport)
             VERBATIM)
     endforeach()
     if(BUILD_TESTING)
-        add_test(NAME tyloi-host-metal-self-test COMMAND tyloi-host --self-test-metal)
-        set_tests_properties(tyloi-host-metal-self-test PROPERTIES LABELS tyloi-host)
+        tyloinfer_test(gpu-fast tyloi-host-metal-self-test tyloi-host --self-test-metal)
+        set_property(TEST tyloi-host-metal-self-test APPEND PROPERTY LABELS tyloi-host)
     endif()
 endif()
 if(TYLOINFER_BUILD_LEGACY_METAL_TOOLS)
@@ -785,10 +764,7 @@ if(TARGET mfq-paged-prefix-cache)
     )
     target_compile_features(
         mfq-metal-paged-session-codec-test PRIVATE cxx_std_20)
-    add_test(
-        NAME mfq-metal-paged-session-codec-test
-        COMMAND mfq-metal-paged-session-codec-test
-    )
+    tyloinfer_test(gpu-fast mfq-metal-paged-session-codec-test)
 endif()
 
 
@@ -904,7 +880,7 @@ add_executable(tyloinfer-metal-native-projection-test ${PROJECT_SOURCE_DIR}/back
 target_link_libraries(tyloinfer-metal-native-projection-test PRIVATE mfq-metal-runtime)
 target_compile_features(tyloinfer-metal-native-projection-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-native-projection-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-native-projection-test COMMAND tyloinfer-metal-native-projection-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-native-projection-test)
 
 
 
@@ -913,16 +889,15 @@ add_executable(mfq-metal-inference-warmup-test ${PROJECT_SOURCE_DIR}/backends/me
 target_link_libraries(mfq-metal-inference-warmup-test PRIVATE mfq-metal-runtime)
 target_compile_features(mfq-metal-inference-warmup-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-inference-warmup-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME mfq-metal-inference-warmup-test COMMAND mfq-metal-inference-warmup-test)
+tyloinfer_test(gpu-fast mfq-metal-inference-warmup-test)
 
 
 add_executable(mfq-metal-memory-residency-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_memory_residency_test.cpp)
 target_link_libraries(mfq-metal-memory-residency-test PRIVATE mfq-metal-runtime)
 target_compile_features(mfq-metal-memory-residency-test PRIVATE cxx_std_20)
-target_compile_options(mfq-metal-memory-residency-test PRIVATE -UNDEBUG)
 set_target_properties(mfq-metal-memory-residency-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME mfq-metal-memory-residency-test COMMAND mfq-metal-memory-residency-test)
+tyloinfer_test(gpu-heavy mfq-metal-memory-residency-test)
 
 
 
@@ -996,10 +971,7 @@ set_target_properties(
     mfq-metal-deepseek-v4-hc-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-deepseek-v4-hc-test
-    COMMAND mfq-metal-deepseek-v4-hc-test
-)
+tyloinfer_test(gpu-fast mfq-metal-deepseek-v4-hc-test)
 
 add_executable(mfq-metal-deepseek-v41-fusions-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_deepseek_v41_fusions_test.cpp
@@ -1009,7 +981,7 @@ target_compile_features(mfq-metal-deepseek-v41-fusions-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-deepseek-v41-fusions-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(NAME mfq-metal-deepseek-v41-fusions-test COMMAND mfq-metal-deepseek-v41-fusions-test)
+tyloinfer_test(gpu-fast mfq-metal-deepseek-v41-fusions-test)
 
 
 add_executable(mfq-metal-hf-safetensors-store-test
@@ -1023,10 +995,7 @@ target_include_directories(mfq-metal-hf-safetensors-store-test PRIVATE
 target_link_libraries(mfq-metal-hf-safetensors-store-test PRIVATE mfq-model-source mfq::json)
 target_compile_features(
     mfq-metal-hf-safetensors-store-test PRIVATE cxx_std_20)
-add_test(
-    NAME mfq-metal-hf-safetensors-store-test
-    COMMAND mfq-metal-hf-safetensors-store-test
-)
+tyloinfer_test(cpu mfq-metal-hf-safetensors-store-test)
 
 add_executable(mfq-metal-quantized-row-store-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_quantized_row_store_test.cpp
@@ -1039,10 +1008,7 @@ target_compile_features(
 set_target_properties(mfq-metal-quantized-row-store-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-quantized-row-store-test
-    COMMAND mfq-metal-quantized-row-store-test
-)
+tyloinfer_test(gpu-fast mfq-metal-quantized-row-store-test)
 
 
 
@@ -1091,10 +1057,7 @@ set_target_properties(
     mfq-metal-deepseek-v4-attention-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-deepseek-v4-attention-test
-    COMMAND mfq-metal-deepseek-v4-attention-test
-)
+tyloinfer_test(gpu-fast mfq-metal-deepseek-v4-attention-test)
 
 
 add_executable(mfq-metal-deepseek-v4-sparse-test
@@ -1110,10 +1073,7 @@ set_target_properties(
     mfq-metal-deepseek-v4-sparse-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-deepseek-v4-sparse-test
-    COMMAND mfq-metal-deepseek-v4-sparse-test
-)
+tyloinfer_test(gpu-fast mfq-metal-deepseek-v4-sparse-test)
 
 
 add_executable(mfq-metal-mtp-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_mtp_test.cpp)
@@ -1122,12 +1082,12 @@ target_compile_features(mfq-metal-mtp-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-mtp-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(NAME mfq-metal-mtp-test COMMAND mfq-metal-mtp-test)
+tyloinfer_test(gpu-fast mfq-metal-mtp-test)
 
 add_executable(mfq-mtp-lora-sessions-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mtp_lora_sessions_test.cpp)
 target_link_libraries(mfq-mtp-lora-sessions-test PRIVATE mfq-metal-runtime)
 target_compile_features(mfq-mtp-lora-sessions-test PRIVATE cxx_std_20)
-add_test(NAME mfq-mtp-lora-sessions-test COMMAND mfq-mtp-lora-sessions-test)
+tyloinfer_test(gpu-fast mfq-mtp-lora-sessions-test)
 
 
 add_executable(mfq-metal-deepseek-v4-vision-test
@@ -1143,10 +1103,7 @@ set_target_properties(
     mfq-metal-deepseek-v4-vision-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-deepseek-v4-vision-test
-    COMMAND mfq-metal-deepseek-v4-vision-test
-)
+tyloinfer_test(gpu-fast mfq-metal-deepseek-v4-vision-test)
 
 add_executable(mfq-metal-deepseek-v41-vision-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_deepseek_v41_vision_test.cpp
@@ -1156,7 +1113,7 @@ target_compile_features(mfq-metal-deepseek-v41-vision-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-deepseek-v41-vision-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(NAME mfq-metal-deepseek-v41-vision-test COMMAND mfq-metal-deepseek-v41-vision-test)
+tyloinfer_test(gpu-fast mfq-metal-deepseek-v41-vision-test)
 
 add_executable(mfq-metal-moe-ops-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_moe_ops_test.cpp
@@ -1169,10 +1126,7 @@ target_compile_features(
 set_target_properties(mfq-metal-moe-ops-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-moe-ops-test
-    COMMAND mfq-metal-moe-ops-test
-)
+tyloinfer_test(gpu-fast mfq-metal-moe-ops-test)
 
 
 
@@ -1188,10 +1142,7 @@ target_compile_features(mfq-metal-transformer-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-transformer-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-transformer-test
-    COMMAND mfq-metal-transformer-test
-)
+tyloinfer_test(gpu-heavy mfq-metal-transformer-test)
 
 add_executable(mfq-metal-multimodal-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_multimodal_test.cpp
@@ -1203,10 +1154,7 @@ target_compile_features(mfq-metal-multimodal-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-multimodal-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-multimodal-test
-    COMMAND mfq-metal-multimodal-test
-)
+tyloinfer_test(gpu-fast mfq-metal-multimodal-test)
 
 add_executable(mfq-metal-linear-attention-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_linear_attention_test.cpp
@@ -1219,10 +1167,7 @@ target_compile_features(
 set_target_properties(mfq-metal-linear-attention-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-linear-attention-test
-    COMMAND mfq-metal-linear-attention-test
-)
+tyloinfer_test(gpu-fast mfq-metal-linear-attention-test)
 
 
 add_executable(mfq-metal-qwen4-config-test
@@ -1237,10 +1182,7 @@ target_compile_features(
 set_target_properties(mfq-metal-qwen4-config-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-qwen4-config-test
-    COMMAND mfq-metal-qwen4-config-test
-)
+tyloinfer_test(gpu-fast mfq-metal-qwen4-config-test)
 
 
 add_executable(mfq-metal-sparse-attention-test
@@ -1255,16 +1197,13 @@ target_compile_features(
 set_target_properties(mfq-metal-sparse-attention-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-sparse-attention-test
-    COMMAND mfq-metal-sparse-attention-test
-)
+tyloinfer_test(gpu-fast mfq-metal-sparse-attention-test)
 
 add_executable(tyloinfer-metal-dense-hc-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_dense_hc_test.cpp)
 target_link_libraries(tyloinfer-metal-dense-hc-test PRIVATE mfq-metal-runtime)
 target_compile_features(tyloinfer-metal-dense-hc-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-dense-hc-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
-add_test(NAME tyloinfer-metal-dense-hc-test COMMAND tyloinfer-metal-dense-hc-test)
+tyloinfer_test(gpu-fast tyloinfer-metal-dense-hc-test)
 
 add_executable(mfq-metal-qwen-gated-hc-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/qwen_gated_hc_test.cpp
@@ -1277,13 +1216,12 @@ target_compile_features(
 set_target_properties(mfq-metal-qwen-gated-hc-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-qwen-gated-hc-test
-    COMMAND mfq-metal-qwen-gated-hc-test
-)
-add_test(NAME mfq-metal-qwen-gated-hc-no-nax-test COMMAND mfq-metal-qwen-gated-hc-test)
-set_tests_properties(mfq-metal-qwen-gated-hc-no-nax-test PROPERTIES
-    ENVIRONMENT "TYLOINFER_METAL_DISABLE_NAX=1;MFQ_METAL_DISABLE_NAX=1")
+tyloinfer_test(gpu-fast mfq-metal-qwen-gated-hc-test)
+if(BUILD_TESTING)
+    tyloinfer_test(gpu-fast mfq-metal-qwen-gated-hc-no-nax-test mfq-metal-qwen-gated-hc-test)
+    set_tests_properties(mfq-metal-qwen-gated-hc-no-nax-test PROPERTIES
+        ENVIRONMENT "TYLOINFER_METAL_DISABLE_NAX=1;MFQ_METAL_DISABLE_NAX=1")
+endif()
 
 add_executable(mfq-metal-grid-vision-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_grid_vision_test.cpp
@@ -1298,10 +1236,7 @@ set_target_properties(
     mfq-metal-grid-vision-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-grid-vision-test
-    COMMAND mfq-metal-grid-vision-test
-)
+tyloinfer_test(gpu-fast mfq-metal-grid-vision-test)
 
 add_executable(mfq-metal-qwen35-full-attention-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_qwen35_full_attention_test.cpp
@@ -1316,10 +1251,7 @@ set_target_properties(
     mfq-metal-qwen35-full-attention-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-qwen35-full-attention-test
-    COMMAND mfq-metal-qwen35-full-attention-test
-)
+tyloinfer_test(gpu-fast mfq-metal-qwen35-full-attention-test)
 
 add_executable(mfq-metal-qwen35-linear-attention-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_qwen35_linear_attention_test.cpp
@@ -1334,10 +1266,7 @@ set_target_properties(
     mfq-metal-qwen35-linear-attention-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-qwen35-linear-attention-test
-    COMMAND mfq-metal-qwen35-linear-attention-test
-)
+tyloinfer_test(gpu-fast mfq-metal-qwen35-linear-attention-test)
 
 add_executable(mfq-metal-sampling-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_sampling_test.cpp
@@ -1349,10 +1278,7 @@ target_compile_features(mfq-metal-sampling-test PRIVATE cxx_std_20)
 set_target_properties(mfq-metal-sampling-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-sampling-test
-    COMMAND mfq-metal-sampling-test
-)
+tyloinfer_test(gpu-fast mfq-metal-sampling-test)
 
 add_executable(mfq-metal-qwen35-causal-lm-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_qwen35_causal_lm_test.cpp
@@ -1367,10 +1293,7 @@ set_target_properties(
     mfq-metal-qwen35-causal-lm-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-qwen35-causal-lm-test
-    COMMAND mfq-metal-qwen35-causal-lm-test
-)
+tyloinfer_test(gpu-heavy mfq-metal-qwen35-causal-lm-test)
 
 add_executable(mfq-metal-nemotron-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_nemotron_h_test.cpp
@@ -1385,8 +1308,7 @@ set_target_properties(
     mfq-metal-nemotron-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(NAME mfq-metal-nemotron-conv-test
-    COMMAND mfq-metal-nemotron-test --check-cached-conv)
+tyloinfer_test(gpu-fast mfq-metal-nemotron-conv-test mfq-metal-nemotron-test --check-cached-conv)
 add_executable(mfq-metal-minicpmo45-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_minicpmo45_test.cpp
 )
@@ -1400,10 +1322,7 @@ set_target_properties(
     mfq-metal-minicpmo45-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
-add_test(
-    NAME mfq-metal-minicpmo45-test
-    COMMAND mfq-metal-minicpmo45-test
-)
+tyloinfer_test(gpu-heavy mfq-metal-minicpmo45-test)
 
 add_executable(mfq-metal-qwen35-grouped-parity
     ${PROJECT_SOURCE_DIR}/backends/metal/tools/qwen35_grouped_parity.cpp

@@ -17,7 +17,7 @@ inline void check(bool ok, const char* message) {
 }
 void capture_window(DecodeWindow& window, const std::function<void()>& body);
 void check_captured_cat();
-void check_attention_logical_prefix();
+[[nodiscard]] bool check_attention_logical_prefix();
 void check_sampling_fallback();
 void check_sampling_storage();
 void check_tts_sampling();

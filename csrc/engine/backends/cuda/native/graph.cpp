@@ -148,7 +148,7 @@ void Graph::capture_begin() {
     if (active.device_index() != device_ || active.stream() != stream_.stream()) {
         throw Error("CUDA graph capture stream differs from its prepared memory stream");
     }
-    begin_capture(cudaStreamCaptureModeGlobal);
+    begin_capture(cudaStreamCaptureModeThreadLocal);
 }
 
 void Graph::capture_begin_shared(const std::vector<StreamHandle>& participants) {

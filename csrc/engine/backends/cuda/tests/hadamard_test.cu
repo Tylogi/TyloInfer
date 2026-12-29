@@ -64,12 +64,12 @@ template <class T> void run(int rows, int width, int block, bool adjoint, bool i
         signs[i] = (i * 17 + i / 7) % 3 ? -1 : 1;
     Device<T> source(count + 2), old(count + 2), dest(count + 2);
     Device<std::int8_t> sign(width + 2);
-    check(cudaMemcpy(source.data, input.data(), input.size() * sizeof(T), cudaMemcpyHostToDevice));
-    check(cudaMemcpy(dest.data, input.data(), input.size() * sizeof(T), cudaMemcpyHostToDevice));
-    check(cudaMemcpy(old.data, input.data(), input.size() * sizeof(T), cudaMemcpyHostToDevice));
-    check(cudaMemcpy(sign.data, signs.data(), signs.size(), cudaMemcpyHostToDevice));
     cudaStream_t stream;
     check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    check(cudaMemcpyAsync(source.data, input.data(), input.size() * sizeof(T), cudaMemcpyHostToDevice, stream));
+    check(cudaMemcpyAsync(dest.data, input.data(), input.size() * sizeof(T), cudaMemcpyHostToDevice, stream));
+    check(cudaMemcpyAsync(old.data, input.data(), input.size() * sizeof(T), cudaMemcpyHostToDevice, stream));
+    check(cudaMemcpyAsync(sign.data, signs.data(), signs.size(), cudaMemcpyHostToDevice, stream));
     int active_device = 0, regular_shared = 0;
     check(cudaGetDevice(&active_device));
     check(cudaDeviceGetAttribute(&regular_shared, cudaDevAttrMaxSharedMemoryPerBlock, active_device));

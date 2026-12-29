@@ -431,12 +431,8 @@ int main() try {
             for (int tokens : {2, 3, 4})
                 for (bool half : {false, true})
                     run_mixed(formats, columns, tokens, half, cases, true);
-    for (int columns : {256, 512, 768, 1024, 1280, 2048, 2560, 4096, 6144, 10240})
-        for (int rows : {1, 33})
-            for (int tokens : {2, 3, 4})
-                for (bool half : {false, true})
-                    run(GGML_TYPE_Q5_K, rows, columns, tokens, half, cases);
-    for (auto format : {GGML_TYPE_IQ4_XS, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K}) {
+    // gguf_affine_groups_test owns the aligned Q5_K scalar/window matrix.
+    for (auto format : {GGML_TYPE_IQ4_XS, GGML_TYPE_Q6_K}) {
         for (int columns : {256, 512, 768, 1024, 1280, 2048, 2560, 4096, 6144, 10240})
             for (int rows : {1, 33})
                 for (int tokens : {5, 6, 7, 8})
@@ -446,6 +442,9 @@ int main() try {
             for (bool half : {false, true})
                 run(format, 33, 1280, tokens, half, cases, 4);
     }
+    for (int tokens : {5, 6, 7, 8})
+        for (bool half : {false, true})
+            run(GGML_TYPE_Q5_K, 33, 1280, tokens, half, cases, 4);
     // Cover both the base and every row's alignment, including rows that
     // alternate between four/eight-byte alignment. Replays replace weights
     // as well as activations under the same captured graph.

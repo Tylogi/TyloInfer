@@ -1,6 +1,6 @@
+#include "tests/support/check.h"
 #include "engine/ops/host_experts.h"
 #include <atomic>
-#include <cassert>
 #include <chrono>
 #include <stdexcept>
 #include <thread>
@@ -12,13 +12,15 @@
 #include <windows.h>
 #endif
 
+using test_check::require;
+
 namespace {
 void verify_host_placement() {
     const auto first = tyloi::cpu::detect_cpu_topology(true);
     const auto last = tyloi::cpu::detect_cpu_topology(true, tyloi::cpu::PoolAffinity::All, tyloi::cpu::HostCore::Last);
-    assert(first.worker_cores.size() == last.worker_cores.size());
+    require(first.worker_cores.size() == last.worker_cores.size());
     if (first.is_hybrid)
-        assert(first.host_core == last.host_core);
+        require(first.host_core == last.host_core);
 #ifdef _WIN32
     const auto selected = [] {
         ULONG count = 0;
@@ -33,36 +35,36 @@ void verify_host_placement() {
     };
     const auto original = selected();
     GROUP_AFFINITY original_group{};
-    assert(GetThreadGroupAffinity(GetCurrentThread(), &original_group));
+    require(GetThreadGroupAffinity(GetCurrentThread(), &original_group));
     {
         tyloi::cpu::ScopedHostAffinity outer(last.host_core);
         const auto outer_sets = selected();
-        assert(outer_sets.size() == 1);
+        require(outer_sets.size() == 1);
         {
             tyloi::cpu::ScopedHostAffinity inner(first.host_core);
-            assert(selected().size() == 1);
+            require(selected().size() == 1);
         }
-        assert(selected() == outer_sets);
+        require(selected() == outer_sets);
         {
             tyloi::cpu::ScopedHostAffinity noop(-1);
-            assert(selected() == outer_sets);
+            require(selected() == outer_sets);
         }
-        assert(!tyloi::cpu::pin_current_thread(100000).valid);
-        assert(selected() == outer_sets);
+        require(!tyloi::cpu::pin_current_thread(100000).valid);
+        require(selected() == outer_sets);
         GROUP_AFFINITY current{};
-        assert(GetThreadGroupAffinity(GetCurrentThread(), &current));
-        assert(current.Group == original_group.Group && current.Mask == original_group.Mask);
+        require(GetThreadGroupAffinity(GetCurrentThread(), &current));
+        require(current.Group == original_group.Group && current.Mask == original_group.Mask);
     }
-    assert(selected() == original);
+    require(selected() == original);
     try {
         tyloi::cpu::ScopedHostAffinity guard(last.host_core);
         throw std::runtime_error("placement unwind");
     } catch (const std::runtime_error&) {
     }
-    assert(selected() == original);
+    require(selected() == original);
     GROUP_AFFINITY restored{};
-    assert(GetThreadGroupAffinity(GetCurrentThread(), &restored));
-    assert(restored.Group == original_group.Group && restored.Mask == original_group.Mask);
+    require(GetThreadGroupAffinity(GetCurrentThread(), &restored));
+    require(restored.Group == original_group.Group && restored.Mask == original_group.Mask);
     std::cout
         << "Windows caller CPU Sets: nested/default/invalid/exception restoration and hard group mask unchanged PASS\n";
 #endif
@@ -88,7 +90,7 @@ int main() {
                 seen[i].fetch_add(1);
         });
         for (int i = 0; i < n; ++i)
-            assert(seen[i] == 1);
+            require(seen[i] == 1);
     }
     bool threw = false;
     try {
@@ -96,7 +98,7 @@ int main() {
     } catch (const std::runtime_error&) {
         threw = true;
     }
-    assert(threw);
+    require(threw);
     std::atomic<int> completed{0};
     auto client = [&] {
         for (int i = 0; i < 100; ++i)
@@ -105,7 +107,7 @@ int main() {
     std::thread a(client), b(client);
     a.join();
     b.join();
-    assert(completed == 3400);
+    require(completed == 3400);
     tyloi::HostParallelProfile profile;
     pool.rows(8192, [&](auto begin, auto end) { completed += static_cast<int>(end - begin); }, &profile);
     if (profile.rows != 8192 || profile.participants != 6 || profile.worker_arrivals > 5 || profile.failed ||
@@ -114,5 +116,5 @@ int main() {
     pool.rows(0, [](auto, auto) { throw std::runtime_error("empty profiled expert work"); }, &profile);
     if (profile.rows || profile.wall_ns || profile.participants)
         throw std::runtime_error("empty expert profile retained previous dispatch");
-    pool.rows(0, [](auto, auto) { assert(false); });
+    pool.rows(0, [](auto, auto) { require(false); });
 }

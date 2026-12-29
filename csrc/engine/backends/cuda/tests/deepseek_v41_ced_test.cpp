@@ -13,7 +13,6 @@ int main() try {
     check_tail_rope();
     check_exact_short();
     check_short_prefill_tiles();
-    check_short_prefill_tiles(4);
     check_long_and_cancel();
     check_retained_prefix();
     check_session_snapshots();

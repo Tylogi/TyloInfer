@@ -40,7 +40,6 @@ DenseTensor values(std::vector<std::int64_t> shape, tyloi::ScalarType dtype, flo
         host.data_ptr<float>()[i] = std::sin(float(i) * .127f + phase) * 1.7f;
     return host.to(dtype).to(tyloi::kCUDA);
 }
-using gguf_storage_test::quantized_weight;
 } // namespace
 
 void same_packets(const gg::ProjectionInput& actual, const gg::ProjectionInput& expected) {
@@ -174,7 +173,8 @@ void small_window_rms_checks() {
         std::vector<GgmlQuantizedTensor> weights;
         std::vector<Tensor> group;
         for (auto type : types) {
-            weights.push_back(quantized_weight(type, out, width));
+            weights.push_back(gguf_storage_test::packed_weight(
+                type, out, width, gguf_storage_test::fixture_image(type, out, width), true));
             group.emplace_back(std::make_shared<GgmlQuantizedTensor>(weights.back()));
         }
         auto corrected = weights;

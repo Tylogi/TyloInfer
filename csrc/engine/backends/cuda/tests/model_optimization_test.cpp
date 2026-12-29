@@ -1,3 +1,4 @@
+#include "engine/backends/cuda/native/env.h"
 #include "model_optimization_cases.h"
 #include "engine/models/qwen4/factory.h"
 #include "engine/models/qwen4_exp/factory.h"
@@ -236,7 +237,7 @@ int main(int argc, char** argv) try {
 
     cuda::Executor executor({}, 0);
     auto execution = executor.enter();
-    if (std::getenv("TYLOINFER_TEST_ROUTER_ONLY")) {
+    if (tyloi::cuda::env_value("TYLOINFER_TEST_ROUTER_ONLY") == "1") {
         require(!selected->optimization_package().empty(), "router check requires the package");
         test_format_selection(*selected);
         auto layer = selected->layer_factory()();
@@ -244,7 +245,7 @@ int main(int argc, char** argv) try {
         test_router_projection(*layer);
         return 0;
     }
-    if (std::getenv("TYLOINFER_TEST_MOE_HC_ONLY")) {
+    if (tyloi::cuda::env_value("TYLOINFER_TEST_MOE_HC_ONLY") == "1") {
         test_format_selection(*selected);
         require(selected->layer_factory() != nullptr, "MoE/HC check requires the package");
         auto layer = selected->layer_factory()();

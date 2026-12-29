@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "engine/backends/metal/native/resident_allocations.h"
 #include "engine/backends/metal/native/memory.h"
 #include "engine/backends/metal/native/pinned.h"
@@ -5,13 +6,14 @@
 #include <mlx/allocator.h>
 #include <mlx/mlx.h>
 
-#include <cassert>
 #include <cstring>
 #include <iostream>
 #include <optional>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <sys/resource.h>
+
+using test_check::require;
 
 static std::optional<vm_region_basic_info_data_64_t> page_info(void* pointer) {
     mach_vm_address_t address = reinterpret_cast<std::uintptr_t>(pointer);
@@ -105,33 +107,33 @@ int main() {
     scratch.reset();
     mlx::core::clear_cache();
     const auto before = tyloi::metal::wired_memory();
-    assert(before < bytes);
+    require(before < bytes);
     mlx::core::set_wired_limit(limit);
-    assert(tyloi::metal::wired_memory() == before);
+    require(tyloi::metal::wired_memory() == before);
     tyloi::metal::refresh_residency();
     const auto after = tyloi::metal::wired_memory();
-    assert(after >= bytes && after <= limit);
+    require(after >= bytes && after <= limit);
     bool weight_budget_rejected = false;
     try {
         tyloi::metal::ResidentAllocations::take(log, bytes - 1);
     } catch (const std::runtime_error&) {
         weight_budget_rejected = true;
     }
-    assert(weight_budget_rejected);
+    require(weight_budget_rejected);
     log.clear();
     tyloi::metal::AllocationScope::record(*weights);
     auto alias = mlx::core::reshape(*weights, mlx::core::Shape{bytes / 2, 2});
     mlx::core::eval(alias);
     tyloi::metal::AllocationScope::record(alias);
     auto residency = tyloi::metal::ResidentAllocations::take(log, limit);
-    assert(residency && residency->bytes() == weights->buffer_size());
-    assert(weights->data<std::uint8_t>()[0] == 1);
-    assert(weights->data<std::uint8_t>()[bytes - 1] == 1);
-    assert(!tyloi::metal::ResidentAllocations::take(log, limit));
+    require(residency && residency->bytes() == weights->buffer_size());
+    require(weights->data<std::uint8_t>()[0] == 1);
+    require(weights->data<std::uint8_t>()[bytes - 1] == 1);
+    require(!tyloi::metal::ResidentAllocations::take(log, limit));
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-    assert(residency->bytes() == weights->buffer_size());
-    assert(weights->data<std::uint8_t>()[0] == 1);
-    assert(weights->data<std::uint8_t>()[bytes - 1] == 1);
+    require(residency->bytes() == weights->buffer_size());
+    require(weights->data<std::uint8_t>()[0] == 1);
+    require(weights->data<std::uint8_t>()[bytes - 1] == 1);
     alias = array({0}, mlx::core::uint8);
     std::optional<array> excess{allocate(bytes)};
     bool rejected = false;
@@ -140,16 +142,16 @@ int main() {
     } catch (const std::runtime_error&) {
         rejected = true;
     }
-    assert(rejected);
+    require(rejected);
     excess.reset();
     weights.reset();
     mlx::core::clear_cache();
     for (int attempt = 0; attempt < 100 && residency->bytes() != 0; ++attempt) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    assert(residency->bytes() == 0);
+    require(residency->bytes() == 0);
     residency.reset();
     mlx::core::set_wired_limit(0);
-    assert(mlx::core::get_active_memory() < (1 << 20));
+    require(mlx::core::get_active_memory() < (1 << 20));
     std::cout << "Metal residency: saturated=" << saturated << " released=" << before << " rewired=" << after << '\n';
 }
