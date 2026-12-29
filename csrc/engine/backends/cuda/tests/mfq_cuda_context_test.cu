@@ -1,3 +1,4 @@
+#include "tests/support/check.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/error.h"
@@ -5,7 +6,6 @@
 
 #include <cuda_runtime_api.h>
 
-#include <cassert>
 #include <thread>
 #include <limits>
 #include <cstdint>
@@ -14,12 +14,10 @@
 #include <string>
 #include <stdexcept>
 
+using test_check::require;
+
 int pinned_recovery_contract_case() {
     using namespace tyloi::cuda;
-    const auto require = [](bool value) {
-        if (!value)
-            throw std::runtime_error("pinned recovery control contract failed");
-    };
     const auto maximum = std::numeric_limits<std::size_t>::max();
     require(pinned_headroom_shortage(32, 64, 8, 8) == 0);
     require(pinned_headroom_shortage(48, 64, 16, 8) == 8);
@@ -67,7 +65,7 @@ int main(int argc, char** argv) {
     tyloi::cuda::Event copied;
     copied.record(context->stream().get());
     copied.synchronize();
-    assert(copied.ready());
+    require(copied.ready());
 
     values[0] = 0;
     values[1] = 0;
@@ -76,10 +74,10 @@ int main(int argc, char** argv) {
     TYLOINFER_NATIVE_CUDA_CHECK(
         cudaMemcpyAsync(host.data(), device.data(), host.size(), cudaMemcpyDeviceToHost, context->stream().get()));
     context->stream().synchronize();
-    assert(values[0] == 1);
-    assert(values[1] == 2);
-    assert(values[2] == 3);
-    assert(values[3] == 4);
+    require(values[0] == 1);
+    require(values[1] == 2);
+    require(values[2] == 3);
+    require(values[3] == 4);
 
     context->trim();
 }

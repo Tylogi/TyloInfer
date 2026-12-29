@@ -610,7 +610,6 @@ add_test(NAME tyloinfer-metal-gguf-projection-moe-test COMMAND tyloinfer-metal-g
 add_test(NAME tyloinfer-metal-gguf-projection-alignment-test COMMAND tyloinfer-metal-gguf-projection-moe-test check-alignment)
 add_test(NAME tyloinfer-metal-gguf-projection-shared-test COMMAND tyloinfer-metal-gguf-projection-moe-test check-shared)
 add_test(NAME tyloinfer-metal-gguf-projection-cache-test COMMAND tyloinfer-metal-gguf-projection-moe-test check-cache)
-set_tests_properties(tyloinfer-metal-gguf-projection-shared-test PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(tyloinfer-metal-gguf-staged-pair-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_gguf_staged_pair_test.cpp)
 target_link_libraries(tyloinfer-metal-gguf-staged-pair-test PRIVATE mfq-metal-runtime mfq-ggml)
@@ -621,6 +620,10 @@ add_test(NAME tyloinfer-metal-gguf-projection-alignment-no-nax-test
     COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-projection-moe-test> check-alignment)
 add_test(NAME tyloinfer-metal-gguf-projection-moe-no-nax-test
     COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-projection-moe-test>)
+set_tests_properties(tyloinfer-metal-gguf-projection-shared-test tyloinfer-metal-gguf-projection-moe-test
+    tyloinfer-metal-gguf-projection-alignment-test tyloinfer-metal-gguf-projection-cache-test
+    tyloinfer-metal-gguf-projection-alignment-no-nax-test tyloinfer-metal-gguf-projection-moe-no-nax-test
+    PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME tyloinfer-metal-gguf-gyro-rotation-no-nax-test
     COMMAND ${CMAKE_COMMAND} -E env TYLOINFER_METAL_DISABLE_NAX=1 $<TARGET_FILE:tyloinfer-metal-gguf-gyro-rotation-test>)
 target_link_libraries(tyloinfer-metal-gguf-cache-test PRIVATE mfq-metal-runtime mfq-ggml mfq::json)
@@ -919,7 +922,6 @@ add_test(NAME mfq-metal-inference-warmup-test COMMAND mfq-metal-inference-warmup
 add_executable(mfq-metal-memory-residency-test ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_memory_residency_test.cpp)
 target_link_libraries(mfq-metal-memory-residency-test PRIVATE mfq-metal-runtime)
 target_compile_features(mfq-metal-memory-residency-test PRIVATE cxx_std_20)
-target_compile_options(mfq-metal-memory-residency-test PRIVATE -UNDEBUG)
 set_target_properties(mfq-metal-memory-residency-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 add_test(NAME mfq-metal-memory-residency-test COMMAND mfq-metal-memory-residency-test)

@@ -1,10 +1,7 @@
-# Backend-independent native tests. Keep assert checks in Release too.
-# Same include roots as the mfq-core interface every test links against.
+# Backend-independent native tests.
 include_directories(${PROJECT_SOURCE_DIR})
 if(MSVC)
-    add_compile_options("/FI${PROJECT_SOURCE_DIR}/tests/assertions.h" $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-else()
-    add_compile_options(-UNDEBUG)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
 endif()
 
 function(tyloinfer_link_engine_test target)

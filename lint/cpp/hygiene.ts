@@ -1,10 +1,12 @@
-import { maskCpp } from './includes.ts';
+import { posix } from 'node:path';
+import { includes, maskCpp } from './includes.ts';
 import { cmakePattern, headerPattern, hygieneRules as rules, type Diagnostic } from './rules.ts';
 
 // Treat CMake quotes and bracket arguments as single tokens, including embedded '#' and ')'.
 function* declarations(source: string) {
   const tokens = /#?\[(=*)\[[\s\S]*?\]\1\]|#[^\n]*|"(?:\\.|[^"\\])*"|[()]|[^\s()#"]+/g;
   let start = -1;
+  let command = '';
   let depth = 0;
   const args: string[] = [];
   for (const match of source.matchAll(tokens)) {
@@ -17,6 +19,8 @@ function* declarations(source: string) {
       if (!depth && start >= 0) {
         const [name, ...options] = args;
         yield {
+          command,
+          args: [...args],
           name: name?.toLowerCase() ?? '',
           options,
           line: source.slice(0, start).split('\n').length,
@@ -25,7 +29,8 @@ function* declarations(source: string) {
         args.length = 0;
       }
     } else if (!depth) {
-      start = /^FetchContent_Declare$/i.test(token) ? match.index : -1;
+      command = token.toLowerCase();
+      start = match.index;
     } else if (start >= 0) {
       args.push(
         token.startsWith('"')
@@ -39,6 +44,32 @@ function* declarations(source: string) {
 export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   const names = new Map<string, string>();
+  const skips = new Set<string>();
+  for (const [file, source] of files) {
+    if (
+      file.startsWith('backends/hip/') ||
+      cmakePattern.test(file) ||
+      !/(?:^|\/)tests?\/|_test\./.test(file)
+    )
+      continue;
+    const code = maskCpp(source);
+    for (const { name, line } of includes(source))
+      if (name === 'cassert' || name === 'assert.h')
+        diagnostics.push({
+          rule: 'C4',
+          file,
+          line,
+          summary: 'use tests/support/check.h instead of ' + name,
+        });
+    for (const match of code.matchAll(/\bassert\s*\(/g))
+      diagnostics.push({
+        rule: 'C4',
+        file,
+        line: code.slice(0, match.index).split('\n').length,
+        summary: 'use unconditional require() in tests',
+      });
+    if (/\breturn\s+77\b|\bskip_test\s*\(|[?:]\s*77\s*;/.test(code)) skips.add(file);
+  }
   for (const [file, source] of files) {
     const report = (line: number, summary: string, value?: number, evidence?: string[]) =>
       diagnostics.push({ rule: 'C4', file, line, summary, value, evidence });
@@ -62,7 +93,11 @@ export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
         report(limit + 1, 'header exceeds ' + limit + ' lines', lines);
       }
     } else if (cmakePattern.test(file)) {
-      for (const { name, options, line } of declarations(source)) {
+      const calls = [...declarations(source)];
+      if (!file.startsWith('backends/hip/'))
+        diagnostics.push(...testRegistrations(file, calls, skips));
+      for (const { command, name, options, line } of calls) {
+        if (command !== 'fetchcontent_declare') continue;
         const label = 'FetchContent_Declare(' + name + ') ';
         const option = (key: string) => {
           const index = options.findIndex((token) => token.toUpperCase() === key);
@@ -82,4 +117,53 @@ export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
     }
   }
   return diagnostics;
+}
+
+function testRegistrations(
+  file: string,
+  calls: { command: string; args: string[]; options: string[]; line: number }[],
+  skips: Set<string>,
+) {
+  const issues: Diagnostic[] = [];
+  const targets = new Set<string>();
+  const configured = new Set<string>();
+  for (const { command, args, options } of calls) {
+    if (command === 'set_tests_properties') {
+      const end = args.indexOf('PROPERTIES');
+      const index = args.indexOf('SKIP_RETURN_CODE', end);
+      if (index >= 0 && args[index + 1] === '77')
+        for (const name of args.slice(0, end)) configured.add(name);
+    }
+    if (
+      ![
+        'add_executable',
+        'target_sources',
+        'mfq_add_cuda_test',
+        'tyloinfer_add_core_test',
+      ].includes(command)
+    )
+      continue;
+    for (const source of options) {
+      const path = source
+        .replace(/^[$]\{PROJECT_SOURCE_DIR\}\//, '/')
+        .replace(/^[$]\{TYLOINFER_CUDA_ROOT\}\//, '/engine/backends/cuda/');
+      if (skips.has(path.startsWith('/') ? path.slice(1) : posix.join(posix.dirname(file), path)))
+        targets.add(args[0]!);
+    }
+  }
+  for (const { command, args, line } of calls) {
+    if (command !== 'add_test' && command !== 'tyloinfer_add_core_test') continue;
+    const named = command === 'add_test' && args[0] === 'NAME';
+    const name = args[named ? 1 : 0]!;
+    const target =
+      command === 'tyloinfer_add_core_test'
+        ? name
+        : args
+            .slice(named ? args.indexOf('COMMAND') + 1 : 1)
+            .map((arg) => arg.replace(/^\$<TARGET_FILE:([^>]+)>$/, '$1'))
+            .find((arg) => targets.has(arg));
+    if (target && targets.has(target) && !configured.has(name))
+      issues.push({ rule: 'C4', file, line, summary: name + ' requires SKIP_RETURN_CODE 77' });
+  }
+  return issues;
 }

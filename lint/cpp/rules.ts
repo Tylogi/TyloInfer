@@ -174,6 +174,7 @@ const directions: Direction[] = [
 ];
 
 function forbiddenLocal(file: string, target: string): boolean {
+  if (target === 'tests/support/check.h' && /(?:^|\/)tests\//.test(file)) return false;
   for (const { from, allow, deny } of directions) {
     if (!from.test(file)) continue;
     if (deny?.test(target) || (allow && !allow.test(target))) return true;

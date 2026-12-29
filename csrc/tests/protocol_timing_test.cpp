@@ -1,10 +1,12 @@
+#include "tests/support/check.h"
 #include "transport/protocol/protocol.h"
 
 #include <nlohmann/json.hpp>
 
-#include <cassert>
 #include <chrono>
 #include <cmath>
+
+using test_check::require;
 
 using json = nlohmann::ordered_json;
 
@@ -22,25 +24,25 @@ int main() {
     result.completion_tokens = 6;
 
     const auto single = tyloi::protocol::request_metric_values(result, metrics);
-    assert(std::abs(single.decode_tps - 100.0) < 1e-12);
+    require(std::abs(single.decode_tps - 100.0) < 1e-12);
 
     metrics.first_step_tokens = 3;
     const auto speculative = tyloi::protocol::request_metric_values(result, metrics);
-    assert(speculative.first_step_tokens == 3);
-    assert(std::abs(speculative.first_step_ms - 7.0) < 1e-12);
-    assert(std::abs(speculative.decode_tps - 60.0) < 1e-12);
-    assert(speculative.decode_ms == single.decode_ms);
-    assert(speculative.ttft_ms == single.ttft_ms);
+    require(speculative.first_step_tokens == 3);
+    require(std::abs(speculative.first_step_ms - 7.0) < 1e-12);
+    require(std::abs(speculative.decode_tps - 60.0) < 1e-12);
+    require(speculative.decode_ms == single.decode_ms);
+    require(speculative.ttft_ms == single.ttft_ms);
 
     metrics.cached_tokens = 3840;
     const auto cached = tyloi::protocol::request_metric_values(result, metrics);
-    assert(cached.cached_tokens == 3840);
+    require(cached.cached_tokens == 3840);
     const auto usage = json::parse(tyloi::protocol::usage_json(4096, result.completion_tokens, cached.cached_tokens));
-    assert(usage.at("prompt_tokens") == 4096);
-    assert(usage.at("prompt_tokens_details").at("cached_tokens") == 3840);
-    assert(usage.at("total_tokens") == 4102);
+    require(usage.at("prompt_tokens") == 4096);
+    require(usage.at("prompt_tokens_details").at("cached_tokens") == 3840);
+    require(usage.at("total_tokens") == 4102);
     const auto cold = json::parse(tyloi::protocol::usage_json(4096, result.completion_tokens));
-    assert(cold.at("prompt_tokens_details").at("cached_tokens") == 0);
+    require(cold.at("prompt_tokens_details").at("cached_tokens") == 0);
     const auto clamped = json::parse(tyloi::protocol::usage_json(128, 1, 256));
-    assert(clamped.at("prompt_tokens_details").at("cached_tokens") == 128);
+    require(clamped.at("prompt_tokens_details").at("cached_tokens") == 128);
 }

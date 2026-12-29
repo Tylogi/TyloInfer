@@ -27,7 +27,7 @@
     "build": "pnpm build:studio && pnpm build:plugins",
     "typecheck": "tsc --noEmit",
     "test": "pnpm build:plugins && pnpm test:built",
-    "test:lint": "node --test lint/ts/*.test.mts lint/cpp/*.test.mts",
+    "test:lint": "node --test lint/ts/*.test.mts lint/cpp/*.test.mts lint/cpp/*.test.mjs",
     "lint:cpp-deps": "node lint/cpp/check.ts --baseline lint/cpp/baseline.json",
     "test:built": "pnpm test:lint && pnpm test:server && pnpm test:contracts && pnpm test:studio && pnpm test:plugins:built && pnpm test:electron",
     "build:node": "node build-node.ts",

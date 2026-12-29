@@ -1,13 +1,15 @@
+#include "tests/support/check.h"
 #include "execution_fixture.h"
 #include "engine/backends/cuda/ops/vision/attention.h"
 #include "engine/models/common/vision/block.h"
 #include "engine/ops/ops.h"
 
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <iostream>
 #include <limits>
+
+using test_check::require;
 
 static void check_pre_norm_block(tyloi::Device device) {
     using namespace tyloi;
@@ -28,9 +30,9 @@ static void check_pre_norm_block(tyloi::Device device) {
     auto radio = ops::read_floats(block.forward(input));
     block.approximate_gelu = true;
     auto siglip = ops::read_floats(block.forward(input, mask));
-    assert(radio.size() == 4 && siglip.size() == 4);
-    assert(std::abs(radio[0] - (-1.f - .15865525f)) < 3e-5f);
-    assert(std::abs(siglip[0] - (-2.f - .15880801f)) < 3e-5f);
+    require(radio.size() == 4 && siglip.size() == 4);
+    require(std::abs(radio[0] - (-1.f - .15865525f)) < 3e-5f);
+    require(std::abs(siglip[0] - (-2.f - .15880801f)) < 3e-5f);
 }
 
 static void check_attention_widths(tyloi::Device device) {
@@ -48,11 +50,11 @@ static void check_attention_widths(tyloi::Device device) {
         const auto reference =
             ops::read_floats(cuda::ops::segmented_attention(q.dense(), k.dense(), v.dense(), lengths, false));
         auto result = ops::segmented_attention(q, k, v, lengths);
-        assert(result.dense().sizes() == q.dense().sizes());
+        require(result.dense().sizes() == q.dense().sizes());
         const auto actual = ops::read_floats(result);
-        assert(actual.size() == reference.size());
+        require(actual.size() == reference.size());
         for (std::size_t i = 0; i < actual.size(); ++i)
-            assert(std::abs(actual[i] - reference[i]) < .001f);
+            require(std::abs(actual[i] - reference[i]) < .001f);
     }
 }
 
@@ -81,18 +83,18 @@ int main() try {
     const auto reference =
         ops::attention(reference_input(q), reference_input(k), reference_input(v), {}, 1.0 / std::sqrt(double(width)));
     const auto expected_whole = ops::read_floats(ops::contiguous(ops::transpose(reference, 1, 2)));
-    assert(whole.size() == expected_whole.size());
+    require(whole.size() == expected_whole.size());
     for (std::size_t i = 0; i < whole.size(); ++i)
-        assert(std::abs(whole[i] - expected_whole[i]) < .001f);
+        require(std::abs(whole[i] - expected_whole[i]) < .001f);
     const auto split = run({17, tokens - 17});
     const auto prefix = [](const Tensor& t) { return ops::slice(t, 0, 0, 17); };
     const auto first = ops::read_floats(ops::segmented_attention(prefix(q), prefix(k), prefix(v), {17}));
-    assert(std::equal(first.begin(), first.end(), split.begin()));
-    assert(split != whole);
+    require(std::equal(first.begin(), first.end(), split.begin()));
+    require(split != whole);
     for (const auto& invalid : std::vector<std::vector<std::int32_t>>{{}, {0, tokens}, {-1}, {1}, {tokens, 1}}) {
         try {
             run(invalid);
-            assert(false);
+            require(false);
         } catch (const std::invalid_argument&) {
         }
     }
@@ -103,16 +105,16 @@ int main() try {
     auto result = ops::read_floats(ops::segmented_attention(queries, keys, keys, {2}));
     const float p = 1.f / (1.f + std::exp(-1.f));
     const std::vector<float> expected{p, 1 - p, 0, 0, 1 - p, p, 0, 0};
-    assert(result.size() == expected.size());
+    require(result.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i)
-        assert(std::abs(result[i] - expected[i]) < .001f);
+        require(std::abs(result[i] - expected[i]) < .001f);
 
     const auto pair = [&](std::vector<float> data) {
         return ops::reshape(ops::tensor(data, execution.device), {1, 1, 2, 1});
     };
     const auto mask = pair({0, -std::numeric_limits<float>::infinity()});
     auto masked = ops::attention(pair({1, 1}), pair({1, 1}), pair({2, 9}), ops::transpose(mask, 2, 3), 1.);
-    assert(ops::read_floats(masked) == std::vector<float>({2, 2}));
+    require(ops::read_floats(masked) == std::vector<float>({2, 2}));
     check_pre_norm_block(execution.device);
     std::cout << "Vision attention segments, scaled softmax and padding mask passed\n";
 } catch (const std::exception& error) {
