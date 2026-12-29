@@ -564,3 +564,28 @@ it('confirms private cache reads and routes clear only to the owning model throu
   await waitFor(() => expect(purgeCache).toHaveBeenCalledExactlyOnceWith(model.id, 'prefix'));
   expect(started).toHaveBeenCalledOnce();
 });
+
+it.each(['paused', 'offline'])('forgets log snapshots across a %s source change', async (mode) => {
+  const api = {
+    ...fixture.api,
+    logs: vi.fn().mockResolvedValue({ logs: [{ time: '2026-01-01', message: 'original' }] }),
+    read: vi.fn().mockResolvedValue({ metrics: [] }),
+    jobs: vi.fn().mockResolvedValue([]),
+  };
+  const view = renderHook(
+    ({ id, freeze }) =>
+      useLogHistory(
+        api,
+        [{ ...model, id }],
+        freeze && mode === 'paused',
+        0,
+        !freeze || mode !== 'offline',
+      ),
+    { initialProps: { id: 'a', freeze: false } },
+  );
+  await waitFor(() => expect(view.result.current.logs).toHaveLength(1));
+  view.rerender({ id: 'b', freeze: true });
+  view.rerender({ id: 'a', freeze: true });
+  expect(view.result.current.logs).toEqual([]);
+  expect(view.result.current.updatedAt).toBeNull();
+});

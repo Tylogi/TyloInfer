@@ -10,17 +10,17 @@ import {
 } from '@contracts/catalog/repository';
 import { downloadJob, downloadTarget, matchingDownloadFiles } from '@contracts/catalog/downloads';
 import { useDownloadReuseView } from '@ui/features/models/useDownloadReuseView';
-import { RepositoryMetadata } from '@ui/services/repositoryMetadata';
+import { RepositoryMetadata } from '@contracts/services/repositoryMetadata';
 import type { PageApi } from './page-api';
-import type { DownloadRequest, Download } from '@contracts/api/downloads';
+import type { DownloadRequest, DownloadSnapshot } from '@contracts/api/downloads';
 import type { HubProvider, OfficialModels } from '@contracts/api/hub';
 import type { HubDownloadReuseRequest } from '@contracts/api';
 
-const repositories = new WeakMap<PageApi, RepositoryMetadata>();
+const repositories = new WeakMap<PageApi, RepositoryMetadata<AbortSignal>>();
 
 export function downloadServices(
   api: PageApi,
-  create: (request: DownloadRequest) => Promise<Download | null>,
+  create: (request: DownloadRequest) => Promise<DownloadSnapshot | null>,
 ): ModelBrowserServices<AbortSignal> {
   async function catalogWithHardware(request: Promise<OfficialModels>, signal?: AbortSignal) {
     const [catalog, hardware] = await Promise.all([
@@ -45,7 +45,7 @@ export function downloadServices(
   ) => hubInfo(await info(provider, repository, revision, signal));
   let repositoryCache = repositories.get(api);
   if (!repositoryCache) {
-    repositoryCache = new RepositoryMetadata(hubModelInfo);
+    repositoryCache = new RepositoryMetadata(AbortController, hubModelInfo);
     repositories.set(api, repositoryCache);
   }
   const reuse = async (request: HubDownloadReuseRequest, signal?: AbortSignal) => {

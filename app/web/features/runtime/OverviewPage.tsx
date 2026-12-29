@@ -13,7 +13,7 @@ import { useServingFeed, type ServingReader } from '@ui/features/runtime/useServ
 import { runtimeApi } from '../../api/runtime';
 import { MemoryHierarchy } from '@ui/features/runtime/MemoryHierarchy';
 import { residentMemoryCapacity } from '@ui/features/runtime/memoryArchitecture';
-import { jevEndpoint, openAIEndpoint } from './endpoint';
+import { openAIEndpoint } from './endpoint';
 import { getApiBaseUrl } from '../../api/client';
 import { toast } from '../../stores/toastStore';
 import { OverviewModels, OverviewEndpoints } from '@ui/features/runtime/OverviewPanels';
@@ -54,26 +54,6 @@ export function OverviewPage() {
   );
   const availableModelNames = runtimeModelNames(models, instances);
   const openAIUrl = openAIEndpoint(serviceUrl);
-  const endpoints = [
-    {
-      id: 'openai',
-      name: 'OpenAI',
-      label: tr('OpenAI 兼容端点', 'OpenAI-compatible endpoint'),
-      url: openAIUrl,
-    },
-    {
-      id: 'anthropic',
-      name: 'Anthropic',
-      label: tr('Anthropic 兼容端点', 'Anthropic-compatible endpoint'),
-      url: openAIUrl ? `${openAIUrl}/messages` : null,
-    },
-    {
-      id: 'jev',
-      name: 'Jev',
-      label: tr('Jev 决策端点', 'Jev decision endpoint'),
-      url: jevEndpoint(serviceUrl),
-    },
-  ];
   async function copyEndpoint(id: string, endpoint: string) {
     try {
       await navigator.clipboard.writeText(endpoint);
@@ -140,7 +120,8 @@ export function OverviewPage() {
       )}
       <div className="overview-footer-grid">
         <OverviewEndpoints
-          endpoints={endpoints}
+          openAI={openAIUrl}
+          anthropic={openAIUrl}
           copied={endpointCopied}
           copyEndpoint={(id, url) => void copyEndpoint(id, url)}
           tr={tr}

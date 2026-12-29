@@ -47,6 +47,7 @@ app/contracts/
   format/
     numbers.ts           # 字节、吞吐、延迟、百分比、时间格式化纯函数
     views.ts             # 原生运行态/缓存/策略/遥测数据到展示视图模型的纯转换
+  services/              # 跨端异步编排，调用方注入读取、写入和取消能力
   services.ts            # 注入给 app/ui/ 的传输无关前端服务接口定义（Model / Download / Runtime / Service / Analysis）
 ```
 
@@ -64,6 +65,7 @@ app/contracts/
 
 1. **零重复规则定义**：
    - 后端校验（`app/inference/`、`app/server/`、`app/plugins/host/`）与前端控件禁用/默认值逻辑（`app/ui/`、`app/web/`、`app/plugins/client/`）必须调用 `app/contracts/rules/` 中的同一组纯函数与常量表。
+   - KV 精度 `0` 表示显式关闭量化。未指定新 QSA 模式时，清除保存的编码并在规划和启动时禁用 CUDA 自动压缩。
    - 严禁在 UI 组件或服务端路由里各自硬编码端口、loopback 列表或某后端支持的 KV 精度集合。
 2. **强类型 RPC 边界**：
    - `app/contracts/rpc/schema.ts` 以「方法名 → 入参类型 + 出参类型 + 运行时校验器」的单一映射表定义全部 DSH RPC 方法；严禁使用 `Record<string, any>` 或 `unknown` 透传业务对象。
@@ -71,6 +73,7 @@ app/contracts/
 3. **纯函数与确定性**：
    - `rules/`、`catalog/`、`format/` 下所有导出函数均为纯函数（同输入必得同输出），不读取 `process.env`、系统时钟（除非显式传参）、文件系统或全局变量。
 4. **传输无关的服务接口（`services.ts`）**：
+   - `services/` 统一前缀缓存分页与归属、别名更新、加载归一化及仓库元数据缓存。仅使用 ES 类型，取消控制器由调用端注入。HTTP 和 RPC 共用 `api/native.ts` 的删除计划和别名类型。
    - `app/ui/` 业务面板所需的全部读写操作统一抽象在 `app/contracts/services.ts` 中，仅表达业务动作与返回契约，不包含 HTTP URL、状态码或 DSH RPC 通道细节。
 
 ---

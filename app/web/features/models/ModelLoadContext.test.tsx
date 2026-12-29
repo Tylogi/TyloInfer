@@ -239,7 +239,7 @@ it('uses the selected model directly and updates estimates without loading or as
   await waitFor(() => {
     expect(screen.getByLabelText('预计总占用')).toHaveTextContent('11 GiB');
   });
-  expect(cache).toHaveBeenCalledWith(model.id, expect.any(AbortSignal), true);
+  expect(cache).toHaveBeenCalledWith(model.id, expect.any(AbortSignal));
   fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '65536' } });
   expect(screen.getByLabelText('预计总占用')).toHaveTextContent('10 GiB');
   expect(screen.queryByRole('button', { name: '稀疏注意力模型' })).not.toBeInTheDocument();

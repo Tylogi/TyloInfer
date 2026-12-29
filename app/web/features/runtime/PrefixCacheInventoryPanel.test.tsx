@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest';
 import { PrefixCacheInventoryPanel } from './PrefixCacheInventoryPanel';
 import { ApiError } from '../../api/client';
-import { readPrefixPages } from '@ui/services/readPrefixPages';
+import { readPrefixPages } from '@contracts/services/readPrefixPages';
 import type { CacheInventory, ModelDescription } from '@contracts/api/native';
 import { toast } from '../../stores/toastStore';
 
@@ -376,17 +376,23 @@ it('limits simultaneous cache scans, preserves pagination order and cancels sibl
   const models = Array.from({ length: 12 }, (_, i) => ({ id: String(i) }) as ModelDescription);
   let peak = 0,
     active = 0;
-  const pages = await readPrefixPages(models, undefined, undefined, async (id, query) => {
-    peak = Math.max(peak, ++active);
-    await Promise.resolve();
-    active--;
-    return { matched: 2, entries: [{ id: id + '-' + (query.offset ?? 0) }] } as CacheInventory;
-  });
+  const pages = await readPrefixPages(
+    new AbortController(),
+    models,
+    undefined,
+    undefined,
+    async (id, query) => {
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return { matched: 2, entries: [{ id: id + '-' + (query.offset ?? 0) }] } as CacheInventory;
+    },
+  );
   expect(peak).toBeLessThanOrEqual(4);
   expect(pages.map((p) => itemAt(p.entries, 1).id)).toEqual(models.map((m) => m.id + '-1'));
   let cancelled = 0;
   await expect(
-    readPrefixPages(models, undefined, undefined, async (id, _, signal) => {
+    readPrefixPages(new AbortController(), models, undefined, undefined, async (id, _, signal) => {
       if (id === '0') throw new Error('scan failed');
       return new Promise<CacheInventory>((_, reject) =>
         signal.addEventListener('abort', () => {

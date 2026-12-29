@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as fixture from './page-fixtures';
-import type { Download } from '@contracts/api/downloads';
+import type { DownloadSnapshot } from '@contracts/api/downloads';
 import { downloadServices } from '../download-services';
 import { createPageApi } from '../page-api';
 import { downloadJob } from '@contracts/catalog/downloads';
@@ -19,7 +19,7 @@ const model = {
     { path: 'Sample-Q8_0.gguf', size: 40 },
   ],
 };
-const snapshot: Download = {
+const snapshot: DownloadSnapshot = {
   id: 'download',
   source: model,
   directory: 'checkpoint',

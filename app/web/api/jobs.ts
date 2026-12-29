@@ -1,4 +1,4 @@
-import type { Download, DownloadEvent } from '@contracts/api/downloads';
+import type { DownloadSnapshot, DownloadEvent } from '@contracts/api/downloads';
 import { request, apiConnectionRevision, assertApiConnection } from './client';
 import type { JobResource, JobEventResource, RuntimeLogEntry } from '@contracts/api';
 import { getOperation, operationList, removeOperation } from './operations';
@@ -12,11 +12,11 @@ export const jobsApi = {
     const local = await getOperation(id, signal);
     assertApiConnection(revision, signal);
     if (!local && id.startsWith('ui-')) throw new Error('Operation is no longer available.');
-    return local ?? downloadJob(await request<Download>(endpoint(id), { signal }));
+    return local ?? downloadJob(await request<DownloadSnapshot>(endpoint(id), { signal }));
   },
   jobs: async (limit = 100): Promise<JobResource[]> => {
     const revision = apiConnectionRevision();
-    const { downloads } = await request<{ downloads: Download[] }>('/api/downloads');
+    const { downloads } = await request<{ downloads: DownloadSnapshot[] }>('/api/downloads');
     assertApiConnection(revision);
     return [...operationList(), ...downloads.map(downloadJob)].slice(-limit);
   },
@@ -27,17 +27,21 @@ export const jobsApi = {
       input.files = matchingDownloadFiles(model.files, include);
     }
     return downloadJob(
-      await request<Download>('/api/downloads', {
+      await request<DownloadSnapshot>('/api/downloads', {
         method: 'POST',
         body: JSON.stringify(input),
       }),
     );
   },
   cancelJob: async (id: string) => {
-    return downloadJob(await request<Download>(endpoint(id) + '/cancel', { method: 'POST' }));
+    return downloadJob(
+      await request<DownloadSnapshot>(endpoint(id) + '/cancel', { method: 'POST' }),
+    );
   },
   retryJob: async (id: string) => {
-    return downloadJob(await request<Download>(endpoint(id) + '/retry', { method: 'POST' }));
+    return downloadJob(
+      await request<DownloadSnapshot>(endpoint(id) + '/retry', { method: 'POST' }),
+    );
   },
   deleteJob: async (id: string) => {
     if (!removeOperation(id) && !id.startsWith('ui-'))

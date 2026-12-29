@@ -1,6 +1,6 @@
 import { remoteNodeView, remoteNodeInput } from '@contracts/format/connections';
 import type { RemoteNodeServices, MemoryPolicyServices } from '@contracts/services';
-import { applyModelAliases } from '@ui/services/applyModelAliases';
+import { applyModelAliases } from '@contracts/services/applyModelAliases';
 import { modelAliasMap } from '@contracts/format/model-aliases';
 import type { PageProps } from './client';
 import type { JobResource } from '@contracts/api';
@@ -226,6 +226,7 @@ export function ServiceContent({
           <TMPanel className="server-settings-panel">
             <div className="setting-list">
               <MemoryBudgetControlsView
+                key={refreshKey}
                 residency={
                   runtime?.memory_architecture === 'discrete'
                     ? tr('显存', 'VRAM')

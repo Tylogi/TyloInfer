@@ -157,11 +157,7 @@ export interface SharedModelsApi<Signal>
     files: number;
     total_bytes: number;
   }>;
-  modelCacheProfile(
-    modelId: string,
-    signal?: Signal,
-    includeRecurrent?: boolean,
-  ): Promise<ModelCacheProfile | null>;
+  modelCacheProfile(modelId: string, signal?: Signal): Promise<ModelCacheProfile | null>;
   openModelDirectory(directoryId: string): Promise<{
     opened: boolean;
   }>;
@@ -273,10 +269,7 @@ export interface SharedRuntimeApi<Signal> extends AliasServices {
     operation_id: string;
   }>;
   runtimeListener(): Promise<RuntimeListener>;
-  configureRuntimeListener(
-    change: ListenerChange,
-    protocol?: 'openai' | 'anthropic',
-  ): Promise<{ host: string; port: number }>;
+  configureRuntimeListener(change: ListenerChange): Promise<{ host: string; port: number }>;
   runtimeCapabilities(instanceId?: string | null): Promise<RuntimeCapabilities>;
   runtimeStatus(instanceId?: string | null): Promise<RuntimeStatus>;
   runtimeModels(): Promise<RuntimeModel[]>;

@@ -1,8 +1,8 @@
-import { modelAliasMap, modelAliasPattern } from '@contracts/format/model-aliases';
+import type { ModelAlias } from '../api/native.ts';
+import { modelAliasMap, modelAliasPattern } from '../format/model-aliases.ts';
 type Model = { id: string; name: string };
-type Alias = { alias: string; modelId: string };
 type AliasStore = {
-  aliases(): Promise<readonly Alias[]>;
+  aliases(): Promise<readonly ModelAlias[]>;
   setAlias(alias: string, id: string): Promise<unknown>;
   removeAlias(alias: string): Promise<unknown>;
 };

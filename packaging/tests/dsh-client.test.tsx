@@ -45,6 +45,7 @@ it('renders the packaged DSH brand, navigates from chat through inference and re
     window,
     document,
     AbortController,
+    AbortSignal,
     setTimeout,
     clearTimeout,
   });

@@ -140,7 +140,12 @@ export function resourceView(h: Hardware, sample: ResourceSample): RuntimeResour
 function requestMetrics(row: MetricRow): RuntimeRequestMetrics {
   const ms = Date.parse(row.createdAt);
   const completion = row.usage?.completion_tokens;
-  const prefill = row.metrics?.prefill_tokens ?? row.usage?.prompt_tokens;
+  const prompt = row.usage?.prompt_tokens;
+  const cached =
+    record(row.usage?.prompt_tokens_details).cached_tokens ?? row.metrics?.cached_tokens;
+  const prefill =
+    row.metrics?.prefill_tokens ??
+    (isFiniteNumber(prompt) ? Math.max(0, prompt - Math.max(0, numeric(cached))) : undefined);
   return {
     ...row.metrics,
     ...row.usage,
@@ -160,9 +165,13 @@ function requestMetrics(row: MetricRow): RuntimeRequestMetrics {
   };
 }
 
-export function metricSnapshot(row: MetricRow): RuntimeMetricSnapshot {
+export function metricSnapshot(
+  row: MetricRow,
+  models: readonly ModelDescription[],
+): RuntimeMetricSnapshot {
   return {
     sequence: row.id,
+    model: models.find((model) => model.id === row.modelId)?.name,
     instance_id: row.modelId,
     captured_at: row.createdAt,
     values: { last_request: requestMetrics(row) },

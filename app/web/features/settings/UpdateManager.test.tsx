@@ -10,7 +10,7 @@ const release = {
   tag: 'v0.3.3',
   name: 'Release title',
   notes:
-    '# Improvements\n\n- Faster inference\n<script>alert(1)</script><img src=x onerror=alert(1)>',
+    '# Improvements\n\n- Faster inference\n<script>alert(1)</script><img src=x onerror=alert(1)><svg><image href="https://invalid.test/track"/><a href="https://invalid.test/link"><text>SVG</text></a></svg><a href="https://github.com/">Guide</a>',
   published_at: '2026-10-10T00:00:00Z',
   page_url: 'https://github.com/Tylogi/TyloInfer/releases/tag/v0.3.3',
   prerelease: false,
@@ -49,6 +49,7 @@ beforeEach(() => {
 });
 const native = vi.hoisted(() => ({
   isStudio: vi.fn(() => false),
+  openStudioExternal: vi.fn(() => Promise.resolve()),
   studioUpdateStatus: vi.fn<(force?: boolean) => Promise<StudioUpdateStatus>>(),
   studioUpdateProgress: vi.fn(() => Promise.resolve(null)),
   downloadStudioVersion: vi.fn(() => Promise.resolve()),
@@ -144,7 +145,13 @@ it('shows Release notes without executable markup, and filters experimental entr
   expect(screen.getByRole('heading', { name: 'Improvements' })).toBeInTheDocument();
   expect(screen.getByText('Faster inference')).toBeInTheDocument();
   expect(screen.queryByText('v0.4.0')).not.toBeInTheDocument();
-  expect(container.querySelectorAll('script,img')).toHaveLength(0);
+  expect(
+    container.querySelectorAll('.release-notes :is(script,img,svg,image,a[href*="invalid.test"])'),
+  ).toHaveLength(0);
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  screen.getByRole('link', { name: 'Guide' }).append(icon);
+  expect(fireEvent.click(icon)).toBe(false);
+  expect(native.openStudioExternal).toHaveBeenCalledWith('https://github.com/');
   fireEvent.click(screen.getByRole('button', { name: 'Download' }));
   expect(callbacks.download).toHaveBeenCalledWith('v0.3.3');
 });

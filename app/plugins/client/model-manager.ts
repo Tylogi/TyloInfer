@@ -29,10 +29,11 @@ export class ModelManager {
   private controller?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
   private watchers = 0;
+  private epoch = 0;
   constructor(connection: RpcConnection, storage?: Partial<Storage>) {
     this.api = createModelApi(connection);
     this.pageApi = createPageApi(connection);
-    this.optimizations = this.pageApi.optimizationServices(this.exclusive);
+    this.optimizations = this.pageApi.optimizationServices(this.exclusive, this.lifetime.signal);
     this.storage = storage;
     let uncertain = false;
     try {
@@ -120,6 +121,7 @@ export class ModelManager {
     if (this.lifetime.signal.aborted || this.state.busy || this.state.uncertainty)
       throw new Error('A write is pending or needs review');
     this.controller?.abort();
+    this.pageApi.invalidate();
     this.persist(this.reviewKeys[id ? 0 : 1]);
     this.publish({ busy: true, pending: id ?? null, loading: false, writeError: null });
     let succeeded = false;
@@ -140,7 +142,7 @@ export class ModelManager {
       this.publish({
         busy: false,
         pending: null,
-        revision: this.state.revision + Number(succeeded && !id),
+        revision: this.state.revision + 1,
       });
       if (succeeded && !id && this.watchers) void this.readModels();
     }
@@ -178,11 +180,14 @@ export class ModelManager {
   watch = () => {
     this.watchers++;
     if (this.watchers === 1) {
+      const epoch = ++this.epoch;
       const poll = async () => {
         if (!this.watchers || this.lifetime.signal.aborted) return;
         if (!this.state.loading) await this.readModels();
-        if (this.watchers && !this.lifetime.signal.aborted)
+        if (epoch === this.epoch && this.watchers && !this.lifetime.signal.aborted) {
+          clearTimeout(this.timer);
           this.timer = setTimeout(() => void poll(), 5000);
+        }
       };
       void poll();
     }

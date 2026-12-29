@@ -50,13 +50,12 @@ export function MemoryBudgetControlsView({
   const [error, setError] = useState('');
   const [applied, setApplied] = useState<RuntimeMemoryPolicy | null>(null);
   const [operationId, setOperationId] = useState('');
-  const pending =
-    writeBlocked ||
-    jobs.some(
-      (job) =>
-        job.kind === 'runtime.memory.configure' &&
-        ['queued', 'running', 'cancelling'].includes(job.status),
-    );
+  const configuring = jobs.some(
+    (job) =>
+      job.kind === 'runtime.memory.configure' &&
+      ['queued', 'running', 'cancelling'].includes(job.status),
+  );
+  const pending = writeBlocked || configuring;
   const operation = jobs.find((job) => job.id === operationId);
   const readPolicy = useEffectEvent(() => services.memoryPolicy());
   if (operation && ['failed', 'cancelled', 'interrupted'].includes(operation.status)) {
@@ -93,7 +92,7 @@ export function MemoryBudgetControlsView({
         ? (automaticPreview ?? totalDetected)
         : effectiveTotal;
   useEffect(() => {
-    if (pending) return;
+    if (configuring) return;
     let disposed = false;
     void readPolicy()
       .then((policy) => {
@@ -118,9 +117,9 @@ export function MemoryBudgetControlsView({
     return () => {
       disposed = true;
     };
-  }, [pending, operation?.id, operation?.status]);
+  }, [configuring, operation?.id, operation?.status]);
   useEffect(() => {
-    if (totalManual || !available || applied?.total_limit_bytes == null) return;
+    if (configuring || totalManual || !available || applied?.total_limit_bytes == null) return;
     let disposed = false;
     const current = connectionScope();
     void readPolicy()
@@ -131,7 +130,7 @@ export function MemoryBudgetControlsView({
     return () => {
       disposed = true;
     };
-  }, [totalManual, available, connectionScope, applied?.total_limit_bytes]);
+  }, [configuring, totalManual, available, connectionScope, applied?.total_limit_bytes]);
   function restore() {
     const policy = applied;
     if (!policy) return;
@@ -361,7 +360,7 @@ export function MemoryBudgetControlsView({
           onClick={() => void apply()}
           type="button"
         >
-          {saving || pending ? tr('应用中…', 'Applying…') : tr('应用预算', 'Apply budgets')}
+          {saving || configuring ? tr('应用中…', 'Applying…') : tr('应用预算', 'Apply budgets')}
         </button>
       </div>
       {(error || !valid) && (

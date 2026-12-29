@@ -23,9 +23,9 @@ import {
   selectModel,
 } from './state';
 import { startOperation } from './operations';
-import { readPrefixPages } from '@ui/services/readPrefixPages';
-import { prefixInventory } from '@contracts/format/cache';
-import { applyModelAliases } from '@ui/services/applyModelAliases';
+import { readPrefixPages } from '@contracts/services/readPrefixPages';
+import { prefixInventory, prefixText, updatePrefixOwners } from '@contracts/format/cache';
+import { applyModelAliases } from '@contracts/services/applyModelAliases';
 import { modelAliasMap } from '@contracts/format/model-aliases';
 import type {
   InstancePolicy,
@@ -50,19 +50,19 @@ import type {
   RuntimeMetricSnapshot,
   RuntimeLogEntry,
   RealtimeCapabilities,
-  VoiceOutputComponentStatus,
   JobResource,
 } from '@contracts/api';
 import { hasRuntime, instanceView, selectRuntime, statusView } from '@contracts/format/runtime';
 import { record, text, loadOptions, numeric } from '@contracts/format/native';
 import { yarnLimits, defaultContextSize } from '@contracts/rules/load-context';
-import { voiceApi } from './voice';
+import { voiceOutputServices } from './voice';
 import { inspect, nativeLoadOptions } from './models';
 import { jobsApi } from './jobs';
 import type { MetricRow } from '@contracts/api/runtime';
 
 type Policy = RuntimePolicy & { effectiveCacheDirectory: string | null };
-const serverPolicy = () => cached('policy', () => request<Policy>('/api/server/policy'), 1000);
+const serverPolicy = () =>
+  cached('policy', (signal) => request<Policy>('/api/server/policy', { signal }), 1000);
 async function configureServerPolicy(value: Partial<RuntimePolicy>) {
   const policy = await request<Policy>('/api/server/policy', {
     method: 'PUT',
@@ -105,6 +105,7 @@ async function prefixCacheEntries(
   const models = (await nativeModels()).filter((m) => m.source === 'local');
   assertApiConnection(revision, signal);
   const pages = await readPrefixPages(
+    new AbortController(),
     models,
     namespace,
     filters,
@@ -117,9 +118,7 @@ async function prefixCacheEntries(
   assertApiConnection(revision, signal);
   const policy = await serverPolicy();
   assertApiConnection(revision, signal);
-  if (namespace) owners.delete(namespace);
-  else owners.clear();
-  for (const { model, page } of pages) for (const ns of page.namespaces) owners.set(ns, model.id);
+  updatePrefixOwners(owners, pages, namespace);
   return prefixInventory(pages, policy.effectiveCacheDirectory ?? '', offset, filters);
 }
 async function prefixCacheText(
@@ -135,14 +134,7 @@ async function prefixCacheText(
   if (!owner) return { available: false, reason: 'Cached prefix not found.' };
   const result = await modelObjects.cacheText(owner, namespace, block, offset, 16384, signal);
   assertApiConnection(revision, signal);
-  return {
-    available: true,
-    text: result.text,
-    total_tokens: result.tokens,
-    offset,
-    next_offset:
-      offset + result.text.length < result.characters ? offset + result.text.length : null,
-  };
+  return prefixText(result, offset);
 }
 async function purgePrefixCache(namespace?: string) {
   const revision = checkScope();
@@ -257,10 +249,7 @@ async function runtimeListener() {
     shared_protocol_port: true,
   };
 }
-async function configureRuntimeListener(
-  change: ListenerChange,
-  _protocol: 'openai' | 'anthropic' = 'openai',
-) {
+async function configureRuntimeListener(change: ListenerChange) {
   const body = typeof change === 'number' ? { port: change } : change;
   return request<{ host: string; port: number }>('/api/server/listener', {
     method: 'PUT',
@@ -349,10 +338,15 @@ export const runtimeApi = {
     signal?: AbortSignal,
     after?: number,
   ): Promise<RuntimeMetricSnapshot[]> => {
-    const result = await request<{ metrics: MetricRow[] }>(`/api/metrics?limit=${limit}`, {
-      signal,
-    });
-    return result.metrics.filter((row) => after == null || row.id > after).map(metricSnapshot);
+    const revision = apiConnectionRevision();
+    const [result, models] = await Promise.all([
+      request<{ metrics: MetricRow[] }>(`/api/metrics?limit=${limit}`, { signal }),
+      nativeModels(signal),
+    ]);
+    assertApiConnection(revision, signal);
+    return result.metrics
+      .filter((row) => after == null || row.id > after)
+      .map((row) => metricSnapshot(row, models));
   },
   runtimeLogs: async (limit = 100, signal?: AbortSignal): Promise<RuntimeLogEntry[]> => {
     const revision = apiConnectionRevision();
@@ -374,35 +368,7 @@ export const runtimeApi = {
     return { available: c.duplex_available, model_capabilities: c.model_capabilities };
   },
 
-  voiceOutputComponent: async (): Promise<VoiceOutputComponentStatus> => {
-    const [v, c] = await Promise.all([voiceApi.status(), runtimeCapabilities()]);
-    return {
-      id: 'voice-output',
-      state: v.state === 'ready' ? 'ready' : v.state === 'downloading' ? 'installing' : 'missing',
-      ready: v.state === 'ready',
-      installed_bytes: v.state === 'ready' ? v.totalBytes : 0,
-      total_bytes: v.totalBytes,
-      repository: '',
-      revision: '',
-      active: v.state === 'ready' && c.duplex_available,
-      supported_model_loaded: c.duplex_available,
-      error: v.error,
-    };
-  },
-
-  installVoiceOutputComponent: async (): Promise<{ operation_id: string; status: 'accepted' }> => {
-    const d = await voiceApi.download();
-    return { operation_id: d.id, status: 'accepted' };
-  },
-
-  activateVoiceOutputComponent: async (): Promise<{
-    active: boolean;
-    reason?: string;
-    error?: string;
-  }> => {
-    const v = await runtimeApi.voiceOutputComponent();
-    return { active: v.active, error: v.error ?? undefined };
-  },
+  ...voiceOutputServices(runtimeCapabilities),
 
   reloadRuntime: async (contextSize: number, instanceId?: string): Promise<RuntimeStatus> => {
     const m = await selectModel(instanceId);
@@ -434,16 +400,10 @@ export const runtimeApi = {
         ]),
       ),
       model_kv_quantization: Object.fromEntries(
-        models
-          .filter((m) => m.settings.kvQuantizationBits)
-          .map((m) => [
-            m.name,
-            {
-              enabled: true,
-              bits: m.settings.kvQuantizationBits as KvQuantizationSettings['bits'],
-              algorithm: 'turboquant',
-            },
-          ]),
+        models.flatMap(({ name, settings }) => {
+          const bits = settings.kvQuantizationBits;
+          return bits ? [[name, { enabled: true, bits, algorithm: 'turboquant' }] as const] : [];
+        }),
       ),
       model_qsa_kv_offload: Object.fromEntries(
         models

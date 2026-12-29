@@ -19,7 +19,6 @@ export interface DownloadEvent {
   time: string;
   download: DownloadSnapshot;
 }
-export type Download = DownloadSnapshot;
 export interface DownloadRequest {
   provider: HubProvider;
   repository: string;

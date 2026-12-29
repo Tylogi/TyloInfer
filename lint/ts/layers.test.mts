@@ -37,6 +37,8 @@ await test('enforce app layers and keep build tools out of product code', async 
     "import '@server';",
   ];
   const forbiddenInUi = [
+    'void window.tyloinferStudio;',
+    "vi.stubGlobal('tyloinferStudio', {});",
     ...forbiddenInBrowser,
     "import '../web/index';",
     "import '../desktop/main';",
@@ -208,6 +210,8 @@ await test('enforce app layers and keep build tools out of product code', async 
     'app/plugins/client/tests/page.test.ts': {
       forbidden: [
         ...hostUi,
+        'void globalThis.window.tyloinferStudio;',
+        "vi.stubGlobal('tyloinferStudio', {});",
         "import 'node:test';",
         "import '../../host/index';",
         "import '../../../web/browser';",
@@ -257,6 +261,7 @@ await test('enforce app layers and keep build tools out of product code', async 
         "vi.mock('../../plugins/client/index');",
         "vi.unmock('../../plugins/client/index');",
         "mocking.doUnmock('../../plugins/client/index');",
+        "mocking.stubGlobal('tyloinferStudio', {});",
         "mocking.mock('../../plugins/client/index');",
         "void vi.importActual('@server');",
         "import '../e2e/setup';",
@@ -361,11 +366,13 @@ await test('enforce app layers and keep build tools out of product code', async 
     },
     'app/web/platform/studio.test.ts': {
       forbidden: reverseImports,
-      allowed: ['delete window.tyloinferStudio;'],
+      allowed: ['delete window.tyloinferStudio;', "vi.stubGlobal('tyloinferStudio', {});"],
     },
     'app/web/api/request.ts': {
       forbidden: [
         ...reverseImports,
+        "import '@ui/index';",
+        "import type { Model } from '../../ui/index';",
         "import 'react';",
         "import type { ReactNode } from 'react';",
         "void import('react/jsx-runtime');",
@@ -441,6 +448,9 @@ await test('enforce app layers and keep build tools out of product code', async 
       '// eslint-disable-next-line @typescript-eslint/no-explicit-any',
       'export type Unsafe = any;',
       '/* eslint-enable */',
+      '/* global env */',
+      '/* globals env */',
+      '/* exported env */',
     ].join('\n'),
     'app/web/strict.ts': '// eslint-disable-next-line\nexport const x = 1;',
     ...Object.fromEntries(
@@ -600,6 +610,9 @@ await test('enforce app layers and keep build tools out of product code', async 
     '14 architecture/no-inline-overrides',
     '15 @typescript-eslint/no-explicit-any',
     '16 architecture/no-inline-overrides',
+    '17 architecture/no-inline-overrides',
+    '18 architecture/no-inline-overrides',
+    '19 architecture/no-inline-overrides',
   ]);
   assert.deepEqual(diagnostics('app/web/strict.ts'), ['1 architecture/no-inline-overrides']);
   assert.deepEqual(diagnostics('scripts/tool.mjs'), ['1 @typescript-eslint/ban-ts-comment']);

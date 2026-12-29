@@ -1,34 +1,37 @@
-import type { HubModelInfo, OfficialModelSource } from '@contracts/api';
+import { repositoryKey } from '../catalog/repository.ts';
+import type { HubModelInfo, OfficialModelSource } from '../api/index.ts';
 
 type Source = Pick<OfficialModelSource, 'provider' | 'repo_id' | 'revision'> & {
   available?: boolean;
 };
-type Load<T> = (
+type Controller<S> = { signal: S; abort(): void };
+type Load<T, S> = (
   provider: Source['provider'],
   repo: string,
   revision?: string,
-  signal?: AbortSignal,
+  signal?: S,
 ) => Promise<T>;
-interface Task<T> {
+interface Task<T, S> {
   source: Source;
   key: string;
   background: boolean;
-  controller: AbortController;
+  controller: Controller<S>;
   promise: Promise<T>;
   resolve(info: T): void;
   reject(error: unknown): void;
 }
 
-import { repositoryKey } from '@contracts/catalog/repository';
-export class RepositoryMetadata<T = HubModelInfo> {
+export class RepositoryMetadata<S extends { aborted: boolean; reason: unknown }, T = HubModelInfo> {
   private cache = new Map<string, { info: T; expires: number }>();
-  private pending = new Map<string, Task<T>>();
+  private pending = new Map<string, Task<T, S>>();
   private retryAfter = new Map<string, number>();
-  private queue: Task<T>[] = [];
+  private queue: Task<T, S>[] = [];
   private active = 0;
 
-  private readonly load: Load<T>;
-  constructor(load: Load<T>) {
+  private readonly Controller: new () => Controller<S>;
+  private readonly load: Load<T, S>;
+  constructor(Controller: new () => Controller<S>, load: Load<T, S>) {
+    this.Controller = Controller;
     this.load = load;
   }
 
@@ -49,17 +52,12 @@ export class RepositoryMetadata<T = HubModelInfo> {
       }
       return existing.promise;
     }
-    let resolve!: Task<T>['resolve'];
-    let reject!: Task<T>['reject'];
-    const promise = new Promise<T>((done, fail) => {
-      resolve = done;
-      reject = fail;
-    });
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
     const task = {
       source,
       key,
       background,
-      controller: new AbortController(),
+      controller: new this.Controller(),
       promise,
       resolve,
       reject,
@@ -84,7 +82,7 @@ export class RepositoryMetadata<T = HubModelInfo> {
   cancelPending() {
     for (const task of this.pending.values()) {
       task.controller.abort();
-      task.reject(new DOMException('Repository read cancelled', 'AbortError'));
+      task.reject(task.controller.signal.reason);
     }
     this.pending.clear();
     this.queue = [];
@@ -101,7 +99,7 @@ export class RepositoryMetadata<T = HubModelInfo> {
     }
   }
 
-  private async run(task: Task<T>) {
+  private async run(task: Task<T, S>) {
     try {
       const info = await this.load(
         task.source.provider,

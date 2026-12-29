@@ -1,5 +1,5 @@
 import { kvBackend } from '@contracts/rules/kv';
-import { normalizeNativeLoad } from '@ui/services/normalizeNativeLoad';
+import { normalizeNativeLoad } from '@contracts/services/normalizeNativeLoad';
 import type { ModelDescription } from '../../contracts/api/native.ts';
 import type { PageProps } from './client';
 import type { ModelCatalog } from '@ui/features/models/catalog';

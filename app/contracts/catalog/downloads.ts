@@ -1,5 +1,5 @@
 import type { JobResource } from '../api/index.ts';
-import type { Download, DownloadRequest } from '../api/downloads.ts';
+import type { DownloadSnapshot, DownloadRequest } from '../api/downloads.ts';
 
 export function downloadTarget(kind: string, payload: Record<string, unknown>) {
   const provider = kind.slice('download.'.length);
@@ -54,7 +54,7 @@ export function selectDownloadFiles(paths: string[], patterns: string[]): string
   return paths.filter((path) => expressions.some((expression) => expression.test(path)));
 }
 
-export function downloadJob(d: Download): JobResource {
+export function downloadJob(d: DownloadSnapshot): JobResource {
   return {
     id: d.id,
     kind: `download.${d.source?.provider ?? 'huggingface'}`,

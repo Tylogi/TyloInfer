@@ -24,7 +24,7 @@ export const noInlineOverrides = ESLintUtils.RuleCreator.withoutDocs({
           if (
             /^\s*eslint-disable(?:-next-line|-line)?(?:\s|$)/u.test(comment.value) ||
             (comment.type === AST_TOKEN_TYPES.Block &&
-              /^\s*eslint(?:-enable)?(?:\s|$)/u.test(comment.value))
+              /^\s*(?:eslint(?:-enable)?|globals?|exported)(?:\s|$)/u.test(comment.value))
           )
             context.report({ node: comment, messageId: 'override' });
         }
@@ -283,6 +283,7 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
     const webBase = ['api', 'stores', 'platform'].includes(webArea ?? '');
     const packageLayer = webArea === 'api' ? 'web/api' : from;
     const bridge = /^app\/web\/platform\/studio(?:\.test)?\.ts$/.test(path.join('/'));
+    const protectBridge = !bridge && ['web', 'ui', 'client'].includes(from);
     const isNode = Object.hasOwn(nodePackages, from);
     const globals = from === 'contracts' ? environmentGlobals : isNode ? domGlobals : nodeGlobals;
     // Node shares some web APIs with the DOM. Contracts only have the ES standard library.
@@ -320,6 +321,7 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
       const to = layer(file);
       const role = testRole(parts);
       if (role && (role !== test || from !== to)) return `${to} ${role} test code`;
+      if (packageLayer === 'web/api' && to === 'ui') return to;
       if (to === 'web' && (webBase || webArea === 'features')) {
         const target = parts
           .slice(2)
@@ -426,6 +428,14 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
           return;
         }
         if (object.type !== AST_NODE_TYPES.Identifier) return;
+        if (
+          protectBridge &&
+          method === 'stubGlobal' &&
+          imported(object, 'vitest', 'vi') &&
+          ASTUtils.getStringIfConstant(source, context.sourceCode.getScope(source)) ===
+            'tyloinferStudio'
+        )
+          context.report({ node: source, messageId: 'bridge' });
         if (isNode && object.name === 'module' && method === 'require' && !definition(object))
           check(source);
         if (
@@ -455,8 +465,7 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
             name = ASTUtils.getPropertyName(access, context.sourceCode.getScope(access)) ?? name;
           }
           if (
-            from === 'web' &&
-            !bridge &&
+            protectBridge &&
             ['window', 'self', 'globalThis'].includes(identifier.name) &&
             accessesBridge(identifier, context.sourceCode.getScope(identifier))
           )

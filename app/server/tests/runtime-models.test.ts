@@ -24,6 +24,7 @@ import { Media } from '../../inference/media/media.ts';
 import { NativeHost } from '../../inference/native-host.ts';
 import { ServerError } from '../../inference/errors.ts';
 import { cacheProfile } from '../../contracts/rules/cache-profile.ts';
+import { mergeLoadSettings } from '../../inference/models/model.ts';
 import { nativeCacheOptions } from '../../contracts/format/native.ts';
 import { profileFor } from '../../inference/models/launch.ts';
 import { KvBudget } from '../../contracts/rules/kv.ts';
@@ -2477,7 +2478,7 @@ void test('relative INT8 uses the native store for manual and automatic context 
   });
   for (const settings of [
     options,
-    { automaticContext: false, contextSize: 512, kvQuantizationBits: 8 },
+    { automaticContext: false, contextSize: 512, kvQuantizationBits: 8 as const },
   ]) {
     await model.load(settings);
     assert.equal((await model.status()).runtime?.relative_kv_int8, 1);
@@ -2619,6 +2620,11 @@ void test('Model loads QSA with payload RAM minus mandatory working memory witho
     assert.equal(model.describe().state, 'loaded');
     assert.equal(f.models.settings(model.id).contextSize, undefined);
     assert.equal((await model.status()).runtime?.qsa, undefined);
+    await model.unload();
+    const disabled = { automaticContext: false, contextSize: 4096, kvQuantizationBits: 0 } as const;
+    assert.equal((await model.loadPlan(disabled)).cacheMode, 'legacy');
+    await model.load(disabled);
+    assert.equal((await model.status()).runtime?.qsa, 'legacy');
     await model.unload();
     await assert.rejects(model.load({ automaticContext: false, kvQuantizationBits: 8 }), {
       code: 'kv_quantization_unavailable',
@@ -3415,4 +3421,10 @@ void test('concurrent direct writes exclude policy changes and release the reser
   }
   await writing;
   await policy.configure({ prefixRamBytes: 8192 });
+});
+
+void test('disabling KV quantization also clears the saved QSA codec', () => {
+  assert.deepEqual(mergeLoadSettings({ qsaMode: 'tq4' }, { kvQuantizationBits: 0 }), {
+    kvQuantizationBits: 0,
+  });
 });

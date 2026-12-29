@@ -53,7 +53,7 @@ app/web/
     jobs.ts                  # 统一后台任务与下载任务查询/事件流/取消/重试适配器
     sessions.ts              # 持久化会话与消息 CRUD 适配器
     media.ts                 # 多模态附件与文档提取上传/查询适配器
-    voice.ts                 # 实时语音组件状态与下载适配器
+    voice.ts                 # 语音输出组件状态、下载与激活适配器
   features/                  # 按业务域组织的页面容器与 Studio 专属功能
     runtime/                 # [共享管理页薄容器] OverviewPage / CachePage / LogsPage + 端点格式化与 HTTP 日志/统计数据适配
     models/                  # [共享管理页薄容器] ModelsPage / ModelHubPage + 目录偏好与默认加载上下文
@@ -92,7 +92,7 @@ main.tsx ─► App.tsx ─► app/ ─► features/ ─► stores/ ─► api/
                                               ▼
                                    app/ui/ & app/contracts/
 ```
-1. `api/`、`stores/`、`platform/` 严禁反向导入 `app/` 或 `features/`。
+1. `api/`、`stores/`、`platform/` 严禁反向导入 `app/` 或 `features/`。`web/api/` 禁止依赖 `app/ui/`，跨端编排归入 `app/contracts/services/`。
 2. 仅 `platform/studio.ts` 及其专属测试 `platform/studio.test.ts` 允许访问 `window.tyloinferStudio`；其余模块一律调用 `platform/studio.ts` 导出的受控函数。
 3. 业务代码与测试代码均禁止从 `app/plugins/` 导入任何源码或测试夹具。
 
@@ -109,7 +109,7 @@ main.tsx ─► App.tsx ─► app/ ─► features/ ─► stores/ ─► api/
 | `SharedRuntimeApi<AbortSignal>` / `AliasServices` / `MemoryPolicyServices` | `api/runtime.ts` | 运行状态、实例与策略配置、资源/服务统计、日志/指标读取、上下文与 KV 量化/QSA 配置、前缀缓存盘存与清理、鉴权与监听端口配置 |
 | `RemoteNodeServices` / `OptimizationServices<AbortSignal>` | `api/connections.ts` | 远端节点 CRUD 与可选优化包查询/安装/开关 |
 | `ModelBrowserServices<AbortSignal>` | `api/models.ts` + `api/jobs.ts` + `platform/studio.ts` | 组合 `RepositoryMetadata` 缓存、下载任务创建、复用检测与安全外链打开 |
-| Studio 专属 API（会话 / 生成流 / 媒体 / 语音） | `api/sessions.ts`、`api/responses.ts`、`api/media.ts`、`api/voice.ts` | 持久化对话 CRUD、SSE 生成流、多模态上传、WS 全双工语音与语音组件下载 |
+| Studio 专属 API（会话 / 生成流 / 媒体 / 语音） | `api/sessions.ts`、`api/responses.ts`、`api/media.ts`、`api/voice.ts` | 持久化对话 CRUD、SSE 生成流、多模态上传、WS 全双工语音与语音输出组件状态、下载和激活 |
 
 `api/` 内部不再并存碎片化的 `native*` 与 `resources/*` 双轨导出；所有格式映射与规则判定统一调用 `app/contracts/format/*` 与 `app/contracts/rules/*`。
 

@@ -752,13 +752,15 @@ async function openCommunityRepository() {
 it('sanitizes repository cards and resolves relative assets in the active browser', async () => {
   vi.mocked(modelsApi.hubModelReadme).mockResolvedValue({
     content:
-      '---\nprivate: metadata\n---\n# Documentation\n\n[Guide](guide.md)\n\n![Chart](chart.png)\n\n<script>dangerous()</script><iframe src="https://invalid.test"></iframe><a href="javascript:alert(1)">Unsafe link</a>',
+      '---\nprivate: metadata\n---\n# Documentation\n\n[Guide](guide.md)\n\n![Chart](chart.png)\n\n<svg><image href="https://invalid.test/track"/><a href="https://invalid.test/link"><text>SVG</text></a></svg><script>dangerous()</script><iframe src="https://invalid.test"></iframe><a href="javascript:alert(1)">Unsafe link</a>',
   });
   const { container } = await openCommunityRepository();
   fireEvent.click(await screen.findByRole('tab', { name: '模型卡' }));
   await screen.findByRole('heading', { name: 'Documentation' });
   expect(
-    container.querySelector('.community-model-card script, .community-model-card iframe'),
+    container.querySelector(
+      '.community-model-card :is(script, iframe, svg, image, a[href*="invalid.test"])',
+    ),
   ).toBeNull();
   expect(screen.queryByText('private: metadata')).not.toBeInTheDocument();
   expect(screen.getByText('Unsafe link')).not.toHaveAttribute('href');

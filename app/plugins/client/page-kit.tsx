@@ -73,8 +73,9 @@ export function usePageRead(api: PageApi, view: PageView, refreshKey: number, mo
       }
       pending = true;
       try {
-        const values = await api.page(view, initial.params, controller.signal);
-        if (controller.signal.aborted) return;
+        const signal = AbortSignal.any([controller.signal, api.readSignal]);
+        const values = await api.page(view, initial.params, signal);
+        if (signal.aborted) return;
         setSnapshot((previous) => {
           if (previous.params === initial.params) {
             for (const resource of pageResources[view]) {

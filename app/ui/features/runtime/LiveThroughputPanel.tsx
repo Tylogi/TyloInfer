@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Icon } from '../../primitives/display';
 import { formatNumber } from '@contracts/format/numbers';
-import type { ServingStatistics } from '@contracts/api/serving';
+import type { ServingSample } from '@contracts/api/serving';
 import { useSharedDisplay } from '../../primitives/presentation';
 import { liveThroughput } from './liveThroughput';
 import { appendThroughputSample, emptyThroughputHistory } from './throughputHistory';
@@ -12,7 +12,7 @@ interface Sample {
 }
 
 interface LiveThroughputPanelProps {
-  data?: ServingStatistics | null;
+  data?: ServingSample | null;
   model?: string;
   error?: string | null;
 }

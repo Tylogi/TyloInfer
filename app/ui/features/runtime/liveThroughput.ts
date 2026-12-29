@@ -1,9 +1,9 @@
-import type { ServingStatistics } from '@contracts/api/serving';
+import type { ServingSample } from '@contracts/api/serving';
 
 const rate = (value?: number | null) =>
   value != null && Number.isFinite(value) && value >= 0 ? value : null;
 
-export function liveThroughput(data?: ServingStatistics | null, model?: string) {
+export function liveThroughput(data?: ServingSample | null, model?: string) {
   const activity = data?.activity.filter((item) => !model || item.model === model) ?? [];
   const requests = activity
     .filter((item) => item.active_requests > 0)

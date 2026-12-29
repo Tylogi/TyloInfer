@@ -56,13 +56,16 @@ export const mediaApi = {
   },
 
   createDocument: async (mediaId: string, name: string): Promise<DocumentResource> => {
+    const revision = apiConnectionRevision();
     const document = await request<{ text: string; createdAt: string }>('/api/documents', {
       method: 'POST',
       body: JSON.stringify({ mediaId }),
     });
+    assertApiConnection(revision);
     const media = await request<{ id: string; mimeType: string; size: number }>(
       `/api/media/${mediaId}/metadata`,
     );
+    assertApiConnection(revision);
     return {
       media: { id: media.id, sha256: media.id, mime_type: media.mimeType, byte_size: media.size },
       name,

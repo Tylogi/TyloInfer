@@ -338,7 +338,7 @@ export function useModelCatalog() {
   ) {
     const options =
       loadPreferences[artifact.id] ?? (settingsModel === artifact.id ? preferences : undefined);
-    const context = options?.context ?? readStoredLoadContext(artifact.id);
+    const context = options?.context ?? readStoredLoadContext(artifact.id, artifact.name);
     setPendingLoadId(artifact.id);
     try {
       const { operation_id } = await modelsApi.loadModel(

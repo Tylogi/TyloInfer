@@ -1,6 +1,6 @@
-import type { KvPlacement, KvAllocation, QsaCacheMode } from '../rules/kv.ts';
+import type { KvBits, KvPlacement, KvAllocation, QsaCacheMode } from '../rules/kv.ts';
 import { isRecord } from './protocol.ts';
-import type { ServingStatistics } from './serving.ts';
+import type { ServingSample } from './serving.ts';
 import type { ModelCapabilities } from './capabilities.ts';
 export interface Hardware {
   backend?: 'cuda' | 'metal' | 'hip' | 'cpu';
@@ -93,7 +93,7 @@ export interface LoadOptions {
   yarn?: boolean;
   deviceIds?: string[];
   moeGpuCacheGb?: number;
-  kvQuantizationBits?: number;
+  kvQuantizationBits?: KvBits | 0;
   kvPlacement?: KvPlacement;
   kvGpuBudgetBytes?: number;
   kvRamBudgetBytes?: number;
@@ -155,7 +155,7 @@ export interface NativeRuntimeStatus {
   max_context?: number;
   active_requests?: number;
   started_at?: number;
-  activity?: ServingStatistics['activity'][number];
+  activity?: ServingSample['activity'][number];
   requests?: number;
   sampling_defaults?: Record<string, unknown>;
   duplex_sampling_defaults?: Record<string, unknown>;
@@ -336,6 +336,21 @@ export interface ModelAnalysis {
   experts?: ModelAnalysisExpert[];
   graph?: ModelAnalysisGraph | null;
   warnings?: string[];
+}
+
+export interface DeletionPlan {
+  token: string;
+  files: FileEntry[];
+  bytes: number;
+}
+
+export interface ModelAlias {
+  alias: string;
+  modelId: string;
+}
+
+export interface ModelAliases {
+  aliases: ModelAlias[];
 }
 
 export interface FileEntry {

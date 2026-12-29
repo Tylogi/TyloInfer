@@ -1,4 +1,4 @@
-import { readPrefixPages } from '@ui/services/readPrefixPages';
+import { readPrefixPages } from '@contracts/services/readPrefixPages';
 import type { ListenerChange, OptimizationServices } from '../../contracts/services.ts';
 import { rpcCall } from './model-api.ts';
 import type { JobProgress } from '../../contracts/api/jobs.ts';
@@ -60,6 +60,7 @@ export function createPageApi(connection: RpcConnection) {
     return result;
   };
 
+  let reads = new AbortController();
   let cache = new Map<
     string,
     { query: string; value: Resources[PageResource]; updatedAt: number }
@@ -114,6 +115,8 @@ export function createPageApi(connection: RpcConnection) {
 
   // Detach pending reads so pre-write responses cannot refill the new cache.
   function invalidate() {
+    reads.abort();
+    reads = new AbortController();
     cache = new Map();
   }
 
@@ -165,7 +168,7 @@ export function createPageApi(connection: RpcConnection) {
         const value = await read(name, input, signal);
         fresh.set(slot, { query, value, updatedAt: Date.now() });
       }),
-      readPrefixPages(local, undefined, undefined, cacheEntries, signal),
+      readPrefixPages(new AbortController(), local, undefined, undefined, cacheEntries, signal),
       analysis && read('cache_profile', { model: analysis.id }, signal),
       read('directory', {}, signal),
       read('aliases', {}, signal),
@@ -184,17 +187,22 @@ export function createPageApi(connection: RpcConnection) {
 
   return {
     review,
-    optimizationServices: (write: <T>(request: () => Promise<T>) => Promise<T>) =>
-      ({
-        optimizations,
-        optimizationJob: (id, signal?: AbortSignal) => call('optimizations/job', { id }, signal),
-        configureOptimization: (id, enabled, signal?: AbortSignal) =>
-          write(() => call('optimizations/configure', { id, enabled }, signal)),
-        installOptimization: (id, version, signal?: AbortSignal) =>
-          write(() => call('optimizations/install', { id, version }, signal)),
-      }) satisfies OptimizationServices<AbortSignal>,
+    optimizationServices: (
+      write: <T>(request: () => Promise<T>) => Promise<T>,
+      lifetime?: AbortSignal,
+    ): OptimizationServices<AbortSignal> => ({
+      optimizations,
+      optimizationJob: (id, signal?: AbortSignal) => call('optimizations/job', { id }, signal),
+      configureOptimization: (id, enabled) =>
+        write(() => call('optimizations/configure', { id, enabled }, lifetime)),
+      installOptimization: (id, version) =>
+        write(() => call('optimizations/install', { id, version }, lifetime)),
+    }),
     read,
     cachedPage,
+    get readSignal() {
+      return reads.signal;
+    },
     page,
     invalidate,
     jobs,

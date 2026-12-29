@@ -27,7 +27,7 @@ app/
 | `app/server/` | Node.js | 公开 HTTP/SSE/WebSocket 路由（`/api`、`/v1`）、API Key 鉴权、请求体输入配额、持久化会话（`sessions/`）与进程入口 | 底层模型文件/缓存实现、前端组件、Electron 主进程 |
 | `app/plugins/` | `host/` Node + `client/` 浏览器 | `host/`：DSH LLM 适配、强类型 `/tyloinfer` RPC 校验与权限检查；`client/`：嵌入 DSH 插槽的 7 个管理页面与不确定写复核态 | 独立 HTTP 推理服务、会话数据库（由 DSH 拥有）、桌面打包脚本 |
 | `app/web/` | 浏览器 | Studio 路由与布局、HTTP/SSE/WS 客户端（`api/`）、前端状态管理（`stores/`）、Chat/Settings/Voice 等 Studio 专属页面、Electron preload 调用封装（`platform/`） | 后端业务实现、DSH 插件代码、Node 模块 |
-| `app/desktop/` | Electron（Node 主进程 + Preload） | `BrowserWindow`、CSP、自定义协议、安全凭证存储、本地 Server/DSH 子进程拉起与存活校验、应用自动更新、桌面通用运行时辅助（`common/`） | HTTP 业务路由、模型推理逻辑、发行包构建脚本（归 `packaging/`） |
+| `app/desktop/` | Electron（Node 主进程 + Preload） | `BrowserWindow`、CSP、自定义协议、安全凭证存储、本地 Server/DSH 子进程拉起与存活校验、应用自动更新、桌面通用运行时辅助（`common/`）。沙箱脚本 `studio-preload.cjs` 仅加载 `electron`，独立执行且不依赖外部 CommonJS 导出对象 | HTTP 业务路由、模型推理逻辑、发行包构建脚本（归 `packaging/`） |
 
 ---
 
@@ -58,7 +58,7 @@ app/
 | `app/server/` | `app/contracts/`、`app/inference/`、`node:*`、Fastify/WS 依赖 | `app/ui/`、`app/plugins/`、`app/web/`、`app/desktop/`、`packaging/`、React、DOM |
 | `app/plugins/host/` | `app/contracts/`、`app/inference/`、`node:*`、DSH Host SDK | `app/ui/`、`app/server/`、`app/plugins/client/`、`app/web/`、`app/desktop/`、`packaging/`、React、DOM |
 | `app/plugins/client/` | `app/contracts/`、`app/ui/`、React、DSH Client SDK | `react-dom`、`@radix-ui/*`、`app/inference/`、`app/server/`、`app/plugins/host/`、`app/web/`、`app/desktop/`、`packaging/`、`node:*` |
-| `app/web/` | `app/contracts/`、`app/ui/`、React、浏览器端依赖 | `app/inference/`、`app/server/`（运行时值与类型均改由 `app/contracts/` 提供）、`app/plugins/`、`app/desktop/`、`packaging/`、`node:*` |
+| `app/web/` | `app/contracts/`、`app/ui/`（`web/api/` 除外）、React、浏览器端依赖 | `app/inference/`、`app/server/`（运行时值与类型均改由 `app/contracts/` 提供）、`app/plugins/`、`app/desktop/`、`packaging/`、`node:*` |
 | `app/desktop/` | `app/contracts/`、`app/inference/data-dir`（仅路径约定）、`electron`、`node:*` | `app/ui/`、`app/plugins/`、`app/web/`、`packaging/`、React、DOM |
 
 ---

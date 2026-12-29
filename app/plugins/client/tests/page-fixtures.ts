@@ -154,7 +154,7 @@ export function pageValue(resource: unknown, revision = 0, model?: unknown) {
     case 'metrics':
       return { [resource]: [] };
     case 'models/cache-entries':
-      return { entries: [], count: 0, matched: 0 };
+      return { entries: [], count: 0, matched: 0, namespaces: [] };
     case 'models/logs':
       return { logs: [] };
     case 'operations/list':

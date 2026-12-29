@@ -1,5 +1,5 @@
 import { itemAt } from './itemAt.ts';
-import { applyModelAliases } from '@ui/services/applyModelAliases';
+import { applyModelAliases } from '@contracts/services/applyModelAliases';
 import { selectRuntime } from '@contracts/format/runtime';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { setApiBaseUrl, setApiToken, setApiServerInstance } from '../api/client';
@@ -10,6 +10,8 @@ import { resolveRuntimeHero } from '@ui/features/runtime/runtimeHeroState';
 import { runtimeApi } from '../api/runtime';
 import { selectDownloadFiles } from '@contracts/catalog/downloads';
 import { jobsApi } from '../api/jobs';
+import * as client from '../api/client';
+import { mediaApi } from '../api/media';
 import { sessionsApi } from '../api/sessions';
 import { repositoryLabel } from '@contracts/catalog/recommended';
 import { recommendedCatalog, groupRecommendations } from '@ui/features/models/recommendedModels';
@@ -1052,6 +1054,7 @@ it('decodes HTTP metrics and separate usage into request snapshots even when tel
   const createdAt = '2026-01-01T00:00:00Z';
   const usage = { prompt_tokens: 60, completion_tokens: 21, total_tokens: 81 };
   handler = (path) => {
+    if (path === '/api/models') return { models: [{ ...model, id: 'b' }] };
     expect(path).toBe('/api/metrics?limit=3');
     return {
       metrics: [
@@ -1097,6 +1100,7 @@ it('decodes HTTP metrics and separate usage into request snapshots even when tel
     {
       sequence: 3,
       instance_id: 'b',
+      model: model.name,
       values: {
         last_request: {
           id: '3',
@@ -1228,4 +1232,164 @@ it('does not query another server for model status when serving totals arrive la
     name: 'AbortError',
   });
   expect(calls).toHaveLength(1);
+});
+
+it.each([true, false])(
+  'replaces a saved QSA mode when configuring quantization (enabled=%s)',
+  async (enabled) => {
+    const base = handler;
+    let settings: unknown;
+    handler = (path, method, body) => {
+      if (path === '/api/models')
+        return { models: [{ ...model, settings: { qsaMode: 'affine8', pinned: true } }] };
+      if (path.endsWith('/configuration')) {
+        settings = body;
+        return { ...model, settings };
+      }
+      return base(path, method, body);
+    };
+    const job = await runtimeApi.configureContext(4096, model.id, undefined, undefined, {
+      enabled,
+      bits: 4,
+      algorithm: 'turboquant',
+    });
+    await vi.waitFor(() =>
+      expect(operationList().find((item) => item.id === job.id)?.status).toBe('succeeded'),
+    );
+    expect(settings).toMatchObject({ pinned: true, contextSize: 4096 });
+    if (enabled) {
+      expect(settings).toHaveProperty('qsaMode', 'tq4');
+      expect(settings).not.toHaveProperty('kvQuantizationBits');
+    } else {
+      expect(settings).toHaveProperty('kvQuantizationBits', 0);
+      expect(settings).not.toHaveProperty('qsaMode');
+    }
+  },
+);
+
+it('aborts all readers of pending shared requests when the connection changes', async () => {
+  const read = vi.fn(
+    (signal: AbortSignal) =>
+      new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')));
+      }),
+  );
+  const readers = [cached('old', read), cached('old', read)];
+  expect(read).toHaveBeenCalledTimes(1);
+  setApiServerInstance('other');
+  await expect(cached('old', () => Promise.resolve(42))).resolves.toBe(42);
+  expect(read.mock.calls[0]?.[0].aborted).toBe(true);
+  for (const reader of readers) await expect(reader).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it.each(['update', 'rewind', 'fork'])('stops %s before writing to a new server', async (action) => {
+  vi.spyOn(sessionsApi, 'getSession').mockImplementation(async () => {
+    await Promise.resolve();
+    setApiServerInstance('new');
+    return {
+      id: 'a',
+      model: 'm',
+      mode: 'text',
+      state: 'idle',
+      revision: 1,
+      runtime_instance_id: null,
+      title: 'old',
+      metadata: {},
+      created_at: '',
+      updated_at: '',
+    };
+  });
+  vi.spyOn(sessionsApi, 'listMessages').mockImplementation(async () => {
+    await Promise.resolve();
+    setApiServerInstance('new');
+    return [];
+  });
+  const pending =
+    action === 'update'
+      ? sessionsApi.updateSession('a', { title: 'new' })
+      : action === 'rewind'
+        ? sessionsApi.rewindSession('a', 1, 'm', false)
+        : sessionsApi.forkSession('a', 'm');
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(calls).toHaveLength(0);
+});
+
+it('stops document metadata lookup when the document server changes', async () => {
+  const request = vi.spyOn(client, 'request').mockImplementationOnce(() => {
+    setApiServerInstance('new');
+    return Promise.resolve({ text: 'old', createdAt: '' });
+  });
+  await expect(mediaApi.createDocument('a', 'doc')).rejects.toMatchObject({ name: 'AbortError' });
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('retains native request_metrics_json in saved responses and normalizes MTP flags', async () => {
+  const usage = { prompt_tokens: 48, completion_tokens: 10, total_tokens: 58 };
+  const metrics = {
+    prefill_tokens: 40,
+    cached_tokens: 8,
+    ttft_ms: 200,
+    first_step_ms: 50,
+    first_step_tokens: 1,
+    prefill_ms: 100,
+    prefill_tps: 400,
+    multimodal_ms: 50,
+    model_prefill_ms: 150,
+    decode_ms: 1000,
+    decode_tps: 10,
+    generation_ms: 1200,
+    generation_tps: 8.33,
+    sampling: {
+      max_tokens: 4096,
+      temperature: 0.7,
+      top_k: 20,
+      top_p: 0.8,
+      presence_penalty: 0,
+      frequency_penalty: 0,
+      repetition_penalty: 1,
+      seed: -1,
+      enable_thinking: true,
+      enable_mtp: false,
+      mtp_max_draft_tokens: 3,
+    },
+  };
+  handler = () => ({
+    requests: [
+      { mtp_available: 1, mtp_used: 0, mtp_cycles: 0 },
+      { mtp_available: 0 },
+      { mtp_available: true, mtp_used: false, processor_ms: 42 },
+      { mtp_available: 2 },
+    ].map((flags, index) => ({
+      requestId: String(index),
+      state: 'completed',
+      outputMessageIds: [],
+      metrics: { ...metrics, ...flags, usage },
+    })),
+  });
+  expect(await sessionsApi.listResponses('a', undefined, Promise.resolve([]))).toMatchObject([
+    { usage, performance: { ...metrics, mtp_available: true, mtp_used: false, mtp_cycles: 0 } },
+    { performance: { mtp_available: false } },
+    { performance: { mtp_available: true, mtp_used: false, processor_ms: 42 } },
+    { performance: null },
+  ]);
+});
+
+it('rejects malformed session modes and performance data from stored history', async () => {
+  handler = (path) =>
+    path.endsWith('/requests')
+      ? {
+          requests: [
+            {
+              requestId: 'r',
+              state: 'completed',
+              outputMessageIds: [],
+              metrics: { usage: { prompt_tokens: 'bad' }, sampling: 'bad' },
+            },
+          ],
+        }
+      : { metadata: { mode: 'bad' } };
+  expect((await sessionsApi.getSession('a')).mode).toBe('text');
+  expect(await sessionsApi.listResponses('a', undefined, Promise.resolve([]))).toMatchObject([
+    { usage: null, performance: null },
+  ]);
 });

@@ -286,6 +286,7 @@ function useChatDomain() {
     async (id: string) => {
       const session = conversationSessions.find((item) => item.id === id);
       if (!session || busy || conversationTransitioning) return;
+      const isConnectionCurrent = connectionScope();
       const title = session.title || tr('未命名会话', 'Untitled chat');
       if (
         !(await studioConfirm(
@@ -293,7 +294,8 @@ function useChatDomain() {
         ))
       )
         return;
-      if (await deleteConversationSession(id)) {
+      if (!isConnectionCurrent()) return;
+      if ((await deleteConversationSession(id)) && isConnectionCurrent()) {
         setVoiceMessages((current) => current.filter((message) => message.sessionId !== id));
       }
     },
@@ -301,6 +303,7 @@ function useChatDomain() {
       conversationSessions,
       conversationTransitioning,
       deleteConversationSession,
+      connectionScope,
       busy,
       setVoiceMessages,
       tr,
@@ -321,7 +324,7 @@ function useChatDomain() {
     )
       return;
     const deleted = new Set(await deleteAllSessions());
-    if (deleted.size)
+    if (deleted.size && isConnectionCurrent())
       setVoiceMessages((current) => current.filter((message) => !deleted.has(message.sessionId)));
   }, [
     conversationSessions,
@@ -334,18 +337,22 @@ function useChatDomain() {
   ]);
 
   const clearActiveConversation = useCallback(async () => {
+    const isConnectionCurrent = connectionScope();
     if (
       !active ||
       busy ||
       recoveryNeeded ||
-      !(await studioConfirm(tr('清空当前对话？', 'Clear this conversation?')))
+      !(await studioConfirm(tr('清空当前对话？', 'Clear this conversation?'))) ||
+      !isConnectionCurrent() ||
+      !isActiveSession(active.id)
     )
       return;
     setBusy(true);
     try {
       const replacement = await sessionsApi.createSession(undefined, active.mode);
+      if (!isConnectionCurrent() || !isActiveSession(active.id)) return;
       await sessionsApi.deleteSession(active.id);
-      if (!isActiveSession(active.id)) return;
+      if (!isConnectionCurrent() || !isActiveSession(active.id)) return;
       setSessions((current) => [
         replacement,
         ...current.filter((session) => session.id !== active.id),
@@ -361,6 +368,7 @@ function useChatDomain() {
     active,
     busy,
     recoveryNeeded,
+    connectionScope,
     isActiveSession,
     tr,
     setSessions,
@@ -373,10 +381,13 @@ function useChatDomain() {
   const selectInteractionMode = useCallback(
     async (mode: SessionMode) => {
       if (!active || busy || active.mode === mode) return;
+      const isConnectionCurrent = connectionScope();
       setBusy(true);
       try {
         await getVoiceController()?.stop();
+        if (!isConnectionCurrent() || !isActiveSession(active.id)) return;
         const updated = await sessionsApi.updateSession(active.id, { mode });
+        if (!isConnectionCurrent()) return;
         setSessions((current) =>
           current.map((session) => (session.id === updated.id ? updated : session)),
         );
@@ -386,7 +397,16 @@ function useChatDomain() {
         setBusy(false);
       }
     },
-    [active, busy, getVoiceController, setSessions, setError, setBusy],
+    [
+      active,
+      busy,
+      connectionScope,
+      isActiveSession,
+      getVoiceController,
+      setSessions,
+      setError,
+      setBusy,
+    ],
   );
 
   const toggleVoice = useCallback(async () => {

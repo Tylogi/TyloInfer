@@ -119,20 +119,23 @@ describe('useModelCatalog', () => {
     expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, undefined, 'auto', {});
   });
 
-  it('restores the saved context on quick load without resetting residency or devices', async () => {
-    state.ready = true;
-    const context = { ...DEFAULT_LOAD_CONTEXT, automatic: false, context_size: 65536 };
-    saveLoadContext(context, artifact.id);
-    const load = vi
-      .spyOn(modelsApi, 'loadModel')
-      .mockResolvedValue({ operation_id: 'load', status: 'accepted' });
-    const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
-    await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
-    await act(async () => result.current.loadArtifact(artifact.id));
-    expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, 65536, 'auto', {
-      context_management: context,
-    });
-  });
+  it.each([artifact.id, artifact.name])(
+    'restores quick load context saved under %s',
+    async (key) => {
+      state.ready = true;
+      const context = { ...DEFAULT_LOAD_CONTEXT, automatic: false, context_size: 65536 };
+      saveLoadContext(context, key);
+      const load = vi
+        .spyOn(modelsApi, 'loadModel')
+        .mockResolvedValue({ operation_id: 'load', status: 'accepted' });
+      const { result } = renderHook(useModelCatalog, { wrapper: Wrapper });
+      await waitFor(() => expect(result.current.artifacts).toHaveLength(1));
+      await act(async () => result.current.loadArtifact(artifact.id));
+      expect(load).toHaveBeenCalledExactlyOnceWith(artifact.id, 65536, 'auto', {
+        context_management: context,
+      });
+    },
+  );
 
   it('forwards explicitly selected GGUF companions with the model load request', async () => {
     state.ready = true;

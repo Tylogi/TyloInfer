@@ -1,15 +1,12 @@
-import { text } from '@contracts/format/native';
 import { useRef, useState, type ReactNode } from 'react';
 import { Icon, TMPanel } from '../../primitives/display';
 import { ConfirmationDialog } from '../../primitives/ConfirmationDialog';
 import type { Translate } from '../../primitives/presentation';
 import { errorMessage, formatNumber } from '@contracts/format/numbers';
-import { LogDetailsView, RequestMetricsView } from './LogDetailsView';
+import { EventRecords, RequestRecords, JobRecords } from './LogRecords';
+import { LogToolbar, defaultLogFilters, type LogTab } from './LogToolbar';
+import { isTerminalJob, jobLabel, jobModelName } from './logJobs';
 import type { LogHistory, LogJob } from './useLogFeed';
-
-export function isTerminalJob(job: LogJob) {
-  return ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(job.status);
-}
 
 interface LogConsoleProps {
   tr: Translate;
@@ -23,17 +20,6 @@ interface LogConsoleProps {
   onError?: (message: string) => void;
   jobEvents?: (job: LogJob, refreshAt: number | null) => ReactNode;
 }
-type LogTab = 'events' | 'requests' | 'jobs';
-
-function jobModelName(job: LogJob): string | undefined {
-  const resolved = job.result?.model;
-  return typeof resolved === 'string' && resolved
-    ? resolved
-    : typeof job.payload.model === 'string'
-      ? job.payload.model
-      : undefined;
-}
-
 export function LogConsole({
   tr,
   history,
@@ -53,10 +39,8 @@ export function LogConsole({
   const error = [history.error, exportError].filter(Boolean).join(' · ');
   const copyAction = (value: unknown) => (copy ? () => void copy(value) : undefined);
   const [tab, setTab] = useState<LogTab>('events');
-  const [query, setQuery] = useState('');
-  const [source, setSource] = useState('');
-  const [filter, setFilter] = useState('');
-  const [range, setRange] = useState('24');
+  const [filters, setFilters] = useState(defaultLogFilters);
+  const { query, source, filter, range } = filters;
   const [selected, setSelected] = useState('');
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const cleanupPending = useRef(false);
@@ -112,7 +96,6 @@ export function LogConsole({
     (typeof time === 'number' ? time * 1000 : Date.parse(time)) >= cutoff;
   const matches = (value: unknown) =>
     !search || JSON.stringify(value).toLocaleLowerCase().includes(search);
-  const occurrences = new Map<string, number>();
   const events = history.logs.filter(
     (item) =>
       (!source || item.instance_id === source) &&
@@ -155,46 +138,9 @@ export function LogConsole({
       : tab === 'requests'
         ? history.requests.length
         : history.jobs.length;
-  const statusLabel = (status: string) =>
-    ({
-      queued: tr('排队中', 'Queued'),
-      running: tr('运行中', 'Running'),
-      cancelling: tr('取消中', 'Cancelling'),
-      succeeded: tr('已完成', 'Completed'),
-      failed: tr('失败', 'Failed'),
-      interrupted: tr('已中断', 'Interrupted'),
-      cancelled: tr('已取消', 'Cancelled'),
-    })[status] || status;
-  const jobLabel = (kind: string) =>
-    ({
-      'model.load': tr('加载模型', 'Load model'),
-      'model.unload': tr('卸载模型', 'Unload model'),
-      'hub.download': tr('下载模型', 'Download model'),
-      'model.download': tr('下载模型', 'Download model'),
-      'download.huggingface': tr('下载模型', 'Download model'),
-      'download.modelscope': tr('下载模型', 'Download model'),
-      'dataset.download': tr('下载官方测评集合', 'Download official test collection'),
-      'evaluate.wikitext2': 'WT2 KLD / Top1',
-      'evaluate.accuracy': tr('任务测评', 'Task evaluation'),
-      'benchmark.inference': tr('推理测速', 'Inference benchmark'),
-      'benchmark.kernel': tr('算子测速', 'Kernel benchmark'),
-      'runtime.memory.configure': tr('调整内存预算', 'Adjust memory budget'),
-      'runtime.context.configure': tr('调整模型上下文', 'Change model context'),
-    })[kind] || kind;
-  const time = (value: string | number) =>
-    new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString(undefined, {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    });
-  const metric = (value: number | undefined, suffix = '') =>
-    value == null ? '--' : `${formatNumber(value, 1)}${suffix}`;
   function selectTab(next: LogTab) {
     setTab(next);
-    setFilter('');
+    setFilters({ ...filters, filter: '' });
     setSelected('');
   }
   function toggle(id: string) {
@@ -218,192 +164,26 @@ export function LogConsole({
       (onError ?? setExportError)(errorMessage(cause));
     }
   }
-  const filterOptions =
-    tab === 'events'
-      ? [
-          ['error', tr('错误', 'Error')],
-          ['warning', tr('警告', 'Warning')],
-          ['info', tr('信息', 'Info')],
-          ['debug', tr('调试', 'Debug')],
-        ]
-      : tab === 'jobs'
-        ? ['active', 'succeeded', 'failed', 'interrupted', 'cancelled'].map((value) => [
-            value,
-            value === 'active' ? tr('进行中', 'Active') : statusLabel(value),
-          ])
-        : [
-            ...new Set(history.requests.map((item) => item.request.finish_reason).filter(Boolean)),
-          ].map((value) => [value!, value!]);
+  const listProps = { tr, selected, toggle, copyAction };
   return (
     <>
       <TMPanel className="logs-console">
-        <div className="logs-console-heading">
-          <div className="logs-tabs" role="tablist" aria-label={tr('日志类别', 'Log categories')}>
-            {(
-              [
-                ['events', tr('服务事件', 'Service events'), history.logs.length],
-                ['requests', tr('请求记录', 'Requests'), history.requests.length],
-                ['jobs', tr('任务记录', 'Jobs'), history.jobs.length],
-              ] as const
-            ).map(([id, label, count]) => (
-              <button
-                key={id}
-                id={`logs-tab-${id}`}
-                role="tab"
-                type="button"
-                aria-selected={tab === id}
-                tabIndex={tab === id ? 0 : -1}
-                aria-controls="logs-records"
-                onClick={() => {
-                  selectTab(id);
-                }}
-                onKeyDown={(event) => {
-                  const tabs: LogTab[] = ['events', 'requests', 'jobs'];
-                  const next =
-                    event.key === 'ArrowRight'
-                      ? tabs[(tabs.indexOf(id) + 1) % 3]
-                      : event.key === 'ArrowLeft'
-                        ? tabs[(tabs.indexOf(id) + 2) % 3]
-                        : event.key === 'Home'
-                          ? tabs[0]
-                          : event.key === 'End'
-                            ? tabs[2]
-                            : null;
-                  if (next) {
-                    event.preventDefault();
-                    selectTab(next);
-                    document.getElementById(`logs-tab-${next}`)?.focus();
-                  }
-                }}
-              >
-                {label}
-                <span>{count}</span>
-              </button>
-            ))}
-          </div>
-          <span className={`logs-live-state${paused || !history.ready || error ? ' paused' : ''}`}>
-            <i />
-            {!history.ready
-              ? tr('未连接', 'Disconnected')
-              : error
-                ? tr('刷新失败', 'Refresh failed')
-                : paused
-                  ? tr('已暂停', 'Paused')
-                  : tr('实时更新', 'Live updates')}
-          </span>
-        </div>
-        <div className="logs-filters">
-          <label className="logs-search">
-            <span>{tr('搜索', 'Search')}</span>
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-              }}
-              placeholder={tr('搜索消息、模型或 ID', 'Search messages, models, or IDs')}
-            />
-          </label>
-          <label>
-            <span>{tr('来源', 'Source')}</span>
-            <select
-              value={source}
-              onChange={(event) => {
-                setSource(event.target.value);
-              }}
-            >
-              <option value="">{tr('全部模型与服务', 'All models and service')}</option>
-              {[...sourceNames].map(([id, name]) => (
-                <option value={id} key={id}>
-                  {name} · {id.slice(0, 8)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>
-              {tab === 'events'
-                ? tr('级别', 'Level')
-                : tab === 'jobs'
-                  ? tr('状态', 'Status')
-                  : tr('停止原因', 'Finish reason')}
-            </span>
-            <select
-              value={filter}
-              onChange={(event) => {
-                setFilter(event.target.value);
-              }}
-            >
-              <option value="">{tr('全部', 'All')}</option>
-              {filterOptions.map(([id, label]) => (
-                <option value={id} key={id}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>{tr('时间', 'Time')}</span>
-            <select
-              value={range}
-              onChange={(event) => {
-                setRange(event.target.value);
-              }}
-            >
-              <option value="1">{tr('最近 1 小时', 'Last hour')}</option>
-              <option value="24">{tr('最近 24 小时', 'Last 24 hours')}</option>
-              <option value="168">{tr('最近 7 天', 'Last 7 days')}</option>
-              <option value="">{tr('全部时间', 'All time')}</option>
-            </select>
-          </label>
-        </div>
-        <div className="logs-list-heading">
-          <span>
-            {tr(
-              `${visible.length} / ${total} 条 · 最新在前`,
-              `${visible.length} / ${total} records · newest first`,
-            )}
-          </span>
-          <div>
-            {(query || source || filter || range !== '24') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery('');
-                  setSource('');
-                  setFilter('');
-                  setRange('24');
-                }}
-              >
-                {tr('重置筛选', 'Reset filters')}
-              </button>
-            )}
-            {tab === 'jobs' && (
-              <button
-                type="button"
-                className="danger"
-                disabled={writeBlocked || !history.jobs.some(isTerminalJob)}
-                onClick={() => requestArchive()}
-              >
-                {tr('清理已结束记录', 'Clear finished records')}
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={!visible.length}
-              onClick={confirmInPanel ? () => setExportOpen(true) : exportRecords}
-            >
-              <Icon name="download" size={13} />
-              {tr('导出', 'Export')}
-            </button>
-          </div>
-        </div>
-        {error && (
-          <p className="logs-error" role="status">
-            {error}
-            {tr(' · 保留上次成功读取的记录', ' · Showing previously retrieved records')}
-          </p>
-        )}
+        <LogToolbar
+          tr={tr}
+          history={history}
+          tab={tab}
+          selectTab={selectTab}
+          filters={filters}
+          setFilters={setFilters}
+          sourceNames={sourceNames}
+          paused={paused}
+          error={error}
+          count={visible.length}
+          total={total}
+          writeBlocked={writeBlocked}
+          requestArchive={requestArchive}
+          onExport={confirmInPanel ? () => setExportOpen(true) : exportRecords}
+        />
         <div
           id="logs-records"
           className="logs-records"
@@ -428,132 +208,22 @@ export function LogConsole({
               </span>
             </div>
           )}
-          {tab === 'events' &&
-            events.map((entry) => {
-              const identity = JSON.stringify([entry.instance_id, entry.created_at, entry.message]);
-              const count = occurrences.get(identity) ?? 0;
-              occurrences.set(identity, count + 1);
-              const key = identity + count;
-              return (
-                <div className={`log-record log-event-record ${entry.level}`} key={key}>
-                  <button
-                    type="button"
-                    className="log-record-toggle"
-                    aria-expanded={selected === key}
-                    onClick={() => {
-                      toggle(key);
-                    }}
-                  >
-                    <time>{time(entry.created_at)}</time>
-                    <span className={`log-level ${entry.level}`}>{entry.level.toUpperCase()}</span>
-                    <span className="log-record-copy">
-                      <strong>{entry.message}</strong>
-                      <small>
-                        {sourceNames.get(entry.instance_id || '') || tr('服务', 'Service')}
-                        {typeof entry.fields.source === 'string' && ` · ${entry.fields.source}`}
-                      </small>
-                    </span>
-                    <span className="log-record-chevron">›</span>
-                  </button>
-                  {selected === key && <LogDetailsView value={entry} onCopy={copyAction(entry)} />}
-                </div>
-              );
-            })}
-          {tab === 'requests' &&
-            requests.map((record) => (
-              <div className="log-record log-request-record" key={record.key}>
-                <button
-                  type="button"
-                  className="log-record-toggle"
-                  aria-expanded={selected === record.key}
-                  onClick={() => {
-                    toggle(record.key);
-                  }}
-                >
-                  <time>{time(record.request.completed_at ?? record.captured_at)}</time>
-                  <span className="log-record-copy">
-                    <strong>
-                      {record.model ||
-                        record.request.endpoint ||
-                        tr('推理请求', 'Inference request')}
-                    </strong>
-                    <small>{record.request.id}</small>
-                  </span>
-                  <span className="log-request-metric">
-                    <b>{metric(record.request.decode_tps, ' tok/s')}</b>
-                    <small>
-                      {metric(record.request.prompt_tokens)} →{' '}
-                      {metric(record.request.completion_tokens)}
-                    </small>
-                  </span>
-                  <span className="log-record-chevron">›</span>
-                </button>
-                {selected === record.key && (
-                  <LogDetailsView value={record} onCopy={copyAction(record)}>
-                    <RequestMetricsView request={record.request} />
-                  </LogDetailsView>
-                )}
-              </div>
-            ))}
-          {tab === 'jobs' &&
-            jobs.map((job) => (
-              <div className="log-record log-job-record" key={job.id}>
-                <button
-                  type="button"
-                  className="log-record-toggle"
-                  aria-expanded={selected === job.id}
-                  onClick={() => {
-                    toggle(job.id);
-                  }}
-                >
-                  <time>{time(job.updated_at)}</time>
-                  <span className={`log-job-state ${job.status}`}>{statusLabel(job.status)}</span>
-                  <span className="log-record-copy">
-                    <strong>{jobLabel(job.kind)}</strong>
-                    <small>
-                      {jobModelName(job) ||
-                        (typeof job.payload.instance_id === 'string' &&
-                          sourceNames.get(job.payload.instance_id)) ||
-                        text(job.payload.repo_id) ||
-                        text(job.payload.repository) ||
-                        text(job.payload.dataset) ||
-                        job.id}
-                    </small>
-                  </span>
-                  <span className="log-job-progress">
-                    <progress max={1} value={Math.max(0, Math.min(1, job.progress))} />
-                    {formatNumber(job.progress * 100)}%
-                  </span>
-                  <span className="log-record-chevron">›</span>
-                </button>
-                {selected === job.id && (
-                  <LogDetailsView value={job} onCopy={copyAction(job)}>
-                    {job.error && (
-                      <p className="logs-error" role="status">
-                        {job.error.message}
-                      </p>
-                    )}
-                    <div className="log-detail-heading">
-                      {jobEvents && <span>{tr('任务事件', 'Job events')}</span>}
-                      {isTerminalJob(job) && (
-                        <button
-                          type="button"
-                          className="danger"
-                          disabled={writeBlocked}
-                          onClick={() => requestArchive(job)}
-                        >
-                          <Icon name="trash" size={13} />
-                          {confirmInPanel
-                            ? tr('归档记录', 'Archive record')
-                            : tr('删除此记录', 'Delete this record')}
-                        </button>
-                      )}
-                    </div>
-                    {jobEvents?.(job, history.updatedAt)}
-                  </LogDetailsView>
-                )}
-              </div>
-            ))}
+          {tab === 'events' && (
+            <EventRecords {...listProps} events={events} sourceNames={sourceNames} />
+          )}
+          {tab === 'requests' && <RequestRecords {...listProps} requests={requests} />}
+          {tab === 'jobs' && (
+            <JobRecords
+              {...listProps}
+              jobs={jobs}
+              sourceNames={sourceNames}
+              updatedAt={history.updatedAt}
+              jobEvents={jobEvents}
+              confirmInPanel={confirmInPanel}
+              writeBlocked={writeBlocked}
+              requestArchive={requestArchive}
+            />
+          )}
         </div>
         <footer className="logs-footer">
           <span>
@@ -616,7 +286,7 @@ export function LogConsole({
       >
         {archiveJob && (
           <div className="tylo-action-summary">
-            <strong>{jobLabel(archiveJob.kind)}</strong>
+            <strong>{jobLabel(tr, archiveJob.kind)}</strong>
             <span>{archiveJob.id}</span>
           </div>
         )}

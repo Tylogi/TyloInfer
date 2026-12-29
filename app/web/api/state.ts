@@ -1,5 +1,7 @@
 import type {
   FileEntry,
+  DeletionPlan,
+  ModelAliases,
   EngineLogEntry,
   LoadOptions,
   ModelDescription,
@@ -12,7 +14,6 @@ import type {
   ModelAnalysis,
   Hardware,
 } from '@contracts/api/native';
-import type { RpcValues, CoreValues } from '@contracts/rpc/schema';
 import { request, apiConnectionRevision, assertApiConnection } from './client';
 import { statusWithCapabilities } from '@contracts/format/runtime';
 
@@ -116,10 +117,10 @@ export const modelObjects = {
       body: JSON.stringify(options),
     });
   },
-  files: async (id: string) => {
-    return (await request<{ files: FileEntry[] }>(`${endpoint(id)}/files`)).files;
+  files: async (id: string, signal?: AbortSignal) => {
+    return (await request<{ files: FileEntry[] }>(`${endpoint(id)}/files`, { signal })).files;
   },
-  deletion: (id: string): Promise<RpcValues['models/deletion']> => {
+  deletion: (id: string): Promise<DeletionPlan> => {
     return request(`${endpoint(id)}/deletion`);
   },
   remove: (id: string, token: string): Promise<{ deleted: string }> => {
@@ -142,7 +143,7 @@ export const modelObjects = {
     return (await request<{ logs: EngineLogEntry[] }>(`${endpoint(id)}/logs`, { signal })).logs;
   },
   aliases: async () => {
-    return (await request<CoreValues['aliases']>('/api/aliases')).aliases;
+    return (await request<ModelAliases>('/api/aliases')).aliases;
   },
   setAlias: (alias: string, model: string): Promise<unknown> => {
     return request(`/api/aliases/${encodeURIComponent(alias)}`, {
@@ -240,7 +241,8 @@ export async function cached<T>(
 }
 export const nativeModels = (signal?: AbortSignal) =>
   cached('models', (shared) => modelObjects.list(false, false, shared), undefined, signal);
-export const hardware = () => cached('hardware', () => request<Hardware>('/api/hardware'), 1000);
+export const hardware = () =>
+  cached('hardware', (signal) => request<Hardware>('/api/hardware', { signal }), 1000);
 export const nativeStatus = (id: string): Promise<ModelStatus> =>
   cached(`status:${id}`, async (signal) => {
     const revision = apiConnectionRevision();
@@ -265,6 +267,7 @@ export const nativeStatus = (id: string): Promise<ModelStatus> =>
     return statusWithCapabilities(status, capabilities);
   });
 export function invalidateNativeState() {
+  for (const sample of samples.values()) if (!sample.settled) sample.controller.abort();
   samples.clear();
 }
 export async function selectModel(id?: string | null): Promise<ModelDescription> {

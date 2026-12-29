@@ -94,13 +94,40 @@ export function OverviewModels({
   );
 }
 interface OverviewEndpointsProps {
-  endpoints: { id: string; name: string; label: string; url: string | null }[];
+  openAI?: string | null;
+  anthropic?: string | null;
   copied: string | null;
   copyEndpoint: (id: string, url: string) => void;
   tr: Translate;
 }
 
-export function OverviewEndpoints({ endpoints, copied, copyEndpoint, tr }: OverviewEndpointsProps) {
+export function OverviewEndpoints({
+  openAI,
+  anthropic,
+  copied,
+  copyEndpoint,
+  tr,
+}: OverviewEndpointsProps) {
+  const endpoints = [
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      label: tr('OpenAI 兼容端点', 'OpenAI-compatible endpoint'),
+      url: openAI || null,
+    },
+    {
+      id: 'anthropic',
+      name: 'Anthropic',
+      label: tr('Anthropic 兼容端点', 'Anthropic-compatible endpoint'),
+      url: anthropic ? `${anthropic}/messages` : null,
+    },
+    {
+      id: 'jev',
+      name: 'Jev',
+      label: tr('Jev 决策端点', 'Jev decision endpoint'),
+      url: openAI ? `${openAI}/systemone` : null,
+    },
+  ];
   return (
     <TMPanel className="overview-endpoint-panel">
       <div className="overview-panel-title">

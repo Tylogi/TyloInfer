@@ -1,5 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { RealtimeAudioController, type VoiceState, saveVoiceClip } from '../../realtimeAudio';
+import { RealtimeAudioController } from './RealtimeAudioController';
+import { saveVoiceClip } from './clipStorage';
+import type { VoiceState } from './realtimeTypes';
 import {
   VOICE_HISTORY_KEY,
   loadVoiceHistory,

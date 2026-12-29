@@ -23,9 +23,9 @@ import {
   statusView,
   statusWithCapabilities,
 } from '../format/runtime.ts';
-import { resourceView, servingView } from '../format/telemetry.ts';
+import { metricSnapshot, resourceView, servingView } from '../format/telemetry.ts';
 import { visionInputs } from '../rules/capabilities.ts';
-import { prefixInventory } from '../format/cache.ts';
+import { prefixInventory, prefixText, updatePrefixOwners } from '../format/cache.ts';
 import type { Hardware, ModelStatus } from '../api/native.ts';
 
 const apiError = (
@@ -406,6 +406,20 @@ it('projects runtime, policy, telemetry, and cache data', () => {
     limit: 500,
     textSearchUnavailable: false,
   };
+  const owners = new Map([['stale', 'other']]);
+  updatePrefixOwners(owners, [{ model, page, entries: [] }]);
+  expect([...owners]).toEqual([['ns', model.id]]);
+  owners.set('untouched', 'other');
+  updatePrefixOwners(owners, [], 'ns');
+  expect([...owners]).toEqual([['untouched', 'other']]);
+  const text = { text: 'abc', tokens: 8, characters: 10 };
+  expect(prefixText(text, 2)).toMatchObject({
+    available: true,
+    total_tokens: 8,
+    offset: 2,
+    next_offset: 5,
+  });
+  expect(prefixText(text, 7).next_offset).toBeNull();
   const pages = [{ model, page, entries: page.entries }];
   expect(prefixInventory(pages)).toMatchObject({
     total_bytes: 8,
@@ -432,3 +446,37 @@ it('maps remote model names, health and key environment consistently', () => {
     }),
   ).toMatchObject({ ...input, models: ['local'], healthy: true, last_checked_at: 'today' });
 });
+
+it('clears inherited QSA on explicit precision and preserves explicit modes', () => {
+  const saved = { qsaMode: 'affine8' } as const;
+  expect(
+    { ...saved, ...loadOptions({ context_management: { precision: 4 } }) }.qsaMode,
+  ).toBeUndefined();
+  expect(
+    { ...saved, ...loadOptions({ context_management: { precision: 4, qsa_mode: 'adaptive' } }) }
+      .qsaMode,
+  ).toBe('auto');
+  expect({ ...saved, ...loadOptions({ context_size: 1024 }) }.qsaMode).toBe('affine8');
+});
+it.each([
+  [30, undefined, 70],
+  [110, undefined, 0],
+  [30, 45, 45],
+] as const)(
+  'excludes %s cached tokens unless prefill is explicit (%s)',
+  (cached, processed, expected) => {
+    const row = {
+      id: 1,
+      modelId: 'a',
+      createdAt: '',
+      usage: {
+        prompt_tokens: 100,
+        total_tokens: 100,
+        completion_tokens: 0,
+        prompt_tokens_details: { cached_tokens: cached },
+      },
+      metrics: { prefill_ms: 1000, prefill_tokens: processed, cached_tokens: 1 },
+    };
+    expect(metricSnapshot(row, []).values.last_request?.prefill_tps).toBe(expected);
+  },
+);

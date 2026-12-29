@@ -78,7 +78,7 @@ app/plugins/
 2. **`host/` 不直接依赖 `app/server/`**：`startHost(LocalListener, ctx, config)` 以构造函数注入 `Listener` 接口；仅在构建输出产物 `dist/dsh/lib/index.js` 中将 `HttpListener` 绑定到 `startHost`，保持源码层单向依赖干净。
 3. **构建期强校验（`build.ts`）**：
    - 客户端打包禁止解析 Node 内置模块、`react-dom` 与 `@radix-ui/*`（避免与 DSH 宿主 React/DOM 边界冲突）。
-   - `app/ui/` 源码在打包期间若引用 Studio 应用服务（`SettingsProvider`、`RuntimeProvider`、`stores/*`、`react-router`、`/api/client` 等）立即构建失败。
+   - `app/ui/` 源码在打包期间若引用 Studio 应用服务（`SettingsProvider`、`RuntimeProvider`、`stores/*`、`react-router`、`app/web/api/` 下任何模块 等）立即构建失败。
    - 扫描全部编译后服务端产物，所有非相对/非内置第三方包必须在根 `package.json` 的 `dependencies` 中显式声明。
 
 ---

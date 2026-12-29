@@ -39,7 +39,7 @@ app/ui/
   features/
     analysis/                # 模型结构图、精度分布图、层投影与张量详情面板
     models/                  # 模型库概览、本地权重、加载上下文/KV 规划、内存压力、下载队列、仓库浏览与删除确认面板
-    runtime/                 # 资源监控、内存层级、专家热力图、useServingFeed、PrefixCacheInventoryPanel、useLogFeed、requestRecords、LogConsole 与详情视图
+    runtime/                 # 资源监控、内存层级、专家热力图、useServingFeed、PrefixCacheInventoryPanel、useLogFeed、requestRecords、LogConsole 容器、工具栏、分类列表与详情视图
     connections/             # 别名映射、推理策略、KV 量化、QSA 卸载、内存预算、远端节点、优化包与鉴权监听控件
     jobs/                    # 后台任务进度展示辅助
 ```

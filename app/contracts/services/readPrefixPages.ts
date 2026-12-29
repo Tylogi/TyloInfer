@@ -1,16 +1,23 @@
-import type { CacheInventory, CacheQuery, ModelDescription } from '@contracts/api/native';
-import type { PrefixCacheFilters } from '@contracts/api/runtime-settings';
-import type { PrefixPage } from '@contracts/format/cache';
+import type { CacheInventory, CacheQuery, ModelDescription } from '../api/native.ts';
+import type { PrefixCacheFilters } from '../api/runtime-settings.ts';
+import type { PrefixPage } from '../format/cache.ts';
 
-export async function readPrefixPages(
+export async function readPrefixPages<
+  Signal extends {
+    reason: unknown;
+    throwIfAborted(): void;
+    addEventListener(event: 'abort', handler: () => void, options: { once: boolean }): void;
+    removeEventListener(event: 'abort', handler: () => void): void;
+  },
+>(
+  group: { signal: Signal; abort(reason?: unknown): void },
   models: ModelDescription[],
   namespace: string | undefined,
   filters: PrefixCacheFilters | undefined,
-  read: (id: string, query: CacheQuery, signal: AbortSignal) => Promise<CacheInventory>,
-  signal?: AbortSignal,
+  read: (id: string, query: CacheQuery, signal: Signal) => Promise<CacheInventory>,
+  signal?: Signal,
 ): Promise<PrefixPage[]> {
   const pages: PrefixPage[] = [];
-  const group = new AbortController();
   const stop = () => group.abort(signal?.reason);
   signal?.throwIfAborted();
   signal?.addEventListener('abort', stop, { once: true });

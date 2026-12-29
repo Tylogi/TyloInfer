@@ -33,7 +33,7 @@
     "build:node": "node build-node.ts",
     "test:electron": "node --test \"app/desktop/**/*.test.mts\"",
     "electron:studio": "pnpm build:node && electron dist/desktop/studio/main.mjs --dev",
-    "lint": "eslint",
+    "lint": "eslint --max-warnings 0",
     "lint:fix": "eslint --fix",
     "format": "prettier --write \"**/*.{ts,tsx,mts,cts,mjs}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,mts,cts,mjs}\""

@@ -60,7 +60,9 @@ export function useLogFeed({
     const forced = manual.current !== refreshKey;
     manual.current = refreshKey;
     if (!ready || (paused && !forced)) {
-      setSnapshot((previous) => ({ ...previous, loading: false }));
+      setSnapshot((previous) =>
+        previous.source === source ? { ...previous, loading: false } : { ...emptyHistory, source },
+      );
       return;
     }
     let polling = false;

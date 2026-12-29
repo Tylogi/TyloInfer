@@ -1,7 +1,7 @@
 import { itemAt } from '../../tests/itemAt.ts';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import type { ServingStatistics, ServingRequestActivity } from '@contracts/api/serving';
+import type { ServingSample, ServingRequestActivity } from '@contracts/api/serving';
 import { LiveThroughputPanel } from './LiveThroughputPanel';
 import { ExpertHeatmap } from './ExpertHeatmap';
 import { liveThroughput } from './liveThroughput';
@@ -25,7 +25,7 @@ const request = (id: string, speed: number, peak = speed): ServingRequestActivit
   elapsed_seconds: 2,
   updated_at: 10,
 });
-function snapshot(requests = [request('one', 80)]): ServingStatistics {
+function snapshot(requests = [request('one', 80)]): ServingSample {
   return {
     scope: 'session',
     started_at: 1,

@@ -91,26 +91,6 @@ export function OverviewContent({
     },
     [],
   );
-  const endpoints = [
-    {
-      id: 'openai',
-      name: 'OpenAI',
-      label: tr('OpenAI 兼容端点', 'OpenAI-compatible endpoint'),
-      url: connection?.openai_base_url || null,
-    },
-    {
-      id: 'anthropic',
-      name: 'Anthropic',
-      label: tr('Anthropic 兼容端点', 'Anthropic-compatible endpoint'),
-      url: connection?.anthropic_base_url ? `${connection.anthropic_base_url}/messages` : null,
-    },
-    {
-      id: 'jev',
-      name: 'Jev',
-      label: tr('Jev 决策端点', 'Jev decision endpoint'),
-      url: connection?.openai_base_url ? `${connection.openai_base_url}/systemone` : null,
-    },
-  ];
   async function copyEndpoint(id: string, url: string) {
     try {
       await navigator.clipboard.writeText(url);
@@ -130,7 +110,7 @@ export function OverviewContent({
       <RuntimeHeroView
         runtime={runtime}
         modelHero={modelHero}
-        endpoint={endpoints[0]!.url}
+        endpoint={connection?.openai_base_url || null}
         onModels={() => go('models')}
         tr={tr}
       />
@@ -164,7 +144,8 @@ export function OverviewContent({
       <div className="overview-footer-grid">
         {connection && (
           <OverviewEndpoints
-            endpoints={endpoints}
+            openAI={connection.openai_base_url}
+            anthropic={connection.anthropic_base_url}
             copied={copied}
             copyEndpoint={(id, url) => void copyEndpoint(id, url)}
             tr={tr}

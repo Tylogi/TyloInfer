@@ -72,6 +72,7 @@ function ModelCard({ model, tr, services, allowRemoteImages }: ModelCardProps) {
     if (!content) return null;
     const markdown = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
     const clean = DOMPurify.sanitize(marked.parse(markdown, { async: false }), {
+      USE_PROFILES: { html: true },
       RETURN_DOM_FRAGMENT: true,
       FORBID_TAGS: ['style', 'iframe', 'form', 'input', 'button', 'video', 'audio'],
       FORBID_ATTR: ['style', 'id', 'name', 'srcset'],

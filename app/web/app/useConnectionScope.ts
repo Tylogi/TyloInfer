@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { getApiBaseUrl } from '../api/client';
+import { apiConnectionRevision } from '../api/client';
 import { useRuntime } from './RuntimeProvider';
 
 export function useConnectionScope() {
@@ -15,10 +15,10 @@ export function useConnectionScope() {
   }, [connectionRevision]);
   return useCallback(() => {
     const revision = current.current.revision;
-    const endpoint = getApiBaseUrl();
+    const connection = apiConnectionRevision();
     return () =>
       current.current.active &&
       current.current.revision === revision &&
-      getApiBaseUrl() === endpoint;
+      apiConnectionRevision() === connection;
   }, []);
 }

@@ -15,7 +15,7 @@ const mockControllers = vi.hoisted(
     }[],
 );
 
-vi.mock('../../realtimeAudio', () => ({
+vi.mock('./RealtimeAudioController', () => ({
   RealtimeAudioController: class {
     stop: () => Promise<void>;
 
@@ -29,8 +29,8 @@ vi.mock('../../realtimeAudio', () => ({
 
     setPlayback() {}
   },
-  saveVoiceClip: vi.fn(),
 }));
+vi.mock('./clipStorage', () => ({ saveVoiceClip: vi.fn() }));
 
 vi.mock('../settings/SettingsProvider', () => ({
   useSettings: () => ({ settings: { playbackEnabled: true, fullDuplex: false } }),

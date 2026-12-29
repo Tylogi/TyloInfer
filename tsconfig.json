@@ -22,6 +22,6 @@
     "erasableSyntaxOnly": true,
     "noUncheckedIndexedAccess": true
   },
-  "include": ["*.ts", "*.mts", "*.cts", "app", "lint", "packaging", "scripts"],
+  "include": ["*.ts", "*.mts", "app", "lint", "packaging", "scripts"],
   "exclude": ["**/dist", "**/node_modules", "**/build", "app/plugins/lib", "app/web/artifacts"]
 }

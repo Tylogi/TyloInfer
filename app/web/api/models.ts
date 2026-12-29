@@ -29,7 +29,7 @@ import type {
   ModelDeletionPlan,
 } from '@contracts/api';
 import { recommendedCatalog, groupRecommendations } from '@contracts/catalog/recommended';
-import { RepositoryMetadata } from '@ui/services/repositoryMetadata';
+import { RepositoryMetadata } from '@contracts/services/repositoryMetadata';
 import { hardware, modelObjects, cached, selectModel, invalidateNativeState } from './state';
 import {
   hubInfo,
@@ -42,8 +42,8 @@ import {
 } from '@contracts/catalog/repository';
 import { directoryView, type Listing } from '@contracts/format/directories';
 import { defaultContextSize } from '@contracts/rules/load-context';
-import { normalizeNativeLoad } from '@ui/services/normalizeNativeLoad';
-import { nativeKvPrecisions, kvBackend, QSA_PRECISIONS } from '@contracts/rules/kv';
+import { normalizeNativeLoad } from '@contracts/services/normalizeNativeLoad';
+import { isKvBits, nativeKvPrecisions, kvBackend, QSA_PRECISIONS } from '@contracts/rules/kv';
 import type { LoadOptions } from '@contracts/api/native';
 import {
   analysisView,
@@ -74,14 +74,14 @@ interface DownloadDirectory {
   reservedBytes?: number;
   evictPrefixCache?: boolean;
 }
-let metadata: RepositoryMetadata<HubModel> | undefined;
+let metadata: RepositoryMetadata<AbortSignal, HubModel> | undefined;
 let metadataRevision = -1;
 function repositories() {
   const revision = apiConnectionRevision();
   if (!metadata || revision !== metadataRevision) {
     metadata?.cancelPending();
     metadataRevision = revision;
-    metadata = new RepositoryMetadata((...args) => {
+    metadata = new RepositoryMetadata(AbortController, (...args) => {
       assertApiConnection(revision);
       return getHubModel(...args);
     });
@@ -234,7 +234,6 @@ async function checkpointAnalysis(id: string, signal?: AbortSignal): Promise<Che
 async function modelCacheProfile(
   id: string,
   signal?: AbortSignal,
-  _includeRecurrent = false,
 ): Promise<ModelCacheProfile | null> {
   const [inspection, h] = await Promise.all([inspect(id, signal), hardware()]);
   return nativeCacheProfile(record(inspection), h.backend === 'cuda');
@@ -288,8 +287,8 @@ export async function nativeLoadOptions(
     options,
     details,
     details.backend,
-    () => cached('components', () => modelObjects.list(false, true)),
-    (id) => cached(`files:${id}`, () => modelObjects.files(id)),
+    () => cached('components', (signal) => modelObjects.list(false, true, signal)),
+    (id) => cached(`files:${id}`, (signal) => modelObjects.files(id, signal)),
   );
 }
 function planReason(reason?: string): ModelLoadPlan['reason'] {
@@ -320,6 +319,8 @@ async function modelLoadPlan(
   p: ModelLoadPlanQuery,
   signal?: AbortSignal,
 ): Promise<ModelLoadPlan> {
+  const precision = p.precision ?? 8;
+  if (precision !== 0 && !isKvBits(precision)) throw new Error('Invalid KV precision');
   const options: LoadOptions = {
     automaticContext: p.context_size === undefined,
     reservePercent: p.reserve,
@@ -327,7 +328,7 @@ async function modelLoadPlan(
     kvPlacement: p.ssd_kv ? 'auto_ssd' : 'auto',
     kvRamPreallocated: p.ram_preallocated,
     ...(p.context_size !== undefined ? { contextSize: p.context_size } : {}),
-    kvQuantizationBits: p.precision ?? 8,
+    kvQuantizationBits: precision,
     ...(p.streamed_jev !== undefined ? { streamLayerWeights: p.streamed_jev } : {}),
     ...(p.device ? { deviceIds: [p.device] } : {}),
   };

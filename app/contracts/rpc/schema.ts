@@ -14,6 +14,8 @@ import type {
 } from '../api/index.ts';
 import type {
   CacheInventory,
+  DeletionPlan,
+  ModelAliases,
   CacheProfile,
   EngineLogEntry,
   FileEntry,
@@ -270,7 +272,7 @@ export const coreResources = {
   engine: fields({ id: string, version: string }),
   models,
   resources: reply<ModelResources>((v) => integer()(v.loadedModels) && integer()(v.maxModels)),
-  aliases: fields({ aliases: list(fields({ alias, modelId: id })) }),
+  aliases: fields({ aliases: list(fields({ alias, modelId: id })) }) satisfies Guard<ModelAliases>,
   configuration,
   profiles: fields({
     profiles: list(
@@ -514,7 +516,7 @@ const schema = {
   'models/deletion': method(
     'read',
     byId,
-    fields({ token: text(512), files: list(file), bytes: integer() }),
+    fields({ token: text(512), files: list(file), bytes: integer() }) satisfies Guard<DeletionPlan>,
   ),
   'models/delete': method(
     'write',
@@ -535,7 +537,9 @@ const schema = {
   'models/cache-entries': method(
     'read',
     fields({ id }, { filters }),
-    reply<CacheInventory>((v) => list(object)(v.entries) && integer()(v.count)),
+    reply<CacheInventory>(
+      (v) => list(object)(v.entries) && integer()(v.count) && list(string)(v.namespaces),
+    ),
   ),
   'models/cache-text': method(
     'read',

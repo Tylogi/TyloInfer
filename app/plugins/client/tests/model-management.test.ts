@@ -184,3 +184,47 @@ it('keeps the lock in memory without storage and ignores a superseded review', a
   expect(manager.getSnapshot().uncertainty).toEqual({ reviewed: false });
   expect(await manager.unload('model')).toBeNull();
 });
+
+it.for(['install', 'configure'])(
+  'keeps optimization %s alive after its panel unmounts',
+  async (action, { onTestFinished }) => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<Call>>>();
+    const call = vi.fn<Call>().mockReturnValue(pending.promise);
+    const manager = createModelManager({ rpc: { call } });
+    onTestFinished(manager.dispose);
+    const panel = new AbortController();
+    const writing =
+      action === 'install'
+        ? manager.optimizations.installOptimization('cuda', '1', panel.signal)
+        : manager.optimizations.configureOptimization('cuda', true, panel.signal);
+    panel.abort();
+    expect(call.mock.calls[0]?.[3]?.aborted).toBe(false);
+    pending.resolve({
+      ok: true,
+      value: action === 'install' ? { id: 'job', status: 'queued' } : { id: 'cuda', enabled: true },
+    });
+    await writing;
+    expect(manager.getSnapshot()).toMatchObject({ busy: false, uncertainty: null });
+  },
+);
+
+it('restarts only one poll after remount while the old request is pending', async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const old = Promise.withResolvers<Awaited<ReturnType<Call>>>();
+  const call = vi.fn<Call>().mockReturnValueOnce(old.promise).mockResolvedValue(catalog);
+  const manager = createModelManager({ rpc: { call } });
+  onTestFinished(manager.dispose);
+  manager.watch()();
+  const stop = manager.watch();
+  await vi.advanceTimersByTimeAsync(1000);
+  old.resolve(catalog);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(call).toHaveBeenCalledTimes(4);
+  stop();
+  expect(vi.getTimerCount()).toBe(0);
+});

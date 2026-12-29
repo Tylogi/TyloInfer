@@ -88,7 +88,10 @@ export function loadOptions(body: ObjectValue): LoadOptions {
   else if (typeof context.ssd_kv === 'boolean')
     result.kvPlacement = context.ssd_kv ? 'auto_ssd' : 'auto';
   const bits = context.precision ?? (quant.enabled === false ? 0 : quant.bits);
-  if (bits === 0 || isKvBits(bits)) result.kvQuantizationBits = bits;
+  if (bits === 0 || isKvBits(bits)) {
+    result.kvQuantizationBits = bits;
+    result.qsaMode = undefined;
+  }
   if (context.qsa_mode === 'adaptive') result.qsaMode = 'auto';
   else if (context.qsa_mode === 'automatic') result.qsaMode = 'affine8';
   else {

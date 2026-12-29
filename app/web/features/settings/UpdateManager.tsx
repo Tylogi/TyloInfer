@@ -304,6 +304,7 @@ function ReleaseNotes({ notes, tr }: ReleaseNotesProps) {
     const element = root.current;
     if (!element) return;
     const clean = DOMPurify.sanitize(marked.parse(notes, { async: false }), {
+      USE_PROFILES: { html: true },
       RETURN_DOM_FRAGMENT: true,
       FORBID_TAGS: ['img', 'style', 'iframe', 'form', 'input', 'button'],
       FORBID_ATTR: ['style', 'id', 'name'],
@@ -311,7 +312,7 @@ function ReleaseNotes({ notes, tr }: ReleaseNotesProps) {
     element.replaceChildren(clean);
     const openLink = (event: Event) => {
       const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
+      if (!(target instanceof Element)) return;
       const link = target.closest('a');
       if (!link) return;
       event.preventDefault();

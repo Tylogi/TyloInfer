@@ -170,8 +170,8 @@ const result = await build({
         if (!importer?.replaceAll('\\', '/').startsWith(uiRoot)) return;
         if (source.endsWith('.css')) return '\0tyloinfer:empty-style';
         if (
-          /(?:SettingsProvider|stores\/jobStore|stores\/toastStore|RuntimeProvider|react-router)|\/api\/(?:client|resources\/)/.test(
-            source,
+          /(?:SettingsProvider|stores\/jobStore|stores\/toastStore|RuntimeProvider|react-router)|(?:^|\/)web\/api\//.test(
+            source.replaceAll('\\', '/'),
           )
         ) {
           throw new Error(`Shared presentation imports an application service: ${source}`);

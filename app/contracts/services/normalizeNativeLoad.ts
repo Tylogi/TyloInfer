@@ -1,6 +1,6 @@
-import type { KvBackend } from '@contracts/rules/kv';
-import type { LoadOptions } from '@contracts/api/native';
-import { nativeCacheOptions } from '@contracts/format/native';
+import type { KvBackend } from '../rules/kv.ts';
+import type { LoadOptions } from '../api/native.ts';
+import { nativeCacheOptions } from '../format/native.ts';
 export async function normalizeNativeLoad(
   options: LoadOptions,
   model: {

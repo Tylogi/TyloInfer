@@ -21,12 +21,9 @@ export function useLogHistory(
           modelLogEntries(model, (await api.logs(model.id, signal)).logs),
         ),
       ).then((rows) => rows.flat()),
-      api.read('metrics', { limit: 500 }, signal).then((value) =>
-        value.metrics.map((row) => ({
-          ...metricSnapshot(row),
-          model: models.find((model) => model.id === row.modelId)?.name,
-        })),
-      ),
+      api
+        .read('metrics', { limit: 500 }, signal)
+        .then((value) => value.metrics.map((row) => metricSnapshot(row, models))),
       api
         .jobs(signal)
         .then((rows) =>
