@@ -59,14 +59,12 @@ add_library(mfq-engine STATIC
     models/session/codec.cpp
     models/session/paged.cpp
     models/session/state.cpp
-    models/qwen4_exp/session_codec.cpp
     models/qwen4/session_codec.cpp
     models/session/ram_session.cpp
     models/deepseek_v41/session_codec.cpp
     models/hy4_flash/session_codec.cpp
     models/deepseek_v41/axial_patch_vision.cpp
     models/common/attention.cpp
-    models/common/qwen4/config.cpp
     models/common/loader.cpp
     models/common/load.cpp
     models/common/ffn.cpp
@@ -93,7 +91,6 @@ add_library(mfq-engine STATIC
     models/qwen35/mtp_state.cpp
     models/qwen35/mtp.cpp
     models/qwen35/predictor.cpp
-    models/qwen4_exp/config.cpp
     models/qwen4/config.cpp
     models/source/tokenizer.cpp
     scheduler/activity.cpp

@@ -2,7 +2,7 @@
 
 #include "engine/backends/cuda/executor/graph/batch.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
-#include "engine/models/qwen4/ops.h"
+#include "engine/models/qwen4/model.h"
 #include "engine/models/qwen4/state.h"
 #include <memory>
 #include <optional>
@@ -10,8 +10,6 @@
 #include <vector>
 
 namespace tyloi::models::qwen4 {
-struct Qwen4DecodeGraph;
-class Qwen4BatchDecodeGraph;
 class Qwen4BatchDecodeGraph {
   public:
     struct Plan {

@@ -4,7 +4,6 @@
 #include "engine/models/qwen35/load.h"
 #include "engine/models/inkling2/load.h"
 #include "engine/models/hy4_flash/load.h"
-#include "engine/models/qwen4_exp/load.h"
 #include "engine/models/qwen4/load.h"
 #include "engine/models/source/decision.h"
 #include "engine/models/source/model.h"
@@ -33,7 +32,6 @@ enum class ModelFamily {
     qwen35,
     inkling2,
     hy4_flash,
-    qwen4_exp,
     qwen4,
 #if TYLOINFER_HAS_CUDA
     glm_dsa,
@@ -51,9 +49,8 @@ ModelFamily select_family(const tyloi::ModelGraph& model_graph, tyloi::tensor::D
     const auto qwen_family = [&] {
         if (model_graph.backbone == "qwen3_5" || model_graph.backbone == "generic_qwen")
             return ModelFamily::qwen35;
-        if (model_graph.backbone == "qwen4_exp")
-            return ModelFamily::qwen4_exp;
-        if (model_graph.backbone == "qwen4" || model_graph.backbone == "qwen4_moe")
+        if (model_graph.backbone == "qwen4_exp" || model_graph.backbone == "qwen4" ||
+            model_graph.backbone == "qwen4_moe")
             return ModelFamily::qwen4;
         return ModelFamily::unsupported;
     }();
@@ -140,8 +137,8 @@ void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource
     if (!cuda_qwen && options.stream_layer_weights.value_or(false))
         throw std::invalid_argument("layer weight streaming requires CUDA Qwen");
     if (!options.dflash2_draft_path.empty()) {
-        bool supported = family == ModelFamily::qwen35 || family == ModelFamily::qwen4_exp ||
-                         family == ModelFamily::qwen4 || family == ModelFamily::hy4_flash;
+        bool supported =
+            family == ModelFamily::qwen35 || family == ModelFamily::qwen4 || family == ModelFamily::hy4_flash;
 #if TYLOINFER_HAS_CUDA
         supported = supported || family == ModelFamily::hy4_flash || family == ModelFamily::inkling2;
 #endif
@@ -185,9 +182,6 @@ void load(std::unique_ptr<CausalModel>& owner, std::shared_ptr<const ModelSource
     }
     case ModelFamily::qwen4:
         qwen4::load(owner, std::move(source), definition, weights, placement, options);
-        return;
-    case ModelFamily::qwen4_exp:
-        qwen4_exp::load(owner, std::move(source), definition, weights, placement, options);
         return;
 #if TYLOINFER_HAS_CUDA
     case ModelFamily::deepseek_v41:

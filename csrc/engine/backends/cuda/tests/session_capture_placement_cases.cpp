@@ -6,17 +6,14 @@
 #include "engine/backends/cuda/ops/attention/kv/hot_cache.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/session.h"
-#include "engine/models/qwen4_exp/ops.h"
-#include "engine/models/qwen4/ops.h"
-#include "engine/models/qwen4/cuda.h"
-#include "engine/models/qwen4_exp/cuda.h"
+#include "engine/models/qwen4/model.h"
+#include "engine/models/qwen4/state.h"
+#include "engine/backends/cuda/executor/graph/qwen4/batch.h"
 #include "engine/models/common/vision/grid_vision.h"
 #include "engine/models/qwen4/components.h"
 #include "engine/models/qwen4/session_codec.h"
-#include "engine/models/qwen4_exp/components.h"
 #include "engine/models/dflash2/model.h"
-#include "engine/models/qwen4_exp/predictor.h"
-#include "engine/models/qwen4_exp/session_codec.h"
+#include "engine/models/qwen4/predictor.h"
 #include "engine/models/session/cache.h"
 #include "engine/models/session/codec.h"
 #include "engine/models/session/state.h"
@@ -32,11 +29,6 @@
 namespace tyloi::cuda::test {
 namespace session_capture_placement_detail {
 namespace ops = ::tyloi::ops;
-
-void require(bool value, const char* message) {
-    if (!value)
-        throw std::runtime_error(message);
-}
 
 void same(const tensor::Tensor& actual, const tensor::Tensor& expected) {
     require(actual.device().is_cpu() && actual.scalar_type() == expected.scalar_type() &&
@@ -72,7 +64,7 @@ class Sink final : public state::Sessions {
     void reserve_ram(std::uint64_t) override {}
 };
 
-class Replay final : public models::qwen4_exp::DecodeGraph {
+class Replay final : public models::qwen4::DecodeGraph {
   public:
     Graph graph;
     int released = 0;
@@ -89,11 +81,11 @@ class Replay final : public models::qwen4_exp::DecodeGraph {
 // Exercise the public optional-host contract with real native predictor state.
 // Its numerical implementation and restore validation remain the Qwen4 ones.
 class NativePredictor final : public models::Mtp {
-    const models::qwen4_exp::Predictor& model_;
+    const models::qwen4::Predictor& model_;
 
   public:
     mutable int captures = 0;
-    explicit NativePredictor(const models::qwen4_exp::Predictor& model) : model_(model) {}
+    explicit NativePredictor(const models::qwen4::Predictor& model) : model_(model) {}
     std::unique_ptr<models::MtpState> make_state() const override { return model_.make_state(); }
     void reset(models::MtpState& value, std::int64_t batch) const override { model_.reset(value, batch); }
     models::MtpStep step(models::MtpState& value, const tensor::Tensor& hidden, const tensor::Tensor& ids,
@@ -142,11 +134,10 @@ void placement() {
 void host_capture() {
     TestExecution test;
     const auto options = tensor::TensorOptions{}.device(test.device).dtype(tensor::kFloat32);
-    models::qwen4_exp::Model model;
+    models::qwen4::Model model(models::qwen4::Variant::preview);
     model.device = test.device;
-    model.config = {};
     model.config.maximum = 16;
-    auto layer = std::make_unique<models::qwen4_exp::Layer>();
+    auto layer = std::make_unique<models::qwen4::Layer>();
     layer->device = test.device;
     layer->config = {};
     layer->config.kernel = 4;
@@ -154,7 +145,7 @@ void host_capture() {
     layer->config.linear_width = 32;
     layer->gdn = std::make_unique<ops::Gdn>(ops::GdnWeights{}, 1, 1, 32, 4, 1e-6, true, test.device);
     model.layers.push_back(std::move(layer));
-    models::qwen4_exp::State target(model);
+    models::qwen4::State target(model);
     target.batch = 1;
     target.cache_pos = 3;
     target.positions = cuda::arange(3, options.dtype(tensor::kInt64));
@@ -164,16 +155,16 @@ void host_capture() {
     const auto wanted_conv = capture_session_tensor(recurrent.conv, true);
     const auto wanted_recurrent = capture_session_tensor(recurrent.recurrent, true);
     const auto wanted_positions = capture_session_tensor(target.positions, true);
-    models::qwen4_exp::Predictor predictor;
+    models::qwen4::Predictor predictor;
     predictor.device = test.device;
     predictor.config = model.config;
     predictor.hidden_norm = cuda::ones({32}, options);
-    auto predictor_layer = std::make_unique<models::qwen4_exp::Layer>();
+    auto predictor_layer = std::make_unique<models::qwen4::Layer>();
     predictor_layer->device = test.device;
     predictor_layer->config = model.layers.front()->config;
     predictor_layer->gdn = std::make_unique<ops::Gdn>(ops::GdnWeights{}, 1, 1, 32, 4, 1e-6, true, test.device);
     predictor.layers.push_back(std::move(predictor_layer));
-    auto predictor_state = std::make_unique<models::qwen4_exp::PredictorState>(predictor);
+    auto predictor_state = std::make_unique<models::qwen4::PredictorState>(predictor);
     predictor_state->batch = 1;
     predictor_state->lengths[0] = 2;
     predictor_state->positions[0] = cuda::arange(6, options.dtype(tensor::kInt32)).reshape({3, 1, 2});
@@ -214,7 +205,7 @@ void host_capture() {
         sink.saved->tensors([](const tensor::Tensor& value) {
             require(value.device().is_cpu(), "RAM archive retained a device tensor");
         });
-        const auto& saved = std::get<models::qwen4_exp::Snapshot>(sink.saved->payload);
+        const auto& saved = std::get<models::qwen4::Snapshot>(sink.saved->payload);
         require(saved.positions_device == test.device && saved.layers[0].devices[3] == test.device &&
                     saved.layers[0].devices[4] == test.device,
                 "host snapshot lost restore destinations");
@@ -227,7 +218,7 @@ void host_capture() {
                     mtp_sink.saved && mtp_sink.saved->mtp,
                 "host archive dropped the predictor checkpoint");
         const auto& mtp = *mtp_sink.saved->mtp;
-        const auto& mtp_payload = std::get<models::qwen4_exp::MtpSnapshot>(mtp.payload);
+        const auto& mtp_payload = std::get<models::qwen4::MtpSnapshot>(mtp.payload);
         require(mtp_payload.hidden_device == test.device && mtp_payload.positions_devices[0] == test.device &&
                     mtp_payload.layers[0].devices[4] == test.device,
                 "predictor host capture lost restore destinations");
@@ -237,10 +228,11 @@ void host_capture() {
         same(mtp.last_target_hidden, wanted_hidden);
         same(mtp_payload.layers[0].recurrent, wanted_recurrent);
         (void)target.prepare_restore(*mtp_sink.saved, &predictor);
-        const auto encoded = models::qwen4_exp::encode_block(*mtp_sink.saved, history.size(), 0);
-        const auto decoded = models::qwen4_exp::decode_session({encoded}, history, history.size());
+        const auto encoded = models::qwen4::encode_block(*mtp_sink.saved, history.size(), 0);
+        const auto decoded =
+            models::qwen4::decode_session(models::qwen4::Variant::preview, {encoded}, history, history.size());
         (void)target.prepare_restore(decoded, &predictor);
-        same(std::get<models::qwen4_exp::Snapshot>(decoded.payload).layers[0].recurrent, wanted_recurrent);
+        same(std::get<models::qwen4::Snapshot>(decoded.payload).layers[0].recurrent, wanted_recurrent);
         same(decoded.mtp->last_target_hidden, wanted_hidden);
         require(context->memory_stats().allocated == owned, "host predictor/archive codec allocated GPU snapshots");
 
@@ -270,7 +262,7 @@ void host_capture() {
     }
     sink.host = false;
     require(engine::save_session(target, sink, {}, history) == history.size(), "GPU hot capture failed");
-    const auto& hot = std::get<models::qwen4_exp::Snapshot>(sink.saved->payload);
+    const auto& hot = std::get<models::qwen4::Snapshot>(sink.saved->payload);
     require(hot.positions.device() == test.device && hot.layers[0].recurrent.device() == test.device &&
                 !hot.positions_device && !hot.layers[0].devices[4],
             "GPU hot snapshot was silently moved to RAM");
@@ -279,8 +271,8 @@ void host_capture() {
     require(engine::save_session(target, sink, {}, history, {}, &native, hidden) == history.size() && sink.saved &&
                 sink.saved->mtp && native.captures == 1,
             "host target capture discarded a predictor without host snapshot support");
-    const auto& mixed = std::get<models::qwen4_exp::Snapshot>(sink.saved->payload);
-    const auto& native_mtp = std::get<models::qwen4_exp::MtpSnapshot>(sink.saved->mtp->payload);
+    const auto& mixed = std::get<models::qwen4::Snapshot>(sink.saved->payload);
+    const auto& native_mtp = std::get<models::qwen4::MtpSnapshot>(sink.saved->mtp->payload);
     require(mixed.positions.device().is_cpu() && mixed.layers[0].recurrent.device().is_cpu() &&
                 sink.saved->mtp->last_target_hidden.device() == test.device &&
                 native_mtp.layers[0].recurrent.device() == test.device && sink.saved->bytes > sink.saved->mtp->bytes,
@@ -325,8 +317,8 @@ void host_capture() {
     }
 }
 
-std::unique_ptr<models::qwen4_exp::Layer> qsa_layer(tensor::Device device) {
-    auto layer = std::make_unique<models::qwen4_exp::Layer>();
+std::unique_ptr<models::qwen4::Layer> qsa_layer(tensor::Device device) {
+    auto layer = std::make_unique<models::qwen4::Layer>();
     layer->device = device;
     layer->config = {};
     ops::QsaWeights weights;
@@ -352,8 +344,8 @@ std::unique_ptr<models::qwen4_exp::Layer> qsa_layer(tensor::Device device) {
     return layer;
 }
 
-tensor::Tensor qsa_append(const models::qwen4_exp::Layer& layer, models::qwen4_exp::LayerState& state,
-                          std::int64_t begin, std::int64_t count, int salt) {
+tensor::Tensor qsa_append(const models::qwen4::Layer& layer, models::qwen4::LayerState& state, std::int64_t begin,
+                          std::int64_t count, int salt) {
     const auto options = tensor::TensorOptions{}.device(layer.device).dtype(tensor::kFloat32);
     const auto data = [&](std::int64_t width, int phase) -> tensor::Tensor {
         std::vector<float> values(std::size_t(count * width));
@@ -381,22 +373,32 @@ void quantized_qsa_capture() {
     test.executor.bind_budget(&test.budget);
     const auto options = tensor::TensorOptions{}.device(test.device).dtype(tensor::kFloat32);
     constexpr std::int64_t prefix = 9;
-    models::qwen4_exp::Model model;
+    models::qwen4::Model model(models::qwen4::Variant::preview);
     model.device = test.device;
-    model.config = {};
     model.config.maximum = 32;
     model.layers.push_back(qsa_layer(test.device));
-    models::qwen4_exp::Predictor predictor;
+    models::qwen4::Predictor predictor;
     predictor.device = test.device;
     predictor.config = model.config;
     predictor.hidden_norm = cuda::ones({64}, options);
     predictor.layers.push_back(qsa_layer(test.device));
-    models::qwen4_exp::State target(model);
+    models::qwen4::Predictor other;
+    auto foreign = other.make_state();
+    models::MtpRow row;
+    row.state = foreign.get();
+    bool rejected = false;
+    try {
+        predictor.batch_step({&row, 1});
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    require(rejected, "Qwen4 predictor accepted another model's state");
+    models::qwen4::State target(model);
     target.batch = 1;
     target.cache_pos = prefix;
     target.positions = cuda::arange(prefix, options.dtype(tensor::kInt64));
     target.predictor = predictor.make_state();
-    auto& draft = static_cast<models::qwen4_exp::PredictorState&>(*target.predictor);
+    auto& draft = models::checked_state<models::qwen4::PredictorState>(*target.predictor, predictor);
     draft.batch = 1;
     draft.lengths[0] = prefix - 1;
     draft.positions[0] = cuda::arange(3 * (prefix - 1), options.dtype(tensor::kInt32)).reshape({3, 1, prefix - 1});
@@ -419,8 +421,8 @@ void quantized_qsa_capture() {
         require(engine::save_session(target, sink, {}, history, {}, &predictor, hidden) == history.size() &&
                     sink.saved && sink.saved->mtp,
                 "quantized QSA host archive lost target or MTP state");
-        const auto& target_saved = std::get<models::qwen4_exp::Snapshot>(sink.saved->payload);
-        const auto& draft_saved = std::get<models::qwen4_exp::MtpSnapshot>(sink.saved->mtp->payload);
+        const auto& target_saved = std::get<models::qwen4::Snapshot>(sink.saved->payload);
+        const auto& draft_saved = std::get<models::qwen4::MtpSnapshot>(sink.saved->mtp->payload);
         for (const auto* layer : {&target_saved.layers[0], &draft_saved.layers[0]}) {
             require(layer->ram && layer->ram->ram_bits == 8 && layer->ram->kv && layer->ram->kv->blocks.size() == 2,
                     "session fixture did not execute quantized RAM QSA for target and predictor");
@@ -431,10 +433,10 @@ void quantized_qsa_capture() {
         sink.saved->tensors([](const tensor::Tensor& tensor) {
             require(tensor.device().is_cpu(), "quantized host archive retained GPU tensors");
         });
-        const auto block = models::qwen4_exp::encode_block(*sink.saved, prefix, 0);
-        decoded = models::qwen4_exp::decode_session({block}, history, prefix);
-        require(decoded.mtp && std::get<models::qwen4_exp::Snapshot>(decoded.payload).layers[0].ram &&
-                    std::get<models::qwen4_exp::MtpSnapshot>(decoded.mtp->payload).layers[0].ram,
+        const auto block = models::qwen4::encode_block(*sink.saved, prefix, 0);
+        decoded = models::qwen4::decode_session(models::qwen4::Variant::preview, {block}, history, prefix);
+        require(decoded.mtp && std::get<models::qwen4::Snapshot>(decoded.payload).layers[0].ram &&
+                    std::get<models::qwen4::MtpSnapshot>(decoded.mtp->payload).layers[0].ram,
                 "QSA codec discarded quantized target or predictor state");
         require(context->memory_stats().allocated == owned, "QSA host archive or codec added GPU backing");
         (void)target.prepare_restore(decoded, &predictor);

@@ -75,8 +75,9 @@ std::unique_ptr<tyloi::state::Sessions> make_sessions(const tyloi::ModelSource& 
         // The source fingerprint already validates model identity. Older dense
         // checkpoints used the same storage schema with the previous tag.
         decoder = [](tyloi::cache::PrefixBlockStore& blocks, std::vector<tyloi::cache::BlockHash>& hashes,
-                     const std::vector<std::int64_t>& prompt,
-                     bool) -> TextSessionState { return qwen4::decode_prefix(blocks, hashes, prompt); };
+                     const std::vector<std::int64_t>& prompt, bool) -> TextSessionState {
+            return qwen4::decode_prefix(qwen4::Variant::released, blocks, hashes, prompt);
+        };
     }
     return std::make_unique<tyloi::engine::SessionCache>(session_config, prefix_config, std::move(cache), supported,
                                                          supported ? 0 : 1, separate_memory, host, decoder);

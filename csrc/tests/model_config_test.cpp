@@ -1,9 +1,8 @@
+#include "tests/support/check.h"
 #include "models/deepseek_v4/config.h"
 #include "models/glm5_next/config.h"
-#include "models/qwen4_exp/config.h"
 #include "models/qwen4/config.h"
 #include "models/qwen4/runtime_family.h"
-#include "models/qwen4_exp/runtime_family.h"
 #include "models/gemma4/config.h"
 #include "models/glm_dsa/config.h"
 #include "models/nemotron_h/config.h"
@@ -31,10 +30,10 @@ constexpr bool check_target_taps() {
                 saved = value;
         }
     } taps;
-    const auto input = tyloi::models::qwen4::target_tap_plan;
-    const auto output = tyloi::models::qwen4_exp::target_tap_plan;
+    const auto input = tyloi::models::qwen4::target_tap_plan(tyloi::models::qwen4::Variant::released);
+    const auto output = tyloi::models::qwen4::target_tap_plan(tyloi::models::qwen4::Variant::preview);
     if (input.available_layers(4) != 3 || output.available_layers(4) != 4 || input.available_layers(0) != 0 ||
-        input.feature_key != "\nattention-input" || !output.feature_key.empty())
+        input.feature_key() != "\nattention-input" || !output.feature_key().empty())
         return false;
     int value = 8;
     if (input.streams(4).count != 1 || output.streams(4).count != 4 || input.input_slot(taps, 0, value) ||
@@ -52,10 +51,7 @@ constexpr bool check_target_taps() {
 }
 static_assert(check_target_taps());
 
-void require(bool condition, const char* message) {
-    if (!condition)
-        throw std::runtime_error(message);
-}
+using tyloi::test::require;
 
 } // namespace
 
@@ -233,10 +229,12 @@ int main() {
             "indexer_budget":8,"ple_conv_kernel_size":4,"ngram_size":2,
             "heads_per_ngram":4,"split_ngram_parts":2,"ngram_vocab_size_base":16,
             "ple_embed_dim":32,"mtp_num_hidden_layers":0,"mtp":{"num_hidden_layers":1}})");
-        require(tyloi::models::qwen4_exp::Config::from_json(flash.dump()).predictor_layers == 0,
+        require(tyloi::models::qwen4::Config::from_json(flash.dump(), tyloi::models::qwen4::Variant::preview)
+                        .predictor_layers == 0,
                 "disabled predictor retained in source config must not activate MTP");
         flash["mtp_num_hidden_layers"] = 1;
-        require(tyloi::models::qwen4_exp::Config::from_json(flash.dump()).predictor_layers == 1,
+        require(tyloi::models::qwen4::Config::from_json(flash.dump(), tyloi::models::qwen4::Variant::preview)
+                        .predictor_layers == 1,
                 "matching active predictor configuration was rejected");
         auto qwen4_moe = flash;
         qwen4_moe.update({{"model_type", "qwen4_moe_text"},
@@ -285,7 +283,7 @@ int main() {
                 "Qwen4-35B-A3B config did not reach the shared QSA/MoE contract");
         rejected = false;
         try {
-            (void)tyloi::models::qwen4_exp::Config::from_json(qwen4_moe.dump());
+            (void)tyloi::models::qwen4::Config::from_json(qwen4_moe.dump(), tyloi::models::qwen4::Variant::preview);
         } catch (const std::runtime_error&) {
             rejected = true;
         }
@@ -317,7 +315,8 @@ int main() {
             flash["mtp_num_hidden_layers"] = count;
             rejected = false;
             try {
-                static_cast<void>(tyloi::models::qwen4_exp::Config::from_json(flash.dump()));
+                static_cast<void>(
+                    tyloi::models::qwen4::Config::from_json(flash.dump(), tyloi::models::qwen4::Variant::preview));
             } catch (const std::runtime_error&) {
                 rejected = true;
             }

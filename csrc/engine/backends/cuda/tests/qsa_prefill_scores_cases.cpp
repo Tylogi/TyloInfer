@@ -7,7 +7,6 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
-#include "engine/models/qwen4_exp/model.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/backends/cuda/ops/rope/rope.h"
 #include "engine/backends/cuda/ops/attention/attention.h"

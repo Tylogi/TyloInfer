@@ -363,7 +363,6 @@ add_library(mfq-metal-engine STATIC
     ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_expert_segment_cache.cpp
     ${PROJECT_SOURCE_DIR}/engine/load.cpp
     ${TYLOINFER_METAL_ROOT}/load.cpp
-    ${PROJECT_SOURCE_DIR}/engine/models/qwen4_exp/metal.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/qwen4/metal.cpp
     ${PROJECT_SOURCE_DIR}/engine/models/qwen35/metal_batch.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/metal/executor/residency/residency.cpp
@@ -385,6 +384,11 @@ target_sources(mfq-metal-engine PRIVATE
     ${PROJECT_SOURCE_DIR}/backends/metal/models/dflash2/mlx_dflash2.cpp
     ${TYLOINFER_METAL_ROOT}/ops/decode/dflash2.cpp)
 if(BUILD_TESTING)
+add_executable(tyloinfer-metal-qwen4-state-test ${PROJECT_SOURCE_DIR}/tests/qwen4_state_test.cpp)
+target_link_libraries(tyloinfer-metal-qwen4-state-test PRIVATE mfq-metal-engine mfq-mlx)
+target_compile_features(tyloinfer-metal-qwen4-state-test PRIVATE cxx_std_20)
+set_target_properties(tyloinfer-metal-qwen4-state-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
+tyloinfer_test(gpu-fast tyloinfer-metal-qwen4-state-test)
 add_executable(tyloinfer-metal-kv-ring-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/kv_ring_test.cpp)
 target_link_libraries(tyloinfer-metal-kv-ring-test PRIVATE mfq-metal-engine mfq-mlx)

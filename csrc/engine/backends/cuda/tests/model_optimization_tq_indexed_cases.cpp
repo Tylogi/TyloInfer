@@ -3,7 +3,6 @@
 #include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/backends/cuda/ops/ffn/tq/routed.h"
 #include "engine/models/qwen4/factory.h"
-#include "engine/models/qwen4_exp/factory.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "capture_fixture.h"
 #include "engine/backends/cuda/kernels/recurrent/gdn/raw.h"

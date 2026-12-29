@@ -1,7 +1,6 @@
 #pragma once
 
-#include "engine/models/qwen4/ops.h"
-#include "engine/models/qwen4_exp/ops.h"
+#include "engine/models/qwen4/model.h"
 #include "engine/models/source/model.h"
 
 namespace tyloi::optimizations::qwen4 {
@@ -23,11 +22,12 @@ inline Format select_format(const ModelSource* source) {
 
 bool select_package(tensor::Device target);
 
-class RoutedModel final : public models::qwen4_exp::Model {
+class RoutedModel final : public models::qwen4::Model {
   public:
-    explicit RoutedModel(tensor::Device target) : target_(target) {}
+    explicit RoutedModel(tensor::Device target)
+        : models::qwen4::Model(models::qwen4::Variant::preview), target_(target) {}
     std::string_view optimization_package() const noexcept override { return active_ ? "qwen4" : ""; }
-    models::qwen4_exp::LayerFactory layer_factory() const override;
+    models::qwen4::LayerFactory layer_factory() const override;
 
   private:
     tensor::Device target_;

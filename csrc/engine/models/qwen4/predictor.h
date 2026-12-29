@@ -17,8 +17,6 @@ class Residual;
 }
 
 namespace tyloi::models::qwen4 {
-struct Layer;
-struct LayerState;
 struct Predictor;
 struct PredictorGraphs;
 
@@ -54,11 +52,8 @@ struct Predictor final : tyloi::models::Mtp {
     Predictor(Predictor&&) noexcept;
     Predictor& operator=(Predictor&&) noexcept;
 
-    static std::optional<Predictor> load_if_present(const tyloi::weights::Loader& weights,
-                                                    const tyloi::models::LoadOptions& options,
-                                                    const tyloi::models::qwen4::Config& main, tensor::Tensor embedding,
-                                                    tensor::Tensor output, double softcap,
-                                                    LayerFactory factory = nullptr);
+    void load(const weights::Loader&, const LoadOptions&, const Config&, tensor::Tensor embedding,
+              tensor::Tensor output, double softcap, LayerFactory factory);
 
     tensor::Tensor embed(tensor::Tensor ids) const;
     tensor::Tensor logits(tensor::Tensor hidden) const;
@@ -83,12 +78,10 @@ struct Predictor final : tyloi::models::Mtp {
                                 const tyloi::models::ForwardOptions& = {}) const override;
     std::vector<tyloi::models::MtpStep> batch_step(std::span<const tyloi::models::MtpRow>,
                                                    const tyloi::models::ForwardOptions& = {}) const override;
-#if TYLOINFER_HAS_CUDA
     StepSequence<MtpStep> graph_step(const CausalModel&, MtpRow, MtpStepMode, const ForwardOptions&) const override;
     StepSequence<std::vector<MtpStep>> graph_batch_step(const CausalModel&, std::span<const MtpRow>,
                                                         const ForwardOptions&) const override;
     StepSequence<MtpDraft> greedy_draft(const CausalModel&, MtpRow, int, const ForwardOptions&) const override;
-#endif
     void trim_cache_to(tyloi::models::MtpState&, int64_t position) const override;
 
     bool teacher_forced_prompt_prime() const noexcept override;

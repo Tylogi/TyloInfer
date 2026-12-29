@@ -1,5 +1,6 @@
 // Local graph-shell contract: synthetic identity embeddings/head, no transformer
 // blocks or checkpoint/model loader. Exercises the actual production batch owner.
+#include "tests/support/check.h"
 #include "execution_fixture.h"
 #include "engine/error.h"
 #include "engine/generation/batch/batch.h"
@@ -8,11 +9,8 @@
 #include "engine/models/qwen35/batch.h"
 #include "paged_quantized_attention_rows_cases.h"
 #include "engine/models/qwen4/components.h"
-#include "engine/models/qwen4/cuda.h"
+#include "engine/backends/cuda/executor/graph/qwen4/batch.h"
 #include "engine/models/qwen4/predictor.h"
-#include "engine/models/qwen4_exp/components.h"
-#include "engine/models/qwen4_exp/cuda.h"
-#include "engine/models/qwen4_exp/predictor.h"
 #include "engine/ops/residual.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/context.h"
@@ -23,10 +21,7 @@
 using namespace tyloi;
 namespace tb = tyloi::cuda;
 std::string phase;
-void require(bool ok, const char* message) {
-    if (!ok)
-        throw std::runtime_error(message);
-}
+using tyloi::test::require;
 void refuse_raw(TestExecution& ex, const GraphRequest& request, std::size_t bytes) {
     require(request.phase == GraphPhase::admit && request.growth == models::BatchGrowth{{ex.device, bytes}},
             "missing independent raw buffer admission");
@@ -178,12 +173,14 @@ void qwen35_paged_unload(TestExecution& ex) {
     batch.reset();
 }
 
-template <class Model, class State, class Graph, class Predictor> void contract(const char* name, TestExecution& ex) {
+void contract(models::qwen4::Variant variant, TestExecution& ex) {
+    using namespace models::qwen4;
+    using Graph = Qwen4BatchDecodeGraph;
+    const auto* name = variant == Variant::preview ? "qwen4_exp" : "qwen4";
     phase = std::string(name) + ":initialize";
-    Model model;
+    Model model(variant);
     model.device = ex.device;
     model.activation_type = tyloi::tensor::kFloat32;
-    model.config = {};
     model.config.maximum = 8192;
     model.config.hidden = 32;
     model.config.vocab = 32;
@@ -363,7 +360,9 @@ template <class Model, class State, class Graph, class Predictor> void contract(
     require(ops::read_integers(tail) == tail_ids, "clear invalidated returned packet");
     // Replay with different tokens to deterministically overwrite the captured workspace.
     model.parts = std::make_unique<typename decltype(model.parts)::element_type>();
-    model.parts->mtp = std::make_unique<Predictor>();
+    auto predictor = std::make_unique<Predictor>();
+    predictor->config.variant = variant;
+    model.parts->mtp = std::move(predictor);
     execute({&first, &second}, false, 0, 18, true);
     for (int width : {0, 1}) {
         retain_raw = width == 0;
@@ -430,10 +429,8 @@ int main() try {
     pinned_admission(ex);
     qwen35_retention(ex);
     qwen35_paged_unload(ex);
-    contract<models::qwen4::Model, models::qwen4::State, models::qwen4::Qwen4BatchDecodeGraph,
-             models::qwen4::Predictor>("qwen4", ex);
-    contract<models::qwen4_exp::Model, models::qwen4_exp::State, models::qwen4_exp::Qwen4BatchDecodeGraph,
-             models::qwen4_exp::Predictor>("qwen4_exp", ex);
+    contract(models::qwen4::Variant::released, ex);
+    contract(models::qwen4::Variant::preview, ex);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << phase << ": " << e.what() << '\n';

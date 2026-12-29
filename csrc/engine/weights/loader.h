@@ -238,6 +238,8 @@ struct Loader {
         return LayerLoadProgress(progress, completed, total);
     }
 
+    // Wait for device work before releasing a failed, unpublished weight set.
+    void drain() const;
     Loader for_layer(tensor::Device target) const {
         auto result = *this;
         result.placement.target = target;

@@ -83,6 +83,7 @@ bool Residency::needs_finalize() const { return false; }
 void Residency::finalize(std::size_t, std::size_t) {}
 std::vector<std::pair<std::string, double>> Residency::metrics() const { return {}; }
 void Residency::drain() const {}
+void weights::Loader::drain() const {}
 void Residency::reset() noexcept { data_->budget = 0; }
 
 tensor::Tensor weights::Loader::native(const std::string& name) const {

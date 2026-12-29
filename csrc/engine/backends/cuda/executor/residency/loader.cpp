@@ -1,3 +1,4 @@
+#include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/residency/prepare/load.h"
 #include "engine/backends/cuda/executor/residency/prepare/expert_store.h"
 #include "engine/backends/cuda/executor/residency/prepare/quant.h"
@@ -54,6 +55,8 @@ tyloi::tensor::Tensor map_dense_embedding(const tyloi::tensor::DenseTensor& cpu,
         tyloi::weights::Loader::map_embedding_storage(cpu, device, device_read_control));
 }
 } // namespace
+
+void tyloi::weights::Loader::drain() const { cuda::Executor::current().drain(); }
 
 tyloi::weights::Loader tyloi::weights::Loader::for_streamed_layers(std::string_view prefix,
                                                                    bool spare_memory_only) const {

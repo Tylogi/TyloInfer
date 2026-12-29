@@ -326,6 +326,7 @@ export const hygieneRules = {
   constants: /^\s*(?:0x[0-9a-f]+|\d+)(?:\s*,\s*(?:0x[0-9a-f]+|\d+))*\s*,?\s*$/i,
   controlledInc: ['engine/tensor/encoding/gyro/codebook_f16.inc'],
   backendPattern: /^engine\/backends\/[^/]+\//,
+  modelOps: /^engine\/models\/[^/]+\/(?:.*\/)?ops\.(?:h|hpp|cc|cpp|cu|mm)$/,
   misplacedBackend: /^engine\/backends\/[^/]+\/(?:weights|models)\//,
   cmakeRoot: 'cmake/',
   floating: /\$|\/refs\/heads\/|\/(?:main|master|HEAD)(?:[./]|$)/i,

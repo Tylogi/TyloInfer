@@ -1,8 +1,8 @@
 #pragma once
 
+#include "tests/support/check.h"
 #include "engine/models/source/model.h"
 #include "engine/models/qwen4/factory.h"
-#include "engine/models/qwen4_exp/factory.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <cuda_runtime_api.h>
 #include <optional>
@@ -28,7 +28,7 @@ struct PackageSource final : ModelSource {
     std::vector<std::byte> read_asset(std::string_view) const override;
 };
 
-void require(bool condition, const char* message);
+using tyloi::test::require;
 tyloi::tensor::Tensor values(std::vector<int64_t> shape, tyloi::tensor::ScalarType dtype);
 void same(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected);
 void reference_routed_q8(ggml_type type, const uint64_t* addresses, uint64_t stride, int experts, int rows, int columns,

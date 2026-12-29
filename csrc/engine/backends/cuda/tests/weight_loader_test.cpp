@@ -12,6 +12,12 @@
 #include "engine/backends/cuda/executor/residency/float_bank.h"
 #include "engine/backends/cuda/executor/residency/prepare/load.h"
 #include "memory_tensor_source.h"
+#include "gguf_runtime_contract_fixture.h"
+#include "engine/models/load.h"
+#include "engine/models/qwen4/components.h"
+#include "engine/models/qwen4/model.h"
+#include "engine/models/qwen4/predictor.h"
+#include "tests/support/check.h"
 
 #include <algorithm>
 #include <array>
@@ -40,6 +46,39 @@ struct StreamedWeight {
 
     template <class Visit> void visit_tensors(const Visit& visit) { visit(weight); }
 };
+
+static void check_partial_predictor_load() {
+    using namespace tyloi;
+    using namespace tyloi::models::qwen4;
+    TestExecution execution;
+    cuda::test::gguf_runtime_contract::Source source;
+    for (const auto* name : {"embedding_norm", "hidden_norm", "output_norm", "block.0.attention.norm"})
+        source.add_dense(std::string("predictor.") + name + ".weight", {32});
+    for (const auto* name : {"embedding", "hidden"})
+        source.add_dense(std::string("predictor.fusion.") + name + ".weight", {32, 32});
+    weights::Loader::Placement placement;
+    placement.target = execution.device;
+    const weights::Loader loader(source, execution.weights, {}, placement);
+    Model model;
+    model.config.hidden = 32;
+    model.config.streams = 1;
+    model.config.predictor_layers = 1;
+    model.graph.components.emplace_back().kind = "predictor";
+    model.parts = std::make_unique<Components>();
+    try {
+        load_components(*model.parts, model, loader, {});
+    } catch (const std::exception& error) {
+        const auto* draft = dynamic_cast<const Predictor*>(model.predictor());
+        const bool retained = draft && draft->embedding_norm && draft->layers.size() == 1;
+        execution.executor.drain();
+        tyloi::test::require(std::string_view(error.what()).find("predictor.block.0.mlp.norm.weight") !=
+                                 std::string_view::npos,
+                             "Qwen4 predictor failed before the missing MLP norm");
+        tyloi::test::require(retained, "Qwen4 released the partially loaded predictor or layer before drain");
+        return;
+    }
+    throw std::runtime_error("Qwen4 accepted an incomplete predictor layer");
+}
 
 static void check_dense_loading() {
     using namespace tyloi::cuda;
@@ -477,6 +516,7 @@ int main(int argc, char** argv) {
             check_gguf_row_correction(argc, argv);
             return 0;
         }
+        check_partial_predictor_load();
         check_dense_loading();
         check_floating_expert_sources();
         check_floating_expert_prefill();

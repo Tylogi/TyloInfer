@@ -1,7 +1,6 @@
 #include "model_optimization_cases.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/models/qwen4/factory.h"
-#include "engine/models/qwen4_exp/factory.h"
 #include "capture_fixture.h"
 #include "tests/packed_tq_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
@@ -18,11 +17,6 @@
 #include <string>
 
 namespace model_optimization {
-void require(bool condition, const char* message) {
-    if (!condition)
-        throw std::runtime_error(message);
-}
-
 std::string_view PackageSource::architecture() const noexcept { return "qwen4"; }
 std::optional<ModelGraph> PackageSource::model_graph() const { return {}; }
 const std::vector<std::filesystem::path>& PackageSource::source_paths() const noexcept { return paths; }

@@ -13,6 +13,7 @@
 #include "engine/models/lfm3/serving.h"
 #include "engine/models/common/target_taps.h"
 #include "engine/models/qwen4/runtime_family.h"
+#include "tests/support/check.h"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -78,11 +79,11 @@ void check_probes() {
     if (!models::lfm3::d1::has_model_config(dir) || models::lfm3::d1::has_model_config(other))
         throw std::runtime_error("D1 probe ignored checkpoint identity");
     const std::int64_t layers[]{1};
-    const auto plan = models::qwen4::target_tap_plan;
+    const auto plan = models::qwen4::target_tap_plan(models::qwen4::Variant::released);
     models::TargetTaps taps(layers, plan.streams(4), tyloi::tensor::Device(tyloi::tensor::kCPU));
     int value = 1;
-    if (taps.contains(1) || !plan.input_slot(taps, 2, value))
-        throw std::runtime_error("next-input tap blocked output chaining");
+    tyloi::test::require(!taps.contains(1) && plan.input_slot(taps, 2, value),
+                         "next-input tap blocked output chaining");
 }
 } // namespace
 

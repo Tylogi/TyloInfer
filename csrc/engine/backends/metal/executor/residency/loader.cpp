@@ -1,3 +1,4 @@
+#include "engine/backends/metal/executor/executor.h"
 #include "engine/weights/loader.h"
 #include "engine/residency.h"
 #include "engine/backends/metal/native/encoded.h"
@@ -32,6 +33,8 @@ tensor::Tensor materialize_weight(tensor::Tensor value) {
     return value;
 }
 } // namespace
+
+void Loader::drain() const { metal::Executor::current().drain(); }
 
 tensor::Tensor Loader::native(const std::string& name) const {
     require_target(placement.target);

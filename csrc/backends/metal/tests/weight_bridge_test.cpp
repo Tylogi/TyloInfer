@@ -7,8 +7,8 @@
 #include "engine/ops/ffn.h"
 #include "engine/ops/ple.h"
 #include "engine/ops/residual.h"
-#include "engine/models/qwen4_exp/model.h"
-#include "engine/models/qwen4_exp/predictor.h"
+#include "engine/models/qwen4/model.h"
+#include "engine/models/qwen4/predictor.h"
 #include "engine/models/common/target_taps.h"
 #include "engine/models/session/snapshot.h"
 #include "engine/state/session/sessions.h"
@@ -443,7 +443,8 @@ void predictor_workspace(metal::Executor& target) {
 }
 
 void predictor_readout() {
-    models::qwen4_exp::Predictor predictor;
+    models::qwen4::Predictor predictor;
+    predictor.config.variant = models::qwen4::Variant::preview;
     predictor.config.vocab = 7;
     std::vector<float> matrix(3 * 16);
     for (std::size_t i = 0; i < matrix.size(); ++i)
@@ -613,7 +614,7 @@ void preparation() {
 }
 
 void ple_requests(bool quantized) {
-    using namespace models::qwen4_exp;
+    using namespace models::qwen4;
     constexpr int width = 256, streams = 4, channels = width * streams;
     const auto make = [](mx::Shape shape, float phase) {
         const auto count = std::accumulate(shape.begin(), shape.end(), std::size_t{1}, std::multiplies<>());

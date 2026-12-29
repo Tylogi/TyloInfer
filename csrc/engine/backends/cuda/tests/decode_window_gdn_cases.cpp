@@ -21,7 +21,6 @@ namespace tyloi::cuda::test::decode_window_gdn {
 namespace tb = ::tyloi::cuda;
 using namespace ::tyloi;
 using namespace ::tyloi::cuda;
-using namespace ::tyloi::models::qwen4_exp;
 using ::tyloi::cuda::test::gdn_weights;
 using ::tyloi::cuda::test::GdnFixture;
 using ::tyloi::cuda::test::attention_window::Cell;

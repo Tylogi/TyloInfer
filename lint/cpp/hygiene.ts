@@ -354,6 +354,8 @@ export function hygiene(files: ReadonlyMap<string, string>, graph?: Graph): Diag
   for (const [file, source] of files) {
     const report = (line: number, summary: string, value?: number, evidence?: string[]) =>
       diagnostics.push({ rule: 'C4', file, line, summary, value, evidence });
+    if (rules.modelOps.test(file))
+      report(1, 'model families must use model.h, model.cpp and forward.cpp instead of ops files');
     if (rules.misplacedBackend.test(file)) report(1, 'weights and models belong under engine/');
     if (file.endsWith('.inc')) {
       if (!rules.controlledInc.includes(file) || !rules.constants.test(maskCpp(source))) {
