@@ -18,6 +18,18 @@ static void check_d1_request() {
     if (decision.questions.front().id != "duplicate" ||
         decision.questions.back().options != std::vector<std::string>{"shipping", "billing"})
         throw std::runtime_error("D1 request order changed");
+    std::vector<tyloi::engine::DecisionReadResult> reads(3);
+    reads[0].probabilities = {0.75, 0.25};
+    reads[1].probabilities = {0.25, 0.25, 0.5};
+    reads[2].probabilities = {0.125, 0.875};
+    const auto response =
+        nlohmann::ordered_json::parse(tyloi::protocol::decision_result_json(decision, reads, "fixture"));
+    const auto& answers = response.at("answers");
+    require(answers.size() == 3);
+    require(answers.at("duplicate").at("type") == "noul" && answers.at("duplicate").at("noul") == 0.75);
+    require(answers.at("priority").at("type") == "score" && answers.at("priority").at("score") == 1.25);
+    require(answers.at("handling").at("type") == "choice" && answers.at("handling").at("choice") == "billing");
+
     const auto invalid = [&](const char* field, nlohmann::ordered_json value) {
         auto request = body;
         request[field] = std::move(value);

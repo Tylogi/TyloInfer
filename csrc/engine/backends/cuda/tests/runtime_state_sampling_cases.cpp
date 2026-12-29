@@ -74,7 +74,11 @@ void check_captured_cat() {
     }
 }
 
-void check_attention_logical_prefix() {
+bool check_attention_logical_prefix() {
+    int major = 0;
+    TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, mfq_current_cuda_device()));
+    if (major < 7)
+        return false;
 
     const auto context = default_context();
     const auto stream = mfq_current_cuda_stream();
@@ -179,6 +183,7 @@ void check_attention_logical_prefix() {
     check(cases > 0, "no logical-prefix MMA geometry ran");
     std::cout << "Logical-prefix attention: " << cases << " changing Graph/reference cases passed; " << skipped
               << " variants unavailable with current MMA resources\n";
+    return true;
 }
 
 void check_sampling_fallback() {

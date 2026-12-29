@@ -1154,7 +1154,7 @@ int main(int argc, char** argv) {
                                 auto actual = tyloi::metal::replay_gated_delta_speculative_prefix(
                                     transaction, keep - 1, weight, hk, hv, 128, 128, std::nullopt, 1e-6f, transposed,
                                     tiled);
-                                if (replay_cases == 0 &&
+                                if (!actual.recurrent_state.has_primitive() ||
                                     tyloi::metal::mlx_kernel_preparation_key(actual.recurrent_state.primitive())
                                             .find("mfq_cpp_gdn_cache_replay_fused_v1") == std::string::npos)
                                     throw std::runtime_error(

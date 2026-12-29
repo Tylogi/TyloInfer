@@ -232,7 +232,7 @@ tyloinfer_test(gpu-heavy tyloinfer-cuda-gguf-compact-staged-book-test tyloinfer-
 mfq_add_cuda_test(gpu-fast tyloinfer-cuda-gguf-affine-groups-test
     gguf_affine_groups_test.cpp
     mfq-cuda-native-kernels mfq-ggml)
-mfq_add_cuda_test(gpu-fast tyloinfer-cuda-gguf-stream-plan-test
+mfq_add_cuda_test(gpu-heavy tyloinfer-cuda-gguf-stream-plan-test
     gguf_stream_plan_test.cpp
     mfq-cuda-native-kernels mfq-ggml)
 mfq_add_cuda_test(gpu-heavy tyloinfer-cuda-gguf-quant-test
@@ -296,7 +296,7 @@ add_executable(mfq-cuda-dma-batch-test dma_copy_batch_test.cpp)
 mfq_configure_cuda_engine_target(mfq-cuda-dma-batch-test)
 target_compile_definitions(mfq-cuda-dma-batch-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
 target_link_libraries(mfq-cuda-dma-batch-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
-tyloinfer_test(gpu-fast mfq-cuda-dma-batch-test)
+tyloinfer_test(gpu-heavy mfq-cuda-dma-batch-test)
 tyloinfer_test(gpu-heavy tyloinfer-transfer-primitives-contract-test mfq-cuda-dma-batch-test --transfer-primitives)
 set_tests_properties(tyloinfer-transfer-primitives-contract-test PROPERTIES TIMEOUT 30)
 tyloinfer_test(gpu-heavy tyloinfer-copy-primitives-contract-test mfq-cuda-dma-batch-test --copy-primitives)
@@ -363,7 +363,7 @@ mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-archive-test)
 target_compile_definitions(tyloinfer-cuda-qsa-archive-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
 target_link_libraries(tyloinfer-cuda-qsa-archive-test PRIVATE mfq-cuda-engine)
 tyloinfer_test(gpu-fast tyloinfer-cuda-qsa-archive-test)
-mfq_add_cuda_test(gpu-fast tyloinfer-cuda-moe-publication-test
+mfq_add_cuda_test(gpu-heavy tyloinfer-cuda-moe-publication-test
     moe_publication_test.cpp mfq-cuda-native-kernels Threads::Threads)
 add_executable(tyloinfer-cuda-qsa-indexer-cache-test qsa_indexer_cache_test.cpp)
 mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-indexer-cache-test)
@@ -482,7 +482,7 @@ tyloinfer_test(gpu-fast tyloinfer-mmq-contract-test tyloinfer-cuda-gguf-small-wi
 tyloinfer_test(gpu-fast tyloinfer-combined-ffn-contract-test tyloinfer-cuda-gguf-small-window-fusion-test --combined-contract)
 tyloinfer_test(gpu-fast tyloinfer-cpu-expert-contract-test tyloinfer-cuda-gguf-small-window-fusion-test --cpu-expert-contract)
 tyloinfer_test(gpu-fast tyloinfer-cpu-auto-balance-contract-test tyloinfer-cuda-gguf-small-window-fusion-test --cpu-auto-balance-contract)
-tyloinfer_test(gpu-fast tyloinfer-host-evacuation-contract-test tyloinfer-cuda-gguf-small-window-fusion-test --host-evacuation-contract)
+tyloinfer_test(gpu-heavy tyloinfer-host-evacuation-contract-test tyloinfer-cuda-gguf-small-window-fusion-test --host-evacuation-contract)
 tyloinfer_test(gpu-fast tyloinfer-routed-speculative-contract-test tyloinfer-cuda-gguf-small-window-fusion-test --routed-speculative-contract)
 tyloinfer_test(gpu-fast tyloinfer-routed-activation-contract-test tyloinfer-cuda-gguf-small-window-fusion-test --routed-activation-contract)
 set_tests_properties(tyloinfer-cpu-expert-contract-test tyloinfer-cpu-auto-balance-contract-test
@@ -507,7 +507,7 @@ target_link_libraries(tyloinfer-cuda-qsa-ram-runtime-test PRIVATE mfq-cuda-test-
 tyloinfer_test(gpu-heavy tyloinfer-cuda-qsa-ram-runtime-test tyloinfer-cuda-qsa-ram-runtime-test ${CMAKE_CURRENT_BINARY_DIR}/qsa-ram-runtime-ssd-test-data)
 tyloinfer_test(gpu-fast mfq-flash-next-rotary-yarn-test tyloinfer-cuda-qsa-ram-runtime-test --rotary-yarn-check)
 tyloinfer_test(gpu-fast tyloinfer-cuda-qsa-fixed-ssd-graph-test tyloinfer-cuda-qsa-ram-runtime-test
-    ${CMAKE_CURRENT_BINARY_DIR}/qsa-ram-runtime-ssd-test-data --fixed)
+    ${CMAKE_CURRENT_BINARY_DIR}/qsa-fixed-ssd-graph-test-data --fixed)
 tyloinfer_test(gpu-fast tyloinfer-cuda-qsa-cpu-indexer-test tyloinfer-cuda-qsa-ram-runtime-test
     ${CMAKE_CURRENT_BINARY_DIR}/qsa-cpu-indexer-test-data --cpu-indexer)
 mfq_configure_cuda_engine_target(tyloinfer-cuda-qsa-tq-cache-test)

@@ -1,6 +1,12 @@
 import { posix } from 'node:path';
 import { includes, maskCpp } from './includes.ts';
-import { cmakePattern, headerPattern, hygieneRules as rules, type Diagnostic } from './rules.ts';
+import {
+  cmakePattern,
+  headerPattern,
+  hygieneRules as rules,
+  testPattern,
+  type Diagnostic,
+} from './rules.ts';
 
 // Treat CMake quotes and bracket arguments as single tokens, including embedded '#' and ')'.
 function* declarations(source: string) {
@@ -46,11 +52,7 @@ export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
   const names = new Map<string, string>();
   const skips = new Set<string>();
   for (const [file, source] of files) {
-    if (
-      file.startsWith('backends/hip/') ||
-      cmakePattern.test(file) ||
-      !/(?:^|\/)tests?\/|_test\./.test(file)
-    )
+    if (file.startsWith('backends/hip/') || cmakePattern.test(file) || !testPattern.test(file))
       continue;
     const code = maskCpp(source);
     for (const { name, line } of includes(source))
@@ -68,7 +70,8 @@ export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
         line: code.slice(0, match.index).split('\n').length,
         summary: 'use unconditional require() in tests',
       });
-    if (/\breturn\s+77\b|\bskip_test\s*\(|[?:]\s*77\s*;/.test(code)) skips.add(file);
+    if (/\breturn\s+77\b|\bskip_test\s*\(|\bexit\s*\(\s*77\s*\)|\?\s*77\s*:|:\s*77\s*;/.test(code))
+      skips.add(file);
   }
   for (const [file, source] of files) {
     const report = (line: number, summary: string, value?: number, evidence?: string[]) =>

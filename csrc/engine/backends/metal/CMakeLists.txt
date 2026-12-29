@@ -632,11 +632,9 @@ target_compile_features(tyloinfer-metal-cached-kernel-test PRIVATE cxx_std_20)
 set_target_properties(tyloinfer-metal-cached-kernel-test PROPERTIES BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib")
 tyloinfer_test(gpu-fast tyloinfer-metal-cached-kernel-test)
 endif()
-target_include_directories(mfq-metal-runtime PRIVATE
-    ${TYLOINFER_METAL_INCLUDE_DIRS}
-)
-target_include_directories(mfq-metal-runtime PRIVATE
-    ${CMAKE_CURRENT_BINARY_DIR}
+target_include_directories(mfq-metal-runtime
+    PUBLIC ${TYLOINFER_METAL_INCLUDE_DIRS}
+    PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
 )
 target_link_libraries(mfq-metal-runtime PRIVATE
     mfq-metal-engine
@@ -997,7 +995,7 @@ target_include_directories(mfq-metal-hf-safetensors-store-test PRIVATE
 target_link_libraries(mfq-metal-hf-safetensors-store-test PRIVATE mfq-model-source mfq::json)
 target_compile_features(
     mfq-metal-hf-safetensors-store-test PRIVATE cxx_std_20)
-tyloinfer_test(gpu-fast mfq-metal-hf-safetensors-store-test)
+tyloinfer_test(cpu mfq-metal-hf-safetensors-store-test)
 
 add_executable(mfq-metal-quantized-row-store-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_quantized_row_store_test.cpp
@@ -1219,9 +1217,11 @@ set_target_properties(mfq-metal-qwen-gated-hc-test PROPERTIES
     BUILD_RPATH "${TYLOINFER_MLX_ROOT}/lib"
 )
 tyloinfer_test(gpu-fast mfq-metal-qwen-gated-hc-test)
-tyloinfer_test(gpu-fast mfq-metal-qwen-gated-hc-no-nax-test mfq-metal-qwen-gated-hc-test)
-set_tests_properties(mfq-metal-qwen-gated-hc-no-nax-test PROPERTIES
-    ENVIRONMENT "TYLOINFER_METAL_DISABLE_NAX=1;MFQ_METAL_DISABLE_NAX=1")
+if(BUILD_TESTING)
+    tyloinfer_test(gpu-fast mfq-metal-qwen-gated-hc-no-nax-test mfq-metal-qwen-gated-hc-test)
+    set_tests_properties(mfq-metal-qwen-gated-hc-no-nax-test PROPERTIES
+        ENVIRONMENT "TYLOINFER_METAL_DISABLE_NAX=1;MFQ_METAL_DISABLE_NAX=1")
+endif()
 
 add_executable(mfq-metal-grid-vision-test
     ${PROJECT_SOURCE_DIR}/backends/metal/tests/mlx_grid_vision_test.cpp

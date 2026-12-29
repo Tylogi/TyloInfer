@@ -28,6 +28,9 @@ jobs:
       CXX: clang++
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y clang ninja-build cmake
       - name: Configure CPU tests
@@ -38,4 +41,4 @@ jobs:
           -DTYLOINFER_BUILD_HIP_RUNTIME=OFF
           -DTYLOINFER_BUILD_METAL_RUNTIME=OFF
       - run: cmake --build build/ci-cpu --parallel 4
-      - run: ctest --test-dir build/ci-cpu --output-on-failure --no-tests=error
+      - run: ctest --test-dir build/ci-cpu --parallel $(nproc) --output-on-failure --no-tests=error

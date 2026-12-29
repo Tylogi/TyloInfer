@@ -1,4 +1,5 @@
 #include "runtime_state_cases.h"
+#include "tests/support/check.h"
 #include "execution_fixture.h"
 
 #include <exception>
@@ -14,7 +15,9 @@ int main(int argc, char** argv) try {
     if (argc == 2) {
         const std::string_view option(argv[1]);
         if (option == "--attention-prefix-check")
-            tyloi::cuda::test::runtime_state::check_attention_logical_prefix();
+            return tyloi::cuda::test::runtime_state::check_attention_logical_prefix()
+                       ? 0
+                       : test_check::skip_test("FP16 MMA requires Volta or newer");
         else if (option == "--tq-tp-check")
             tyloi::cuda::test::runtime_state::check_tq_parallel(execution, devices);
         else if (option == "--kv-expert-loan-check") {
@@ -59,7 +62,8 @@ int main(int argc, char** argv) try {
     tyloi::cuda::test::runtime_state::check_gemma_composition(execution.device);
     tyloi::cuda::test::runtime_state::check_tts_sampling();
     tyloi::cuda::test::runtime_state::check_ffn_branches(execution);
-    tyloi::cuda::test::runtime_state::check_attention_logical_prefix();
+    if (!tyloi::cuda::test::runtime_state::check_attention_logical_prefix())
+        std::cout << "Logical-prefix attention skipped: FP16 MMA requires Volta or newer\n";
     tyloi::cuda::test::runtime_state::check_sampling_storage();
     tyloi::cuda::test::runtime_state::check_tq_parallel(execution, devices);
     std::cout << "CUDA runtime state checks passed\n";

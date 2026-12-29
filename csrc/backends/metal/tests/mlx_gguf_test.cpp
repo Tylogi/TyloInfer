@@ -1983,6 +1983,22 @@ void check_native_iq4_vector() {
     }
 }
 
+bool native_vector_path(const array& output, int rows) {
+    const auto kernel = rows == 2 ? "moe_native_vector_combine_pair_" : "moe_native_vector_";
+    std::unordered_set<const Primitive*> visited;
+    const auto visit = [&](const auto& self, const array& value) -> bool {
+        if (!value.has_primitive() || !visited.insert(value.primitive_ptr().get()).second)
+            return false;
+        if (std::string_view(value.primitive().name()) == "MlxNativeGgufGraph")
+            return mlx_kernel_preparation_key(value.primitive()).find(kernel) != std::string::npos;
+        for (const auto& input : value.inputs())
+            if (self(self, input))
+                return true;
+        return false;
+    };
+    return visit(visit, output);
+}
+
 void check_native_grid_vectors() {
     for (const auto type : {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S})
         for (const auto [K, N] : std::array{std::pair{512, 768}, std::pair{4096, 128}, std::pair{4096, 4160}}) {
@@ -1997,6 +2013,9 @@ void check_native_grid_vectors() {
                 const auto expected = reference_mm(input, reference);
                 const auto actual = mlx_native_gguf_project(std::span(&weight, 1), input)[0];
                 if (rows == 1) {
+                    // The 128-output fixture fits the vector dispatch even on small GPUs.
+                    if (N == 128 && !native_vector_path(actual, rows))
+                        throw std::runtime_error("native grid projection lost its vector kernel");
                     for (const auto dtype : {float16, float32}) {
                         const auto converted = mlx_native_gguf_project(std::span(&weight, 1), astype(input, dtype))[0];
                         if (converted.dtype() != dtype)
@@ -2043,24 +2062,10 @@ void check_native_grouped_occupancy() {
         weights.push_back(mlx_native_gguf_pack(array(bytes.begin(), {int(bytes.size())}, uint8), type, outputs, K,
                                                int(ggml_row_size(type, K))));
     }
-    const auto vector_path = [](const array& output) {
-        bool vector = false;
-        std::unordered_set<const Primitive*> visited;
-        const auto visit = [&](const auto& self, const array& value) -> void {
-            if (!value.has_primitive() || !visited.insert(value.primitive_ptr().get()).second)
-                return;
-            if (std::string_view(value.primitive().name()) == "MlxNativeGgufGraph")
-                vector |= mlx_kernel_preparation_key(value.primitive()).find("moe_native_vector") != std::string::npos;
-            for (const auto& input : value.inputs())
-                self(self, input);
-        };
-        visit(visit, output);
-        return vector;
-    };
     for (const int rows : {1, 2}) {
         const auto input = astype(reshape(sin(arange(rows * K, float32) * .013f), {rows, K}), bfloat16);
         const auto outputs = mlx_native_gguf_project(weights, input);
-        if (rows == 1 && !vector_path(outputs.front()))
+        if (!native_vector_path(outputs.front(), rows))
             throw std::runtime_error("small IQ4 segment disabled the complete grouped vector projection");
         for (std::size_t index = 0; index < outputs.size(); ++index) {
             const auto reference = reference_mm(input, references[index]);
@@ -2070,7 +2075,7 @@ void check_native_grouped_occupancy() {
                 throw std::runtime_error("grouped occupancy projection relative RMS=" + std::to_string(error / scale));
         }
         if (rows == 1 && 128 / 64 * 8 < cores * 6 &&
-            vector_path(mlx_native_gguf_project(std::span(&weights[1], 1), input)[0]))
+            native_vector_path(mlx_native_gguf_project(std::span(&weights[1], 1), input)[0], rows))
             throw std::runtime_error("standalone underoccupied IQ4 projection lost its matrix fallback");
     }
     for (const auto dtype : {float16, float32}) {

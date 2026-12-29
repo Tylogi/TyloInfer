@@ -18,6 +18,7 @@ export interface Diagnostic {
 
 export const unitPattern = /\.(?:c|cc|cpp|cu|m|mm)$/;
 export const headerPattern = /\.(?:h|hpp|cuh|inc)$/;
+export const testPattern = /(?:^|\/)tests?\/|_test\./;
 export const cmakePattern = /(?:^|\/)CMakeLists\.txt$|\.cmake$/i;
 
 export function isSource(file: string): boolean {
@@ -174,7 +175,7 @@ const directions: Direction[] = [
 ];
 
 function forbiddenLocal(file: string, target: string): boolean {
-  if (target === 'tests/support/check.h' && /(?:^|\/)tests\//.test(file)) return false;
+  if (target === 'tests/support/check.h' && testPattern.test(file)) return false;
   for (const { from, allow, deny } of directions) {
     if (!from.test(file)) continue;
     if (deny?.test(target) || (allow && !allow.test(target))) return true;

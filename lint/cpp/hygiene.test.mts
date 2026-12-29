@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hygiene } from './hygiene.ts';
+import { forbiddenEdge } from './rules.ts';
 
-test('test checks survive NDEBUG, ignoring comments, strings, production and HIP', () => {
+await test('test checks survive NDEBUG, ignoring comments, strings, production and HIP', () => {
   const files = new Map([
     ['engine/backends/cuda/tests/case.cu', '#include <cassert>\nassert /* comment */ (ok);'],
     ['tests/helper.h', '#include "assert.h"\nstatic_assert(true); // assert(false)'],
@@ -16,7 +17,7 @@ test('test checks survive NDEBUG, ignoring comments, strings, production and HIP
   );
 });
 
-test('each CTest alias of a skipping executable needs its own skip code', () => {
+await test('each CTest alias of a skipping executable needs its own skip code', () => {
   for (const result of ['77', 'test_check::skip_test("missing")']) {
     const files = new Map([
       ['tests/foo_test.cpp', 'int main() { return ' + result + '; }'],
@@ -41,7 +42,7 @@ test('each CTest alias of a skipping executable needs its own skip code', () => 
   }
 });
 
-test('CTest registrations carry exactly one standard label, preserving selectors', () => {
+await test('CTest registrations carry exactly one standard label, preserving selectors', () => {
   const files = new Map([
     ['backends/hip/CMakeLists.txt', 'add_test(NAME legacy COMMAND binary)'],
     [
@@ -69,7 +70,7 @@ test('CTest registrations carry exactly one standard label, preserving selectors
   );
 });
 
-test('a CPU alias of a GPU test must opt in to skipping', () => {
+await test('a CPU alias of a GPU test must opt in to skipping', () => {
   const files = new Map([
     ['tests/gpu.cu', 'int main() { return 77; }'],
     [
@@ -85,5 +86,45 @@ test('a CPU alias of a GPU test must opt in to skipping', () => {
   assert.deepEqual(
     hygiene(files).map((issue) => issue.summary),
     ['alias requires SKIP_RETURN_CODE 77'],
+  );
+});
+
+await test('the shared check header is allowed in both test directories and standalone test files', () => {
+  const target = 'tests/support/check.h';
+  for (const file of [
+    'engine/tensor/tests/unit.cpp',
+    'engine/tensor/tensor_contract_test.cpp',
+    'engine/tensor/tensor.cpp',
+  ]) {
+    const isTest = file !== 'engine/tensor/tensor.cpp';
+    assert.equal(forbiddenEdge({ file, target, kind: 'local', line: 1 }), !isTest);
+    assert.equal(hygiene(new Map([[file, 'assert(false);']])).length, Number(isTest));
+  }
+});
+
+await test('skip checks follow target_sources and project and CUDA source roots', () => {
+  const files = new Map([
+    ['engine/tensor/branch_test.cpp', 'int main() { return missing ? 77 : 0; }'],
+    ['engine/backends/cuda/tests/exit.cu', 'void stop() { std::exit(77); }'],
+    ['tests/other.cpp', 'int main() { return available ? 0 : 77; }'],
+    ['tests/ordinary.cpp', 'int main() { return value == 77 ? 1 : 0; }'],
+    [
+      'tests/CMakeLists.txt',
+      `
+      add_executable(branch)
+      target_sources(branch PRIVATE "\${PROJECT_SOURCE_DIR}/engine/tensor/branch_test.cpp")
+      add_executable(gpu \${TYLOINFER_CUDA_ROOT}/tests/exit.cu)
+      add_executable(other other.cpp)
+      add_executable(ordinary ordinary.cpp)
+      tyloinfer_test(cpu branch)
+      tyloinfer_test(cpu gpu)
+      tyloinfer_test(cpu other)
+      tyloinfer_test(cpu ordinary)
+    `,
+    ],
+  ]);
+  assert.deepEqual(
+    hygiene(files).map((issue) => issue.summary),
+    ['branch', 'gpu', 'other'].map((name) => name + ' requires SKIP_RETURN_CODE 77'),
   );
 });
