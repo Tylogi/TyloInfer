@@ -119,6 +119,8 @@ export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
   return diagnostics;
 }
 
+const testLabels = new Set(['cpu', 'gpu-fast', 'gpu-heavy', 'real-weights']);
+
 function testRegistrations(
   file: string,
   calls: { command: string; args: string[]; options: string[]; line: number }[],
@@ -127,9 +129,13 @@ function testRegistrations(
   const issues: Diagnostic[] = [];
   const targets = new Set<string>();
   const configured = new Set<string>();
+  const labels = new Map<string, string>();
   for (const { command, args, options } of calls) {
     if (command === 'set_tests_properties') {
       const end = args.indexOf('PROPERTIES');
+      const label = args.indexOf('LABELS', end);
+      if (label >= 0)
+        for (const name of args.slice(0, end)) labels.set(name, args[label + 1] ?? '');
       const index = args.indexOf('SKIP_RETURN_CODE', end);
       if (index >= 0 && args[index + 1] === '77')
         for (const name of args.slice(0, end)) configured.add(name);
@@ -148,21 +154,41 @@ function testRegistrations(
         .replace(/^[$]\{PROJECT_SOURCE_DIR\}\//, '/')
         .replace(/^[$]\{TYLOINFER_CUDA_ROOT\}\//, '/engine/backends/cuda/');
       if (skips.has(path.startsWith('/') ? path.slice(1) : posix.join(posix.dirname(file), path)))
-        targets.add(args[0]!);
+        targets.add(args[command === 'mfq_add_cuda_test' ? 1 : 0]!);
     }
   }
   for (const { command, args, line } of calls) {
-    if (command !== 'add_test' && command !== 'tyloinfer_add_core_test') continue;
+    const helper = command === 'tyloinfer_test' || command === 'mfq_add_cuda_test';
+    const core = command === 'tyloinfer_add_core_test';
+    if (!helper && !core && command !== 'add_test') continue;
     const named = command === 'add_test' && args[0] === 'NAME';
-    const name = args[named ? 1 : 0]!;
-    const target =
-      command === 'tyloinfer_add_core_test'
-        ? name
-        : args
-            .slice(named ? args.indexOf('COMMAND') + 1 : 1)
-            .map((arg) => arg.replace(/^\$<TARGET_FILE:([^>]+)>$/, '$1'))
-            .find((arg) => targets.has(arg));
-    if (target && targets.has(target) && !configured.has(name))
+    const name = args[named || helper ? 1 : 0]!;
+    const label = helper ? args[0]! : core ? 'cpu' : (labels.get(name) ?? '');
+    const shared = file === 'CMakeLists.txt' && name === '${name}';
+    const forwarded =
+      label === '${label}' &&
+      (shared || (file === 'engine/backends/cuda/tests/CMakeLists.txt' && name === '${target}'));
+    if (
+      !forwarded &&
+      (helper
+        ? !testLabels.has(label)
+        : label.split(';').filter((part) => testLabels.has(part)).length !== 1)
+    )
+      issues.push({ rule: 'C4', file, line, summary: name + ' requires one standard CTest label' });
+
+    // The shared helper sets the skip code for GPU and real-weight tests.
+    if (helper && label !== 'cpu') continue;
+    const invocation = helper
+      ? command === 'mfq_add_cuda_test' || args.length === 2
+        ? [name]
+        : args.slice(2)
+      : core
+        ? [name]
+        : args.slice(named ? args.indexOf('COMMAND') + 1 : 1);
+    const skipsTest = invocation.some((arg) =>
+      targets.has(arg.replace(/^\$<TARGET_FILE:([^>]+)>$/, '$1')),
+    );
+    if ((shared || skipsTest) && !configured.has(name))
       issues.push({ rule: 'C4', file, line, summary: name + ' requires SKIP_RETURN_CODE 77' });
   }
   return issues;

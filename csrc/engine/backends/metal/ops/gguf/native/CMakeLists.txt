@@ -98,5 +98,5 @@ if(BUILD_TESTING)
     target_compile_features(tyloinfer-native-gguf-plan-test PRIVATE cxx_std_20)
     target_compile_options(tyloinfer-native-gguf-plan-test PRIVATE
         -include "${CMAKE_CURRENT_BINARY_DIR}/native_limits.h")
-    add_test(NAME tyloinfer-native-gguf-plan-test COMMAND tyloinfer-native-gguf-plan-test)
+    tyloinfer_test(cpu tyloinfer-native-gguf-plan-test)
 endif()
