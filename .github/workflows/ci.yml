@@ -1,0 +1,41 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  typescript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+      - run: npm install --global pnpm@11.28.5
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm lint:cpp-deps
+      - run: pnpm test
+
+  cpu:
+    runs-on: ubuntu-latest
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y clang ninja-build cmake
+      - name: Configure CPU tests
+        run: >-
+          cmake -S csrc -B build/ci-cpu -G Ninja
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          -DTYLOINFER_BUILD_CUDA_ENGINE=OFF
+          -DTYLOINFER_BUILD_HIP_RUNTIME=OFF
+          -DTYLOINFER_BUILD_METAL_RUNTIME=OFF
+      - run: cmake --build build/ci-cpu --parallel 4
+      - run: ctest --test-dir build/ci-cpu --output-on-failure --no-tests=error
