@@ -59,12 +59,6 @@ else()
     endif()
 endif()
 add_library(mfq::mlx ALIAS mfq-mlx)
-set(TYLOINFER_MLX_METALLIB_DEFAULT "AUTO" CACHE STRING
-    "Default mlx.metallib path embedded in the native Metal runtime; leave empty for relocatable packages")
-
-if(TYLOINFER_MLX_METALLIB_DEFAULT STREQUAL "AUTO")
-    set(TYLOINFER_MLX_METALLIB_DEFAULT "${TYLOINFER_MLX_ROOT}/lib/mlx.metallib")
-endif()
 
 find_library(TYLOINFER_METAL_FRAMEWORK Metal REQUIRED)
 find_library(TYLOINFER_FOUNDATION_FRAMEWORK Foundation REQUIRED)
@@ -405,8 +399,6 @@ add_library(mfq-metal-engine STATIC
     ${TYLOINFER_METAL_ROOT}/native/device.cpp
 )
 mfq_configure_metal(mfq-metal-engine)
-target_compile_definitions(mfq-metal-engine PRIVATE
-    TYLOINFER_MLX_METALLIB_DEFAULT="${TYLOINFER_MLX_METALLIB_DEFAULT}")
 target_link_libraries(mfq-metal-engine PUBLIC mfq-engine mfq-metal-ops
     PRIVATE $<TARGET_NAME_IF_EXISTS:mfq-jaccl> mfq-host-memory
     mfq-ggml
@@ -888,9 +880,6 @@ target_link_libraries(
     mfq-metal-runtime mfq-mlx mfq::json
 )
 target_include_directories(mfq-metal-qwen35-decode-overhead-profile PRIVATE ${TYLOINFER_METAL_INCLUDE_DIRS})
-target_compile_definitions(mfq-metal-qwen35-decode-overhead-profile PRIVATE
-
-    TYLOINFER_MLX_METALLIB_DEFAULT="${TYLOINFER_MLX_METALLIB_DEFAULT}")
 target_compile_features(
     mfq-metal-qwen35-decode-overhead-profile PRIVATE cxx_std_20
 )

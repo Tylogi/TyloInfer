@@ -9,9 +9,8 @@ import {
   readFileSync,
   realpathSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
-import { join, parse, resolve } from 'node:path';
+import { basename, dirname, join, parse, resolve } from 'node:path';
 import {
   deleteEnv,
   getEnv,
@@ -149,7 +148,6 @@ export function buildNative(context: ReleaseContext, cudaRoot?: string): void {
         '-DTYLOINFER_BUILD_METAL_RUNTIME=ON',
         '-DTYLOINFER_BUILD_PRECOMPILED_METAL=ON',
         '-DTYLOINFER_MLX_ROOT:PATH=',
-        '-DTYLOINFER_MLX_METALLIB_DEFAULT:STRING=',
       ];
 
   run(
@@ -201,15 +199,70 @@ export function macLibraries(context: Pick<ReleaseContext, 'nativeBuild'>): stri
   return libraries;
 }
 
-export function selfTestMetal(
-  sidecar: string,
-  metallib: string,
-  environment: NodeJS.ProcessEnv,
-  frameworks?: string,
-): void {
-  const env: NodeJS.ProcessEnv = { ...environment, TYLOINFER_MLX_METALLIB: metallib };
-  if (frameworks) env.DYLD_LIBRARY_PATH = frameworks;
-  run([sidecar, '--self-test-metal'], { env });
+function metalLibraries(directory: string) {
+  const { libraries } = readJson<{ libraries?: { file: string; sha256: string }[] }>(
+    join(directory, 'manifest.json'),
+  );
+  if (!libraries?.length) throw new Error('Missing precompiled Metal libraries');
+  for (const { file } of libraries)
+    if (!/^[a-f0-9]{64}\.metallib$/.test(file)) throw new Error('Invalid Metal library name');
+  return libraries;
+}
+
+export async function verifyMacRuntime(
+  context: Pick<ReleaseContext, 'nativeBuild' | 'env'>,
+  native: string,
+  desktopExecutable?: string,
+): Promise<void> {
+  const host = join(native, 'tyloi-host');
+  const worker = join(native, 'tyloi-engine');
+  const resources = join(native, '..', 'Resources');
+  const frameworks = join(native, '..', 'Frameworks');
+  const libs = macLibraries(context);
+  const binaries = [host, worker, ...libs.map((name) => join(frameworks, name))];
+  for (const file of [...binaries, join(resources, 'mlx.metallib')]) {
+    if (!isFile(file)) throw new Error(`Missing native file: ${file}`);
+  }
+  for (const file of [host, worker]) accessSync(file, constants.X_OK);
+  for (const name of readdirSync(native))
+    if (name !== 'tyloi-host' && name !== 'tyloi-engine' && name !== desktopExecutable)
+      throw new Error(`Unexpected native file: ${name}`);
+  for (const name of matchingFiles(frameworks, /\.dylib$/))
+    if (!libs.includes(name)) throw new Error(`Unexpected native library: ${name}`);
+
+  const metal = join(resources, 'mfq-metal');
+  const expected = new Set(['manifest.json']);
+  for (const { file, sha256 } of metalLibraries(metal)) {
+    expected.add(file);
+    const bytes = readFileSync(join(metal, file));
+    if (createHash('sha256').update(bytes).digest('hex') !== sha256)
+      throw new Error(`Invalid Metal library: ${file}`);
+  }
+  for (const name of readdirSync(metal))
+    if (!expected.has(name)) throw new Error(`Unexpected Metal file: ${name}`);
+
+  const linked = run(['xcrun', 'otool', '-L', ...binaries], { env: context.env, capture: true });
+  const locations = [
+    '@rpath',
+    '@loader_path',
+    '@loader_path/../Frameworks',
+    '@executable_path/../Frameworks',
+  ];
+  for (const line of linked.split('\n')) {
+    if (!/^\s/.test(line)) continue;
+    const dependency = line.trim().split(' (compatibility version')[0]!;
+    if (dependency.startsWith('/usr/lib/') || dependency.startsWith('/System/Library/')) continue;
+    if (!locations.includes(dirname(dependency)) || !libs.includes(basename(dependency)))
+      throw new Error(`Unexpected native dependency: ${dependency}`);
+  }
+
+  // The release entry point installs dependencies before loading the gRPC client.
+  const { HostRpcClient } = await import('../../app/inference/rpc/client.ts');
+  const hardware = await HostRpcClient.probe(host);
+  if (hardware.os !== 'macos' || hardware.backend !== 'metal' || !hardware.pluginAbi)
+    throw new Error(
+      `Unexpected host hardware: ${hardware.os}/${hardware.backend}, ABI ${hardware.pluginAbi}`,
+    );
 }
 
 export function stageWindowsRuntime(context: ReleaseContext, cudaRoot: string): void {
@@ -249,11 +302,12 @@ export function stageWindowsRuntime(context: ReleaseContext, cudaRoot: string): 
     throw new Error('Missing staged tyloi-runtime.dll');
 }
 
-export function stageMacRuntime(context: ReleaseContext): void {
+export async function stageMacRuntime(context: ReleaseContext): Promise<void> {
   const {
     env,
     nativeBuild,
     hostTarget,
+    sidecars,
     sidecar,
     hostSidecar,
     frameworks,
@@ -278,23 +332,13 @@ export function stageMacRuntime(context: ReleaseContext): void {
     chmodSync(target, video ? 0o755 : 0o644);
   }
 
-  const metallib = join(resources, 'mlx.metallib');
-  copyFileSync(join(backend, 'lib', 'mlx.metallib'), metallib);
+  copyFileSync(join(backend, 'lib', 'mlx.metallib'), join(resources, 'mlx.metallib'));
   const metalSource = join(backend, 'lib', 'mfq-metal');
-  const manifest = join(metalSource, 'manifest.json');
-  const { libraries } = readJson<{ libraries?: { file: string; sha256: string }[] }>(manifest);
-  if (!libraries?.length) throw new Error('Missing precompiled Metal libraries');
   const metal = join(resources, 'mfq-metal');
   mkdirSync(metal, { recursive: true });
-  copyFileSync(manifest, join(metal, 'manifest.json'));
-  for (const { file, sha256 } of libraries) {
-    if (!/^[a-f0-9]{64}\.metallib$/.test(file)) throw new Error('Invalid Metal library name');
-    const bytes = readFileSync(join(metalSource, file));
-    if (createHash('sha256').update(bytes).digest('hex') !== sha256) {
-      throw new Error(`Invalid Metal library: ${file}`);
-    }
-    writeFileSync(join(metal, file), bytes);
-  }
+  copyFileSync(join(metalSource, 'manifest.json'), join(metal, 'manifest.json'));
+  for (const { file } of metalLibraries(metalSource))
+    copyFileSync(join(metalSource, file), join(metal, file));
 
   for (const binary of [sidecar, hostSidecar]) {
     run(['install_name_tool', '-add_rpath', '@executable_path/../Frameworks', binary], { env });
@@ -307,7 +351,7 @@ export function stageMacRuntime(context: ReleaseContext): void {
       throw new Error(`${binary} is not arm64`);
     }
   }
-  selfTestMetal(hostSidecar, metallib, env, frameworks);
+  await verifyMacRuntime(context, sidecars);
 }
 
 export function nativeTestEnvironment(context: ReleaseContext): NodeJS.ProcessEnv {

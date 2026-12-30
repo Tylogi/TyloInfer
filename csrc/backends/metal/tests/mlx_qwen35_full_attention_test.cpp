@@ -185,10 +185,7 @@ void test_prefill_decode_cache_equivalence() {
 
 int main() {
     try {
-#ifdef TYLOINFER_MLX_METALLIB_DEFAULT
-        mlx::core::metal::set_metallib_path(TYLOINFER_MLX_METALLIB_DEFAULT);
         mlx::core::set_default_device(mlx::core::Device::gpu);
-#endif
         test_swiglu();
         test_important_neuron_swiglu();
         test_prefill_decode_cache_equivalence();

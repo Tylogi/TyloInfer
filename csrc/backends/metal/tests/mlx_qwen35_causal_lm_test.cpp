@@ -1202,10 +1202,7 @@ void test_auxiliary_capture_and_verification() {
 
 int main(int argc, char** argv) {
     try {
-#ifdef TYLOINFER_MLX_METALLIB_DEFAULT
-        mlx::core::metal::set_metallib_path(TYLOINFER_MLX_METALLIB_DEFAULT);
         mlx::core::set_default_device(mlx::core::Device::gpu);
-#endif
         if (argc == 2) {
             const tyloi::metal::MfqContainer container(argv[1]);
             const auto config = Qwen35Config::from_mfq(container);

@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { credentials, Metadata, status, type ServiceError } from '@grpc/grpc-js';
@@ -215,6 +215,24 @@ void test(
     await assert.rejects(client.getHardware(), { code: 'host_connection' });
   },
 );
+
+void test('hardware probe requires a clean exit after lease release', async (t) => {
+  if (!executable) return t.skip('Set TYLOINFER_TEST_HOST or run the RPC CTest');
+  const hardware = await HostRpcClient.probe(executable);
+  assert.ok(hardware.os && hardware.backend && hardware.pluginAbi);
+  if (process.platform === 'win32') return;
+  const directory = await mkdtemp(join(tmpdir(), 'tylo-exit-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const wrapper = join(directory, 'host');
+  await writeFile(wrapper, '#!/bin/sh\n"$(dirname "$0")/tyloi-host" "$@" || exit $?\nexit 23\n', {
+    mode: 0o755,
+  });
+  await symlink(resolve(executable), join(directory, 'tyloi-host'));
+  await assert.rejects(
+    HostRpcClient.probe(wrapper),
+    /failed to exit cleanly after lease release: 23/,
+  );
+});
 
 void test(
   'TS client reaches a real tyloi-host over UDS and authenticated loopback',

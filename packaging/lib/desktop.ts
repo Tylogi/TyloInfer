@@ -25,7 +25,7 @@ import {
   verifyMacAppBundle,
   type ReleaseContext,
 } from './host.ts';
-import { macLibraries, selfTestMetal } from './native.ts';
+import { macLibraries, verifyMacRuntime } from './native.ts';
 
 export interface ResourceMapping {
   from: string;
@@ -60,6 +60,8 @@ export interface DesktopBuilderConfig {
   dmg?: { artifactName: string };
 }
 
+const productNames = { agent: 'TyloInfer Agent', studio: 'TyloInfer' };
+
 function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, 'utf8')) as T;
 }
@@ -93,7 +95,7 @@ export function desktopConfig(
   const runtime = agent
     ? resource(join(context.desktopBuild, 'runtime'), 'agent-runtime')
     : resource(context.serverDir, SERVER_NAME);
-  const product = agent ? 'TyloInfer Agent' : 'TyloInfer';
+  const product = productNames[context.app];
 
   const config: DesktopBuilderConfig = {
     appId: agent ? 'com.tylogi.tyloinfer.agent' : 'com.tylogi.tyloinfer',
@@ -230,30 +232,28 @@ export function buildDesktop(context: ReleaseContext): { artifact: string; versi
   return { artifact, version };
 }
 
-export function verifyDesktop(
-  { windows, app, env }: Pick<ReleaseContext, 'windows' | 'app' | 'env'>,
+export async function verifyDesktop(
+  context: Pick<ReleaseContext, 'windows' | 'app' | 'env' | 'nativeBuild'>,
   root: string,
-): void {
+): Promise<void> {
+  const { windows, app, env } = context;
   const agent = app === 'agent';
   const resources = join(root, windows ? 'resources' : 'Resources');
   const native = windows ? join(resources, 'runtime') : join(root, 'MacOS');
-  const host = join(native, windows ? 'tyloi-host.exe' : 'tyloi-host');
   if (!isFile(join(resources, 'app.asar'))) throw new Error('Missing Electron app');
   if (!agent && !isFile(join(resources, 'web-ui/index.html')))
     throw new Error('Missing Studio Web UI');
-  if (!isFile(join(native, windows ? 'tyloi-engine.exe' : 'tyloi-engine')))
-    throw new Error('Missing native worker');
   if (windows) {
-    if (!isFile(join(native, 'tyloi-runtime.dll')))
-      throw new Error('Missing packaged tyloi-runtime.dll');
-  } else selfTestMetal(host, join(resources, 'mlx.metallib'), env);
+    for (const name of ['tyloi-host.exe', 'tyloi-engine.exe', 'tyloi-runtime.dll'])
+      if (!isFile(join(native, name))) throw new Error(`Missing packaged ${name}`);
+  } else await verifyMacRuntime(context, native, productNames[app]);
   verifyRuntime(join(resources, agent ? 'agent-runtime' : SERVER_NAME), agent, env);
 }
 
-export function collectInstaller(context: ReleaseContext, artifact: string): string {
+export async function collectInstaller(context: ReleaseContext, artifact: string): Promise<string> {
   const { env, windows } = context;
   if (windows) {
-    verifyDesktop(context, join(context.desktopBuild, 'out', 'win-unpacked'));
+    await verifyDesktop(context, join(context.desktopBuild, 'out', 'win-unpacked'));
   } else {
     run(['hdiutil', 'verify', artifact], { env });
     const mount = mkdtempSync(join(tmpdir(), 'mfq-release-verify.'));
@@ -263,13 +263,9 @@ export function collectInstaller(context: ReleaseContext, artifact: string): str
         capture: true,
       });
       try {
-        const contents = join(
-          mount,
-          context.app === 'agent' ? 'TyloInfer Agent.app' : 'TyloInfer.app',
-          'Contents',
-        );
+        const contents = join(mount, `${productNames[context.app]}.app`, 'Contents');
         verifyMacAppBundle(dirname(contents), env);
-        verifyDesktop(context, contents);
+        await verifyDesktop(context, contents);
       } finally {
         run(['hdiutil', 'detach', mount], { env, capture: true });
       }

@@ -256,6 +256,25 @@ export class HostRpcClient {
     this.options = options;
   }
 
+  static async probe(executable: string): Promise<HardwareSnapshot> {
+    const client = new HostRpcClient();
+    await client.start(executable);
+    const child = client.child;
+    let hardware: HardwareSnapshot;
+    try {
+      hardware = await client.getHardware();
+      if (child !== client.child || !client.leaseConnected)
+        throw connectionFailure('Host lease lost during hardware probe');
+    } finally {
+      await client.close();
+    }
+    if (child?.exitCode !== 0)
+      throw connectionFailure(
+        `Host failed to exit cleanly after lease release: ${child?.signalCode ?? child?.exitCode}`,
+      );
+    return hardware;
+  }
+
   get pid(): number | undefined {
     return this.child?.pid;
   }

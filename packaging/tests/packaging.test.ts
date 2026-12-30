@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import type * as Fflate from 'fflate';
 import manifest from '../../package.json' with { type: 'json' };
@@ -19,7 +20,8 @@ import {
   resolveSigningIdentity,
   verifyNodeDistribution,
 } from '../lib/host.ts';
-import { createNativeCompilerEnv } from '../lib/native.ts';
+import { verifyDesktop } from '../lib/desktop.ts';
+import { createNativeCompilerEnv, verifyMacRuntime } from '../lib/native.ts';
 import { privateDeepSeekAdapter } from '../staging/agent.ts';
 import { collectLocalModuleGraph } from '../staging/dependencies.ts';
 import { pruneNativeModules, verifyRuntime } from '../staging/runtime.ts';
@@ -66,6 +68,80 @@ void test('Windows desktop releases keep existing CUDA targets and ship native B
   checkCudaTargets('native', '');
 });
 
+void test('macOS Studio and Agent ship the staged executables and Metal resources', () => {
+  for (const app of ['studio', 'agent'] as const) {
+    const context = createContext({ app, target: 'macos', clean: false }, {});
+    const config = desktopConfig(context, '45.5.0');
+    const files = new Map(config.extraFiles?.map(({ to, from }) => [to, from]));
+    const resources = new Map(config.extraResources.map(({ to, from }) => [to, from]));
+    assert.equal(files.get('MacOS/tyloi-host'), context.hostSidecar);
+    assert.equal(files.get('MacOS/tyloi-engine'), context.sidecar);
+    for (const name of ['mlx.metallib', 'mfq-metal'])
+      assert.equal(resources.get(name), join(context.resources, name));
+  }
+});
+
+void test('macOS checks both native layouts and rejects stray or corrupted Metal files', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'tylo-mac-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const context = { windows: false, app: 'agent' as const, nativeBuild: root, env: { PATH: root } };
+  const resources = join(root, 'Resources');
+  const frameworks = join(root, 'Frameworks');
+  const metal = join(resources, 'mfq-metal');
+  const stage = join(root, 'sidecars');
+  const bundle = join(root, 'MacOS');
+  for (const dir of [metal, frameworks, stage, bundle]) await mkdir(dir, { recursive: true });
+  await writeFile(join(resources, 'app.asar'), '');
+  await writeFile(join(bundle, 'TyloInfer Agent'), '');
+  for (const name of ['libmlx.dylib', 'libmfq_avfoundation_video.dylib'])
+    await writeFile(join(frameworks, name), name);
+  const verifyStage = () => verifyMacRuntime(context, stage);
+  const verifyBundle = () => verifyDesktop(context, root);
+  for (const [dir, verify] of [
+    [stage, verifyStage],
+    [bundle, verifyBundle],
+  ] as const) {
+    await assert.rejects(verify(), /Missing native file: .*tyloi-host/);
+    await writeFile(join(dir, 'tyloi-host'), 'host', { mode: 0o755 });
+    await assert.rejects(verify(), /Missing native file: .*tyloi-engine/);
+    await writeFile(join(dir, 'tyloi-engine'), 'worker', { mode: 0o755 });
+    await assert.rejects(verify(), /Missing native file: .*mlx\.metallib/);
+  }
+  await writeFile(join(resources, 'mlx.metallib'), 'mlx');
+  await writeFile(join(stage, 'stray-tool'), '');
+  await assert.rejects(verifyStage(), /Unexpected native file: stray-tool/);
+  await rm(join(stage, 'stray-tool'));
+  const stray = join(frameworks, 'libgrpc.dylib');
+  await writeFile(stray, '');
+  await assert.rejects(verifyBundle(), /Unexpected native library/);
+  await rm(stray);
+  const file = 'a'.repeat(64) + '.metallib';
+  const sha256 = createHash('sha256').update('kernel').digest('hex');
+  await writeFile(join(metal, 'manifest.json'), JSON.stringify({ libraries: [{ file, sha256 }] }));
+  await writeFile(join(metal, file), 'corrupt');
+  await assert.rejects(verifyStage(), /Invalid Metal library/);
+  await writeFile(join(metal, file), 'kernel');
+  await writeFile(join(metal, 'unlisted.metallib'), '');
+  await assert.rejects(verifyBundle(), /Unexpected Metal file/);
+  if (process.platform === 'win32') return;
+  await rm(join(metal, 'unlisted.metallib'));
+  await writeFile(
+    join(root, 'xcrun'),
+    [
+      '#!/bin/sh',
+      'echo "host:"',
+      'echo "  /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"',
+      'echo "  @rpath/libmlx.dylib (compatibility version 1.0.0)"',
+      'echo "  /opt/local/libgrpc.dylib (compatibility version 1.0.0)"',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  await assert.rejects(
+    verifyBundle(),
+    /Unexpected native dependency: \/opt\/local\/libgrpc\.dylib/,
+  );
+});
+
 for (const target of ['macos', 'windows'] as const) {
   void test(`${target} Agent ships DSH and the engine without Server or model adapter`, () => {
     const context = createContext({ app: 'agent', target, clean: false }, {});
@@ -79,13 +155,7 @@ for (const target of ['macos', 'windows'] as const) {
     assert.equal(resources.has('model-adapter'), false);
     assert.equal(resources.has('tyloinfer-server'), false);
     assert.equal(resources.has('web-ui'), false);
-    if (target === 'macos')
-      assert.ok(config.extraFiles?.some((item) => item.to === 'MacOS/tyloi-host'));
-    assert.ok(
-      target === 'windows'
-        ? resources.has('runtime')
-        : config.extraFiles?.some((item) => item.to.endsWith('tyloi-engine')),
-    );
+    if (target === 'windows') assert.ok(resources.has('runtime'));
   });
 
   void test(`${target} Studio retains its Server and web UI`, () => {
@@ -98,8 +168,6 @@ for (const target of ['macos', 'windows'] as const) {
       join(context.serverDir, 'node_modules'),
     );
     assert.ok(resources.has('web-ui'));
-    if (target === 'macos')
-      assert.equal(resources.get('mfq-metal'), join(context.resources, 'mfq-metal'));
     assert.equal(resources.has('agent-runtime'), false);
   });
 }
@@ -126,6 +194,10 @@ void test('portable Studio requires the native engine alongside the Node server 
   for (const file of ['tyloi-host.exe', 'tyloi-engine.exe', 'tyloi-runtime.dll']) {
     const path = join(root, 'resources/runtime', file);
     await rm(path);
+    await assert.rejects(
+      verifyDesktop({ windows: true, app: 'studio', nativeBuild: root, env: {} }, root),
+      { message: `Missing packaged ${file}` },
+    );
     assert.throws(() => portablePayload(root), {
       message: `missing portable resource: resources/runtime/${file}`,
     });

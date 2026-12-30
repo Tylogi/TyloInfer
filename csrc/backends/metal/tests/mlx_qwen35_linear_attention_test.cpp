@@ -438,10 +438,7 @@ void test_shape_validation() {
 
 int main() {
     try {
-#ifdef TYLOINFER_MLX_METALLIB_DEFAULT
-        mlx::core::metal::set_metallib_path(TYLOINFER_MLX_METALLIB_DEFAULT);
         mlx::core::set_default_device(mlx::core::Device::gpu);
-#endif
         test_combined_and_split_equivalence();
         test_prefill_decode_cache_equivalence();
         test_half_activation_dtype_preservation();

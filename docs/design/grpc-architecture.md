@@ -1385,5 +1385,5 @@ Phase 0 使用独立的 C++ 测试进程监听随机本机回环端口。TS 用�
 1. **阶段 1 — 最小通路冒烟**：跑通 TS ↔ C++ 最小 `GetHardware` + `WatchTelemetry` 端到端 gRPC 调用（覆盖 Linux UDS、macOS UDS、Windows Loopback + Bearer Token）。
 2. **阶段 2 — 纯 CPU `plan.*` 收口**：将 TS 侧显存/KV/QSA/上下文规划逻辑迁入 `csrc/engine/plan.*` 并通过 `HostControlService.PlanModel` 暴露，用现有测试套件做新旧规划结果对照验证。
 3. **阶段 3 — 新 `tyloi-engine` Worker 与 `tyloi-host` 重建**：基于 `csrc/transport/rpc/` 落地 `WorkerControlService` / `WorkerInferenceService`、`AttachLease` 生命周期绑定、逐卡显存原子预留账本及两跳取消转发。
-4. **阶段 4 — TS 侧切流与旧通信/CLI 退场**：`app/inference/` 切换至 `app/inference/rpc/` 客户端，全量通过现有端到端与桌面端测试后，整块删除旧 `stdio`/`http` 传输、断链的旧 HIP `commands/`、命令行与环境变量拼接代码。`packaging` 中的 `--self-test-metal` 暂放不动。
+4. **阶段 4 — TS 侧切流与旧通信/CLI 退场**：`app/inference/` 切换至 `app/inference/rpc/` 客户端，全量通过现有端到端与桌面端测试后，整块删除旧 `stdio`/`http` 传输、断链的旧 HIP `commands/`、命令行与环境变量拼接代码。macOS 打包时，在暂存目录和挂载后的应用包中检查 `tyloi-host`、`tyloi-engine`、动态库和 Metal 资源。使用 `--listen unix://<path>` 启动 Host，建立 `AttachOwnerLease`，确认 `GetHardware` 返回 Metal 后端，并验证断租后进程以退出码 0 结束。
 5. **阶段 5 — 清空 `TYLOINFER_*` 环境变量与门禁锁死**：删除 `csrc/engine/` 中全部测试/临时 verify 类 `TYLOINFER_*` 环境变量与 `environment_*` 入口，将确有产品价值的项全部纳入 `LoadSpec` → `EngineOptions`，开启 [lint/cpp](../../lint/cpp) 静态禁令彻底防回流。

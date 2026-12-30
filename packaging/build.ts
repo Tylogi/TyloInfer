@@ -103,7 +103,7 @@ export async function buildRelease(context: ReleaseContext): Promise<void> {
 
     buildNative(context, cudaRoot);
     if (windows) stageWindowsRuntime(context, cudaRoot!);
-    else stageMacRuntime(context);
+    else await stageMacRuntime(context);
 
     const testEnv = nativeTestEnvironment(context);
     const testScripts =
@@ -118,7 +118,7 @@ export async function buildRelease(context: ReleaseContext): Promise<void> {
     else stageAgent(context.desktopBuild, license, env);
 
     const { artifact, version } = buildDesktop(context);
-    console.log(`built ${collectInstaller(context, artifact)}`);
+    console.log(`built ${await collectInstaller(context, artifact)}`);
     if (windows && app === 'studio') await buildPortable(context, version);
   } finally {
     lock.release();

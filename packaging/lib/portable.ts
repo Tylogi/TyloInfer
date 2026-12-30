@@ -115,7 +115,7 @@ export async function buildPortable(context: ReleaseContext, version: string): P
     const cache = mkdtempSync(join(tmpdir(), 'tylo-portable-'));
     try {
       run([partial, '/EXTRACT_ONLY'], { env: { ...env, TYLOINFER_STUDIO_RUNTIME_CACHE: cache } });
-      verifyDesktop(context, join(cache, payloadId));
+      await verifyDesktop(context, join(cache, payloadId));
     } finally {
       rmSync(cache, { recursive: true, force: true });
     }

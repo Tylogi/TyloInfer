@@ -997,10 +997,7 @@ void test_shared_gate_native_precision() {
 
 int main() {
     try {
-#ifdef TYLOINFER_MLX_METALLIB_DEFAULT
-        mlx::core::metal::set_metallib_path(TYLOINFER_MLX_METALLIB_DEFAULT);
         mlx::core::set_default_device(mlx::core::Device::gpu);
-#endif
         test_router_modes();
         test_dense_router_logits();
         test_single_row_softmax_topk();
