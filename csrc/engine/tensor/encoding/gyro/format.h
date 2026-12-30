@@ -67,12 +67,6 @@ uint32_t tq_state_tqp(const uint8_t* qs, int k, int t);
 
 /* Decode n weights (n % 128 == 0) of the given type. Returns 0 on success, -1 on bad args. */
 int tq_dequantize_row(int type, const void* src, float* dst, int64_t n);
-size_t tq_fit_target_row(int type, const float* src, void* dst, int64_t n, const float* imp);
-
-/* Plain reference encoder: per block, tail-biting Viterbi over the trellis minimising the
- * (optionally importance-weighted) squared error, with a simple block-scale search.
- * imp: NULL, or n non-negative per-weight importances (e.g. an imatrix row, repeated per
- * row of the tensor). Returns bytes written, 0 on bad args or allocation failure. */
 
 /* Block-Hadamard rotation (SPEC.md section 8, GGUF keys prism.hadamard.*).
  * T v = H_b (s . v) on every block-wide slice of v, H_b the normalised Sylvester-Walsh-Hadamard

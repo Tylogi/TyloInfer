@@ -87,22 +87,6 @@ model.
 CUDA architectures follow `CMAKE_CUDA_ARCHITECTURES`, for example
 `-DCMAKE_CUDA_ARCHITECTURES=90`.
 
-## Native format profiles
-
-The default build includes shared floating-point/FP8/MX operators and TQ.
-Legacy MFQ inference operators are kept under each backend's `ops/mfq/` and
-excluded from the ordinary build. Use a separate build directory for a
-compatibility runtime:
-
-```shell
-cmake -S csrc -B build/native-compat -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DTYLOINFER_ENABLE_MFQ_COMPAT=ON
-```
-
-Compatibility adds legacy NINT/NVQ/MFE/SQ inference; it does not add offline
-quantization or calibration. ROCm's existing model/format coverage is unchanged;
-this switch does not add a TQ HIP implementation.
-
 ## Output
 
 | Backend | Executable |
@@ -382,21 +366,6 @@ Install FFmpeg and ffprobe for media input. To bundle them for Studio and Agent,
 
 The package uses the [Apache 2.0 license](../../LICENSE). Third-party
 notices are in [NOTICE](../../NOTICE).
-
-## Fit row residuals
-
-Build the optional native fitter with `make engine R=tyloi-fit-residual`. To generate a correction file and a runtime manifest for a GGUF tensor, run
-
-```sh
-build/tyloi-fit-residual --base base.gguf --tensor blk.0.ffn_up.weight \
-  --reference reference.gguf --format TQK6 --output up.bin --manifest residual.json
-```
-
-Use `--reference-tensor` when names differ. The fitter also reads little-endian, C-order
-float16, float32 and float64 NPY matrices. A runtime manifest requires a named GGUF base.
-An optional `--row-formats` JSON array selects TQ2_T, TQK4 through TQK7, TQP5 through TQP7
-or `null` per row. Use `--importance weights.npy` for weighting. The fitter keeps a
-correction only if it reduces the error.
 
 ## Contributing
 

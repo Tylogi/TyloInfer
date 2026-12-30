@@ -18,13 +18,6 @@ function(tyloinfer_link_engine_test target)
     endif()
 endfunction()
 
-add_executable(tyloinfer-benchmark-validation-test benchmark_validation_test.cpp)
-target_include_directories(tyloinfer-benchmark-validation-test PRIVATE
-    ${PROJECT_SOURCE_DIR}/backends/bench
-)
-target_compile_features(tyloinfer-benchmark-validation-test PRIVATE cxx_std_17)
-tyloinfer_test(cpu tyloinfer-benchmark-validation-test)
-
 add_executable(tyloinfer-pageable-storage-pool-test pageable_storage_pool_test.cpp)
 target_link_libraries(tyloinfer-pageable-storage-pool-test PRIVATE mfq-host-memory Threads::Threads)
 target_compile_features(tyloinfer-pageable-storage-pool-test PRIVATE cxx_std_17)

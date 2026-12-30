@@ -31,9 +31,6 @@ void copy_f16_rounded_avx2(const float*, float*, std::size_t);
 void hidden_quant_avx2(const float*, void*, int, int);
 
 bool iq256_supported(int ggml_type) noexcept;
-// Five 256-value IQ encodings; caller verifies AVX-512 F/BW/DQ/VL and OS state.
-void iq512_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
-                float* const* out, int r0, int r1);
 // IQ3_XXS and IQ3_S against Q8_K. Caller checks the CPU and OS ISA support first.
 bool iq3_register_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                        float* const* out, int r0, int r1);
