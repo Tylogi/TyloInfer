@@ -5,8 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <string>
@@ -99,14 +97,6 @@ std::size_t choose_schedule(const std::vector<tyloi::cuda::gguf::DenseProjection
     if (selected && samples[selected][1] >= samples[0][1] * .97f)
         selected = 0;
     choices.emplace(std::move(key), selected);
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        std::fprintf(stderr,
-                     "native_gguf_dense_schedule actual_match=1 M=%lld matrices=%zu separate_us=%.6f batch_us=%.6f",
-                     static_cast<long long>(tokens), projections.size(), 1000. * samples[0][1], 1000. * samples[1][1]);
-        if constexpr (Candidates > 2)
-            std::fprintf(stderr, " pair_us=%.6f", 1000. * samples[2][1]);
-        std::fprintf(stderr, " selected=%s\n", selected == 0 ? "separate" : selected == 1 ? "batch" : "pair");
-    }
     return selected;
 }
 template <class Separate, class Batch>

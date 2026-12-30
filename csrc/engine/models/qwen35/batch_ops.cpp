@@ -3,7 +3,6 @@
 #include "engine/backends/cuda/executor/graph/batch.h"
 #include "engine/backends/cuda/executor/graph/decode.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/ops/attention/scratch.h"
 
@@ -103,11 +102,11 @@ class CudaBatch final : public Batch {
 };
 
 BatchGrowth CudaBatch::growth(const std::vector<State*>& states, std::size_t tokens, BatchGrowth* pinned) const {
-    auto result = cuda::batch_graph_fixed_growth(model_.device, cuda::options::layer_timings(), tokens, {}, pinned);
+    auto result = cuda::batch_graph_fixed_growth(model_.device, false, tokens, {}, pinned);
     for (auto* state : states)
         for (const auto* tensor : state->graph_state())
             add(result, tensor->device(), tensor->nbytes());
-    if (states.size() > 1 && cuda::options::batch_attention_projections() && cuda::options::gdn_independent_batch()) {
+    if (states.size() > 1) {
         const auto addresses = states.size() * 3 * sizeof(std::int64_t);
         for (const auto& layer : model_.layers)
             if (const auto* linear = std::get_if<Linear>(&layer.weights);
@@ -294,10 +293,6 @@ void CudaBatch::record(Cell& cell, const std::vector<Row>& rows, const std::vect
         if (step.value)
             output = std::move(*step.value);
         else if (step.layer && step.layer->phase == LayerEvent::Phase::begin) {
-            if (cuda::options::layer_timings())
-                cell.window->set_profile_layer_kind(
-                    static_cast<int>(layer),
-                    std::holds_alternative<Linear>(model_.layers[layer].weights) ? "gdn" : "gqa");
             cell.window->mark(static_cast<int>(layer), "block_begin");
         } else if (step.layer && step.layer->phase == LayerEvent::Phase::end) {
             cell.window->mark(static_cast<int>(layer++), "block_end");
@@ -374,7 +369,7 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
             extents_ = extents;
             cells_.erase(layout);
             auto value = std::make_unique<Cell>();
-            value->window = std::make_unique<cuda::DecodeWindow>(cuda::options::layer_timings(), true);
+            value->window = std::make_unique<cuda::DecodeWindow>(false, true);
             if (!cells_.empty())
                 value->window->share_pool(*cells_.begin()->second->window);
             if (!prepared)

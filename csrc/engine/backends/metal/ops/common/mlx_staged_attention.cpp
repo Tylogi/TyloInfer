@@ -1,7 +1,6 @@
 #include "mlx_staged_attention.h"
 #include <mlx/primitives.h>
 #include "engine/backends/metal/native/kernel.h"
-#include "engine/backends/metal/native/env.h"
 #include "ops/gguf/native/gguf_sources.h"
 
 #include <mlx/backend/metal/device.h>
@@ -109,7 +108,7 @@ std::optional<mlx::core::array> mlx_staged_attention(const mlx::core::array& que
         value.dtype() != query.dtype())
         return std::nullopt;
     const int rows = query.shape(2), heads = key.shape(1), group = query.shape(1) / heads, live = key.shape(2);
-    if ((group != 6 && group != 8) || rows * group <= 32 || live < rows || mlx_metal_nax_disabled() ||
+    if ((group != 6 && group != 8) || rows * group <= 32 || live < rows ||
         !mlx::core::metal::device(Device::gpu).mtl_device()->supportsFamily(MTL::GPUFamilyApple10))
         return std::nullopt;
     if (live > std::numeric_limits<int>::max() - 31)

@@ -1,14 +1,12 @@
 #include "engine/backends/cuda/kernels/attention/selected.h"
 #include "engine/backends/cuda/kernels/attention/selected_raw.h"
 #include "engine/backends/cuda/kernels/attention/sparse_mma_raw.h"
-#include "env.h"
 #include <stdexcept>
 #include <string>
 #include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstddef>
-#include <cstdlib>
 #include <limits>
 namespace mfq_selected_attention {
 namespace raw = ::tyloi::cuda::selected_raw;
@@ -260,8 +258,7 @@ DenseTensor sparse_gated(const DenseTensor& q, const DenseTensor& k, const Dense
     // Keep the shared selected-attention arithmetic for all other widths.
     if (q.size(3) != 256 || !half_or_float(gate) || !q.numel() || !k.size(2))
         return gated(sparse(q, k, v, indices, scale, false, hot), gate, half_output);
-    const char* fused_query = tyloi::cuda::env_lookup("TYLOINFER_QSA_SPARSE_QUERY_FUSED");
-    return sparse_impl(q, k, v, indices, scale, false, gate, half_output, !fused_query || fused_query[0] != '0', hot);
+    return sparse_impl(q, k, v, indices, scale, false, gate, half_output, true, hot);
 }
 
 DenseTensor block_indices_to_tokens(const DenseTensor& blocks, const DenseTensor& positions, int64_t pool,
@@ -312,9 +309,8 @@ DenseTensor mma_reduce_gated(const DenseTensor& partial, const DenseTensor& meta
     MfqCudaGuard guard(partial.device());
     auto output = ::tyloi::cuda::empty(partial.sizes(),
                                        partial.options().dtype(half_output ? ::tyloi::kFloat16 : ::tyloi::kFloat32));
-    const char* parallel = tyloi::cuda::env_lookup("TYLOINFER_QSA_PARALLEL_REDUCE");
     const size_t parallel_shared = size_t(parts) * 4 * sizeof(float);
-    const bool parallel_reduce = (!parallel || parallel[0] != '0') && parallel_shared + sizeof(float) <= 48 * 1024;
+    const bool parallel_reduce = parallel_shared + sizeof(float) <= 48 * 1024;
     if (output.numel())
         raw::reduce_gated(partial.data_ptr<float>(), metadata.data_ptr(), gate.data_ptr(), output.data_ptr(),
                           attention_layout(gate), output.numel() / width, int(tokens), int(heads), kv_heads, int(width),

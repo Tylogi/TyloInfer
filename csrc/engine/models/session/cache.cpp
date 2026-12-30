@@ -21,7 +21,7 @@ std::shared_ptr<tyloi::cache::PagedPrefixCache>
 make_paged_prefix_cache(const tyloi::ModelSource& source, int64_t max_position_embeddings,
                         bool supports_paged_text_session_state, const tyloi::engine::PrefixCacheConfig& config,
                         tyloi::Device device, bool separate, std::string_view kv_fingerprint) {
-    if (!config.enabled || !supports_paged_text_session_state)
+    if (!config.enabled || !supports_paged_text_session_state || config.directory.empty())
         return {};
     const auto* checkpoint = source.checkpoint_metadata();
     tyloi::cache::PrefixBlockStoreConfig cache;

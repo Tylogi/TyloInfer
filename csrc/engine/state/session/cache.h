@@ -57,7 +57,7 @@ class SessionCache final : public tyloi::state::Sessions {
                                          std::size_t better_than, const tyloi::models::Mtp* mtp,
                                          const std::string& input_key);
     tyloi::state::SessionRestore restore_paged(PagedMatch match, const RestoreSnapshot& apply,
-                                               const std::string& requested_session, std::size_t prompt_tokens);
+                                               const std::string& requested_session);
     void store_paged(const std::string& session_id, const TextSessionState& state);
     std::size_t fork_session(const std::string& source, const std::string& target);
     std::size_t close_session(const std::string& session);
@@ -74,7 +74,6 @@ class SessionCache final : public tyloi::state::Sessions {
     std::uint64_t paged_hot_budget_ = 0;
     std::uint64_t paged_ram_budget_ = 0;
     bool prefix_enabled_ = true;
-    bool trace_ = false;
     bool supported_ = true;
     int disabled_reason_ = 0;
     bool native_hot_snapshots_ = false;

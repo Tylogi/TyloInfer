@@ -2,8 +2,6 @@
 #include "engine/backends/metal/executor/executor.h"
 
 #include <algorithm>
-#include <atomic>
-#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <map>
@@ -113,16 +111,7 @@ void ProfileCapture::suspend() {
         impl_->state.active = false;
 }
 ProfileCapture ProfileCapture::prefill_once(std::int64_t tokens) {
-    const auto* option = std::getenv("TYLOINFER_PROFILE_PREFILL_ONCE");
-    const bool enabled = option && option[0] == '1';
-    const auto* skip = std::getenv("TYLOINFER_PROFILE_PREFILL_SKIP");
-    const auto skipped = skip ? std::max<long long>(0, std::atoll(skip)) : 0;
-    static std::atomic<std::uint64_t> requests{0};
-    const auto index = enabled ? requests.fetch_add(1) : 0;
-    const bool selected = enabled && index == std::uint64_t(skipped);
-    if (enabled)
-        std::cerr << "prefill_profile_request index=" << index << " tokens=" << tokens << " collect=" << int(selected)
-                  << '\n';
-    return ProfileCapture(selected, "prefill_regression_once");
+    (void)tokens;
+    return ProfileCapture(false);
 }
 } // namespace tyloi::ops

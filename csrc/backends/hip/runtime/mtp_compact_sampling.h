@@ -4,7 +4,6 @@
 #include "engine/requests/media.h"
 #include <array>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <tuple>
 #include <vector>
@@ -14,9 +13,6 @@ using Tensor = mfq_tensor_backend::Tensor;
 using Distribution = mfq::engine::mtp::CompactDistribution;
 
 inline bool use_packets(const Tensor& logits) {
-    const auto* option = std::getenv("TYLOINFER_MTP_RADIX_TOPK");
-    if (option)
-        return option[0] == '1' && logits.size(0) <= 32;
     // Host-transfer savings dominate small verification windows. Larger
     // windows retain the measured faster generic selection implementation.
     return logits.size(0) <= 8 || (logits.size(0) <= 16 && logits.size(1) <= 131072);

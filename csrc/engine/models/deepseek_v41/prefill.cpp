@@ -1,4 +1,3 @@
-#include "env.h"
 #include "ops.h"
 
 #include <stdexcept>
@@ -47,9 +46,6 @@ HashBatch append_hash_tail(const HashBatch& previous, const HashBatch& current, 
 }
 DenseTensor forward_layer(const Model& model, State& state, const DenseTensor& ids, int64_t layer, DenseTensor hidden,
                           DenseTensor positions, DenseTensor host_ids) {
-    const auto* profile_layer = tyloi::cuda::env_lookup("TYLOINFER_PROFILE_DSV41_LAYER");
-    const bool selected = profile_layer && layer == std::atoi(profile_layer);
-    tyloi::ops::ProfileCapture capture(selected);
     auto& block = *model.blocks.at(layer);
     MfqCudaGuard guard(block.cuda_device);
     auto local_ids = block.cpu_offloaded
@@ -62,8 +58,6 @@ DenseTensor forward_layer(const Model& model, State& state, const DenseTensor& i
     hidden = block.cpu_offloaded ? hidden.to(::tyloi::kCPU).contiguous()
                                  : tyloi::ops::copy(hidden, ::tyloi::Device(::tyloi::kCUDA, block.cuda_device)).dense();
     hidden = block.forward(*state.shared, std::move(hidden), local_pos, state.cache_pos, mfq_nullopt, mfq_nullopt, 0);
-    if (selected)
-        capture.report("deepseek_v41.layer." + std::to_string(layer));
     return hidden;
 }
 } // namespace
@@ -142,8 +136,6 @@ tyloi::StepSequence<tyloi::models::Prefill> Model::prefill(tyloi::models::Input 
     HashBatch tail_hashes;
     const bool capture_raw = input.raw_hidden != nullptr;
     std::vector<DenseTensor> tail_targets(config.dspark_target_layer_ids.size());
-    const auto* profile = tyloi::cuda::env_lookup("TYLOINFER_PROFILE_SSD_EXPERTS");
-    const bool trace = profile && profile[0] == '1';
     for (std::int64_t offset = 0; offset < tokens; offset += compute) {
         const auto count = std::min(compute, tokens - offset);
         co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr,
@@ -157,9 +149,6 @@ tyloi::StepSequence<tyloi::models::Prefill> Model::prefill(tyloi::models::Input 
         auto hidden = prepare_hidden(embed_tokens(chunk_ids), batch, count);
         state.begin_forward(capture_raw);
         for (std::int64_t layer = 0; layer < split; ++layer) {
-            if (trace)
-                std::cerr << "runtime_deepseek_v41_prefill phase=encoder layer=" << layer << " tokens=" << count
-                          << '\n';
             hidden = forward_layer(*this, state, chunk_ids, layer, std::move(hidden), positions, host_ids);
             co_yield tyloi::StepState::advanced;
         }
@@ -210,9 +199,6 @@ tyloi::StepSequence<tyloi::models::Prefill> Model::prefill(tyloi::models::Input 
     if (needs_host_tokens)
         host_ids = tail_ids.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
     for (std::int64_t layer = split; layer < num_hidden_layers(); ++layer) {
-        if (trace)
-            std::cerr << "runtime_deepseek_v41_prefill phase=decoder layer=" << layer << " tokens=" << replay_tokens
-                      << '\n';
         state.shared->layers.at(static_cast<std::size_t>(layer)).position = replay_begin;
         state.shared->layers.at(static_cast<std::size_t>(layer)).replay_local_window = truncated_local;
         tail_hidden = forward_layer(*this, state, tail_ids, layer, std::move(tail_hidden), positions, host_ids);

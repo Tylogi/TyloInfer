@@ -17,7 +17,7 @@ bool optimization_package_available() noexcept {
 
 std::unique_ptr<Model> make_model(Device target, bool enable_optimizations) {
 #if TYLOINFER_DYNAMIC_OPTIMIZATIONS
-    if (enable_optimizations && target.is_cuda() && optimizations::qwen4::optimizations_enabled())
+    if (enable_optimizations && target.is_cuda())
         return std::make_unique<optimizations::qwen4::RoutedModel>(target);
 #endif
     return std::make_unique<Model>();

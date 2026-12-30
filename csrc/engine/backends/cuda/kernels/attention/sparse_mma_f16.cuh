@@ -13,7 +13,6 @@
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "selected.h"
 #include "window.cuh"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 
 #include <stdexcept>
 #include <string>
@@ -455,15 +454,7 @@ DenseTensor launch(const DenseTensor& q, const DenseTensor& k, const DenseTensor
     if (!(status == cudaSuccess))
         throw std::runtime_error(std::string(name) + " launch failed: " + cudaGetErrorString(status));
 
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(
-            stream, "selected_attention_mma", reinterpret_cast<const void*>(kernel),
-            "M=" + std::to_string(M) + " heads=" + std::to_string(heads) + " kv_heads=" + std::to_string(kv_heads) +
-                " width=" + std::to_string(DKQ) + " query_heads_per_tile=" + std::to_string(ncols2) +
-                " tile_keys=" + std::to_string(nbatch_fa) + " selected=" + std::to_string(selected) +
-                " parts=" + std::to_string(blocks_per_tile) + " blocks=" + std::to_string(rounded_blocks) +
-                " shared_bytes=" + std::to_string(shmem) + " resolved_indices=" + std::to_string(resolved_hot) +
-                " direct_query=" + std::to_string(input.direct_query) + " causal_live_tiles=" + std::to_string(causal));
+
 
     if (gate.defined()) {
         return mfq_selected_attention::mma_reduce_gated(out, meta, gate, half_output, kv_heads, rounded_blocks,

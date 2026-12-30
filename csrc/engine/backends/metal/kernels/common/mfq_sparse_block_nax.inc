@@ -2,21 +2,21 @@
 // Adapted from jundot/omlx qsa_nax.py, with FP16, batching and index bounds.
 constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
 
-#ifndef TYLOINFER_QSA_SPLIT_PARTITIONS
-#define TYLOINFER_QSA_SPLIT_PARTITIONS 1
+#ifndef MFQ_QSA_SPLIT_PARTITIONS
+#define MFQ_QSA_SPLIT_PARTITIONS 1
 #endif
 
     constexpr int D = 256;
     constexpr int TDH = 8;
     constexpr int SB = 8;
-#if TYLOINFER_QSA_PREFILL
+#if MFQ_QSA_PREFILL
     threadgroup float xchg[16 * 32];
 #else
     threadgroup float xchg[2][8 * 32];
 #endif
 
-    const int tq = int(threadgroup_position_in_grid.x) / TYLOINFER_QSA_SPLIT_PARTITIONS;
-    const int partition = int(threadgroup_position_in_grid.x) % TYLOINFER_QSA_SPLIT_PARTITIONS;
+    const int tq = int(threadgroup_position_in_grid.x) / MFQ_QSA_SPLIT_PARTITIONS;
+    const int partition = int(threadgroup_position_in_grid.x) % MFQ_QSA_SPLIT_PARTITIONS;
     const int kvh = int(threadgroup_position_in_grid.y);
     const int batch = int(threadgroup_position_in_grid.z);
     q += size_t(batch) * q_strides[0];
@@ -31,14 +31,14 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
     const int q_offset = params[0];
     const int kL = params[1];
     const float scale2 = scale[0] * 1.44269504089f;
-#if TYLOINFER_QSA_TREE
+#if MFQ_QSA_TREE
     const device int* path = paths + tq * 9;
     const int p = q_offset + path[0] - 1;
 #else
     const int p = q_offset + tq;
 #endif
     const int complete = (p + 1) >> 2;
-#if TYLOINFER_QSA_PREFILL
+#if MFQ_QSA_PREFILL
     constexpr int nsel = TOPK;
 #else
     const int nsel = min(TOPK, complete);
@@ -46,7 +46,7 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
     const int ntail = p + 1 - (complete << 2);
     const int U = nsel + (ntail > 0 ? 1 : 0);
     const int nsteps = (U + SB - 1) / SB;
-#if TYLOINFER_QSA_HALF_TILE
+#if MFQ_QSA_HALF_TILE
     static_assert(GQA == 8);
     constexpr short live = 1;
 #else
@@ -100,7 +100,7 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
     auto fetch = [&](int u0) {
       UNROLL for (short r = 0; r < 4; ++r) {
         const int u = u0 + ((16 * (r >> 1) + fm + 8 * (r & 1)) >> 2);
-#if TYLOINFER_QSA_PREFILL
+#if MFQ_QSA_PREFILL
         nrow_b[r] = u < U ? blk_at(u) : 0;
 #else
         nrow_b[r] = u < U ? clamp(blk_at(u), 0, (kL - 1) / 4) : 0;
@@ -108,7 +108,7 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
       }
       UNROLL for (short f = 0; f < 2; ++f) {
         const int u = u0 + 4 * f + (fn >> 2);
-#if TYLOINFER_QSA_PREFILL
+#if MFQ_QSA_PREFILL
         ncol_n[f] = u < nsel ? 4 : (u < U ? ntail : 0);
 #else
         const int block = u < U ? blk_at(u) : -1;
@@ -119,11 +119,11 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
     };
     fetch(partition * SB);
 
-    for (int step = partition; step < nsteps; step += TYLOINFER_QSA_SPLIT_PARTITIONS) {
+    for (int step = partition; step < nsteps; step += MFQ_QSA_SPLIT_PARTITIONS) {
 
       uint krow[4];
       UNROLL for (short r = 0; r < 4; ++r) {
-#if TYLOINFER_QSA_PREFILL
+#if MFQ_QSA_PREFILL
         krow[r] = uint(nrow_b[r] * 4 + (fm & 3));
         if (step == TOPK / SB) krow[r] = min(krow[r], uint(kL - 1));
 #else
@@ -132,7 +132,7 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
       }
       // The history stays in place. Only the last, path-dependent rows
       // come from the candidate buffer, in ancestor order.
-#if TYLOINFER_QSA_TREE
+#if MFQ_QSA_TREE
       const device T* kr[4];
       const device T* vr[4];
       UNROLL for (short r = 0; r < 4; ++r) {
@@ -157,8 +157,8 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
       UNROLL for (short f = 0; f < 2; ++f) {
         nvis[f] = ncol_n[f];
       }
-      if (step + TYLOINFER_QSA_SPLIT_PARTITIONS < nsteps) {
-        fetch((step + TYLOINFER_QSA_SPLIT_PARTITIONS) * SB);
+      if (step + MFQ_QSA_SPLIT_PARTITIONS < nsteps) {
+        fetch((step + MFQ_QSA_SPLIT_PARTITIONS) * SB);
       }
 
       auto s_ct = qk_op.template get_destination_cooperative_tensor<qa_t, kb_t, float>();
@@ -194,7 +194,7 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
         s[1][i] = s_ct[8 + i];
       }
 
-#if TYLOINFER_QSA_HALF_TILE
+#if MFQ_QSA_HALF_TILE
       // Eight query heads use only the first four values of each fragment.
       // Both fit in the same exchange. Only a second split step reuses it.
       UNROLL for (short f = 0; f < 2; ++f) {
@@ -208,9 +208,9 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
           s[f][j] += xchg[1 - dh][lane * 8 + f * 4 + j];
         }
       }
-      if (step + TYLOINFER_QSA_SPLIT_PARTITIONS < nsteps)
+      if (step + MFQ_QSA_SPLIT_PARTITIONS < nsteps)
         threadgroup_barrier(mem_flags::mem_threadgroup);
-#elif TYLOINFER_QSA_PREFILL
+#elif MFQ_QSA_PREFILL
       if (dh == 0) {
         UNROLL for (short f = 0; f < 2; ++f) {
           UNROLL for (short i = 0; i < 8; ++i) {
@@ -252,7 +252,7 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
 
       UNROLL for (short f = 0; f < 2; ++f) {
         UNROLL for (short j = 0; j < 4; ++j) {
-#if TYLOINFER_QSA_PREFILL
+#if MFQ_QSA_PREFILL
           const bool ok = step < TOPK / SB || j < nvis[f];
 #else
           const bool ok = j < nvis[f];
@@ -300,7 +300,7 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
         }
       }
 
-#if TYLOINFER_QSA_PREFILL
+#if MFQ_QSA_PREFILL
       UNROLL for (short id = 0; id < TDH; id += 2) {
         const vec<T, 8> ra = *(const device vec<T, 8>*)(TI_VALUE_ROW(0) + 16 * id);
         const vec<T, 8> rb = *(const device vec<T, 8>*)(TI_VALUE_ROW(1) + 16 * id);
@@ -379,18 +379,18 @@ constexpr const char* kSparseBlockNaxSource = R"TI_METAL(
         continue;
       }
       const size_t row = (size_t(batch) * size_t(params[2]) + size_t(tq)) * (2 * GQA) + (i == 0 ? h0 : h1);
-#if TYLOINFER_QSA_SPLIT_PARTITIONS > 1
+#if MFQ_QSA_SPLIT_PARTITIONS > 1
       using Output = float;
       const float rr = 1.0f;
       if (dh == 0 && fcol == 0) {
-        partial_maximum[row * TYLOINFER_QSA_SPLIT_PARTITIONS + partition] = max_s[i] * M_LN2_F;
-        partial_denominator[row * TYLOINFER_QSA_SPLIT_PARTITIONS + partition] = sum_s[i];
+        partial_maximum[row * MFQ_QSA_SPLIT_PARTITIONS + partition] = max_s[i] * M_LN2_F;
+        partial_denominator[row * MFQ_QSA_SPLIT_PARTITIONS + partition] = sum_s[i];
       }
 #else
       using Output = T;
       const float rr = sum_s[i] > 0.0f ? 1.0f / sum_s[i] : 0.0f;
 #endif
-      device Output* o = (device Output*)out + (row * TYLOINFER_QSA_SPLIT_PARTITIONS + partition) * D + dh * 128 + fcol;
+      device Output* o = (device Output*)out + (row * MFQ_QSA_SPLIT_PARTITIONS + partition) * D + dh * 128 + fcol;
       UNROLL for (short jj = 0; jj < TDH / 2; ++jj) {
         vec<Output, 8> w;
         UNROLL for (short j = 0; j < 4; ++j) {

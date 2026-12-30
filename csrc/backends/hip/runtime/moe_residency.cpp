@@ -92,22 +92,10 @@ struct MoeResidencyManager::Impl {
     };
     std::vector<std::vector<TransferStage>> transfer_stages;
     bool direct = false;
-    bool batched = [] {
-        const auto* flag = std::getenv("TYLOINFER_MOE_RESIDENCY_BATCHED");
-        return flag && flag[0] != '0';
-    }();
-    bool async_publish = [] {
-        const auto* flag = std::getenv("TYLOINFER_MOE_RESIDENCY_ASYNC_PUBLISH");
-        return flag && flag[0] != '0';
-    }();
-    bool window_prepare = [] {
-        const auto* flag = std::getenv("TYLOINFER_MOE_RESIDENCY_WINDOW_PREPARE");
-        return !flag || flag[0] != '0';
-    }();
-    bool parallel_host = [] {
-        const auto* flag = std::getenv("TYLOINFER_MOE_RESIDENCY_PARALLEL_HOST");
-        return flag && flag[0] != '0';
-    }();
+    bool batched = false;
+    bool async_publish = false;
+    bool window_prepare = true;
+    bool parallel_host = false;
     std::atomic<std::uint64_t> observed_routes{0}, scheduled_rounds{0}, candidate_bundles{0};
     std::atomic<std::uint64_t> planned_bundles{0}, committed_bundles{0}, memory_rejections{0};
     std::atomic<std::uint64_t> host_pack_bytes{0}, direct_upload_bytes{0}, backup_peak_bytes{0}, shared_backup_bytes{0};

@@ -1,6 +1,5 @@
 #include "hip/hip_runtime.h"
 #include "mfq_cache_provider.h"
-#include "../runtime/execution_options.h"
 #include "moe_cached_source_internal.h"
 #include <map>
 #include <cmath>
@@ -118,7 +117,7 @@ void MoeExpertCache::finalize() {
         cuda_context->stream().synchronize();
     const auto memory = cuda_context->memory_stats();
     if (memory.limit) {
-        const auto reserve = mfq::cuda::runtime_options::workspace_reserve_bytes();
+        const auto reserve = std::size_t(4) * 1024 * 1024 * 1024;
         const auto model_bytes = std::max(memory.allocated, cuda_context->local_memory_usage());
         if (model_bytes >= memory.limit || reserve >= memory.limit - model_bytes)
             throw std::runtime_error("CUDA VRAM limit leaves no room for expert arenas");

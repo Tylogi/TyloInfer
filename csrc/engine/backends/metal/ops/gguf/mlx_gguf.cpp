@@ -15,7 +15,6 @@
 #include "engine/backends/metal/native/indirect.h"
 #include "engine/backends/metal/native/tensor/buffer.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "mlx_moe_ops.h"
 
 #include <mlx/allocator.h>
@@ -765,7 +764,7 @@ gguf_matmul<8, BM, bfloat, bfloat>(packed, x, y, params[0], params[1], params[3]
     return kernel;
 }
 
-bool use_nax() { return !mlx_metal_nax_disabled() && metal_supports_nax(); }
+bool use_nax() { return metal_supports_nax(); }
 int checked_int(std::size_t value) {
     if (value > INT_MAX)
         throw std::overflow_error("GGUF tensor dimension exceeds runtime limits");

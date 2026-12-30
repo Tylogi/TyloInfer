@@ -42,8 +42,7 @@ struct LtDevice {
 bool f32_matmul_lt(const float* a,const float* b,float* c,int m,int n,int k,
     bool transpose_a,bool transpose_b,int lda,int ldb,int ldc,hipStream_t stream) {
 #ifdef TYLOINFER_HAVE_HIPBLASLT
-    static const bool enabled=[] {const char* x=std::getenv("TYLOINFER_HIP_F32_LT");return !x || x[0]!='0';}();
-    if(!enabled || m<16 || n<32 || k<64 ||
+    if(m<16 || n<32 || k<64 ||
         ((reinterpret_cast<uintptr_t>(a)|reinterpret_cast<uintptr_t>(b)|reinterpret_cast<uintptr_t>(c))&255))return false;
     int device=0;TYLOINFER_NATIVE_CUDA_CHECK(hipGetDevice(&device));
     static thread_local std::map<int,std::unique_ptr<LtDevice>> devices;
@@ -82,8 +81,6 @@ bool f32_matmul_lt(const float* a,const float* b,float* c,int m,int n,int k,
         (void)hipblasLtMatmulPreferenceDestroy(preference);
         plan->valid=status==HIPBLAS_STATUS_SUCCESS && count>0 &&
             plan->algorithm.state==HIPBLAS_STATUS_SUCCESS && plan->algorithm.workspaceSize<=workspace_bytes;
-        static const bool trace=[] {const char* x=std::getenv("TYLOINFER_HIP_F32_LT_TRACE");return x && x[0]=='1';}();
-        if(trace)std::fprintf(stderr,"hip_f32_lt m=%d n=%d k=%d selected=%d workspace=%zu\n",m,n,k,int(plan->valid),plan->algorithm.workspaceSize);
         found=state.plans.emplace(key,std::move(plan)).first;
     }
     auto& plan=*found->second;if(!plan.valid)return false;

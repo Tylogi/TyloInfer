@@ -1035,12 +1035,8 @@ std::int32_t MlxQwen35CausalLm::generate_prepared_impl(
         }
     } stable_restore{*this, stable_snapshot};
 
-    const bool profile_prefill = tyloi::metal::component_profile_requested();
-    tyloi::profiling::Components component_profile;
-    const auto profile_started = std::chrono::steady_clock::now();
     auto logits = [&]() {
         tyloi::engine::PrefillActivity prefill_activity;
-        tyloi::profiling::ProfileScope component_scope(profile_prefill ? &component_profile : nullptr);
         tyloi::profiling::EvaluationScope timing(prefill_callback ? &prefill_evaluation_ms : nullptr);
         const auto forward_range = [&](std::size_t begin, std::size_t end) {
             if (begin >= end || end > prompt.size()) {
@@ -1152,31 +1148,13 @@ std::int32_t MlxQwen35CausalLm::generate_prepared_impl(
             }
             return std::move(*stable_logits);
         }();
-        if (profile_prefill) {
-            tyloi::metal::profile_eval("qwen35.output", value);
-        } else if (prefill_callback) {
+        if (prefill_callback) {
             // Build the lazy graph before entering eval_with_timing().
             // Only MLX execution/synchronization contributes to prefill.
             tyloi::metal::eval_with_timing(value);
         }
         return value;
     }();
-    if (profile_prefill) {
-        const double wall_ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - profile_started).count();
-        const double evaluated_ms = component_profile.evaluated_ms();
-        prefill_evaluation_ms = wall_ms;
-        std::cout << "component_profile model=qwen35 phase=prefill"
-                  << " tokens=" << (prompt.size() - reused_tokens) << " wall_ms=" << std::fixed << std::setprecision(3)
-                  << wall_ms << " evaluated_ms=" << evaluated_ms
-                  << " unscoped_ms=" << std::max(0.0, wall_ms - evaluated_ms) << std::endl;
-        for (const auto& [name, component] : component_profile.timings()) {
-            std::cout << "component_cost model=qwen35 phase=prefill"
-                      << " name=" << name << " ms=" << component.elapsed_ms << " calls=" << component.evaluations
-                      << " pct_evaluated=" << (evaluated_ms > 0.0 ? 100.0 * component.elapsed_ms / evaluated_ms : 0.0)
-                      << std::endl;
-        }
-    }
     if (prefill_callback) {
         prefill_callback(prompt.size() - reused_tokens, prefill_evaluation_ms);
     }

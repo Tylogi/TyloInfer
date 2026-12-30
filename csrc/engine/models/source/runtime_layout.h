@@ -14,7 +14,4 @@ struct QsaCacheLayout {
     int graph_query_capacity = 0;
 };
 QsaCacheLayout qsa_cache_layout();
-namespace options {
-bool vision_resident();
-}
 } // namespace tyloi::cuda

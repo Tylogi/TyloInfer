@@ -391,11 +391,9 @@ mfq_tensor_backend::Tensor nint_matmul(CudaProfiler& profiler, const NintWeight&
     x = pad_last(x, w.neuron_len);
     int M = (int)x.size(0);
     if (!w.q8_zero) {
-        const char* online = std::getenv("TYLOINFER_HIP_NINT_ONLINE");
         const bool online_size =
             w.out >= 65536 || (w.out >= 512 && uint64_t(w.out) * uint64_t(w.neuron_len) >= 4ull * 1024 * 1024);
-        if (M > 8 && M <= 32 && online_size && w.gs >= 4 && w.gs <= 64 && mfq::cuda::DecodeWindow::recording() &&
-            (!online || online[0] != '0'))
+        if (M > 8 && M <= 32 && online_size && w.gs >= 4 && w.gs <= 64 && mfq::cuda::DecodeWindow::recording())
             return profiler.measure("nint.matmul.online_f16", [&] {
                 return nint_matmul_online_f16_cuda(w.q_packed, w.row_q_bits, w.row_q_bit_offsets, w.sub_scale,
                                                    w.sub_min, w.neuron_scale, w.neuron_min, x, w.gs);
@@ -1188,10 +1186,7 @@ NintWeight to_device_nint(const NintCpu& c, bool cuda) {
         w.sub_min = w.sub_min.to(target).contiguous();
         w.neuron_scale = w.neuron_scale.to(target).contiguous();
         w.neuron_min = w.neuron_min.to(target).contiguous();
-        build_fused_decode_layout(w, c, [] {
-            const char* flag = std::getenv("TYLOINFER_NINT_FUSED_DECODE");
-            return flag == nullptr || std::strcmp(flag, "0") != 0;
-        });
+        build_fused_decode_layout(w, c, true);
     }
     return w;
 }

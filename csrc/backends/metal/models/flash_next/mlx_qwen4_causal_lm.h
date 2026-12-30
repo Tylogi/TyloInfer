@@ -222,16 +222,6 @@ class MlxQwen4CausalLm {
     MlxQwen4TextSessionState capture_text_session_state(const std::vector<std::int64_t>& tokens,
                                                         bool detached = true) const;
     void restore_text_session_state(const MlxQwen4TextSessionState& state);
-    const std::string& mtp_cache_fingerprint() const noexcept;
-    void prepare_mtp_ttt(const std::filesystem::path& directory);
-    void begin_mtp_session(const std::string& session);
-    void end_mtp_session();
-    bool close_mtp_session(const std::string& session);
-    bool fork_mtp_session(const std::string& source, const std::string& target);
-    void clear_mtp_sessions();
-    std::size_t trim_mtp_sessions(std::size_t bytes);
-    std::size_t mtp_session_bytes() const;
-    std::vector<std::pair<std::string, double>> mtp_session_metrics() const;
 
   private:
     mlx::core::array forward_request_trees_with_hidden(const std::vector<std::shared_ptr<MlxQwen4RequestCache>>& caches,

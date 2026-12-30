@@ -18,6 +18,7 @@ import {
   isSource,
   isolation,
   leaksHttp,
+  leaksRpc,
   type Diagnostic,
   type Graph,
 } from './rules.ts';
@@ -38,8 +39,10 @@ function dependencies(graph: Graph): Diagnostic[] {
     const header = headerPattern.test(file);
     const rules = isolation.filter((rule) => (header || rule.units) && rule.from.test(file));
     for (const { edge, line, chain } of paths(graph, file, true)) {
+      const rpcLeak = leaksRpc(file, edge.target);
       if (
         leaksHttp(file, edge.target) ||
+        rpcLeak ||
         ((header || chain.length > 2) && rules.some((rule) => rule.forbidden(edge)))
       ) {
         issues.push({
@@ -47,6 +50,7 @@ function dependencies(graph: Graph): Diagnostic[] {
           file,
           line,
           summary: 'leaks ' + edge.target,
+          permanent: rpcLeak,
           evidence: [chain.join(' -> ')],
         });
       }
@@ -107,6 +111,10 @@ function compare(diagnostics: Diagnostic[], previous: Baseline, filtered: boolea
   const added: Diagnostic[] = [];
   for (const issue of diagnostics) {
     const { rule, file, summary, details, value } = issue;
+    if (issue.permanent) {
+      added.push(issue);
+      continue;
+    }
     // Removing an edge can change the shortest cycle or split an SCC without introducing a cycle.
     const key =
       rule === 'C2' ? '[C2] cyclic module edges' : '[' + rule + '] ' + file + ' ' + summary;
@@ -168,7 +176,7 @@ function main() {
   const counts = { C1: 0, C2: 0, C3: 0, C4: 0, C5: 0 };
   for (const issue of issues) counts[issue.rule]++;
   const result = compare(issues, previous, Boolean(commands));
-  const diagnostics = initial ? [] : result.added;
+  const diagnostics = initial ? result.added.filter((issue) => issue.permanent) : result.added;
   const written = output && path !== undefined && diagnostics.length === 0;
   if (written) {
     mkdirSync(dirname(path), { recursive: true });

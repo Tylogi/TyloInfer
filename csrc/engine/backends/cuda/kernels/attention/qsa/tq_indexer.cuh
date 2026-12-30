@@ -1,6 +1,5 @@
 #pragma once
 #include <cuda_runtime.h>
-#include "engine/backends/cuda/native/env.h"
 #include <cuda_fp16.h>
 #include <math_constants.h>
 #include <atomic>
@@ -266,15 +265,7 @@ static int launch_affine_scores_tensor(const float* query, const int16_t* keys, 
                                      Records ? pool : 4, keep);
     status = cudaGetLastError();
     if (status == cudaSuccess)
-        if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<unsigned> reported{0};
-            const unsigned bit = queries <= 8 ? 1u << (queries - 2) : 128u;
-            if (!(reported.fetch_or(bit, std::memory_order_relaxed) & bit))
-                std::fprintf(stderr,
-                             "native_indexer_affine16_tensor actual_match=1 queries=%d blocks=%d heads=%d width=%d "
-                             "records=%d tile_keys=%d tile_query_heads=%d tf32_products=3 fp32_accum=1\n",
-                             queries, blocks, heads, width, int(Records), tile, 16 * rows);
-        }
+
     return int(status);
 }
 
@@ -417,14 +408,7 @@ static int launch_affine_scores_tiled(const float* query, const int16_t* keys, c
             query, keys, scales, zero, positions, output, queries, heads, width, blocks, pool);
     status = cudaGetLastError();
     if (status == cudaSuccess)
-        if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<bool> reported{false};
-            if (!reported.exchange(true, std::memory_order_relaxed))
-                std::fprintf(stderr,
-                             "native_indexer_affine16_tiled actual_match=1 queries=%d blocks=%d heads=%d width=%d "
-                             "tile_queries=16 tile_keys=32 shared_bytes=%zu fp32=1\n",
-                             queries, blocks, heads, width, std::size_t(shared));
-        }
+
     return int(status);
 }
 } // namespace

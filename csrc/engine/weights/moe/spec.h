@@ -26,6 +26,8 @@ struct CachePolicy {
     bool warm = true;
     bool projection_heat = true;
     std::optional<double> ram_fraction;
+    std::size_t host_cache_bytes = 0;
+    std::optional<std::size_t> workspace_bytes;
 };
 } // namespace tyloi::weights
 

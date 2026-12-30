@@ -1,12 +1,9 @@
 #include "backend.h"
-#include "env.h"
 #include "engine/backends/cuda/kernels/recurrent/gdn/raw.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include <stdexcept>
 #include <cuda_runtime.h>
 #include <cmath>
-#include <cstdlib>
-#include <cstring>
 #include <limits>
 #include <vector>
 #define GGML_COMMON_DECL_CPP
@@ -57,23 +54,11 @@ static std::vector<::tyloi::DenseTensor> gdn_cuda_impl(::tyloi::DenseTensor q, :
 
     auto initial_state =
         state.has_value() && state->defined() && state->numel() > 0 ? state->contiguous() : ::tyloi::DenseTensor{};
-    const auto* col_env = tyloi::cuda::env_lookup("TYLOINFER_GDN_COLUMN");
-    const auto* warp_env = tyloi::cuda::env_lookup("TYLOINFER_GDN_WARP");
-    const bool warp = tiled_heads || transposed_state || !(warp_env && warp_env[0] == '0');
-    const auto* columns_env = tyloi::cuda::env_lookup("TYLOINFER_GDN_PREFILL_COLUMNS");
-    const int columns = columns_env ? std::atoi(columns_env) : (B * Hv >= 16 ? (T == 2 ? 2 : 4) : 0);
-    const auto* short_option = tyloi::cuda::env_lookup("TYLOINFER_GDN_SHORT_COLUMNS");
-    const bool short_columns = !short_option || short_option[0] != '0';
-    const bool column_path =
-        warp && !kda && D == 128 && (T > 8 || (T > 1 && short_columns)) && (columns == 2 || columns == 4);
-    bool prepared = false;
+    const int columns = !kda && D == 128 && T > 1 && B * Hv >= 16 ? (T == 2 ? 2 : 4) : 0;
+    const bool prepared = columns && T >= 128;
     ::tyloi::DenseTensor decay;
-    if (column_path) {
-        const auto* option = tyloi::cuda::env_lookup("TYLOINFER_GDN_PREFILL_PREPARED_DECAY");
-        prepared = T >= 128 && (!option || std::atoi(option) != 0);
-        if (prepared)
-            decay = ::tyloi::cuda::empty(g.sizes(), opts);
-    }
+    if (prepared)
+        decay = ::tyloi::cuda::empty(g.sizes(), opts);
     raw::Recurrence args{q.data_ptr<float>(),
                          k.data_ptr<float>(),
                          v.data_ptr<float>(),
@@ -92,9 +77,6 @@ static std::vector<::tyloi::DenseTensor> gdn_cuda_impl(::tyloi::DenseTensor q, :
                          bool(kda),
                          transposed_state,
                          tiled_heads,
-                         warp,
-                         col_env && col_env[0] == '1',
-                         short_columns,
                          prepared};
     raw::recurrence(args, mfq_current_cuda_stream());
     return {out, s_out};
@@ -152,15 +134,6 @@ std::vector<::tyloi::DenseTensor> gdn_transposed_tiled_cuda(::tyloi::DenseTensor
 }
 
 int gdn_decode_tiles(int device, std::int64_t batch, std::int64_t value_heads) {
-    if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_GDN_DECODE_TILES"); value && *value) {
-        if (std::strcmp(value, "4") == 0)
-            return 4;
-        if (std::strcmp(value, "2") == 0)
-            return 2;
-        if (std::strcmp(value, "1") == 0)
-            return 1;
-        throw std::runtime_error("TYLOINFER_GDN_DECODE_TILES must be 1, 2 or 4");
-    }
     static thread_local int cached_device = -1;
     static thread_local int processors = 0;
     if (cached_device != device) {
@@ -267,9 +240,8 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
                   qkv.options().dtype(::tyloi::kUInt8))
             : ::tyloi::cuda::empty({batch, 1, value_heads * width},
                                    qkv.options().dtype(output_half ? ::tyloi::kFloat16 : ::tyloi::kFloat32));
-    const auto* conv_option = tyloi::cuda::env_lookup("TYLOINFER_GDN_INPLACE_CONV");
     const bool conv_default = transposed_state;
-    const bool inplace_conv = (conv_option ? conv_option[0] != '0' : conv_default) && inplace_state && tiles > 1 &&
+    const bool inplace_conv = conv_default && inplace_state && tiles > 1 &&
                               value_heads / key_heads <= 24;
     auto conv = inplace_conv ? (independent ? ::tyloi::DenseTensor{} : convolution_state)
                              : ::tyloi::cuda::empty({batch, taps - 1, channels}, convolution_state.options());
@@ -279,7 +251,6 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     if (!(!workspace.defined() ||
           (real(workspace) && workspace.sizes().vec() == std::vector<int64_t>({state_batch, value_heads, width + 1}))))
         throw std::runtime_error("GDN decode core workspace shape/device/dtype disagrees");
-    const auto* reductions = tyloi::cuda::env_lookup("TYLOINFER_GDN_WARP_REDUCTIONS");
     raw::Decode args{};
     args.qkv = qkv.data_ptr();
     args.gate = output_gate.data_ptr();
@@ -312,8 +283,8 @@ static std::vector<::tyloi::DenseTensor> gdn_decode_core_impl(
     args.gate_half = alpha.scalar_type() == ::tyloi::kFloat16;
     args.transposed = transposed_state;
     args.inplace_conv = inplace_conv;
-    args.warp_reductions = !reductions || reductions[0] != '0';
-    args.probe = tyloi::cuda::env_lookup("TYLOINFER_GDN_PROBE_RESOURCES") != nullptr;
+    args.warp_reductions = true;
+    args.probe = false;
     args.tiled = tiled_heads;
     args.qkv_float = qkv.scalar_type() == ::tyloi::kFloat32;
     args.quantize_output = quantize_output;

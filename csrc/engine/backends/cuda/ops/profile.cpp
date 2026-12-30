@@ -3,11 +3,8 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/ops/profile.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/profile.h"
 #include <algorithm>
-#include <atomic>
-#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <map>
@@ -77,17 +74,8 @@ void ProfileCapture::suspend() {
         impl_->profiler.enabled = impl_->previous;
 }
 ProfileCapture ProfileCapture::prefill_once(std::int64_t tokens) {
-    const auto* option = cuda::env_lookup("TYLOINFER_PROFILE_PREFILL_ONCE");
-    const bool enabled = option && option[0] == '1';
-    const auto* skip = cuda::env_lookup("TYLOINFER_PROFILE_PREFILL_SKIP");
-    const auto skipped = skip ? std::max<long long>(0, std::atoll(skip)) : 0;
-    static std::atomic<std::uint64_t> requests{0};
-    const auto index = enabled ? requests.fetch_add(1) : 0;
-    const bool selected = enabled && index == std::uint64_t(skipped);
-    if (enabled)
-        std::cerr << "prefill_profile_request index=" << index << " tokens=" << tokens << " collect=" << int(selected)
-                  << '\n';
-    return ProfileCapture(selected, "prefill_regression_once");
+    (void)tokens;
+    return ProfileCapture(false, "prefill_regression_once");
 }
 } // namespace tyloi::ops
 

@@ -4,7 +4,6 @@
 // Native additions preserve four-token groups, packed H4 KV, and QSA history.
 // See LICENSES/llama.cpp-MIT.txt.
 #include "tq_fa_mma.cuh"
-#include "engine/backends/cuda/native/env.h"
 #include "tq_fa.h"
 #include "tq_fa_sparse.cuh"
 #include "../../block_hadamard.cuh"
@@ -109,13 +108,7 @@ static int qsa_llama_launch(const float* query, const half* keys, const half* va
         int64_t(queries) * kv_rows * 2, history);
     const auto status = cudaGetLastError();
     if (status == cudaSuccess)
-        if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<bool> reported{};
-            if (!reported.exchange(true))
-                std::fprintf(stderr,
-                             "native_qsa_sparse_pipeline actual_match=1 stages=%d separate_kv=%d shared_bytes=%zu\n",
-                             cached.stages, int(cached.stages > 1), shared);
-        }
+
     return int(status);
 }
 
@@ -422,17 +415,7 @@ int tyloinfer::qsa::tq_sparse_attention_prefill(const TqPrefillAttention& a) {
         if (status != int(cudaSuccess))
             return status;
     }
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static thread_local int previous_parts = -1, previous_sort = -1;
-        if (previous_parts != parts || previous_sort != int(sort_union)) {
-            previous_parts = parts;
-            previous_sort = int(sort_union);
-            std::fprintf(stderr,
-                         "native_qsa_sparse_plan actual_match=1 queries=%d kv_rows=%d union_rows=%d parts=%d "
-                         "sort_union=%d scratch_reused=1\n",
-                         a.queries, a.kv_rows, index_rows, parts, int(sort_union));
-        }
-    }
+
     if (!a.resident_kv)
         qsa_fa_restore<<<a.queries * a.heads, 256, 0, a.stream>>>(a);
     if (a.hits) {
@@ -446,16 +429,7 @@ int tyloinfer::qsa::tq_sparse_attention_prefill(const TqPrefillAttention& a) {
                 return status;
         }
     }
-    if (const auto* flag = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); flag && flag[0] == '1') {
-        static std::atomic<unsigned> printed{0};
-        const unsigned path = a.resident_kv ? 1u : 2u;
-        if (!(printed.fetch_or(path) & path))
-            std::fprintf(stderr,
-                         "native_qsa_tq_prefill_fa actual_match=1 queries=%d heads=%d kv_heads=%d width=%d kv_rows=%d "
-                         "scratch_reused=1 history=%d packed_mask=1 fused_selection=1 resident_kv=%d\n",
-                         a.queries, a.heads, a.kv_heads, a.width, a.kv_rows, int(a.hits != nullptr),
-                         int(a.resident_kv));
-    }
+
     return int(cudaGetLastError());
 }
 
@@ -555,12 +529,6 @@ int tyloinfer::qsa::TqPrefillGraph::run(const TqPrefillAttention& a) {
     nodes_ = nodes;
     error = cudaGraphLaunch(executable_, a.stream);
     if (error == cudaSuccess)
-        if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<bool> first{false}, update{false};
-            auto& flag = updated ? update : first;
-            if (!flag.exchange(true))
-                std::fprintf(stderr, "native_qsa_prefill_graph actual_match=1 updated=%d queries=%d\n", int(updated),
-                             a.queries);
-        }
+
     return int(error);
 }

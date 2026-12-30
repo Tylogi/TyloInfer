@@ -52,16 +52,6 @@ int attention_partitions(int queries, int heads, int kv_heads, int padded, int c
                                              snapshots));
     return parts;
 }
-std::size_t option(const char* name, std::size_t fallback) {
-    const auto* s = tyloi::cuda::env_lookup(name);
-    if (!s || !*s)
-        return fallback;
-    std::size_t used = 0;
-    const auto value = std::stoull(s, &used);
-    if (used != std::strlen(s) || s[0] == '-')
-        throw std::invalid_argument(std::string("invalid ") + name);
-    return std::size_t(value);
-}
 struct TqCodecBuffer {
     void* pointer = nullptr;
     std::size_t bytes = 0;
@@ -124,11 +114,6 @@ struct TqCodecArena {
     cudaStream_t stream = nullptr;
     TqCodecBuffer source, source_views, decoded, encoded, sizes, flags, status, targets, workspace;
     TqCodecHostBuffer input, output;
-    std::size_t reported_bytes = 0;
-    std::size_t device_bytes() const {
-        return source.bytes + source_views.bytes + decoded.bytes + encoded.bytes + sizes.bytes + flags.bytes +
-               status.bytes + targets.bytes + workspace.bytes;
-    }
 };
 std::shared_ptr<TqCodecArena> shared_codec_arena(int device, cudaStream_t stream) {
     // Foreground imports and the background worker can run on different host
@@ -162,40 +147,6 @@ std::shared_ptr<TqCodecArena> shared_codec_arena(int device, cudaStream_t stream
     return host.to(options.dtype(::tyloi::kFloat32));
 }
 } // namespace
-bool qsa_cpu_indexer_requested() {
-    const auto* cpu = env_lookup("TYLOINFER_QSA_CPU_INDEXER");
-    return cpu && cpu[0] == '1';
-}
-
-std::optional<int> qsa_tq_cache_bits() {
-    if (const auto* value = env_lookup("TYLOINFER_QSA_CACHE_MODE"); value && *value) {
-        const std::string_view mode(value);
-        if (mode == "legacy")
-            return {};
-        if (mode == "fp16")
-            return 16;
-        if (mode == "affine8")
-            return 8;
-        if (mode == "tq4")
-            return 4;
-        if (mode == "adaptive" || mode == "auto")
-            return 0;
-        throw std::invalid_argument("invalid QSA cache mode");
-    }
-    const auto bits = option("TYLOINFER_QSA_RAM_KV_BITS", 0);
-    if (bits == 16 || bits == 8 || bits == 4)
-        return int(bits);
-    if (bits)
-        throw std::invalid_argument("QSA RAM KV bits must be 16, 8 or 4");
-    const auto* adaptive = env_lookup("TYLOINFER_QSA_ADAPTIVE_TQ");
-    return adaptive && std::string_view(adaptive) == "1" ? std::optional<int>(0) : std::nullopt;
-}
-
-bool qsa_fixed_cache_precision(std::optional<int> bits) {
-    const auto* mode = env_lookup("TYLOINFER_QSA_CACHE_MODE");
-    return bits.value_or(0) > 0 && mode && *mode;
-}
-
 struct QsaTqCache::Impl {
     // Adjacent layers share one pinned transfer image on their worker thread.
     // Weak pooling ties its lifetime to the live model caches. A lease also
@@ -257,7 +208,7 @@ struct QsaTqCache::Impl {
     int64_t maximum = 0, tokens = 0;
     int heads, kv_heads, width, padded, index_heads, index_width, budget, rows, capacity, device = 0;
     std::size_t byte_budget = 0, canonical_bytes = 0;
-    unsigned interval = 128;
+    static constexpr unsigned interval = 128;
     const ::tyloi::TensorOptions options;
     // The next use (or wait/reset) consumes this snapshot before appending
     // new blocks, preserving its observation length and token timeline.
@@ -281,7 +232,7 @@ struct QsaTqCache::Impl {
         std::uint16_t* scales = nullptr;
         std::int16_t* zero = nullptr;
     } device_index;
-    bool host_indexer = false, initial_host_indexer = false;
+    bool host_indexer = false;
     ::tyloi::DenseTensor tail_k, tail_v, tail_index, pending_k, pending_v;
     ::tyloi::DenseTensor tail_storage_k, tail_storage_v, tail_storage_index, pending_modes_k, pending_modes_v;
     ::tyloi::DenseTensor rotated_tail_k, rotated_tail_v;
@@ -412,20 +363,12 @@ struct QsaTqCache::Impl {
             throw std::invalid_argument("adaptive QSA image stride exceeds 32 bits");
         rows = int(row_count);
         capacity = int((max + 3) / 4);
-        ram_bits = fixed_bits ? *fixed_bits : qsa_tq_cache_bits().value_or(0);
+        ram_bits = fixed_bits.value_or(0);
         fixed_precision = fixed;
         if (ram_bits && ram_bits != 16 && ram_bits != 8 && ram_bits != 4)
             throw std::invalid_argument("QSA RAM KV bits must be 16, 8 or 4");
         check(cudaGetDevice(&device));
         stream = current_stream(device);
-        const auto update = option("TYLOINFER_QSA_TQ_UPDATE_TOKENS", 128);
-        if (update != 128 && update != 256)
-            throw std::invalid_argument("adaptive QSA update interval must be 128 or 256");
-        interval = unsigned(update);
-        byte_budget = fixed_precision && !ram_bits ? 0 : option("TYLOINFER_QSA_TQ_BUDGET_BYTES", 0);
-        if (path.empty())
-            if (const auto* configured = env_lookup("TYLOINFER_QSA_TQ_DIRECTORY"))
-                path = configured;
         if (ssd_cache && path.empty())
             throw std::invalid_argument("SSD QSA requires a directory for its original KV cache");
         static std::atomic<std::uint64_t> next{0};
@@ -445,8 +388,7 @@ struct QsaTqCache::Impl {
                                                                                  sizeof(qsa_codec::RamBlockView));
         const bool mapped_metadata = ram_bits && qsa_host_metadata_enabled(device, !ssd_cache && large_metadata);
         views = qsa_descriptor_table(capacity, sizeof(qsa_codec::TqBlockView), options, mapped_metadata);
-        initial_host_indexer = ram_bits && qsa_cpu_indexer_requested();
-        place_indexer(initial_host_indexer);
+        place_indexer(false);
         hits = ::tyloi::cuda::zeros({capacity}, options.dtype(::tyloi::kFloat32));
         mass = ::tyloi::cuda::zeros({capacity}, options.dtype(::tyloi::kFloat32));
         canonical_bytes = ram_bits == 16 ? std::size_t(rows) * 512 : ((3 * rows + 3) & ~3) + 256 * rows;
@@ -604,7 +546,7 @@ struct QsaTqCache::Impl {
         if (input.empty())
             return {};
         check(cudaSetDevice(device));
-        const auto encoder_budget = option("TYLOINFER_QSA_TQ_WORKSPACE_BYTES", 32ULL << 20);
+        constexpr std::size_t encoder_budget = 32ULL << 20;
         // Keep fitting at the policy's2048-token transaction granularity.
         // Larger head counts may require smaller chunks to respect the actual
         // encoder workspace; no model geometry or device whitelist is used.
@@ -701,30 +643,7 @@ struct QsaTqCache::Impl {
         check(qsa_codec::tq_decode_modes(source_views.as<qsa_codec::TqBlockView>(), decoded.as<float>(),
                                          decoded.as<float>(std::size_t(n) * rows * 256 * 4),
                                          relative.data_ptr<std::uint16_t>(), n, kv_heads, padded, encoder_stream));
-        auto plan = checked_plan;
-        if (ram) {
-            const auto* explicit_limit = tyloi::cuda::env_lookup("TYLOINFER_QSA_BACKGROUND_ROWS");
-            // The low-priority stream and actual workspace/kernel resources
-            // bound asynchronous fitting. Artificially limiting it to a few
-            // persistent CTAs leaves codecs queued until speculative rollback.
-            const bool urgent = ram->encoding_urgent();
-            const auto limit = option("TYLOINFER_QSA_BACKGROUND_ROWS", 0);
-            if (limit > INT_MAX)
-                throw std::invalid_argument("QSA encoder row limit exceeds 32 bits");
-            if (limit)
-                check(qsa_codec::tq_limit_encode_waves(&plan, int(limit)));
-            if (tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ")) {
-                static thread_local unsigned reported = 0;
-                const auto category = urgent ? 1u : 2u;
-                if (!(reported & category)) {
-                    reported |= category;
-                    std::fprintf(
-                        stderr,
-                        "native_qsa_ram_codec actual_match=1 urgent=%d active_row_limit=%zu explicit_limit=%d\n",
-                        int(urgent), limit, int(explicit_limit && *explicit_limit));
-                }
-            }
-        }
+        const auto& plan = checked_plan;
         workspace.reserve(plan.workspace_bytes);
         check(qsa_codec::tq_encode_modes(plan, decoded.as<float>(), targets.as<int>(), 0, 1.1f,
                                          encoded.as<std::uint8_t>(), stride, sizes.as<std::uint32_t>(),
@@ -733,13 +652,6 @@ struct QsaTqCache::Impl {
         const auto packed_bytes = std::size_t(count) * stride, lengths_at = (packed_bytes + 15) & ~std::size_t(15);
         const auto tags_at = lengths_at + count * 4, error_at = tags_at + count * 4;
         encoder_output.reserve(error_at + 4);
-        if (tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ") && arena.reported_bytes != arena.device_bytes()) {
-            arena.reported_bytes = arena.device_bytes();
-            std::fprintf(
-                stderr,
-                "native_qsa_codec_workspace actual_match=1 shared_stream_arena=%d device_bytes=%zu host_bytes=%zu\n",
-                int(ram_bits != 0), arena.reported_bytes, encoder_input.bytes + encoder_output.bytes);
-        }
         auto* packed = encoder_output.as<std::uint8_t>();
         auto* lengths = encoder_output.as<std::uint32_t>(lengths_at);
         auto* tags = encoder_output.as<std::uint32_t>(tags_at);
@@ -828,7 +740,7 @@ struct QsaTqCache::Impl {
         return score_pool_capacity(live_pools, prefill_attention.pools);
     }
 
-    static std::size_t prefill_score_budget() { return option("TYLOINFER_QSA_PREFILL_SCORE_BYTES", 64ULL << 20); }
+    static constexpr std::size_t prefill_score_budget = 64ULL << 20;
 
     std::int64_t causal_row_bytes() const {
         const auto views = std::int64_t((budget + 6) / 4) * sizeof(qsa_codec::TqBlockView);
@@ -839,7 +751,7 @@ struct QsaTqCache::Impl {
         // Prefix images live for one score tile. Bound both together so a
         // wide KV head group cannot shrink the outer compute window.
         const auto bytes = sizeof(float) * std::size_t(pools) + causal_row_bytes();
-        return std::max<std::int64_t>(16, prefill_score_budget() / bytes);
+        return std::max<std::int64_t>(16, prefill_score_budget / bytes);
     }
 
     struct AttentionSizes {
@@ -1237,8 +1149,7 @@ struct QsaTqCache::Impl {
             std::size_t(queries), engine::prefill_budget_mul(std::size_t(index_heads), std::size_t(index_width)));
         if (elements > INT64_MAX)
             throw std::overflow_error("QSA CPU indexer query exceeds tensor limits");
-        const auto* task = env_lookup("TYLOINFER_QSA_CPU_INDEXER_GRAPH_TASK");
-        return {std::int64_t(elements), (std::int64_t(budget) + 6) / 4, task && *task ? task[0] == '1' : allow_mapped};
+        return {std::int64_t(elements), (std::int64_t(budget) + 6) / 4, allow_mapped};
     }
 
     DenseTensor select_host_graph(const DenseTensor& query, const DenseTensor& positions, int queries,
@@ -1325,13 +1236,6 @@ struct QsaTqCache::Impl {
             check(qsa_codec::tq_import_indexer_selection(
                 buffers->mapped_selected, output.data_ptr<qsa_codec::SelectedBlock>(),
                 int(output.nbytes() / sizeof(qsa_codec::SelectedBlock)), stream));
-            if (env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH")) {
-                static std::atomic<bool> reported = false;
-                if (!reported.exchange(true))
-                    std::fprintf(stderr,
-                                 "native_qsa_cpu_indexer_graph_task actual_match=1 queries=%d heads=%d width=%d\n",
-                                 queries, index_heads, index_width);
-            }
         } else {
             check(cudaMemcpyAsync(buffers->query.data_ptr(), query.data_ptr(), query.nbytes(), cudaMemcpyDeviceToHost,
                                   stream));
@@ -1710,12 +1614,6 @@ struct QsaTqCache::Impl {
             auto pooled = complete_pool ? complete_pool(tail_storage_index, starts, positions, graph_positions->values)
                                         : Tensor{};
             if (pooled.defined()) {
-                if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                    static std::atomic<bool> reported{false};
-                    if (!reported.exchange(true))
-                        std::fprintf(stderr,
-                                     "native_qsa_indexer_pool_complete actual_match=1 position_offset_in_kernel=1\n");
-                }
             } else {
                 starts = starts - 3;
                 starts = ::tyloi::cuda::where(graph_positions->values.narrow(0, 3, 1) > 0, graph_first(starts), starts);
@@ -1914,13 +1812,6 @@ struct QsaTqCache::Impl {
             h.pools = pools;
             h.pending = true;
             clear_observations();
-            if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-                trace && trace[0] == '1') {
-                static std::atomic<bool> printed{false};
-                if (!printed.exchange(true))
-                    std::fprintf(stderr,
-                                 "native_qsa_history_transfer actual_match=1 pinned_async=1 deferred_update=1\n");
-            }
             return true;
         }
         return false;
@@ -2047,16 +1938,6 @@ struct QsaTqCache::Impl {
                                       arena.stream.stream()));
                 arena.done.record(arena.stream.stream());
                 mfq_cuda_record_stream(archive, arena.stream);
-                if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-                    trace && trace[0] == '1') {
-                    static std::atomic<unsigned> printed{0};
-                    const unsigned category = t <= 8 ? 1u : 2u;
-                    if (!(printed.fetch_or(category) & category))
-                        std::fprintf(stderr,
-                                     "native_qsa_archive_overlap actual_match=1 queries=%lld bytes=%lld "
-                                     "shared_pinned_arena=1 side_stream=1 device_descriptors=1\n",
-                                     static_cast<long long>(t), static_cast<long long>(archive_bytes));
-                }
             }
             // Fixed-size canonical planes need no host descriptor upload.
             // Publishing on the model stream lets the pinned archive copy run
@@ -2144,15 +2025,6 @@ struct QsaTqCache::Impl {
                         ResidentAppendScope publication(*this, first, images.size());
                         cache->append_batch(std::move(images), std::uint64_t(first) * 4);
                     }
-                    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-                        trace && trace[0] == '1') {
-                        static std::atomic<bool> printed{false};
-                        if (!printed.exchange(true))
-                            std::fprintf(
-                                stderr,
-                                "native_qsa_cpu_archive_batch actual_match=1 blocks=%lld ssd=%d prepublished_range=1\n",
-                                static_cast<long long>(complete), int(ssd_cache));
-                    }
                     images.clear();
                     borrowed.clear();
                     if (!borrow_archive && i + 1 < complete)
@@ -2213,19 +2085,16 @@ struct QsaTqCache::Impl {
         const auto prefill_queries = t;
         const int pools = int(tokens / 4), columns = budget + 3, count = (columns + 3) / 4;
         const auto block_count = (tokens + 3) / 4;
-        const auto* staging_option = env_lookup("TYLOINFER_QSA_PREFILL_STAGING");
         bool use_staging = prefill_queries > 8 && heads / kv_heads >= 4 &&
                            (fp16_math || query.scalar_type() == ::tyloi::kFloat16) &&
-                           (!staging_option || staging_option[0] != '0') &&
                            block_count + prefill_queries <= INT_MAX / 4 && block_count < prefill_queries * count / 2;
         if (use_staging)
             check(qsa_codec::tq_prefill_staging_available(heads, kv_heads, padded, &use_staging));
-        const auto* fa_setting = env_lookup("TYLOINFER_QSA_PREFILL_FA");
         // Match decode's MMA reduction on fixed-precision dense prefixes and
         // in FP16 mode. Keep the sparse flash path for quantized long contexts.
         const bool match_decode = fixed_precision && (ram_bits == 16 || tokens <= budget);
         const bool use_flash_prefill =
-            use_staging && padded == 256 && (fa_setting ? fa_setting[0] != '0' : !match_decode);
+            use_staging && padded == 256 && !match_decode;
         const auto context = default_context(device);
         const auto stream = mfq_current_cuda_stream();
         auto* profiler = append_small ? nullptr : internal::active_profiler();
@@ -2322,12 +2191,6 @@ struct QsaTqCache::Impl {
                 }
             }
             if (host_indexer && index_stage.defined()) {
-                if (const auto* trace = env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-                    static std::atomic<bool> reported{false};
-                    if (!reported.exchange(true))
-                        std::fprintf(stderr, "native_qsa_prefill_indexer_stage actual_match=1 pools=%d bytes=%zu\n",
-                                     pools, index_stage.nbytes());
-                }
             }
         }
         const auto select_blocks = [&](const DenseTensor& iq, const DenseTensor& absolute, int t,
@@ -2445,11 +2308,6 @@ struct QsaTqCache::Impl {
                         prepare_workspace(int(first_rows), pools, split, false, false, false);
                         union_stage = ram->stage_prefill(complete_blocks, 0, nullptr, 0, selected);
                     }
-                    if (const auto* trace = env_lookup("TYLOINFER_TRACE_QSA_TQ"); trace && trace[0] == '1')
-                        std::fprintf(
-                            stderr,
-                            "native_qsa_prefill_union_plan queries=%lld blocks=%zu recall_blocks=%zu staged=%d\n",
-                            static_cast<long long>(t), selected.size(), batched, int(bool(union_stage)));
                 } catch (const ResourceExhausted&) {
                     retained_selection = {};
                     prefill_attention = {};
@@ -2620,8 +2478,6 @@ struct QsaTqCache::Impl {
                     }
                 }
                 if (rows < wanted) {
-                    if (const auto* trace = env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1')
-                        std::fprintf(stderr, "native_qsa_prefill_stage_budget requested=%d actual=%d\n", wanted, rows);
                 }
                 const auto& tile = prefill_attention;
                 for (int64_t begin = 0; begin < t; begin += rows) {
@@ -2659,13 +2515,12 @@ struct QsaTqCache::Impl {
             if (use_staging && !union_stage && !decode_staging_attempted) {
                 decode_staging_attempted = true;
                 const auto context = default_context(mfq_current_cuda_device());
-                const auto limit = option("TYLOINFER_QSA_PREFILL_STAGING_BYTES", SIZE_MAX);
                 const auto bytes = std::size_t(staged_elements) * sizeof(std::uint16_t);
                 const auto rows = std::size_t(block_count);
                 const std::vector<std::size_t> allocations{bytes, rows * sizeof(std::uint32_t),
                                                            rows * 4 * sizeof(std::uint32_t),
                                                            rows * sizeof(qsa_codec::SelectedBlock)};
-                if (bytes <= limit && context->workspace_allocations_fit(allocations, context->available_memory(),
+                if (context->workspace_allocations_fit(allocations, context->available_memory(),
                                                                          mfq_current_cuda_stream())) {
                     decoded_operands = ::tyloi::cuda::empty({staged_elements}, options.dtype(::tyloi::kFloat16));
                     requested_blocks = ::tyloi::cuda::empty({block_count}, options.dtype(::tyloi::kInt32));
@@ -2682,12 +2537,6 @@ struct QsaTqCache::Impl {
                         decoded_operands.data_ptr<std::uint16_t>() + staged_elements / 2, int(block_count), kv_heads,
                         padded, mfq_current_cuda_stream(), selected.data_ptr<qsa_codec::SelectedBlock>(), 1,
                         int(block_count), requested_blocks.data_ptr<std::uint32_t>()));
-                    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-                        trace && trace[0] == '1')
-                        std::fprintf(stderr,
-                                     "native_qsa_prefill_staging actual_match=1 queries=%lld blocks=%lld bytes=%zu "
-                                     "shared_score_tiles=1\n",
-                                     (long long)prefill_queries, (long long)block_count, bytes);
                 }
             }
             const bool streamed_ram = ram && append_small && !layer_stage;
@@ -2812,27 +2661,11 @@ struct QsaTqCache::Impl {
                        output.reshape({t, heads, width}).narrow(0, begin, n), start + begin, selected_at(begin, n));
                 begin += n;
             }
-            if (tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ"))
-                std::fprintf(
-                    stderr,
-                    "native_qsa_prefill_score_tiles actual_match=1 queries=%lld limit=%lld score_budget=%zu pools=%d\n",
-                    (long long)t, (long long)query_limit, prefill_score_budget(), capacity);
         } else
             output = attend(query, iq, gate, std::move(output), start, selected_at(0, t));
         commit_archive();
         drain();
         update_history(start, prefill);
-        if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ");
-            trace && trace[0] == '1' && (start == 0 || tokens / interval != start / interval)) {
-            const auto s = ram ? ram->stats() : cache->stats();
-            std::fprintf(
-                stderr,
-                "qsa_adaptive_tq tokens=%lld resident=%zu demotions=%llu promotions=%llu ssd_read=%llu state_bits=14 "
-                "actual_match=1 workspace_reuse=1 direct_canonical=1 fused_gate=%d gqa_group=%d\n",
-                static_cast<long long>(tokens), s.resident_bytes, static_cast<unsigned long long>(s.demotions),
-                static_cast<unsigned long long>(s.promotions), static_cast<unsigned long long>(s.canonical_read_bytes),
-                int(gate.defined()), heads / kv_heads > 4 ? 8 : 4);
-        }
         return output;
     }
     void truncate(int64_t keep, bool retain_graph_storage = false) {
@@ -2988,12 +2821,8 @@ void QsaTqCache::release_idle() {
     impl_->drain();
     // These are CPU ownership/index records. Retained CUDA graphs reference
     // their unchanged device tensors and independent immutable image leases.
-    const auto bytes = impl_->index_archive.capacity() * sizeof(std::shared_ptr<state::qsa::IndexArchive>) +
-                       impl_->owners.capacity() * sizeof(std::shared_ptr<Impl::ImageBatch>);
     std::vector<std::shared_ptr<state::qsa::IndexArchive>>().swap(impl_->index_archive);
     std::vector<std::shared_ptr<Impl::ImageBatch>>().swap(impl_->owners);
-    if (bytes && tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ"))
-        std::fprintf(stderr, "native_qsa_tq_idle_metadata actual_match=1 released_bytes=%zu\n", bytes);
 }
 void QsaTqCache::set_budget(std::size_t bytes) {
     impl_->byte_budget = impl_->fixed_precision && !impl_->ram ? 0 : bytes;
@@ -3033,24 +2862,6 @@ int64_t QsaTqCache::prefill_rows(int64_t requested, const PrefillInputs& inputs)
     }
     if (!a.prefill_plan(rows, inputs, requested).fits(*context, headroom, stream))
         throw ResourceExhausted("QSA prefill workspace cannot fit one append row");
-    const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-    if (trace && trace[0] == '1') {
-        static std::atomic<bool> full_reported{false}, shrink_reported{false};
-        auto& reported = rows < requested ? shrink_reported : full_reported;
-        if (!reported.exchange(true, std::memory_order_relaxed)) {
-            const auto selected = a.prefill_plan(rows, inputs, requested);
-            std::fprintf(stderr,
-                         "native_qsa_prefill_row_budget actual_match=1 shrink=%d tokens=%lld"
-                         " requested=%lld selected=%lld free_bytes=%zu reusable_bytes=%zu largest_loan_bytes=%zu"
-                         " resident_reusable_bytes=%zu"
-                         " requested_ordinary_bytes=%zu requested_scratch_bytes=%zu"
-                         " selected_ordinary_bytes=%zu selected_scratch_bytes=%zu allocation_fit=1\n",
-                         int(rows < requested), (long long)a.tokens, (long long)requested, (long long)rows,
-                         headroom.free, headroom.workspace_reusable, context->workspace_largest_available(stream),
-                         headroom.resident_reusable, requested_plan.ordinary, requested_plan.loanable(),
-                         selected.ordinary, selected.loanable());
-        }
-    }
     return rows;
 }
 void QsaTqCache::prepare_prefill_inputs(int64_t rows, const PrefillInputs& inputs) {
@@ -3416,9 +3227,6 @@ void QsaTqCache::prepare_decode_tokens_shared(int64_t queries, bool allow_pendin
                     (void)cudaGetLastError();
                     impl_->graph_archive = ::tyloi::cuda::empty({bytes}, impl_->options.dtype(::tyloi::kUInt8));
                 }
-                if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_QSA_TQ"); trace && trace[0] == '1')
-                    std::fprintf(stderr, "native_qsa_tq_archive mapped=%d bytes=%lld\n", int(mapped != nullptr),
-                                 static_cast<long long>(bytes));
             }
             // Prepare a policy interval's destinations on-device, removing
             // the small pageable H2D descriptor copy from each fourth step.
@@ -3653,7 +3461,7 @@ std::size_t QsaTqCache::fresh_session_growth(std::int64_t count) const {
     const auto& s = *impl_;
     std::size_t bytes = 0;
     const auto add = [&](const Tensor& tensor, bool indexer = false) {
-        if (!tensor.defined() || (indexer ? s.initial_host_indexer : tensor.is_pinned()))
+        if (!tensor.defined() || (!indexer && tensor.is_pinned()))
             return;
         const auto size = std::size_t(tensor.numel()) * tensor.element_size();
         if (bytes > std::numeric_limits<std::size_t>::max() - size)

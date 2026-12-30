@@ -141,7 +141,7 @@ mfq_tensor_backend::Tensor FullBlock::forward_impl(CudaExecutionContext& executi
                         if (!split_q_kv_projections) {
                             return qkv.forward(execution, xn);
                         }
-                        if (T == 1 && !tq_q8_enabled() && q_projection.is_tq() && k_projection.is_tq() &&
+                        if (T == 1 && q_projection.is_tq() && k_projection.is_tq() &&
                             v_projection.is_tq() && !q_projection.tensor_parallel() &&
                             !k_projection.tensor_parallel() && !v_projection.tensor_parallel())
                             return tq_forward_group({&q_projection.tq, &k_projection.tq, &v_projection.tq}, xn);
@@ -408,17 +408,9 @@ mfq_tensor_backend::Tensor FullBlock::forward_impl(CudaExecutionContext& executi
                         auto qh = q.to(attention_dtype).contiguous();
                         auto kh = k.to(attention_dtype).contiguous();
                         auto vh = v.to(attention_dtype).contiguous();
-                        static const bool disable_mma_attention = [] {
-                            const char* v = std::getenv("TYLOINFER_DISABLE_MMA_ATTENTION");
-                            return v != nullptr && std::atoi(v) != 0;
-                        }();
-                        const bool mma_attention_enabled = execution.config.mma_attention && !disable_mma_attention;
-                        static const bool disable_nope_mfma = [] {
-                            const auto* value = std::getenv("TYLOINFER_HIP_NOPE_MFMA");
-                            return value && std::atoi(value) == 0;
-                        }();
+                        const bool mma_attention_enabled = execution.config.mma_attention;
                         if (no_rope && !sliding && !official_bf16 && hd == 128 && T > 1 && mma_attention_enabled &&
-                            !disable_nope_mfma && !cache.is_paged() && !seq_len.has_value() &&
+                            !cache.is_paged() && !seq_len.has_value() &&
                             !attention_mask.has_value() && pos.dim() == 1) {
                             attention_token_major = true;
                             return mfq_selected_attention::causal(qh, cache.k, cache.v, pos, cache_pos + T, attn_scale)

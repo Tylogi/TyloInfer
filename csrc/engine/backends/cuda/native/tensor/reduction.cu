@@ -1,5 +1,4 @@
 #include "host.h"
-#include "env.h"
 #include "ops_common.cuh"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
@@ -264,15 +263,10 @@ DenseTensor reduce_cuda(const DenseTensor& source, std::int64_t dimension, bool 
     auto output = empty(shape, source.options().dtype(reduction_type(source.scalar_type(), operation)));
     const auto outer = output.numel();
     const auto stream = current_stream(source.get_device()).stream();
-    bool row_mean_enabled = true;
-    if (source.scalar_type() == kFloat32) {
-        const char* value = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_PARALLEL_F32_MEAN");
-        row_mean_enabled = value == nullptr || value[0] != '1';
-    }
     if (operation == 1 &&
         (source.scalar_type() == kFloat32 || source.scalar_type() == kFloat16 || source.scalar_type() == kBFloat16) &&
         source.is_contiguous() && selected + 1 == static_cast<std::size_t>(source.dim()) && outer > 0 &&
-        outer <= std::numeric_limits<unsigned int>::max() && row_mean_enabled) {
+        outer <= std::numeric_limits<unsigned int>::max()) {
         if (source.scalar_type() == kFloat32) {
             launch_row_mean(source.data_ptr<float>(), output.data_ptr<float>(), outer, reduced, stream);
         } else if (source.scalar_type() == kFloat16) {
@@ -287,10 +281,7 @@ DenseTensor reduce_cuda(const DenseTensor& source, std::int64_t dimension, bool 
     }
     if (operation == 3 && (source.scalar_type() == kFloat16 || source.scalar_type() == kFloat32) && reduced >= 16384 &&
         reduced <= std::numeric_limits<int>::max() && outer > 0 && outer <= 65535 && source.is_contiguous() &&
-        selected + 1 == static_cast<std::size_t>(source.dim()) && [] {
-            const char* setting = tyloi::cuda::env_lookup("TYLOINFER_NATIVE_ARGMAX_CHUNKS");
-            return !setting || setting[0] != '0';
-        }()) {
+        selected + 1 == static_cast<std::size_t>(source.dim())) {
         // Use the same comparison tree in independent vocabulary chunks.
         const int chunks = int((reduced + 4095) / 4096);
         auto values = empty({outer, chunks}, source.options().dtype(kFloat32));

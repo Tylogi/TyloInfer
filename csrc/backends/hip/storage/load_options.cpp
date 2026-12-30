@@ -22,8 +22,6 @@
 #include <vector>
 
 namespace mfq::cuda::internal {
-using mfq::engine::environment_enabled;
-using mfq::engine::environment_uint64;
 namespace {
 
 int strict_int(const std::string& text, const char* option) {
@@ -45,14 +43,6 @@ double strict_double(const std::string& text, const char* option) {
     return result;
 }
 
-std::int32_t graph_minimum(const char* name) {
-    const auto value = std::max<std::uint64_t>(2, environment_uint64(name, 16));
-    if (value > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
-        throw std::runtime_error(std::string(name) + " exceeds int32");
-    }
-    return static_cast<std::int32_t>(value);
-}
-
 } // namespace
 
 CudaRuntimeConfig resolve_cuda_runtime_config(const CudaEngineOptions& options) {
@@ -60,16 +50,6 @@ CudaRuntimeConfig resolve_cuda_runtime_config(const CudaEngineOptions& options) 
     static_cast<mfq::engine::RuntimeConfig&>(config) = mfq::engine::resolve_runtime_config(options.prefill_chunk_size);
     static_cast<mfq::engine::ContinuousBatchConfig&>(config.continuous_batch) =
         mfq::engine::resolve_batch_config(options.continuous_batching, options.prefill_chunk_size);
-    config.decode_graph.enabled = environment_enabled("TYLOINFER_RUNTIME_CUDA_GRAPH", true);
-    config.decode_graph.trace = environment_enabled("TYLOINFER_RUNTIME_TRACE_CUDA_GRAPH", false);
-    config.decode_graph.minimum_generation_tokens = graph_minimum("TYLOINFER_RUNTIME_CUDA_GRAPH_MIN_TOKENS");
-
-    config.continuous_batch.greedy = environment_enabled("TYLOINFER_CONTINUOUS_BATCH_GREEDY", true);
-    config.continuous_batch.cuda_graph =
-        config.decode_graph.enabled && environment_enabled("TYLOINFER_CONTINUOUS_BATCH_CUDA_GRAPH", true);
-    config.continuous_batch.paged_kv = environment_enabled("TYLOINFER_CONTINUOUS_PAGED_KV", true);
-    config.continuous_batch.cuda_graph_minimum_tokens =
-        graph_minimum("TYLOINFER_CONTINUOUS_BATCH_CUDA_GRAPH_MIN_TOKENS");
     return config;
 }
 
@@ -298,9 +278,6 @@ static std::unordered_set<int> parse_layer_ranges(const std::string& value) {
 void setup_cuda_load(const mfq::cuda::CudaLoadOptions& options, CudaExecutionContext& execution) {
     execution.reset();
     execution.dflash2_draft_path = options.dflash2_draft_path;
-    if (execution.dflash2_draft_path.empty())
-        if (const auto* path = std::getenv("TYLOINFER_DFLASH2_DRAFT"))
-            execution.dflash2_draft_path = path;
     if (options.n_gpu_layers_set)
         execution.n_gpu_layers = options.n_gpu_layers;
     if (options.cpu_threads_set && options.cpu_threads <= 0) {

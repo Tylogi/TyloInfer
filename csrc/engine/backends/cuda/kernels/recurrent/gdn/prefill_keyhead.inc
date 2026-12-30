@@ -98,8 +98,7 @@ __global__ __launch_bounds__(128) void gdn_prefill_keyhead_kernel(
 template<bool Transposed,bool Tiled,bool Prepared>
 bool launch_gdn_prefill_keyhead(int B,int Hq,int Hv,int T,const float* q,const float* k,const float* v,
         const float* g,const float* beta,const float* state,float* out,float* next,cudaStream_t stream) {
-    const auto* setting=std::getenv("TYLOINFER_GDN_PREFILL_KEYHEAD");
-    if((setting && setting[0]=='0') || T<128)return false;
+    if(T<128)return false;
     static thread_local int cached_device=-1,cached_major=0,cached_sms=0;
     int device;gdn_check(cudaGetDevice(&device));
     if(cached_device!=device) {
@@ -122,28 +121,12 @@ bool launch_gdn_prefill_keyhead(int B,int Hq,int Hv,int T,const float* q,const f
             int resident=0;gdn_check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident,warp_kernel,64,0));
             if(resident>0) {
                 warp_kernel<<<dim3(B*Hv,8),64,0,stream>>>(q,k,v,g,beta,state,out,next,Hq,Hv,T);
-                if(const auto* trace=std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
-                    static std::atomic<bool> reported{false};
-                    if(!reported.exchange(true)) {
-                        cudaFuncAttributes attributes{};gdn_check(cudaFuncGetAttributes(&attributes,warp_kernel));
-                        std::fprintf(stderr,"native_gdn_prefill_warp actual_match=1 heads=%d tokens=%d registers=%d local_bytes=%zu blocks=%lld sms=%d\n",
-                            Hv,T,attributes.numRegs,attributes.localSizeBytes,8ll*B*Hv,cached_sms);
-                    }
-                }
                 return true;
             }
         }
         int resident=0;gdn_check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident,kernel,128,0));
         if(resident<=0)return false;
         kernel<<<dim3(B*Hq*groups,4),dim3(32,4),0,stream>>>(q,k,v,g,beta,state,out,next,Hq,Hv,T);
-        if(const auto* trace=std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");trace && trace[0]=='1') {
-            static std::atomic<bool> reported{false};
-            if(!reported.exchange(true)) {
-                cudaFuncAttributes attributes{};gdn_check(cudaFuncGetAttributes(&attributes,kernel));
-                std::fprintf(stderr,"native_gdn_prefill_keyhead actual_match=1 values_per_block=%d heads=%d tokens=%d registers=%d local_bytes=%zu blocks=%lld sms=%d\n",
-                    Values,Hv,T,attributes.numRegs,attributes.localSizeBytes,4ll*B*Hq*groups,cached_sms);
-            }
-        }
         return true;
     };
     const int ratio=Hv/Hq;

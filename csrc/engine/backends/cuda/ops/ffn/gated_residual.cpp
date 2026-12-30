@@ -15,17 +15,12 @@
 #include "engine/backends/cuda/kernels/attention/selected.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/weights/memory.h"
-#include "engine/backends/cuda/kernels/ffn/residual/fused.h"
 #include "engine/backends/cuda/kernels/projection/dense.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/executor/graph/window.h"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <optional>
-#include <string>
 #include <utility>
 #include <stdexcept>
 
@@ -101,21 +96,6 @@ class ResidualCore {
     template <class Project> Result bounded_pre(const DenseTensor&, int64_t, bool, Project) const;
     Result fused(const DenseTensor&, const DenseTensor&, const DenseTensor&, bool) const;
     Result prepare(const DenseTensor&, const DenseTensor&, ::tyloi::ops::ResidualRole) const;
-    static void mark(::tyloi::ops::ResidualRole role, const char* phase) {
-        if (role == ::tyloi::ops::ResidualRole::none || !::tyloi::cuda::options::mhc_timings())
-            return;
-        auto* window = DecodeWindow::recording();
-        if (!window)
-            return;
-        const char* prefix = role == ::tyloi::ops::ResidualRole::attention ? "attention_mhc_"
-                             : role == ::tyloi::ops::ResidualRole::ffn     ? "ffn_mhc_"
-                                                                           : "final_mhc_";
-        const auto name = std::string(prefix) + phase;
-        if (role == ::tyloi::ops::ResidualRole::final)
-            window->mark(-1, name.c_str());
-        else
-            window->mark_current(name.c_str());
-    }
 };
 
 ResidualCore::Projection ResidualCore::projection(::tyloi::Tensor weight, Part part) {
@@ -143,8 +123,7 @@ ResidualCore::Projection ResidualCore::projection(::tyloi::Tensor weight, Part p
                                        dense.size(0) <= 4;
         if (prepare_injection)
             result.prepared_right = result.promoted.defined() ? result.promoted : result.right.to(::tyloi::kFloat32);
-        const auto vector_setting = ::tyloi::cuda::options::gr_dense_vector();
-        if (prepare_injection && (!vector_setting || *vector_setting) && !result.promoted.defined() &&
+        if (prepare_injection && !result.promoted.defined() &&
             result.right.size(0) % 4 == 0)
             result.prepared_right = prepare_gr_dense_vector_right(result.prepared_right);
         const bool direct = dense.scalar_type() == ::tyloi::kBFloat16 && dense.is_contiguous();
@@ -202,21 +181,18 @@ ResidualCore::DenseTensor ResidualCore::Projection::mix(const DenseTensor& input
     }
     if (weight.representation<tyloi::ChannelFp8Tensor>())
         return mfq_qwen4_exp::gated_residual_mix(forward(input), normalized, streams);
-    const auto option = ::tyloi::cuda::options::gr_dense_bf16_direct();
-    if (!option || *option)
-        if (auto output = try_gr_bf16_up_mix_cuda(input, normalized, payload_as<DenseTensor>(weight), streams);
-            output.defined())
-            return output;
+    if (auto output = try_gr_bf16_up_mix_cuda(input, normalized, payload_as<DenseTensor>(weight), streams);
+        output.defined())
+        return output;
     return mfq_qwen4_exp::gated_residual_mix(forward(input), normalized, streams);
 }
 
 ResidualCore::DenseTensor ResidualCore::Projection::activate(const DenseTensor& input, int64_t streams,
                                                              bool injection) const {
-    const auto option = ::tyloi::cuda::options::gr_dense_bf16_direct();
     if (const auto* packed = weight.representation<tyloi::encoding::TqTensor>()) {
         if (auto output = tq::residual_epilogue(*packed, input, {}, streams, injection); output.defined())
             return output;
-    } else if ((!option || *option) && weight.representation<DenseTensor>()) {
+    } else if (weight.representation<DenseTensor>()) {
         if (injection) {
             if (auto output = try_gr_bf16_injection_cuda(input, payload_as<DenseTensor>(weight), streams);
                 output.defined())
@@ -233,11 +209,10 @@ ResidualCore::DenseTensor ResidualCore::Projection::activate(const DenseTensor& 
 int64_t ResidualCore::prefill_work_chunk(const DenseTensor& input) const {
     if (input.dim() != 3 || input.size(0) != 1)
         return 0;
-    const auto option = ::tyloi::cuda::options::gr_prefill_work_chunk();
-    const int64_t chunk = option ? *option : 8192;
+    constexpr int64_t chunk = 8192;
     // Chat framing just beyond 8k needs no large temporary-memory cut.
     // Avoid extra concatenation there; longer inputs use 8k work tiles.
-    if (!option && input.size(1) <= 9216)
+    if (input.size(1) <= 9216)
         return 0;
     return chunk >= 256 && input.size(1) > chunk ? chunk : 0;
 }
@@ -301,13 +276,6 @@ bool ResidualCore::can_chain(const DenseTensor& input) const {
     };
     const bool chain =
         matches(down.weight, 256, 8192) && matches(up.weight, 8192, 256) && matches(injection.weight, 4, 8192);
-    if (chain && !callback_window && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-        static thread_local std::int64_t reported = 0;
-        if (reported != rows) {
-            reported = rows;
-            std::fprintf(stderr, "native_residual_prefill chain=1 rows=%lld\n", static_cast<long long>(rows));
-        }
-    }
     return chain;
 }
 ResidualCore::Result ResidualCore::fused(const DenseTensor& input, const DenseTensor& residual, const DenseTensor& gate,
@@ -395,7 +363,6 @@ ResidualCore::Result ResidualCore::pre_after(const DenseTensor& input, const Den
     }
     if (!(input.size(-1) == hidden))
         throw std::runtime_error("gated-residual chained hidden width disagrees");
-    mark(role, "begin");
     if (reuse_projection_input && hidden == 2048 && streams == 4) {
         DenseTensor normalized, updated;
         if (auto packet = gguf::GgufPrefillInputScope::prepare_hc(residual, payload_as<DenseTensor>(norm), eps,
@@ -409,12 +376,11 @@ ResidualCore::Result ResidualCore::pre_after(const DenseTensor& input, const Den
 
 ResidualCore::Result ResidualCore::prepare(const DenseTensor& input, const DenseTensor& prepared_norm,
                                            ::tyloi::ops::ResidualRole role) const {
+    (void)role;
     if (!(input.dim() >= 1 && hidden > 0 && streams > 0 && input.size(-1) / streams == hidden &&
           input.size(-1) % streams == 0 && initialized_ && down && up))
         throw std::runtime_error("gated-residual projection input dimensions disagree");
     const auto& options = Executor::current().residual_options();
-    if (!prepared_norm.defined())
-        mark(role, "begin");
     DenseTensor normalized = prepared_norm, updated;
     std::unique_ptr<gguf::GgufPrefillInputScope> packet;
     if (!normalized.defined() && reuse_projection_input && hidden == 2048 && streams == 4)
@@ -429,16 +395,14 @@ ResidualCore::Result ResidualCore::prepare(const DenseTensor& input, const Dense
     // scope lifetime; lookup retains its tensor-core/MMQ admission checks.
     if (reuse_projection_input && rows > 32)
         prepared_projection.emplace(normalized);
-    mark(role, "norm");
     const auto project = [&]() -> Result {
         const bool fused = options.fused_projections;
         const bool epilogue = fused && options.fused_activation;
         const bool down_activated = epilogue && down.can_activate;
         DenseTensor low, gate;
         if (down_activated && injection.can_activate) {
-            const auto direct = cuda::options::gr_dense_bf16_direct();
             const auto* injection_weight = injection.weight.representation<DenseTensor>();
-            if ((!direct || *direct) && injection_weight) {
+            if (injection_weight) {
                 std::vector<DenseTensor> projections;
                 if (const auto* dense = down.weight.representation<DenseTensor>())
                     projections = try_gr_bf16_down_injection_cuda(normalized, *dense, *injection_weight, streams);
@@ -452,9 +416,6 @@ ResidualCore::Result ResidualCore::prepare(const DenseTensor& input, const Dense
         }
         if (!low.defined())
             low = down_activated ? down.activate(normalized, streams, false) : down.forward(normalized);
-        mark(role, "down");
-        if (gate.defined())
-            mark(role, "inject");
         if (!(low.dim() == input.dim() && low.size(-1) > 0))
             throw std::runtime_error("gated-residual bottleneck rank disagrees");
         if (!down_activated) {
@@ -465,7 +426,6 @@ ResidualCore::Result ResidualCore::prepare(const DenseTensor& input, const Dense
                 low = low * ::tyloi::cuda::sigmoid(low);
             }
         }
-        mark(role, "bottleneck");
         auto mixed = [&] {
             if (fused && up.can_mix)
                 return up.mix(low, normalized, streams);
@@ -474,14 +434,11 @@ ResidualCore::Result ResidualCore::prepare(const DenseTensor& input, const Dense
                 throw std::runtime_error("gated-residual mixing shape disagrees");
             return mfq_qwen4_exp::gated_residual_mix(mixing, normalized, streams);
         }();
-        mark(role, "up_mix");
         if (injection) {
             if (!gate.defined() && epilogue && injection.can_activate) {
                 gate = injection.activate(normalized, streams, true);
-                mark(role, "inject");
             } else if (!gate.defined()) {
                 auto projected = injection.forward(normalized);
-                mark(role, "inject");
                 gate = fused ? mfq_qwen4_exp::gated_residual_injection(projected, streams)
                              : 2.0 * ::tyloi::cuda::sigmoid(projected / streams);
             }
@@ -490,7 +447,6 @@ ResidualCore::Result ResidualCore::prepare(const DenseTensor& input, const Dense
             if (!(gate.sizes().vec() == expected))
                 throw std::runtime_error("gated-residual injection shape disagrees");
         }
-        mark(role, "end");
         return {mixed, input, gate};
     };
     try {

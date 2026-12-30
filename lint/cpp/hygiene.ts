@@ -47,11 +47,41 @@ function* declarations(source: string) {
   }
 }
 
+function environmentLines(source: string): Set<number> {
+  const lines = new Set<number>();
+  const continuations: number[] = [];
+  let removed = 0;
+  const logical = source.replace(/\\\r?\n/g, (match: string, offset: number) => {
+    continuations.push(offset - removed);
+    removed += match.length;
+    return '';
+  });
+  const mark = (offset: number) => {
+    const line = logical.slice(0, offset).split('\n').length;
+    lines.add(line + continuations.filter((at) => at <= offset).length);
+  };
+  const code = maskCpp(logical, (literal, offset) => {
+    if (literal.includes('TYLOINFER_')) mark(offset);
+  });
+  for (const match of code.matchAll(rules.environmentAccess)) mark(match.index);
+  return lines;
+}
+
 export function hygiene(files: ReadonlyMap<string, string>): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   const names = new Map<string, string>();
   const skips = new Set<string>();
   for (const [file, source] of files) {
+    if (rules.environmentSource.test(file) && !cmakePattern.test(file) && !testPattern.test(file)) {
+      for (const line of environmentLines(source))
+        diagnostics.push({
+          rule: 'C4',
+          file,
+          line,
+          summary: rules.environmentDiagnostic,
+          permanent: true,
+        });
+    }
     if (file.startsWith('backends/hip/') || cmakePattern.test(file) || !testPattern.test(file))
       continue;
     const code = maskCpp(source);

@@ -4,7 +4,6 @@
 #include "mlx_gguf_prefill.h"
 #include "mlx_gguf_staged.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "native/mlx_native_gguf.h"
 #include "gguf_sources.h"
 #include "engine/backends/metal/native/kernel_prepare.h"
@@ -333,7 +332,7 @@ void check_wide_mixed_prefill() {
     const array gold(decoded.begin(), Shape{E, N, K});
     auto ids = reshape(remainder(arange(M * R, int32), array(E, int32)), {M, R});
     const auto plan = gguf_route_plan(ids, E, true);
-    if (!mlx_metal_nax_disabled() && metal_supports_nax() && plan.tile_rows != 64)
+    if (metal_supports_nax() && plan.tile_rows != 64)
         throw std::runtime_error("wide mixed prefill dispatch was not selected");
     for (auto dt : {float16, bfloat16, float32})
         for (bool shared : {true, false}) {
@@ -933,7 +932,7 @@ void check_heterogeneous_experts() {
             compare(gate.routed_weighted_matmul(separate, ids, probabilities),
                     moe_weighted_reduce(astype(expected_gate, dt), probabilities), dt == bfloat16 ? .015f : .003f,
                     "heterogeneous GGUF fused Down/reduce M=" + std::to_string(m));
-            if (m == 65 && mlx_metal_nax_disabled()) {
+            if (m == 65 && !metal_supports_nax()) {
                 const auto backing = concatenate({input, input}, -1);
                 const auto strided = slice(backing, {0, 0}, {m, K});
                 const auto unsigned_ids = astype(ids, uint32);

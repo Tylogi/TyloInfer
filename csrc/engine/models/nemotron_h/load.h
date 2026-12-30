@@ -29,6 +29,6 @@ void load_layer(Layer&, const ::tyloi::weights::Loader&, const Config&, int inde
                 std::string_view tensor_root = "model");
 /** Construct a layer through the existing component loader. */
 Layer load_layer(const ::tyloi::weights::Loader&, const Config&, int index, const std::string& type,
-                 tyloi::models::DenseFfnRole, std::string_view tensor_root = "model");
+                 tyloi::models::DenseFfnRole, tyloi::state::KvQuantization, std::string_view tensor_root = "model");
 
 } // namespace tyloi::cuda::nemotron_h

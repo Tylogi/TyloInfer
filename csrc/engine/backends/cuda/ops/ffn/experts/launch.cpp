@@ -1,10 +1,8 @@
 #include "backend.h"
-#include "env.h"
 #include "engine/backends/cuda/kernels/moe/raw.h"
 #include <stdexcept>
 #include <sstream>
 #include <algorithm>
-#include <cstdlib>
 #include <climits>
 #include <cstdint>
 #include <vector>
@@ -55,32 +53,25 @@ std::vector<::tyloi::DenseTensor> moe_topk_cuda(::tyloi::DenseTensor logits, int
     auto ids = ::tyloi::cuda::empty({rows, top_k}, logits.options().dtype(::tyloi::kInt32));
     auto weights = ::tyloi::cuda::empty({rows, top_k}, logits.options().dtype(::tyloi::kFloat32));
     const cudaStream_t stream = mfq_current_cuda_stream();
-    static const bool disable_topk_sort = [] {
-        const char* value = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_MOE_TOPK_SORT");
-        return value && std::atoi(value) != 0;
-    }();
     using Kernel = tyloi::cuda::moe_raw::RouterKernel;
     Kernel kernel = Kernel::generic;
-    if (!disable_topk_sort && rows == 1 && experts == 128 && top_k == 8 && logits.scalar_type() == ::tyloi::kFloat32 &&
+    if (rows == 1 && experts == 128 && top_k == 8 && logits.scalar_type() == ::tyloi::kFloat32 &&
         !bias_ptr && !use_sigmoid && !normalize && delayed_softmax && scale == 1.0)
         kernel = Kernel::fixed_128;
-    else if (!disable_topk_sort && rows == 1 && experts == 256 && top_k == 8 &&
+    else if (rows == 1 && experts == 256 && top_k == 8 &&
              logits.scalar_type() == ::tyloi::kFloat32 && !bias_ptr && !use_sigmoid && !use_sqrt_softplus &&
              !normalize && delayed_softmax && scale == 1.0)
         kernel = Kernel::fixed_256;
-    else if (!disable_topk_sort && rows == 1 && experts == 256 && top_k == 6 &&
+    else if (rows == 1 && experts == 256 && top_k == 6 &&
              logits.scalar_type() == ::tyloi::kFloat32 && logits.scalar_type() == ::tyloi::kFloat32 && !use_sigmoid &&
              use_sqrt_softplus && normalize && !delayed_softmax)
         kernel = Kernel::fixed_sqrt_256;
     else {
-        const char* flag = tyloi::cuda::env_lookup("TYLOINFER_MOE_TOPK_512");
-        const char* batch = tyloi::cuda::env_lookup("TYLOINFER_MOE_TOPK_512_BATCH");
-        if ((rows == 1 || (rows <= 6 && (!batch || batch[0] != '0'))) && experts == 512 && top_k == 10 && !bias_ptr &&
-            !use_sigmoid && !use_sqrt_softplus && normalize && !delayed_softmax && (!flag || std::atoi(flag) != 0))
+        if ((rows == 1 || rows <= 6) && experts == 512 && top_k == 10 && !bias_ptr && !use_sigmoid &&
+            !use_sqrt_softplus && normalize && !delayed_softmax)
             kernel = Kernel::fixed_512;
         else {
-            const char* cache = tyloi::cuda::env_lookup("TYLOINFER_MOE_TOPK_CACHE");
-            if (experts <= 512 && (!cache || std::atoi(cache) != 0))
+            if (experts <= 512)
                 kernel = Kernel::cached;
         }
     }

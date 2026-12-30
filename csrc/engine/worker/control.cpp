@@ -183,7 +183,7 @@ void telemetry(const Runtime& runtime, WorkerTelemetrySnapshot& output, bool inc
         identity->set_backend(backend);
         if (!identity->has_index())
             identity->set_index(0);
-        const auto prefix = "gpu_" + std::to_string(identity->index()) + "_";
+        const auto prefix = "gpu_" + std::to_string(backend == BACKEND_KIND_CUDA ? i : identity->index()) + "_";
         auto gpu = bytes(prefix + "resident_bytes");
         if (!gpu && devices.size() <= 1)
             gpu = resident(snapshot);

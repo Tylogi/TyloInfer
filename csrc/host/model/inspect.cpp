@@ -157,7 +157,7 @@ Inspection inspect_header(const ModelSource& source, const InspectRequest& reque
         result.capabilities.decision = true;
         result.decision_vocabulary_readout = decision->vocabulary_readout;
 #if TYLOINFER_CUDA_LAYOUT
-        result.vision_resident = cuda::options::vision_resident();
+        result.vision_resident = false;
 #endif
     }
     if (models::lfm3::d1::matches_model_config(result.config_json)) {

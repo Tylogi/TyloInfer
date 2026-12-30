@@ -2,7 +2,6 @@
 // Niko1221 and contributors, MIT: LICENSES/Strata-MIT.txt.
 // Same 8-row/512-column tiles and warp GEMM; bounded padding supports tails.
 #include "attention.h"
-#include "../../kernel_dispatch_trace.h"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <climits>
@@ -253,26 +252,13 @@ void q8_gemm(const Q8TiledMatrix* matrices, int count, const void* codes, const 
         segs.s[i] = {q, reinterpret_cast<const half*>(q + std::int64_t(m.padded_rows) * pk), m.output, m.rows, rows};
         rows += m.padded_rows;
     }
-    static std::once_flag traced;
-    const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-    if (trace && trace[0] != '0')
-        std::call_once(traced, [&] {
-            std::fprintf(
-                stderr,
-                "runtime_dflash2_q8_tiled actual_match=1 tokens=%d matrices=%d columns=%d padded_columns=%d rows=%d\n",
-                tokens, count, columns, pk, rows);
-        });
     if (tokens > 8) {
         const int groups = rows / 16;
         const auto blocks = std::min<std::int64_t>(std::int64_t(groups) * ((tokens + 7) / 8), 65535);
         gemm_many_kernel<<<unsigned(blocks), 128, 0, stream>>>(segs, static_cast<const int8_t*>(codes), scales, pk,
                                                                tokens, groups);
         check();
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream, "dflash2_q8_projection_many",
-                                                reinterpret_cast<const void*>(gemm_many_kernel),
-                                                "M=" + std::to_string(tokens) + " matrices=" + std::to_string(count) +
-                                                    " K=" + std::to_string(columns) + " token_tile=8");
+
         return;
     }
     // Reuse decoded weights across live activation columns. The tile's
@@ -283,12 +269,7 @@ void q8_gemm(const Q8TiledMatrix* matrices, int count, const void* codes, const 
         const auto kernel = gemm8_kernel<4, true, Capacity, 2, Rows>;
         kernel<<<rows / (4 * Rows), 128, 0, stream>>>(segs, static_cast<const int8_t*>(codes), scales, pk, tokens);
         check();
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream, "dflash2_q8_projection", reinterpret_cast<const void*>(kernel),
-                                                "M=" + std::to_string(tokens) + " columns=" + std::to_string(Capacity) +
-                                                    " N=" + std::to_string(rows) + " K=" + std::to_string(columns) +
-                                                    " tile_rows=" + std::to_string(Rows) +
-                                                    " weight_cache=" + (Rows < 8 ? "cg" : "default"));
+
     };
     if (tokens == 1)
         launch.template operator()<1>();
@@ -313,9 +294,6 @@ void swiglu_float_q8(const float* gate, const float* up, float* output, void* co
     activate_float_q8<<<dim3(padded / 256, 8), 256, 0, stream>>>(gate, up, output, static_cast<signed char*>(codes),
                                                                  scales, rows, width, padded);
     check();
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(stream, "dflash2_swiglu_q8",
-                                            reinterpret_cast<const void*>(activate_float_q8),
-                                            "M=" + std::to_string(rows) + " width=" + std::to_string(width));
+
 }
 } // namespace tyloi::cuda::dflash2

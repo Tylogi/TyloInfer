@@ -43,6 +43,18 @@ Status busy(ServerContext& ctx, const std::string& id) {
     return reject(ctx, StatusCode::ABORTED, ERROR_CODE_INSTANCE_BUSY, "Instance is changing state", id);
 }
 
+std::string visible_devices(const LoadSpec& spec) {
+    std::string indices;
+    for (const auto& device : spec.placement().devices()) {
+        if (!device.has_index() || device.index() < 0 || !device.uuid().empty())
+            throw std::invalid_argument("Worker placement requires non-negative device indices");
+        if (!indices.empty())
+            indices += ',';
+        indices += std::to_string(device.index());
+    }
+    return indices;
+}
+
 void reserve(const Control& control, const LoadSpec& spec, PlanResult& result) {
     PlanModelRequest request;
     *request.mutable_load_spec() = spec;
@@ -280,6 +292,7 @@ Status Instances::load(ServerContext& ctx, LoadSpec spec, bool reload, grpc::Ser
         return status;
     };
     try {
+        const auto devices = visible_devices(spec);
         PlanResult plan;
         {
             std::lock_guard lock(mutex_);
@@ -290,6 +303,9 @@ Status Instances::load(ServerContext& ctx, LoadSpec spec, bool reload, grpc::Ser
                     return missing(ctx, id);
                 if (worker->info.state() != "ACTIVE")
                     return busy(ctx, id);
+                if (devices != visible_devices(worker->info.effective_load_spec().effective()))
+                    return reject(ctx, StatusCode::FAILED_PRECONDITION, ERROR_CODE_INVALID_SPEC,
+                                  "Changing visible devices requires a new worker", id);
             } else if (workers_.contains(id)) {
                 return reject(ctx, StatusCode::ALREADY_EXISTS, ERROR_CODE_INSTANCE_BUSY, "Instance already exists", id);
             }
@@ -326,9 +342,9 @@ Status Instances::load(ServerContext& ctx, LoadSpec spec, bool reload, grpc::Ser
                 collect();
                 monitors_.reserve(monitors_.size() + 1);
                 monitors_.push_back(
-                    std::async(std::launch::async, [this, entry = worker, signal = std::move(launched)]() mutable {
+                    std::async(std::launch::async, [this, entry = worker, devices, signal = std::move(launched)]() mutable {
                         try {
-                            entry->process = control_.spawn();
+                            entry->process = control_.spawn(devices);
                             entry->channels = make_channels(entry->process->address());
                             entry->stub = WorkerControlService::NewStub(entry->channels.control);
                             entry->authenticate(entry->lease);

@@ -31,7 +31,6 @@
 #include <immintrin.h>
 
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -197,17 +196,11 @@ inline float hsum8(__m256 v) {
 
 // E-2 (iq_avx512.cpp) on the AVX-2 path: the pool streams the expert rows from DRAM at ~25 GB/s (4 KB pages
 // when large pages are refused), so ask for the bytes a few blocks before the decode needs them - 2048 B is
-// two gate/up rows ahead, a row is ~1 KB.  Same switch as the AVX-512 kernels: TYLOINFER_GGUF_CPU_PREFETCH is the
-// distance in bytes, 0 = off, default 2048.  Measured on a Zen 3 5700X3D (no AVX-512) on IQ3_S decode: -4% on
-// the gate/up phase, +1.0 GB/s over the rows, -1.3% ms/round end to end.  The non-temporal hint measured
+// two gate/up rows ahead, a row is ~1 KB. Distance in bytes, 0 = off, default 2048. Measured on a Zen 3 5700X3D
+// (no AVX-512) on IQ3_S decode: -4% on
+// the gate/up phase, +1.0 GB/s over the rows, -1.3% ms/round end to end. The non-temporal hint measured
 // worse than T0 at the same distance, so this keeps T0.
-int prefetch_distance() {
-    static const int d = [] {
-        const char* v = std::getenv("TYLOINFER_GGUF_CPU_PREFETCH");
-        return v ? std::atoi(v) : 2048;
-    }();
-    return d;
-}
+int prefetch_distance() { return 2048; }
 
 inline void rows_ahead(const uint8_t* blk, int pf) {
     if (pf <= 0)

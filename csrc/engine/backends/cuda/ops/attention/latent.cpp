@@ -4,7 +4,7 @@
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/kernels/hy4_flash/attention.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/executor/options.h"
+#include "engine/memory/policy.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
@@ -115,7 +115,7 @@ Tensor pool_select(const Tensor& records_tensor, const Tensor& query_tensor, con
     const auto stream = mfq_current_cuda_stream();
     const auto choices = std::min(capacity, config.budget / group - int(config.keep_tail));
     auto score_records = records;
-    auto score_workspace = gpu::options::workspace_reserve_bytes() / 2;
+    auto score_workspace = ::tyloi::memory::managed_kv_bytes / 2;
     if (records.is_cpu()) {
         auto context = gpu::default_context(query.device().index);
         const auto active = std::min(capacity, (start + tokens) / group);

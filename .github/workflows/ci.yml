@@ -33,12 +33,19 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24.22.3'
+      - run: npm install --global pnpm@11.28.5
+      - run: pnpm install --frozen-lockfile
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y clang ninja-build cmake
+        run: sudo apt-get update && sudo apt-get install -y clang ninja-build cmake nasm perl pkg-config
+      - name: Setup vcpkg from the locked manifest baseline
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgConfigurationJsonGlob: '**/vcpkg-configuration.json'
       - name: Configure CPU tests
         run: >-
           cmake -S csrc -B build/ci-cpu -G Ninja
           -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          -DTYLOINFER_BUILD_TRANSPORT=ON -DTYLOINFER_BUILD_RPC=ON
           -DTYLOINFER_BUILD_CUDA_ENGINE=OFF
           -DTYLOINFER_BUILD_HIP_RUNTIME=OFF
           -DTYLOINFER_BUILD_METAL_RUNTIME=OFF

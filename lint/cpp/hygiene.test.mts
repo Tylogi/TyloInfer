@@ -17,6 +17,38 @@ await test('test checks survive NDEBUG, ignoring comments, strings, production a
   );
 });
 
+await test('environment access and TYLOINFER literals are banned outside tests', () => {
+  const files = new Map([
+    [
+      'engine/worker/runtime.cpp',
+      'std::getenv("TYLOINFER_WORKER");\nconst auto name = "TYLOINFER_LITERAL";',
+    ],
+    ['engine/backends/cuda/native.cuh', '_dupenv_s(&value, nullptr, "CUDA_SETTING");'],
+    ['backends/hip/kernel.hip', '_wgetenv(L"TYLOINFER_HIP");'],
+    ['optimizations/q.cu', '// getenv("TYLOINFER_COMMENT")\nconst auto raw = R"(TYLOINFER_OPT)";'],
+    ['engine/backends/cuda/kernels/preamble.inc', 'const auto value = "TYLOINFER_INC";'],
+    ['engine/state/config.h', 'const auto value = "TYLOINFER_HEADER";'],
+    ['engine/worker/macros.h', '#if TYLOINFER_HAS_CUDA\nint value;'],
+    ['engine/tests/runtime.cpp', 'std::getenv("TYLOINFER_TEST");'],
+    ['backends/metal/profile_test.cpp', 'const auto value = "TYLOINFER_TEST";'],
+    ['other/runtime.cpp', 'std::getenv("TYLOINFER_OTHER");'],
+  ]);
+  assert.deepEqual(
+    hygiene(files)
+      .filter((issue) => issue.summary === 'environment access is forbidden')
+      .map(({ file, line }) => [file, line]),
+    [
+      ['engine/worker/runtime.cpp', 1],
+      ['engine/worker/runtime.cpp', 2],
+      ['engine/backends/cuda/native.cuh', 1],
+      ['backends/hip/kernel.hip', 1],
+      ['optimizations/q.cu', 2],
+      ['engine/backends/cuda/kernels/preamble.inc', 1],
+      ['engine/state/config.h', 1],
+    ],
+  );
+});
+
 await test('each CTest alias of a skipping executable needs its own skip code', () => {
   for (const result of ['77', 'test_check::skip_test("missing")']) {
     const files = new Map([

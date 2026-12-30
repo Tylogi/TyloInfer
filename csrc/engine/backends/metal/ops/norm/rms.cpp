@@ -6,8 +6,6 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <cstdlib>
-#include <cstring>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -104,12 +102,8 @@ Tensor rms_norm(const Tensor& input, const Tensor& weight, double eps, double of
         source.dtype() != mlx::core::float32)
         source = mlx::core::astype(source, mlx::core::float16, stream);
     const auto result_dtype = metal::dtype(output_type);
-    static const bool fused_enabled = [] {
-        const auto* setting = std::getenv("TYLOINFER_METAL_FUSED_RMS_CAST");
-        return setting == nullptr || std::strcmp(setting, "0") != 0;
-    }();
     const auto rows = source.size() / std::size_t(width);
-    if (fused_enabled && source.dtype() == mlx::core::float16 && result_dtype != mlx::core::float32 && width >= 1024 &&
+    if (source.dtype() == mlx::core::float16 && result_dtype != mlx::core::float32 && width >= 1024 &&
         width <= 8192 && width % 128 == 0 && rows >= 1 && rows <= 8) {
         const int threads = std::min(width / 4, 1024);
         auto contiguous =

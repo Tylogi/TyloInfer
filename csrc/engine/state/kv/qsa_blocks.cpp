@@ -184,7 +184,7 @@ struct QsaKvStore::Impl {
                     std::memcpy(bytes.data() + at, block->pending->data(), block->bytes);
                     at += block->bytes;
                 }
-                std::size_t begin = 0, buffer_offset = 0, operations = 0;
+                std::size_t begin = 0, buffer_offset = 0;
                 while (begin < batch.size()) {
                     auto end = begin + 1;
                     auto size = batch[begin]->bytes;
@@ -199,16 +199,10 @@ struct QsaKvStore::Impl {
                         if (written <= 0)
                             throw std::runtime_error("QSA KV SSD write failed");
                         done += static_cast<std::size_t>(written);
-                        ++operations;
                     }
                     buffer_offset += size;
                     begin = end;
                 }
-                if (std::getenv("TYLOINFER_TRACE_QSA_IO"))
-                    std::fprintf(stderr,
-                                 "native_qsa_ssd_write_batch actual_match=1 blocks=%zu bytes=%zu operations=%zu "
-                                 "buffer_limit=%zu\n",
-                                 batch.size(), batch_bytes, operations, config.buffer_bytes / 2);
             } catch (...) {
                 failure = std::current_exception();
             }
@@ -384,7 +378,6 @@ void QsaKvStore::read_into_batch(const std::vector<ReadRequest>& requests) {
               [](const auto* a, const auto* b) { return a->block->offset < b->block->offset; });
     constexpr std::size_t window = tyloinfer::ScopedFileReadWindow::capacity;
     const bool sequential = tyloinfer::ScopedFileReadWindow::read_ahead_enabled();
-    std::size_t requested = 0, physical = 0, operations = 0;
     std::vector<std::uint8_t> buffer;
     for (std::size_t begin = 0; begin < disk.size();) {
         auto end = begin + 1;
@@ -428,21 +421,8 @@ void QsaKvStore::read_into_batch(const std::vector<ReadRequest>& requests) {
             for (auto i = begin; i < end; ++i)
                 std::memcpy(disk[i]->destination, buffer.data() + disk[i]->block->offset - start, disk[i]->bytes);
         }
-        requested += useful;
-        physical += bytes;
-        ++operations;
         begin = end;
     }
-    if (sequential && !disk.empty())
-        if (const auto* trace = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<bool> reported{false};
-            if (!reported.exchange(true))
-                std::fprintf(
-                    stderr,
-                    "native_qsa_session_window actual_match=1 blocks=%zu reads=%zu requested_bytes=%zu "
-                    "physical_bytes=%zu scatter_window_bytes=%zu contiguous_direct=1 max_read_amplification=2\n",
-                    disk.size(), operations, requested, physical, window);
-        }
 }
 
 QsaKvStoreStats QsaKvStore::stats() const {

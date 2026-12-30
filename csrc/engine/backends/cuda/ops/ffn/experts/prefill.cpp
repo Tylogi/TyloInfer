@@ -175,14 +175,6 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
     if (!run_routed_prefill(std::span{storage}.first(roles), rows, order, input.options(), {}, scratch, prepare,
                             run_gate_up, run_down, stats))
         return {};
-    if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-        static std::atomic<bool> reported{false};
-        if (!reported.exchange(true))
-            std::fprintf(stderr,
-                         "native_routed_moe_prefill decoded_gemm=1 overlap_down=1 upload_waves=%zu arenas=%zu "
-                         "wave_experts=%zu\n",
-                         stats.waves, stats.buffers, stats.capacity);
-    }
     return result.reshape({rows.tokens, rows.routes, down.size(1)});
 }
 

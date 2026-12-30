@@ -40,7 +40,6 @@ class GraphRowStage final : public RowStage, public std::enable_shared_from_this
         window_.enroll({this,
                         [owner] { owner->signal_->reset(); },
                         [owner] {
-                            owner->signal_->begin_upload_timing();
                             auto scope = owner->window_.transfer_scope();
                             owner->stage_->upload_graph(owner->ids_, owner->shape_);
                             owner->signal_->publish(owner->stage_->mapped_rows());

@@ -5,7 +5,6 @@
 #include "../dot/dot.cuh"
 #include "../quantize.cuh"
 #include "rows.cuh"
-#include "../../../kernel_dispatch_trace.h"
 #include <algorithm>
 #include <climits>
 #include <stdexcept>
@@ -139,10 +138,7 @@ void launch_aligned_second(const AlignedPacket& p, int columns, const uint4* inp
         b.end = b.begin + unsigned((b.p.rows + BRows - 1) / BRows);
         const auto fn = project_aligned_pair<A, B, Half, SplitK>;
         fn<<<b.end, dim3(32, 4), 0, stream>>>(a, b, columns, input, scales);
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "gguf_dense_m1_aligned_pair", reinterpret_cast<const void*>(fn),
-                                   "M=1 formats=" + std::to_string(A) + "/" + std::to_string(B) +
-                                       " split_k=" + std::to_string(SplitK));
+
     };
     const auto select = [&]<int B, bool Half>() {
         if (columns / M1PreparedDot<A>::qk * M1PreparedDot<A>::parts >= 128 &&
@@ -238,10 +234,7 @@ void matvec_m1_aligned(ggml_type type, const void* w, uint64_t stride, int64_t r
         fn<<<unsigned((rows + Outputs - 1) / Outputs), dim3(32, BlockWarps), Shared, stream>>>(
             static_cast<const uint8_t*>(w), stride, int(rows), int(columns), static_cast<const uint4*>(input),
             reinterpret_cast<const unsigned*>(static_cast<const uint8_t*>(input) + columns), output, half_output);
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "gguf_dense_m1_aligned", reinterpret_cast<const void*>(fn),
-                                   "M=1 format=" + std::to_string(F) + " k_warps=" + std::to_string(W) +
-                                       " shared_codebook=" + std::to_string(Cached));
+
     };
     const auto format = [&]<int F>() {
         if constexpr (F == GGML_TYPE_IQ1_S || F == GGML_TYPE_IQ1_M) {
@@ -319,10 +312,7 @@ void matvec_group_m1_aligned(const DenseProjection* projections, size_t count, i
             }
         } else {
             project_aligned_group<<<blocks, dim3(32, 4), 0, stream>>>(packet, int(columns), codes, scales, half_output);
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(stream, "gguf_dense_m1_aligned_group",
-                                       reinterpret_cast<const void*>(project_aligned_group),
-                                       "M=1 matrices=" + std::to_string(packet.count));
+
         }
         checked_m1(cudaGetLastError());
         packet = {};

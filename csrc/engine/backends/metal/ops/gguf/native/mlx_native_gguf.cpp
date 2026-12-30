@@ -2,7 +2,6 @@
 #include "gguf_sources.h"
 #include "engine/backends/metal/native/kernel.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "ops/Linear.hpp"
 #include "ops/MoE.hpp"
 #include "ops/HyperConnection.hpp"
@@ -264,7 +263,7 @@ template <typename Build> std::shared_ptr<Graph> cached_graph(GraphKey key, bool
 GraphKey graph_key(std::uint64_t kind, std::uint64_t rows, std::span<const MlxNativeGgufWeight> weights) {
     auto& gpu = mlx::core::metal::device(Device::gpu);
     GraphKey key{kind, rows,
-                 std::uint64_t(!mlx_metal_nax_disabled() && gpu.mtl_device()->supportsFamily(MTL::GPUFamilyApple10)),
+                 std::uint64_t(gpu.mtl_device()->supportsFamily(MTL::GPUFamilyApple10)),
                  std::uint64_t(metal_apple_gpu_core_count())};
     for (const auto& weight : weights) {
         key.insert(key.end(), {std::uint64_t(weight.format), std::uint64_t(weight.width), std::uint64_t(weight.outputs),
@@ -459,8 +458,7 @@ array execute(std::shared_ptr<Graph> graph, std::vector<array> inputs, Shape sha
 splash::DeviceCapabilities capabilities() {
     splash::DeviceCapabilities device;
     auto& gpu = mlx::core::metal::device(Device::gpu);
-    device.appleGpuFamily =
-        !mlx_metal_nax_disabled() && gpu.mtl_device()->supportsFamily(MTL::GPUFamilyApple10) ? 10 : 9;
+    device.appleGpuFamily = gpu.mtl_device()->supportsFamily(MTL::GPUFamilyApple10) ? 10 : 9;
     device.gpuCoreCount = metal_apple_gpu_core_count();
     return device;
 }

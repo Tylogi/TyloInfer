@@ -1,5 +1,4 @@
 #include "hip/hip_runtime.h"
-#include "../runtime/execution_options.h"
 #include "rope.h"
 
 #include "hip_execution.h"
@@ -220,13 +219,12 @@ using Tensor = tb::Tensor;
 RotaryEmbedding::RotaryEmbedding(int64_t dimension, int64_t maximum, double base, std::vector<int64_t> sections,
                                  bool interleaved, std::optional<bool> fused)
     : dimension_(dimension), maximum_(maximum), base_(base), sections_(std::move(sections)), interleaved_(interleaved) {
-    const auto configured = runtime_options::rotary_fusion();
 #ifdef TYLOINFER_NATIVE_CUDA_RUNTIME
     constexpr bool default_fused = true;
 #else
     constexpr bool default_fused = false;
 #endif
-    fused_ = fused.value_or(configured.value_or(default_fused));
+    fused_ = fused.value_or(default_fused);
     TYLOINFER_RUNTIME_CHECK(dimension > 0 && dimension % 2 == 0 && maximum > 0 && std::isfinite(base) && base > 0,
                             "invalid rotary configuration");
     TYLOINFER_RUNTIME_CHECK((sections_.empty() && !interleaved_) ||
@@ -283,8 +281,7 @@ Tensor RotaryEmbedding::forward_pooled(const Tensor& raw, const Tensor& weight, 
 bool RotaryEmbedding::update_pooled_cache(const Tensor& raw, const Tensor& weight, const Tensor& positions,
                                           const Tensor& cache_positions, const Tensor& pooled, double eps,
                                           int64_t pool) const {
-    const char* serial_mean = std::getenv("TYLOINFER_DISABLE_NATIVE_PARALLEL_F32_MEAN");
-    if (!fused_ || (serial_mean && serial_mean[0] == '1') || pool != 4 || dimension_ > 128 || maximum_ > INT_MAX ||
+    if (!fused_ || pool != 4 || dimension_ > 128 || maximum_ > INT_MAX ||
         !raw.defined() || !raw.is_cuda() || !raw.is_contiguous() || raw.scalar_type() != tb::kFloat16 ||
         raw.dim() != 3 || raw.size(0) != 1 || raw.size(1) < 1 || raw.size(1) > INT_MAX || raw.size(2) != 128 ||
         !pooled.defined() || pooled.device() != raw.device() || !pooled.is_contiguous() ||

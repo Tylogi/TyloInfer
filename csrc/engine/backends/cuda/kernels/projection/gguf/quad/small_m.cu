@@ -5,7 +5,6 @@
 #include "../dot/dot.cuh"
 #include "../quantize.cuh"
 #include "../dense/rows.cuh"
-#include "../../../kernel_dispatch_trace.h"
 #include <climits>
 #include <stdexcept>
 
@@ -566,20 +565,7 @@ void matvec_quad_small_m(const QuadProjection& p, int64_t columns, const void* i
                     (F == GGML_TYPE_IQ1_S ? Iq1SSequentialGridCount : GridCount<F> + SignWords<F>)*4;
                 function<<<unsigned((p.projection.rows + Outputs - 1) / Outputs), dim3(32, 4), shared_bytes, stream>>>(
                     p, int(columns), input, half_output);
-                if (tyloi::cuda::dispatch_trace::enabled())
-                    tyloi::cuda::dispatch_trace::record(
-                        stream, "gguf_quad_small_m", reinterpret_cast<const void*>(function),
-                        "format=" + std::to_string(F) + " M=" + std::to_string(M) +
-                            " shared_weight_decode=1 canonical_restore=0 output_rows=" + std::to_string(Rows) +
-                            " position_major=" + std::to_string(position_major) + " vector_token_loads=" +
-                            std::to_string(PositionMajor && (M == 3 || M == 4) && QuadIqDot<F, 0, true>::Two &&
-                                           (reinterpret_cast<uintptr_t>(input) & 15) == 0) +
-                            " query_instruction_tile=" +
-                            std::to_string(M >= 5 && (M == 8 || position_major) && QuadIqDot<F, 0, true>::Two ? 2 : 1) +
-                            " split_q8_planes=" + std::to_string(M >= 5 && position_major) +
-                            " packed_affine_sums=" + std::to_string(F == GGML_TYPE_Q2_K && M >= 5 && position_major) +
-                            " preweighted_codes=" + std::to_string(F == GGML_TYPE_Q2_K && (M >= 6 || position_major)) +
-                            " byte_offset_bits=" + std::to_string(narrow_offsets ? 32 : 64));
+
             };
             if constexpr (M >= 5 && QuadIqDot<F, 0, true>::Two) {
                 if (position_major)
@@ -685,10 +671,7 @@ void launch_small_m_pair(const QuadProjection& a, const QuadProjection& b, int c
         constexpr unsigned shared = 4 * (a_shared > b_shared ? a_shared : b_shared);
         const auto fn = pair_m2_kernel<A, B>;
         fn<<<total, dim3(32, 4), shared, stream>>>(a, b, columns, input, half_output, split);
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "gguf_quad_group_small_m", reinterpret_cast<const void*>(fn),
-                                   "M=2 matrices=2 paired_formats=" + std::to_string(A) + "/" + std::to_string(B) +
-                                       " shared_weight_decode=1 canonical_restore=0");
+
     };
 #define SMALL_M_FORMATS(X) X(IQ1_S) X(IQ1_M) X(Q2_K) X(IQ2_XXS) X(IQ2_XS) X(IQ2_S) X(IQ3_XXS) X(IQ3_S)
     const auto second = [&]<int A>() {
@@ -778,10 +761,7 @@ void matvec_quad_group_small_m(const QuadProjection* projections, size_t count, 
         const auto launch = [&]<int M>() {
             const auto fn = group_small_m_kernel<M>;
             fn<<<total, dim3(32, 4), 8192, stream>>>(packet, int(columns), half_output);
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(stream, "gguf_quad_group_small_m", reinterpret_cast<const void*>(fn),
-                                       "M=" + std::to_string(M) + " matrices=" + std::to_string(packet.count) +
-                                           " shared_weight_decode=1 canonical_restore=0");
+
         };
         switch (tokens) {
         case 3:
@@ -848,11 +828,7 @@ void matvec_quad_pair_small_m(const QuadProjection* projections, size_t count, i
         const auto fn = typed_packet_pair<A, B, M, Narrow>;
         fn<<<total, dim3(32, 4), bytes, stream>>>(projections[0], projections[1], int(columns), native, interleaved,
                                                   half_output, split);
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "gguf_quad_pair_small_m", reinterpret_cast<const void*>(fn),
-                                   "M=" + std::to_string(M) + " paired_formats=" + std::to_string(A) + "/" +
-                                       std::to_string(B) + " iq3_offset_bits=" + std::to_string(Narrow ? 32 : 64) +
-                                       " shared_weight_decode=1 canonical_restore=0");
+
     };
 #define PAIR_FORMATS(X) X(IQ1_S) X(IQ1_M) X(Q2_K) X(IQ2_XXS) X(IQ2_XS) X(IQ2_S) X(IQ3_XXS) X(IQ3_S)
     const auto second = [&]<int A>() {

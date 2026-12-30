@@ -18,6 +18,8 @@ bool try_dense_bf16_projection_group_cuda(const ::tyloi::DenseTensor& input, std
                                                    ::tyloi::ScalarType weight_type, std::int64_t outputs);
 int nint_float_projection_resident_blocks(int device);
 
+// Pack the F32 [column, stream] buffer as [column/4, stream, item].
+::tyloi::DenseTensor prepare_gr_dense_vector_right(const ::tyloi::DenseTensor& right);
 ::tyloi::DenseTensor try_gr_bf16_prefill_projection_cuda(const ::tyloi::DenseTensor& input,
                                                          const ::tyloi::DenseTensor& weight);
 std::vector<::tyloi::DenseTensor> try_gr_bf16_down_injection_cuda(const ::tyloi::DenseTensor& input,

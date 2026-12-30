@@ -7,7 +7,6 @@
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/rope/rope.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph/batch.h"
@@ -20,7 +19,6 @@
 #include "engine/state/kv/layout.h"
 #include "engine/state/kv/qsa/session.h"
 #include "engine/models/session/state.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
@@ -35,7 +33,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -45,7 +42,6 @@
 #include <utility>
 #include <vector>
 
-#include <iostream>
 #include <optional>
 
 namespace tyloi::ops::detail {
@@ -63,7 +59,7 @@ class QsaCore {
             const auto& c = model.c_;
             auto& executor = tyloi::cuda::Executor::current();
             auto manager = executor.kv_memory();
-            const auto bits = manager ? manager->policy().qsa_ram_bits : qsa_tq_cache_bits();
+            const auto bits = manager ? manager->policy().qsa_ram_bits : std::nullopt;
             if (bits) {
                 if (!(c.pool == 4 && !c.quantization.enabled()))
                     throw std::runtime_error("adaptive QSA requires four-token blocks and its own KV codec");
@@ -73,15 +69,14 @@ class QsaCore {
                         make_contiguous_view(nullptr, std::array<std::int64_t, 2>{capacity, c.index_width + 2}, kInt16,
                                              c.device)
                             .nbytes();
-                    const bool host_indexer = *bits && qsa_cpu_indexer_requested();
-                    index_reservation = manager->register_compact_index(c.device, host_indexer ? 0 : bytes);
+                    index_reservation = manager->register_compact_index(c.device, bytes);
                 }
                 ResidentAllocationScope resident;
                 adaptive = std::make_shared<QsaTqCache>(
                     c.maximum, int(c.heads), int(c.kv_heads), int(c.width), int(c.index_heads), int(c.index_width),
                     int(c.budget), model.w_->query_norm.options().device(c.device), manager && manager->ssd_enabled(),
                     bits, manager ? manager->policy().qsa_directory : std::string{},
-                    manager ? manager->policy().qsa_fixed_precision : qsa_fixed_cache_precision(bits));
+                    manager ? manager->policy().qsa_fixed_precision : false);
                 if (manager && manager->policy().preallocate_context)
                     adaptive->preallocate_context();
                 if (index_reservation)
@@ -674,9 +669,6 @@ class QsaCore {
                 cuda::Executor::current().mmq().mode != KlMmqMode::Default ||
                 (hidden.scalar_type() != ::tyloi::kFloat16 && hidden.scalar_type() != ::tyloi::kFloat32))
                 q8_weight = nullptr;
-            const auto* fused_q8 = tyloi::cuda::env_lookup("TYLOINFER_QSA_OUTPUT_Q8");
-            if (fused_q8 && fused_q8[0] == '0')
-                q8_weight = nullptr;
             auto packed = q8_weight ? ::tyloi::cuda::empty({rows, int64_t(gguf::q8_row_bytes(c_.heads * c_.width))},
                                                            hidden.options().dtype(::tyloi::kUInt8))
                                     : DenseTensor{};
@@ -733,13 +725,11 @@ class QsaCore {
         };
         const auto index_rows = p.index_written ? DenseTensor{} : qsa_indexer::encode(p.raw);
         bool hot_prepared = false;
-        const auto* prepare_option = tyloi::cuda::env_lookup("TYLOINFER_KV_PREPARE_FUSED");
-        const bool begin_prepare = !prepare_option || prepare_option[0] != '0';
         if (exclusive) {
             const auto keys = (quantization_.enabled() ? encode_key(p.key) : p.key).permute({0, 2, 1, 3});
             const auto values = (quantization_.enabled() ? encode_value(p.value) : p.value).permute({0, 2, 1, 3});
             hot_prepared = request.memory->hot.append_decode(keys, values, cache_positions, index_rows,
-                                                             request.index.storage().dense(), begin_prepare);
+                                                             request.index.storage().dense(), true);
             if (!hot_prepared)
                 request.memory->hot.append(keys.to(cache_dtype()), values.to(cache_dtype()), cache_positions);
         } else if (!p.cache_written && !streamed) {
@@ -768,7 +758,7 @@ class QsaCore {
             stage->raw.copy_(::tyloi::cuda::cat({encode_key(p.key).reshape({t, c_.kv_heads * key_width()}),
                                                  encode_value(p.value).reshape({t, c_.kv_heads * value_width()})},
                                                 1));
-            window->host_barrier([this, &request, stage] { request.offloaded_kv->append(stage->raw); });
+            window->host_barrier([&request, stage] { request.offloaded_kv->append(stage->raw); });
         }
         if (dense_capacity) {
             if (history_only)
@@ -784,7 +774,7 @@ class QsaCore {
                 return finish(streamed_graph_attention(request, p, ids, hidden.scalar_type()));
             }
             const auto columns = std::min(request.graph_keys.size(2), c_.budget + c_.pool - 1);
-            const auto hot = prepare_hot(request, {}, cache_positions, columns, hot_prepared && begin_prepare);
+            const auto hot = prepare_hot(request, {}, cache_positions, columns, hot_prepared);
             if (quantization_.enabled()) {
                 auto attended = cuda_kv_attention(p.query, graph_keys, graph_values, quantization_, {}, cache_positions,
                                                   0, {}, 0, {}, {}, 0, hot);
@@ -813,10 +803,7 @@ class QsaCore {
         // The existing pooling kernels derive the block start from a token's offset.
         const auto index_positions =
             pool_positions.defined() ? pool_positions + cache_positions.remainder(c_.pool) : positions;
-        const auto* pool_fusion = tyloi::cuda::env_lookup("TYLOINFER_QSA_POOL_FUSED");
-        const auto* pool_write = tyloi::cuda::env_lookup("TYLOINFER_QSA_POOL_WRITE_FUSED");
         const bool pool_written =
-            (!pool_fusion || pool_fusion[0] != '0') && (!pool_write || pool_write[0] != '0') &&
             request.index.storage().size(1) >= c_.maximum &&
             rotary_->pool_normalized_into(request.index.storage().dense(), w_->index_key_norm.dense(), index_positions,
                                           cache_positions, graph_pooled, c_.pool, c_.maximum, c_.eps);
@@ -833,48 +820,15 @@ class QsaCore {
             return {};
         auto ranked = qsa_indexer::scores(p.iq, graph_pooled, cache_positions, c_.pool);
         mark("qsa_scores_end");
-        auto absolute = cache_positions.reshape({1, t, 1});
-        const auto count = std::min(c_.budget / c_.pool, pools), columns = c_.budget + c_.pool - 1;
+        const auto count = std::min(c_.budget / c_.pool, pools);
         DenseTensor selected;
-        const auto fused_selection = ::tyloi::cuda::options::qsa_select_fused();
-        if (!fused_selection || *fused_selection) {
-            selected = mfq_qwen4_exp::live_topk_selected_tokens(ranked, cache_positions, c_.pool, count, c_.budget);
-            mark("qsa_topk_end");
-        } else {
-            auto indices = mfq_qwen4_exp::live_topk_blocks(ranked, cache_positions, c_.pool, count);
-            mark("qsa_topk_end");
-            // Live top-k pads inactive slots with an out-of-range block ID.
-            // Check positions directly rather than gathering a visibility table
-            // with those sentinels when the unfused selector is requested.
-            auto valid = ((indices >= 0) & (indices * c_.pool + c_.pool - 1 <= absolute))
-                             .unsqueeze(-1)
-                             .expand({1, t, count, c_.pool});
-            auto expanded = indices.unsqueeze(-1) * c_.pool + ::tyloi::cuda::arange(c_.pool, indices.options());
-            expanded = ::tyloi::cuda::where(valid, expanded, ::tyloi::cuda::full_like(expanded, -1));
-            selected = ::tyloi::cuda::full({1, t, columns}, -1, cache_positions.options());
-            selected.narrow(-1, 0, count * c_.pool).copy_(expanded.reshape({1, t, count * c_.pool}));
-            if (c_.pool > 1) {
-                auto tail_count = (absolute + 1).remainder(c_.pool);
-                auto offsets =
-                    ::tyloi::cuda::arange(c_.pool - 1, cache_positions.options()).reshape({1, 1, c_.pool - 1});
-                auto tail = absolute + 1 - tail_count + offsets;
-                selected.narrow(-1, c_.budget, c_.pool - 1)
-                    .copy_(::tyloi::cuda::where(offsets < tail_count, tail, ::tyloi::cuda::full_like(tail, -1)));
-            }
-            // Dense-budget queries select their complete causal prefix. The same
-            // native selected-attention kernel serves both paths inside one graph.
-            auto dense = ::tyloi::cuda::arange(columns, cache_positions.options())
-                             .reshape({1, 1, columns})
-                             .expand({1, t, columns});
-            dense = ::tyloi::cuda::where(dense <= absolute, dense, ::tyloi::cuda::full_like(dense, -1));
-            selected =
-                ::tyloi::cuda::where(absolute + 1 <= c_.budget, dense, selected).to(::tyloi::kInt32).contiguous();
-        }
+        selected = mfq_qwen4_exp::live_topk_selected_tokens(ranked, cache_positions, c_.pool, count, c_.budget);
+        mark("qsa_topk_end");
         mark("qsa_select_end");
         if (streamed)
             return finish(streamed_graph_attention(request, p, selected, hidden.scalar_type()));
         DenseTensor gated;
-        const auto hot = prepare_hot(request, selected, cache_positions, 0, hot_prepared && begin_prepare);
+        const auto hot = prepare_hot(request, selected, cache_positions, 0, hot_prepared);
         mark("qsa_hot_end");
         if (quantization_.enabled()) {
             auto attended = cuda_kv_attention(p.query, graph_keys, graph_values, quantization_, selected,
@@ -882,14 +836,8 @@ class QsaCore {
             gated = (attended * ::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32))).to(hidden.scalar_type());
         } else if (fused_projection_ && rotary_->fused() &&
                    (hidden.scalar_type() == ::tyloi::kFloat16 || hidden.scalar_type() == ::tyloi::kFloat32)) {
-            const auto sparse_gate = ::tyloi::cuda::options::qsa_sparse_gate_fused();
-            if (!sparse_gate || *sparse_gate)
-                gated = mfq_qwen4_exp::sparse_gqa_attention_gate(p.query, graph_keys, graph_values, selected, p.gate,
-                                                                 hidden.scalar_type() == ::tyloi::kFloat16, hot);
-            else
-                gated = mfq_qwen4_exp::attention_gate(
-                    mfq_qwen4_exp::sparse_gqa_attention(p.query, graph_keys, graph_values, selected, hot), p.gate,
-                    hidden.scalar_type() == ::tyloi::kFloat16);
+            gated = mfq_qwen4_exp::sparse_gqa_attention_gate(p.query, graph_keys, graph_values, selected, p.gate,
+                                                             hidden.scalar_type() == ::tyloi::kFloat16, hot);
         } else {
             auto attended = mfq_qwen4_exp::sparse_gqa_attention(p.query, graph_keys, graph_values, selected, hot);
             gated = (attended.to(::tyloi::kFloat32) * ::tyloi::cuda::sigmoid(p.gate.to(::tyloi::kFloat32)))
@@ -903,9 +851,7 @@ class QsaCore {
     };
     bool append_graph_rows(const Projection& p, std::span<const GraphRow> rows, const BatchTokenLayout& layout) const {
         using Packet = tyloinfer::qsa::ResidentAppend;
-        const auto* option = env_lookup("TYLOINFER_KV_APPEND_FUSED");
-        if (rows.size() < 2 || rows.size() > Packet::capacity || quantization_.enabled() ||
-            (option && option[0] == '0'))
+        if (rows.size() < 2 || rows.size() > Packet::capacity || quantization_.enabled())
             return false;
         const auto valid = [](const DenseTensor& x) {
             return x.defined() && x.stride(-1) == 1 &&
@@ -962,14 +908,6 @@ class QsaCore {
         }
         TYLOINFER_CUDA_CHECK(
             cudaError_t(tyloinfer::qsa::append_resident(packet, int(rows.size()), tokens, mfq_current_cuda_stream())));
-        if (const auto* trace = env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static thread_local int previous = 0;
-            if (previous != int(rows.size())) {
-                previous = int(rows.size());
-                std::fprintf(stderr, "native_qsa_resident_append actual_match=1 lanes=%d tokens=%d\n", previous,
-                             tokens);
-            }
-        }
         return true;
     }
     DenseTensor forward_independent_graph(const DenseTensor& hidden, std::span<const GraphRow> rows) {
@@ -1081,17 +1019,6 @@ class QsaCore {
         if (fork)
             for (std::size_t i = pipeline ? 0 : 1; i < outputs.size(); i += pipeline ? 1 : 2)
                 fork->join(outputs[i]);
-        if (fork && env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-            static thread_local bool reported = false;
-            cudaStreamCaptureStatus status{};
-            if (!reported &&
-                cudaStreamIsCapturing(current_stream(hidden.get_device()).stream(), &status) == cudaSuccess &&
-                status == cudaStreamCaptureStatusActive) {
-                std::fprintf(stderr, "native_qsa_request_branches captured=1 requests=%zu selection_pipeline=%d\n",
-                             rows.size(), int(pipeline));
-                reported = true;
-            }
-        }
         if (joined.defined())
             return joined;
         return outputs.size() == 1 ? outputs.front() : ::tyloi::cuda::cat(outputs, layout.axis());
@@ -1140,7 +1067,7 @@ class QsaCore {
         if (!(!history_only || use_cache))
             throw std::runtime_error("QSA history priming requires a cache");
         if (request.adaptive && use_cache) {
-            if (!(!selection_trace))
+            if (selection_trace)
                 throw std::runtime_error("adaptive QSA does not expose a selection trace");
             return forward_adaptive(*request.adaptive, hidden, current_positions, full_positions, projections,
                                     project_output, history_only);
@@ -1179,41 +1106,15 @@ class QsaCore {
                                      std::move(projections), project_output, history_only);
         }
         const auto b = hidden.size(0), t = hidden.size(1), offset = use_cache ? position(request) : 0;
-        const auto prefill_option = ::tyloi::cuda::options::qsa_prefill_fused();
         // Scalar decode and verification use the same grouped projections and
         // normalization/RoPE preparation as captured execution. Keeping short
         // eager calls on separate norms introduces extra FP16 rounding steps.
-        const bool prepared_inputs = !projections.empty() || (!prefill_option || *prefill_option != 0);
         if (!(t <= c_.maximum - offset && full_positions.size(-1) == offset + t &&
               (!use_cache || (offset == request.values.position() && offset == request.index.position()))))
             throw std::runtime_error("Qwen4 QSA cache/position geometry mismatch");
         auto project_inputs = [&] {
-            if (prepared_inputs)
-                return project(hidden, current_positions, !history_only && offset + t > c_.budget, {}, {}, {},
-                               std::move(projections));
-            auto pair = this->project_query(hidden).reshape({b, t, c_.heads, 2 * c_.width});
-            auto gate = pair.narrow(-1, c_.width, c_.width);
-            auto query = ::tyloi::cuda::attention_ops::rms_norm(
-                             pair.narrow(-1, 0, c_.width), w_->query_norm.dense().to(::tyloi::kFloat32) + 1, c_.eps)
-                             .permute({0, 2, 1, 3});
-            auto key = ::tyloi::cuda::attention_ops::rms_norm(::tyloi::ops::project(hidden, w_->input_projection[1])
-                                                                  .dense()
-                                                                  .reshape({b, t, c_.kv_heads, c_.width}),
-                                                              w_->key_norm.dense().to(::tyloi::kFloat32) + 1, c_.eps)
-                           .permute({0, 2, 1, 3});
-            auto value =
-                ::tyloi::ops::project(hidden, w_->input_projection[2]).dense().reshape({b, t, c_.kv_heads, c_.width});
-            query = rotary_->forward(query, current_positions);
-            key = rotary_->forward(key, current_positions).permute({0, 2, 1, 3});
-            auto iqk = w_->project_indexer(hidden).dense();
-            auto iq =
-                ::tyloi::cuda::attention_ops::rms_norm(
-                    iqk.narrow(-1, 0, c_.index_heads * c_.index_width).reshape({b, t, c_.index_heads, c_.index_width}),
-                    w_->index_query_norm.dense().to(::tyloi::kFloat32) + 1, c_.eps)
-                    .permute({0, 2, 1, 3});
-            iq = rotary_->forward(iq, current_positions).permute({0, 2, 1, 3});
-            auto raw = w_->index_key(iqk, c_.index_heads * c_.index_width, c_.index_width, c_.eps).dense();
-            return Projection{gate, query, key, value, iq, raw};
+            return project(hidden, current_positions, !history_only && offset + t > c_.budget, {}, {}, {},
+                           std::move(projections));
         };
         auto append_inputs = [&](Projection& p) {
             if (managed_memory(request)) {
@@ -1261,7 +1162,7 @@ class QsaCore {
             return {};
         }
         const bool short_gate =
-            prepared_inputs && fused_projection_ && rotary_->fused() && t <= 8 && !quantization_.enabled() &&
+            fused_projection_ && rotary_->fused() && t <= 8 && !quantization_.enabled() &&
             (hidden.scalar_type() == ::tyloi::kFloat16 || hidden.scalar_type() == ::tyloi::kFloat32);
         const auto attend_projected = [&](const Projection& p, const DenseTensor& selected) {
             auto key = p.key.permute({0, 2, 1, 3}), value = p.value.permute({0, 2, 1, 3});
@@ -1309,8 +1210,7 @@ class QsaCore {
                 if (offset + t <= c_.budget)
                     return dense(qkv);
                 auto pooled = pool(qkv);
-                if (t >= 32 && !selection_trace && !(managed_memory(request) && request.memory->hot.defined()) &&
-                    ::tyloi::cuda::options::qsa_select_fused().value_or(true)) {
+                if (t >= 32 && !selection_trace && !(managed_memory(request) && request.memory->hot.defined())) {
                     auto result = resident_prefill(qkv, pooled, offset);
                     if (result.defined())
                         return result;
@@ -1339,9 +1239,6 @@ class QsaCore {
             (query.scalar_type() != ::tyloi::kFloat16 && query.scalar_type() != ::tyloi::kFloat32) ||
             keys.scalar_type() != ::tyloi::kFloat16 || values.scalar_type() != ::tyloi::kFloat16 || c_.budget <= 0 ||
             c_.budget % 4 || c_.budget > imax - 8)
-            return {};
-        const auto* setting = env_lookup("TYLOINFER_QSA_PREFILL_FA");
-        if (setting && setting[0] == '0')
             return {};
         const auto stream = mfq_current_cuda_stream();
         const auto context = default_context(mfq_current_cuda_device());
@@ -1947,7 +1844,7 @@ struct Qsa::Impl {
           core(std::make_shared<const QsaWeights>(std::move(weights)), config,
                std::make_shared<cuda::RotaryEmbedding>(config.rotary, config.maximum, config.rope_base, config.sections,
                                                        config.interleaved,
-                                                       cuda::options::rotary_fusion().value_or(true), config.yarn),
+                                                       true, config.yarn),
                true, true) {}
 };
 struct Qsa::State::Impl {
@@ -2276,7 +2173,7 @@ Qsa::Graph& Qsa::Graph::operator=(Graph&&) noexcept = default;
 bool Qsa::Graph::eligible(bool allow_pending) const {
     auto& executor = cuda::Executor::current();
     const auto manager = executor.kv_memory();
-    const auto bits = manager ? manager->policy().qsa_ram_bits : cuda::qsa_tq_cache_bits();
+    const auto bits = manager ? manager->policy().qsa_ram_bits : std::nullopt;
     bool pending = impl_->requests.empty() && bits.has_value(), ordinary = false;
     for (const auto& request : impl_->requests) {
         if (impl_->independent && request.width <= 0)
@@ -2306,8 +2203,7 @@ bool Qsa::Graph::eligible(bool allow_pending) const {
         return allow_pending && !ordinary && mfq_cuda_graph_capture_supported();
     const auto offload = executor.kv_offload();
     if (offload) {
-        const auto* option = cuda::env_lookup("TYLOINFER_KV_STREAM_GRAPHS");
-        if (impl_->independent || !manager || !manager->offload() || (option && option[0] == '0'))
+        if (impl_->independent || !manager || !manager->offload())
             return false;
     }
     return !impl_->independent || mfq_cuda_graph_capture_supported();
@@ -2629,9 +2525,6 @@ void Qsa::Graph::select_reserved_staging(bool accepted) {
     if (!preferred.queries)
         return;
     if (accepted) {
-        if (cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"))
-            std::fprintf(stderr, "native_qsa_ram_stage_reserve queries=%d required_queries=%d\n", preferred.queries,
-                         plan.staging.queries);
         plan.staging = std::move(preferred);
     } else {
         for (const auto& [_, caches] : plan.ram_staging)
@@ -2732,9 +2625,6 @@ void Qsa::Graph::layout() {
             capacity = std::min(request.maximum, capacity > request.maximum / 2 ? request.maximum : capacity * 2);
         plan.rows.front().capacity = capacity;
         plan.laid_out = true;
-        if (const auto* trace = cuda::env_lookup("TYLOINFER_RUNTIME_TRACE_CUDA_GRAPH"); trace && trace[0] == '1')
-            std::cerr << "runtime_qwen4_graph_capacity position=" << request.position << " required=" << required
-                      << " planned=" << planned << " capacity=" << capacity << '\n';
         return;
     }
     const auto batch = static_cast<std::int64_t>(plan.requests.size());
@@ -2744,8 +2634,7 @@ void Qsa::Graph::layout() {
         const auto required = request.position + request.width;
         if (required > request.maximum)
             throw std::runtime_error("QSA batch graph exceeds max_context");
-        auto capacity = std::min<std::int64_t>(batch > 8 ? cuda::options::continuous_batch_kv_initial_capacity() : 256,
-                                               request.maximum);
+        auto capacity = std::min<std::int64_t>(256, request.maximum);
         if (batch > 16 && capacity < required) {
             const auto chunks = 1 + (required - 1) / 128;
             capacity = chunks > request.maximum / 128 ? request.maximum : chunks * 128;

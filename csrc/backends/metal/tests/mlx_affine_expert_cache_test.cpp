@@ -3,7 +3,6 @@
 #include "mlx_affine_indirect.h"
 #include "mlx_moe_ops.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/native/resident_allocations.h"
 #include "engine/backends/metal/kernels/mlx/mlx_affine_decode.h"
 #include "mfq_container.h"
@@ -98,7 +97,7 @@ void vector_projections() {
 }
 
 void route_plan_reuse() {
-    if (mlx_metal_nax_disabled() || !metal_supports_nax())
+    if (!metal_supports_nax())
         return;
     std::vector<MlxAffineWeight> direct;
     std::vector<MlxAffineIndirectWeight> indirect;

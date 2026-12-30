@@ -2,7 +2,6 @@
 
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/state/kv/offload.h"
 #include "engine/backends/cuda/native/stream.h"
@@ -12,7 +11,6 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
-#include <cstdio>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -396,10 +394,6 @@ SelectedKvRows stage_selected_kv(std::span<state::KvOffloadSequence* const> sequ
         cudaStreamCaptureStatus capture;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
         if (capture == cudaStreamCaptureStatusActive) {
-            if (env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                std::fprintf(stderr, "native_mapped_kv_gather actual_match=1 rows=%lld tokens=%lld\n",
-                             static_cast<long long>(batch), static_cast<long long>(tokens));
-            }
             copy_to_host();
             exchange.request(stream);
             // The next layer cannot publish its request until this consumer

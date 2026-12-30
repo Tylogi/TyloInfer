@@ -1,11 +1,8 @@
-#include "engine/backends/cuda/native/env.h"
 // Gated DeltaNet CUDA kernel (ggml gated_delta_net.cu).
 //
-// grid = B*H (one block per (batch, head)); state S[D,D] in shared memory, T loop in-kernel.
 // Recurrence (matches ops.cpp / Python reference):
 //     S <- decay*S ; delta = (v - S^T k) * beta ; S <- S + k (x) delta ; o = scale * (S^T q)
-// scale = 1/sqrt(D). Scalar gate and per-dim (KDA) gate; D in {32,64,128} (D=128 needs the
-// 64KB shared-mem opt-in via cudaFuncSetAttribute).
+// scale = 1/sqrt(D). Scalar gate and per-dim (KDA) gate. D in {32,64,128}.
 
 #include <cuda_runtime.h>
 #include "decode_columns.cuh"
@@ -21,154 +18,12 @@
 #include <limits>
 #include "engine/backends/cuda/native/device.h"
 #include <vector>
-#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 
 #include "../../reduce.cuh"
-
-template <int D>
-__global__ void gdn_kernel(const float* __restrict__ q, const float* __restrict__ k, const float* __restrict__ v,
-                           const float* __restrict__ g, const float* __restrict__ beta, const float* __restrict__ s_in,
-                           float* __restrict__ out, float* __restrict__ s_out, int H, int T, int kda) {
-    int bh = blockIdx.x;
-    int b = bh / H, h = bh % H;
-    int j = threadIdx.x;
-    if (j >= D)
-        return;
-
-    extern __shared__ float S[]; // S[i*D + j] = state[i][j]
-
-    if (s_in) {
-        const float* src = s_in + ((size_t)(b * H + h)) * D * D;
-#pragma unroll 4
-        for (int i = 0; i < D; ++i)
-            S[i * D + j] = src[i * D + j];
-    } else {
-#pragma unroll 4
-        for (int i = 0; i < D; ++i)
-            S[i * D + j] = 0.0f;
-    }
-
-    const float scale = 1.0f / sqrtf((float)D);
-    const size_t bhoff = (size_t)(b * H + h) * T;
-    const float* qb = q + bhoff * D;
-    const float* kb = k + bhoff * D;
-    const float* vb = v + bhoff * D;
-    const float* gb = kda ? g + bhoff * D : g + bhoff;
-    const float* bb = beta + bhoff;
-    float* ob = out + bhoff * D;
-
-    for (int t = 0; t < T; ++t) {
-        const float* qt = qb + (size_t)t * D;
-        const float* kt = kb + (size_t)t * D;
-        const float* vt = vb + (size_t)t * D;
-        float bt = bb[t];
-
-        // gated decay
-        if (kda) {
-#pragma unroll 4
-            for (int i = 0; i < D; ++i)
-                S[i * D + j] *= expf(gb[t * D + i]);
-        } else {
-            float dec = expf(gb[t]);
-#pragma unroll 4
-            for (int i = 0; i < D; ++i)
-                S[i * D + j] *= dec;
-        }
-        __syncthreads();
-
-        // delta[j] = (v[j] - sum_i S[i][j]*k[i]) * beta
-        float stk = 0.f;
-#pragma unroll 4
-        for (int i = 0; i < D; ++i)
-            stk += S[i * D + j] * kt[i];
-        float delta = (vt[j] - stk) * bt;
-
-// S[i][j] += k[i] * delta[j]
-#pragma unroll 4
-        for (int i = 0; i < D; ++i)
-            S[i * D + j] += kt[i] * delta;
-        __syncthreads();
-
-        // o[j] = scale * sum_i S[i][j]*q[i]
-        float o = 0.f;
-#pragma unroll 4
-        for (int i = 0; i < D; ++i)
-            o += S[i * D + j] * qt[i];
-        ob[(size_t)t * D + j] = o * scale;
-    }
-
-    float* dst = s_out + ((size_t)(b * H + h)) * D * D;
-#pragma unroll 4
-    for (int i = 0; i < D; ++i)
-        dst[i * D + j] = S[i * D + j];
-}
-
-template <int D, int BD>
-__global__ void gdn_column_kernel(const float* __restrict__ q, const float* __restrict__ k, const float* __restrict__ v,
-                                  const float* __restrict__ g, const float* __restrict__ beta,
-                                  const float* __restrict__ s_in, float* __restrict__ out, float* __restrict__ s_out,
-                                  int H, int T, int kda) {
-    constexpr int NW = BD / 32;
-    int bid = blockIdx.x;
-    int j = bid % D;
-    int bh = bid / D;
-    int b = bh / H;
-    int h = bh % H;
-    int tid = threadIdx.x;
-    const float scale = 1.0f / sqrtf((float)D);
-    const size_t state_off = ((size_t)(b * H + h)) * D * D;
-    const size_t bhoff = (size_t)(b * H + h) * T;
-    const float* qb = q + bhoff * D;
-    const float* kb = k + bhoff * D;
-    const float* vb = v + bhoff * D;
-    const float* gb = kda ? g + bhoff * D : g + bhoff;
-    const float* bb = beta + bhoff;
-    float* ob = out + bhoff * D;
-    float* so = s_out + state_off;
-
-    for (int i = tid; i < D; i += BD) {
-        so[i * D + j] = s_in ? s_in[state_off + i * D + j] : 0.0f;
-    }
-    __syncthreads();
-
-    for (int t = 0; t < T; ++t) {
-        const float* qt = qb + (size_t)t * D;
-        const float* kt = kb + (size_t)t * D;
-        const float* vt = vb + (size_t)t * D;
-        float bt = bb[t];
-
-        float local = 0.0f;
-        for (int i = tid; i < D; i += BD) {
-            float sij = so[i * D + j];
-            float dec = kda ? expf(gb[(size_t)t * D + i]) : expf(gb[t]);
-            sij *= dec;
-            so[i * D + j] = sij;
-            local += sij * kt[i];
-        }
-        float stk = block_sum<NW>(local);
-        float delta = (vt[j] - stk) * bt;
-        __syncthreads();
-
-        for (int i = tid; i < D; i += BD) {
-            so[i * D + j] += kt[i] * delta;
-        }
-        __syncthreads();
-
-        local = 0.0f;
-        for (int i = tid; i < D; i += BD) {
-            local += so[i * D + j] * qt[i];
-        }
-        float o = block_sum<NW>(local);
-        if (tid == 0) {
-            ob[(size_t)t * D + j] = o * scale;
-        }
-        __syncthreads();
-    }
-}
 
 template <int D, bool KDA, int WARPS, bool TRANSPOSED_STATE = false, bool TILED_HEADS = false>
 __global__ void gdn_warp_column_kernel(const float* __restrict__ q, const float* __restrict__ k,
@@ -274,18 +129,6 @@ __global__ void gdn_warp_column_kernel(const float* __restrict__ q, const float*
     }
 }
 
-#define LAUNCH_GDN(DVAL)                                                                                               \
-    do {                                                                                                               \
-        if (shmem > 49152)                                                                                             \
-            cudaFuncSetAttribute((const void*)gdn_kernel<DVAL>, cudaFuncAttributeMaxDynamicSharedMemorySize, shmem);   \
-        gdn_kernel<DVAL><<<B * H, DVAL, shmem, stream>>>(qd, kd, vd, gd, bd, sd, od, sod, H, T, kda);                  \
-    } while (0)
-
-#define LAUNCH_GDN_COL(DVAL)                                                                                           \
-    do {                                                                                                               \
-        gdn_column_kernel<DVAL, 128><<<B * H * DVAL, 128, 0, stream>>>(qd, kd, vd, gd, bd, sd, od, sod, H, T, kda);    \
-    } while (0)
-
 #define LAUNCH_GDN_WARP(DVAL, KDA_VAL, TRANSPOSED_VAL, TILED_VAL)                                                      \
     do {                                                                                                               \
         constexpr int WARPS = 4;                                                                                       \
@@ -348,15 +191,10 @@ template <bool TRANSPOSED_STATE, bool TILED_HEADS>
 void launch_gdn_prefill_columns(int columns, int B, int Hq, int Hv, int T, const float* q, const float* k,
                                 const float* v, const float* g, const float* beta, const float* state, float* out,
                                 float* next_state, cudaStream_t stream, bool prepared_decay = false) {
-    const auto* pipeline_option = tyloi::cuda::env_lookup("TYLOINFER_GDN_PREFILL_PIPELINED");
     // Register prefetch is independent of batch size and head count.
-    const bool pipelined = pipeline_option ? std::atoi(pipeline_option) != 0 : true;
-    const auto* staged_option = tyloi::cuda::env_lookup("TYLOINFER_GDN_PREFILL_STAGED");
     bool staged = false;
     if (columns == 4 && T > 8) {
-        if (staged_option)
-            staged = std::atoi(staged_option) != 0;
-        else if (pipelined && T >= 128) {
+        if (T >= 128) {
             static thread_local int cached_device = -1, cached_major = 0;
             int device = 0;
             TYLOINFER_NATIVE_CUDA_CHECK(cudaGetDevice(&device));
@@ -369,7 +207,7 @@ void launch_gdn_prefill_columns(int columns, int B, int Hq, int Hv, int T, const
         }
     }
     launch_gdn_prefill_columns_selected<TRANSPOSED_STATE, TILED_HEADS>(
-        columns, B, Hq, Hv, T, q, k, v, g, beta, state, out, next_state, stream, prepared_decay, pipelined, staged);
+        columns, B, Hq, Hv, T, q, k, v, g, beta, state, out, next_state, stream, prepared_decay, true, staged);
 }
 
 template <int tiles, class Gate, class Output, int FixedWidth = 0, int FixedTaps = 0, bool InplaceConv = false,
@@ -675,12 +513,11 @@ __global__ void gdn_commit_independent_convolution(const float* values, const in
 
 namespace tyloi::cuda::gdn_raw {
 void recurrence(const Recurrence& a, cudaStream_t stream) {
-    const int B = a.batch, Hq = a.query_heads, Hv = a.value_heads, H = Hv, T = a.tokens, D = a.width;
+    const int B = a.batch, Hq = a.query_heads, Hv = a.value_heads, T = a.tokens, D = a.width;
     const bool kda = a.kda, transposed_state = a.transposed, tiled_heads = a.tiled;
     const float *qd = a.q, *kd = a.k, *vd = a.v, *gd = a.g, *bd = a.beta, *sd = a.state;
     float *od = a.output, *sod = a.next;
-    const int shmem = D * D * int(sizeof(float));
-    if (a.warp && !kda && D == 128 && (T > 8 || (T > 1 && a.short_columns)) && (a.columns == 2 || a.columns == 4)) {
+    if (a.columns) {
         if (a.prepared_decay) {
             gdn_prefill_prepare_decay_kernel<<<unsigned((int64_t(B) * Hv * T + 255) / 256), 256, 0, stream>>>(
                 gd, a.decay, int64_t(B) * Hv * T);
@@ -701,34 +538,10 @@ void recurrence(const Recurrence& a, cudaStream_t stream) {
                 launch_gdn_prefill_columns<false, false>(a.columns, B, Hq, Hv, T, qd, kd, vd, gd, bd, sd, od, sod,
                                                          stream, a.prepared_decay);
         }
-    } else if (a.warp) {
-        if (tiled_heads) {
-            DISPATCH_GDN_WARP(true);
-        } else {
-            DISPATCH_GDN_WARP(false);
-        }
-    } else if (T <= 4 && a.column) {
-        if (Hq != Hv)
-            throw std::runtime_error("GDN CUDA column path requires repeated q/k heads");
-        if (D == 32) {
-            LAUNCH_GDN_COL(32);
-        } else if (D == 64) {
-            LAUNCH_GDN_COL(64);
-        } else if (D == 128) {
-            LAUNCH_GDN_COL(128);
-        } else
-            throw std::runtime_error("GDN CUDA: D must be in {32,64,128}, got " + std::to_string(D));
+    } else if (tiled_heads) {
+        DISPATCH_GDN_WARP(true);
     } else {
-        if (Hq != Hv)
-            throw std::runtime_error("GDN CUDA shared-memory path requires repeated q/k heads");
-        if (D == 32) {
-            LAUNCH_GDN(32);
-        } else if (D == 64) {
-            LAUNCH_GDN(64);
-        } else if (D == 128) {
-            LAUNCH_GDN(128);
-        } else
-            throw std::runtime_error("GDN CUDA: D must be in {32,64,128}, got " + std::to_string(D));
+        DISPATCH_GDN_WARP(false);
     }
 }
 
@@ -768,8 +581,7 @@ void decode(const Decode& a, cudaStream_t stream) {
                 else
                     dispatch.template operator()<false>();
             };
-            const auto* option = tyloi::cuda::env_lookup("TYLOINFER_GDN_BROADCAST_NORMALIZATION");
-            const int mode = option ? std::atoi(option) : (a.width == 128 && a.taps == 4 && threads == 256 ? 2 : 0);
+            const int mode = a.width == 128 && a.taps == 4 && threads == 256 ? 2 : 0;
             if constexpr (FixedWidth == 128 && FixedTaps == 4) {
                 if (mode == 2) {
                     normalizations.template operator()<2>();
@@ -797,8 +609,7 @@ void decode(const Decode& a, cudaStream_t stream) {
         run.template operator()<false>();
     };
     const auto select_geometry = [&]<int Tiles, class Gate, class Output>() {
-        const char* fixed = tyloi::cuda::env_lookup("TYLOINFER_GDN_FIXED_GEOMETRY");
-        if ((!fixed || fixed[0] != '0') && a.taps == 4) {
+        if (a.taps == 4) {
             if (a.width == 32)
                 launch.template operator()<Tiles, Gate, Output, 32, 4>();
             else if (a.width == 64)

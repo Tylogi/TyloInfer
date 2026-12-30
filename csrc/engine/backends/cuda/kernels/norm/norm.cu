@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 // RMSNorm / L2 Norm (ggml norm.cu: ggml_rms_norm / ggml_l2_norm).
 // One block normalizes one row (last dim D). fp32. x viewed as [N, D] (caller flattens).
 
@@ -8,14 +7,11 @@
 #include <stdexcept>
 #include <cuda_bf16.h>
 #include <algorithm>
-#include <atomic>
 #include <cstdint>
 #include <cmath>
 #include <limits>
 #include <type_traits>
 #include <vector>
-#include <cstdlib>
-#include <cstdio>
 
 #include "../reduce.cuh"
 
@@ -560,7 +556,6 @@ void l2(const float* x, float* out, int N, int D, float eps, cudaStream_t stream
 void gdn_gate(const float* x, const void* gate, const float* weight, void* out, int rows, int heads, int tokens,
               int width, double eps, bool silu, bool warp_tail, std::int64_t bs, std::int64_t ts, NumericType gt,
               NumericType ot, cudaStream_t stream) {
-    const auto* warp_setting = tyloi::cuda::env_lookup("TYLOINFER_GDN_NORM_WARP_REDUCTION");
     static thread_local int cached_device = -1, cached_sms = 0;
     int device = 0;
     auto status = cudaGetDevice(&device);
@@ -572,25 +567,9 @@ void gdn_gate(const float* x, const void* gate, const float* weight, void* out, 
             throw std::runtime_error(cudaGetErrorString(status));
         cached_device = device;
     }
-    const bool warp_rows = (!warp_setting || warp_setting[0] == '1') && rows >= int64_t(cached_sms) * 4;
+    const bool warp_rows = rows >= int64_t(cached_sms) * 4;
     const auto launch = [&]<class Gate, class Output, int Threads>() {
         if (warp_rows) {
-            if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-                trace && trace[0] == '1' && tokens > 8) {
-                static std::atomic<bool> reported{false};
-                if (!reported.exchange(true)) {
-                    cudaFuncAttributes attributes{};
-                    const auto error =
-                        cudaFuncGetAttributes(&attributes, gdn_rms_norm_gate_warp_rows_kernel<Gate, Output, Threads>);
-                    if (error != cudaSuccess)
-                        throw std::runtime_error(cudaGetErrorString(error));
-                    std::fprintf(stderr,
-                                 "native_gdn_output_warp_rows actual_match=1 tokens=%lld width=%lld rows=%lld "
-                                 "rows_per_block=4 original_tree=%d registers=%d local_bytes=%zu\n",
-                                 static_cast<long long>(tokens), static_cast<long long>(width),
-                                 static_cast<long long>(rows), Threads, attributes.numRegs, attributes.localSizeBytes);
-                }
-            }
             gdn_rms_norm_gate_warp_rows_kernel<Gate, Output, Threads>
                 <<<static_cast<unsigned int>((rows + 3) / 4), 128, 0, stream>>>(
                     x, static_cast<const Gate*>(gate), weight, static_cast<Output*>(out), heads, tokens, width, eps,

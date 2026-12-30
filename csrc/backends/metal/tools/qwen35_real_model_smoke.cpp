@@ -140,9 +140,6 @@ void validate_cache_equivalence(MlxQwen35CausalLm& model, int vocab) {
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "usage: qwen35_real_model_smoke MODEL.mfq");
-#ifdef TYLOINFER_MLX_METALLIB_DEFAULT
-        mlx::core::metal::set_metallib_path(TYLOINFER_MLX_METALLIB_DEFAULT);
-#endif
         require(mlx::core::is_available(mlx::core::Device::gpu), "no Apple GPU is available");
         mlx::core::set_default_device(mlx::core::Device::gpu);
         mlx::core::reset_peak_memory();

@@ -1,5 +1,4 @@
 #pragma once
-#include "env.h"
 #include "engine/tensor/tensor.h"
 
 #include <cublas_v2.h>

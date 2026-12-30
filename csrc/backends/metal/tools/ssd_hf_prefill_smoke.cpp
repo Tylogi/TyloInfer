@@ -1,5 +1,4 @@
 #include "mlx_deepseek_v4_causal_lm.h"
-#include "engine/backends/metal/native/profile.h"
 #include "mfq_container.h"
 
 #include <mlx/mlx.h>
@@ -41,9 +40,6 @@ int main(int argc, char** argv) {
         for (int index = 0; index < tokens; ++index) {
             ids[static_cast<std::size_t>(index)] = static_cast<std::int32_t>((index * 17 + 3) % 129280);
         }
-        const bool profile_components = tyloi::metal::component_profile_requested();
-        tyloi::profiling::Components component_profile;
-        tyloi::profiling::ProfileScope component_scope(profile_components ? &component_profile : nullptr);
         const auto started = std::chrono::steady_clock::now();
         auto logits = model.prefill(array(ids.data(), Shape{1, tokens}), tokens, false);
         mlx::core::eval(logits);
@@ -85,15 +81,6 @@ int main(int argc, char** argv) {
                       << " io_worker_seconds=" << stats->io_seconds;
         }
         std::cout << '\n';
-        if (profile_components) {
-            const auto evaluated_ms = component_profile.evaluated_ms();
-            for (const auto& [name, timing] : component_profile.timings()) {
-                std::cout << "component_cost phase=prefill"
-                          << " name=" << name << " ms=" << timing.elapsed_ms << " calls=" << timing.evaluations
-                          << " pct_evaluated=" << (evaluated_ms > 0.0 ? 100.0 * timing.elapsed_ms / evaluated_ms : 0.0)
-                          << '\n';
-            }
-        }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "HF prefill smoke failed: " << error.what() << '\n';

@@ -631,13 +631,10 @@ mfq_tensor_backend::Tensor mxfp4_sq_matmul_cuda(
     } else {
         const auto* x = reinterpret_cast<const __half*>(input.data_ptr<mfq_half>());
         auto* y = reinterpret_cast<__half*>(out.data_ptr<mfq_half>());
-        const char* disable_tensor_core = std::getenv("TYLOINFER_DISABLE_SQ_TENSOR_CORE");
-        const char* force_tensor_core = std::getenv("TYLOINFER_FORCE_SQ_TENSOR_CORE");
         // Retained 3090 Ti comparisons show a crossover at M*N=131072 for
         // M>=32; smaller projections lose to the direct packed kernel.
         const bool profitable = rows >= 32 && std::int64_t(rows) * outputs >= 131072;
-        if (rows > 8 && (profitable || (force_tensor_core != nullptr && force_tensor_core[0] == '1')) &&
-            (disable_tensor_core == nullptr || disable_tensor_core[0] != '1')) {
+        if (rows > 8 && profitable) {
            hipLaunchKernelGGL(( sq_packed_gemm)
                 , dim3(dim3((q.outputs + 63) / 64, (rows + 31) / 32)), dim3(256), 0, stream, 
                     {data, q_data, symbol_offsets, auxiliary, q}, x, y, rows, q.outputs, q.width);

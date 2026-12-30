@@ -4,7 +4,6 @@
 #include "mfq_hip_attention_ops.h"
 #include "mfq_hip_norm_ops.h"
 #include "models/common/grid_vision_model.h"
-#include "runtime/execution_options.h"
 #include "storage/moe_expert_cache.h"
 #include "storage/weight_loader.h"
 

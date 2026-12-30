@@ -417,10 +417,8 @@ std::vector<mfq_tensor_backend::Tensor> gated_residual_two_stage_cuda(
         return int(std::min<int64_t>(w.ng,std::max(1,(resident+blocks-1)/blocks)));};
     TYLOINFER_RUNTIME_CHECK(splits(up)==1,"fused residual requires original up projection unsplit");
     const int ds=splits(down);
-    const char* norm_setting=std::getenv("TYLOINFER_GR_SHARE_NORM");
-    const bool share_norm=!norm_setting || norm_setting[0]!='0';
-    const char* warp_setting=std::getenv("TYLOINFER_GR_DENSE_FUSION");
-    const bool dense_warp=(!warp_setting || warp_setting[0]!='0') && share_norm &&
+    const bool share_norm = true;
+    const bool dense_warp=share_norm &&
         rows==1 && dense_injection.defined() && prepared_injection_right.defined() &&
         ((down.out+7)/8)*ds >= (32+(32/streams)-1)/(32/streams);
     const int is=dense_warp?32:(dense_injection.defined()?std::min<int64_t>((down.neuron_len+31)/32,resident):splits(*inject));

@@ -5,7 +5,6 @@
 #if TYLOINFER_HAS_CUDA
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/batch.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/executor/kv/read_ahead.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
@@ -97,7 +96,7 @@ struct Request;
 
 #if TYLOINFER_HAS_CUDA
 struct TargetGraph {
-    gpu::DecodeWindow window{gpu::options::layer_timings()};
+    gpu::DecodeWindow window{false};
     gpu::BatchDecodeInputs inputs;
     VerificationOutput output;
     std::vector<std::int64_t> reserves;
@@ -753,7 +752,7 @@ StepSequence<Decoded> capture_target(const Model& model, TargetGraphs& owner, st
         co_yield GraphPhase::ready;
         std::vector<std::pair<Device, std::size_t>> pinned;
         auto growth =
-            gpu::batch_graph_fixed_growth(device, gpu::options::layer_timings(), std::size_t(rows), experts, &pinned);
+            gpu::batch_graph_fixed_growth(device, false, std::size_t(rows), experts, &pinned);
         for (std::size_t lane = 0; lane < states.size(); ++lane) {
             Input input{.ids = ops::slice(host, 0, lane, lane + 1), .confirmed = verify ? 1 : 0};
             auto backing = states[lane]->growth(input, ForwardOptions{.kv_capacity = reserves[lane]});
@@ -1353,7 +1352,7 @@ StepSequence<std::unique_ptr<Batch::Plan>> ContinuousBatch::plan(std::span<const
     result->greedy = greedy;
     result->rebuild = !reuse;
     if (!reuse) {
-        result->growth = gpu::batch_graph_fixed_growth(model_.device, gpu::options::layer_timings(),
+        result->growth = gpu::batch_graph_fixed_growth(model_.device, false,
                                                        result->states.size(), experts, &result->pinned_growth);
         result->routed_upload_bytes = experts.peak_images;
         for (std::size_t i = 0; i < result->states.size(); ++i) {
@@ -1388,7 +1387,7 @@ StepSequence<std::optional<Tensor>> ContinuousBatch::capture(std::span<const Bat
                 ensure_cache(states[i]->layers[j], model_, block, 1,
                              capacity(model_, block, cursor, 1, plan.reserves[i]), cursor);
             }
-        graph_ = std::make_unique<gpu::DecodeWindow>(gpu::options::layer_timings(), true);
+        graph_ = std::make_unique<gpu::DecodeWindow>(false, true);
         graph_->set_profile_geometry("batch_decode", count);
         graph_->prepare_pool();
         inputs_.allocate(*graph_, model_.device, count);

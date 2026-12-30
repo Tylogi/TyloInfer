@@ -8,7 +8,6 @@
 #include "plugins/cuda/trellis.h"
 #include "engine/backends/cuda/kernels/projection/tq/compact.cuh"
 #include <cuda_fp16.h>
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/kernels/parameter.h"
 namespace tyloi::optimizations::qwen4 {
 namespace {
@@ -150,61 +149,6 @@ __global__ void q8_prepare(TrellisProjectionView plain, const TrellisProjectionJ
         }
     }
 }
-template <int Bits, int Width, int Warps>
-__device__ __forceinline__ void static_body(TrellisProjectionView m, uint64_t d, const uint32_t* input, float* output) {
-    constexpr int Tiles = Width / 512;
-    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, row = blockIdx.x;
-    m.input_columns = Width;
-    m.stored_columns = Width;
-    m.column_offset = 0;
-    m.columns = 1;
-    const float anchor = __half2float(__ushort_as_half(uint16_t(d >> 40)));
-    __shared__ float partial[Tiles][32];
-#pragma unroll
-    for (int tile = warp; tile < Tiles; tile += Warps) {
-        float terms[1], scale;
-        q8_tile_terms<1, Bits, true>(m, d, row, input, tile * 512 + lane * 16, terms, scale);
-        partial[tile][lane] = terms[0];
-    }
-    __syncthreads();
-    if (warp == 0) {
-        float result = 0;
-#pragma unroll
-        for (int tile = 0; tile < Tiles; ++tile)
-            result = __fmaf_rn(anchor, partial[tile][lane], result);
-#pragma unroll
-        for (int d = 16; d; d >>= 1)
-            result += __shfl_down_sync(0xffffffffu, result, d);
-        if (!lane) {
-            if (m.bias)
-                result += __ldg(m.bias + row);
-            output[row] = result;
-        }
-    }
-}
-template <int Width, int Warps>
-__global__ __launch_bounds__(32 * Warps) void static_projection(TrellisProjectionView m, const uint32_t* input,
-                                                                float* output) {
-    cuda::dependent_release();
-    const auto d = __ldg(m.descriptors + blockIdx.x);
-    cuda::dependent_wait();
-#define S(B)                                                                                                           \
-    case B - 1:                                                                                                        \
-        static_body<B, Width, Warps>(m, d, input, output);                                                             \
-        break
-    switch ((d >> 32) & 7) {
-        S(1);
-        S(2);
-        S(3);
-        S(4);
-        S(5);
-        S(6);
-        S(7);
-        S(8);
-    }
-#undef S
-}
-
 struct WidePlan {
     TrellisProjectionView views[8];
     int offsets[8], ends[8];
@@ -354,18 +298,10 @@ bool tq_decode_f32_cuda(const std::uint32_t* words, const std::uint64_t* descrip
     TrellisProjectionView m{words, descriptors, scales, nullptr, bias, rows, columns, columns, 4, 1};
     launch_dependent(q8_prepare<2, false>, (columns + 255) / 256, 256, 0, stream, m, nullptr, input, scratch, 1,
                      columns, columns, 1);
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_QWEN4_TQ_DECODE_ROWS");
-    if (!option || option[0] != '0') {
-        if (columns == 4096)
-            launch_dependent(row_projection<4096>, (rows + 3) / 4, 128, 0, stream, m, scratch, output);
-        else
-            launch_dependent(row_projection<8192>, (rows + 3) / 4, 128, 0, stream, m, scratch, output);
-    } else {
-        if (columns == 4096)
-            launch_dependent(static_projection<4096, 4>, rows, 128, 0, stream, m, scratch, output);
-        else
-            launch_dependent(static_projection<8192, 8>, rows, 256, 0, stream, m, scratch, output);
-    }
+    if (columns == 4096)
+        launch_dependent(row_projection<4096>, (rows + 3) / 4, 128, 0, stream, m, scratch, output);
+    else
+        launch_dependent(row_projection<8192>, (rows + 3) / 4, 128, 0, stream, m, scratch, output);
     return true;
 }
 bool tq_wide_cuda(const void* host_views, int count, const float* input, uint32_t* scratch, float* output,

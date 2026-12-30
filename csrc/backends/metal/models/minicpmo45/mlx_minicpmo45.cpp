@@ -22,8 +22,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -47,37 +45,13 @@ MiniCPMOMetalProfile minicpmo_metal_profile_for_chip_name(const std::string& chi
 }
 
 MiniCPMOMetalProfile minicpmo_metal_profile() {
-    static const auto profile = [] {
-        if (const auto* requested = std::getenv("TYLOINFER_MINICPM_METAL_PROFILE")) {
-            if (std::strcmp(requested, "m3") == 0) {
-                return MiniCPMOMetalProfile::m3;
-            }
-            if (std::strcmp(requested, "baseline") == 0) {
-                return MiniCPMOMetalProfile::baseline;
-            }
-        }
-        return minicpmo_metal_profile_for_chip_name(mlx_apple_chip_name());
-    }();
+    static const auto profile = minicpmo_metal_profile_for_chip_name(mlx_apple_chip_name());
     return profile;
 }
 
 bool minicpmo_uses_m3_profile() { return minicpmo_metal_profile() == MiniCPMOMetalProfile::m3; }
 
 } // namespace
-
-void configure_minicpmo45_metal_device() {
-    // The larger command buffers are used across the M3 family. M4, M5, and
-    // unknown future devices retain MLX's native per-device defaults. Keep
-    // explicit user settings above either profile.
-    if (!minicpmo_uses_m3_profile())
-        return;
-    if (std::getenv("MLX_MAX_OPS_PER_BUFFER") == nullptr) {
-        ::setenv("MLX_MAX_OPS_PER_BUFFER", "256", 0);
-    }
-    if (std::getenv("MLX_MAX_MB_PER_BUFFER") == nullptr) {
-        ::setenv("MLX_MAX_MB_PER_BUFFER", "512", 0);
-    }
-}
 
 namespace {
 
@@ -86,21 +60,7 @@ using mlx::core::Shape;
 
 constexpr const char* kResamplerPositionAsset = "__mfq_asset__/minicpmo45-resampler-pos-embed-v1.bf16";
 
-void configure_minicpmo_metal() {
-    configure_minicpmo45_metal_device();
-    // MLX otherwise selects 256 partial-reduction blocks for an 8k decode
-    // cache on large Apple GPUs. llama.cpp's vector attention uses far fewer
-    // workgroups; 64 is the measured optimum for MiniCPM-o's 32:8 GQA and
-    // 128-wide heads. Respect an explicit setting for tuning other devices.
-    if (std::getenv("MLX_SDPA_BLOCKS") == nullptr) {
-        ::setenv("MLX_SDPA_BLOCKS", "64", 0);
-    }
-}
-
-int minicpmo_vision_batch_size() noexcept {
-    const auto* value = std::getenv("TYLOINFER_METAL_VISION_BATCH_SIZE");
-    return value == nullptr ? 2 : std::max(0, std::atoi(value));
-}
+int minicpmo_vision_batch_size() noexcept { return 2; }
 
 bool minicpmo_vision_batchable_length(int tokens) noexcept {
     // The official processor normalizes every video frame and image slice to
@@ -110,11 +70,6 @@ bool minicpmo_vision_batchable_length(int tokens) noexcept {
     // batch is split.  Keep them on the original whole-batch path so batching
     // remains bitwise transparent for every accepted input geometry.
     return tokens >= 900 && tokens <= 1100;
-}
-
-bool minicpmo_vision_profile_enabled() noexcept {
-    const auto* value = std::getenv("TYLOINFER_METAL_VISION_PROFILE");
-    return value != nullptr && std::strcmp(value, "0") != 0;
 }
 
 array dense(const MfqContainer& model, const std::string& name) {
@@ -129,33 +84,6 @@ array dense(const MfqContainer& model, const std::string& name) {
 
 array as_dtype(const array& value, mlx::core::Dtype dtype) {
     return value.dtype() == dtype ? value : mlx::core::astype(value, dtype);
-}
-
-void log_bitwise_hash(const array& value, const char* environment, const char* label) {
-    const auto* requested = std::getenv(environment);
-    if (requested == nullptr || std::strcmp(requested, "0") == 0) {
-        return;
-    }
-    auto materialized = mlx::core::contiguous(value);
-    materialized.eval();
-    const auto* bytes = materialized.data<std::uint8_t>();
-    std::uint64_t first = 1469598103934665603ULL;
-    std::uint64_t second = 0x9e3779b97f4a7c15ULL;
-    for (std::size_t index = 0; index < materialized.nbytes(); ++index) {
-        first ^= bytes[index];
-        first *= 1099511628211ULL;
-        second ^= static_cast<std::uint64_t>(bytes[index]) + 0x9e3779b97f4a7c15ULL + (second << 6U) + (second >> 2U);
-    }
-    std::cerr << label << " bytes=" << materialized.nbytes() << " fnv64=0x" << std::hex << first << " mix64=0x"
-              << second << std::dec << '\n';
-}
-
-void log_vision_bitwise_hash(const array& value) {
-    log_bitwise_hash(value, "TYLOINFER_METAL_VISION_BITWISE_HASH", "minicpmo_vision_bitwise_hash");
-}
-
-void log_audio_bitwise_hash(const array& value) {
-    log_bitwise_hash(value, "TYLOINFER_METAL_AUDIO_BITWISE_HASH", "minicpmo_audio_bitwise_hash");
 }
 
 const mlx::core::fast::CustomKernelFunction& mini_qk_norm_rope_kernel() {
@@ -1116,21 +1044,13 @@ array mini_gqa_attention(const array& query, const array& key_storage, const arr
         value_storage.dtype() != query.dtype() || sequence <= 0 || sequence > capacity) {
         throw std::runtime_error("unsupported MiniCPM-o fused GQA attention shape");
     }
-    const auto* hierarchical_setting = std::getenv("TYLOINFER_MINICPM_HIERARCHICAL_GQA");
-    const bool hierarchical =
-        hierarchical_setting != nullptr ? std::strcmp(hierarchical_setting, "0") != 0 : sequence >= 1'024;
+    const bool hierarchical = sequence >= 1'024;
     // The M3 family uses the wider schedule tuned on M3 Ultra. M4, M5, and
     // unknown future devices retain the previously validated reduction tree
     // so their FP16 results do not change with the M3 tuning.
     int blocks = hierarchical ? (minicpmo_uses_m3_profile() ? std::clamp((sequence + 255) / 256, 8, 16)
                                                             : std::min(6, (sequence + 1'023) / 1'024))
                               : std::min(48, (sequence + 127) / 128);
-    if (const auto* setting = std::getenv("TYLOINFER_MINICPM_GQA_BLOCKS")) {
-        const int configured = std::atoi(setting);
-        if (configured > 0) {
-            blocks = std::min({configured, sequence, 64});
-        }
-    }
     const int tile = (sequence + blocks - 1) / blocks;
     const array partial_params({sequence, capacity, blocks, tile}, mlx::core::int32);
     const auto& partial_kernel = hierarchical ? mini_gqa_hierarchical_partial_kernel() : mini_gqa_partial_kernel();
@@ -1160,35 +1080,7 @@ bool use_mini_gqa_attention(int sequence) {
     // cache grows. Keep SDPA for the short-cache region where its launch path
     // is still cheaper.
     constexpr int automatic_threshold = 1'024;
-    const auto* setting = std::getenv("TYLOINFER_MINICPM_FUSED_GQA_ATTENTION");
-    if (setting != nullptr) {
-        if (std::strcmp(setting, "0") == 0)
-            return false;
-        if (std::strcmp(setting, "1") == 0)
-            return true;
-    }
     return sequence >= automatic_threshold;
-}
-
-void report_decode_components(bool enabled, int step, int cache_position,
-                              const std::chrono::steady_clock::time_point& started,
-                              const tyloi::profiling::Components& profile) {
-    if (!enabled)
-        return;
-    const double wall_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-    const double evaluated_ms = profile.evaluated_ms();
-    std::cout << "component_profile model=minicpmo"
-              << " step=" << step << " cache_position=" << cache_position << " wall_ms=" << std::fixed
-              << std::setprecision(3) << wall_ms << " evaluated_ms=" << evaluated_ms
-              << " unscoped_ms=" << std::max(0.0, wall_ms - evaluated_ms) << std::endl;
-    for (const auto& [name, timing] : profile.timings()) {
-        std::cout << "component_cost model=minicpmo"
-                  << " step=" << step << " name=" << name << " ms=" << timing.elapsed_ms
-                  << " calls=" << timing.evaluations
-                  << " pct_evaluated=" << (evaluated_ms > 0.0 ? 100.0 * timing.elapsed_ms / evaluated_ms : 0.0)
-                  << std::endl;
-    }
 }
 
 array relu(const array& value) { return mlx::core::maximum(value, array(0.0f, value.dtype())); }
@@ -1522,17 +1414,12 @@ class MiniQwen3Block {
         array key = key_projection;
         if (use_cache && !cache_)
             reset_cache(batch);
-        const auto* fused_qk_post = std::getenv("TYLOINFER_MINICPM_FUSED_QK_POST");
         const bool use_fused_qk_post =
-            (fused_qk_post == nullptr || std::strcmp(fused_qk_post, "0") != 0) && batch == 1 && tokens == 1 &&
-            positions == nullptr && query_norm_ && key_norm_ && query_projection.dtype() == mlx::core::float16 &&
+            batch == 1 && tokens == 1 && positions == nullptr && query_norm_ && key_norm_ &&
+            query_projection.dtype() == mlx::core::float16 &&
             key_projection.dtype() == mlx::core::float16 && value_projection.dtype() == mlx::core::float16;
-        const auto* fused_kv_post = std::getenv("TYLOINFER_MINICPM_FUSED_KV_POST");
-        const bool use_combined_kv_write = use_fused_qk_post && use_cache && cache_ &&
-                                           (fused_kv_post == nullptr || std::strcmp(fused_kv_post, "0") != 0);
-        const auto* inline_kv_post = std::getenv("TYLOINFER_MINICPM_INLINE_KV_POST");
-        const bool use_inline_kv_post = use_combined_kv_write && shared_rope_table != nullptr &&
-                                        (inline_kv_post == nullptr || std::strcmp(inline_kv_post, "0") != 0);
+        const bool use_combined_kv_write = use_fused_qk_post && use_cache && cache_;
+        const bool use_inline_kv_post = use_combined_kv_write && shared_rope_table != nullptr;
         if (use_fused_qk_post) {
             if (use_inline_kv_post) {
                 const int append_position = cache_->position();
@@ -1969,10 +1856,8 @@ class VisionEncoder {
                 throw std::runtime_error("MiniCPM-o patch mask active count disagrees with target size");
             }
         }
-        const auto* shared_position_value = std::getenv("TYLOINFER_METAL_VISION_SHARED_POSITION");
-        const bool shared_position = shared_position_value == nullptr || std::strcmp(shared_position_value, "0") != 0;
         array position = [&] {
-            if (shared_position && uniform_geometry && all_active) {
+            if (uniform_geometry && all_active) {
                 const array ids(position_ids.begin(), Shape{embedded.shape(1)}, mlx::core::int32);
                 return mlx::core::expand_dims(mlx::core::take(position_embedding_, ids, 0), 0);
             }
@@ -2164,10 +2049,8 @@ class Resampler {
             }
             return value;
         };
-        const auto* shared_position_value = std::getenv("TYLOINFER_METAL_VISION_SHARED_POSITION");
-        const bool shared_position = shared_position_value == nullptr || std::strcmp(shared_position_value, "0") != 0;
         array position = [&] {
-            if (shared_position && uniform_geometry) {
+            if (uniform_geometry) {
                 return mlx::core::expand_dims(make_position(first_height, first_width), 0);
             }
             std::vector<array> positions;
@@ -2178,7 +2061,7 @@ class Resampler {
             return mlx::core::stack(positions, 0);
         }();
         std::optional<array> mask;
-        if (!shared_position || !all_visible) {
+        if (!all_visible) {
             const array visible_raw(visible_values.begin(), Shape{batch, length}, mlx::core::uint8);
             mask = additive_mask(
                 mlx::core::reshape(mlx::core::astype(visible_raw, mlx::core::bool_), Shape{batch, 1, 1, length}),
@@ -2190,18 +2073,8 @@ class Resampler {
                                 mlx::core::slice(in_bias_, Shape{offset}, Shape{offset + 4096}));
         };
         auto kv = kv_norm_(kv_projection_(input));
-        const auto* projected_query_value = std::getenv("TYLOINFER_METAL_RESAMPLER_PROJECTED_QUERY");
-        const bool use_projected_query =
-            projected_query_value == nullptr || std::strcmp(projected_query_value, "0") != 0;
-        array repeated_query = [&] {
-            if (use_projected_query) {
-                return mlx::core::contiguous(
-                    mlx::core::broadcast_to(mlx::core::expand_dims(projected_query_, 0), Shape{batch, 64, 4096}));
-            }
-            auto normalized_query = query_norm_(query_);
-            return projection(
-                mlx::core::broadcast_to(mlx::core::expand_dims(normalized_query, 0), Shape{batch, 64, 4096}), 0);
-        }();
+        array repeated_query = mlx::core::contiguous(
+            mlx::core::broadcast_to(mlx::core::expand_dims(projected_query_, 0), Shape{batch, 64, 4096}));
         auto query = mlx::core::transpose(mlx::core::reshape(repeated_query, Shape{batch, 64, 32, 128}), {0, 2, 1, 3});
         auto key = mlx::core::transpose(
             mlx::core::reshape(projection(kv + as_dtype(position, kv.dtype()), 4096), Shape{batch, length, 32, 128}),
@@ -2236,30 +2109,23 @@ class Resampler {
 class WhisperAttention {
   public:
     static WhisperAttention load(const MfqContainer& model, const std::string& prefix) {
-        const auto* fuse_value = std::getenv("TYLOINFER_METAL_AUDIO_FUSED_QKV");
-        const bool fuse_qkv = fuse_value == nullptr || std::strcmp(fuse_value, "0") != 0;
-        if (fuse_qkv) {
-            auto query_bias = dense(model, prefix + ".query.bias");
-            auto value_bias = dense(model, prefix + ".value.bias");
-            auto weight = mlx::core::concatenate(
+        auto query_bias = dense(model, prefix + ".query.bias");
+        auto value_bias = dense(model, prefix + ".value.bias");
+        auto weight = mlx::core::concatenate(
                 {
                     dense(model, prefix + ".query.weight"),
                     dense(model, prefix + ".key.weight"),
                     dense(model, prefix + ".value.weight"),
                 },
                 0);
-            auto bias = mlx::core::concatenate(
+        auto bias = mlx::core::concatenate(
                 {
                     query_bias,
                     mlx::core::zeros(Shape{query_bias.shape(0)}, query_bias.dtype()),
                     value_bias,
                 },
                 0);
-            return WhisperAttention(std::move(weight), std::move(bias), MiniLinear::load(model, prefix + ".output"));
-        }
-        return WhisperAttention(
-            MiniLinear::load(model, prefix + ".query"), MiniLinear::load(model, prefix + ".key", false),
-            MiniLinear::load(model, prefix + ".value"), MiniLinear::load(model, prefix + ".output"));
+        return WhisperAttention(std::move(weight), std::move(bias), MiniLinear::load(model, prefix + ".output"));
     }
 
     WhisperAttention(MiniLinear query, MiniLinear key, MiniLinear value, MiniLinear output)
@@ -2476,13 +2342,8 @@ class AudioEncoder {
         }
         hidden = hidden + as_dtype(mlx::core::slice(position_embedding_, Shape{past, 0}, Shape{past + tokens, 1024}),
                                    hidden.dtype());
-        const auto* omit_mask_value = std::getenv("TYLOINFER_METAL_AUDIO_STREAMING_NO_MASK");
-        const bool omit_mask = omit_mask_value == nullptr || std::strcmp(omit_mask_value, "0") != 0;
-        const std::optional<array> mask =
-            omit_mask ? std::nullopt
-                      : std::optional<array>(mlx::core::zeros(Shape{1, 1, tokens, past + tokens}, hidden.dtype()));
         for (auto& layer : layers_) {
-            hidden = layer.forward(hidden, mask, true);
+            hidden = layer.forward(hidden, std::nullopt, true);
         }
         hidden = final_norm_(hidden);
         hidden = projector2_(relu(projector1_(hidden)));
@@ -3369,7 +3230,6 @@ class MlxMiniCPMO45Runtime::Impl {
 
 MlxMiniCPMO45Runtime MlxMiniCPMO45Runtime::load(const MfqContainer& model, std::int64_t context_size,
                                                 bool load_modalities) {
-    configure_minicpmo_metal();
     auto config = language_config(model, context_size);
     auto language = MiniQwen3Language::load(model, config, language_names());
     std::optional<VisionEncoder> vision;
@@ -3409,26 +3269,9 @@ MlxMiniCPMO45ForwardResult MlxMiniCPMO45Runtime::prepare_inputs(const MlxMiniCPM
             !inputs.target_sizes) {
             throw std::runtime_error("MiniCPM-o image bounds require loaded image components");
         }
-        const bool profile_vision = minicpmo_vision_profile_enabled();
-        const auto vision_started = std::chrono::steady_clock::now();
         result.vision_states =
             (*implementation_->vision)(*inputs.pixel_values, *inputs.patch_mask, *inputs.target_sizes);
-        if (profile_vision) {
-            result.vision_states->eval();
-            std::cerr
-                << "minicpmo_vision_profile stage=vpm ms="
-                << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - vision_started).count()
-                << '\n';
-        }
-        const auto resampler_started = std::chrono::steady_clock::now();
         result.image_embeddings = (*implementation_->resampler)(*result.vision_states, *inputs.target_sizes);
-        if (profile_vision) {
-            result.image_embeddings->eval();
-            std::cerr << "minicpmo_vision_profile stage=resampler ms="
-                      << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - resampler_started)
-                             .count()
-                      << '\n';
-        }
         for (const auto& bound : image_bounds) {
             if (bound.batch >= ids.shape(0) || bound.source >= result.image_embeddings->shape(0) ||
                 bound.end > ids.shape(1) || bound.end - bound.begin != result.image_embeddings->shape(1)) {
@@ -3450,7 +3293,6 @@ MlxMiniCPMO45ForwardResult MlxMiniCPMO45Runtime::prepare_inputs(const MlxMiniCPM
         }
         implementation_->audio->reset();
         result.audio_embeddings = implementation_->audio->forward(*inputs.audio_features, *inputs.audio_lengths, false);
-        log_audio_bitwise_hash(*result.audio_embeddings);
         const auto lengths = AudioEncoder::pooled_lengths(*inputs.audio_lengths);
         for (const auto& bound : audio_bounds) {
             const int span = bound.end - bound.begin;
@@ -3511,7 +3353,6 @@ array MlxMiniCPMO45Runtime::encode_audio_streaming(const array& features, std::i
         throw std::runtime_error("MiniCPM-o audio component is not loaded");
     }
     auto embeddings = implementation_->audio->forward_streaming(features, prefix_extra_frames, suffix_extra_frames);
-    log_audio_bitwise_hash(embeddings);
     return embeddings;
 }
 
@@ -3580,7 +3421,6 @@ void MlxMiniCPMO45Runtime::prepare_duplex(const MlxMiniCPMO45DuplexConfig& confi
     if (reference_audio_features) {
         const array lengths({reference_audio_features->shape(2)}, Shape{1}, mlx::core::int64);
         auto embeddings = implementation_->audio->forward(*reference_audio_features, lengths, false);
-        log_audio_bitwise_hash(embeddings);
         implementation_->feed_duplex_embeddings(embeddings);
         implementation_->audio->reset();
     }
@@ -3646,7 +3486,6 @@ MlxMiniCPMO45DuplexResult MlxMiniCPMO45Runtime::duplex_step(const MlxMiniCPMO45D
     if (inputs.audio_features) {
         audio_embeddings = implementation_->audio->forward_streaming(
             *inputs.audio_features, inputs.audio_prefix_extra_frames, inputs.audio_suffix_extra_frames);
-        log_audio_bitwise_hash(*audio_embeddings);
         pending = implementation_->feed_duplex_embeddings(*audio_embeddings);
         generation_logits = pending.first;
         ++state.audio_chunk_index;
@@ -3897,23 +3736,12 @@ std::int32_t MlxMiniCPMO45Runtime::generate(const std::vector<std::int64_t>& pro
         std::min<std::int32_t>(max_tokens, config.maximum_context - static_cast<int>(prompt.size()) + 1);
     std::int32_t generated = 0;
     while (generated < generation_limit) {
-        const int decode_step = generated;
-        const int profile_skip = tyloi::metal::component_profile_skip_steps();
-        const bool profile_this_step = tyloi::metal::component_profile_requested() && decode_step >= profile_skip &&
-                                       decode_step - profile_skip < tyloi::metal::component_profile_steps();
-        tyloi::profiling::Components component_profile;
-        tyloi::profiling::ProfileScope profile_scope(profile_this_step ? &component_profile : nullptr);
-        const auto component_started = std::chrono::steady_clock::now();
         auto token_array = [&]() {
             if (fused_greedy)
                 return logits;
             return counts ? sampler.sample(logits, *counts) : sampler.sample(logits);
         }();
-        if (profile_this_step) {
-            tyloi::metal::profile_eval("minicpmo.sampling", token_array);
-        } else {
-            token_array.eval();
-        }
+        token_array.eval();
         auto token = token_array.data<std::int32_t>()[0];
         if (token_constraint && !token_constraint->allows(token)) {
             auto adjusted = counts ? sampler.apply_penalties(logits, *counts) : logits;
@@ -3938,15 +3766,11 @@ std::int32_t MlxMiniCPMO45Runtime::generate(const std::vector<std::int64_t>& pro
         }
         ++generated;
         if ((callback && !callback(token)) || generated == generation_limit) {
-            report_decode_components(profile_this_step, decode_step, implementation_->language.cache_position(),
-                                     component_started, component_profile);
             break;
         }
         logits = fused_greedy ? implementation_->language.forward_greedy(token_ids, true)
                               : mlx_last_token_logits(implementation_->language.forward(token_ids, true), config.vocab);
         tyloi::metal::profile_eval("minicpmo.logits", logits);
-        report_decode_components(profile_this_step, decode_step, implementation_->language.cache_position(),
-                                 component_started, component_profile);
     }
     return generated;
 }
@@ -4042,7 +3866,6 @@ std::int32_t MlxMiniCPMO45Runtime::generate_multimodal(
         auto result = prepare_inputs(inputs);
         if (prefill_callback) {
             result.input_embeddings.eval();
-            log_vision_bitwise_hash(result.input_embeddings);
             multimodal_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - multimodal_started)
                     .count();
@@ -4075,23 +3898,12 @@ std::int32_t MlxMiniCPMO45Runtime::generate_multimodal(
     const auto generation_limit = std::min<std::int32_t>(max_tokens, config.maximum_context - ids.shape(1) + 1);
     std::int32_t generated = 0;
     while (generated < generation_limit) {
-        const int decode_step = generated;
-        const int profile_skip = tyloi::metal::component_profile_skip_steps();
-        const bool profile_this_step = tyloi::metal::component_profile_requested() && decode_step >= profile_skip &&
-                                       decode_step - profile_skip < tyloi::metal::component_profile_steps();
-        tyloi::profiling::Components component_profile;
-        tyloi::profiling::ProfileScope profile_scope(profile_this_step ? &component_profile : nullptr);
-        const auto component_started = std::chrono::steady_clock::now();
         auto token_array = [&]() {
             if (fused_greedy && generated > 0)
                 return logits;
             return counts ? sampler.sample(logits, *counts) : sampler.sample(logits);
         }();
-        if (profile_this_step) {
-            tyloi::metal::profile_eval("minicpmo.sampling", token_array);
-        } else {
-            token_array.eval();
-        }
+        token_array.eval();
         auto token = token_array.data<std::int32_t>()[0];
         if (token_constraint && !token_constraint->allows(token)) {
             auto adjusted = counts ? sampler.apply_penalties(logits, *counts) : logits;
@@ -4116,15 +3928,11 @@ std::int32_t MlxMiniCPMO45Runtime::generate_multimodal(
         }
         ++generated;
         if ((callback && !callback(token)) || generated == generation_limit) {
-            report_decode_components(profile_this_step, decode_step, implementation_->language.cache_position(),
-                                     component_started, component_profile);
             break;
         }
         logits = fused_greedy ? implementation_->language.forward_greedy(token_ids, true)
                               : mlx_last_token_logits(implementation_->language.forward(token_ids, true), config.vocab);
         tyloi::metal::profile_eval("minicpmo.logits", logits);
-        report_decode_components(profile_this_step, decode_step, implementation_->language.cache_position(),
-                                 component_started, component_profile);
     }
     return generated;
 }

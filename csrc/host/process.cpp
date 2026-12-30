@@ -1,7 +1,9 @@
 #include "process.h"
 #include "transport/rpc/auth.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <string_view>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -17,9 +19,6 @@
 
 #else
 #include <spawn.h>
-#ifdef __APPLE__
-#include <crt_externs.h>
-#endif
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -229,11 +228,24 @@ void Process::reap_noexcept(Impl& impl) noexcept {
 #endif
 }
 
-Process::Process(const fs::path& worker_bin) : impl_(std::make_unique<Impl>()) {
+Process::Process(const fs::path& worker_bin, const std::string& devices, std::string log_level)
+    : impl_(std::make_unique<Impl>()) {
     try {
         if (worker_bin.empty() || worker_bin.native().find('\0') != fs::path::string_type::npos)
             throw std::invalid_argument("worker binary path must not be empty");
 
+        std::string visibility;
+#ifdef TYLOINFER_HOST_BACKEND
+        if (!devices.empty()) {
+            constexpr std::string_view backend = TYLOINFER_HOST_BACKEND;
+            if (backend == "cuda")
+                visibility = "CUDA_VISIBLE_DEVICES=" + devices;
+            if (backend == "hip")
+                visibility = "HIP_VISIBLE_DEVICES=" + devices;
+        }
+#else
+        (void)devices;
+#endif
 #ifdef _WIN32
         impl_->directory = make_private_directory();
         const fs::path endpoint_file = impl_->directory / "worker.endpoint.json";
@@ -244,8 +256,32 @@ Process::Process(const fs::path& worker_bin) : impl_(std::make_unique<Impl>()) {
         command_line += command_quote(L"127.0.0.1:0");
         command_line += L" --endpoint-file ";
         command_line += command_quote(endpoint_file.wstring());
+        if (!log_level.empty())
+            command_line += L" --log-level " + command_quote(std::wstring(log_level.begin(), log_level.end()));
         std::vector<wchar_t> command(command_line.begin(), command_line.end());
         command.push_back(L'\0');
+
+        std::vector<std::wstring> variables;
+        for (const auto* key : {L"APPDATA", L"LOCALAPPDATA", L"PATH", L"PROGRAMDATA", L"SystemRoot", L"TEMP", L"TMP",
+                                L"USERPROFILE", L"WINDIR"}) {
+            const auto size = GetEnvironmentVariableW(key, nullptr, 0);
+            if (!size)
+                continue;
+            std::wstring value(size, L'\0');
+            const auto length = GetEnvironmentVariableW(key, value.data(), size);
+            if (!length || length >= size)
+                throw std::runtime_error("Cannot read worker system paths");
+            value.resize(length);
+            variables.emplace_back(std::wstring(key) + L"=" + value);
+        }
+        if (!visibility.empty())
+            variables.emplace_back(visibility.begin(), visibility.end());
+        std::sort(variables.begin(), variables.end(),
+                  [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
+        std::wstring environment;
+        for (const auto& variable : variables)
+            environment.append(variable).push_back(L'\0');
+        environment.push_back(L'\0');
 
         HANDLE job = CreateJobObjectW(nullptr, nullptr);
         if (job == nullptr)
@@ -261,7 +297,7 @@ Process::Process(const fs::path& worker_bin) : impl_(std::make_unique<Impl>()) {
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION info{};
         if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
-                            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, nullptr, nullptr,
+                            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, environment.data(), nullptr,
                             &startup, &info)) {
             CloseHandle(job);
             throw_last_error("Create worker process");
@@ -334,14 +370,23 @@ Process::Process(const fs::path& worker_bin) : impl_(std::make_unique<Impl>()) {
         address_ = "unix://" + socket.string();
         std::string executable = worker_bin.string();
         char listen[] = "--listen";
-        char* args[]{executable.data(), listen, address_.data(), nullptr};
+        char level[] = "--log-level";
+        char* args[]{executable.data(), listen, address_.data(), log_level.empty() ? nullptr : level,
+                     log_level.data(), nullptr};
+        std::vector<std::string> variables;
+        for (const auto* key : {"PATH", "HOME", "TMPDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "XDG_CACHE_HOME",
+                                "XDG_RUNTIME_DIR"}) {
+            if (const char* value = std::getenv(key))
+                variables.emplace_back(std::string(key) + "=" + value);
+        }
+        if (!visibility.empty())
+            variables.push_back(std::move(visibility));
+        std::vector<char*> environment;
+        for (auto& variable : variables)
+            environment.push_back(variable.data());
+        environment.push_back(nullptr);
         pid_t child;
-#ifdef __APPLE__
-        auto* environment = *_NSGetEnviron();
-#else
-        auto* environment = environ;
-#endif
-        if (const auto error = posix_spawn(&child, executable.c_str(), nullptr, nullptr, args, environment))
+        if (const auto error = posix_spawn(&child, executable.c_str(), nullptr, nullptr, args, environment.data()))
             throw std::system_error(error, std::generic_category(), "Create worker process");
         impl_->process = child;
 #endif

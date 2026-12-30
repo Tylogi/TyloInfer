@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -131,7 +130,7 @@ inline void gated_delta_output_norm(Input recurrent_output, Gate output_gate, de
         const float tail = 1.0f / (1.0f + metal::precise::exp(metal::abs(z)));
         const float sigmoid = z < 0.0f ? tail : 1.0f - tail;
         const float gate = OUTPUT_GATE_SILU != 0 ? z * sigmoid : sigmoid;
-        if constexpr (TYLOINFER_GDN_ROUND_FP16)
+        if constexpr (MFQ_GDN_ROUND_FP16)
             output[output_base + dimension] = Output(half(normalized * gate));
         else output[output_base + dimension] = Output(normalized * gate);
     }
@@ -141,13 +140,13 @@ inline void gated_delta_output_norm(Input recurrent_output, Gate output_gate, de
 constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
     const uint lane = thread_index_in_simdgroup;
     const uint simd_group = simdgroup_index_in_threadgroup;
-    const uint value_head = threadgroup_position_in_grid.z / uint(TYLOINFER_GDN_HEAD_SPLITS);
-    const uint head_part = threadgroup_position_in_grid.z % uint(TYLOINFER_GDN_HEAD_SPLITS);
-    const uint column_base = head_part * uint(D / TYLOINFER_GDN_HEAD_SPLITS);
-    const uint key_head = TYLOINFER_GDN_TILED_HEADS
+    const uint value_head = threadgroup_position_in_grid.z / uint(MFQ_GDN_HEAD_SPLITS);
+    const uint head_part = threadgroup_position_in_grid.z % uint(MFQ_GDN_HEAD_SPLITS);
+    const uint column_base = head_part * uint(D / MFQ_GDN_HEAD_SPLITS);
+    const uint key_head = MFQ_GDN_TILED_HEADS
         ? value_head % uint(HK) : value_head / uint(HV / HK);
     const auto state_offset = [](uint column, uint row) {
-        return TYLOINFER_GDN_TRANSPOSED_STATE ? column * uint(D) + row : row * uint(D) + column;
+        return MFQ_GDN_TRANSPOSED_STATE ? column * uint(D) + row : row * uint(D) + column;
     };
 
     threadgroup float query_values[D];
@@ -157,10 +156,10 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
     threadgroup float recurrent_decay[1];
     threadgroup float recurrent_beta[1];
 
-#if TYLOINFER_GDN_SEQUENCE
+#if MFQ_GDN_SEQUENCE
     constexpr uint COLUMNS_PER_SIMDGROUP = uint(D) / 16u;
     const uint state_head = value_head * uint(D * D);
-#if TYLOINFER_GDN_TRANSPOSED_STATE
+#if MFQ_GDN_TRANSPOSED_STATE
     float saved_state[COLUMNS_PER_SIMDGROUP][4];
     for (uint item = 0u; item < COLUMNS_PER_SIMDGROUP; ++item)
         for (uint row = 0u; row < 4u; ++row)
@@ -187,7 +186,7 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
                    ? uint(HK * D) + head * uint(D)
                    : uint(2 * HK * D) + head * uint(D));
         const bool write_shared_state =
-            !(is_query || is_key) || (TYLOINFER_GDN_TILED_HEADS
+            !(is_query || is_key) || (MFQ_GDN_TILED_HEADS
                 ? value_head < uint(HK) : value_head % uint(HV / HK) == 0u);
 
         float activated[4];
@@ -197,7 +196,7 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
             const uint channel = channel_base + dimension;
             float convolution = 0.0f;
             for (uint tap = 0u; tap < 3u; ++tap) {
-#if TYLOINFER_GDN_SEQUENCE
+#if MFQ_GDN_SEQUENCE
                 uint combined = token + tap;
                 float past = combined < 3u
                     ? convolution_state[combined * uint(C) + channel]
@@ -220,7 +219,7 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
             square_sum += activated_value * activated_value;
 
             if (write_shared_state && head_part == 0u) {
-#if TYLOINFER_GDN_SEQUENCE
+#if MFQ_GDN_SEQUENCE
                 if (token + 1u == tokens) {
                     for (uint tap = 0u; tap < 3u; ++tap) {
                         uint combined = tokens + tap;
@@ -275,7 +274,7 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
         const float tail =
             1.0f / (1.0f + metal::precise::exp(metal::abs(beta_input)));
         recurrent_beta[0] = beta_input < 0.0f ? tail : 1.0f - tail;
-#if TYLOINFER_GDN_SEQUENCE
+#if MFQ_GDN_SEQUENCE
         if (head_part == 0u) {
             gate_out[value_head * tokens + token] = gate_log;
             beta_out[value_head * tokens + token] = recurrent_beta[0];
@@ -287,16 +286,16 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
     // Each simdgroup owns eight output columns. For every column all 32 lanes
     // retain the generic kernel's four interleaved key rows and simd_sum
     // reduction order, while q/k are reused from threadgroup memory.
-#if !TYLOINFER_GDN_SEQUENCE
+#if !MFQ_GDN_SEQUENCE
     constexpr uint COLUMNS_PER_SIMDGROUP = uint(D) / 16u;
     const uint state_head = value_head * uint(D * D);
 #endif
     const float decay = recurrent_decay[0];
     const float beta_value = recurrent_beta[0];
-#if !TYLOINFER_GDN_TRANSPOSED_STATE
+#if !MFQ_GDN_TRANSPOSED_STATE
     for (uint item = 0u; item < COLUMNS_PER_SIMDGROUP; item += 4u) {
         const uint column = column_base + simd_group * COLUMNS_PER_SIMDGROUP + item;
-#if TYLOINFER_GDN_SEQUENCE
+#if MFQ_GDN_SEQUENCE
         thread float4* state_values = saved_vectors[item / 4u];
 #else
         float4 state_values[4];
@@ -304,7 +303,7 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
         float4 projected_key(0.0f);
         for (uint row = 0u; row < 4u; ++row) {
             const uint key_row = lane + row * 32u;
-#if !TYLOINFER_GDN_SEQUENCE
+#if !MFQ_GDN_SEQUENCE
             state_values[row] = *reinterpret_cast<device const float4*>(
                 recurrent_state + state_head + key_row * uint(D) + column);
 #endif
@@ -319,7 +318,7 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
             const uint key_row = lane + row * 32u;
             state_values[row] = decay * state_values[row] + key_values[key_row] * delta;
             result += state_values[row] * query_values[key_row];
-#if !TYLOINFER_GDN_SEQUENCE
+#if !MFQ_GDN_SEQUENCE
             *reinterpret_cast<device float4*>(recurrent_out + state_head + key_row * uint(D) + column) = state_values[row];
 #endif
         }
@@ -335,7 +334,7 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
         for (uint row = 0u; row < 4u; ++row) {
             const uint key_row = lane + row * 32u;
             state_values[row] =
-#if TYLOINFER_GDN_SEQUENCE
+#if MFQ_GDN_SEQUENCE
                 saved_state[item][row];
 #else
                 recurrent_state[state_head + state_offset(column, key_row)];
@@ -352,7 +351,7 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
             state_values[row] = decay * state_values[row] +
                 key_values[key_row] * delta;
             result += state_values[row] * query_values[key_row];
-#if TYLOINFER_GDN_SEQUENCE
+#if MFQ_GDN_SEQUENCE
             saved_state[item][row] = state_values[row];
 #else
             recurrent_out[state_head + state_offset(column, key_row)] = state_values[row];
@@ -367,16 +366,16 @@ constexpr const char* kGatedDeltaDecodeStepSource = R"METAL(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     if (simd_group == 0u) {
-#if TYLOINFER_GDN_HEAD_SPLITS > 1
+#if MFQ_GDN_HEAD_SPLITS > 1
         output[(token * uint(HV) + value_head) * uint(D) + column_base + lane] = recurrent_output[column_base + lane];
 #else
         gated_delta_output_norm(recurrent_output, output_gate, output, norm_weight, params, lane, value_head, token);
 #endif
     }
-#if TYLOINFER_GDN_SEQUENCE
+#if MFQ_GDN_SEQUENCE
     threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-#if TYLOINFER_GDN_TRANSPOSED_STATE
+#if MFQ_GDN_TRANSPOSED_STATE
     for (uint item = 0u; item < COLUMNS_PER_SIMDGROUP; ++item)
         for (uint row = 0u; row < 4u; ++row)
             recurrent_out[state_head + state_offset(column_base + simd_group * COLUMNS_PER_SIMDGROUP + item,
@@ -420,13 +419,13 @@ std::string gdn_step_source(const GdnStepConfig& config, const std::string& kern
     source += "#define HV " + std::to_string(config.value_heads) + "\n";
     source += "#define D 128\n#define C " + std::to_string((2 * config.key_heads + config.value_heads) * 128) + "\n";
     source += "#define OUTPUT_GATE_SILU " + std::to_string(static_cast<int>(config.silu)) + "\n";
-    source += "#define TYLOINFER_GDN_SEQUENCE " + std::to_string(static_cast<int>(config.sequence)) + "\n";
-    source += "#define TYLOINFER_GDN_TILED_HEADS " + std::to_string(static_cast<int>(config.tiled_heads)) + "\n";
+    source += "#define MFQ_GDN_SEQUENCE " + std::to_string(static_cast<int>(config.sequence)) + "\n";
+    source += "#define MFQ_GDN_TILED_HEADS " + std::to_string(static_cast<int>(config.tiled_heads)) + "\n";
     source +=
-        "#define TYLOINFER_GDN_TRANSPOSED_STATE " + std::to_string(static_cast<int>(config.transposed_state)) + "\n";
-    source += "#define TYLOINFER_GDN_HEAD_SPLITS " + std::to_string(config.head_splits) + "\n";
+        "#define MFQ_GDN_TRANSPOSED_STATE " + std::to_string(static_cast<int>(config.transposed_state)) + "\n";
+    source += "#define MFQ_GDN_HEAD_SPLITS " + std::to_string(config.head_splits) + "\n";
     source += "#define OUTPUT_TYPE " + std::string(metal_type(config.output_dtype)) + "\n";
-    source += "#define TYLOINFER_GDN_ROUND_FP16 " + std::to_string(config.round_fp16) + "\n";
+    source += "#define MFQ_GDN_ROUND_FP16 " + std::to_string(config.round_fp16) + "\n";
     source += kGatedDeltaOutputNormSource;
     source += "kernel void " + kernel_name + "(";
     const std::array<const char*, 5> projection_names{"qk", "value", "output_gate", "alpha", "beta"};
@@ -817,7 +816,7 @@ constexpr const char* kGatedDeltaNetSource = R"METAL(
         uint query_offset = (query_sequence + token) * uint(D);
         uint value_offset = (value_sequence + token) * uint(D);
         float key_values[ROWS];
-#if !TYLOINFER_GDN_STATE_ONLY
+#if !MFQ_GDN_STATE_ONLY
         float query_values[ROWS];
 #endif
         for (uint row = 0u; row < ROWS; ++row) {
@@ -825,7 +824,7 @@ constexpr const char* kGatedDeltaNetSource = R"METAL(
             key_values[row] = state_row < uint(D)
                 ? k[query_offset + state_row]
                 : 0.0f;
-#if !TYLOINFER_GDN_STATE_ONLY
+#if !MFQ_GDN_STATE_ONLY
             query_values[row] = state_row < uint(D)
                 ? q[query_offset + state_row]
                 : 0.0f;
@@ -861,7 +860,7 @@ constexpr const char* kGatedDeltaNetSource = R"METAL(
                 beta_value;
         }
 
-#if !TYLOINFER_GDN_STATE_ONLY
+#if !MFQ_GDN_STATE_ONLY
         float result = 0.0f;
 #endif
         if (KDA != 0) {
@@ -872,7 +871,7 @@ constexpr const char* kGatedDeltaNetSource = R"METAL(
                     : 0.0f;
                 state_values[row] =
                     decay * state_values[row] + key_values[row] * delta;
-#if !TYLOINFER_GDN_STATE_ONLY
+#if !MFQ_GDN_STATE_ONLY
                 result += state_values[row] * query_values[row];
 #endif
             }
@@ -881,12 +880,12 @@ constexpr const char* kGatedDeltaNetSource = R"METAL(
             for (uint row = 0u; row < ROWS; ++row) {
                 state_values[row] =
                     decay * state_values[row] + key_values[row] * delta;
-#if !TYLOINFER_GDN_STATE_ONLY
+#if !MFQ_GDN_STATE_ONLY
                 result += state_values[row] * query_values[row];
 #endif
             }
         }
-#if !TYLOINFER_GDN_STATE_ONLY
+#if !MFQ_GDN_STATE_ONLY
         result = simd_sum(result);
         if (lane == 0u) {
             out[value_offset + column] = result * scale;
@@ -1109,7 +1108,7 @@ constexpr const char* kLinearConvQkvSource = R"METAL(
 mlx::core::fast::CustomKernelFunction make_gdn_kernel(bool state_only = false) {
     CompileOptions options;
     options.math_mode = MathMode::Fast;
-    std::string source = state_only ? "#define TYLOINFER_GDN_STATE_ONLY 1\n" : "#define TYLOINFER_GDN_STATE_ONLY 0\n";
+    std::string source = state_only ? "#define MFQ_GDN_STATE_ONLY 1\n" : "#define MFQ_GDN_STATE_ONLY 0\n";
     source += kGatedDeltaNetSource;
     return mlx::core::fast::metal_kernel(state_only ? "mfq_cpp_gated_delta_net_state" : "mfq_cpp_gated_delta_net",
                                          state_only ? std::vector<std::string>{"k", "v", "g", "beta", "state_in"}
@@ -1359,22 +1358,6 @@ ConvBias normalize_conv_bias(const std::optional<array>& bias, int channels) {
     return {std::move(result), true};
 }
 
-bool cached_depthwise_conv_fast_path_enabled() noexcept {
-    static const bool enabled = [] {
-        const char* setting = std::getenv("TYLOINFER_METAL_CACHED_DEPTHWISE_CONV_FAST");
-        return setting == nullptr || std::atoi(setting) != 0;
-    }();
-    return enabled;
-}
-
-bool gdn_blocked_prefill_enabled() noexcept {
-    static const bool enabled = [] {
-        const char* setting = std::getenv("TYLOINFER_METAL_GDN_BLOCKED_PREFILL");
-        return setting == nullptr || std::atoi(setting) != 0;
-    }();
-    return enabled;
-}
-
 std::vector<std::pair<std::string, mlx::core::fast::TemplateArg>>
 gdn_templates(int batch, int query_heads, int value_heads, int dimension, bool key_decay_attention,
               bool transposed_state, bool tiled_heads) {
@@ -1401,16 +1384,6 @@ MlxGatedDeltaGates gated_delta_gates(const array& alpha, const array& beta, cons
         dt_bias.shape(0) != alpha.shape(2) || decay_scale.shape(0) != alpha.shape(2) || !floating(alpha.dtype()) ||
         !floating(beta.dtype()) || !floating(dt_bias.dtype()) || !floating(decay_scale.dtype())) {
         throw std::invalid_argument("Gated DeltaNet gate geometry/dtype mismatch");
-    }
-    const char* setting = std::getenv("TYLOINFER_METAL_GDN_GATES");
-    if (setting != nullptr && std::string(setting) == "0") {
-        auto input = mlx::core::astype(alpha, mlx::core::float32) + mlx::core::astype(dt_bias, mlx::core::float32);
-        auto softplus =
-            mlx::core::maximum(input, array(0.0f)) + mlx::core::log1p(mlx::core::exp(-mlx::core::abs(input)));
-        return {
-            mlx::core::transpose(mlx::core::astype(decay_scale, mlx::core::float32) * softplus, {0, 2, 1}),
-            mlx::core::transpose(mlx::core::sigmoid(mlx::core::astype(beta, mlx::core::float32)), {0, 2, 1}),
-        };
     }
     const Shape output_shape{alpha.shape(0), alpha.shape(2), alpha.shape(1)};
     auto outputs = gdn_gates_kernel()({alpha, beta, dt_bias, decay_scale}, {output_shape, output_shape},
@@ -1521,13 +1494,11 @@ MlxGatedDeltaPackedTreeResult gated_delta_decode_packed_trees(const std::vector<
         projections[2].shape() != projections[1].shape() ||
         projections[3].shape() != Shape{1, total_rows, value_heads} || projections[4].shape() != projections[3].shape())
         throw std::invalid_argument("invalid GDN verification tree projections");
-    const char* gates_setting = std::getenv("TYLOINFER_METAL_GDN_GATES");
-    const bool allow_gates = !gates_setting || std::string_view(gates_setting) != "0";
     // One tree has only one workgroup per value head. Give each group
     // twice as many SIMD groups to cover the recurrent state columns.
     const bool single =
-        lanes.size() == 1 && allow_gates && key_heads == 16 && value_heads == 32 && metal_apple_gpu_core_count() >= 32;
-    const bool fuse_gates = single || (lanes.size() > 1 && allow_gates);
+        lanes.size() == 1 && key_heads == 16 && value_heads == 32 && metal_apple_gpu_core_count() >= 32;
+    const bool fuse_gates = single || lanes.size() > 1;
     const int threads = single ? 512 : 256;
     auto gates = fuse_gates ? MlxGatedDeltaGates{real_contiguous(projections[3]), real_contiguous(projections[4])}
                             : gated_delta_gates(projections[3], projections[4], dt_bias, decay_scale);
@@ -2031,8 +2002,7 @@ MlxGatedDeltaNetResult gated_delta_net_impl(const array& query, const array& key
     // existing public contract.  The two tiny state transposes are amortized
     // over a long prefill and avoid repeatedly streaming q/k/state per value
     // column in the old kernel.
-    const bool use_blocked_prefill =
-        gdn_blocked_prefill_enabled() && !key_decay_attention && tokens >= 64 && dimension == 128;
+    const bool use_blocked_prefill = !key_decay_attention && tokens >= 64 && dimension == 128;
     if (use_blocked_prefill) {
         auto blocked_state =
             transposed_state ? state_values : mlx::core::contiguous(mlx::core::transpose(state_values, {0, 1, 3, 2}));
@@ -2151,8 +2121,7 @@ MlxCachedDepthwiseConvResult cached_depthwise_conv_silu(const array& input, cons
         throw std::runtime_error("cached depthwise convolution state shape mismatch");
     }
 
-    const bool fast_decode = cached_depthwise_conv_fast_path_enabled() && tokens == 1 && packed_weight.kernel >= 2 &&
-                             packed_weight.kernel <= 16 && state_length <= 64;
+    const bool fast_decode = tokens == 1 && packed_weight.kernel >= 2 && packed_weight.kernel <= 16 && state_length <= 64;
     if (fast_decode) {
         const std::int64_t size = static_cast<std::int64_t>(batch) * channels;
         auto outputs = cached_depthwise_conv_decode_kernel()(

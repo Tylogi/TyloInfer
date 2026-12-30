@@ -41,12 +41,8 @@ DiskBudgetLock::~DiskBudgetLock() {
 }
 
 std::filesystem::path disk_budget_directory() {
-    const char* root = std::getenv("TYLOINFER_DISK_BUDGET_DIR");
-    if (root && *root)
-        return root;
 #ifdef _WIN32
-    const char* user = std::getenv("USERNAME");
-    return std::filesystem::temp_directory_path() / (std::string("mfq-disk-budget-") + (user ? user : "user"));
+    return std::filesystem::temp_directory_path() / "mfq-disk-budget";
 #else
     return std::filesystem::temp_directory_path() / ("mfq-disk-budget-" + std::to_string(::getuid()));
 #endif

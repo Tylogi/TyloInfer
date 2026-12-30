@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -60,11 +59,6 @@ int positive_argument(int argc, char** argv, int index, int fallback, const char
         throw std::invalid_argument(std::string(name) + " must be positive");
     }
     return value;
-}
-
-const char* environment_or_default(const char* name, const char* fallback) {
-    const auto* value = std::getenv(name);
-    return value == nullptr || *value == '\0' ? fallback : value;
 }
 
 GraphStats inspect_graph(const array& root) {
@@ -389,14 +383,7 @@ int main(int argc, char** argv) {
         const int steps = positive_argument(argc, argv, 3, 16, "steps");
         const int prompt_tokens = positive_argument(argc, argv, 4, 16, "prompt_tokens");
 
-#ifdef TYLOINFER_MLX_METALLIB_DEFAULT
-        mlx::core::metal::set_metallib_path(TYLOINFER_MLX_METALLIB_DEFAULT);
-#endif
         mlx::core::set_default_device(mlx::core::Device::gpu);
-        std::cout << "profile_environment MLX_MAX_OPS_PER_BUFFER="
-                  << environment_or_default("MLX_MAX_OPS_PER_BUFFER", "<device-default>")
-                  << " MLX_MAX_MB_PER_BUFFER=" << environment_or_default("MLX_MAX_MB_PER_BUFFER", "<device-default>")
-                  << "\n";
 
         const auto load_start = Clock::now();
         const MfqContainer container(argv[1]);

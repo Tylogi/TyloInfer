@@ -80,7 +80,7 @@ class MoeSharedExpert {
 
   private:
     DenseTensor raw(const Projector&, const DenseTensor&, const DenseTensor& indexed_input = {}) const;
-    bool tq = false, row_parallel = false;
+    bool tq = false;
 };
 
 struct MoeScratchCache {

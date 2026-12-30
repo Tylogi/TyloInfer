@@ -1,9 +1,7 @@
 #include "launch.h"
-#include "env.h"
 #include "engine/backends/cuda/kernels/sampling/raw.h"
 #include <stdexcept>
 #include <climits>
-#include <cstdlib>
 #include <cstdint>
 #include <utility>
 #include <algorithm>
@@ -25,15 +23,11 @@ struct TopKWorkspace {
 };
 
 TopKWorkspace top_k_workspace(int vocabulary, int rows, std::int64_t top_k) {
-    const char* radix_env = tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_TOPK");
     const bool radix_candidate =
-        rows > 0 && rows <= 65535 && top_k <= SAMPLE_RADIX_MAX_TOP_K && (!radix_env || radix_env[0] != '0');
-    const char* key_env = radix_candidate ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_KEYS") : nullptr;
-    const bool keys = radix_candidate && (!key_env || key_env[0] != '0');
+        rows > 0 && rows <= 65535 && top_k <= SAMPLE_RADIX_MAX_TOP_K;
+    const bool keys = radix_candidate;
     const bool radix = radix_candidate && (keys || rows == 1);
-    const char* item_env = keys ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_RADIX_ITEMS") : nullptr;
-    const int requested = item_env ? std::atoi(item_env) : (vocabulary <= 8192 ? 1 : vocabulary <= 65536 ? 4 : 8);
-    const int items = requested == 8 ? 8 : requested == 1 ? 1 : 4;
+    const int items = vocabulary <= 8192 ? 1 : vocabulary <= 65536 ? 4 : 8;
     const int span = keys ? SAMPLE_BD * items : SAMPLE_BD;
     const auto blocks = (vocabulary - 1) / span + 1;
     return {radix, keys, items, radix ? std::int64_t(blocks) * top_k * rows : 0};
@@ -186,8 +180,6 @@ void sample_top_k_top_p_into(const ::tyloi::DenseTensor& logits, const float* ra
     if (!(top_k > 0 && top_k <= V && top_k <= SAMPLE_MAX_TOP_K))
         throw std::runtime_error("sample_top_k_top_p: top_k must be in [1, min(V,1024)]");
     const auto [radix, keys, items, capacity] = top_k_workspace(V, B, top_k);
-    const char* bitonic_env = keys ? tyloi::cuda::env_lookup("TYLOINFER_SAMPLE_KEY_BITONIC") : nullptr;
-    const bool bitonic = !bitonic_env || bitonic_env[0] != '0';
     ::tyloi::DenseTensor a, b, c, d;
     if (radix) {
         a = ::tyloi::cuda::empty({capacity}, logits.options().dtype(keys ? ::tyloi::kInt64 : ::tyloi::kFloat32));
@@ -200,7 +192,7 @@ void sample_top_k_top_p_into(const ::tyloi::DenseTensor& logits, const float* ra
     tyloi::cuda::sampling_raw::topk(
         logits.data_ptr(), random, output, a.defined() ? a.data_ptr() : nullptr, b.defined() ? b.data_ptr() : nullptr,
         c.defined() ? c.data_ptr() : nullptr, d.defined() ? d.data_ptr() : nullptr, B, V, int(top_k),
-        float(temperature), float(top_p), radix, keys, items, bitonic, sample_type(logits), mfq_current_cuda_stream());
+        float(temperature), float(top_p), radix, keys, items, sample_type(logits), mfq_current_cuda_stream());
 }
 } // namespace
 

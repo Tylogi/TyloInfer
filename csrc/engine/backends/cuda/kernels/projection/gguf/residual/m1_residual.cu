@@ -5,7 +5,6 @@
 #include "../dot/dot.cuh"
 #include "../quantize.cuh"
 #include "../dense/rows.cuh"
-#include "../../../kernel_dispatch_trace.h"
 #include <climits>
 #include <stdexcept>
 
@@ -102,10 +101,7 @@ void matvec_m1_residual(ggml_type type, const void* packed, uint64_t stride, int
         fn<<<unsigned((rows + Outputs - 1) / Outputs), dim3(32, BlockWarps), Shared, stream>>>(
             static_cast<const uint8_t*>(packed), stride, int(rows), int(columns), input,
             static_cast<const half*>(residual), static_cast<half*>(output));
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "gguf_m1_residual", reinterpret_cast<const void*>(fn),
-                                   "M=1 format=" + std::to_string(F) + " k_warps=" + std::to_string(W) + " aligned=" +
-                                       std::to_string(Aligned) + " shared_codebook=" + std::to_string(Cached));
+
     };
     const auto format = [&]<int F, bool Aligned>() {
         if constexpr (F == GGML_TYPE_IQ1_S || F == GGML_TYPE_IQ1_M) {

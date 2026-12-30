@@ -4,16 +4,12 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <cstring>
 #include <limits>
-#include <cstdlib>
-#include <iostream>
 #include <mutex>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -53,14 +49,6 @@ std::shared_ptr<AllocationBudget> device_allocation_budget(int device) {
     auto& budget=allocation_budgets[device];
     if(!budget) {
         auto candidate=std::make_shared<AllocationBudget>();
-        if(const auto* value=std::getenv("TYLOINFER_CUDA_VRAM_LIMIT_GIB")) {
-            char* end=nullptr;const double gib=std::strtod(value,&end);
-            const long double bytes=static_cast<long double>(gib)*1024*1024*1024;
-            if(end==value || *end || !std::isfinite(gib) || gib<0 ||
-                bytes>std::numeric_limits<std::size_t>::max() || (gib>0 && bytes<1))
-                throw Error("TYLOINFER_CUDA_VRAM_LIMIT_GIB must be a finite non-negative GiB value");
-            candidate->limit=static_cast<std::size_t>(bytes);
-        }
 #ifdef _WIN32
         if(candidate->limit) {
             Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
@@ -451,63 +439,12 @@ void Graph::capture_end() {
             pool_streams_[index].stream());
     }
     TYLOINFER_NATIVE_CUDA_CHECK(capture_status);
-    if (const char* dot_path = std::getenv("TYLOINFER_NATIVE_CUDA_GRAPH_DOT");
-        dot_path != nullptr && dot_path[0] != '\0') {
-        TYLOINFER_NATIVE_CUDA_CHECK(hipGraphDebugDotPrint(
-            graph_, dot_path, hipGraphDebugDotFlagsVerbose));
-    }
-    if (const char* trace = std::getenv("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH");
-        trace != nullptr && std::atoi(trace) != 0) {
-        std::size_t count = 0;
-        TYLOINFER_NATIVE_CUDA_CHECK(hipGraphGetNodes(graph_, nullptr, &count));
-        std::vector<hipGraphNode_t> nodes(count);
-        TYLOINFER_NATIVE_CUDA_CHECK(hipGraphGetNodes(graph_, nodes.data(), &count));
-        std::unordered_set<void*> allocations;
-        std::unordered_set<void*> frees;
-        std::size_t kernels = 0;
-        std::size_t copies = 0;
-        for (auto node : nodes) {
-            hipGraphNodeType type = hipGraphNodeTypeEmpty;
-            TYLOINFER_NATIVE_CUDA_CHECK(hipGraphNodeGetType(node, &type));
-            if (type == hipGraphNodeTypeKernel) {
-                ++kernels;
-            } else if (type == hipGraphNodeTypeMemcpy) {
-                ++copies;
-            } else if (type == hipGraphNodeTypeMemAlloc) {
-                hipMemAllocNodeParams params{};
-                TYLOINFER_NATIVE_CUDA_CHECK(hipGraphMemAllocNodeGetParams(node, &params));
-                allocations.insert(reinterpret_cast<void*>(params.dptr));
-            } else if (type == hipGraphNodeTypeMemFree) {
-                void* pointer = nullptr;
-                TYLOINFER_NATIVE_CUDA_CHECK(hipGraphMemFreeNodeGetParams(node, &pointer));
-                frees.insert(pointer);
-            }
-        }
-        std::size_t allocation_only = 0;
-        std::size_t free_only = 0;
-        for (auto pointer : allocations) {
-            allocation_only += frees.contains(pointer) ? 0 : 1;
-        }
-        for (auto pointer : frees) {
-            free_only += allocations.contains(pointer) ? 0 : 1;
-        }
-        std::cerr << "native_cuda_graph nodes=" << count
-                  << " kernels=" << kernels
-                  << " copies=" << copies
-                  << " allocations=" << allocations.size()
-                  << " frees=" << frees.size()
-                  << " allocation_only=" << allocation_only
-                  << " free_only=" << free_only << '\n';
-    }
     TYLOINFER_NATIVE_CUDA_CHECK(hipGraphInstantiateWithFlags(&executable_, graph_, 0));
     // A first replay may block in the driver while it uploads a large graph.
     // Prepare it before replay can wait for CPU-produced mapped flags.
-    if (const char* upload = std::getenv("TYLOINFER_NATIVE_CUDA_GRAPH_UPLOAD");
-        upload == nullptr || std::atoi(upload) != 0) {
-        TYLOINFER_NATIVE_CUDA_CHECK(hipGraphUpload(executable_, stream_.stream()));
-        TYLOINFER_NATIVE_CUDA_CHECK(hipStreamSynchronize(stream_.stream()));
-        default_context(stream_.device_index())->check_memory_limit();
-    }
+    TYLOINFER_NATIVE_CUDA_CHECK(hipGraphUpload(executable_, stream_.stream()));
+    TYLOINFER_NATIVE_CUDA_CHECK(hipStreamSynchronize(stream_.stream()));
+    default_context(stream_.device_index())->check_memory_limit();
 }
 
 void Graph::replay() {

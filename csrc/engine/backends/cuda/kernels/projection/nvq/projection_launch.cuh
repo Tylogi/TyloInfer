@@ -1,30 +1,14 @@
 #pragma once
 int aligned_group_rows_per_block(int format) {
-    const char* value = tyloi::cuda::env_lookup(format == kNvq2JscXLGroupExec ? "TYLOINFER_NVQ_GROUP_ROWS_E8"
-                                                                              : "TYLOINFER_NVQ_GROUP_ROWS_D4");
-    if (value == nullptr)
-        value = tyloi::cuda::env_lookup("TYLOINFER_NVQ_GROUP_ROWS");
-    if (value != nullptr && value[0] == '4')
-        return 4;
-    if (value != nullptr && value[0] == '2')
-        return 2;
     return 1;
 }
 
 int aligned_group_row_tile(int format) {
-    const char* value = tyloi::cuda::env_lookup(format == kNvq2JscXLGroupExec ? "TYLOINFER_NVQ_ROW_TILE_E8"
-                                                                              : "TYLOINFER_NVQ_ROW_TILE_D4");
-    if (value == nullptr)
-        value = tyloi::cuda::env_lookup("TYLOINFER_NVQ_ROW_TILE");
-    return value == nullptr ? 0 : std::atoi(value);
+    return 0;
 }
 
 bool aligned_group_e8_down_w32r1_enabled() {
-    static const bool value = [] {
-        const char* text = tyloi::cuda::env_lookup("TYLOINFER_NVQ_E8_STAGE_DOWN_W32R1");
-        return text == nullptr || text[0] != '0';
-    }();
-    return value;
+    return true;
 }
 
 template <int FORMAT, int NWARPS, int ROWS_PER_WARP, bool MULTI2, bool STAGE_E8_THREE_BANKS = false,

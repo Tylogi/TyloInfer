@@ -27,7 +27,7 @@ void live_scores(const void*, const void*, const std::int64_t*, float*, int, int
 cudaError_t prepare_live_topk();
 /** Launch one stage of live top-k reduction. */
 void live_topk(const float*, const std::int64_t*, float*, std::int64_t*, const std::int64_t*, int, int, int, int, int,
-               int, bool, std::int32_t*, int, bool, cudaStream_t);
+               int, std::int32_t*, int, bool, cudaStream_t);
 /** Expand selected block IDs when top-k falls back to the ordinary operation. */
 void selected_blocks(const std::int64_t*, const std::int64_t*, std::int32_t*, int, int, int, int, cudaStream_t);
 } // namespace tyloi::cuda::qwen4_raw

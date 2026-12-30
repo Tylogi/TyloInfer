@@ -5,7 +5,6 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/recurrent_copy_batch.h"
 #include "engine/backends/cuda/native/collectives.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/ops/ops.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/ops/activation.h"

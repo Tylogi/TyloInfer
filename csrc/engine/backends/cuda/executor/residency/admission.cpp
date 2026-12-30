@@ -37,9 +37,7 @@ bool RoutedAdmission::fits_new_slots(const Candidate& candidate, std::size_t ava
 }
 
 RoutedAdmission::CandidateScope RoutedAdmission::candidates() {
-    candidate_started_ = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false)
-                             ? std::chrono::steady_clock::now()
-                             : std::chrono::steady_clock::time_point{};
+    candidate_started_ = std::chrono::steady_clock::time_point{};
     return CandidateScope(candidates_);
 }
 
@@ -168,8 +166,6 @@ bool RoutedAdmission::reuse_upload_packet(DenseTensor& packet) {
         if (slot.packet.defined() && slot.packet.nbytes() >= packet.nbytes())
             return false;
         std::swap(slot.packet, packet);
-        if (cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-            std::fprintf(stderr, "runtime_routed_admission_reused_packet bytes=%zu\n", slot.packet.nbytes());
         return true;
     }
     return false;
@@ -649,11 +645,6 @@ std::size_t RoutedAdmission::admit(std::span<Candidate> candidates, Device devic
         }
     }
     ends.push_back(copies.size());
-    if (allow_exchange && cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-        std::fprintf(stderr,
-                     "runtime_routed_admission_prepared groups=%zu exchanges=%zu bytes=%zu "
-                     "backup_misses=%zu allocation_misses=%zu source_misses=%zu\n",
-                     submitted, exchanges, bytes, backup_misses, allocation_misses, source_misses);
     if (copies.empty())
         return 0;
     // Every pageable backup needs a pinned DMA destination before any

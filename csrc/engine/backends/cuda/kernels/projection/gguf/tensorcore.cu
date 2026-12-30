@@ -1,5 +1,4 @@
 #include "linear.h"
-#include "engine/backends/cuda/native/env.h"
 #include <cublas_v2.h>
 #include <cublasLt.h>
 #include <cuda_fp16.h>
@@ -215,14 +214,6 @@ void gemm_scaled_f16(const void* input, const void* weight, const std::int32_t* 
                      output, CUDA_R_32F, int(rows), CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
     if (status != CUBLAS_STATUS_SUCCESS)
         throw std::runtime_error("GGUF scaled FP16 GEMM failed: " + std::to_string(int(status)));
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic<bool> reported{false};
-        if (!reported.exchange(true, std::memory_order_relaxed))
-            std::fprintf(stderr,
-                         "native_gguf_prefill_scaled_f16 rows=%lld output_rows=%lld columns=%lld fp32_output=1 "
-                         "power_of_two_row_scaling=1\n",
-                         static_cast<long long>(tokens), static_cast<long long>(rows), static_cast<long long>(columns));
-    }
     const auto blocks = unsigned(std::min(std::int64_t(65535), (tokens * rows + 255) / 256));
     restore_scale<<<blocks, 256, 0, stream>>>(output, input_exponents, weight_exponents, tokens, rows);
     checked(cudaGetLastError());
@@ -466,15 +457,6 @@ void prefill_gemm_f16_residual(const void* input, const void* weight, const void
     }
     // The library adds C before the final FP16 store. This removes one FP16
     // rounding boundary relative to a separate result and residual add.
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic<bool> reported[2]{};
-        if (!reported[int(bool(prepared))].exchange(true))
-            std::fprintf(stderr,
-                         "native_gguf_prefill_gemm_residual actual_match=1 M=%lld N=%lld K=%lld immutable_residual=1 "
-                         "lt=%d separate_C_D=1 scratch_bytes=%zu allocator_owned=1\n",
-                         static_cast<long long>(tokens), static_cast<long long>(rows), static_cast<long long>(columns),
-                         int(bool(prepared)), prepared.workspace_bytes);
-    }
 }
 
 void prefill_gemm_f16_accum(const void* input, const void* weight, void* temporary, void* output, bool half_output,

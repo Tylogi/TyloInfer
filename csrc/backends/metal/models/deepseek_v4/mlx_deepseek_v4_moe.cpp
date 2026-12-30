@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -30,25 +29,6 @@ double current_thread_cpu_seconds() noexcept {
         return 0.0;
     }
     return static_cast<double>(value.tv_sec) + static_cast<double>(value.tv_nsec) * 1.0e-9;
-}
-
-bool ssd_device_route_enabled() noexcept {
-    const char* value = std::getenv("TYLOINFER_SSD_DEVICE_ROUTE");
-    return value != nullptr && std::string_view(value) != "0";
-}
-
-bool mxfp4_pair_blocks_enabled(int route_count) noexcept {
-    // The crossover was validated on M3 Ultra. Small tails retain MLX's
-    // lower-overhead gather-QMM path, and other Apple GPU families stay on
-    // the portable implementation until measured independently.
-    if (route_count < 16384)
-        return false;
-    const char* value = std::getenv("TYLOINFER_DSV4_MXFP4_PAIR_BLOCKS");
-    if (value == nullptr) {
-        return mlx_apple_chip_is("Apple M3 Ultra");
-    }
-    const auto setting = std::string_view(value);
-    return setting == "1" || setting == "true" || setting == "on";
 }
 
 int checked_int(std::size_t value, const char* name) {
@@ -391,18 +371,10 @@ MlxDeepseekV4Moe::MlxDeepseekV4Moe(
         &shared_gate_,
         &shared_up_,
     });
-    const char* grouped_gate_up_env = std::getenv("TYLOINFER_METAL_DSV4_SHARED_GATE_UP_GROUPED");
-    const bool grouped_gate_up_enabled = grouped_gate_up_env == nullptr || std::string_view(grouped_gate_up_env) != "0";
-    const char* fused_swiglu_env = std::getenv("TYLOINFER_METAL_DSV4_SHARED_SWIGLU_FUSED");
-    fused_shared_swiglu_ = fused_swiglu_env == nullptr || std::string_view(fused_swiglu_env) != "0";
-    const char* fused_router_env = std::getenv("TYLOINFER_METAL_DSV4_DENSE_ROUTER_FUSED");
-    fused_dense_router_ = fused_router_env == nullptr || std::string_view(fused_router_env) != "0";
-    if (grouped_gate_up_enabled) {
-        shared_gate_up_batch_.emplace(std::vector<const MlxLinear*>{
-            &shared_gate_,
-            &shared_up_,
-        });
-    }
+    shared_gate_up_batch_.emplace(std::vector<const MlxLinear*>{
+        &shared_gate_,
+        &shared_up_,
+    });
 }
 
 int MlxDeepseekV4Moe::recommended_prefill_chunk_size() const noexcept { return 0; }
@@ -511,9 +483,8 @@ MlxDeepseekV4MoeBranches MlxDeepseekV4Moe::forward_branches(const array& input, 
     const bool route_transaction =
         tyloi::mfq_compat_enabled && ssd_expert_cache_ && ssd_expert_cache_->route_transaction_active();
     const bool transaction_rows_supported = route_transaction && rows >= 1 && rows <= 6;
-    const bool standalone_device_route = rows == 1 && ssd_device_route_enabled();
     if (tyloi::mfq_compat_enabled && ssd_expert_cache_ && prefetched == nullptr &&
-        (transaction_rows_supported || standalone_device_route) &&
+        transaction_rows_supported &&
         (use_fused_dense_router || use_fused_hash_router || route_transaction)) {
         device_route_snapshot.emplace(ssd_expert_cache_->snapshot_page_table(layer_));
     }

@@ -13,7 +13,6 @@
 #include "load.h"
 #include "state.h"
 #include "forward.h"
-#include "engine/backends/cuda/executor/options.h"
 
 #include "engine/backends/cuda/ops/attention/gdn/launch.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
@@ -482,7 +481,7 @@ void validate_components(const tyloi::ModelGraph& graph) {
 }
 
 Layer load_layer(const ::tyloi::weights::Loader& weights, const Config& config, int layer, const std::string& type,
-                 tyloi::models::DenseFfnRole role, std::string_view tensor_root) {
+                 tyloi::models::DenseFfnRole role, tyloi::state::KvQuantization quantization, std::string_view tensor_root) {
     MfqCudaGuard guard(weights.placement.target.index);
     Layer result;
     result.device = weights.placement.target.index;
@@ -496,7 +495,7 @@ Layer load_layer(const ::tyloi::weights::Loader& weights, const Config& config, 
     }
     case tyloi::models::nemotron_h::MixerKind::full_attention: {
         auto& attention = result.weights.emplace<::tyloi::models::FullAttention>();
-        attention.kv_quantization = cuda_kv_quantization();
+        attention.kv_quantization = quantization;
         tyloi::models::nemotron_h::load_attention(attention, loader, config, layer, tensor_root);
         break;
     }
@@ -568,7 +567,7 @@ void load(Model& model, const ::tyloi::weights::Loader& weights, LayerPlacementC
                 const auto& type = model.metadata.layer_types.at(static_cast<std::size_t>(index));
                 std::cerr << "loading layer " << index << ' ' << type << " CUDA" << std::endl;
                 model.layers.push_back(load_layer(weights.for_layer(::tyloi::Device(::tyloi::kCUDA, device)), config,
-                                                  index, type, tyloi::models::DenseFfnRole::target_layer));
+                                                  index, type, tyloi::models::DenseFfnRole::target_layer, model.kv_quantization));
             }
         }
     } else {
@@ -601,7 +600,7 @@ State::State(const Model& model) : layers(model.layers.size()), model_(&model) {
 }
 
 void State::preallocate() {
-    if (!::tyloi::cuda::options::kv_vram_preallocated())
+    if (!model_->preallocate_kv)
         return;
     for (std::size_t index = 0; index < layers.size(); ++index) {
         auto* cache = std::get_if<tyloi::state::KvView>(&layers[index]);
@@ -617,7 +616,7 @@ void State::preallocate() {
 }
 
 std::vector<std::pair<tyloi::Device, std::size_t>> State::preallocate_growth() const {
-    if (!::tyloi::cuda::options::kv_vram_preallocated())
+    if (!model_->preallocate_kv)
         return {};
     std::vector<std::pair<tyloi::Device, std::size_t>> result;
     for (std::size_t index = 0; index < layers.size(); ++index) {

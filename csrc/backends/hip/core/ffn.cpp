@@ -364,7 +364,7 @@ bool FFN::can_forward_fused_residual(const CudaExecutionConfig& config, const mf
                                      const mfq_tensor_backend::Tensor& residual) const {
     if (config.diagnostic_fp32_residual)
         return false;
-    if (config.ffn_swiglu_fusion && !tq_q8_enabled() && !is_moe && !geglu && swiglu_limit <= 0.0 &&
+    if (config.ffn_swiglu_fusion && !is_moe && !geglu && swiglu_limit <= 0.0 &&
         !important_neurons && !tensor_parallel_dense_compatible() && x.is_cuda() && residual.is_cuda() &&
         x.scalar_type() == mfq_tensor_backend::kFloat16 && residual.scalar_type() == mfq_tensor_backend::kFloat16 &&
         x.is_contiguous() && residual.is_contiguous() && x.dim() > 0 && residual.dim() > 0 && x.numel() == x.size(-1) &&

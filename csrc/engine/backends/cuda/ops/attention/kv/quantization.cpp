@@ -1,7 +1,6 @@
 #include "quantization.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
-#include "engine/config.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,9 +11,6 @@
 #include <vector>
 
 namespace tyloi::cuda {
-tyloi::state::KvQuantization cuda_kv_quantization() { return tyloi::engine::kv_quantization(); }
-std::string cuda_kv_quantization_tag() { return tyloi::engine::kv_quantization_tag(); }
-
 namespace {
 struct TableCache {
     std::mutex mutex;

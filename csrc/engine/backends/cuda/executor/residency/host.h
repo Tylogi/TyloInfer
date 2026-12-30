@@ -3,7 +3,6 @@
 #include "engine/error.h"
 #include "engine/memory/parallel.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/memory/host.h"
@@ -285,14 +284,9 @@ class RoutedPinnedHost {
 
   private:
     std::size_t growth_room(int device, std::size_t budget, std::size_t process_limit, std::size_t host_reserve) const {
-        const auto configured = cuda::options::moe_ram_pin_bytes().value_or(0);
-        if (configured > 0)
-            budget = std::min(budget, static_cast<std::size_t>(configured));
         if (budget <= reserved_)
             return 0;
-        const auto reserve =
-            static_cast<std::size_t>(cuda::options::moe_ram_pin_reserve_bytes().value_or(host_reserve));
-        const auto spare = cuda::routed_host_pinning_room(device, routed_host_headroom(process_limit), reserve);
+        const auto spare = cuda::routed_host_pinning_room(device, routed_host_headroom(process_limit), host_reserve);
         return std::min(budget - reserved_, spare);
     }
 

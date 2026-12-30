@@ -335,15 +335,7 @@ int launch_affine_scores_integer(const float* query, const std::int16_t* keys, c
 #undef RUN
     status = cudaGetLastError();
     if (status == cudaSuccess)
-        if (const auto* trace = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<unsigned> reported{0};
-            const auto bit = queries <= 8 ? 1u << (queries - 1) : 256u;
-            if (!(reported.fetch_or(bit, std::memory_order_relaxed) & bit))
-                std::fprintf(stderr,
-                             "native_indexer_affine16_integer actual_match=1 queries=%d blocks=%d heads=%d width=%d "
-                             "records=%d query_bits=24 int64_affine_correction=1 workspace_bytes=%zu\n",
-                             queries, blocks, heads, width, records, needed);
-        }
+
     return int(status);
 }
 } // namespace

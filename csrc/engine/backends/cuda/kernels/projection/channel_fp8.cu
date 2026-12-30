@@ -17,8 +17,6 @@
 #include <cstdint>
 #include <climits>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -138,8 +136,7 @@ int operand_exponent(std::int64_t width) {
 }
 
 bool fp16_accumulation(std::int64_t width) {
-    const auto* accumulation = std::getenv("TYLOINFER_FP8_FP16_ACCUM");
-    return operand_exponent(width) <= 15 && !(accumulation && std::strcmp(accumulation, "0") == 0);
+    return operand_exponent(width) <= 15;
 }
 
 float rounded_fp8(float value) {
@@ -356,17 +353,6 @@ DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor i
                 }
                 return 0;
             });
-            if (const auto* trace = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-                static bool reported = false;
-                if (!reported) {
-                    reported = true;
-                    std::fprintf(stderr,
-                                 "channel_fp8_gemm fp16_accumulation=%d cublaslt=%d "
-                                 "workspace_bytes=%zu operand_exponent=%d\n",
-                                 int(half_accum), int(bool(plan)), plan ? plan->workspace : 0,
-                                 half_accum ? exponent : 0);
-                }
-            }
         }
         auto restored = output.scalar_type() == dtype ? output : empty(output.sizes(), output.options().dtype(dtype));
         mfq_cuda_record_stream(restored, stream);

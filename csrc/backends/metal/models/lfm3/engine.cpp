@@ -5,14 +5,12 @@
 #include "mlx_gguf.h"
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/executor/executor.h"
-#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/native/stream.h"
 #include <mlx/backend/metal/metal.h>
 #include <mlx/fast.h>
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <limits>
 #include <map>
 #include "engine/weights/source/meta.h"
@@ -119,8 +117,6 @@ struct Engine::Impl {
 
     Impl(Input& input, bool fuse, bool stream)
         : config(input.config), fused(fuse), streaming(stream), format(input.format) {
-        if (const char* library = std::getenv("TYLOINFER_MLX_METALLIB"); library && *library)
-            mx::metal::set_metallib_path(library);
         mx::set_default_device(mx::Device::gpu);
         mx::set_default_stream(mx::new_thread_unsafe_stream(mx::Device::gpu));
         const auto start = Clock::now();
@@ -325,9 +321,8 @@ struct Engine::Impl {
         int first_query = 0;
         // State queries see every key. Keep question masks on the tiled FP32 path.
         const int unmasked_queries = mixed_groups ? state_tokens : tokens;
-        const auto* tf32 = std::getenv("MLX_ENABLE_TF32");
-        if (!sliding && dim == 128 && unmasked_queries >= 1024 && (!tf32 || std::atoi(tf32) != 0) &&
-            !tyloi::metal::mlx_metal_nax_disabled() && tyloi::metal::metal_supports_nax()) {
+        if (!sliding && dim == 128 && unmasked_queries >= 1024 &&
+            tyloi::metal::metal_supports_nax()) {
             auto rows = mx::slice(queries, {0, 0, 0}, {config.heads, unmasked_queries, dim});
             auto attended = rounded(
                 mx::squeeze(mx::fast::scaled_dot_product_attention(mx::expand_dims(rows, 0), mx::expand_dims(keys, 0),

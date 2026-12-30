@@ -18,8 +18,7 @@ void hetero_quant(const HeteroQuant& q, cudaStream_t stream) {
            stream>>>(a.weight_ptrs, a.weight_sizes, a.pool_params, a.expert_pool, a.expert_local, q.codes, q.scales,   \
                      q.ids, static_cast<__half*>(a.output), pairs, routes, static_cast<int>(n_experts), pools,         \
                      static_cast<int>(out_per_expert), routed_input)
-    const char* grouped = tyloi::cuda::env_lookup("TYLOINFER_NVQ_MOE_GROUP_DOT");
-    if (ng <= 128 && out_per_expert <= 4096 && (!grouped || grouped[0] != '0')) {
+    if (ng <= 128 && out_per_expert <= 4096) {
         tyloi::cuda::NvqRoutedReuseParams reuse;
         reuse.pointers = a.weight_ptrs;
         reuse.sizes = a.weight_sizes;
@@ -61,8 +60,7 @@ void hetero_quant(const HeteroQuant& q, cudaStream_t stream) {
     else {
         // Keep each row's four-warp accumulation and reduction unchanged.
         // The opt-in sweep varies only the number of rows sharing a CTA.
-        const auto* requested = tyloi::cuda::env_lookup("TYLOINFER_NVQ_MOE_ROW_TILE");
-        const int rows = tokens == 1 && requested ? std::atoi(requested) : 2;
+        const int rows = 2;
         switch (rows) {
         case 1:
             NVQ_MOE_HETERO_MMVQ_LAUNCH(4, 1);

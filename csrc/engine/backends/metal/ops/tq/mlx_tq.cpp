@@ -7,7 +7,6 @@
 #include "engine/backends/metal/native/allocation.h"
 #include "mlx_moe_ops.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/native/profile.h"
 #include "engine/backends/metal/ops/tq_rows.h"
 #include "engine/tensor/encoding/readers/tq_rows.h"
@@ -960,7 +959,7 @@ y[index] = T(gate * up);
     return kernel;
 }
 
-bool has_nax() { return !mlx_metal_nax_disabled() && metal_supports_nax(); }
+bool has_nax() { return metal_supports_nax(); }
 
 bool use_nax(const array& input, int rows = 0) {
     return input.dtype() == float16 && (rows ? rows : input.size() / input.shape(-1)) >= 7 && has_nax();

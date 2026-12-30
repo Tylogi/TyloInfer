@@ -24,9 +24,6 @@ DenseTensor reshape(const DenseTensor& source, std::span<const std::int64_t> sha
     if (!source.defined())
         throw std::invalid_argument("cannot reshape an undefined tensor");
     if (!source.is_contiguous()) {
-        const auto* option = std::getenv("TYLOINFER_TENSOR_VIEW_RESHAPE");
-        if (option && option[0] == '0')
-            return reshape(dense_result(ops::contiguous(source)), shape);
         auto packed = view;
         packed.rank = 1;
         packed.sizes[0] = source.numel();

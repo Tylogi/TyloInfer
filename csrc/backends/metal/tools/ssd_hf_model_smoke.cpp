@@ -1,5 +1,4 @@
 #include "mlx_deepseek_v4_causal_lm.h"
-#include "engine/backends/metal/native/profile.h"
 #include "mfq_container.h"
 
 #include <mlx/mlx.h>
@@ -10,7 +9,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -39,28 +37,15 @@ int main(int argc, char** argv) {
         auto model = MlxDeepseekV4CausalLm::load(source, std::max(128, steps + 1), cache_mib * 1024ull * 1024ull);
         const auto load_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - load_begin).count();
         std::int32_t current = token;
-        std::vector<std::int32_t> replay_inputs;
-        std::vector<std::uint64_t> replay_hashes;
-        replay_inputs.reserve(static_cast<std::size_t>(steps));
-        replay_hashes.reserve(static_cast<std::size_t>(steps));
+        std::uint64_t sequence_hash = 1469598103934665603ull;
         std::cout << std::fixed << std::setprecision(3) << "load_seconds=" << load_seconds << '\n';
         for (int step = 0; step < steps; ++step) {
-            replay_inputs.push_back(current);
             const std::array<std::int32_t, 1> ids{current};
             const auto before_stats = model.ssd_expert_cache_stats();
-            const int profile_skip = tyloi::metal::component_profile_skip_steps();
-            const bool profile_components = tyloi::metal::component_profile_requested() && step >= profile_skip &&
-                                            step - profile_skip < tyloi::metal::component_profile_steps();
-            tyloi::profiling::Components component_profile;
-            tyloi::profiling::ProfileScope profile_scope(profile_components ? &component_profile : nullptr);
             const auto forward_begin = std::chrono::steady_clock::now();
             auto logits = step == 0 ? model.forward(array(ids.data(), Shape{1, 1}), false)
                                     : model.decode(array(ids.data(), Shape{1, 1}));
-            if (profile_components) {
-                tyloi::metal::profile_eval("model.output", logits);
-            } else {
-                mlx::core::eval(logits);
-            }
+            mlx::core::eval(logits);
             const auto seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - forward_begin).count();
             if (logits.dtype() != mlx::core::float32 || logits.shape() != Shape{1, 1, 129280}) {
@@ -84,7 +69,10 @@ int main(int argc, char** argv) {
                 logit_hash ^= logit_bytes[index];
                 logit_hash *= 1099511628211ull;
             }
-            replay_hashes.push_back(logit_hash);
+            for (unsigned shift = 0; shift < 64; shift += 8) {
+                sequence_hash ^= static_cast<unsigned char>(logit_hash >> shift);
+                sequence_hash *= 1099511628211ull;
+            }
             std::cout << "step_logit_hash=" << logit_hash << '\n';
             std::cout << "step=" << step << " seconds=" << seconds << " token=" << current << " logit=" << *best
                       << " checksum=" << checksum << " abs_checksum=" << absolute_checksum << '\n';
@@ -133,98 +121,8 @@ int main(int argc, char** argv) {
                           << " expert_resident=" << step_stats->resident_experts
                           << " expert_slots=" << step_stats->cache_slots << '\n';
             }
-            if (profile_components) {
-                double evaluated_ms = 0.0;
-                for (const auto& [_, timing] : component_profile.timings()) {
-                    evaluated_ms += timing.elapsed_ms;
-                }
-                std::cout << "component_profile step=" << step << " evaluated_ms=" << evaluated_ms
-                          << " wall_ms=" << seconds * 1000.0
-                          << " unscoped_ms=" << std::max(0.0, seconds * 1000.0 - evaluated_ms) << '\n';
-                for (const auto& [name, timing] : component_profile.timings()) {
-                    std::cout << "component_cost step=" << step << " name=" << name << " ms=" << timing.elapsed_ms
-                              << " calls=" << timing.evaluations << '\n';
-                }
-            }
-        }
-        std::uint64_t sequence_hash = 1469598103934665603ull;
-        for (const auto hash : replay_hashes) {
-            for (unsigned shift = 0; shift < 64; shift += 8) {
-                sequence_hash ^= static_cast<unsigned char>(hash >> shift);
-                sequence_hash *= 1099511628211ull;
-            }
         }
         std::cout << "sequence_logit_hash=" << sequence_hash << '\n';
-        const char* replay_value = std::getenv("TYLOINFER_SSD_REPLAY_PROFILE");
-        if (replay_value != nullptr && std::atoi(replay_value) != 0) {
-            const char* replay_device_route = std::getenv("TYLOINFER_SSD_REPLAY_DEVICE_ROUTE_TRANSACTION");
-            if (replay_device_route != nullptr && std::atoi(replay_device_route) != 0) {
-                setenv("TYLOINFER_SSD_DEVICE_ROUTE_TRANSACTION", "1", 1);
-                setenv("TYLOINFER_SSD_DEVICE_ROUTE_FORCE_TRANSACTION", "1", 1);
-            }
-            const auto before = *model.ssd_expert_cache_stats();
-            std::array<double, 4> window_seconds{};
-            std::size_t replay_mismatches = 0;
-            for (int step = 0; step < steps; ++step) {
-                const std::array<std::int32_t, 1> ids{replay_inputs[static_cast<std::size_t>(step)]};
-                const int profile_skip = tyloi::metal::component_profile_skip_steps();
-                const bool profile_components = tyloi::metal::component_profile_requested() && step >= profile_skip &&
-                                                step - profile_skip < tyloi::metal::component_profile_steps();
-                tyloi::profiling::Components component_profile;
-                tyloi::profiling::ProfileScope profile_scope(profile_components ? &component_profile : nullptr);
-                const auto started = std::chrono::steady_clock::now();
-                auto logits = step == 0 ? model.forward(array(ids.data(), Shape{1, 1}), false)
-                                        : model.decode(array(ids.data(), Shape{1, 1}));
-                if (profile_components) {
-                    tyloi::metal::profile_eval("model.output", logits);
-                } else {
-                    mlx::core::eval(logits);
-                }
-                const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-                window_seconds[std::min(3, step / 64)] += elapsed;
-                const auto* values = logits.data<float>();
-                std::uint64_t hash = 1469598103934665603ull;
-                const auto* bytes = reinterpret_cast<const unsigned char*>(values);
-                for (std::size_t index = 0; index < logits.nbytes(); ++index) {
-                    hash ^= bytes[index];
-                    hash *= 1099511628211ull;
-                }
-                replay_mismatches += hash != replay_hashes[static_cast<std::size_t>(step)];
-                if (profile_components) {
-                    std::cout << "replay_component_profile step=" << step
-                              << " evaluated_ms=" << component_profile.evaluated_ms() << " wall_ms=" << elapsed * 1000.0
-                              << '\n';
-                    for (const auto& [name, timing] : component_profile.timings()) {
-                        std::cout << "replay_component_cost step=" << step << " name=" << name
-                                  << " ms=" << timing.elapsed_ms << " calls=" << timing.evaluations << '\n';
-                    }
-                }
-            }
-            const auto after = *model.ssd_expert_cache_stats();
-            for (int window = 0; window < (steps + 63) / 64; ++window) {
-                const int count = std::min(64, steps - window * 64);
-                std::cout << "replay_window=" << window * 64 << '-' << window * 64 + count - 1
-                          << " seconds=" << window_seconds[window]
-                          << " tok_s=" << static_cast<double>(count) / window_seconds[window] << '\n';
-            }
-            std::cout << "replay_hits=" << after.hits - before.hits << " replay_misses=" << after.misses - before.misses
-                      << " replay_bytes_read=" << after.bytes_read - before.bytes_read
-                      << " replay_wait_seconds=" << after.wait_seconds - before.wait_seconds
-                      << " replay_route_sync_seconds=" << after.route_sync_seconds - before.route_sync_seconds
-                      << " replay_route_sync_cpu_seconds="
-                      << after.route_sync_cpu_seconds - before.route_sync_cpu_seconds
-                      << " replay_route_host_seconds=" << after.route_host_seconds - before.route_host_seconds
-                      << " replay_prepare_seconds=" << after.prepare_seconds - before.prepare_seconds
-                      << " replay_view_seconds=" << after.view_seconds - before.view_seconds
-                      << " replay_device_route_layers=" << after.device_route_layers - before.device_route_layers
-                      << " replay_device_route_hits=" << after.device_route_hits - before.device_route_hits
-                      << " replay_device_route_misses=" << after.device_route_misses - before.device_route_misses
-                      << " replay_device_route_eval_seconds="
-                      << after.device_route_eval_seconds - before.device_route_eval_seconds
-                      << " replay_device_route_host_seconds="
-                      << after.device_route_host_seconds - before.device_route_host_seconds
-                      << " replay_logit_mismatches=" << replay_mismatches << '\n';
-        }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "HF model smoke failed: " << error.what() << '\n';

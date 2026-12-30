@@ -5,6 +5,7 @@
 #include "model/inspect.h"
 #include "transport/rpc/server.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <iostream>
@@ -57,6 +58,10 @@ Options parse(int argc, char** argv) {
     }
     if (result.listen.empty())
         throw std::invalid_argument("--listen is required");
+    if (result.log_level.empty()) {
+        if (const auto* level = std::getenv("TYLOINFER_LOG_LEVEL"))
+            result.log_level = level;
+    }
     return result;
 }
 
@@ -99,7 +104,10 @@ int run(int argc, char** argv) {
              ledger.calibrate(id, bytes, ram);
          },
          [&](const std::string& id) { ledger.release(id); },
-         [&] { return std::make_unique<host::Process>(options.worker_bin); }, stop});
+         [&](const std::string& devices) {
+             return std::make_unique<host::Process>(options.worker_bin, devices, options.log_level);
+         },
+         stop});
     if (options.log_level == "debug")
         std::clog << "Host control service listening on " << options.listen << '\n';
 #ifdef __linux__

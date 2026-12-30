@@ -738,11 +738,7 @@ struct Block final : ::Block {
                 return query;
             },
             [&] {
-                static const bool fused_kv = [] {
-                    const char* value = std::getenv("TYLOINFER_HIP_DSV41_KV_FUSED");
-                    return !value || std::atoi(value) != 0;
-                }();
-                if (fused_kv && batch == 1 && tokens == 1 && config.head_dim == 512) {
+                if (batch == 1 && tokens == 1 && config.head_dim == 512) {
                     auto projection = key_value.forward(execution, input);
                     auto target = state.local_kv.narrow(1, position % config.sliding_window, 1);
                     deepseek_v41_kv_norm_rope_store_cuda(projection, key_value_norm, positions, rope.cos, rope.sin,

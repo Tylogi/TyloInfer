@@ -1,4 +1,3 @@
-#include "env.h"
 #include "context.h"
 #include "stream.h"
 #include "device.h"
@@ -15,9 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <cstdlib>
 #include <exception>
-#include <iostream>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -165,15 +162,6 @@ std::shared_ptr<AllocationBudget> device_allocation_budget(int device) {
     auto& budget = allocation_budgets[device];
     if (!budget) {
         auto candidate = std::make_shared<AllocationBudget>();
-        if (const auto* value = tyloi::cuda::env_lookup("TYLOINFER_CUDA_VRAM_LIMIT_GIB")) {
-            char* end = nullptr;
-            const double gib = std::strtod(value, &end);
-            const long double bytes = static_cast<long double>(gib) * 1024 * 1024 * 1024;
-            if (end == value || *end || !std::isfinite(gib) || gib < 0 ||
-                bytes > std::numeric_limits<std::size_t>::max() || (gib > 0 && bytes < 1))
-                throw Error("TYLOINFER_CUDA_VRAM_LIMIT_GIB must be a finite non-negative GiB value");
-            candidate->limit = static_cast<std::size_t>(bytes);
-        }
 #ifdef _WIN32
         {
             Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
@@ -600,14 +588,6 @@ std::size_t Context::available_memory(std::size_t free, std::size_t resident) co
             const auto available =
                 memory.Budget > memory.CurrentUsage ? std::size_t(memory.Budget - memory.CurrentUsage) : 0;
             if (available < free) {
-                static std::atomic<bool> reported{false};
-                if (tyloi::cuda::env_lookup("TYLOINFER_PROFILE_SSD_EXPERTS") &&
-                    !reported.exchange(true, std::memory_order_relaxed))
-                    std::fprintf(stderr,
-                                 "cuda_residency_budget scope=first_limit cuda_free_bytes=%zu budget_bytes=%llu "
-                                 "usage_bytes=%llu available_bytes=%zu\n",
-                                 free, static_cast<unsigned long long>(memory.Budget),
-                                 static_cast<unsigned long long>(memory.CurrentUsage), available);
                 free = available;
             }
         }
@@ -703,8 +683,6 @@ void* Context::try_allocate_routed_segment(std::size_t bytes, cudaStream_t strea
         auto* pointer = segment->address.base();
         std::lock_guard lock(routed_segments_->mutex);
         routed_segments_->blocks.emplace(pointer, std::move(segment));
-        if (tyloi::cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false) && routed_segments_->blocks.size() == 1)
-            std::cerr << "runtime_routed_segment active=1 capacity=" << capacity << '\n';
         return pointer;
     } catch (...) {
         segment.reset();
@@ -782,25 +760,6 @@ void Context::reclaim_idle_memory() {
     {
         const engine::memory_timing::Scope trim(engine::memory_timing::Operation::device_reclaim_trim);
         trim_pool_pages();
-    }
-    if (tyloi::cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false)) {
-        const auto ordinary = reusable_workspace_bytes();
-        const auto routed = available_routed_weight_memory(SIZE_MAX);
-        const auto [used, reserved] = pool_memory_stats();
-        std::fprintf(stderr,
-                     "cuda_pool_memory used=%llu reserved=%llu ordinary_idle=%zu routed_idle=%zu local_usage=%zu\n",
-                     static_cast<unsigned long long>(used), static_cast<unsigned long long>(reserved), ordinary, routed,
-                     local_memory_usage());
-    }
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_RESIDENCY_MEMORY"); trace && trace[0] == '1') {
-        std::lock_guard lock(graph_pool_mutex_);
-        std::size_t cached = 0, blocks = 0;
-        for (const auto& [stream, pool] : graph_pools_)
-            for (const auto& [bytes, pointers] : pool.available) {
-                cached += bytes * pointers.size();
-                blocks += pointers.size();
-            }
-        std::fprintf(stderr, "graph_workspace_memory cached_bytes=%zu cached_blocks=%zu\n", cached, blocks);
     }
 }
 
@@ -1572,10 +1531,6 @@ void* Context::allocate(std::size_t bytes, cudaStream_t stream) {
         uncharge_allocation(bytes);
         throw;
     }
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_LARGE_ALLOCATIONS");
-        trace && trace[0] == '1' && bytes >= (std::size_t(1) << 20))
-        std::cerr << "cuda_large_allocate pointer=" << pointer << " bytes=" << bytes << " graph=" << pooled_allocation
-                  << " resident=" << resident_allocations << '\n';
     try {
         if (auto* plan = GraphAllocationPlan::current(); plan && !resident_allocations)
             plan->observe(*this, allocation_stream, pointer, requested_bytes);
@@ -1678,9 +1633,6 @@ void Context::release(void* pointer, std::size_t bytes, cudaStream_t stream) noe
             (void)cudaFree(pointer);
         }
     });
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_LARGE_ALLOCATIONS");
-        trace && trace[0] == '1' && bytes >= (std::size_t(1) << 20))
-        std::cerr << "cuda_large_release pointer=" << pointer << " bytes=" << bytes << '\n';
     uncharge_allocation(bytes);
 }
 

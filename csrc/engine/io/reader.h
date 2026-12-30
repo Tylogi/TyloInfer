@@ -10,7 +10,6 @@
 namespace tyloi {
 
 enum class FileReadMode { Buffered, Direct };
-FileReadMode model_file_read_mode();
 const char* file_read_mode_name(FileReadMode mode) noexcept;
 
 struct FileReadStats {

@@ -21,13 +21,6 @@ std::shared_ptr<const ModelSource> open_model_source(const std::filesystem::path
     const auto path = native_path(requested);
     for (auto& companion : gguf_companions)
         companion = native_path(companion);
-    for (const char* environment : {"TYLOINFER_TENSOR_OVERLAY", "TYLOINFER_EXPERT_OVERLAY"}) {
-        const char* overlay = std::getenv(environment);
-        if (overlay != nullptr && overlay[0] != '\0') {
-            throw std::runtime_error(std::string(environment) + " is unsupported by the canonical ModelSource path");
-        }
-    }
-
     if (!gguf_companions.empty()) {
         if (!is_gguf_file(path))
             throw std::invalid_argument("GGUF companions require a GGUF backbone");

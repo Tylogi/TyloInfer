@@ -6,10 +6,10 @@ per-model context settings. Metal keeps its existing allocation controls.
 ## Explicit QSA cache modes
 
 Managed CUDA Flash-Next defaults to fixed Affine INT8 with SSD KV for supported
-four-token QSA blocks. RAM preallocation stays enabled. Saved model settings,
-explicit cache mode or placement, and precision environment overrides take
-precedence. The independent `kv_quantization` setting still selects the
-ordinary packed-KV implementation;
+four-token QSA blocks. RAM preallocation stays enabled. Saved model settings and
+explicit cache mode or placement take precedence over managed defaults. The
+independent `kv_quantization` setting still selects the ordinary packed-KV
+implementation;
 explicit VRAM, mapped-RAM and dynamic raw allocation retain their old paths.
 Other attention backends are not changed by the QSA policy.
 
@@ -78,19 +78,14 @@ never replayed as a memory-allocation retry.
 host payload, deduplicated image-pool allocation and precision-tier tokens. The
 base model's `qsa_adaptive_*` counters alone do not include those request stores.
 
-Configuration precedence is explicit API/per-model `qsa_mode`, then
-`TYLOINFER_QSA_CACHE_MODE`, then legacy `TYLOINFER_QSA_RAM_KV_BITS`, then the
-managed default described above. The native environment accepts `auto`, `fp16`, `affine8`,
-`tq4` and `legacy`. Legacy numeric values 16/8/4 migrate to fixed modes, not
-Auto; zero selects legacy. Existing configurations that used 16 to request
-adaptation must now select `qsa_mode: "auto"` explicitly. The managed service
-migrates `TYLOINFER_QSA_ADAPTIVE_TQ=1` to Auto and forwards the resolved mode.
-Standalone native calls without any mode keep the ordinary legacy path; the old
-standalone GPU-adaptive experimental flag retains its separate implementation.
+Configuration is explicit API/per-model `qsa_mode`, followed by the managed
+default described above. The supported values are `auto`, `fp16`, `affine8`,
+`tq4` and `legacy`; choose `qsa_mode: "auto"` explicitly when adaptive
+precision is required. The service records the resolved mode in its load
+result, and runtime metrics expose the selected precision and RAM/SSD tier
+occupancy.
 Prefix compatibility keys include the resolved mode, so old or differently
-configured precision caches are not silently reused. Native startup logs report
-`native_qsa_cache_mode`; runtime metrics expose `qsa_cache_auto_enabled`,
-`qsa_cache_fixed_enabled` and actual RAM/SSD tier occupancy.
+configured precision caches are not silently reused.
 
 ## Ordinary raw-KV placement
 
@@ -140,10 +135,9 @@ replay. Indexer and recurrent state remain on the GPU. Prefix restore and
 rewritten speculative positions invalidate stale resident rows. KV precision
 is unchanged (FP16 unless explicitly configured).
 
-Native CLI callers that do not supply the service's tier-budget settings retain
-the legacy 64K threshold and 32K hot-window policy, configured through
-`TYLOINFER_KV_AUTO_STREAM_MIN_CONTEXT` and `TYLOINFER_KV_RESIDENT_CELLS`. Unified-memory
-devices do not use that legacy discrete-memory policy.
+Unified-memory devices use their backend-specific memory policy rather than the
+discrete-memory placement assumptions in this section. The service sends the
+resolved tier budgets and placement in the typed model load request.
 
 Long-prompt prefill also budgets sequence-sized residual and FFN injection arrays
 before choosing a compute tile. When borrowing expert storage, the two transfer
@@ -161,13 +155,10 @@ SSD use `kv_memory_insufficient`; the Studio message offers enabling SSD KV or
 reducing context length. Settings are persisted per model after a successful
 reload, and a failed reload restores the previous settings.
 
-Local Strata reference `fb58e0dbc8399662c0e47c76578c6e878b14f6cf` has a
-4096-token native CLI default. The README's recommended interactive setup instead
-selects context from the model and memory budget (typically 128K for Flash-Next
-on a 24 GiB GPU). From 64K, when RAM permits, that setup keeps raw KV in RAM
-with `--kv-resident 32768`; it normally uses INT8 KV above 8K. MFQ adopts the
-long-context placement without changing the user's context or KV precision.
-Strata's expert-cache budget accounts for model, KV and workspace costs.
+The service selects context and tier budgets from the model, hardware snapshot,
+and explicit load settings. It keeps the requested context and KV precision
+when the resulting plan is feasible; otherwise the load plan reports the
+blocking capacity reason or an explicit adjustment.
 
 Native regression coverage includes four placements, RAM/SSD spill ordering,
 generation parity, reset, prefix restore, MTP, continuous batching and stable
@@ -200,7 +191,7 @@ MTP generation loop after graph capture, using temperature 0.7, top-p 0.8 and
 top-k 20. This exercises stochastic sampling, draft-history
 replay and commit/rollback paths before accepting requests. It clears synthetic
 KV, generation metrics and adaptive-depth policy afterwards. The extra loading
-work is bounded by the model context; `TYLOINFER_QWEN4_WARMUP_MTP=0` disables it.
+work is bounded by the model context.
 
 Whole-layer prefill asynchronously records each target layer's last 32 routed
 tokens into a reusable GPU buffer. One combined D2H copy retrieves the samples
@@ -212,8 +203,8 @@ rather than accumulating an entire long prompt's counts. The tail has a four-tok
 half-life (about six token-equivalents), so a long prompt does not dominate
 subsequent decode heat. Usual transactional publication,
 rollback and memory limits still apply. This moves an initial exchange into the
-reported prefill time. `TYLOINFER_MOE_PREFILL_RESIDENCY=0` disables the observation, and
-`runtime_moe_prefill_residency` reports its exchanged projections and elapsed time.
+reported prefill time. `runtime_moe_prefill_residency` reports its exchanged
+projections and elapsed time.
 
 Adaptive MTP calibration revisits speculative widths after the ordinary-decode
 baseline. CUDA Flash-Next starts with one draft, three baseline cycles and a
@@ -254,7 +245,6 @@ also captured at load. Only the final tile of a history merge computes the
 draft output head. Re-entry combines at most 128 pending history
 rows with the current row, avoiding a separate one-row predictor launch while
 preserving token positions and committed KV history.
-`TYLOINFER_MTP_HISTORY_EARLY_FLUSH=0` restores the previous 512-row flush threshold.
 
 CUDA verification graphs preserve GDN recurrent/convolution state and PLE
 convolution/ngram context at every speculative prefix. Partial rejection selects
@@ -269,8 +259,7 @@ bootstrap and previews the first token's EOS/stop behavior without changing the
 real output or sampling state. Penalties and constraints use prospective copies.
 This moves necessary startup work into actual TTFT and avoids a cold bootstrap
 stall immediately after the first text; it does not remove that compute cost.
-`TYLOINFER_MTP_EARLY_BOOTSTRAP=0` restores separate first-token publication. Other
-backends retain their publication order.
+Other backends retain their publication order.
 
 Fresh single-device, layer-major Flash-Next prefill can borrow expert-cache tails
 while retaining decode graphs. This follows local Strata's `plan_lend` / `lend`
@@ -289,8 +278,9 @@ are synchronized, all borrowed tensors are released, and original weights are
 restored at the same addresses. Cancellation and exceptions use the same cleanup.
 Decode rejects an outstanding loan if cleanup cannot complete.
 
-`runtime_prefill_loan` reports borrowing and return. `TYLOINFER_PREFILL_BORROW=0`
-disables this path; `force` is a diagnostic override used by small native tests.
+`runtime_prefill_loan` reports borrowing and return. The runtime selects this
+path from the available workspace and transfer leases; it is not a user-facing
+setting.
 The current compute estimate remains conservative rather than Strata's exact
 `Prefill::bytes_needed` formula. Free memory, transfer growth, fragmented expert
 fields and the minimum resident expert set can still require a smaller compute
@@ -313,8 +303,8 @@ the next draft chain. Consumer/network delay is excluded from the next MTP cost
 sample. Cancellation between batches updates committed predictor history without
 running another speculative chain. The CUDA worker reports early cycles above
 55 ms as `runtime_mtp_slow_cycle`, separating draft, verification and commit time
-and reporting target expert transfer bytes. `TYLOINFER_TRACE_MOE_SERVE` additionally
-reports decode-window reset, graph launch, service and final wait times.
+and reporting target expert transfer bytes. Runtime telemetry also reports
+decode-window reset, graph launch, service and final wait times.
 
 Expert residency exchanges retain their full adaptation rate. Transactions may
 mix incoming weights already held in the GPU transfer cache with uncached RAM
@@ -336,11 +326,10 @@ Large victim fields retain direct D2H DMA. Fields up to 64 KiB inside the
 registered RAM arena share one mapped-write kernel after the preservation
 fences. This removes small per-field DMA submissions while large transfers
 can still overlap the graph tail. Fields outside that arena or beyond descriptor
-capacity keep their individual DMA path. `TYLOINFER_MOE_RESIDENCY_SMALL_BACKUP_BYTES=0`
-disables this batching; its default limit is 65536 bytes. The exchange-wait log
+capacity keep their individual DMA path. The exchange-wait log
 includes total and batched backup bytes/field counts.
-`TYLOINFER_MOE_RESIDENCY_DUPLEX=0` retains the serial transfer path. One reusable pinned
-image also supplies expert-map uploads. One mapped-copy kernel publishes all
+One reusable pinned image also supplies expert-map uploads. One mapped-copy
+kernel publishes all
 maps after the previous window retires, avoiding a separate DMA submission for
 each small map. Both its descriptors and payload remain alive through completion
 and rollback.
@@ -365,5 +354,6 @@ predictor budgets its compute workspace before borrowing expert capacity.
 Grid vision weights remain in RAM by default and move to VRAM for each encoder
 stage. Its workspace estimate includes decoded projection weights and MLP
 activations. Fused tanh GELU avoids retaining a chain of full-sized temporaries.
-Windows image requests support the authenticated binary tensor-file transport
-used by the TypeScript Server, with file ownership, shape and token validation.
+Image and audio requests use typed media attachments or prepared-media handles
+over the inference RPC; the TypeScript Server validates media ownership and
+prepares shape metadata before sending them.

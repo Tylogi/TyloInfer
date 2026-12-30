@@ -1,13 +1,10 @@
 #include "backend.h"
 #include "engine/backends/cuda/kernels/elementwise.h"
 #include "engine/backends/cuda/kernels/elementwise/activation_raw.h"
-#include "engine/backends/cuda/native/env.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <limits>
-#include <mutex>
 #include <stdexcept>
 #include <vector>
 
@@ -60,10 +57,6 @@ tyloi::cuda::activation_raw::Type raw_type(tyloi::ScalarType type) {
         mfq_cuda_record_stream(tensor, stream);
     cuda::activation_raw::gated_input(input.data_ptr(), gate.data_ptr(), fp16, input.numel(), silu, output.data_ptr(),
                                       stream.stream());
-    if (const auto* trace = cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::once_flag reported;
-        std::call_once(reported, [] { std::fputs("native_gate_mul actual_match=1 dtype_rounding=1\n", stderr); });
-    }
     return output;
 }
 

@@ -65,7 +65,7 @@ struct Control {
     std::function<planning::Result(planning::Request, const std::string&)> plan;
     std::function<void(const std::string&, const DeviceBytes&, std::uint64_t)> calibrate;
     std::function<void(const std::string&)> release;
-    std::function<std::unique_ptr<WorkerProcess>()> spawn;
+    std::function<std::unique_ptr<WorkerProcess>(const std::string& visible_devices)> spawn;
     std::function<void()> owner_lost;
 };
 

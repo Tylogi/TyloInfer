@@ -7,7 +7,6 @@
 #include "dot/q5_group32.cuh"
 #include "quantize.cuh"
 #include "dense/rows.cuh"
-#include "../../kernel_dispatch_trace.h"
 #include <climits>
 #include <stdexcept>
 
@@ -115,10 +114,7 @@ bool project_dense_window_q8(ggml_type type, const void* packed, std::uint64_t s
             function<<<unsigned((rows + 1) / 2), dim3(32, 1), 0, stream>>>(
                 static_cast<const std::uint8_t*>(packed), int(stride), int(rows), int(columns), int(tokens),
                 static_cast<const block_q8_1*>(input), output, half_output);
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(stream, "gguf_dense_affine_window", reinterpret_cast<const void*>(function),
-                                       "format=" + std::to_string(type) + " M=" + std::to_string(tokens) +
-                                           " affine_group=32 weight_reuse=1 k_warps=1");
+
         };
         if (tokens == 2)
             count.template operator()<2>();
@@ -139,21 +135,7 @@ bool project_dense_window_q8(ggml_type type, const void* packed, std::uint64_t s
             function<<<unsigned((rows + Rows - 1) / Rows), dim3(32, Warps), 0, stream>>>(
                 static_cast<const std::uint8_t*>(packed), int(stride), int(rows), int(columns), int(tokens),
                 static_cast<const block_q8_1*>(input), output, half_output);
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(
-                    stream, "gguf_dense_window", reinterpret_cast<const void*>(function),
-                    "format=" + std::to_string(type) + " M=" + std::to_string(tokens) + " output_rows=" +
-                        std::to_string(Rows) + " activation_reuse=1 warp_first=" + std::to_string(WarpFirst) +
-                        " weight_first=" + std::to_string(Format == GGML_TYPE_Q5_K && Rows > 2 && WarpFirst) +
-                        " streaming_weight_loads=" +
-                        std::to_string(std::is_same_v<Prepared, DirectQ5Group> ||
-                                       std::is_same_v<Prepared, Iq4WindowPrepared<true>> ||
-                                       std::is_same_v<Prepared, Iq4WindowPrepared<true, true>>) +
-                        " aligned_weight_vector=" +
-                        std::to_string(std::is_same_v<Prepared, Iq4WindowPrepared<true, true>> ||
-                                       std::is_same_v<Prepared, Iq4WindowPrepared<false, true>>) +
-                        " direct_weight_gather=" + std::to_string(Format == GGML_TYPE_Q6_K) +
-                        " warps=" + std::to_string(Warps));
+
         };
     if (type == GGML_TYPE_IQ4_XS) {
         const int warps = canonical_iq4_k_warps(columns);
@@ -283,10 +265,7 @@ void project_q8_split_group(const DenseProjection* projections, std::size_t coun
                 const auto kernel = project_q8_split_packet<Tokens, Warps>;
                 kernel<<<blocks, dim3(32, Warps), 0, stream>>>(group, int(columns),
                                                                static_cast<const block_q8_1*>(input), half_output);
-                if (dispatch_trace::enabled())
-                    dispatch_trace::record(stream, "gguf_q8_split_group", reinterpret_cast<const void*>(kernel),
-                                           "M=" + std::to_string(tokens) + " matrices=" + std::to_string(matrices) +
-                                               " columns=" + std::to_string(columns));
+
             });
         };
         if (tokens == 5)
@@ -317,20 +296,7 @@ bool project_dense_split_window_q8(ggml_type type, const void* packed, std::uint
         function<<<unsigned((rows + Rows - 1) / Rows), dim3(32, Warps), 0, stream>>>(
             static_cast<const uint8_t*>(packed), int(stride), int(rows), int(columns), int(tokens),
             static_cast<const block_q8_1*>(input), output, half_output);
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(
-                stream, "gguf_dense_split_window", reinterpret_cast<const void*>(function),
-                "format=" + std::to_string(type) + " M=" + std::to_string(tokens) +
-                    " output_rows=" + std::to_string(Rows) + " weight_first=" +
-                    std::to_string(Format == GGML_TYPE_Q5_K && Rows > 2 && WarpFirst) + " streaming_weight_loads=" +
-                    std::to_string(Format == GGML_TYPE_Q5_K || std::is_same_v<Base, Iq4WindowPrepared<true>> ||
-                                   std::is_same_v<Base, Iq4WindowPrepared<true, true>>) +
-                    " aligned_weight_vector=" +
-                    std::to_string(std::is_same_v<Base, Iq4WindowPrepared<true, true>> ||
-                                   std::is_same_v<Base, Iq4WindowPrepared<false, true>>) +
-                    " split_q8_planes=1 exact_token_tile=1 cached_integer_sum=" +
-                    std::to_string(Format == GGML_TYPE_Q5_K || Format == GGML_TYPE_Q4_K) +
-                    " warps=" + std::to_string(Warps));
+
     };
     const auto count = [&]<int Count>() {
         if (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q3_K || type == GGML_TYPE_IQ4_NL) {

@@ -1,6 +1,5 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/float_bank.h"
 #include "engine/backends/cuda/executor/residency/host.h"
@@ -20,7 +19,6 @@
 #include "engine/weights/moe/metrics.h"
 #include "engine/weights/moe/profile.h"
 #include "engine/weights/source/source.h"
-#include "env.h"
 
 #include <algorithm>
 #include <array>
@@ -364,18 +362,20 @@ void Residency::begin_load(bool adaptive_routes) {
     data_->adaptive_routes = adaptive_routes;
     auto& executor = cuda::Executor::current();
     data_->exec = executor.tq();
-    data_->host_bytes = cuda::env_size("TYLOINFER_MOE_HOST_CACHE_BYTES", 0);
-    data_->host_limit = cuda::env_size("TYLOINFER_MOE_HOST_PHYSICAL_BYTES", 0);
-    data_->profile_route_admission = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
+    data_->host_bytes = 0;
+    data_->host_limit = 0;
+    data_->profile_route_admission = false;
 }
 
 void Residency::configure(std::size_t bytes, const CachePolicy& policy, bool, const std::string& profile_path) {
     auto profile = profile_path.empty() ? std::shared_ptr<const MoeCacheProfile>{}
                                         : std::make_shared<const MoeCacheProfile>(load_moe_cache_profile(profile_path));
     data_->device_bytes = bytes ? std::optional<std::size_t>{bytes} : std::nullopt;
+    data_->host_bytes = policy.host_cache_bytes;
+    data_->workspace_bytes = policy.workspace_bytes.value_or(memory::managed_kv_bytes);
     data_->adaptive_routes = policy.adapt;
     // Startup may read the checkpoint before the routed pool is sealed.
-    data_->assert_resident = policy.assert_resident || !cuda::env_flag("TYLOINFER_MOE_SSD_EXPERTS", true);
+    data_->assert_resident = policy.assert_resident;
     data_->startup_profile = std::move(profile);
     data_->finalized = false;
     // Startup warms every available tier for all representations. Transfer
@@ -392,7 +392,7 @@ void Residency::finalize(std::size_t reserve, std::size_t) {
     } else if (demand) {
         const auto context = cuda::default_context(mfq_current_cuda_device());
         const auto available = context->available_memory();
-        const auto workspace = engine::prefill_budget_add(reserve, cuda::options::workspace_reserve_bytes());
+        const auto workspace = engine::prefill_budget_add(reserve, data_->workspace_bytes);
         resize_budget(std::min(demand, available - std::min(available, workspace)));
     }
     data_->finalized = true;
@@ -478,8 +478,7 @@ Residency::Routing Residency::routing() const {
 
 Residency::PrefillBudget Residency::prefill_budget(bool allow_borrow) const {
     std::size_t lendable = 0;
-    const auto* option = cuda::env_lookup("TYLOINFER_PREFILL_BORROW");
-    const bool routed_loan_enabled = (!option || option[0] != '0') && !data_->routed_pools.empty();
+    const bool routed_loan_enabled = !data_->routed_pools.empty();
     if (allow_borrow && routed_loan_enabled) {
         const Device device(kCUDA, mfq_current_cuda_device());
         for (const auto& pool : data_->routed_pools)
@@ -487,13 +486,10 @@ Residency::PrefillBudget Residency::prefill_budget(bool allow_borrow) const {
     }
     // An explicit workspace budget also applies to staged expert projections.
     // The scheduler accounts for activations and state growth separately.
-    const auto expert_reserve = cuda::env_lookup("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB")
-                                    ? cuda::options::workspace_reserve_bytes()
-                                    : ::tyloi::memory::staging_bytes;
     const auto route = routing();
-    std::size_t reserve = route.shared_slots || route.needs_expert_staging ? expert_reserve : 0;
-    if (route.storage_misses)
-        reserve = std::max(expert_reserve, cuda::options::workspace_reserve_bytes());
+    const auto reserve = route.shared_slots || route.needs_expert_staging || route.storage_misses
+                             ? data_->workspace_bytes
+                             : 0;
     return {reserve, lendable, 0, routed_loan_enabled};
 }
 
@@ -517,9 +513,6 @@ Residency::PrefillReservation::PrefillReservation(Residency& cache, Device devic
     cache.resize_budget(limit, true);
     cache_ = &cache;
     previous_ = previous;
-    if (cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_MEMORY", false))
-        std::cerr << "runtime_prefill_reservation workspace_bytes=" << workspace << " previous_cache_bytes=" << previous
-                  << " cache_bytes=" << cache.budget() << '\n';
 }
 
 Residency::PrefillReservation::~PrefillReservation() {
@@ -547,7 +540,7 @@ void Residency::request(bool retire_decode) {
         retire_prefill();
 }
 
-std::size_t Residency::storage_workspace_reserve() const { return cuda::options::workspace_reserve_bytes(); }
+std::size_t Residency::storage_workspace_reserve() const { return data_->workspace_bytes; }
 
 bool Residency::lend_decode_storage(std::size_t) {
     // Common graph storage belongs to its window. Expert backing is lent by
@@ -559,9 +552,7 @@ static std::size_t installed_graph_reserve(std::size_t transient) {
     // Permanent graph storage is already charged. Preserve allocator and
     // sampling space, along with future KV growth that has not been mapped.
     constexpr auto driver_headroom = std::size_t(700) << 20;
-    const auto workspace = cuda::env_lookup("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB")
-                               ? cuda::options::workspace_reserve_bytes()
-                               : std::max(transient, driver_headroom);
+    const auto workspace = std::max(transient, driver_headroom);
     const auto kv = cuda::Executor::current().kv_memory();
     return engine::prefill_budget_add(workspace, kv ? kv->growth_reserve() : 0);
 }
@@ -587,10 +578,8 @@ void Residency::prepare(Stage stage, Device device, const source::Source* source
         if (loaded_graph)
             return installed_graph_reserve(*admitted_workspace);
         if (!decode || !admitted_workspace)
-            return cuda::options::workspace_reserve_bytes();
-        if (!cuda::env_lookup("TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB"))
-            return *admitted_workspace;
-        return std::max(*admitted_workspace, cuda::options::workspace_reserve_bytes());
+            return data_->workspace_bytes;
+        return std::max(*admitted_workspace, data_->workspace_bytes);
     }();
     if ((decode || loaded_graph) && admitted_workspace && !data_->routed_pools.empty()) {
         // The initial limit leaves space for prompt work and graph creation.
@@ -638,9 +627,6 @@ void Residency::prepare(Stage stage, Device device, const source::Source* source
         }
         if (loaded_graph) {
             data_->decode_workspace = std::pair{device, reserve};
-            if (cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-                std::cerr << "runtime_routed_graph_startup reserve_bytes=" << reserve << " cache_bytes=" << budget()
-                          << '\n';
         }
     }
     if (decode)
@@ -653,7 +639,7 @@ void Residency::prepare(Stage stage, Device device, const source::Source* source
     if (!device.is_cuda() || device.index < 0)
         throw std::invalid_argument("budget requires a CUDA device");
     cuda::default_context(device.index)->reclaim_idle_memory();
-    restore_workspace(cuda::options::workspace_reserve_bytes(), source);
+    restore_workspace(data_->workspace_bytes, source);
 }
 
 bool Residency::supports_graph_residency_restore(Device device) const {
@@ -721,22 +707,9 @@ bool Residency::reserve_graph_residency(Device device, std::size_t transient, st
 bool Residency::restore_graph_residency(Device device, std::size_t transient) {
     if (!supports_graph_residency_restore(device))
         return false;
-    const auto context = cuda::default_context(device.index);
-    const bool trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-    const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const auto reserve = installed_graph_reserve(transient);
-    const auto before = budget();
     reclaim_graph_residency(device, reserve, true);
-    const auto reclaimed = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     prepare(Stage::graph_installed, device, nullptr, reserve);
-    if (trace) {
-        const auto restored = std::chrono::steady_clock::now();
-        std::cerr << "runtime_routed_graph_installed reserve_bytes=" << reserve << " previous_cache_bytes=" << before
-                  << " cache_bytes=" << budget() << " available_bytes=" << context->available_memory()
-                  << " elapsed_ms=" << std::chrono::duration<double, std::milli>(restored - started).count()
-                  << " reclaim_ms=" << std::chrono::duration<double, std::milli>(reclaimed - started).count()
-                  << " refill_ms=" << std::chrono::duration<double, std::milli>(restored - reclaimed).count() << '\n';
-    }
     return true;
 }
 
@@ -906,7 +879,7 @@ void Residency::admit_routes(Device device, bool defer_scheduled) {
     const auto& workspace = data_->decode_workspace;
     // Route updates must leave the same headroom as decode admission.
     const auto reserve =
-        workspace && workspace->first == device ? workspace->second : cuda::options::workspace_reserve_bytes();
+        workspace && workspace->first == device ? workspace->second : data_->workspace_bytes;
     run_route_admission(device, reserve);
 }
 
@@ -920,7 +893,7 @@ void Residency::schedule_route_admission(Device device) {
         return;
     const auto& workspace = data_->decode_workspace;
     const auto reserve =
-        workspace && workspace->first == device ? workspace->second : cuda::options::workspace_reserve_bytes();
+        workspace && workspace->first == device ? workspace->second : data_->workspace_bytes;
     const auto producer = cuda::current_stream(device.index);
     // Allocations and workspace reservations belong to the producer's
     // executor; binding only its stream would select a thread-local pool.

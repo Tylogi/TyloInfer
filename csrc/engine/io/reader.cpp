@@ -126,15 +126,6 @@ void copy_read_buffer(void* destination, const void* source, std::size_t bytes) 
 }
 } // namespace
 
-FileReadMode model_file_read_mode() {
-    const char* value = std::getenv("TYLOINFER_MODEL_FILE_IO");
-    if (!value || !*value || std::strcmp(value, "buffered") == 0)
-        return FileReadMode::Buffered;
-    if (std::strcmp(value, "direct") == 0)
-        return FileReadMode::Direct;
-    throw std::invalid_argument("TYLOINFER_MODEL_FILE_IO must be buffered or direct");
-}
-
 const char* file_read_mode_name(FileReadMode mode) noexcept {
     return mode == FileReadMode::Direct ? "direct" : "buffered";
 }
@@ -466,15 +457,6 @@ struct FileRangeReader::Impl {
             owner->nanos.fetch_add(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(interval.second - interval.first).count(),
                 std::memory_order_relaxed);
-        if (times.size() > 1)
-            if (const auto* option = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); option && option[0] == '1') {
-                static std::atomic<bool> reported{false};
-                if (!reported.exchange(true, std::memory_order_relaxed))
-                    std::fprintf(stderr,
-                                 "native_file_read_many actual_match=1 files=%zu ranges=%zu bounded_queue=64 "
-                                 "completion_poll=1\n",
-                                 times.size(), range_count);
-            }
     }
     static void buffered_reads(const std::vector<BufferedRange>& ranges) {
         // Native submission itself is serial CPU work. Keep small queues on
@@ -488,21 +470,10 @@ struct FileRangeReader::Impl {
         // Joining nested workers from Windows thread-local teardown can
         // deadlock while the thread is exiting. The queue owns this pool.
         static HostParallelPool submissions({}, false);
-        const auto caller = std::this_thread::get_id();
-        std::atomic<unsigned> assisted{0};
         submissions.run(0, static_cast<std::int64_t>(ranges.size()),
                         std::int64_t((ranges.size() + threads - 1) / threads), threads, [&](auto first, auto end) {
-                            if (std::this_thread::get_id() != caller)
-                                assisted.fetch_add(1, std::memory_order_relaxed);
                             buffered_read_queue(ranges.data() + first, static_cast<std::size_t>(end - first));
                         });
-        if (assisted.load(std::memory_order_relaxed))
-            if (const auto* option = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); option && option[0] == '1') {
-                static std::atomic<bool> reported{false};
-                if (!reported.exchange(true, std::memory_order_relaxed))
-                    std::fprintf(stderr, "native_file_read_submit_parallel actual_match=1 ranges=%zu threads=%d\n",
-                                 ranges.size(), threads);
-            }
     }
 
 #endif

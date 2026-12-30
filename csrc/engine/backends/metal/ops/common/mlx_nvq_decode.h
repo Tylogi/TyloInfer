@@ -565,21 +565,21 @@ inline void mfq_nvq_banked_profile(
     uint state_bank_offset, uint scale_offset, uint codebook_offset, uint k_lane, uint index_bits,
     uint auxiliary_mode = 1u
 ) {
-    #define TYLOINFER_NVQ_BANKED_BITS(BITS) \
+    #define MFQ_NVQ_BANKED_BITS(BITS) \
         mfq_nvq_banked_bits<BITS, MATRIX_ROWS, K, K_LANES, EXPANSION, VECTOR_SIZE, INPUT_ROWS>( \
             x, indices, states, auxiliary, state_banks, scales, codebooks, outputs, anchors, accumulators, \
             x_offset, indices_offset, state_offset, auxiliary_offset, state_bank_offset, \
             scale_offset, codebook_offset, k_lane, auxiliary_mode)
-    if constexpr (INDEX_BITS != 0u) { TYLOINFER_NVQ_BANKED_BITS(INDEX_BITS); }
-    else if (index_bits == 8u) { TYLOINFER_NVQ_BANKED_BITS(8u); }
+    if constexpr (INDEX_BITS != 0u) { MFQ_NVQ_BANKED_BITS(INDEX_BITS); }
+    else if (index_bits == 8u) { MFQ_NVQ_BANKED_BITS(8u); }
     else if constexpr (VECTOR_SIZE == 4u) {
-        if (index_bits == 9u) { TYLOINFER_NVQ_BANKED_BITS(9u); }
-        else { TYLOINFER_NVQ_BANKED_BITS(10u); }
+        if (index_bits == 9u) { MFQ_NVQ_BANKED_BITS(9u); }
+        else { MFQ_NVQ_BANKED_BITS(10u); }
     } else {
-        if (index_bits == 10u) { TYLOINFER_NVQ_BANKED_BITS(10u); }
-        else { TYLOINFER_NVQ_BANKED_BITS(12u); }
+        if (index_bits == 10u) { MFQ_NVQ_BANKED_BITS(10u); }
+        else { MFQ_NVQ_BANKED_BITS(12u); }
     }
-    #undef TYLOINFER_NVQ_BANKED_BITS
+    #undef MFQ_NVQ_BANKED_BITS
 }
 
 )METAL";

@@ -308,18 +308,11 @@ Tensor softmax(const Tensor& input, std::int64_t dimension) {
     const auto selected = normalize_dimension(dimension, input.dim());
     const auto columns = input.size(-1);
     const auto rows = columns == 0 ? 0 : input.numel() / columns;
-    bool exact_bf16_disabled = false;
-    if (input.scalar_type() == kBFloat16) {
-        const char* value =
-            std::getenv("TYLOINFER_DISABLE_NATIVE_EXACT_BF16_SOFTMAX");
-        exact_bf16_disabled = value != nullptr && value[0] == '1';
-    }
     const bool row_softmax = input.is_cuda() && input.is_contiguous() &&
         selected + 1 == static_cast<std::size_t>(input.dim()) &&
         (input.scalar_type() == kFloat32 ||
          input.scalar_type() == kFloat16 ||
          input.scalar_type() == kBFloat16) &&
-        (input.scalar_type() != kBFloat16 || exact_bf16_disabled) &&
         columns > 0 &&
         rows > 0 &&
         rows <= std::numeric_limits<unsigned int>::max();

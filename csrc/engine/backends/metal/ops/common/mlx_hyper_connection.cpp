@@ -87,7 +87,7 @@ std::optional<DecodeProjection> decode_projection(const array& residual, const a
             const uint tid = thread_index_in_threadgroup;
             const uint lane = thread_index_in_simdgroup;
             const uint group = simdgroup_index_in_threadgroup;
-#if TYLOINFER_HC_UPDATE_NORM
+#if MFQ_HC_UPDATE_NORM
             threadgroup bfloat normalized[3072];
             threadgroup float branch_squares[32];
             threadgroup float inverse;
@@ -117,11 +117,11 @@ std::optional<DecodeProjection> decode_projection(const array& residual, const a
             float product = 0.0f, square = 0.0f;
             for (uint column = tid * 4u; column < uint(WIDTH); column += THREADS * 4u) {
                 const auto source = residual + ulong(row) * WIDTH + column;
-#if TYLOINFER_HC_UPDATE_RESIDUAL
+#if MFQ_HC_UPDATE_RESIDUAL
                 const uint stream = column / 3072u;
                 const uint channel = column % 3072u;
                 const float coefficient = float(bfloat(post[row * 4u + stream]));
-#if TYLOINFER_HC_UPDATE_NORM
+#if MFQ_HC_UPDATE_NORM
                 const auto delta = float4(*reinterpret_cast<threadgroup const bfloat4*>(normalized + channel));
 #else
                 const auto delta = float4(*reinterpret_cast<device const bfloat4*>(branch + row * 3072u + channel));
@@ -173,8 +173,8 @@ std::optional<DecodeProjection> decode_projection(const array& residual, const a
         if (update_norm)
             inputs.insert(inputs.end(), {"branch_weight", "branch_eps"});
         std::string defines =
-            update_residual ? "#define TYLOINFER_HC_UPDATE_RESIDUAL 1\n" : "#define TYLOINFER_HC_UPDATE_RESIDUAL 0\n";
-        defines += update_norm ? "#define TYLOINFER_HC_UPDATE_NORM 1\n" : "#define TYLOINFER_HC_UPDATE_NORM 0\n";
+            update_residual ? "#define MFQ_HC_UPDATE_RESIDUAL 1\n" : "#define MFQ_HC_UPDATE_RESIDUAL 0\n";
+        defines += update_norm ? "#define MFQ_HC_UPDATE_NORM 1\n" : "#define MFQ_HC_UPDATE_NORM 0\n";
         const char* name = update_norm       ? "tyloinfer_hyper_norm_expand_collapse"
                            : update_residual ? "tyloinfer_hyper_expand_collapse"
                                              : "tyloinfer_hyper_decode_projection";

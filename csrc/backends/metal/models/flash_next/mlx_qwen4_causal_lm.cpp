@@ -4,7 +4,6 @@
 #include "engine/backends/metal/ops/attention/attention.h"
 #include "engine/backends/metal/ops/attention/kv.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "native/mlx_native_gguf.h"
 #include "mlx_gguf_rows.h"
 #include "mlx_affine_rows.h"
@@ -30,7 +29,6 @@
 #include "mlx_tensor.h"
 #include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/backends/metal/native/allocation.h"
-#include "mlx_mtp_lora.h"
 #include "engine/config.h"
 #include "engine/state/sequence.h"
 #include "mlx_resident_budget.h"
@@ -48,7 +46,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -59,7 +56,6 @@
 #include <memory>
 #include <numeric>
 #include <optional>
-#include <sstream>
 #include <set>
 #include <tuple>
 #include <thread>
@@ -178,64 +174,11 @@ Qwen4RequestLayerCache fork_tree_layer(const Qwen4RequestLayerCache& source) {
     return result;
 }
 
-std::string mtp_source_identity(const MfqContainer& model) {
-    std::ostringstream identity;
-    identity << model.header().architecture << '\n' << model.read_text(std::string(kModelConfigAsset));
-    for (const auto& path : model.source_paths()) {
-        identity << '\n'
-                 << path.string() << ':' << std::filesystem::file_size(path) << ':'
-                 << std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::filesystem::last_write_time(path).time_since_epoch())
-                        .count();
-    }
-    return tyloi::cache::block_hash_hex(tyloi::cache::sha256(identity.str()));
-}
-
-bool mtp_ttt_requested() { return tyloi::engine::environment_enabled("TYLOINFER_MTP_TTT", false); }
-bool mtp_fp16_requested() {
-    const auto* source = std::getenv("TYLOINFER_MTP_SOURCE");
-    return mtp_ttt_requested() || (source && *source);
-}
-
-bool decode_async_enabled() noexcept {
-    static const bool enabled = [] {
-        const char* setting = std::getenv("TYLOINFER_METAL_QWEN_DECODE_ASYNC");
-        return setting == nullptr || std::atoi(setting) != 0;
-    }();
-    return enabled;
-}
-
-bool gdn_decode_step_enabled() noexcept {
-    static const bool enabled = [] {
-        const char* setting = std::getenv("TYLOINFER_METAL_GDN_DECODE_STEP");
-        return setting == nullptr || std::atoi(setting) != 0;
-    }();
-    return enabled;
-}
-
-bool qsa_decode_prologue_enabled() noexcept {
-    static const bool enabled = [] {
-        const char* setting = std::getenv("TYLOINFER_METAL_QWEN_QSA_DECODE_PROLOGUE");
-        return setting == nullptr || std::atoi(setting) != 0;
-    }();
-    return enabled;
-}
-
 // Adapted from oMLX's Qwen4 eager-dispatch policy (Apache-2.0), revision
 // 87460f4d50de79aef9b67e99e215c31f0a89b445, language.py. MFQ adaptation:
 // single-sequence forwards up to six tokens, with synchronized profiling excluded.
 // Copyright 2025 oMLX contributors. See NOTICE for upstream attribution.
-int decode_async_interval() noexcept {
-    static const int interval = [] {
-        const char* setting = std::getenv("TYLOINFER_METAL_QWEN_DECODE_ASYNC_EVERY");
-        if (setting == nullptr || *setting == '\0')
-            return 3;
-        char* end = nullptr;
-        const long value = std::strtol(setting, &end, 10);
-        return end != setting && *end == '\0' && value >= 1 && value <= 1024 ? static_cast<int>(value) : 3;
-    }();
-    return interval;
-}
+constexpr std::size_t kDecodeAsyncInterval = 3;
 
 const json& text_config(const json& outer) {
     const auto found = outer.find("text_config");
@@ -265,9 +208,6 @@ array dense(const MfqContainer& model, const std::string& name, std::optional<ml
     }
     const auto mapped = model.map_record(name);
     auto result = load_dense_array(record.dtype, mapped.view());
-    if (!dtype && name.starts_with("predictor.") && mtp_fp16_requested() &&
-        (result.dtype() == mlx::core::bfloat16 || result.dtype() == mlx::core::float32))
-        dtype = mlx::core::float16;
     if (dtype && result.dtype() != *dtype) {
         result = mlx::core::astype(result, *dtype);
     }
@@ -315,11 +255,6 @@ MlxMfeWeight moe_weight(const MfqContainer& model, const std::string& name) {
 
 class Qwen4RoutedWeight {
   public:
-    const array& training_weight() const {
-        if (!dense_)
-            throw std::invalid_argument("MTP training requires floating expert weights");
-        return *dense_;
-    }
     std::size_t packed_bytes() const noexcept {
         if (affine_)
             return affine_->packed_nbytes() + (affine_up_ ? affine_up_->packed_nbytes() : 0);
@@ -337,25 +272,6 @@ class Qwen4RoutedWeight {
         if (model.record(name).dtype == "TQ")
             return Qwen4RoutedWeight(MlxTqWeight::load(model, name));
         if (model.record(name).dtype == "MFE") {
-            if (model.is_hf_source() && name.starts_with("predictor.") && mtp_fp16_requested()) {
-                const auto projection = name.rfind('.', name.size() - 8);
-                if (projection == std::string::npos)
-                    throw std::invalid_argument("invalid predictor expert name");
-                const auto root = name.substr(0, projection + 1);
-                const auto suffix = name.substr(projection + 1);
-                std::vector<array> experts;
-                for (std::size_t expert = 0;; ++expert) {
-                    const auto key = root + std::to_string(expert) + "." + suffix;
-                    if (!model.contains(key))
-                        break;
-                    experts.push_back(dense(model, key, mlx::core::float16));
-                }
-                if (experts.empty())
-                    throw std::invalid_argument("floating predictor experts are missing");
-                auto values = mlx::core::stack(experts, 0);
-                values.eval();
-                return Qwen4RoutedWeight(std::move(values));
-            }
             return Qwen4RoutedWeight(moe_weight(model, name));
         }
         if (model.record(name).dtype == "NINT") {
@@ -386,13 +302,11 @@ class Qwen4RoutedWeight {
             return Qwen4RoutedWeight(MlxAffineWeight::load(model, gate), MlxAffineWeight::load(model, up));
         if (model.record(gate).dtype == "TQ" && model.record(up).dtype == "TQ")
             return Qwen4RoutedWeight(MlxTqWeight::load(model, gate), MlxTqWeight::load(model, up));
-        const bool floating_hf = model.is_hf_source() && prefix.starts_with("predictor.") && mtp_fp16_requested();
-        if (tyloi::mfq_compat_enabled && model.record(gate).dtype == "MFE" && model.record(up).dtype == "MFE" &&
-            !floating_hf) {
+        if (tyloi::mfq_compat_enabled && model.record(gate).dtype == "MFE" && model.record(up).dtype == "MFE") {
             return Qwen4RoutedWeight(load_routed_gate_up_weight(model, prefix));
         }
-        auto gate_values = floating_hf ? *load(model, gate).dense_ : dense(model, gate);
-        auto up_values = floating_hf ? *load(model, up).dense_ : dense(model, up);
+        auto gate_values = dense(model, gate);
+        auto up_values = dense(model, up);
         if (gate_values.ndim() != 3 || gate_values.shape() != up_values.shape()) {
             throw std::runtime_error("Qwen4 split dense gate/up tensors disagree");
         }
@@ -661,51 +575,6 @@ array project_logits(const std::optional<MlxLinear>& output, const MlxEmbedding&
 
 class GatedResidual {
   public:
-    MlxQwen4GatedResidualPre training_pre(const array& input, const MlxMtpLoraParameters& p) const {
-        const auto cpu = p.cpu();
-        const int h = config_.hidden_size, hc = config_.hc_count;
-        auto source = mlx::core::reshape(input, {-1, hc, h}, cpu);
-        auto normalized = mlx::core::divide(
-            source,
-            mlx::core::sqrt(mlx::core::add(mlx::core::mean(mlx::core::square(source, cpu), -1, true, cpu),
-                                           array(float(config_.rms_norm_eps)), cpu),
-                            cpu),
-            cpu);
-        normalized = mlx::core::multiply(
-            mlx::core::reshape(normalized, input.shape(), cpu),
-            mlx::core::add(mlx::core::astype(norm_, mlx::core::float32, cpu), array(1.0f), cpu), cpu);
-        auto low = mlx::core::divide(p.linear(normalized, *down_.dense_weight_ref()), array(float(hc)), cpu);
-        low = mlx::core::multiply(low, mlx::core::sigmoid(low, cpu), cpu);
-        auto mixing = mlx::core::sigmoid(p.linear(low, *up_.dense_weight_ref()), cpu);
-        auto branch = mlx::core::mean(mlx::core::multiply(mlx::core::reshape(mixing, {-1, hc, h}, cpu),
-                                                          mlx::core::reshape(normalized, {-1, hc, h}, cpu), cpu),
-                                      -2, false, cpu);
-        auto shape = input.shape();
-        shape.back() = h;
-        std::optional<array> injection;
-        if (injection_)
-            injection = mlx::core::multiply(
-                array(2.0f),
-                mlx::core::sigmoid(
-                    mlx::core::divide(p.linear(normalized, *injection_->dense_weight_ref()), array(float(hc)), cpu),
-                    cpu),
-                cpu);
-        return {mlx::core::reshape(branch, shape, cpu), input, std::move(injection)};
-    }
-    array training_post(const array& branch, const MlxQwen4GatedResidualPre& values,
-                        const MlxMtpLoraParameters& p) const {
-        const auto cpu = p.cpu();
-        auto update = mlx::core::multiply(mlx::core::expand_dims(branch, -2, cpu),
-                                          mlx::core::expand_dims(*values.injection, -1, cpu), cpu);
-        return mlx::core::add(values.residual, mlx::core::reshape(update, values.residual.shape(), cpu), cpu);
-    }
-    void prepare_training(MlxMtpLora& lora) const {
-        mlx::core::eval(norm_);
-        lora.prepare_linear(*down_.dense_weight_ref());
-        lora.prepare_linear(*up_.dense_weight_ref());
-        if (injection_)
-            lora.prepare_linear(*injection_->dense_weight_ref());
-    }
     static GatedResidual load(const MfqContainer& model, const Qwen4Config& config, const std::string& prefix,
                               bool combine = true) {
         std::optional<MlxLinear> injection;
@@ -862,18 +731,6 @@ class GatedResidual {
 
 class DenseFfn {
   public:
-    array training(const array& value, const MlxMtpLoraParameters& p) const {
-        const auto cpu = p.cpu();
-        auto gate = mlx::core::add(p.linear(value, *gate_.dense_weight_ref()), p.delta("shared.gate", value), cpu);
-        auto up = mlx::core::add(p.linear(value, *up_.dense_weight_ref()), p.delta("shared.up", value), cpu);
-        auto intermediate = mlx::core::multiply(mlx::core::multiply(gate, mlx::core::sigmoid(gate, cpu), cpu), up, cpu);
-        return mlx::core::add(p.linear(intermediate, *down_.dense_weight_ref()), p.delta("shared.down", intermediate),
-                              cpu);
-    }
-    void prepare_training(MlxMtpLora& lora) const {
-        for (const auto* weight : {&gate_, &up_, &down_})
-            lora.prepare_linear(*weight->dense_weight_ref());
-    }
     static DenseFfn load(const MfqContainer& model, const std::string& prefix) {
         auto gate = MlxLinear::load(model, prefix + ".gate.weight");
         auto up = MlxLinear::load(model, prefix + ".up.weight");
@@ -906,12 +763,6 @@ class DenseFfn {
     }
 
     array operator()(const array& value) const {
-        if (auto* lora = MlxMtpLora::current(); lora && lora->active()) {
-            auto gate = lora->apply("shared.gate", value, gate_(value));
-            auto up = lora->apply("shared.up", value, up_(value));
-            auto intermediate = gate * mlx::core::sigmoid(gate) * up;
-            return lora->apply("shared.down", intermediate, down_(intermediate));
-        }
         return down_(gate_up_.swiglu(value));
     }
 
@@ -934,61 +785,6 @@ using Qwen4CachedRoute = MlxMfeCachedRoute;
 
 class Qwen4Moe {
   public:
-    const std::optional<array>& training_routes() const { return training_routes_; }
-    array training(const array& value, const array& ids, const MlxMtpLoraParameters& p) const {
-        const auto cpu = p.cpu();
-        const int h = config_.hidden_size, intermediate = config_.moe_intermediate_size;
-        auto source = mlx::core::reshape(value, {1, h}, cpu);
-        auto probabilities = mlx::core::softmax(p.linear(source, *router_.dense_weight_ref()), -1, cpu);
-        auto route_weights = mlx::core::take(
-            probabilities, mlx::core::astype(mlx::core::reshape(ids, {-1}, cpu), mlx::core::int32, cpu), -1, cpu);
-        if (config_.norm_topk_prob)
-            route_weights = mlx::core::divide(route_weights, mlx::core::sum(route_weights, -1, true, cpu), cpu);
-        std::vector<array> outputs;
-        const auto& gate_up = gate_up_->training_weight();
-        const auto& down = down_->training_weight();
-        for (int route = 0; route < ids.size(); ++route) {
-            const int expert = static_cast<int>(ids.data<float>()[route]);
-            if (expert < 0 || expert >= config_.num_experts)
-                throw std::invalid_argument("invalid MTP training route");
-            auto gate_weight = mlx::core::reshape(
-                mlx::core::slice(gate_up, {expert, 0, 0}, {expert + 1, intermediate, h}, cpu), {intermediate, h}, cpu);
-            auto up_weight = mlx::core::reshape(
-                mlx::core::slice(gate_up, {expert, intermediate, 0}, {expert + 1, 2 * intermediate, h}, cpu),
-                {intermediate, h}, cpu);
-            const auto prefix = "expert." + std::to_string(expert) + ".";
-            auto gate = mlx::core::add(p.linear(source, gate_weight), p.delta(prefix + "gate", source), cpu);
-            auto up = mlx::core::add(p.linear(source, up_weight), p.delta(prefix + "up", source), cpu);
-            auto act = mlx::core::multiply(mlx::core::multiply(gate, mlx::core::sigmoid(gate, cpu), cpu), up, cpu);
-            auto down_weight = mlx::core::reshape(
-                mlx::core::slice(down, {expert, 0, 0}, {expert + 1, h, intermediate}, cpu), {h, intermediate}, cpu);
-            outputs.push_back(mlx::core::add(p.linear(act, down_weight), p.delta(prefix + "down", act), cpu));
-        }
-        auto pairs = mlx::core::concatenate(outputs, 0, cpu);
-        auto routed =
-            mlx::core::sum(mlx::core::multiply(pairs, mlx::core::transpose(route_weights, cpu), cpu), 0, true, cpu);
-        auto shared =
-            mlx::core::multiply(shared_.training(source, p),
-                                mlx::core::sigmoid(p.linear(source, *shared_gate_.dense_weight_ref()), cpu), cpu);
-        return mlx::core::reshape(mlx::core::add(routed, shared, cpu), value.shape(), cpu);
-    }
-    void prepare_training(MlxMtpLora& lora) const {
-        if (!gate_up_ || !down_)
-            throw std::invalid_argument("MTP training does not support paged base experts");
-        mlx::core::eval(gate_up_->training_weight(), down_->training_weight());
-        const auto cpu = mlx::core::default_stream(mlx::core::Device(mlx::core::Device::cpu));
-        lora.prepare_linear(
-            mlx::core::reshape(mlx::core::slice(gate_up_->training_weight(), {0, 0, 0},
-                                                {1, int(config_.moe_intermediate_size), int(config_.hidden_size)}, cpu),
-                               {int(config_.moe_intermediate_size), int(config_.hidden_size)}, cpu));
-        lora.prepare_linear(
-            mlx::core::reshape(mlx::core::slice(down_->training_weight(), {0, 0, 0},
-                                                {1, int(config_.hidden_size), int(config_.moe_intermediate_size)}, cpu),
-                               {int(config_.hidden_size), int(config_.moe_intermediate_size)}, cpu));
-        lora.prepare_linear(*router_.dense_weight_ref());
-        lora.prepare_linear(*shared_gate_.dense_weight_ref());
-        shared_.prepare_training(lora);
-    }
     std::size_t resident_routed_bytes() const noexcept {
         if (native_moe_) {
             std::size_t bytes = 0;
@@ -1126,11 +922,8 @@ class Qwen4Moe {
     array operator()(const array& value, MlxSsdPrefetchedExpertLayer* prefetched = nullptr, bool batched_decode = false,
                      Qwen4CachedRoute* deferred_route = nullptr, bool verifying = false,
                      bool use_short_expert_tiles = false) const {
-        if (native_moe_) {
-            if (auto* lora = MlxMtpLora::current(); lora && lora->active())
-                throw std::invalid_argument("native GGUF routed weights do not support MTP LoRA training");
+        if (native_moe_)
             return mlx_native_gguf_moe(*native_moe_, value, verifying, use_short_expert_tiles);
-        }
         const auto source_dtype = (gate_up_ && gate_up_->uses_affine()) ||
                                           (native_expert_cache_ && native_expert_cache_->preserves_activation_dtype())
                                       ? value.dtype()
@@ -1149,22 +942,6 @@ class Qwen4Moe {
                      !(tq_expert_cache_ || native_expert_cache_ ||
                        (gate_up_ && (gate_up_->uses_tq() || gate_up_->uses_gguf() || gate_up_->uses_affine()))));
         const auto* route_groups = routes.groups ? &*routes.groups : nullptr;
-        if (auto* lora = MlxMtpLora::current()) {
-            if (lora->collecting())
-                training_routes_ = routes.ids;
-            if (lora->active()) {
-                auto pair = gate_up_->routed_matmul(source, routes.ids, route_groups);
-                auto parts = mlx::core::split(pair, 2, -1);
-                auto gate = lora->routed_apply("gate", source, parts[0], routes.ids);
-                auto up = lora->routed_apply("up", source, parts[1], routes.ids);
-                auto intermediate = gate * mlx::core::sigmoid(gate) * up;
-                auto pairs = lora->routed_apply(
-                    "down", intermediate, down_->routed_matmul(intermediate, routes.ids, route_groups), routes.ids);
-                return mlx::core::reshape(
-                    moe_weighted_reduce_shared_gate(pairs, routes.weights, shared_(source), shared_gate_(source)),
-                    value.shape());
-            }
-        }
         if (tyloi::profiling::active()) {
             tyloi::metal::profile_eval("qwen4.moe.topk", std::vector<array>{routes.ids, routes.weights});
         }
@@ -1407,7 +1184,6 @@ class Qwen4Moe {
     Qwen4Config config_;
     std::optional<Qwen4RoutedWeight> gate_up_;
     std::optional<Qwen4RoutedWeight> down_;
-    mutable std::optional<array> training_routes_;
     MlxLinear router_;
     DenseFfn shared_;
     MlxLinear shared_gate_;
@@ -2274,12 +2050,6 @@ class Qwen4Ple {
                               static_cast<int>(config_.ple_conv_kernel_size - 1) * static_cast<int>(config_.ngram_size),
                               input.shape(2)},
                         mlx::core::float32);
-                    if ((rows == 1 || rows == 8) &&
-                        tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
-                        const auto taps =
-                            mlx::core::zeros({rows, static_cast<int>(config_.ple_conv_kernel_size)}, mlx::core::int32);
-                        preparation->add(tree_depthwise_conv_silu(normalized, convolution_weight_, state, taps));
-                    }
                     for (const auto& cached_state : {std::optional<array>{}, std::optional<array>{state}}) {
                         const auto convolution = cached_depthwise_conv_silu(
                             normalized, convolution_weight_, cached_state, static_cast<int>(config_.ngram_size));
@@ -2514,7 +2284,7 @@ class Qwen4Gdn final : public Qwen4Attention {
 
   private:
     bool supports_fused_decode() const {
-        return gdn_decode_step_enabled() && config_.linear_key_head_dim == 128 &&
+        return config_.linear_key_head_dim == 128 &&
                config_.linear_value_head_dim == 128 && config_.linear_conv_kernel_dim == 4;
     }
 
@@ -2732,7 +2502,7 @@ class Qwen4Gdn final : public Qwen4Attention {
         }
         if (use_cache && (batch_ != batch || !convolution_state_))
             reset(batch);
-        const bool fused_decode = gdn_decode_step_enabled() && use_cache && !rollback_ && batch == 1 && tokens == 1 &&
+        const bool fused_decode = use_cache && !rollback_ && batch == 1 && tokens == 1 &&
                                   config_.linear_key_head_dim == 128 && config_.linear_value_head_dim == 128 &&
                                   config_.linear_conv_kernel_dim == 4;
         if (fused_decode) {
@@ -2823,7 +2593,7 @@ class Qwen4Gdn final : public Qwen4Attention {
         compiled_projected_step_ = mlx::core::compile([this](const std::vector<array>& inputs) {
             const std::vector<array> states(inputs.begin(), inputs.begin() + 3);
             const std::vector<array> projected(inputs.begin() + 3, inputs.end());
-            const bool fused = states[0].shape(1) == 1 && gdn_decode_step_enabled() &&
+            const bool fused = states[0].shape(1) == 1 &&
                                config_.linear_key_head_dim == 128 && config_.linear_value_head_dim == 128 &&
                                config_.linear_conv_kernel_dim == 4;
             return fused ? decode_step(states, &projected, false) : batch_step(states, &projected, false);
@@ -2846,7 +2616,7 @@ class Qwen4Gdn final : public Qwen4Attention {
                         const auto hidden =
                             mlx::core::zeros(Shape{1, rows, static_cast<int>(config_.hidden_size)}, dtype);
                         const std::vector<array> inputs{hidden, conv, state};
-                        const bool fused = rows == 1 && gdn_decode_step_enabled() &&
+                        const bool fused = rows == 1 &&
                                            config_.linear_key_head_dim == 128 && config_.linear_value_head_dim == 128 &&
                                            config_.linear_conv_kernel_dim == 4;
                         const auto outputs = fused ? compiled_decode_(inputs)
@@ -2870,7 +2640,7 @@ class Qwen4Gdn final : public Qwen4Attention {
                                 preparation->add(output);
                         }
                     }
-                if (gdn_decode_step_enabled() && config_.linear_key_head_dim == 128 &&
+                if (config_.linear_key_head_dim == 128 &&
                     config_.linear_value_head_dim == 128 && config_.linear_conv_kernel_dim == 4) {
                     const auto hidden = mlx::core::zeros(Shape{1, 2, static_cast<int>(config_.hidden_size)},
                                                          preparation->activation_dtype());
@@ -2886,46 +2656,6 @@ class Qwen4Gdn final : public Qwen4Attention {
                     for (const auto& output : {decoded.output, decoded.convolution_state, decoded.recurrent_state,
                                                *decoded.gate, *decoded.beta})
                         preparation->add(output);
-                    if (tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
-                        const std::array parents{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8};
-                        const MlxGatedDeltaTreeLane full_lane{parents, conv, state};
-                        const int key_heads = static_cast<int>(config_.linear_num_key_heads);
-                        const int value_heads = static_cast<int>(config_.linear_num_value_heads);
-                        // Dispatch signatures differ as a cohort drains and its metadata fits in constant memory.
-                        constexpr std::array<std::pair<int, int>, 9> layouts{
-                            {{1, 1}, {1, 3}, {1, 8}, {2, 1}, {2, 8}, {3, 1}, {3, 8}, {4, 1}, {4, 8}}};
-                        const auto prepare_tree = [&](int count, int rows, int last_rows) {
-                            std::vector<MlxGatedDeltaTreeLane> lanes(count, full_lane);
-                            for (auto& lane : lanes)
-                                lane.parents = lane.parents.first(rows);
-                            lanes.back().parents = full_lane.parents.first(last_rows);
-                            const auto packed = mlx::core::zeros(
-                                {1, (count - 1) * rows + last_rows, static_cast<int>(config_.hidden_size)},
-                                preparation->activation_dtype());
-                            const auto projected = project_inputs(packed);
-                            auto result = gated_delta_decode_packed_trees(
-                                projected, lanes, convolution_weight_, dt_bias_, decay_scale_, output_norm_.weight(),
-                                key_heads, value_heads, output_norm_.eps(), config_.output_gate_silu,
-                                config_.linear_tiled_heads, packed.dtype());
-                            preparation->add(result.output);
-                            const auto part = [&](const array& value) {
-                                return mlx::core::slice(value, {0, 0, 0}, {1, rows, value.shape(2)});
-                            };
-                            const auto& tape = result.tapes.front();
-                            const auto retained = rows == 8 ? array({0, 1, 2, 3, 4, 5, 6, 7}) : array({0});
-                            auto folded = fold_gated_delta_tree({conv, state}, part(projected[0]), part(projected[1]),
-                                                                tape.keys, tape.values, tape.decay, tape.beta, retained,
-                                                                config_.linear_tiled_heads);
-                            preparation->add(folded.recurrent);
-                        };
-                        for (const auto& [count, rows] : layouts)
-                            prepare_tree(count, rows, rows);
-                        if (config_.hidden_size == 2560 && config_.hc_count == 4 && !config_.ple_layer_ids.empty() &&
-                            tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true)) {
-                            // A three-request group can spend most of its 16 rows on one lane.
-                            prepare_tree(3, 3, 10);
-                        }
-                    }
                     for (const int lanes : {2, 3, 4}) {
                         const auto packed = mlx::core::zeros({1, lanes, static_cast<int>(config_.hidden_size)},
                                                              preparation->activation_dtype());
@@ -3109,7 +2839,7 @@ class Qwen4Qsa final : public Qwen4Attention {
     array forward_packed_requests(const array& hidden, const std::vector<Qwen4RequestLayerCache*>& caches,
                                   const std::vector<int>& positions, const std::vector<int>& offsets, int confirmed,
                                   const Qwen4TreeRows* tree = nullptr) override {
-        if (!tree || config_.yarn.enabled || !qsa_decode_prologue_enabled() || MlxMtpLora::current() ||
+        if (!tree || config_.yarn.enabled ||
             query_norm_.eps() != key_norm_.eps() || query_norm_.eps() != index_query_norm_.eps() ||
             !std::all_of(tree->lanes.begin(), tree->lanes.end(), [this](const auto& lane) {
                 const auto& cache = *lane.cache;
@@ -3214,7 +2944,7 @@ class Qwen4Qsa final : public Qwen4Attention {
         const int rows = hidden.shape(0);
         if (hidden.shape(1) != 1 || rows < 2 || rows > 8 || hidden.dtype() != mlx::core::bfloat16 ||
             config_.num_attention_heads != 24 || config_.num_key_value_heads != 2 || config_.head_dim != 256 ||
-            confirmed || config_.yarn.enabled || !qsa_decode_prologue_enabled() || MlxMtpLora::current() ||
+            confirmed || config_.yarn.enabled ||
             query_norm_.eps() != key_norm_.eps() || query_norm_.eps() != index_query_norm_.eps())
             return Qwen4Attention::forward_requests(hidden, caches, positions, confirmed);
         for (int row = 0; row < rows; ++row) {
@@ -3288,85 +3018,6 @@ class Qwen4Qsa final : public Qwen4Attention {
         std::swap(pooled_index_cache_, *state.pooled);
         std::swap(pooled_resources_, state.pooled_resources);
         std::swap(index_resources_, state.attention_resources);
-    }
-    const std::vector<array>& training_context() const { return training_context_; }
-    void prepare_training(MlxMtpLora& lora) const {
-        lora.prepare_linear(*query_.dense_weight_ref());
-        if (gate_)
-            lora.prepare_linear(*gate_->dense_weight_ref());
-        lora.prepare_linear(*output_.dense_weight_ref());
-        lora.prepare_attention(config_.head_dim,
-                               ((config_.indexer_budget + config_.indexer_compress_ratio + 30) / 32) * 32);
-        mlx::core::eval(query_norm_.weight());
-    }
-    array training(const array& hidden, const array& keys, const array& values, const array& position,
-                   const MlxMtpLoraParameters& p) const {
-        const auto cpu = p.cpu();
-        const int heads = config_.num_attention_heads, dimension = config_.head_dim;
-        const int width = heads * dimension, rotary = config_.rotary_dim, half = rotary / 2;
-        const int attention_width = ((config_.indexer_budget + config_.indexer_compress_ratio + 30) / 32) * 32;
-        if (keys.shape(2) > attention_width)
-            throw std::invalid_argument("MTP sparse training cache exceeds its budget");
-        auto padded_keys = mlx::core::pad(keys, {{0, 0}, {0, 0}, {0, attention_width - keys.shape(2)}, {0, 0}},
-                                          array(0.0f), "constant", cpu);
-        auto padded_values = mlx::core::pad(values, {{0, 0}, {0, 0}, {0, attention_width - values.shape(2)}, {0, 0}},
-                                            array(0.0f), "constant", cpu);
-        auto query_full = p.linear(hidden, *query_.dense_weight_ref());
-        auto parts = gate_ ? std::vector<array>{mlx::core::reshape(query_full, {heads, dimension}, cpu),
-                                                mlx::core::reshape(p.linear(hidden, *gate_->dense_weight_ref()),
-                                                                   {heads, dimension}, cpu)}
-                           : mlx::core::split(mlx::core::reshape(query_full, {heads, 2 * dimension}, cpu), 2, -1, cpu);
-        auto raw_query =
-            mlx::core::add(mlx::core::reshape(parts[0], {1, width}, cpu), p.delta("attention.q", hidden), cpu);
-        auto output_gate =
-            mlx::core::add(mlx::core::reshape(parts[1], {1, width}, cpu), p.delta("attention.gate", hidden), cpu);
-        auto query = mlx::core::reshape(raw_query, {heads, dimension}, cpu);
-        query = mlx::core::multiply(
-            mlx::core::divide(
-                query,
-                mlx::core::sqrt(mlx::core::add(mlx::core::mean(mlx::core::square(query, cpu), -1, true, cpu),
-                                               array(query_norm_.eps()), cpu),
-                                cpu),
-                cpu),
-            mlx::core::astype(query_norm_.weight(), mlx::core::float32, cpu), cpu);
-        std::vector<float> cosine(half), sine(half);
-        const auto absolute = position.data<float>()[0];
-        for (int i = 0; i < half; ++i) {
-            const auto angle = absolute * float(yarn_frequency(i, rotary, config_.rope_theta, config_.yarn));
-            cosine[i] = std::cos(angle) * config_.yarn.attention_factor;
-            sine[i] = std::sin(angle) * config_.yarn.attention_factor;
-        }
-        const auto c = array(cosine.begin(), Shape{1, half}, mlx::core::float32);
-        const auto s = array(sine.begin(), Shape{1, half}, mlx::core::float32);
-        auto first = mlx::core::slice(query, {0, 0}, {heads, half}, cpu);
-        auto second = mlx::core::slice(query, {0, half}, {heads, rotary}, cpu);
-        query = mlx::core::concatenate(
-            {mlx::core::subtract(mlx::core::multiply(first, c, cpu), mlx::core::multiply(second, s, cpu), cpu),
-             mlx::core::add(mlx::core::multiply(first, s, cpu), mlx::core::multiply(second, c, cpu), cpu),
-             mlx::core::slice(query, {0, rotary}, {heads, dimension}, cpu)},
-            -1, cpu);
-        std::vector<array> attended;
-        for (int head = 0; head < heads; ++head) {
-            const int kv_head = head / (heads / config_.num_key_value_heads);
-            auto key = mlx::core::reshape(
-                mlx::core::slice(padded_keys, {0, kv_head, 0, 0}, {1, kv_head + 1, attention_width, dimension}, cpu),
-                {attention_width, dimension}, cpu);
-            auto value = mlx::core::reshape(
-                mlx::core::slice(padded_values, {0, kv_head, 0, 0}, {1, kv_head + 1, attention_width, dimension}, cpu),
-                {attention_width, dimension}, cpu);
-            auto scores =
-                mlx::core::divide(p.linear(mlx::core::slice(query, {head, 0}, {head + 1, dimension}, cpu), key),
-                                  array(std::sqrt(float(dimension))), cpu);
-            scores = mlx::core::where(mlx::core::less(mlx::core::arange(attention_width, mlx::core::int32, cpu),
-                                                      array(keys.shape(2), mlx::core::int32), cpu),
-                                      scores, array(-1e30f), cpu);
-            attended.push_back(p.linear(mlx::core::softmax(scores, -1, cpu), mlx::core::transpose(value, cpu)));
-        }
-        auto gathered = mlx::core::reshape(mlx::core::concatenate(attended, -1, cpu), {1, width}, cpu);
-        auto gated = mlx::core::multiply(gathered, mlx::core::sigmoid(output_gate, cpu), cpu);
-        return mlx::core::reshape(
-            mlx::core::add(p.linear(gated, *output_.dense_weight_ref()), p.delta("attention.o", gated), cpu),
-            hidden.shape(), cpu);
     }
     array append_history(const array& hidden, const array& positions_current, const array& positions_full) override {
         const int batch = hidden.shape(0);
@@ -3570,15 +3221,14 @@ class Qwen4Qsa final : public Qwen4Attention {
         for (auto& value : input_projections)
             if (value.dtype() != hidden.dtype())
                 value = mlx::core::astype(value, hidden.dtype());
-        const bool use_prologue = !config_.yarn.enabled && qsa_decode_prologue_enabled() && batch == 1 && tokens >= 1 &&
+        const bool use_prologue = !config_.yarn.enabled && batch == 1 && tokens >= 1 &&
                                   tokens <= MlxQwen4CausalLm::maximum_verification_rows &&
                                   positions_current.dtype() == mlx::core::int32 &&
                                   positions_current.shape() == Shape{tokens} && query_norm_.eps() == key_norm_.eps() &&
                                   query_norm_.eps() == index_query_norm_.eps();
-        auto* lora = MlxMtpLora::current();
         std::optional<array> separate_gate;
         auto query_full = std::move(input_projections[0]);
-        if (gate_ && use_prologue && !(lora && lora->active()))
+        if (gate_ && use_prologue)
             separate_gate = input_projections[4];
         else if (gate_) {
             const Shape heads{batch, tokens, static_cast<int>(config_.num_attention_heads),
@@ -3587,20 +3237,6 @@ class Qwen4Qsa final : public Qwen4Attention {
                 mlx::core::concatenate(
                     {mlx::core::reshape(query_full, heads), mlx::core::reshape(input_projections[4], heads)}, -1),
                 Shape{batch, tokens, static_cast<int>(2 * config_.num_attention_heads * config_.head_dim)});
-        }
-        if (lora && lora->active()) {
-            auto parts =
-                mlx::core::split(mlx::core::reshape(query_full, {batch, tokens, int(config_.num_attention_heads),
-                                                                 2 * int(config_.head_dim)}),
-                                 2, -1);
-            auto q = lora->apply(
-                "attention.q", hidden,
-                mlx::core::reshape(parts[0], {batch, tokens, int(config_.num_attention_heads * config_.head_dim)}));
-            auto gate = lora->apply("attention.gate", hidden, mlx::core::reshape(parts[1], q.shape()));
-            query_full = mlx::core::reshape(
-                mlx::core::concatenate(
-                    {mlx::core::reshape(q, parts[0].shape()), mlx::core::reshape(gate, parts[1].shape())}, -1),
-                query_full.shape());
         }
         auto key_full = std::move(input_projections[1]);
         auto value_full = std::move(input_projections[2]);
@@ -3710,27 +3346,6 @@ class Qwen4Qsa final : public Qwen4Attention {
             return use_cache ? tyloi::metal::as_array(pooled_index_cache_.view())
                              : pool_index_keys(raw_key, positions_full, 0, tokens / ratio);
         };
-        if (auto* lora = MlxMtpLora::current(); lora && lora->collecting()) {
-            if (offloaded_kv_)
-                throw std::invalid_argument("MTP LoRA training does not support QSA KV offload");
-            if (use_cache && cache_->quantized())
-                throw std::invalid_argument("MTP LoRA training does not support quantized QSA KV");
-            if (batch != 1 || tokens != 1)
-                throw std::invalid_argument("MTP training requires one-token draft steps");
-            array selected = mlx::core::arange(query_offset + 1, mlx::core::int32);
-            if (key_cache.shape(2) > config_.indexer_budget) {
-                const int complete = key_cache.shape(2) / ratio;
-                auto blocks = selected_blocks(index_query, pooled_keys(), query_offset);
-                selected = mlx::core::reshape(mlx::core::reshape(blocks, {-1, 1}) * array(ratio, mlx::core::int32) +
-                                                  mlx::core::arange(ratio, mlx::core::int32),
-                                              {-1});
-                if ((query_offset + 1) % ratio)
-                    selected = mlx::core::concatenate(
-                        {selected, mlx::core::arange(complete * ratio, query_offset + 1, 1, mlx::core::int32)}, 0);
-            }
-            training_context_ = {mlx::core::take(key_cache, selected, 2), mlx::core::take(value_cache, selected, 2),
-                                 positions_current};
-        }
         array attended = [&]() {
             if (use_cache && cache_ && cache_->quantized()) {
                 std::optional<array> blocks;
@@ -3809,10 +3424,7 @@ class Qwen4Qsa final : public Qwen4Attention {
                                                   mlx::core::reshape(output_gate, gate_shape), hidden.dtype());
         if (!project_output)
             return output_input;
-        auto output = output_(output_input);
-        if (auto* lora = MlxMtpLora::current())
-            output = lora->apply("attention.o", output_input, output);
-        return output;
+        return output_(output_input);
     }
 
     void commit_speculative() noexcept override { speculative_trim_ = 0; }
@@ -3954,7 +3566,7 @@ class Qwen4Qsa final : public Qwen4Attention {
         if (auto* preparation = MlxKernelPreparation::current()) {
             preparation->collect([&] {
                 if (config_.num_attention_heads == 24 && config_.num_key_value_heads == 2 && config_.head_dim == 256 &&
-                    !config_.yarn.enabled && qsa_decode_prologue_enabled() &&
+                    !config_.yarn.enabled &&
                     preparation->activation_dtype() == mlx::core::bfloat16) {
                     const auto query = mlx::core::zeros({1, 24, 2, 256}, mlx::core::bfloat16);
                     const auto kv = mlx::core::zeros({1, 2, 2, 256}, mlx::core::float16);
@@ -3971,8 +3583,7 @@ class Qwen4Qsa final : public Qwen4Attention {
                                                       array(position_values.begin(), Shape{rows}),
                                                       array(position_values.begin(), Shape{1, rows})})
                             preparation->add(forward(hidden, positions, positions, false));
-                        if (rows <= MlxQwen4CausalLm::maximum_verification_rows && !config_.yarn.enabled &&
-                            qsa_decode_prologue_enabled()) {
+                        if (rows <= MlxQwen4CausalLm::maximum_verification_rows && !config_.yarn.enabled) {
                             auto projected = input_projections_(hidden);
                             for (auto& value : projected)
                                 value = mlx::core::astype(value, dtype);
@@ -4159,7 +3770,6 @@ class Qwen4Qsa final : public Qwen4Attention {
 
     Qwen4Config config_;
     int maximum_;
-    std::vector<array> training_context_;
     MlxLinear query_;
     MlxLinear key_;
     MlxLinear value_;
@@ -4264,15 +3874,6 @@ class Qwen4Layer {
             fv);
         tyloi::metal::profile_eval("qwen4.ffn_mhc_post", result);
         return result;
-    }
-    void prepare_training(MlxMtpLora& lora) const {
-        const auto* qsa = dynamic_cast<const Qwen4Qsa*>(attention_.get());
-        if (!qsa || ple_)
-            throw std::invalid_argument("MTP LoRA requires a QSA predictor without PLE");
-        attention_gr_.prepare_training(lora);
-        ffn_gr_.prepare_training(lora);
-        qsa->prepare_training(lora);
-        moe_.prepare_training(lora);
     }
     std::size_t resident_routed_bytes() const noexcept { return moe_.resident_routed_bytes(); }
     void validate_offload(const std::shared_ptr<MlxMfeOffloadCache>& cache) const { moe_.validate_offload(cache); }
@@ -4417,10 +4018,6 @@ class Qwen4Layer {
                   MlxSsdPrefetchedExpertLayer* prefetched = nullptr,
                   Qwen4NgramEmbedding::Prefetched* prefetched_ple = nullptr, Qwen4CachedRoute* deferred_route = nullptr,
                   std::optional<DeferredResidual>* residual_state = nullptr) {
-        auto* lora = MlxMtpLora::current();
-        std::optional<array> training_root;
-        if (lora && lora->collecting())
-            training_root = hidden_streams;
         if (ple_) {
             hidden_streams = hidden_streams +
                              ple_->forward(hidden_streams, token_ids, use_cache, speculative_confirmed, prefetched_ple);
@@ -4441,24 +4038,6 @@ class Qwen4Layer {
         auto output = ffn_gr_.post(branch, ffn_values);
         if (residual_state)
             residual_state->emplace(DeferredResidual{branch, ffn_values});
-        if (lora) {
-            if (lora->collecting()) {
-                const auto* qsa = dynamic_cast<const Qwen4Qsa*>(attention_.get());
-                if (!qsa || qsa->training_context().size() != 3 || !moe_.training_routes())
-                    throw std::logic_error("missing internal MTP training context");
-                std::vector<array> constants{*training_root};
-                constants.insert(constants.end(), qsa->training_context().begin(), qsa->training_context().end());
-                constants.push_back(*moe_.training_routes());
-                lora->capture(std::move(constants),
-                              [this, qsa](const MlxMtpLoraParameters& p, const std::vector<array>& c) {
-                                  auto av = attention_gr_.training_pre(c.at(0), p);
-                                  auto attention = qsa->training(av.branch, c.at(1), c.at(2), c.at(3), p);
-                                  auto fv = ffn_gr_.training_pre(attention_gr_.training_post(attention, av, p), p);
-                                  return ffn_gr_.training_post(moe_.training(fv.branch, c.at(4), p), fv, p);
-                              });
-            } else
-                lora->capture({}, {});
-        }
         tyloi::metal::profile_eval("qwen4.ffn_mhc_post", output);
         return output;
     }
@@ -4505,12 +4084,6 @@ class Qwen4Mtp {
             layers_[index].exchange_cache(layers[index]);
         std::swap(position_, position);
         std::swap(batch_, batch);
-    }
-    void prepare_training(MlxMtpLora& lora) const {
-        if (layers_.size() != 1)
-            throw std::invalid_argument("MTP LoRA currently requires one recurrent predictor layer");
-        layers_.front().prepare_training(lora);
-        final_mixer_.prepare_training(lora);
     }
     std::vector<MlxQwen4LayerCacheSnapshot> snapshot(int position) const {
         std::vector<MlxQwen4LayerCacheSnapshot> result;
@@ -4668,8 +4241,7 @@ class Qwen4Mtp {
     }
 
     Qwen4MtpForward forward(const array& previous_hidden, const array& token_ids, const MlxEmbedding& embedding,
-                            bool use_cache, MlxMtpLora* lora = nullptr) {
-        MlxMtpLoraScope scope(lora);
+                            bool use_cache) {
         auto input = fuse_inputs(previous_hidden, token_ids, embedding, use_cache);
         const int batch = token_ids.shape(0);
         const int tokens = token_ids.shape(1);
@@ -4679,10 +4251,6 @@ class Qwen4Mtp {
         auto streams =
             layers_.at(0).forward(std::move(input.streams), input.ids, current_positions, full_positions, use_cache);
         auto sample_hidden = final_mixer_.mix(streams);
-        if (lora)
-            lora->set_final_graph([this](const MlxMtpLoraParameters& p, const std::vector<array>& c) {
-                return final_mixer_.training_pre(c.at(0), p).branch;
-            });
         if (use_cache) {
             batch_ = batch;
             position_ = start + tokens;
@@ -5084,53 +4652,6 @@ struct MlxQwen4CausalLm::Impl {
         config.yarn =
             qwen_yarn_scaling(config.yarn, config.max_position_embeddings, requested_context, config.yarn_max_factor);
         config.max_position_embeddings = requested_context;
-        const auto* mtp_source_path = std::getenv("TYLOINFER_MTP_SOURCE");
-        const bool full_precision_mtp = mtp_fp16_requested();
-        std::unique_ptr<MfqContainer> mtp_source;
-        std::string mtp_identity;
-        if (full_precision_mtp) {
-            if (mtp_source_path && *mtp_source_path)
-                mtp_source = std::make_unique<MfqContainer>(std::filesystem::path(mtp_source_path), "mtp.");
-            const auto& source = mtp_source ? *mtp_source : model;
-            const auto other = Qwen4Config::from_mfq(source);
-            const auto shape = [](const Qwen4Config& c) {
-                return std::tuple{c.hidden_size,
-                                  c.vocab_size,
-                                  c.num_hidden_layers,
-                                  c.hc_count,
-                                  c.hc_lowrank,
-                                  c.num_attention_heads,
-                                  c.num_key_value_heads,
-                                  c.head_dim,
-                                  c.rotary_dim,
-                                  c.num_experts,
-                                  c.num_experts_per_tok,
-                                  c.moe_intermediate_size,
-                                  c.shared_expert_intermediate_size,
-                                  c.indexer_n_heads,
-                                  c.indexer_head_dim,
-                                  c.indexer_compress_ratio,
-                                  c.indexer_budget,
-                                  c.mtp_num_hidden_layers,
-                                  c.rms_norm_eps,
-                                  c.rope_theta,
-                                  c.rope_sections,
-                                  c.mrope_interleaved,
-                                  c.norm_topk_prob,
-                                  c.mtp_use_dedicated_embeddings};
-            };
-            if (shape(config) != shape(other) || config.mtp_num_hidden_layers <= 0)
-                throw std::invalid_argument("TTT FP16 predictor source does not match model topology");
-            for (const auto& [name, record] : source.records())
-                if (name.starts_with("predictor.")) {
-                    if (record.dtype == "MFE" && source.is_hf_source())
-                        continue;
-                    if (record.dtype != "F16" && record.dtype != "BF16" && record.dtype != "F32")
-                        throw std::invalid_argument("FP16 MTP requires original floating predictor weights; set "
-                                                    "TYLOINFER_MTP_SOURCE to the original checkpoint");
-                }
-            mtp_identity = "mtp-fp16-output-lora-v1:" + mtp_source_identity(model) + ':' + mtp_source_identity(source);
-        }
         const auto* predictor = graph.component("predictor");
         if (predictor != nullptr &&
             (predictor->implementation != "next_token_prediction" || predictor->tensor_root != "predictor")) {
@@ -5151,7 +4672,7 @@ struct MlxQwen4CausalLm::Impl {
             preparation->set_activation_dtype(embedding.preferred_activation_dtype());
             if (config.hidden_size == 2560 && config.hc_count == 4 && !config.ple_layer_ids.empty() &&
                 config.num_attention_heads == 24 && config.num_key_value_heads == 2 && config.head_dim == 256 &&
-                !config.yarn.enabled && qsa_decode_prologue_enabled() &&
+                !config.yarn.enabled &&
                 preparation->activation_dtype() == mlx::core::bfloat16 && metal_supports_nax())
                 qwen4_qsa_prepare_batched_tree();
         }
@@ -5169,7 +4690,7 @@ struct MlxQwen4CausalLm::Impl {
             for (std::int64_t index = 0; index < config.num_hidden_layers; ++index) {
                 prefixes.push_back("model.block." + std::to_string(index));
             }
-            if (predictor != nullptr && !full_precision_mtp) {
+            if (predictor != nullptr) {
                 for (std::int64_t index = 0; index < config.mtp_num_hidden_layers; ++index) {
                     prefixes.push_back("predictor.block." + std::to_string(index));
                 }
@@ -5207,11 +4728,9 @@ struct MlxQwen4CausalLm::Impl {
                                               tq_expert_cache, native_expert_cache));
         }
         auto mixer = GatedResidual::load(model, config, "model.mhc.pre", false);
-        MlxFp16WeightScope fp16_mtp(full_precision_mtp);
-        auto mtp = Qwen4Mtp::load_if_present(
-            mtp_source ? *mtp_source : model, config, maximum, full_precision_mtp ? nullptr : ssd_expert_cache,
-            full_precision_mtp ? nullptr : mfe_offload_cache, static_cast<std::size_t>(config.num_hidden_layers),
-            full_precision_mtp ? nullptr : tq_expert_cache, full_precision_mtp ? nullptr : native_expert_cache);
+        auto mtp = Qwen4Mtp::load_if_present(model, config, maximum, ssd_expert_cache, mfe_offload_cache,
+                                             static_cast<std::size_t>(config.num_hidden_layers), tq_expert_cache,
+                                             native_expert_cache);
         if ((predictor != nullptr) != mtp.has_value()) {
             throw std::runtime_error(predictor != nullptr ? "model graph declares a missing Qwen4 predictor"
                                                           : "Qwen4 predictor tensors are absent from the model graph");
@@ -5233,8 +4752,6 @@ struct MlxQwen4CausalLm::Impl {
                 model, *result->config.vision, *result->config.image_token_id, *result->config.video_token_id,
                 vision->input_contract, vision->position_policy));
         }
-        result->mtp_base_key = std::move(mtp_identity);
-        result->mtp_full_precision = full_precision_mtp;
         // Count backing payloads once at load time, not on every UI refresh.
         for (const auto layer : result->config.ple_layer_ids) {
             const auto prefix = "model.block." + std::to_string(layer - 1) + ".position_embedding.ngram.shard.";
@@ -5245,7 +4762,7 @@ struct MlxQwen4CausalLm::Impl {
         for (const auto& root : {std::string("model"), std::string("predictor")}) {
             const auto count = root == "model"
                                    ? result->config.num_hidden_layers
-                                   : (result->mtp && !full_precision_mtp ? result->config.mtp_num_hidden_layers : 0);
+                                   : (result->mtp ? result->config.mtp_num_hidden_layers : 0);
             for (std::int64_t layer = 0; layer < count; ++layer) {
                 const auto prefix = root + ".block." + std::to_string(layer) + ".mlp.experts.";
                 for (const auto* projection : {"gate", "up", "gate_up", "down"}) {
@@ -5326,14 +4843,13 @@ struct MlxQwen4CausalLm::Impl {
         auto current_positions = prompt_positions.current(full_positions, start, tokens);
         const bool bounded_prefill = tokens > 1;
         const bool dispatch_decode =
-            batch == 1 && tokens <= maximum_verification_rows && decode_async_enabled() && !tyloi::profiling::active();
-        const auto dispatch_interval = static_cast<std::size_t>(decode_async_interval());
+            batch == 1 && tokens <= maximum_verification_rows && !tyloi::profiling::active();
+        constexpr auto dispatch_interval = kDecodeAsyncInterval;
         const auto rows = static_cast<std::size_t>(batch) * static_cast<std::size_t>(tokens);
         auxiliary_hidden.reset();
         std::vector<array> captured;
         std::optional<Qwen4Layer::DeferredResidual> residual_state;
-        const bool defer_residual =
-            rows <= 4 && auxiliary_layers.empty() && !MlxMtpLora::current() && !tyloi::profiling::active();
+        const bool defer_residual = rows <= 4 && auxiliary_layers.empty() && !tyloi::profiling::active();
         std::array<std::optional<MlxSsdPrefetchedExpertLayer>, 2> routed_pipeline;
         if (bounded_prefill && !layers.empty()) {
             routed_pipeline[0] = layers[0].prefetch_routed(rows);
@@ -5342,8 +4858,7 @@ struct MlxQwen4CausalLm::Impl {
             }
         }
         for (std::size_t index = 0; index < layers.size(); ++index) {
-            if (use_cache && batch == 1 && tokens == 1 && !speculative_confirmed && !MlxMtpLora::current() &&
-                !tyloi::profiling::active()) {
+            if (use_cache && batch == 1 && tokens == 1 && !speculative_confirmed && !tyloi::profiling::active()) {
                 std::vector<Qwen4CachedRoute> routes;
                 std::vector<Qwen4Layer::RouteCheckpoint> states;
                 for (auto next = index; next < layers.size() && next < index + 4; ++next) {
@@ -5503,9 +5018,6 @@ struct MlxQwen4CausalLm::Impl {
   public:
     Qwen4Config config;
     std::unique_ptr<MfqContainer> source;
-    std::string mtp_base_key;
-    bool mtp_full_precision = false;
-    std::unique_ptr<MlxMtpLora> mtp_lora;
     int maximum;
     MlxEmbedding embedding;
     std::optional<MlxLinear> output;
@@ -5889,12 +5401,6 @@ void MlxQwen4CausalLm::set_hidden_capture_layers(std::vector<int> layers) {
                                                        int(impl_->config.hc_count)));
                 };
                 add(mlx::core::float32);
-                if (tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", false)) {
-                    add(mlx::core::bfloat16);
-                    const mlx::core::array retained({0, 1}, mlx::core::int32);
-                    for (const auto dtype : {mlx::core::float16, mlx::core::bfloat16, mlx::core::float32})
-                        preparation->add(mlx::core::take(mlx::core::zeros({1, 2, 4}, dtype), retained, 1));
-                }
             });
 }
 
@@ -6080,7 +5586,7 @@ array MlxQwen4CausalLm::forward_request_trees_with_hidden(
                                                                true, 1, nullptr, &ple_pipeline[index], &treerows);
         if (!impl_->auxiliary_layers.empty())
             impl_->append_hidden_capture(index, streams, captured);
-        if (index < 6 || index % static_cast<std::size_t>(decode_async_interval()) == 0)
+        if (index < 6 || index % kDecodeAsyncInterval == 0)
             mlx::core::async_eval({streams});
     }
     if (!captured.empty())
@@ -6264,7 +5770,7 @@ MlxQwen4CausalLm::forward_packed_requests(const std::vector<std::shared_ptr<MlxQ
             speculative && (!uniform || rows > 1) ? 1 : 0, nullptr, &ple_pipeline[index]);
         if (!impl_->auxiliary_layers.empty())
             impl_->append_hidden_capture(index, streams, captured);
-        if (index < 6 || index % static_cast<std::size_t>(decode_async_interval()) == 0)
+        if (index < 6 || index % kDecodeAsyncInterval == 0)
             mlx::core::async_eval({streams});
     }
     if (!captured.empty())
@@ -6395,7 +5901,7 @@ std::size_t MlxQwen4CausalLm::set_expert_cache_limit(std::size_t bytes) {
         std::vector<std::string> prefixes;
         for (std::size_t layer = 0; layer < impl_->layers.size(); ++layer)
             prefixes.push_back("model.block." + std::to_string(layer));
-        if (impl_->mtp && !impl_->mtp_full_precision)
+        if (impl_->mtp)
             for (int layer = 0; layer < impl_->config.mtp_num_hidden_layers; ++layer)
                 prefixes.push_back("predictor.block." + std::to_string(layer));
         std::shared_ptr<MlxPackedExpertCache> cache;
@@ -6405,12 +5911,12 @@ std::size_t MlxQwen4CausalLm::set_expert_cache_limit(std::size_t bytes) {
             cache = std::make_shared<MlxGgufExpertCache>(*impl_->source, prefixes, bytes);
         for (const auto& layer : impl_->layers)
             layer.validate_native_offload(cache);
-        if (impl_->mtp && !impl_->mtp_full_precision)
+        if (impl_->mtp)
             impl_->mtp->validate_native_offload(cache);
         const auto before = resident_full_expert_bytes();
         for (auto& layer : impl_->layers)
             layer.use_native_offload(cache);
-        if (impl_->mtp && !impl_->mtp_full_precision)
+        if (impl_->mtp)
             impl_->mtp->use_native_offload(cache);
         impl_->native_expert_cache = std::move(cache);
         return before;
@@ -6427,17 +5933,17 @@ std::size_t MlxQwen4CausalLm::set_expert_cache_limit(std::size_t bytes) {
         std::vector<std::string> prefixes;
         for (std::size_t layer = 0; layer < impl_->layers.size(); ++layer)
             prefixes.push_back("model.block." + std::to_string(layer));
-        if (impl_->mtp && !impl_->mtp_full_precision)
+        if (impl_->mtp)
             for (int layer = 0; layer < impl_->config.mtp_num_hidden_layers; ++layer)
                 prefixes.push_back("predictor.block." + std::to_string(layer));
         auto cache = std::make_shared<MlxTqExpertCache>(*impl_->source, prefixes, bytes);
         for (const auto& layer : impl_->layers)
             layer.validate_tq_offload(cache);
-        if (impl_->mtp && !impl_->mtp_full_precision)
+        if (impl_->mtp)
             impl_->mtp->validate_tq_offload(cache);
         for (auto& layer : impl_->layers)
             layer.use_tq_offload(cache);
-        if (impl_->mtp && !impl_->mtp_full_precision)
+        if (impl_->mtp)
             impl_->mtp->use_tq_offload(cache);
         impl_->tq_expert_cache = std::move(cache);
         const auto after = mlx::core::get_active_memory();
@@ -6452,14 +5958,14 @@ std::size_t MlxQwen4CausalLm::set_expert_cache_limit(std::size_t bytes) {
         });
         for (const auto& layer : impl_->layers)
             layer.validate_offload(cache);
-        if (impl_->mtp && !impl_->mtp_full_precision)
+        if (impl_->mtp)
             impl_->mtp->validate_offload(cache);
         if (impl_->ssd_expert_cache)
             impl_->ssd_expert_cache->release_deferred();
         if (impl_->ssd_expert_cache) {
             for (auto& layer : impl_->layers)
                 layer.use_offload(cache);
-            if (impl_->mtp && !impl_->mtp_full_precision)
+            if (impl_->mtp)
                 impl_->mtp->use_offload(cache);
             impl_->ssd_expert_cache.reset();
         }
@@ -6476,7 +5982,7 @@ std::size_t MlxQwen4CausalLm::set_expert_cache_limit(std::size_t bytes) {
                 resident -= released;
             }
         }
-        if (resident > bytes && impl_->mtp && !impl_->mtp_full_precision)
+        if (resident > bytes && impl_->mtp)
             impl_->mtp->offload_until(impl_->mfe_offload_cache, resident, bytes);
     }
     impl_->mfe_offload_cache->set_cache_limit(bytes > resident ? bytes - resident : 0);
@@ -6508,7 +6014,7 @@ std::size_t MlxQwen4CausalLm::reclaimable_expert_bytes() const noexcept {
 }
 
 std::size_t MlxQwen4CausalLm::resident_full_expert_bytes() const noexcept {
-    std::size_t bytes = impl_->mtp && !impl_->mtp_full_precision ? impl_->mtp->resident_routed_bytes() : 0;
+    std::size_t bytes = impl_->mtp ? impl_->mtp->resident_routed_bytes() : 0;
     for (const auto& layer : impl_->layers)
         bytes += layer.resident_routed_bytes();
     return bytes;
@@ -6647,12 +6153,9 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(const MlxPreparedPrompt& p
     }
     double prefill_ms = 0.0;
     std::optional<array> prefill_hidden;
-    const bool profile_prefill = tyloi::metal::component_profile_requested();
-    tyloi::profiling::Components component_profile;
     const auto profile_started = std::chrono::steady_clock::now();
     auto logits = [&] {
         tyloi::engine::PrefillActivity prefill_activity;
-        tyloi::profiling::ProfileScope component_scope(profile_prefill ? &component_profile : nullptr);
         tyloi::profiling::EvaluationScope timing(prefill_callback ? &prefill_ms : nullptr);
         std::optional<array> last_logits;
         for (std::size_t offset = reused; offset < prompt.size();) {
@@ -6695,9 +6198,7 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(const MlxPreparedPrompt& p
             offset = end;
         }
         auto value = mlx_last_token_logits(*last_logits, vocab);
-        if (profile_prefill) {
-            tyloi::metal::profile_eval("qwen4.output", value);
-        } else if (prefill_callback) {
+        if (prefill_callback) {
             tyloi::metal::eval_with_timing(value);
         }
         return value;
@@ -6707,19 +6208,6 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(const MlxPreparedPrompt& p
     const double wall_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - profile_started).count();
     prefill_ms = wall_ms;
-    if (profile_prefill) {
-        const double evaluated_ms = component_profile.evaluated_ms();
-        std::cout << "component_profile model=qwen4 phase=prefill"
-                  << " tokens=" << prompt.size() << " wall_ms=" << std::fixed << std::setprecision(3) << wall_ms
-                  << " evaluated_ms=" << evaluated_ms << " unscoped_ms=" << std::max(0.0, wall_ms - evaluated_ms)
-                  << std::endl;
-        for (const auto& [name, timing] : component_profile.timings()) {
-            std::cout << "component_cost model=qwen4 phase=prefill"
-                      << " name=" << name << " ms=" << timing.elapsed_ms << " calls=" << timing.evaluations
-                      << " pct_evaluated=" << (evaluated_ms > 0.0 ? 100.0 * timing.elapsed_ms / evaluated_ms : 0.0)
-                      << std::endl;
-        }
-    }
     if (prefill_callback)
         prefill_callback(prompt.size() - reused, prefill_ms);
 
@@ -6784,10 +6272,6 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(const MlxPreparedPrompt& p
             MlxMtpEngineCallbacks mtp_callbacks;
             mtp_callbacks.predictor = impl_->mtp->mtp_descriptor();
             mtp_callbacks.policy_state = &impl_->mtp_policy_state;
-            if (impl_->mtp_lora)
-                mtp_callbacks.verified_round = [&](const array& teacher, int accepted, double ms) {
-                    impl_->mtp_lora->verified(teacher, accepted, ms);
-                };
             mtp_callbacks.decode_target = [&](std::int32_t token) {
                 const array ids({token}, Shape{1, 1}, mlx::core::int32);
                 auto step = impl_->forward_with_hidden(ids, true, false);
@@ -6808,8 +6292,6 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(const MlxPreparedPrompt& p
                 };
             mtp_callbacks.prepare_draft = [&, initial_hidden](const MlxMtpDraftContext& context,
                                                               const MlxMtpTokenSelector& select_token) {
-                if (impl_->mtp_lora && context.requested_depth > 0)
-                    impl_->mtp_lora->begin_round();
                 array hidden_rows = initial_hidden;
                 std::vector<std::int32_t> next_ids{context.pending_token};
                 if (!context.initial) {
@@ -6856,7 +6338,7 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(const MlxPreparedPrompt& p
                 auto predictor = impl_->mtp->forward(
                     mlx::core::slice(hidden_rows, Shape{0, committed - 1, 0}, Shape{1, committed, hidden_width}),
                     mlx::core::slice(committed_ids, Shape{0, committed - 1}, Shape{1, committed}), impl_->embedding,
-                    true, impl_->mtp_lora.get());
+                    true);
                 predictor_history_position += committed;
                 auto head_hidden = std::move(predictor.sample_hidden);
                 auto chain_streams = std::move(predictor.hidden_streams);
@@ -6868,7 +6350,7 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(const MlxPreparedPrompt& p
                         break;
                     }
                     predictor = impl_->mtp->forward(chain_streams, mlx::core::reshape(token, Shape{1, 1}),
-                                                    impl_->embedding, true, impl_->mtp_lora.get());
+                                                    impl_->embedding, true);
                     head_hidden = std::move(predictor.sample_hidden);
                     chain_streams = std::move(predictor.hidden_streams);
                 }
@@ -6954,13 +6436,6 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(const MlxPreparedPrompt& p
             break;
         if (generated == limit)
             break;
-        const int decode_step = generated - 1;
-        const int profile_skip = tyloi::metal::component_profile_skip_steps();
-        const bool profile_step = tyloi::metal::component_profile_requested() && decode_step >= profile_skip &&
-                                  decode_step - profile_skip < tyloi::metal::component_profile_steps();
-        tyloi::profiling::Components decode_profile;
-        tyloi::profiling::ProfileScope decode_profile_scope(profile_step ? &decode_profile : nullptr);
-        const auto decode_started = std::chrono::steady_clock::now();
         if (prefix_cache) {
             auto result = impl_->forward_with_hidden(token_ids, true, false);
             impl_->last_cache_hidden = result.second;
@@ -6968,19 +6443,6 @@ std::int32_t MlxQwen4CausalLm::generate_prepared_impl(const MlxPreparedPrompt& p
             prefix_cache.checkpoint(impl_->cache_position);
         } else {
             logits = mlx_last_token_logits(forward(token_ids, true), vocab);
-        }
-        if (profile_step) {
-            tyloi::metal::profile_eval("qwen4.output", logits);
-            const double wall_ms =
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - decode_started).count();
-            const double evaluated_ms = decode_profile.evaluated_ms();
-            std::cout << "component_profile model=qwen4 phase=decode step=" << decode_step << " wall_ms=" << wall_ms
-                      << " evaluated_ms=" << evaluated_ms << " unscoped_ms=" << std::max(0.0, wall_ms - evaluated_ms)
-                      << std::endl;
-            for (const auto& [name, timing] : decode_profile.timings()) {
-                std::cout << "component_cost model=qwen4 phase=decode step=" << decode_step << " name=" << name
-                          << " ms=" << timing.elapsed_ms << " calls=" << timing.evaluations << std::endl;
-            }
         }
     }
     prefix_cache.checkpoint(impl_->cache_position, true);
@@ -6996,7 +6458,7 @@ int MlxQwen4CausalLm::cache_position() const noexcept { return impl_->cache_posi
 bool MlxQwen4CausalLm::supports_mtp() const noexcept { return impl_->mtp.has_value(); }
 
 bool MlxQwen4CausalLm::supports_batch_mtp() const noexcept {
-    return impl_->mtp.has_value() && impl_->mtp->layer_count() == 1 && !impl_->mtp_lora;
+    return impl_->mtp.has_value() && impl_->mtp->layer_count() == 1;
 }
 
 const MlxMtpGenerationStats& MlxQwen4CausalLm::last_mtp_stats() const noexcept { return impl_->last_mtp_stats; }
@@ -7090,65 +6552,6 @@ void MlxQwen4CausalLm::clear_expert_cache() {
     if (impl_->mfe_offload_cache) {
         impl_->mfe_offload_cache->clear();
     }
-}
-
-const std::string& MlxQwen4CausalLm::mtp_cache_fingerprint() const noexcept { return impl_->mtp_base_key; }
-
-void MlxQwen4CausalLm::prepare_mtp_ttt(const std::filesystem::path& directory) {
-    if (!mtp_ttt_requested() || !impl_->mtp_full_precision || impl_->mtp_lora)
-        return;
-    const auto hot = tyloi::engine::environment_uint64("TYLOINFER_MTP_TTT_RAM_BYTES", 12ULL << 30);
-    const auto disk = tyloi::engine::environment_uint64("TYLOINFER_MTP_TTT_DISK_BYTES", 16ULL << 30);
-    const auto key = tyloi::cache::block_hash_hex(tyloi::cache::sha256(impl_->mtp_base_key));
-    const auto& config = impl_->config;
-    const int h = config.hidden_size, q = config.num_attention_heads * config.head_dim;
-    std::vector<MlxMtpLoraProjection> layout{{"attention.q", h, q}, {"attention.gate", h, q}, {"attention.o", q, h}};
-    for (const auto& role : {std::string("gate"), std::string("up"), std::string("down")}) {
-        layout.push_back({"shared." + role, role == "down" ? int(config.shared_expert_intermediate_size) : h,
-                          role == "down" ? h : int(config.shared_expert_intermediate_size)});
-        for (int expert = 0; expert < config.num_experts; ++expert)
-            layout.push_back({"expert." + std::to_string(expert) + "." + role,
-                              role == "down" ? int(config.moe_intermediate_size) : h,
-                              role == "down" ? h : int(config.moe_intermediate_size)});
-    }
-    if (!impl_->output)
-        throw std::invalid_argument("MTP LoRA currently requires an untied frozen LM Head");
-    auto head = *impl_->output;
-    {
-        MlxFp16WeightScope fp16(true);
-        head.materialize_fp16();
-    }
-    impl_->mtp_lora =
-        std::make_unique<MlxMtpLora>(std::move(layout), *head.dense_weight_ref(), impl_->mtp_base_key,
-                                     directory / "mtp-lora" / key, hot, disk, 16, config.num_experts_per_tok);
-    impl_->mtp->prepare_training(*impl_->mtp_lora);
-}
-
-void MlxQwen4CausalLm::begin_mtp_session(const std::string& session) {
-    if (impl_->mtp_lora)
-        impl_->mtp_lora->begin(session);
-}
-void MlxQwen4CausalLm::end_mtp_session() {
-    if (impl_->mtp_lora)
-        impl_->mtp_lora->end();
-}
-bool MlxQwen4CausalLm::close_mtp_session(const std::string& session) {
-    return impl_->mtp_lora && impl_->mtp_lora->close(session);
-}
-bool MlxQwen4CausalLm::fork_mtp_session(const std::string& source, const std::string& target) {
-    return impl_->mtp_lora && impl_->mtp_lora->fork(source, target);
-}
-void MlxQwen4CausalLm::clear_mtp_sessions() {
-    if (impl_->mtp_lora)
-        impl_->mtp_lora->clear();
-}
-std::size_t MlxQwen4CausalLm::trim_mtp_sessions(std::size_t bytes) {
-    return impl_->mtp_lora ? impl_->mtp_lora->trim(bytes) : 0;
-}
-std::size_t MlxQwen4CausalLm::mtp_session_bytes() const { return impl_->mtp_lora ? impl_->mtp_lora->bytes() : 0; }
-std::vector<std::pair<std::string, double>> MlxQwen4CausalLm::mtp_session_metrics() const {
-    return impl_->mtp_lora ? impl_->mtp_lora->metrics()
-                           : std::vector<std::pair<std::string, double>>{{"mtp_ttt_enabled", 0}};
 }
 
 MlxQwen4TextSessionState MlxQwen4CausalLm::capture_text_session_state(const std::vector<std::int64_t>& tokens,

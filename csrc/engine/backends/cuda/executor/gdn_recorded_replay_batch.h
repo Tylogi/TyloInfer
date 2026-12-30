@@ -237,15 +237,8 @@ class RecordedGdnReplayBatch {
             recorded_stream_ = stream.stream();
             stream_recorded_ = true;
         }
-        const auto* copy_batch = tyloi::cuda::env_lookup("TYLOINFER_RECURRENT_COPY_BATCH");
-        if (!copy_batch || copy_batch[0] != '0') {
-            if (!copies_.empty())
-                copy_recurrent_states(copies_.data(), copies_.size(), stream.stream());
-        } else {
-            for (auto& layer : layers_)
-                if (layer.convolution.data_ptr() != layer.initial_convolution.data_ptr())
-                    layer.convolution.copy_(layer.initial_convolution);
-        }
+        if (!copies_.empty())
+            copy_recurrent_states(copies_.data(), copies_.size(), stream.stream());
         gdn_replay_commit_layers_cuda(descriptors_, int(layers_.size()), maximum_heads_, maximum_channels_,
                                       int(retained_tokens), true);
     }

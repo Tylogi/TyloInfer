@@ -1,20 +1,17 @@
 #include "moe.h"
 
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/tensor/encoding/tq/tensor.h"
 #include "engine/backends/cuda/executor/residency/ggml_bank.h"
-#include "env.h"
 
 #include <stdexcept>
 #include <algorithm>
 #include <utility>
 
 #include "engine/backends/cuda/executor/executor.h"
-#include "matmul_rows.h"
 
 namespace tyloi::cuda {
 namespace {
@@ -44,14 +41,12 @@ MoeSharedExpert::MoeSharedExpert(::tyloi::Tensor gate, ::tyloi::Tensor up, ::tyl
     const auto* g = projections[0].representation<tyloi::encoding::TqTensor>();
     const auto* u = projections[1].representation<tyloi::encoding::TqTensor>();
     tq = g && u && g->image().device().is_cuda() && u->image().device().is_cuda();
-    row_parallel = false;
 }
 
 DenseTensor MoeSharedExpert::scale_output(const Projector& project, const DenseTensor& source,
                                           const DenseTensor& output, int64_t rows) const {
-    const auto fused = ::tyloi::cuda::options::shared_gate_fused();
     const auto* weight = scalar_gate.representation<DenseTensor>();
-    if ((!fused || *fused) && weight && !weight->is_encoded()) {
+    if (weight && !weight->is_encoded()) {
         if (numeric_scale)
             if (auto result = numeric_scale(source, *weight, output); result.defined())
                 return result;
@@ -159,45 +154,12 @@ DenseTensor MoeSharedExpert::forward(const Projector& project, const DenseTensor
                                      const DenseTensor& indexed_input) const {
     if (indexed_input.defined())
         return raw(project, source, indexed_input);
-    const auto parallel_option = ::tyloi::cuda::options::moe_prefill_shared_streams();
-    const int streams = parallel_option ? *parallel_option : 0;
-    const auto chain_option = ::tyloi::cuda::options::moe_prefill_shared_chain_streams();
-    const int chain_streams = chain_option ? *chain_option : 4;
-    const auto tail = rows > 0 ? source.size(0) % rows : 0;
-    if (chain_streams > 0 && row_parallel && rows > 8 && source.size(0) >= 8192 && source.size(0) > rows &&
-        (tail == 0 || tail > 8)) {
-        // The first original chunk prepares all three cached weight
-        // matrices. Worker pipelines then read them after the ready fence.
-        auto first = raw(project, source.narrow(0, 0, rows));
-        auto shape = first.sizes().vec();
-        shape[0] = source.size(0);
-        auto output = ::tyloi::cuda::empty(shape, first.options());
-        output.narrow(0, 0, rows).copy_(first);
-        tyloi::cuda::submit_parallel_rows(source.get_device(), rows, source.size(0), rows, chain_streams,
-                                          [&](int64_t begin, int64_t count) {
-                                              auto part = raw(project, source.narrow(0, begin, count));
-                                              output.narrow(0, begin, count).copy_(part);
-                                          });
-        return output;
-    }
-    if (streams > 0 && row_parallel && rows > 8 && source.size(0) > rows && (tail == 0 || tail > 8)) {
-        // Each GEMM retains its original row count. Only its submission
-        // stream changes; activations remain in their canonical FP16 form.
-        const auto projection = [&](int index, const DenseTensor& input) {
-            const tyloi::cuda::MatmulRowsScope gemm_rows(rows, streams);
-            return project.run(projections[index], input);
-        };
-        auto gate = projection(0, source), up = projection(1, source);
-        auto output = projection(2, (gate * ::tyloi::cuda::sigmoid(gate)) * up);
-        return scale_output(project, source, output, rows);
-    }
     return preserve_rows(source, rows, [&](const DenseTensor& part) { return raw(project, part); });
 }
 
 DenseTensor MoeSharedExpert::gate(const Projector& project, const DenseTensor& input) const {
-    const auto option = ::tyloi::cuda::options::shared_gate_fused();
     const auto* gate_dense = scalar_gate.representation<tyloi::DenseTensor>();
-    if ((!option || *option) && gate_dense)
+    if (gate_dense)
         if (auto output = try_shared_gate_sigmoid_cuda(input, *gate_dense))
             return *output;
     return ::tyloi::cuda::sigmoid(project.run(scalar_gate, input));

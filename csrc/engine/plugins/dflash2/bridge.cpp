@@ -90,8 +90,6 @@ class OptimizedDraft final : public Draft, public models::BlockPlanner {
 bool selected(const Draft& draft) noexcept { return dynamic_cast<const OptimizedDraft*>(&draft) != nullptr; }
 
 const TyloInferDFlash2V1* resolve() noexcept {
-    if (plugins::cuda_selection() == "off")
-        return nullptr;
     const auto* api = static_cast<const TyloInferDFlash2V1*>(
         plugins::cuda_interface("dflash2", TYLOINFER_DFLASH2_INTERFACE, TYLOINFER_DFLASH2_INTERFACE_VERSION));
     if (!api || api->struct_size < offsetof(TyloInferDFlash2V1, verification_width) ||
@@ -103,8 +101,6 @@ const TyloInferDFlash2V1* resolve() noexcept {
 std::unique_ptr<Draft> make_draft(const models::CausalModel& target, const models::dflash2::Config& config,
                                   Device device) {
     const auto* api = device.is_cuda() ? resolve() : nullptr;
-    if (api && plugins::cuda_selection() != "auto")
-        throw std::invalid_argument("TYLOINFER_MODEL_OPTIMIZATIONS must be auto or off");
     std::cerr << "draft_optimization=" << (api ? "dflash2" : "generic") << '\n';
     if (api)
         return std::make_unique<OptimizedDraft>(target, config, device, *api);

@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
@@ -56,15 +55,13 @@ MlxKernelPreparation::MlxKernelPreparation(int context, int chunk_size) : previo
         if (std::find(rows_.begin(), rows_.end(), rows) == rows_.end())
             rows_.push_back(rows);
     }
-    if (tyloi::engine::environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", true)) {
-        // Compact verification trees can choose any of these short row counts.
-        // The dense projection groups specialize on the exact count.
-        for (const int rows : {9, 10, 11, 13, 14, 15})
-            if (rows < context)
-                rows_.push_back(rows);
-        std::sort(rows_.begin(), rows_.end());
-        rows_.erase(std::unique(rows_.begin(), rows_.end()), rows_.end());
-    }
+    // Compact verification trees can choose any of these short row counts.
+    // The dense projection groups specialize on the exact count.
+    for (const int rows : {9, 10, 11, 13, 14, 15})
+        if (rows < context)
+            rows_.push_back(rows);
+    std::sort(rows_.begin(), rows_.end());
+    rows_.erase(std::unique(rows_.begin(), rows_.end()), rows_.end());
     active_ = this;
 }
 
@@ -219,14 +216,6 @@ void MlxKernelPreparation::finish() {
     std::size_t completed = 0;
     const auto maximum_workers = std::max(1u, std::thread::hardware_concurrency());
     std::size_t workers = maximum_workers;
-    if (const auto* value = std::getenv("TYLOINFER_METAL_COMPILE_WORKERS")) {
-        char* end = nullptr;
-        const auto requested = std::strtoul(value, &end, 10);
-        if (!*value || *end || requested < 1 || requested > maximum_workers)
-            throw std::invalid_argument("TYLOINFER_METAL_COMPILE_WORKERS must be in [1, " +
-                                        std::to_string(maximum_workers) + "]");
-        workers = requested;
-    }
     workers = std::min(workers, std::max<std::size_t>(1, parallel_total));
     std::atomic<std::size_t> next{0};
     std::atomic<bool> failed{false};

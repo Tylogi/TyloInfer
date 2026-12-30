@@ -167,8 +167,6 @@ std::size_t RoutedAdmission::exchange_prefill(std::span<Candidate> candidates, D
         candidates, device, 0, 0, 0, 0, retain, victim_slot, [](const Image&) { return Backup{}; }, publish, rollback,
         jobs.size(), true, 0, 0, [](std::size_t, const auto&) { return std::array<std::size_t, 3>{}; }, [](Image&) {},
         nullptr, nullptr, jobs);
-    if (bytes && cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-        std::fprintf(stderr, "runtime_routed_prefill_swap layer=%zu bytes=%zu\n", bundle, bytes);
     return bytes;
 }
 
@@ -178,7 +176,6 @@ std::size_t RoutedAdmission::restore(std::vector<Candidate>& candidates, Device 
                                      VictimSlot victim_slot, AllocateBackup allocate_backup, Publish publish,
                                      Rollback rollback, Consume consume) {
     std::size_t total = 0;
-    std::size_t replaced_count = 0;
     std::vector<std::size_t> replaced;
     // Copy packets change eligibility and capacity. Their route scores
     // stay fixed until this prefill boundary has been fully restored.
@@ -214,17 +211,10 @@ std::size_t RoutedAdmission::restore(std::vector<Candidate>& candidates, Device 
             prior.displaced = prior.retained = prior.refill_slot = false;
             prior.refill_margin = 0;
         }
-        replaced_count += replaced.size();
         replaced.clear();
         if (bytes > SIZE_MAX - total)
             throw std::overflow_error("restored expert bytes overflow");
         total += bytes;
-    }
-    if (cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false)) {
-        const auto eligible = std::ranges::count_if(candidates, &Candidate::refill_slot);
-        if (total)
-            std::fprintf(stderr, "runtime_routed_prefill_refill eligible_slots=%zu replacements=%zu bytes=%zu\n",
-                         static_cast<std::size_t>(eligible) + replaced_count, replaced_count, total);
     }
     return total;
 }

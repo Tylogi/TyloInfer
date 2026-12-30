@@ -558,15 +558,10 @@ void launch_mxfp8_small_m(
         int outputs_per_group,
         hipStream_t stream) {
     const int outputs = int(values.size(0));
-    static const int tune_mode = [] {
-        const char* value = std::getenv("TYLOINFER_HIP_MXFP8_NATIVE_TUNE");
-        return !value ? 13 : std::atoi(value);
-    }();
+    constexpr int tune_mode = 13;
     constexpr int threads = 256;
     constexpr int warps = threads / 32;
-    static const bool vector_remaining=[] {
-        const char* value=std::getenv("TYLOINFER_HIP_MXFP8_REMAINING");return !value || value[0]!='0';
-    }();
+    constexpr bool vector_remaining = true;
     if(tune_mode>=13 && vector_remaining && TILE_M==1 && groups==1 &&
             ((outputs==4096 && values.size(1)==1280) ||
              (outputs==25600 && values.size(1)==6144))) {
@@ -576,15 +571,9 @@ void launch_mxfp8_small_m(
         #define REMAINING(L) mxfp8_native_dot_kernel<L,16,Output,true><<<(outputs+256/L-1)/(256/L),256,0,stream>>>(values.data_ptr<uint8_t>(),scales.data_ptr<uint8_t>(),reinterpret_cast<const __half*>(x.data_ptr<mfq_half>()),reinterpret_cast<Output*>(y.data_ptr()),outputs,width,groups,rs,cs)
         if(outputs==4096){REMAINING(16);}else{REMAINING(64);}
         #undef REMAINING
-        static const bool log=std::getenv("TYLOINFER_HIP_MXFP8_REMAINING_LOG")!=nullptr;
-        static std::atomic<unsigned> logged_shapes{0};const unsigned bit=outputs==4096?1u:2u;
-        if(log && !(logged_shapes.fetch_or(bit,std::memory_order_relaxed)&bit))
-            std::fprintf(stderr,"native_mxfp8_remaining shape=%dx%d lanes=%d vector=16\n",outputs,width,outputs==4096?16:64);
         return;
     }
-    static const bool vector_more=[] {
-        const char* value=std::getenv("TYLOINFER_HIP_MXFP8_VECTOR_MORE");return !value || value[0]!='0';
-    }();
+    constexpr bool vector_more = true;
     if(tune_mode>=13 && vector_more && TILE_M==1 &&
             ((groups==1 && (outputs==512 || outputs==1280) && values.size(1)==5120) ||
              (groups==8 && outputs==8192 && values.size(1)==4096))) {
@@ -594,15 +583,9 @@ void launch_mxfp8_small_m(
         #define MORE(L,V) mxfp8_native_dot_kernel<L,V,Output,true><<<(outputs+256/L-1)/(256/L),256,0,stream>>>(values.data_ptr<uint8_t>(),scales.data_ptr<uint8_t>(),reinterpret_cast<const __half*>(x.data_ptr<mfq_half>()),reinterpret_cast<Output*>(y.data_ptr()),outputs,width,groups,rs,cs)
         if(outputs==8192){MORE(64,16);}else{MORE(256,8);}
         #undef MORE
-        static const bool log=std::getenv("TYLOINFER_HIP_MXFP8_VECTOR_MORE_LOG")!=nullptr;
-        static std::atomic<unsigned> logged_shapes{0};const unsigned bit=outputs==512?1:outputs==1280?2:4;
-        if(log && !(logged_shapes.fetch_or(bit,std::memory_order_relaxed)&bit))
-            std::fprintf(stderr,"native_mxfp8_vector_more shape=%dx%d groups=%d vector=%d\n",outputs,width,groups,outputs==8192?16:8);
         return;
     }
-    static const bool vector_loads=[] {
-        const char* value=std::getenv("TYLOINFER_HIP_MXFP8_VECTOR_LOADS");return !value || value[0]!='0';
-    }();
+    constexpr bool vector_loads = true;
     if(tune_mode>=13 && vector_loads && TILE_M==1 && groups==1 &&
             ((outputs==5120 && values.size(1)==8192) || (outputs==32768 && values.size(1)==1280))) {
         const int width=int(values.size(1));
@@ -611,11 +594,6 @@ void launch_mxfp8_small_m(
         #define LOADS(L) mxfp8_native_dot_kernel<L,16,Output,true><<<(outputs+256/L-1)/(256/L),256,0,stream>>>(values.data_ptr<uint8_t>(),scales.data_ptr<uint8_t>(),reinterpret_cast<const __half*>(x.data_ptr<mfq_half>()),reinterpret_cast<Output*>(y.data_ptr()),outputs,width,groups,rs,cs)
         if(outputs==32768){LOADS(16);}else{LOADS(64);}
         #undef LOADS
-        static const bool log=std::getenv("TYLOINFER_HIP_MXFP8_VECTOR_LOADS_LOG")!=nullptr;
-        static std::atomic_flag logged_query=ATOMIC_FLAG_INIT,logged_output=ATOMIC_FLAG_INIT;
-        auto& logged=outputs==32768?logged_query:logged_output;
-        if(log && !logged.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr,"native_mxfp8_vector_loads shape=%dx%d vector=16\n",outputs,width);
         return;
     }
 
@@ -917,26 +895,10 @@ mfq_tensor_backend::Tensor mxfp8_gate_up_clipped_swiglu_cuda(
     const int ur=up_scales.size(1)==width/128?7:up_scales.size(0)==outputs?0:5;
     const int uc=up_scales.size(1)==width/128?7:5;
 
-    static const int tune_mode=[] {
-        const char* value=std::getenv("TYLOINFER_HIP_MXFP8_NATIVE_TUNE");
-        return !value?13:std::atoi(value);
-    }();
+    constexpr int tune_mode = 13;
     if(tune_mode>=13 && outputs==2304 && width==5120) {
-        static const bool shared_vector=[] {
-            const char* value=std::getenv("TYLOINFER_HIP_MXFP8_SHARED_VECTOR");return !value || value[0]!='0';
-        }();
-        if(shared_vector) {
+        {
         mxfp8_gate_up_native_kernel<128,16,true><<<(outputs+1)/2,256,0,mfq_current_cuda_stream()>>>(
-            gate_values.data_ptr<uint8_t>(),gate_scales.data_ptr<uint8_t>(),
-            up_values.data_ptr<uint8_t>(),up_scales.data_ptr<uint8_t>(),
-            reinterpret_cast<const __half*>(input.data_ptr<mfq_half>()),reinterpret_cast<__half*>(output.data_ptr<mfq_half>()),
-            outputs,width,gr,gc,ur,uc,float(limit));
-            static const bool log=std::getenv("TYLOINFER_HIP_MXFP8_SHARED_VECTOR_LOG")!=nullptr;
-            static std::atomic_flag logged=ATOMIC_FLAG_INIT;
-            if(log && !logged.test_and_set(std::memory_order_relaxed))
-                std::fprintf(stderr,"native_mxfp8_shared_vector shape=2304x5120 lanes=128 vector=16\n");
-        } else {
-        mxfp8_gate_up_native_kernel<128,4><<<(outputs+1)/2,256,0,mfq_current_cuda_stream()>>>(
             gate_values.data_ptr<uint8_t>(),gate_scales.data_ptr<uint8_t>(),
             up_values.data_ptr<uint8_t>(),up_scales.data_ptr<uint8_t>(),
             reinterpret_cast<const __half*>(input.data_ptr<mfq_half>()),reinterpret_cast<__half*>(output.data_ptr<mfq_half>()),

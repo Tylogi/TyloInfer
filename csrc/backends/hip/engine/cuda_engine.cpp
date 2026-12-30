@@ -1,5 +1,4 @@
 #include "mfq_weight_memory.h"
-#include "mfq_hip_kv_quantization.h"
 #include "hip/hip_runtime.h"
 #include "hip_runtime_config.h"
 #include "hip_execution.h"
@@ -109,9 +108,7 @@ template <typename Model> struct CudaEngineState {
                 {"mtp_available", double(capabilities.mtp_available)},
                 {"kv_quantization_supported",
                  (std::is_same_v<Model, Qwen35CausalLm> || std::is_same_v<Model, Qwen4CausalLm>) ? 1.0 : 0.0},
-                {"kv_quantization_bits", (std::is_same_v<Model, Qwen35CausalLm> || std::is_same_v<Model, Qwen4CausalLm>)
-                                             ? cuda_kv_quantization().bits
-                                             : 0.0}};
+                {"kv_quantization_bits", 0.0}};
             const auto ple_bytes = weight_memory->ple_bytes();
             const bool complete_weights = !moe_expert_cache_has_sources(execution->moe_expert_cache);
             metrics.insert(metrics.end(), {{"resident_observed_weight_bytes", double(weight_memory->resident_bytes())},
@@ -179,8 +176,7 @@ struct CudaBackend {
             with_loaded_cuda_model(*execution, options, true, [&](auto& model, auto& components, auto, auto) -> State {
                 using Model = std::decay_t<decltype(model)>;
                 if constexpr (std::is_same_v<Model, Qwen4CausalLm>) {
-                    const auto* reuse = std::getenv("TYLOINFER_RUNTIME_REUSE_DECODE_GRAPHS");
-                    model.reuse_decode_graphs = !reuse || reuse[0] != '0';
+                    model.reuse_decode_graphs = true;
                 }
                 return std::make_unique<CudaEngineState<Model>>(execution, std::move(model), std::move(components),
                                                                 config, weight_memory);

@@ -1,5 +1,4 @@
 #pragma once
-#include "env.h"
 #include "ffn.h"
 #include <climits>
 #include <cstdlib>
@@ -34,10 +33,4 @@ inline bool mfe_nvq_dense_narrow_eligible(const MfePackedProjection& d, bool all
     return d.sizes[0] >= (expert_bits / 8) * d.local_experts;
 }
 
-inline bool mfe_nvq_dense_narrow_selected(const MfePackedProjection& d) {
-    const auto* value = tyloi::cuda::env_lookup("TYLOINFER_MFE_NVQ_DENSE_NARROW");
-    if (!value || value[0] != '1' || value[1])
-        return false;
-    return mfe_nvq_dense_narrow_eligible(d);
-}
 } // namespace tyloi::cuda

@@ -1352,16 +1352,6 @@ class PrefixBlockStore::Implementation {
                         throw std::invalid_argument("borrowed SSD prefix destination is null");
                     absolute.push_back({kHeaderBytes + span.offset, span.destination, span.size});
                 }
-                if (spans.size() > 1)
-                    if (const auto* option = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");
-                        option && option[0] == '1') {
-                        static std::atomic<bool> reported{false};
-                        if (!reported.exchange(true, std::memory_order_relaxed))
-                            std::fprintf(stderr,
-                                         "prefix_random_read_batch actual_match=1 ranges=%zu exact_ranges=1 "
-                                         "native_file_queue=1\n",
-                                         spans.size());
-                    }
                 file->read_batch(absolute);
             };
             {

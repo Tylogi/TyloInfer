@@ -1,7 +1,6 @@
 #include "compact.h"
 #include "adjacent.cuh"
 #include "../linear.h"
-#include "../../../kernel_dispatch_trace.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -419,8 +418,6 @@ bool try_compact_routed_project_async(CompactFormat format, const uint64_t* addr
         stride % 8 || (second_addresses && (!second_output || second_stride % 8)) ||
         (!second_addresses && second_output) || !addresses || !ids || !input || !output)
         return fallback();
-    if (const auto* enabled = tyloi::cuda::env_lookup("TYLOINFER_GGUF_COMPACT_ROUTED"); enabled && enabled[0] == '0')
-        return false;
     // Match the existing shared-book amortization requirement. Short work
     // uses the existing global-book path instead of loading an 8 KiB book.
     if (std::min<int64_t>(rows, 32) * (columns / 128) < 256)
@@ -470,13 +467,7 @@ bool try_compact_routed_project_async(CompactFormat format, const uint64_t* addr
                         tokens * routes, routes, static_cast<const Q8*>(input), routed_input, output, second_output,
                         preserve_missing);
                     check(cudaGetLastError());
-                    if (dispatch_trace::enabled())
-                        dispatch_trace::record(
-                            stream, "gguf_compact_routed_async", reinterpret_cast<const void*>(function),
-                            "format=" + std::to_string(int(format)) + " token_tile=" + std::to_string(Tile) +
-                                " rows_per_lane=2 row_lanes=8 weight_tile_blocks=4 full_k_tiles=" +
-                                std::to_string(Full) + " paired=" + std::to_string(Paired) +
-                                " shared_bytes=" + std::to_string(shared));
+
                     return true;
                 };
                 if (columns % 512 == 0)

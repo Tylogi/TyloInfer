@@ -12,7 +12,6 @@
 #include "engine/backends/cuda/executor/graph/batch.h"
 #include "engine/backends/cuda/executor/graph/decode.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
@@ -922,7 +921,6 @@ LatentInputs prepare_latent(Layer& state, const Block& weights, const Model& mod
 
 Tensor latent_readout(const Model& model, const Block& weights, const AttentionProjection& projection,
                       const Tensor& attended) {
-    const auto batch = attended.size(0), tokens = attended.size(1);
     return ops::measure("prefill.value_projection", [&] {
         return ops::latent_value_projection(attended, weights.value_b, projection.gate,
                                             model.device.is_cuda() ? kFloat32 : stream_type(model.device),
@@ -1429,7 +1427,6 @@ class ContinuousBatch final : public Batch {
         const auto count = std::int64_t(states.size());
         if (ids.dim() != 2 || ids.size(0) != count || ids.size(1) != 1)
             throw std::invalid_argument("Hy4 batch decode requires one token per active row");
-        const auto options = TensorOptions{}.device(model_.device).dtype(kInt64);
         std::vector<Lane> lanes;
         lanes.reserve(states.size());
         for (auto* request : states) {

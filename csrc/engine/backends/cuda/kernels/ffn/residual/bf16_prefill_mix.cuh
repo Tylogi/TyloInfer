@@ -165,9 +165,6 @@ __global__ __launch_bounds__(256, 2) void gr_bf16_prefill_mix_kernel(const uint1
                                              const ::tyloi::DenseTensor& norm_weight = {},
                                              const ::tyloi::DenseTensor& rms = {}) {
 
-    const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_GR_PREFILL_BF16");
-    if (setting && setting[0] == '0')
-        return {};
     if (!input.defined() || !weight.defined() || !normalized.defined() || input.dim() < 1 || streams < 1 ||
         streams > INT_MAX - gr_mix_streams || !input.is_cuda() || !weight.is_cuda() || !normalized.is_cuda() ||
         input.device() != weight.device() || input.device() != normalized.device() ||
@@ -218,13 +215,7 @@ __global__ __launch_bounds__(256, 2) void gr_bf16_prefill_mix_kernel(const uint1
                                  norm.data_ptr<Value>(), output.data_ptr<float>(), int(rows), int(weight.size(1)),
                                  int(shape.back()), int(streams), scale.defined() ? scale.data_ptr<float>() : nullptr,
                                  inverse.defined() ? inverse.data_ptr<float>() : nullptr);
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream, "gr_bf16_prefill_up_mix",
-                reinterpret_cast<const void*>(gr_bf16_prefill_mix_kernel<Value, rebuild>),
-                "M=" + std::to_string(rows) + " hidden=" + std::to_string(shape.back()) +
-                    " K=" + std::to_string(weight.size(1)) + " streams=" + std::to_string(streams) +
-                    " materialized_projection=0 reconstruct_norm=" + std::to_string(rebuild));
+
     };
     const auto types = [&](auto reconstruct) {
         if (norm.scalar_type() == ::tyloi::kFloat16)
@@ -237,16 +228,7 @@ __global__ __launch_bounds__(256, 2) void gr_bf16_prefill_mix_kernel(const uint1
     else
         types(std::false_type{});
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::once_flag reported;
-        std::call_once(reported, [&] {
-            std::fprintf(stderr,
-                         "native_gr_prefill_up_mix actual_match=1 M=%lld hidden=%lld K=%lld streams=%lld "
-                         "materialized_projection=0\n",
-                         static_cast<long long>(rows), static_cast<long long>(shape.back()),
-                         static_cast<long long>(weight.size(1)), static_cast<long long>(streams));
-        });
-    }
+
     return output;
 }
 } // namespace

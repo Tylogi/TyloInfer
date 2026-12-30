@@ -3,7 +3,6 @@
 
 #include <cuda_runtime.h>
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "convolution_raw.h"
 #include <cuda_fp16.h>
 #include <algorithm>
@@ -569,12 +568,6 @@ void qkv_prefill(const Args& a, cudaStream_t s) {
     else
         qkv_prefill_typed<__half>(a, s);
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
-    if (a.input_float) {
-        static std::atomic<bool> reported{false};
-        if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-            trace && trace[0] == '1' && !reported.exchange(true))
-            std::fprintf(stderr, "native_gdn_prefill_conv_f32 actual_match=1 tokens=%d\n", a.tokens);
-    }
 }
 void qkv_gate_short(const Args& a, cudaStream_t s) {
     const auto stream = s;
@@ -622,14 +615,6 @@ void qkv_gate_short(const Args& a, cudaStream_t s) {
         else
             launch_input.template operator()<float>();
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
-        if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<bool> reported{};
-            if (!reported.exchange(true))
-                std::fprintf(stderr,
-                             "native_gdn_prefill_conv_tile actual_match=1 tokens=%d tile=16 scaled=%d "
-                             "shared_restore_once=1 warp_rows=8 inner_cta_barriers=0\n",
-                             T, int(scaled));
-        }
         return;
     }
     const auto launch_input = [&]<class Input>() {

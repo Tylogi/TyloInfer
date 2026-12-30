@@ -1,7 +1,6 @@
 #include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/stream.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/ops/qsa.h"
 #include "engine/backends/metal/ops/common/mlx_sparse_attention.h"
@@ -67,7 +66,7 @@ void sparse16(int offset, int count) {
 }
 
 void sparse_branches(int heads) {
-    if (metal::mlx_metal_nax_disabled() || !metal::metal_supports_nax())
+    if (!metal::metal_supports_nax())
         return;
     // Make the few speculative rows dominate the 2048 history values.
     // A wrong sibling, tail mask, or branch-local top-k is then visible.
@@ -225,7 +224,7 @@ void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, in
     preparation.set_block_drafting(block_drafting);
     Qsa model(weights, config);
     preparation.finish();
-    if (sparse && (metal::mlx_metal_nax_disabled() || !metal::metal_supports_nax()))
+    if (sparse && !metal::metal_supports_nax())
         return;
     std::array<std::vector<int>, 4> parents{
         {{-1, 0, 0, 1, 2, 3, 5, 6}, {-1, 0, 1}, {-1, 0, 0, 2}, {-1, 0, 0, 2, 0, 4, 3, 5}}};

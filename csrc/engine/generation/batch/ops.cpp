@@ -95,8 +95,6 @@ std::exception_ptr prefill_failure(std::exception_ptr failure) {
     try {
         std::rethrow_exception(failure);
     } catch (const ResourceExhausted& error) {
-        if (environment_enabled("TYLOINFER_TRACE_RESIDENCY_MEMORY", false))
-            std::fprintf(stderr, "batch_prefill_resource_error %s\n", error.what());
         return std::make_exception_ptr(InferenceInputError(
             InferenceInputErrorCode::ContextLength, "insufficient GPU or pinned RAM for prefill workspace; reduce "
                                                     "concurrent requests or the packed prefill token budget"));
@@ -161,7 +159,6 @@ class Ops {
         }
         if (!config_.cuda_graph || max_context() < 2 || !weights_.supports_graph_residency_restore(device_))
             return std::nullopt;
-        const auto start = std::chrono::steady_clock::now();
         const Residency::PinnedRecovery required_pinned(weights_, device_);
         Residency::Warmup freeze_routes(weights_, false);
         std::unique_ptr<models::BatchState> row;
@@ -217,13 +214,6 @@ class Ops {
                         batch_->supports_prefill_workspace_loan());
                     idle_state_ = std::move(row);
                     paused_graph_ = idle_state_.get();
-                    if (environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-                        std::fprintf(
-                            stderr,
-                            "runtime_batch_graph_warmup rows=1 workspace_bytes=%zu prefill_floor=%zu elapsed_ms=%.3f\n",
-                            *workspace, prefill_floor,
-                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-                                .count());
                     return std::max(*workspace, prefill_floor);
                 }
             }
@@ -331,8 +321,6 @@ class Ops {
         }
         if (!paused_graph_)
             return false;
-        if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
-            std::fprintf(stderr, "runtime_live_session action=release_idle\n");
         // pause_decode already left the attention replay layout.
         batch_->clear();
         paused_graph_ = nullptr;
@@ -382,8 +370,6 @@ class Ops {
         if (request->live_prefix_tokens) {
             request->checkpoint = request->live_prefix_tokens;
             ++live_continuations_;
-            if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
-                std::fprintf(stderr, "runtime_live_session action=reuse tokens=%zu\n", request->live_prefix_tokens);
             return static_cast<std::int64_t>(request->live_prefix_tokens);
         }
         const auto restored = sessions_.restore_best(
@@ -736,9 +722,6 @@ class Ops {
                 checkpoint(request);
             if (request->state) {
                 if (alone && request->completed && batch_->pause_decode(*request->state)) {
-                    if (environment_enabled("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
-                        std::fprintf(stderr, "runtime_live_session action=retain position=%lld\n",
-                                     static_cast<long long>(request->state->position()));
                     auto* target = request->state->target();
                     if (request->caching && target) {
                         if (request->speculative)
@@ -823,17 +806,6 @@ class Ops {
         return result;
     }
     Decoded decode_plain(State& state, bool retain_predictor) {
-        const bool trace = environment_enabled("TYLOINFER_TRACE_MOE_SERVE", false);
-        using Clock = std::chrono::steady_clock;
-        auto previous = trace ? Clock::now() : Clock::time_point{};
-        std::array<double, 8> phase_ms{};
-        const auto measure = [&](std::size_t phase) {
-            if (!trace)
-                return;
-            const auto now = Clock::now();
-            phase_ms[phase] += std::chrono::duration<double, std::milli>(now - previous).count();
-            previous = now;
-        };
         std::vector<models::BatchRow> rows;
         std::vector<std::int64_t> tokens;
         for (const auto& request : state.active) {
@@ -858,13 +830,11 @@ class Ops {
             batch_->prefetch_decode_rows(rows);
             return batch_->decode_growth(rows);
         });
-        measure(0);
         // The first step after prefill restores residency using the measured
         // workspace allowance. A zero-growth graph can prepare request
         // metadata while the previous route submission finishes.
         if (!decode_residency_dirty_)
             weights_.admit_routes(device_, config_.cuda_graph && growth.empty());
-        measure(1);
         auto host = ops::reshape(ops::tensor(tokens, Device(kCPU)), {-1, 1});
         const bool greedy =
             config_.greedy && std::all_of(state.active.begin(), state.active.end(), [](const auto& request) {
@@ -872,7 +842,7 @@ class Ops {
                        (request->sampler->greedy() && !request->sampler->has_penalties() && !request->token_constraint);
             });
         std::optional<Tensor> captured;
-        bool capturing = false, reused_plan = false;
+        bool capturing = false;
         Tensor deferred_logits;
         const bool per_row = std::ranges::any_of(state.active, [](const auto& request) {
             return request->eligible && (request->token_constraint || request->sampler->has_penalties());
@@ -880,15 +850,12 @@ class Ops {
         try {
             reserve(growth, std::size_t(64) << 20);
             batch_->prepare_decode(rows);
-            measure(2);
             if (config_.cuda_graph) {
                 auto* plan = decode_residency_dirty_ ? nullptr : decode_plan_.reuse(rows, greedy);
-                reused_plan = plan != nullptr;
                 if (!plan)
                     plan = decode_plan_.replace(plan_graph(rows, greedy), rows, greedy);
                 if (plan) {
                     weights_.finish_route_admission();
-                    measure(3);
                     constexpr auto margin = std::size_t(64) << 20;
                     if (plan->rebuild) {
                         reserve_batch(*budget_, device_, plan->growth, margin, false, true, plan->pinned_growth);
@@ -918,7 +885,6 @@ class Ops {
                     } else {
                         restore_decode_residency(workspace, restore_dense && !dense_replay_growth, !plan->rebuild);
                     }
-                    measure(4);
                     const bool rebuilt = plan->rebuild;
                     if (device_.is_cuda() && retain_predictor && per_row && tokens.size() > 1) {
                         // A predictor replay while sampling one row can overwrite the next row's logits.
@@ -936,7 +902,6 @@ class Ops {
                         decode_plan_.completed();
                     else
                         decode_plan_.reset();
-                    measure(5);
                     if (captured && defer_routed_restore)
                         decode_residency_dirty_ = false;
                     if (captured && retain_predictor && rebuilt)
@@ -950,8 +915,6 @@ class Ops {
             if (capturing)
                 throw;
             const std::string message = error.what();
-            if (environment_enabled("TYLOINFER_TRACE_RESIDENCY_MEMORY", false))
-                std::fprintf(stderr, "runtime_batch_decode_workspace %s\n", message.c_str());
             throw InferenceInputError(
                 InferenceInputErrorCode::ContextLength,
                 "insufficient GPU or pinned RAM for the batch decode workspace; reduce concurrent requests: " +
@@ -988,7 +951,6 @@ class Ops {
             submit_batch(executor_, std::span<const Tensor>{&output, 1}, states);
         } else
             weights_.schedule_route_admission(device_);
-        measure(6);
         std::vector<std::int64_t> selected;
         if (greedy) {
             selected = ops::read_integers(captured ? output : ops::sample_greedy(ops::contiguous(output)));
@@ -1007,13 +969,6 @@ class Ops {
             output = std::move(deferred_logits);
         }
 #endif
-        measure(7);
-        if (trace)
-            std::fprintf(stderr,
-                         "runtime_batch_decode_step rows=%zu plan_reused=%d placement_ms=%.6f admission_ms=%.6f "
-                         "prepare_ms=%.6f plan_ms=%.6f restore_ms=%.6f execute_ms=%.6f submit_ms=%.6f sample_ms=%.6f\n",
-                         tokens.size(), int(reused_plan), phase_ms[0], phase_ms[1], phase_ms[2], phase_ms[3],
-                         phase_ms[4], phase_ms[5], phase_ms[6], phase_ms[7]);
         ++decode_batches_;
         decode_tokens_ += tokens.size();
         return {std::move(output), std::move(selected)};
@@ -1387,14 +1342,12 @@ class Ops {
                                         std::int64_t(request.depth->maximum_depth()) + 1);
     }
     bool tree_eligible(const std::vector<std::shared_ptr<Request>>& requests) const {
-        if (!mtp_ || !mtp_->queues_greedy_tree() || requests.empty() ||
-            !environment_enabled("TYLOINFER_METAL_DFLASH2_TREES", true))
+        if (!mtp_ || !mtp_->queues_greedy_tree() || requests.empty())
             return false;
         const bool sampled = !requests.front()->sampler->greedy();
         if (sampled && !mtp_->queues_sampled_tree())
             return false;
         const bool wide = !sampled && requests.size() == 3 && mtp_->calibrated_tree_costs() &&
-                          environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true) &&
                           std::ranges::all_of(requests, [](const auto& row) { return row->maximum_tree_width <= 3; });
         return std::ranges::all_of(requests, [&](const auto& row) {
             return row->speculative &&
@@ -1412,11 +1365,6 @@ class Ops {
         return request.tree ? request.tree_depth : int(request.drafts.size());
     }
     void draft(const std::vector<std::shared_ptr<Request>>& requests, std::optional<int>& cohort_depth) {
-        const bool trace = environment_enabled("TYLOINFER_PROFILE_MTP", false) &&
-                           (environment_enabled("TYLOINFER_PROFILE_MTP_ALL_STEPS", false) || mtp_batches_ % 32 == 0);
-        using Clock = std::chrono::steady_clock;
-        const auto started = trace ? Clock::now() : Clock::time_point{};
-        double history_ms = 0, weight_prepare_ms = 0;
         // The target anchor is already known while the predictor runs. Start
         // immutable row reads now; verification still owns context advancement.
         std::vector<models::BatchRow> anchors;
@@ -1428,7 +1376,6 @@ class Ops {
             }
         if (!anchors.empty())
             batch_->prefetch_decode_rows(anchors);
-        const auto prefetched = trace ? Clock::now() : Clock::time_point{};
         struct Row {
             std::shared_ptr<Request> request;
             Tensor hidden, ids, counts;
@@ -1467,7 +1414,6 @@ class Ops {
         std::vector<Row> active;
         const bool wide_three =
             tree_round_ && requests.size() == 3 && mtp_->calibrated_tree_costs() &&
-            environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", true) &&
             std::ranges::all_of(requests, [](const auto& row) { return row->maximum_tree_width <= 3; });
         if (tree_round_)
             for (const auto& request : requests) {
@@ -1505,12 +1451,8 @@ class Ops {
                 if (!depth)
                     continue;
                 if (!weights_prepared) {
-                    const auto weights_started = trace ? Clock::now() : Clock::time_point{};
                     prepare_mtp_weights();
                     weights_prepared = true;
-                    if (trace)
-                        weight_prepare_ms +=
-                            std::chrono::duration<double, std::milli>(Clock::now() - weights_started).count();
                 }
                 if (allow_history && mtp::HistoryLookup::eligible(request->sampler->greedy(), bool(request->counts),
                                                                   bool(request->token_constraint))) {
@@ -1519,18 +1461,13 @@ class Ops {
                     if (!proposal.empty()) {
                         mtp::assign_tokens(request->drafts, proposal, vocab_size());
                         request->history_draft = true;
-                        if (trace)
-                            std::fprintf(stderr, "batch_mtp_history_draft width=%zu\n", proposal.size());
                         continue;
                     }
                 }
-                const auto history_started = trace ? Clock::now() : Clock::time_point{};
                 const bool merge_history = config_.cuda_graph && !tree_round_ && !blockwise && pending > 0 &&
                                            std::size_t(pending) < mtp_->predictor_history_merge_limit();
                 if (!merge_history)
                     flush_predictor_history(request);
-                if (trace)
-                    history_ms += std::chrono::duration<double, std::milli>(Clock::now() - history_started).count();
                 request->predictor_base = state.position() + (merge_history ? pending : 0);
                 auto hidden = request->raw;
                 std::vector<std::int64_t> ids;
@@ -1588,7 +1525,7 @@ class Ops {
             const auto routing = weights_.routing();
             tree_price_wide_ = requests.size() >= 5 && calibrated && !routing.storage_misses;
             tree_adaptive_ = trees.size() == requests.size() &&
-                             environment_enabled("TYLOINFER_METAL_DFLASH2_AUTO_TREE_ROWS", sampled || !all_width(2));
+                             (sampled || !all_width(2));
             if (tree_adaptive_ && (!tree_calibrated_ || requests.size() == 3)) {
                 std::vector<double> weights;
                 const int limit = requests.front()->generation_limit;
@@ -1773,7 +1710,6 @@ class Ops {
             }
         }
         for (int depth = 0; !active.empty(); ++depth) {
-            const auto step_started = trace ? Clock::now() : Clock::time_point{};
             std::vector<models::MtpStep> outputs;
             if (blockwise) {
                 auto scope = ops::dense_scope(predictor_execution_, device_);
@@ -1846,7 +1782,6 @@ class Ops {
                 if (device_.is_metal())
                     predictor_execution_->submit(roots);
             }
-            const auto predictor_finished = trace ? Clock::now() : Clock::time_point{};
             Tensor logits;
             if (std::any_of(outputs.begin(), outputs.end(), [](const auto& value) { return !value.sample_logits; })) {
                 std::vector<Tensor> hidden;
@@ -1972,16 +1907,6 @@ class Ops {
             }
             ++draft_batches_;
             draft_rows_ += active.size();
-            if (trace)
-                std::fprintf(stderr,
-                             "batch_mtp_draft rows=%zu depth=%d history_ms=%.3f prepare_ms=%.3f predictor_ms=%.3f "
-                             "sampling_ms=%.3f prefetch_ms=%.3f weight_prepare_ms=%.3f\n",
-                             active.size(), depth + 1, history_ms,
-                             std::chrono::duration<double, std::milli>(step_started - started).count() - history_ms,
-                             std::chrono::duration<double, std::milli>(predictor_finished - step_started).count(),
-                             std::chrono::duration<double, std::milli>(Clock::now() - predictor_finished).count(),
-                             std::chrono::duration<double, std::milli>(prefetched - started).count(),
-                             weight_prepare_ms);
             std::erase_if(active, [&](const auto& row) { return row.depth <= depth + 1; });
         }
     }
@@ -2185,8 +2110,6 @@ class Ops {
         value.candidates.push_back(result.next_token);
     }
     Decoded decode_mtp(State& state) {
-        const bool trace = environment_enabled("TYLOINFER_PROFILE_MTP", false) &&
-                           (environment_enabled("TYLOINFER_PROFILE_MTP_ALL_STEPS", false) || mtp_batches_ % 32 == 0);
         std::vector<std::shared_ptr<Request>> requests;
         for (const auto& request : state.active)
             if (request->eligible) {
@@ -2203,7 +2126,7 @@ class Ops {
         auto cohort_depth = tree_round_ ? std::optional<int>{} : select_cohort_depth(requests);
         cohort_started_ = mtp::DepthPolicy::Clock::now();
         return verify_draft_round(
-            requests, [&](bool& committed) { return verify_round(state, requests, cohort_depth, trace, committed); },
+            requests, [&](bool& committed) { return verify_round(state, requests, cohort_depth, committed); },
             [&](const auto& request) {
                 if (!request->speculative || mtp_->blockwise_drafting())
                     return;
@@ -2214,13 +2137,11 @@ class Ops {
             });
     }
     Decoded verify_round(State& state, const std::vector<std::shared_ptr<Request>>& requests,
-                         std::optional<int> cohort_depth, bool trace, bool& committed) {
-        using TraceClock = std::chrono::steady_clock;
+                         std::optional<int> cohort_depth, bool& committed) {
         const auto draft_started = cohort_started_;
         draft(requests, cohort_depth);
         const auto draft_ms =
             std::chrono::duration<double, std::milli>(mtp::DepthPolicy::Clock::now() - draft_started).count();
-        const auto draft_finished = trace ? TraceClock::now() : TraceClock::time_point{};
         for (const auto& request : requests)
             if (request->speculative)
                 request->mtp_stats.head_ms += draft_ms;
@@ -2243,15 +2164,6 @@ class Ops {
             for (const auto& request : requests)
                 if (request->speculative)
                     request->mtp_stats.target_ms += elapsed;
-            if (trace) {
-                const auto now = TraceClock::now();
-                std::fprintf(stderr,
-                             "runtime_batch_mtp_profile requests=%zu rows=%zu draft_ms=%.6f prepare_ms=%.6f "
-                             "target_ms=%.6f rank_ms=0 verify_ms=0 depth=0\n",
-                             requests.size(), requests.size(), draft_ms,
-                             std::chrono::duration<double, std::milli>(started - draft_finished).count(),
-                             std::chrono::duration<double, std::milli>(now - started).count());
-            }
             observe_cohort(requests, 0);
             ++mtp_plain_batches_;
             return output;
@@ -2319,10 +2231,8 @@ class Ops {
         routes->begin(weights_, int(tokens));
         route_keep_.reserve(tokens);
         std::optional<std::size_t> workspace;
-        const auto target_started = trace ? TraceClock::now() : TraceClock::time_point{};
         auto timer = executor_.timer();
         auto outputs = run_prefill(std::move(states), std::move(ids), verification, nullptr, &workspace);
-        const auto target_finished = trace ? TraceClock::now() : TraceClock::time_point{};
         if (outputs.size() != requests.size())
             throw std::logic_error("invalid MTP target output count");
         for (std::size_t i = 0; i < target_requests.size(); ++i) {
@@ -2343,7 +2253,6 @@ class Ops {
             // Empty ranks select per-request verification from the original logits.
             ranks.resize(requests.size());
         }
-        const auto ranked = trace ? TraceClock::now() : TraceClock::time_point{};
         for (std::size_t i = 0; i < requests.size(); ++i)
             try {
                 verify(requests[i], std::move(ranks[i]));
@@ -2351,19 +2260,8 @@ class Ops {
                 requests[i]->decode_failure = std::current_exception();
                 rollback(requests[i]);
             }
-        const auto verified = trace ? TraceClock::now() : TraceClock::time_point{};
         timer->stop();
         const auto elapsed = timer->elapsed_ms();
-        if (trace) {
-            const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-            const auto timed = TraceClock::now();
-            std::fprintf(stderr,
-                         "runtime_batch_mtp_profile requests=%zu rows=%zu draft_ms=%.6f prepare_ms=%.6f target_ms=%.6f "
-                         "rank_ms=%.6f verify_ms=%.6f verify_cpu_ms=%.6f timer_ms=%.6f\n",
-                         requests.size(), tokens, draft_ms, ms(draft_finished, target_started),
-                         ms(target_started, target_finished), ms(target_finished, ranked), ms(ranked, timed),
-                         ms(ranked, verified), ms(verified, timed));
-        }
         for (const auto& request : requests)
             if (request->speculative)
                 request->mtp_stats.target_ms += elapsed;
@@ -2510,38 +2408,21 @@ class Ops {
         committed_.push_back(request);
         if (--unresolved_)
             return;
-        const bool trace =
-            environment_enabled("TYLOINFER_PROFILE_MTP", false) &&
-            (environment_enabled("TYLOINFER_PROFILE_MTP_ALL_STEPS", false) || (mtp_batches_ - 1) % 32 == 0);
-        using CommitClock = std::chrono::steady_clock;
-        const auto commit_started = trace ? CommitClock::now() : CommitClock::time_point{};
         routes_->resolve(route_keep_);
         routes_.reset();
         route_keep_.clear();
         observe_cohort(committed_, cohort_depth_);
-        const auto routes_finished = trace ? CommitClock::now() : CommitClock::time_point{};
         // Predictor replay can visit the same expert pool after target learning commits.
         const bool context_committed = keep_block_context_batch(committed_);
-        const auto context_finished = trace ? CommitClock::now() : CommitClock::time_point{};
-        const auto committed_rows = committed_.size();
         for (const auto& row : committed_)
             commit_predictor(row, context_committed);
         committed_.clear();
-        const auto predictor_finished = trace ? CommitClock::now() : CommitClock::time_point{};
         // Installed verification graphs can borrow expert backing at capture.
         // Refill after the committed routes and predictor state are available.
         if (const auto workspace = std::exchange(verification_workspace_, std::nullopt))
             weights_.restore_graph_residency(device_, *workspace);
         else
             weights_.schedule_route_admission(device_);
-        if (trace) {
-            const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-            std::fprintf(stderr,
-                         "runtime_batch_mtp_commit_profile requests=%zu routes_ms=%.6f context_ms=%.6f "
-                         "predictor_ms=%.6f residency_ms=%.6f\n",
-                         committed_rows, ms(commit_started, routes_finished), ms(routes_finished, context_finished),
-                         ms(context_finished, predictor_finished), ms(predictor_finished, CommitClock::now()));
-        }
     }
     void commit_predictor(const std::shared_ptr<Request>& request, bool context_committed = false) {
         const auto started = mtp::DepthPolicy::Clock::now();

@@ -6,7 +6,6 @@
 
 namespace tyloi::optimizations::qwen4 {
 
-bool optimizations_enabled();
 bool select_package(Device target);
 
 class RoutedModel final : public models::qwen4_exp::Model {

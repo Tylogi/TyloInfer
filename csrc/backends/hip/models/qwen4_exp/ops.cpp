@@ -1,5 +1,4 @@
 #include "hip/hip_runtime.h"
-#include "../../runtime/execution_options.h"
 #include "mfq_hip_moe_ops.h"
 #include "mfq_hip_sampling_ops.h"
 #include "ops.h"
@@ -106,7 +105,7 @@ static Linear qwen_moe(weight_loader::Routed gate_up, weight_loader::Routed down
                                                                   const Tensor& source) {
         if (sg_weight && su_weight && sg_weight->is_tq() && su_weight->is_tq() && source.is_cuda() &&
             source.is_contiguous() && source.scalar_type() == tb::kFloat16 && source.numel() / source.size(-1) >= 1 &&
-            source.numel() / source.size(-1) <= 6 && !tq_q8_enabled()) {
+            source.numel() / source.size(-1) <= 6) {
             auto hidden = tq_shared_swiglu_cuda(sg_weight->tq.view, su_weight->tq.view, source);
             return tb::sigmoid(shared_gate(execution, source)) * sd(execution, hidden);
         }
@@ -142,8 +141,7 @@ static Linear qwen_moe(weight_loader::Routed gate_up, weight_loader::Routed down
         if (tq && router_weight && router_weight->is_tq() && shared_gate_weight && shared_gate_weight->is_dense() &&
             shared_gate_weight->dense.scalar_type() == tb::kBFloat16 && shared_gate_weight->dense.is_contiguous() &&
             shared_gate_weight->dense.sizes().vec() == std::vector<int64_t>({1, c.hidden}) && sg_weight && su_weight &&
-            sg_weight->is_tq() && su_weight->is_tq() && source.numel() == c.hidden && c.hidden == 2560 &&
-            !tq_q8_enabled()) {
+            sg_weight->is_tq() && su_weight->is_tq() && source.numel() == c.hidden && c.hidden == 2560) {
             auto projected = tq_moe_inputs_cuda(router_weight->tq.view, shared_gate_weight->dense, sg_weight->tq.view,
                                                 su_weight->tq.view, source);
             auto selected = moe_topk_cuda(
@@ -166,7 +164,7 @@ static Linear qwen_moe(weight_loader::Routed gate_up, weight_loader::Routed down
             shared_gate_weight->dense.sizes().vec() == std::vector<int64_t>({1, c.hidden}) && sg_weight && su_weight &&
             sd_weight && sg_weight->is_tq() && su_weight->is_tq() && sd_weight->is_tq() && sg_weight->tq.out == 640 &&
             su_weight->tq.out == 640 && sd_weight->tq.out >= sd_weight->tq.neuron_len &&
-            sd_weight->tq.neuron_len % 8 == 0 && !tq_q8_enabled()) {
+            sd_weight->tq.neuron_len % 8 == 0) {
             auto projected = tq_moe_inputs_batch_cuda(router_weight->tq.view, shared_gate_weight->dense,
                                                       sg_weight->tq.view, su_weight->tq.view, source);
             auto selected = moe_topk_cuda(
@@ -181,7 +179,7 @@ static Linear qwen_moe(weight_loader::Routed gate_up, weight_loader::Routed down
             router_weight && router_weight->is_tq() && shared_gate_weight && shared_gate_weight->is_dense() &&
             shared_gate_weight->dense.scalar_type() == tb::kBFloat16 && sg_weight && su_weight && sd_weight &&
             sg_weight->is_tq() && su_weight->is_tq() && sd_weight->is_tq() &&
-            sd_weight->tq.out >= sd_weight->tq.neuron_len && sd_weight->tq.neuron_len % 8 == 0 && !tq_q8_enabled()) {
+            sd_weight->tq.out >= sd_weight->tq.neuron_len && sd_weight->tq.neuron_len % 8 == 0) {
             auto logits = router(execution, source).contiguous();
             auto selected =
                 moe_topk_cuda(logits, c.topk, routing.activation == mfq::models::RouterActivation::sigmoid,
@@ -324,7 +322,7 @@ struct BlockLoader : weight_loader::Loader {
             // Keep the generic grouped-linear output dtype contract intact.
             weights.input_projection = [previous = weights.input_projection, q, g, a, b](CudaExecutionContext& ex,
                                                                                          const Tensor& x) {
-                if (!tq_q8_enabled() && x.is_cuda() && x.scalar_type() == tb::kFloat32 && x.size(1) == 1 &&
+                if (x.is_cuda() && x.scalar_type() == tb::kFloat32 && x.size(1) == 1 &&
                     x.numel() / x.size(-1) >= 1 && x.numel() / x.size(-1) <= 6)
                     return tq_forward_group_bf16({&q->tq, &g->tq}, x, a->dense, b->dense);
                 return previous(ex, x);
@@ -553,21 +551,12 @@ struct Qwen4Block final : Block {
             if (auto* window = DecodeWindow::recording())
                 window->mark(layer, phase);
         };
-        const bool detailed = mfq::cuda::runtime_options::mhc_timings();
-        const auto marker = [&](const char* role) -> GatedResidualMarker {
-            if (!detailed || !DecodeWindow::recording())
-                return {};
-            return [&, role](const char* phase) {
-                const auto name = std::string(role) + phase;
-                mark(name.c_str());
-            };
-        };
         return mfq::models::qwen4_exp::decoder_layer_chained(
             std::move(x), bool(ple), bool(gdn),
             [&](const Tensor& hidden) { return ple->forward_graph(execution, hidden, ids, ple_rows, confirmed); },
             [](Tensor hidden, Tensor positional) { return hidden + positional; },
             [&](const Tensor& hidden) {
-                auto result = attention_gr.pre(execution, hidden, marker("attention_mhc_"));
+                auto result = attention_gr.pre(execution, hidden);
                 mark("attention_core_begin");
                 return result;
             },
@@ -582,7 +571,7 @@ struct Qwen4Block final : Block {
                 return result;
             },
             [&](Tensor branch, const auto& mix) {
-                auto result = ffn_gr.pre_after(execution, branch, mix, marker("ffn_mhc_"));
+                auto result = ffn_gr.pre_after(execution, branch, mix);
                 mark("ffn_pre_end");
                 return result;
             },
@@ -715,7 +704,7 @@ struct Qwen4MtpGraph {
               positions(tb::empty({3, 1, source.size(1)}, tokens.options().dtype(tb::kInt32))),
               cache_positions(tb::empty({source.size(1)}, tokens.options().dtype(tb::kInt64))),
               greedy_host(tb::empty({1}, tokens.options().device(tb::kCPU).dtype(tb::kInt64).pinned_memory(true))),
-              window(stream, mfq::cuda::runtime_options::layer_timings()) {}
+              window(stream, false) {}
     };
     MfqCudaStream stream = mfq_get_current_cuda_stream();
     std::shared_ptr<ResidentGraphPool> resident_pool = retain_graph_pool(stream.device_index(), stream.stream());
@@ -822,9 +811,6 @@ struct Qwen4MtpGraph {
                     cell.bindings.push_back(
                         {value, value->data_ptr(), value->sizes().vec(), int(value->scalar_type())});
                 ++predictor.graph_captures;
-                if (const auto* trace = std::getenv("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH"); trace && trace[0] == '1')
-                    std::fprintf(stderr, "hip_mtp_predictor_graph tokens=%lld captures=%llu\n", (long long)tokens,
-                                 (unsigned long long)predictor.graph_captures);
             }
             cell.window.run();
             cell.used_in_request = true;
@@ -842,12 +828,6 @@ struct Qwen4MtpGraph {
     }
 };
 bool predictor_graph_eligible(const Qwen4ExpMtp& predictor, const Tensor& hidden, const Tensor& ids) {
-    if (const auto* option = std::getenv("TYLOINFER_HIP_MTP_PREDICTOR_GRAPH"); option && option[0] == '0')
-        return false;
-    if (const auto* option = std::getenv("TYLOINFER_HIP_MTP_GRAPH"); option && option[0] == '0')
-        return false;
-    if (const auto* option = std::getenv("TYLOINFER_CUDA_GRAPH"); option && option[0] == '0')
-        return false;
     return predictor.execution && !predictor.execution->moe_expert_cache && predictor.layers.size() == 1 &&
            predictor.layers[0]->resident_tq && predictor.layers[0]->qsa && predictor.lengths[0] > 0 &&
            predictor.batch == 1 && predictor.positions[0].defined() && predictor.positions[0].dim() == 3 &&
@@ -1089,7 +1069,7 @@ struct Qwen4DecodeGraph {
         std::vector<std::unique_ptr<PleStage>> ple;
         DecodeWindow window;
         Cell(int tokens, int hidden, const std::vector<std::unique_ptr<Block>>& blocks, hipStream_t stream)
-            : window(stream, mfq::cuda::runtime_options::layer_timings()) {
+            : window(stream, false) {
             namespace tb = mfq_tensor_backend;
             const auto options = tb::TensorOptions().device(tb::kCUDA).dtype(tb::kInt64);
             ids = tb::zeros({1, tokens}, options);
@@ -1113,7 +1093,7 @@ struct Qwen4DecodeGraph {
         : stream(mfq_get_current_cuda_stream()), ple_stream(mfq_get_stream_from_pool()) {
         if (!model.execution->moe_expert_cache)
             resident_pool = qwen4_exp::retain_graph_pool(stream.device_index(), stream.stream());
-        const bool enabled = model.router_lookahead.value_or(mfq::cuda::runtime_options::router_lookahead());
+        const bool enabled = model.router_lookahead.value_or(false);
         for (std::size_t i = 0; i < model.blocks.size(); ++i) {
             auto& current = static_cast<qwen4_exp::Qwen4Block&>(*model.blocks[i]);
             current.next_router = {};
@@ -1328,8 +1308,6 @@ std::optional<mfq_tensor_backend::Tensor> qwen4_decode_graph_logits(Qwen4CausalL
     });
     if (!resident_tq && (!model.execution->config.moe_pipeline || !model.execution->moe_expert_cache))
         return {};
-    if (const auto* graph = std::getenv("TYLOINFER_CUDA_GRAPH"); graph && std::string_view(graph) == "0")
-        return {};
     if (ids.dim() == 1)
         ids = ids.unsqueeze(0);
     if (ids.dim() != 2 || ids.size(0) != 1 || ids.size(1) < 1 || ids.size(1) > 8 || model.positions.dim() != 1)
@@ -1349,11 +1327,6 @@ std::optional<mfq_tensor_backend::Tensor> qwen4_decode_graph_hidden(Qwen4CausalL
     if (initialized)
         *initialized = false;
     if (model.cache_pos == 0 || model.batch != 1 || model.speculative_start >= 0 || model.positions.dim() != 1)
-        return {};
-    const auto* option = std::getenv("TYLOINFER_HIP_MTP_GRAPH");
-    if (option && option[0] == '0')
-        return {};
-    if (const auto* graph = std::getenv("TYLOINFER_CUDA_GRAPH"); graph && graph[0] == '0')
         return {};
     const bool resident = std::all_of(model.blocks.begin(), model.blocks.end(), [](const auto& block) {
         const auto& b = static_cast<const qwen4_exp::Qwen4Block&>(*block);
@@ -1382,12 +1355,6 @@ std::optional<mfq_tensor_backend::Tensor> qwen4_decode_graph_hidden(Qwen4CausalL
     if (raw) {
         const auto tokens = hidden.size(1);
         *raw = model.graph_registry->cells.at({int(tokens), 3, int(confirmed)})->raw.clone();
-    }
-    if (initialized && *initialized) {
-        const auto* trace = std::getenv("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH");
-        if (trace && trace[0] == '1')
-            std::fprintf(stderr, "hip_mtp_target_graph tokens=%lld confirmed=%lld\n",
-                         static_cast<long long>(hidden.size(1)), static_cast<long long>(confirmed));
     }
     return hidden;
 }
@@ -1483,8 +1450,6 @@ void Qwen4Model::adapter_reset(int64_t new_batch) {
         ++graph_retained_resets;
         for (auto& [key, cell] : graph_registry->cells)
             cell->used_in_request = false;
-        if (const auto* trace = std::getenv("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH"); trace && trace[0] == '1')
-            std::fprintf(stderr, "hip_decode_graph_reuse retained_cells=%zu\n", graph_registry->cells.size());
     }
     positions = mfq_tensor_backend::Tensor();
     batch = new_batch;

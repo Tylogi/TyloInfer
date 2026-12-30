@@ -327,8 +327,7 @@ std::unique_ptr<mtp::DepthPolicy> mtp::make_depth_policy(const models::Mtp& pred
 #if TYLOINFER_HAS_CUDA
     if (cuda::deterministic()) {
         // Use the request's effective limit, including model and sampling constraints.
-        const int fixed = fixed_draft_depth(maximum);
-        return std::make_unique<AdaptivePolicy>(maximum, &state, false, false, fixed ? fixed : maximum,
+        return std::make_unique<AdaptivePolicy>(maximum, &state, false, false, maximum,
                                                 predictor.blockwise_drafting(), false);
     }
 #endif
@@ -482,7 +481,6 @@ struct MtpOps {
     const models::Prepared* prepared;
     Device device;
     models::ForwardOptions options;
-    bool profile;
     InferenceOutput& output;
     std::int64_t prefill_chunk_size;
     bool graph_enabled;
@@ -501,20 +499,8 @@ struct MtpOps {
     std::uint64_t target_graph_captures = 0, target_transfer_bytes = 0;
     std::int64_t target_extent = 0, target_end = 0;
     std::optional<std::size_t> deferred_routed_restore;
-    std::array<double, 6> target_profile{};
     Residency::Routes target_routes;
 
-    std::array<double, 6> target_costs() const {
-        const auto timing = weights.routed_timings();
-        std::array<double, 6> result{double(timing.packing_ns) / 1e6, double(timing.cpu_math_ns) / 1e6,
-                                     double(timing.cpu_wait_ns) / 1e6, double(timing.evacuation_ns) / 1e6};
-        if (source) {
-            const auto io = source->file_read_stats();
-            result[4] = double(io.read_nanoseconds) / 1e6;
-            result[5] = double(io.physical_bytes) / 1048576.0;
-        }
-        return result;
-    }
     void begin_target_routes(int rows) {
         // Residency can only change between speculative route transactions.
         weights.admit_routes(device);
@@ -598,7 +584,6 @@ struct MtpOps {
             weights.admit_routes(device);
         target_transfer_bytes = 0;
         const auto before = weights.activity().streamed_bytes;
-        const auto costs = profile ? target_costs() : std::array<double, 6>{};
         models::Input input;
         input.ids = std::move(ids);
         input.raw_hidden = raw;
@@ -664,18 +649,12 @@ struct MtpOps {
             hidden = forward(std::move(input));
         }
         target_transfer_bytes = weights.activity().streamed_bytes - before;
-        if (profile) {
-            const auto after = target_costs();
-            for (std::size_t i = 0; i < after.size(); ++i)
-                target_profile[i] = after[i] - costs[i];
-        }
         return hidden;
     }
     Tensor target_suffix(Tensor ids, Tensor* raw) {
         if (!model.supports_suffix_speculation())
             throw std::runtime_error("model does not support speculative suffix forwarding");
         const auto before = weights.activity().streamed_bytes;
-        const auto costs = profile ? target_costs() : std::array<double, 6>{};
         models::Input input;
         input.ids = std::move(ids);
         input.raw_hidden = raw;
@@ -692,11 +671,6 @@ struct MtpOps {
         const std::array<Tensor, 2> outputs{hidden, raw ? *raw : Tensor{}};
         executor.submit(outputs);
         target_transfer_bytes += weights.activity().streamed_bytes - before;
-        if (profile) {
-            const auto after = target_costs();
-            for (std::size_t i = 0; i < after.size(); ++i)
-                target_profile[i] += after[i] - costs[i];
-        }
         return hidden;
     }
     struct PrefillResult {
@@ -851,17 +825,11 @@ struct MtpOps {
                   << std::endl;
     }
     void trace_cycle(uint64_t cycle, int depth, int accepted, double draft_ms, double verify_ms, double commit_ms) {
-        if (profile || (cycle <= 32 && draft_ms + verify_ms + commit_ms >= 55.0)) {
-            std::cerr << (profile ? "runtime_mtp_cycle_profile cycle=" : "runtime_mtp_slow_cycle cycle=") << cycle
+        if (cycle <= 32 && draft_ms + verify_ms + commit_ms >= 55.0) {
+            std::cerr << "runtime_mtp_slow_cycle cycle=" << cycle
                       << " depth=" << depth << " accepted=" << accepted << " draft_ms=" << draft_ms
                       << " verify_ms=" << verify_ms << " commit_ms=" << commit_ms
                       << " target_transfer_mb=" << target_transfer_bytes / 1048576.0;
-            if (profile)
-                std::cerr << " target_host_pack_ms=" << target_profile[0] << " target_cpu_math_ms=" << target_profile[1]
-                          << " target_cpu_extra_wait_ms=" << target_profile[2]
-                          << " target_host_evict_ms=" << target_profile[3]
-                          << " target_parallel_read_ms=" << target_profile[4]
-                          << " target_physical_read_mb=" << target_profile[5];
             std::cerr << '\n';
         }
     }
@@ -1891,7 +1859,7 @@ Generation generate_mtp(const models::CausalModel& model, models::State& state, 
                         InferenceOutput& output, std::int64_t prefill_chunk_size, std::int64_t prefill_compute_chunk,
                         double prefill_prepare_ms, const models::Prepared* prepared, std::size_t reused_tokens,
                         Tensor restored_last_hidden, Tensor* session_last_hidden, std::size_t stable_prefix_tokens,
-                        Device device, models::ForwardOptions options, bool profile, bool graph_enabled) {
+                        Device device, models::ForwardOptions options, bool graph_enabled) {
     auto* predictor = model.predictor();
     if (!model.supports_speculation() || !predictor)
         throw std::invalid_argument("this model has no speculative predictor");
@@ -1911,7 +1879,6 @@ Generation generate_mtp(const models::CausalModel& model, models::State& state, 
                prepared,
                device,
                options,
-               profile,
                output,
                prefill_compute_chunk,
                graph_enabled};

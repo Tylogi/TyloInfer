@@ -1,4 +1,3 @@
-#include "../kernel_dispatch_trace.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include "../reduce.cuh"
 #include <stdexcept>
@@ -167,11 +166,7 @@ template <class CacheWrite>
             int(rotary_dim / 2), int(cosine.size(0)), positions.dim() == 2 ? positions.stride(0) : 0,
             write_positions.dim() == 2 ? write_positions.stride(0) : 0, float(eps), float(weight_offset));
         TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream, dispatch_name, reinterpret_cast<const void*>(kernel),
-                                                "tokens=" + std::to_string(query.size(2)) +
-                                                    " batch=" + std::to_string(query.size(0)) +
-                                                    " strided_heads=1 -> FP32 Q + FP16 KV");
+
     };
     if (query.scalar_type() == ::tyloi::kFloat16)
         launch.template operator()<__half>();

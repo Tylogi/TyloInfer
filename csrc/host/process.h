@@ -11,7 +11,7 @@ namespace tyloi::host {
 
 class Process final : public rpc::WorkerProcess {
   public:
-    explicit Process(const std::filesystem::path& worker_bin);
+    Process(const std::filesystem::path& worker_bin, const std::string& devices, std::string log_level);
     ~Process() override;
 
     Process(const Process&) = delete;

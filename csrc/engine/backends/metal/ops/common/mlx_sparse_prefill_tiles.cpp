@@ -18,7 +18,7 @@ const fast::CustomKernelFunction& independent_rows() {
         std::string("if (counts[uint(threadgroup_position_in_grid.x) / 8u] <= uint(params[3])) return;\n") +
             kSparseBlockNaxSource,
         "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n"
-        "#define UNROLL _Pragma(\"clang loop unroll(full)\")\n#define TYLOINFER_QSA_PREFILL 0\n",
+        "#define UNROLL _Pragma(\"clang loop unroll(full)\")\n#define MFQ_QSA_PREFILL 0\n",
         false, false, options);
     return kernel;
 }

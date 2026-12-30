@@ -11,10 +11,8 @@
 #include "engine/backends/cuda/kernels/moe/raw.h"
 
 #include <algorithm>
-#include <atomic>
 #include <climits>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -151,7 +149,6 @@ HostExpertMath::~HostExpertMath() = default;
 namespace {
 struct HostGraphPlan {
     HostExpertMath::Plan math;
-    std::optional<double> fraction;
 };
 
 std::optional<HostGraphPlan> prepare_host_graph(std::span<const Tensor> projections, weights::RoutedBanks banks,
@@ -160,13 +157,10 @@ std::optional<HostGraphPlan> prepare_host_graph(std::span<const Tensor> projecti
         std::ranges::any_of(banks, [&](auto* bank) { return !bank || bank->cache != banks.front()->cache; }) ||
         std::ranges::all_of(banks, [](auto* bank) { return bank->resident_addresses.defined(); }))
         return std::nullopt;
-    const auto fraction = options::ram_pcie_fraction();
-    if (fraction.value_or(0.0) >= 1)
-        return std::nullopt;
     auto math = HostExpertMath::plan(projections, dtype, activation);
     if (!math || math->projections[0].columns <= 0 || rows <= 0 || rows > INT_MAX / math->projections[0].columns)
         return std::nullopt;
-    return HostGraphPlan{std::move(*math), fraction};
+    return HostGraphPlan{std::move(*math)};
 }
 } // namespace
 
@@ -227,10 +221,8 @@ void HostExpertMath::attach(RoutedGraphStage& stage, DecodeWindow& window, const
         auto ready = window.signal();
         stage.cpu_experts = std::move(work);
         stage.cpu_ready = std::move(ready);
-        stage.pcie_fraction = prepared->fraction;
+        stage.pcie_fraction = std::nullopt;
     } catch (const ResourceExhausted&) {
-        if (prepared->fraction)
-            throw;
     }
 }
 
@@ -240,11 +232,6 @@ void HostExpertMath::publish_routes(RoutedGraphStage& stage, const DenseTensor& 
     if (host && !input)
         throw std::logic_error("routed host math has no input to publish");
     const auto exported = host ? stage.cpu_experts->prepare_input_export(*input) : DenseTensor{};
-    if (exported.defined() && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-        static std::atomic_flag reported{};
-        if (!reported.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr, "native_routed_prepare_input actual_match=1 shared_host_export=1\n");
-    }
     // Warmup must reserve the same prepared input as capture. Host consumers
     // run only during replay, but their input preparation owns graph scratch.
     const bool copy_input = stage.capturing && host && !exported.defined();

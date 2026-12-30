@@ -3,7 +3,6 @@
 #include "plugins/cuda/qwen4/router.h"
 #include <cuda_fp16.h>
 #include <type_traits>
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 
 namespace tyloi::optimizations::qwen4 {
 namespace {
@@ -144,10 +143,5 @@ void router_projection_cuda(const void* input, bool half_input, void* prepared_i
         ROUTE_CASE(8);
     }
 #undef ROUTE_CASE
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(stream, "qwen4_package_router", kernel,
-                                            "M=" + std::to_string(tokens) + " experts=" + std::to_string(experts) +
-                                                " width=" + std::to_string(width) +
-                                                " prepare_half=" + std::to_string(!half_input));
 }
 } // namespace tyloi::optimizations::qwen4

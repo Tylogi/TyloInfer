@@ -5,7 +5,6 @@
 #include "state/session/snapshot.h"
 #include "tensor/types.h"
 #include "state/kv/layout.h"
-#include "state/kv/precision.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -15,14 +14,8 @@
 
 namespace tyloi::engine {
 
-state::KvQuantization kv_quantization();
-state::KvPrecisionPolicy kv_precision_policy(std::optional<double> key_bits = {},
-                                             std::optional<double> value_bits = {});
-std::string kv_quantization_tag();
-
 struct SessionCacheConfig {
     SessionSnapshotCacheConfig snapshots;
-    bool trace = false;
 };
 
 struct PrefixCacheConfig {
@@ -58,7 +51,6 @@ struct ContinuousBatchConfig {
 
 struct GraphConfig {
     bool enabled = true;
-    bool trace = false;
     std::int32_t minimum_generation_tokens = 16;
 };
 
@@ -81,11 +73,6 @@ struct Config {
     SessionCacheConfig session_cache;
     PrefixCacheConfig prefix_cache;
     bool prefill_chunk_auto = true;
-    bool profile_decode = false;
-    bool profile_mtp = false;
-    bool trace_moe = false;
-    /** Expert workspace requested before large batched prompt operations. */
-    std::size_t workspace_reserve = std::size_t(4) << 30;
     PrefetchConfig prefetch;
     GraphConfig decode_graph;
     ContinuousBatchConfig continuous_batch;
@@ -94,11 +81,6 @@ struct Config {
 struct EngineOptions;
 Config resolve_config(const EngineOptions& options);
 
-/** Read a runtime option using the active backend's configuration lifetime. */
-const char* environment_value(const char* name);
-std::uint64_t environment_uint64(const char* name, std::uint64_t fallback);
-bool environment_enabled(const char* name, bool fallback = true);
-/** Resolve runtime settings; zero prefill size selects automatic chunking. */
 Config resolve_config(std::int64_t prefill_chunk_size = 0, int continuous_batching = default_concurrent_requests);
 ContinuousBatchConfig resolve_batch_config(int capacity, std::int64_t prefill_chunk_size);
 

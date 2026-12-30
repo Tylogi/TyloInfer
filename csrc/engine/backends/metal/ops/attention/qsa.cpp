@@ -8,7 +8,6 @@
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/native/device.h"
 #include "engine/backends/metal/native/kernel.h"
-#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/ops/attention/attention.h"
 #include "engine/backends/metal/ops/attention/kv.h"
 #include "engine/backends/metal/ops/common/mlx_sparse_attention.h"
@@ -250,8 +249,7 @@ Qsa::Qsa(QsaWeights weights, QsaConfig config) : impl_(std::make_unique<Impl>(st
                 c.budget == 2048 && c.maximum > c.budget && !c.quantization.enabled()) {
                 const int length = int(std::min<std::int64_t>(c.maximum, 4096));
                 const auto cache = mx::zeros({1, int(c.kv_heads), length, int(c.width)}, mx::float16);
-                if (impl_->block_drafting && c.index_width == 128 && !c.yarn.enabled() &&
-                    !metal::mlx_metal_nax_disabled() && metal::metal_supports_nax()) {
+                if (impl_->block_drafting && c.index_width == 128 && !c.yarn.enabled() && metal::metal_supports_nax()) {
                     // Sparse tree verification has its own KV addressing kernel.
                     // Compile it during loading, before the first decode cycle.
                     auto query = mx::zeros({1, int(c.heads), 1, 256}, mx::float16);
@@ -669,8 +667,7 @@ bool Qsa::supports_tree(const State& state, std::int64_t maximum_path) const noe
     const auto start = position(state);
     const bool sparse = start >= c.budget && c.budget == 2048 && c.pool == 4 && c.index_width == 128 && c.rotary > 0 &&
                         c.rotary % 2 == 0 && c.kv_heads == 2 && (c.heads == 16 || c.heads == 24) && c.width == 256 &&
-                        maximum_path <= 8 && start / 4 + 2 <= 32768 && !metal::mlx_metal_nax_disabled() &&
-                        metal::metal_supports_nax();
+                        maximum_path <= 8 && start / 4 + 2 <= 32768 && metal::metal_supports_nax();
     return maximum_path > 0 && start > 0 && maximum_path <= c.maximum - start &&
            (maximum_path <= c.budget - start || sparse) && !state.impl_->tree &&
            state.impl_->values.position() == start && state.impl_->index.position() == start &&

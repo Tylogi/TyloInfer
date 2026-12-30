@@ -159,7 +159,6 @@ class DecodeWindow {
       private:
         friend class DecodeWindow;
         explicit Capture(DecodeWindow& window);
-        void mark_cpu(int layer, const char* phase);
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };
@@ -192,7 +191,6 @@ class DecodeWindow {
         ~Signal();
         void reset();
         void wait_route();
-        void begin_upload_timing();
         void wait_device();
         void publish_routes(const std::int32_t* ids, std::int32_t* mapped, int count, const void* half_input = nullptr,
                             float* mapped_input = nullptr, int input_count = 0, std::uint64_t* start_clock = nullptr);

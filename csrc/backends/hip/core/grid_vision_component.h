@@ -1,7 +1,6 @@
 #pragma once
 
 #include "storage/weight_loader.h"
-#include "runtime/execution_options.h"
 #include "storage/moe_expert_cache.h"
 #include "core/vision_ops.h"
 #include "models/common/grid_vision_model.h"
@@ -270,7 +269,7 @@ class CudaGridVisionPromptComponent {
             explicit LoadingScope(bool& flag, bool host) : value(flag), previous(flag) { value = host; }
             ~LoadingScope() { value = previous; }
         };
-        const bool host = !runtime_options::vision_resident() && !execution.tensor_parallel.enabled();
+        const bool host = !execution.tensor_parallel.enabled();
         LoadingScope loading(execution.loading_cpu_layer, host);
         const int64_t unit = vision.spatial_merge_size * vision.spatial_merge_size;
         auto merger_norm =

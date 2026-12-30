@@ -1,5 +1,4 @@
 #include "backend.h"
-#include "env.h"
 #include "engine/backends/cuda/kernels/norm/raw.h"
 #include <algorithm>
 #include <cmath>
@@ -115,8 +114,7 @@ tyloi::cuda::NumericType raw_type(tyloi::ScalarType type) {
     MfqCudaGuard guard(attended.device());
     auto output = ::tyloi::cuda::empty({batch, tokens, heads * width},
                                        attended.options().dtype(output_half ? ::tyloi::kFloat16 : ::tyloi::kFloat32));
-    const auto* warp_setting = tyloi::cuda::env_lookup("TYLOINFER_GDN_NORM_WARP_REDUCTION");
-    const bool warp_tail = warp_setting ? warp_setting[0] == '1' : width == 128 && tokens >= 2 && tokens <= 8;
+    const bool warp_tail = width == 128 && tokens >= 2 && tokens <= 8;
     tyloi::cuda::norm_raw::gdn_gate(attended.data_ptr<float>(), gate.data_ptr(), weight.data_ptr<float>(),
                                     output.data_ptr(), int(rows), int(heads), int(tokens), int(width), eps, silu_gate,
                                     warp_tail, gate.stride(0), gate.stride(1), raw_type(gate.scalar_type()),

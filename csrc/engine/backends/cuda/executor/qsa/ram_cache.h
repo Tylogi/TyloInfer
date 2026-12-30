@@ -97,7 +97,6 @@ class QsaRamCache {
     std::pair<int, std::size_t> graph_cache_metadata() const;
     void activate_graph_cache(const std::shared_ptr<KvMemoryManager>& manager, std::size_t replay_growth,
                               std::size_t directory_reserve);
-    bool encoding_urgent() const;
     std::shared_ptr<tyloinfer::qsa::RamKvSnapshot> snapshot(std::size_t blocks);
     // Hold all incoming layer targets before hydrating the first layer. The
     // lease restores the previous target even if a later layer fails to load.

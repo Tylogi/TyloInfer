@@ -14,9 +14,10 @@ export interface Diagnostic {
   evidence?: string[];
   value?: number;
   details?: string[];
+  permanent?: boolean;
 }
 
-export const unitPattern = /\.(?:c|cc|cpp|cu|m|mm)$/;
+export const unitPattern = /\.(?:c|cc|cpp|cu|hip|m|mm)$/;
 export const headerPattern = /\.(?:h|hpp|cuh|inc)$/;
 export const testPattern = /(?:^|\/)tests?\/|_test\./;
 export const cmakePattern = /(?:^|\/)CMakeLists\.txt$|\.cmake$/i;
@@ -55,6 +56,7 @@ export function moduleOf(file: string): string {
 const json = /(?:^|\/)nlohmann\/json[^/]*\.hpp$/;
 const http = /(?:^|\/)httplib\.h$/;
 const rpcHeaders = /(?:^|\/)(?:grpc(?:pp|\+\+)?\/|google\/protobuf\/|absl\/)|\.pb\.h$/;
+const rpcSource = /^(?:transport\/rpc|engine\/worker)\//;
 const mlx = /^(?:mlx\/|fmt\/|metal-cpp\/)/;
 const weightReaders = /^engine\/weights\/(?:source\/.*|moe\/profile)\.cpp$/;
 const jsonConsumers = [
@@ -203,7 +205,7 @@ function forbiddenLocal(file: string, target: string): boolean {
 
 export function forbiddenEdge({ file, target, kind }: Edge): boolean {
   // gRPC, protobuf, and Abseil stay inside the transport adapter and engine worker entrypoint.
-  if (rpcHeaders.test(target) && !/^(?:transport\/rpc|engine\/worker)\//.test(file)) return true;
+  if (leaksRpc(file, target)) return true;
   // A vendored nlohmann header and a fetched one have the same consumers.
   if (json.test(target)) return !jsonConsumers.some((pattern) => pattern.test(file));
   if (file.startsWith('engine/weights/') && target === 'fstream') return !weightReaders.test(file);
@@ -213,6 +215,7 @@ export function forbiddenEdge({ file, target, kind }: Edge): boolean {
     if (file.startsWith('optimizations/')) return false;
     if (sdk.media.test(target)) return !/^engine\/requests\/media\/.*\.mm$/.test(file);
     const device = sdk.cuda.test(target) ? 'cuda' : sdk.hip.test(target) ? 'hip' : 'metal';
+    if (device === 'hip' && /^backends\/hip\/.*\.hip$/.test(file)) return false;
     return !file.startsWith('engine/backends/' + device + '/');
   }
   if (kind !== 'external') return false;
@@ -266,6 +269,10 @@ export function leaksHttp(file: string, target: string): boolean {
   return http.test(target);
 }
 
+export function leaksRpc(file: string, target: string): boolean {
+  return rpcHeaders.test(target) && !rpcSource.test(file);
+}
+
 export const hygieneRules = {
   engineHeaderMaxLines: 500,
   kernelDirectory: kernels,
@@ -282,4 +289,8 @@ export const hygieneRules = {
   floating: /\$|\/refs\/heads\/|\/(?:main|master|HEAD)(?:[./]|$)/i,
   archive: /^https?:\/\/\S+(?:\.(?:zip|tgz|tar(?:\.\w+)?)|\/(?:tar\.gz|zip)\/\S+)$/i,
   hash: /^SHA256=[0-9a-f]{64}$/i,
+  environmentSource: /^(?:engine|backends|optimizations)\//,
+  environmentAccess:
+    /\b(?:getenv(?:_s)?|_wgetenv(?:_s)?|_w?dupenv_s|(?:set|unset|put)env|_w?putenv(?:_s)?|(?:Get|Set)EnvironmentVariable[AW]?)\b/g,
+  environmentDiagnostic: 'environment access is forbidden',
 };

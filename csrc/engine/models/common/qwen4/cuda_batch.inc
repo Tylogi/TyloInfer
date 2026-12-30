@@ -4,7 +4,7 @@ class CudaBatch final : public VerificationBatch {
     using GraphPlan = models::ReplayPlan<Qwen4BatchDecodeGraph::Plan>;
 public:
     CudaBatch(Model& model, const BatchConfig& config)
-        : VerificationBatch(model, config, cuda::options::batch_attention_projections()) {
+        : VerificationBatch(model, config, true) {
         if (config.graph) graph_ = std::make_unique<Qwen4BatchDecodeGraph>(model);
     }
     void release(BatchState& request) override {
@@ -28,12 +28,7 @@ public:
             if (!state || !state->belongs_to(model_)) continue;
             const std::array<std::int64_t, 1> token{row.token};
             const auto ids = ::tyloi::ops::reshape(::tyloi::ops::tensor(token, Device(kCPU)), {1, 1});
-            const auto count = model_.prefetch_token_rows(*state, ids, true);
-            if (count && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                static std::atomic<bool> reported{};
-                if (!reported.exchange(true))
-                    std::fprintf(stderr, "runtime_row_prefetch grouped_reads=%zu before_routed_admission=1\n", count);
-            }
+            model_.prefetch_token_rows(*state, ids, true);
         }
     }
     StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow> rows, bool greedy) override {
@@ -204,13 +199,10 @@ tyloi::models::PrefillPlan family::Model::prefill_plan(
         const tyloi::models::State& value, const tyloi::models::PrefillOptions& policy) const {
     const auto& state = dynamic_cast<const family::State&>(value);
     if (!state.belongs_to(*this)) throw std::invalid_argument("Qwen4 state belongs to a different model");
-    const auto enabled=::tyloi::cuda::options::moe_prefill_layer_major();
-    const auto whole=::tyloi::cuda::options::moe_prefill_layer();
-    if ((enabled && *enabled==0) || (whole && *whole==0) ||
-        policy.tokens<=128 || policy.tokens>16384 || state.speculative_start>=0 || policy.transformed ||
+    if (policy.tokens<=128 || policy.tokens>16384 || state.speculative_start>=0 || policy.transformed ||
         policy.compute<=8 || policy.first!=0 || (policy.last!=0 && policy.last!=policy.tokens)) return {false,8192};
     // Layer-major only amortizes layer staging across multiple compute tiles.
-    if (!whole && policy.tokens <= policy.compute) return {false, 8192};
+    if (policy.tokens <= policy.compute) return {false, 8192};
     for (const auto& block:layers)
         if (block->device.is_cpu() || block->device.index!=device.index) return {false,8192};
     return {true,policy.tokens};

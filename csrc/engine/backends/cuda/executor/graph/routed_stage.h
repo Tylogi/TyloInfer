@@ -3,7 +3,6 @@
 #include "engine/backends/cuda/executor/graph/routed_copy.h"
 #include "engine/backends/cuda/executor/graph/routed_resident.h"
 #include "engine/backends/cuda/executor/graph/routed_requirements.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/kernels/moe/routed_snapshot.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
@@ -65,13 +64,7 @@ struct RoutedTransferPhase : cuda::RoutedCopyPacket {
                 // DMA validates aliases in submission order.
                 return static_cast<CUdeviceptr>(packet_data[4 + 4 * descriptor++ + 1]);
             });
-        if (!copies.empty() && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-            static std::atomic<unsigned> reported{0};
-            const unsigned mode = submitted ? 2 : 1;
-            if (!(reported.fetch_or(mode, std::memory_order_relaxed) & mode))
-                std::fprintf(stderr, "native_routed_upload actual_match=1 driver_batch=%d copy_ranges=%zu\n",
-                             int(submitted), copies.size());
-        }
+        (void)submitted;
         // Cold copies use independent slots and can start while a resident
         // admission is still uploading. The graph needs both before it reads.
         for (const auto& projection : projections)
@@ -120,28 +113,15 @@ struct RoutedTransferStream : cuda::RoutedCopyStream {
     int native_mode = 0;
     bool use_dma = false;
     bool transfer_signal = false;
-    const bool direct_sources = cuda::options::moe_direct_ram();
-
     RoutedTransferStream(const DenseTensor& ids, const cuda::DecodeWindow::Signal& signal) {
-        const auto* requested = cuda::env_lookup("TYLOINFER_ROUTED_GRAPH_DMA");
-        if (!requested)
-            requested = cuda::env_lookup("TYLOINFER_GGUF_DECODE_DMA");
-        const auto* write = cuda::env_lookup("TYLOINFER_ROUTED_GRAPH_DMA_SIGNAL");
-        if (!write)
-            write = cuda::env_lookup("TYLOINFER_GGUF_DECODE_DMA_SIGNAL");
         // The replay can already be waiting for this layer when the host
         // publishes the transfer. Captured copies avoid a competing driver
         // submission from that host callback.
-        if (requested && requested[0] == '1') {
+        {
             native_mode = weights::routed_dma_mode();
-            transfer_signal = (!write || write[0] != '0') && signal.probe_transfer_signal();
-            use_dma = true;
+            transfer_signal = signal.probe_transfer_signal();
+            use_dma = native_mode != 0;
         }
-        if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false))
-            std::fprintf(
-                stderr,
-                "native_routed_transfer actual_match=1 rows=%lld dma=%d stream_signal=%d registered_sources=%d\n",
-                static_cast<long long>(ids.size(0)), int(use_dma), int(transfer_signal), int(direct_sources));
         if (!use_dma)
             initialize(ids.get_device());
     }
@@ -240,18 +220,6 @@ struct RoutedGraphStage {
         automatic_cpu_split.observe(observation.missing, observation.target, observation.assigned,
                                     observation.gpu_waiting, observation.cpu_ns, double(times[1] - times[0]),
                                     times[2] ? double(times[2] - times[1]) : 0., observation.workload);
-        static const bool trace_split = [] {
-            const auto* value = cuda::env_lookup("TYLOINFER_TRACE_MOE_SERVE");
-            return value && value[0] == '3';
-        }();
-        if (trace_split)
-            std::fprintf(stderr,
-                         "runtime_routed_cpu_split source=%llu missing=%zu target=%zu assigned=%zu "
-                         "waiting=%d cpu_ns=%.0f gpu_ns=%llu extra_ns=%llu\n",
-                         static_cast<unsigned long long>(banks[0]->source_id), observation.missing, observation.target,
-                         observation.assigned, int(observation.gpu_waiting), observation.cpu_ns,
-                         static_cast<unsigned long long>(times[1] - times[0]),
-                         static_cast<unsigned long long>(times[2] ? times[2] - times[1] : 0));
         banks[0]->cache->record_cpu_observation(true, times[2] ? times[2] - times[1] : 0, observation.gpu_waiting);
         if (observation.assigned)
             if (auto* profile = routed_replay_profile)
@@ -313,10 +281,6 @@ struct RoutedGraphStage {
                     bool consumes_stream_addresses = true) {
         if (projections_count < 2 || projections_count > banks.size())
             throw std::invalid_argument("invalid routed graph projection count");
-        if (!options::routed_resident_overlap()) {
-            resident_view_bytes = 0;
-            raw_resident_views = false;
-        }
         projections = std::move(weight_handles);
         count = projections_count;
         row_offset = offset;
@@ -358,7 +322,7 @@ struct RoutedGraphStage {
         if (!workspace->copy)
             workspace->copy.emplace(ids, *gate_up_ready);
         auto& copy = *workspace->copy;
-        const auto descriptors = routed_copy_descriptors(copy.direct_sources, ids.numel(), count - 1);
+        const auto descriptors = routed_copy_descriptors(true, ids.numel(), count - 1);
         gate_up_copy.emplace(host_options, descriptors);
         down_copy.emplace(host_options, descriptors);
         copy.reserve_plan(ids, descriptors);
@@ -408,10 +372,7 @@ struct RoutedGraphStage {
         }
         if (offsets[count]) {
             auto& upload = *replay->upload;
-            if (upload.reserve(static_cast<std::size_t>(offsets[count]), ids.options()) &&
-                cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false))
-                std::fprintf(stderr, "native_routed_upload_arena rows=%lld bytes=%zu\n",
-                             static_cast<long long>(ids.size(0)), upload.host.nbytes());
+            upload.reserve(static_cast<std::size_t>(offsets[count]), ids.options());
             (void)upload.mapped_host();
         }
     }
@@ -559,7 +520,6 @@ struct RoutedGraphStage {
         const auto publish_gate_up = [&] {
             phase_prepared(weights::RoutedPhase::gate_up, true);
             ready(*gate_up_copy, *gate_up_ready, images.first(count - 1));
-            down_ready->begin_upload_timing();
         };
         if (shared_graph_cache) {
             select_routes(true);
@@ -590,12 +550,6 @@ struct RoutedGraphStage {
             }
             cpu_observation = {misses, cpu_quota, cpu_count, 0., learn_cpu_split};
             cpu_observation.workload = cpu_workload;
-            if (cpu_count && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                static std::atomic_flag reported{};
-                if (!reported.test_and_set(std::memory_order_relaxed))
-                    std::fprintf(stderr, "native_routed_host_math actual_match=1 cpu_experts=%zu automatic=%d\n",
-                                 cpu_count, int(!pcie_fraction));
-            }
             std::array<std::optional<weights::RoutedUpload>, 3> slices;
             std::array<const weights::RoutedUpload*, 3> uploads{};
             for (std::size_t role = 0; role < count; ++role) {
@@ -744,9 +698,9 @@ struct RoutedGraphStage {
         return {{source, length},
                 {destination, length},
                 {host_addresses[i].data_ptr<std::uint64_t>(), static_cast<std::size_t>(banks[i]->experts)},
-                workspace->copy->direct_sources ? upload.mapped_host() + offset : nullptr,
+                upload.mapped_host() + offset,
                 phase.packing,
-                workspace->copy->direct_sources && upload_slots ? &(*upload_slots)[i] : nullptr,
+                upload_slots ? &(*upload_slots)[i] : nullptr,
                 static_cast<std::size_t>(offset),
                 retain_images ? upload.device.narrow(0, offset, length) : DenseTensor{}};
     }

@@ -111,17 +111,6 @@ DecodeWindow::~DecodeWindow() {
     for (auto& task : tasks_)
         if (task.cleanup)
             task.cleanup();
-    if (replays_ && std::getenv("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH"))
-        std::cerr << "native_cuda_window tasks=" << tasks_.size() << " replays=" << replays_
-                  << " capture_ns=" << capture_ns_ << " replay_ns=" << replay_ns_ << " reset_ns=" << reset_ns_
-                  << " launch_ns=" << launch_ns_ << " serve_ns=" << serve_ns_ << " wait_ns=" << wait_ns_
-                  << " finish_ns=" << finish_ns_ << " profile_ns=" << profile_ns_ << std::endl;
-    for (const auto& phase : gpu_phases())
-        if (phase.samples)
-            std::cerr << "native_layer_gpu from_layer=" << phase.from_layer << " layer=" << phase.layer
-                      << " from=" << phase.from << " to=" << phase.to << " samples=" << phase.samples
-                      << " total_ns=" << phase.total_ns << " min_ns=" << phase.min_ns << " max_ns=" << phase.max_ns
-                      << std::endl;
 }
 void DecodeWindow::enroll(Task task) {
     if (active != this)

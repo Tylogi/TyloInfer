@@ -110,7 +110,7 @@ void check_nonfinite_logits(tyloi::Device device) {
         throw std::runtime_error("NaN received probability mass in a sparse row");
     ops::fill(logits, nan);
     try {
-        mtp::compact_rows(logits, params, true);
+        mtp::compact_rows(logits, params);
     } catch (const mtp::InvalidLogits&) {
         return;
     }
@@ -139,7 +139,7 @@ void check_compact_rankings(tyloi::Device device) {
             for (const int count : {40, 64, 65, 100, 128}) {
                 setting("TYLOINFER_MTP_RADIX_TOPK", "0");
                 const auto expected = ops::read_topk(logits, count);
-                const auto actual = ops::read_topk(logits, count, true);
+                const auto actual = ops::read_topk(logits, count);
                 if (actual != expected)
                     throw std::runtime_error("compact top-k differs from the full ranking, including tied logits");
                 MfqSamplingParams parameters;

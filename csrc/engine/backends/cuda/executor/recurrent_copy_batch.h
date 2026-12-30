@@ -61,8 +61,7 @@ class RecurrentCopyBatch {
     explicit RecurrentCopyBatch(bool enabled = true) : previous_(current_) {
         if (previous_)
             previous_->flush();
-        const auto* option = tyloi::cuda::env_lookup("TYLOINFER_RECURRENT_COPY_BATCH");
-        enabled_ = enabled && (!option || option[0] != '0');
+        enabled_ = enabled;
         current_ = this;
     }
     RecurrentCopyBatch(const RecurrentCopyBatch&) = delete;

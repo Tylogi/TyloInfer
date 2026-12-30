@@ -608,9 +608,8 @@ StepSequence<std::vector<models::Decoded>> forward_batch(const Model& model, std
         Tensor packed_hidden;
         models::AttentionRowBatch attention_batch;
         const bool tracing = std::ranges::any_of(prepared, [](const auto& row) { return row.input.trace; });
-        const auto* batch_projection = engine::environment_value("TYLOINFER_BATCH_ATTENTION_PROJECTIONS");
         const bool packed_verification =
-            prepared.size() > 1 && (!batch_projection || batch_projection[0] != '0') &&
+            prepared.size() > 1 &&
             std::ranges::any_of(prepared, [](const auto& row) { return row.input.confirmed > 0; });
         const auto window = prepared.front().tokens;
         const auto lanes = static_cast<std::int64_t>(prepared.size());

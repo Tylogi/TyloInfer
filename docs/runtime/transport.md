@@ -1,98 +1,76 @@
 # Native runtime transport
 
-The TypeScript Server and Agent connect to [Native Host](../architecture/csrc/host/README.md) over private local sockets. The host starts one worker per model instance. The worker protocol below also supports standalone runtimes.
+The TypeScript Server and local clients use gRPC to connect to `tyloi-host`.
+The Host owns the native service and starts `tyloi-engine` worker processes for
+loaded model instances. The Worker exposes only the internal gRPC services; it
+is not a standalone HTTP or command-line inference server.
 
-The transport only speaks the private protocol; scheduling owns request
-lifecycle and dispatches work to the backend inference engine.
+## Local endpoints
 
-Finite generation requests (text, prepared multimodal input, MTP and continuous
-batches) all enter `Scheduler::submit` and advance through `Engine::step` and
-one `RequestExecutor`. They share preparation, session transactions, output,
-cancellation and terminal cleanup. Batching groups pending numerical operations;
-each row uses the same prefill/decode sequence as single-request execution.
-Internal batching yields never enter transport outboxes. Requests requiring
-MTP, session reuse or multimodal preparation currently execute individually
-through this same lifecycle. Duplex migration is deferred and retains its
-existing control API.
+The endpoint is selected by the launcher:
 
-Internal execution steps distinguish waiting, progress and completion; these
-states are separate from public request events. Waiting does not count as an
-advanced request. CUDA Grid-Vision and MiniCPM image/audio preparation yield between
-encoder layers and preparation stages, so cancellation can release their
-suspended tensors before text prefill. CUDA measures each preparation quantum
-separately, excluding time spent between steps.
+- Linux and macOS use a Unix domain socket such as
+  `unix:///tmp/tylo-host-XXXX/host.sock`.
+- Windows binds `127.0.0.1:0`, writes the selected port and bearer token to an
+  endpoint file, and the client uses that file to connect.
 
-Metal uses the same engine interface, text processor and request executor.
-Its existing asynchronous MLX generation pipeline runs on a device-owning
-thread and publishes only owned token/timing values through a four-event
-queue. The scheduler never runs a transport writer on that thread; a paused
-consumer bounds native work without blocking health or cancellation controls.
-Cancellation is observed at native prefill reports and token boundaries;
-in-flight device work is drained and the worker is joined before a terminal
-event, reload, shutdown or resource destruction. MTP, multimodal generation,
-session controls and duplex adapters remain private to the Metal engine.
+The TypeScript Server creates and owns the Host connection. Keep the matching
+`tyloi-engine` executable beside `tyloi-host`, or pass an explicit worker path
+when starting the Host. The public HTTP API remains in the TypeScript Server;
+the native processes do not expose private HTTP routes.
 
-The generation flow owns serial model cleanup, and each batch row owns its
-physical slot cleanup. The executor destroys the suspended flow, observes any
-cleanup failure, and only then publishes a terminal event. Cleanup errors mark
-the engine unhealthy, including errors encountered during explicit shutdown.
+## Bootstrap and model loading
 
-For standalone worker tests, select a transport on the native executable.
+Only process-bootstrap options belong on the native executables:
 
-```bash
-tyloi-host --model MODEL --transport stdio
-tyloi-host --model MODEL --transport http
+```text
+tyloi-host   --listen <address> [--endpoint-file <path>] [--worker-bin <path>] [--log-level <level>]
+tyloi-engine --listen <address> [--endpoint-file <path>] [--log-level <level>]
 ```
 
-CUDA runtime tuning uses `TYLOINFER_RUNTIME_*` environment variables.
+`tyloi-engine` is normally started by the Host. Model paths, context and KV
+placement, batching, speculative decoding, paired decision models, and other
+runtime settings travel in the typed `LoadSpec` sent through
+`Initialize(LoadSpec)`. Do not put model or inference settings on the native
+process command line.
 
-## stdio framing
+The usual local launch is:
 
-stdin and stdout carry UTF-8 NDJSON protocol version 1. stderr carries all
-runtime logs. Every request has a string `id`, an `op`, and an object `params`:
-
-```jsonl
-{"v":1,"id":"1","op":"health","params":{}}
-{"v":1,"id":"2","op":"generate","params":{"model":"...","input":{"messages":[{"role":"user","content":"hi"}]},"sampling":{"max_new_tokens":128},"stream":true,"include_usage":true}}
+```sh
+node app/server/main.ts --models /absolute/models --runtime /absolute/path/to/tyloi-host
 ```
 
-Responses use the same ID:
+The Host keeps control and inference traffic on gRPC services. Cancellation,
+deadlines, streaming responses, and process shutdown use the gRPC connection;
+there is no stdin/stdout framing or hand-written request protocol to maintain.
 
-```jsonl
-{"v":1,"type":"ready"}
-{"v":1,"id":"1","type":"result","data":{"status":"ok"}}
-{"v":1,"id":"2","type":"event","data":{"event":"delta","request_id":"run-...","delta":{"content":"hello"}}}
-{"v":1,"id":"2","type":"done"}
-{"v":1,"id":"2","type":"error","error":{"code":"...","message":"...","status_code":500,"retryable":false}}
-```
+## Request and execution lifecycle
 
-Supported operations are `generate`, `decide`, `count_tokens`, `score`, `health`, `status`, `models`,
-`session.fork`, `session.close`, `session.cancel`, `request.cancel`, `reload`,
-`cache.clear`, `cache.trim`, `realtime.capabilities`, `realtime.open`,
-`realtime.send`, `realtime.close`, and `shutdown`.
+Finite generation requests, prepared multimodal input, MTP, and supported
+continuous batches enter the scheduler and advance through the engine and
+generation flow. They share preparation, session transactions, output,
+cancellation, and terminal cleanup. Batching combines eligible numerical work;
+each request retains its own KV, recurrent state, token history, and logical
+position.
 
-Writes are serialized and response frames are multiplexed by ID. EOF cancels
-unfinished generation and closes realtime state. Large multimodal tensors stay
-out of band in the existing controlled temporary files.
+Internal execution steps distinguish waiting, progress, and completion. CUDA
+vision and MiniCPM preparation can yield between encoder or preparation stages,
+allowing cancellation to release suspended tensors before text prefill.
 
-The application Server handles `POST /v1/systemone` and calls `model.decide()` over the same local IPC connection as generation.
-For `decide`, use the worker's `health.decision_capabilities` profile. A paired decision
-model can use a different media processor from the primary model. The server prepares
-the ordered attachments through `model.plan_media` and `model.prepare` and sends both the
-`mfq_multimodal` grid and its `media_prompt` placeholders. Decision requests require complete
-pixel data and do not use cached video references.
+Metal uses the same engine interfaces. Its asynchronous
+MLX generation pipeline runs on a device-owning thread and publishes owned
+token and timing values through its internal event queue. Cancellation is
+observed at preparation reports and token boundaries; in-flight device work is
+drained before terminal completion, reload, shutdown, or resource destruction.
 
-## Private HTTP
+Generation cleanup is serialized, and each batch row releases its physical
+slot. The executor completes cleanup before publishing a terminal event. A
+cleanup failure marks the engine unhealthy, including a failure during explicit
+shutdown.
 
-HTTP mode exposes the same runtime concepts under `/runtime/*`, including
-`/runtime/generate`, `/runtime/decide`, `/runtime/count_tokens`, `/runtime/score`, `/runtime/health`, `/runtime/status`, `/runtime/models`,
-cache/session controls, and `/runtime/realtime`. It does not expose public
-`/v1/*` or OpenAI-compatible routes. The TypeScript Server performs that translation.
+## Media and public HTTP
 
-`count_tokens` (`POST /runtime/count_tokens`) accepts only a nonempty `prompt`
-string of at most 262144 UTF-8 bytes. It returns `prompt_tokens`, the loaded
-`context_size`, and `tokenization: "raw-no-special-tokens"`. It uses the same
-raw tokenizer settings as probability scoring and performs no model inference.
-Prompts longer than the loaded context can be counted so callers can shorten
-them before scoring. MMLU uses this operation to reduce demonstrations until
-the prompt fits both the loaded context and its official 2048-token limit.
+The TypeScript Server validates media, prepares processor tensors, and sends
+typed media attachments or prepared-media handles through the gRPC inference
+service. Public HTTP routes such as `/v1/chat/completions` and the model APIs
+are translated by the TypeScript Server; they are not native transport modes.

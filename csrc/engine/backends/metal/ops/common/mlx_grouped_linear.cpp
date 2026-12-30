@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -180,8 +179,7 @@ std::vector<array> MlxGroupedLinear::matmul(const array& input) const {
         {"T", dtype}, {"M", rows}, {"ROWS", rows}, {"K", impl_->width}, {"TOTAL_OUT", impl_->total}};
     const bool single_mx8 = !dense && rows == 1 && impl_->mx8 && dtype == mlx::core::float16;
     const bool batch_rows = !dense && rows >= 2 && rows <= 6;
-    const auto* layout = std::getenv("TYLOINFER_METAL_GROUPED_SMALL_M_LAYOUT");
-    const bool blockwise = batch_rows && dtype == mlx::core::float16 && (!layout || std::strcmp(layout, "scalar") != 0);
+    const bool blockwise = batch_rows && dtype == mlx::core::float16;
     int offset = 0;
     int tiles = 0;
     for (std::size_t index = 0; index < impl_->outputs.size(); ++index) {

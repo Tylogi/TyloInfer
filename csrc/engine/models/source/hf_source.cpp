@@ -138,10 +138,6 @@ HfSource::HfSource(std::filesystem::path root, std::string source_prefix)
         }
     }
     impl_->asset_data.add_directory(impl_->files.root() / ".mfq-assets");
-    if (const auto* configured = std::getenv("TYLOINFER_RUNTIME_ASSET_DIRECTORY");
-        configured != nullptr && *configured != '\0') {
-        impl_->asset_data.add_directory(path_from_utf8(configured));
-    }
     auto& checkpoint = impl_->checkpoint;
     checkpoint.root = impl_->files.root();
     checkpoint.source_prefix = source_prefix;

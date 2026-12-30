@@ -16,7 +16,6 @@
 #include "mfq_hip_context.h"
 
 #include <algorithm>
-#include <iostream>
 
 namespace mfq::cuda::internal {
 using mfq::engine::Generation;
@@ -231,20 +230,11 @@ template <typename Model> struct CudaGenerationOps {
             });
         if (!hit)
             report_cuda_memory(execution.config, "runtime_graph_capture");
-        if (graph_config.trace) {
-            std::cerr << "runtime_cuda_graph action=" << (hit ? "reuse" : "capture") << " requested_len=" << requested
-                      << " planned_len=" << planned << " captures=" << graph.captures << " reuses=" << graph.reuses
-                      << std::endl;
-        }
     }
     std::int64_t advance() {
         if (!graph_active) {
             if constexpr (std::is_same_v<Model, DeepseekV41CausalLm>) {
-                static const bool enabled = [] {
-                    const char* value = std::getenv("TYLOINFER_HIP_EAGER_DECODE_POOL");
-                    return !value || value[0] != '0';
-                }();
-                if (enabled && !eager_decode_pool)
+                if (!eager_decode_pool)
                     eager_decode_pool = std::make_unique<EagerDecodePool>();
             }
             pending = sample_token(model, pending.reshape({1, 1}), sampler, counts, constraint);

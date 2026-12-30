@@ -1,5 +1,4 @@
 #include "hip/hip_runtime.h"
-#include "../../runtime/execution_options.h"
 #include "mfe_ffn_runtime.h"
 #include <cstring>
 #include <cstdlib>
@@ -255,7 +254,7 @@ void MfeFfnRuntime::asynchronous(const int32_t* kinds, const uint32_t* plan, con
     batch_.aborted = reinterpret_cast<uint32_t*>(aborted_.data_ptr<int32_t>());
     batch_.host_aborted = abort;
     batch_.cpu_pairs = reinterpret_cast<const __half*>(cpu_pairs);
-    batch_.resident_plan_overlap = mfq::cuda::runtime_options::resident_plan_overlap();
+    batch_.resident_plan_overlap = false;
 }
 mfq::cuda::MfePackedProjection MfeFfnRuntime::expert_view(int p, int expert, const std::vector<int64_t>& bytes,
                                                           int slot) const {

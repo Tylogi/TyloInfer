@@ -334,9 +334,6 @@ bool Budget::place_graph_snapshots(std::span<const std::pair<Device, std::size_t
     const bool use_device = shared_memory_ || fits || sample_host_memory().headroom() < bytes;
     if (use_device)
         reserve_graph(growth);
-    if (environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-        std::cerr << "runtime_graph_snapshot placement=" << (use_device ? "device" : "ram") << " bytes=" << bytes
-                  << '\n';
     return use_device;
 }
 

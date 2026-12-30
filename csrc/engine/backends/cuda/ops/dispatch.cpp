@@ -4,7 +4,6 @@
 
 #include "engine/error.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/tensor/encoding/quant/nint_tensor.h"
@@ -44,17 +43,14 @@
 #include "engine/backends/cuda/ops/rope/tail.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/backends/cuda/ops/attention/gdn/launch.h"
 #include "engine/backends/cuda/ops/attention/gdn/replay.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include <stdexcept>
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <iostream>
@@ -862,14 +858,11 @@ Tensor linear_recur(const Tensor& query, const Tensor& key, const Tensor& value,
 
 Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows, std::int64_t nk, std::int64_t nv,
                                   std::int64_t width, std::int64_t taps) {
-    if (rows.size() < 2 || !cuda::options::gdn_independent_batch() || !cuda::options::batch_attention_projections() ||
+    if (rows.size() < 2 ||
         (width != 32 && width != 64 && width != 128) || nk <= 0 || nv <= 0 || nv % nk ||
         nk > (std::numeric_limits<int>::max() / width - nv) / 2 || taps < 2 || taps > std::numeric_limits<int>::max() ||
         rows.size() > static_cast<std::size_t>(std::numeric_limits<int>::max() / nv / 4) || rows.size() > 65535 ||
         !rows.front().recurrent)
-        return {};
-    const auto inplace = cuda::options::gdn_inplace_state();
-    if (inplace && !*inplace)
         return {};
     const auto device = rows.front().recurrent.device();
     if (!device.is_cuda() || cuda::Executor::current().mmq().mode != KlMmqMode::Default)
@@ -972,12 +965,6 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
         if (decode_workspace && real(dense(decode_workspace)) &&
             dense(decode_workspace).sizes() == IntArrayRef(shape)) {
             workspace = dense(decode_workspace);
-            if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                static std::atomic<bool> reported{};
-                if (!reported.exchange(true))
-                    std::fprintf(stderr, "native_gdn_decode_workspace actual_match=1 reuse=1 bytes=%zu\n",
-                                 workspace.nbytes());
-            }
         } else {
             cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
             const auto stream = cuda::current_stream(x.get_device()).stream();
@@ -1001,13 +988,6 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
         output = project(output, out_weight);
     if (!independent && result[1].data_ptr() != conv.data_ptr())
         conv.copy_(result[1]);
-    if (independent && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-        static thread_local std::pair<std::int64_t, std::int64_t> last_reported{};
-        const auto shape = std::pair{batch, tokens};
-        if (std::exchange(last_reported, shape) != shape)
-            std::fprintf(stderr, "native_gdn_independent_decode actual_match=1 rows=%lld tokens=%lld tiles=%d\n",
-                         static_cast<long long>(batch), static_cast<long long>(tokens), tiles);
-    }
     return LinearDecode{std::move(output), verify ? owner(std::move(result[3])) : Tensor{},
                         verify && !independent ? owner(std::move(result[2])) : Tensor{}};
 }

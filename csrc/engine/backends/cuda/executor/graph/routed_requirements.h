@@ -1,7 +1,6 @@
 #pragma once
 
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "engine/backends/cuda/executor/residency/bank.h"
 
@@ -52,10 +51,6 @@ inline void routed_stage_requirements(Device device, std::span<const weights::Ro
                                       std::int64_t slots, std::size_t route_bytes, std::size_t tiles, bool allow_fixed,
                                       std::size_t resident_view_bytes, bool raw_resident_views,
                                       RoutedGraphRequirements& result, bool consumes_stream_addresses = true) {
-    if (!options::routed_resident_overlap()) {
-        resident_view_bytes = 0;
-        raw_resident_views = false;
-    }
     if (allow_fixed && std::ranges::all_of(banks, [](auto* bank) { return bank->resident_addresses.defined(); }))
         return;
     const auto offsets = routed_graph_upload_offsets(banks, slots);
@@ -76,7 +71,7 @@ inline void routed_stage_requirements(Device device, std::span<const weights::Ro
                 add(host, bytes);
         }
     result.add_pinned(device, std::size_t(slots) * route_bytes, tiles);
-    const auto descriptors = routed_copy_descriptors(options::moe_direct_ram(), slots, banks.size() - 1);
+    const auto descriptors = routed_copy_descriptors(true, slots, banks.size() - 1);
     const auto packet = moe_copy_packet_bytes(descriptors);
     result.add_pinned(device, 2 * packet, tiles);
     add(device, moe_staged_copy_plan_bytes(descriptors));

@@ -1,5 +1,4 @@
 #include "hip/hip_runtime.h"
-#include "../runtime/execution_options.h"
 #include "moe_ffn_pipeline.h"
 #include "moe_cached_source_internal.h"
 #include "cpu_projection_rows.h"
@@ -372,8 +371,8 @@ class MoeFfnPipeline : public std::enable_shared_from_this<MoeFfnPipeline> {
         cell.mapped_copy = cell.transfer_cache && cache_->pipeline_mapped_copy_;
         cell.phased_transfer =
             cell.transfer_cache && !cell.mapped_copy &&
-            execution.config.moe_ffn_transfer_phases.value_or(mfq::cuda::runtime_options::phased_transfer());
-        cell.mapped_overlap = cell.mapped_copy && mfq::cuda::runtime_options::mapped_copy_overlap();
+            execution.config.moe_ffn_transfer_phases.value_or(true);
+        cell.mapped_overlap = false;
         if (cell.transfer_cache)
             for (int p = 0; p < 3; ++p)
                 for (auto& cohort : sources_[p]->cohorts_) {
@@ -751,7 +750,7 @@ class MoeFfnPipeline : public std::enable_shared_from_this<MoeFfnPipeline> {
         const bool calibration_busy = cache_->pipeline_cpu_calibration_.collect(cache_->pipeline_cpu_cost_, must_drain);
         const bool shadow =
             cell.in_window && cache_->pipeline_shared_cpu_cost_ && cache_->pipeline_cpu_transfer_budget_ &&
-            mfq::cuda::runtime_options::background_calibration() && cache_->pipeline_dispatch_replay_.empty();
+            cache_->pipeline_dispatch_replay_.empty();
         cell.calibration_expert = -1;
         std::vector<int32_t> ids(cell.host_ids.h<int32_t>(), cell.host_ids.h<int32_t>() + cell.entries);
         auto resident = [&](int e) {
@@ -886,9 +885,7 @@ class MoeFfnPipeline : public std::enable_shared_from_this<MoeFfnPipeline> {
                     group.kind = mfq::MoeDispatchKind::GpuTransfer;
         std::memset(cell.kind.host, 0, cell.kind.bytes);
         std::memset(cell.local.host, 0xff, cell.local.bytes);
-        const bool early_gu = cell.two_stage && cell.fused->batch().resident_plan_overlap &&
-                              mfq::cuda::runtime_options::early_gate_up() &&
-                              mfq::cuda::runtime_options::parallel_gate_up();
+        const bool early_gu = cell.two_stage && cell.fused->batch().resident_plan_overlap;
         cache_->stats_.pipeline_early_gate_up_enabled = early_gu;
         for (auto& group : cell.plan.groups) {
             // Mixed formats have projection-granular residency. A partial

@@ -3,7 +3,6 @@
 
 #include <mlx/mlx.h>
 
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -173,9 +172,7 @@ const mlx::core::fast::CustomKernelFunction& dense_small_m_exact_kernel() {
 }
 
 array dense_small_m_matmul(const array& weight, const array& input, int rows, int input_size, int output_size) {
-    const auto* layout = std::getenv("TYLOINFER_METAL_DENSE_SMALL_M_LAYOUT");
-    const bool exact = input_size % 128 == 0 && output_size >= 4096 && output_size % 32 == 0 &&
-                       (layout == nullptr || std::strcmp(layout, "legacy") != 0);
+    const bool exact = input_size % 128 == 0 && output_size >= 4096 && output_size % 32 == 0;
     if (exact) {
         auto source =
             mlx::core::reshape(input.flags().row_contiguous ? input : mlx::core::contiguous(input, false, stream()),
@@ -348,9 +345,7 @@ Tensor dense_project(const Tensor& input, const Tensor& weight) {
         return metal::tensor(mlx::core::reshape(moe_dense_router_logits(source, dense), std::move(shape), stream()));
     }
     if (rows >= 2 && rows <= 6 && input_size % 4 == 0 && dense.size() >= 65536 && dense.flags().row_contiguous) {
-        const auto* layout = std::getenv("TYLOINFER_METAL_DENSE_SMALL_M_LAYOUT");
-        const bool legacy = layout != nullptr && std::strcmp(layout, "legacy") == 0;
-        if (!legacy && output_size < 4096)
+        if (output_size < 4096)
             return metal::tensor(dense_decode_consistent_matmul(dense, source, int(rows), input_size, output_size));
         if (dense.dtype() == mlx::core::float16 || dense.dtype() == mlx::core::bfloat16)
             return metal::tensor(dense_small_m_matmul(dense, source, int(rows), input_size, output_size));

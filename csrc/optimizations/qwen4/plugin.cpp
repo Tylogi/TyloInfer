@@ -14,13 +14,11 @@
 #include "plugins/cuda/qwen4/gate_up.h"
 #include "plugins/cuda/qwen4/down.h"
 #include "plugins/qwen4.h"
-#include "engine/backends/cuda/native/env.h"
 #include <cstdio>
 #include <cstring>
 #include <exception>
 
 namespace {
-const char*(TYLOINFER_PLUGIN_CALL* host_environment)(const char*) = nullptr;
 template <class F> int32_t protect(char* error, size_t capacity, F&& operation) noexcept {
     try {
         const bool launched = operation();
@@ -41,9 +39,6 @@ template <class F> int32_t protect(char* error, size_t capacity, F&& operation) 
     return -1;
 }
 } // namespace
-namespace tyloi::cuda {
-const char* env_lookup(const char* name) { return host_environment ? host_environment(name) : nullptr; }
-} // namespace tyloi::cuda
 namespace tyloi::optimizations::qwen4 {
 bool probe_cuda();
 }
@@ -340,6 +335,5 @@ tyloinfer_optimization_query(const TyloInferPluginHostV1* host) noexcept {
     if (!host || host->struct_size < sizeof(TyloInferPluginHostV1) || host->abi_version != TYLOINFER_PLUGIN_ABI ||
         host->pointer_bits != sizeof(void*) * 8 || host->cuda_runtime_major != CUDART_VERSION / 1000)
         return nullptr;
-    host_environment = host->environment;
     return &plugin;
 }

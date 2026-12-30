@@ -1,6 +1,5 @@
 #include <math_constants.h>
 #include "attention.h"
-#include "../../kernel_dispatch_trace.h"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <algorithm>
@@ -395,9 +394,7 @@ void prepare_draft_inputs(const int64_t* anchor, int64_t* ids, int64_t* position
         throw std::invalid_argument("DFlash2 draft input geometry differs");
     draft_inputs<<<1, 256, 0, stream>>>(anchor, ids, positions, rows, start);
     check();
-    if (dispatch_trace::enabled())
-        dispatch_trace::record(stream, "dflash2_prepare_inputs", reinterpret_cast<const void*>(draft_inputs),
-                               "M=" + std::to_string(rows) + " fused_range_anchor=1");
+
 }
 void prepare_draft_hidden(const void* input, DraftEmbeddingType type, const float* mask, float* output, int rows,
                           int width, cudaStream_t stream) {
@@ -408,9 +405,7 @@ void prepare_draft_hidden(const void* input, DraftEmbeddingType type, const floa
         const auto function = draft_hidden<Input>;
         const unsigned blocks = unsigned(std::min<int64_t>((elements + 255) / 256, 65535));
         function<<<blocks, 256, 0, stream>>>(static_cast<const Input*>(input), mask, output, elements, width);
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "dflash2_prepare_hidden", reinterpret_cast<const void*>(function),
-                                   "M=" + std::to_string(rows) + " anchor_only=" + std::to_string(mask != nullptr));
+
     };
     switch (type) {
     case DraftEmbeddingType::Float32:
@@ -447,10 +442,7 @@ void rms_norm_q8(const float* input, const float* weight, float* output, void* c
     normalized_block<true><<<8, 256, 0, stream>>>(input, weight, output, static_cast<signed char*>(codes), scales, rows,
                                                   width, padded, epsilon);
     check();
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(stream, "dflash2_rms_q8",
-                                            reinterpret_cast<const void*>(normalized_block<true>),
-                                            "M=" + std::to_string(rows) + " width=" + std::to_string(width));
+
 }
 void swiglu(const void* gate, const void* up, void* output, std::int64_t elements, cudaStream_t stream) {
     if (elements <= 0)
@@ -484,9 +476,7 @@ void convolution_q8(const float* input, const float* dynamic, const float* base,
                                                        static_cast<signed char*>(codes), scales, rows, width, group,
                                                        finish, padded);
     check();
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(stream, "dflash2_convolution_q8", reinterpret_cast<const void*>(conv_q8),
-                                            "M=" + std::to_string(rows) + " width=" + std::to_string(width));
+
 }
 void rotary_table(const std::int64_t* positions, float* table, int rows, int dimension, float theta,
                   cudaStream_t stream) {
@@ -544,13 +534,7 @@ void attention(const float* query, const void* ring_key, const void* ring_value,
                     kernel<<<dim3(kv_heads * query_tiles, chunks), 128, 0, stream>>>(
                         query, keys, values, block_key, block_value, partial, rows, heads, kv_heads, window, position,
                         device_position, causal);
-                    if (tyloi::cuda::dispatch_trace::enabled())
-                        tyloi::cuda::dispatch_trace::record(
-                            stream, "dflash2_attention_tiled", reinterpret_cast<const void*>(kernel),
-                            "M=" + std::to_string(rows) + " heads=" + std::to_string(heads) +
-                                " kv_heads=" + std::to_string(kv_heads) + " width=" + std::to_string(Width) +
-                                " query_tiles=" + std::to_string(query_tiles) + " causal=" + std::to_string(causal) +
-                                " kv_bits=" + std::to_string(int(sizeof(History)) * 8));
+
                 } else
                     attend<Values, History><<<dim3((rows * heads + 3) / 4, chunks), dim3(32, 4), 0, stream>>>(
                         query, keys, values, block_key, block_value, partial, rows, heads, kv_heads, dimension, window,

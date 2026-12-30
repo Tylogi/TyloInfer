@@ -12,7 +12,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -33,14 +32,6 @@ using mlx::core::Shape;
 
 constexpr int kConnections = 4;
 constexpr int kHcProjectionWidth = 2 * kConnections + kConnections * kConnections;
-
-int resident_prefill_eval_group_layers() noexcept {
-    const char* value = std::getenv("TYLOINFER_DSV4_PREFILL_EVAL_GROUP");
-    if (value != nullptr) {
-        return std::clamp(std::atoi(value), 1, 43);
-    }
-    return 1;
-}
 
 int checked_int(std::int64_t value, const char* label) {
     if (value <= 0 || value > std::numeric_limits<int>::max()) {
@@ -617,9 +608,7 @@ array MlxDeepseekV4CausalLm::forward_resident_layers(array hidden, const array& 
                                                      const MlxDeepseekV4ImageVisibility* visibility,
                                                      std::vector<std::optional<array>>* targets,
                                                      bool eager_layer_materialization) {
-    const bool grouped_prefill =
-        eager_layer_materialization && targets == nullptr && visibility == nullptr && !tyloi::profiling::active();
-    const int eval_group = grouped_prefill ? resident_prefill_eval_group_layers() : 1;
+    const int eval_group = 1;
     std::size_t eval_begin = 0;
     for (std::size_t index = 0; index < layers_.size(); ++index) {
         hidden = layers_[index].forward(hidden, token_ids, states_[index], pos0, nullptr, visibility);
@@ -1403,12 +1392,8 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(const std::vector<std::int64_t
     const std::size_t evaluated_prompt_tokens = prompt.size() - reused_tokens;
     double llm_prefill_evaluation_ms = 0.0;
     double multimodal_prefill_evaluation_ms = 0.0;
-    const bool profile_prefill = tyloi::metal::component_profile_requested();
-    tyloi::profiling::Components prefill_component_profile;
-    const auto prefill_component_started = std::chrono::steady_clock::now();
     auto logits = [&]() {
         tyloi::engine::PrefillActivity prefill_activity;
-        tyloi::profiling::ProfileScope component_scope(profile_prefill ? &prefill_component_profile : nullptr);
         tyloi::profiling::EvaluationScope timing(prefill_callback ? &llm_prefill_evaluation_ms : nullptr);
         const auto prefill_range = [&](std::size_t begin, std::size_t end) {
             if (!dspark_active) {
@@ -1511,22 +1496,6 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(const std::vector<std::int64_t
         }
         return value;
     }();
-    if (profile_prefill) {
-        const double wall_ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - prefill_component_started)
-                .count();
-        const double evaluated_ms = prefill_component_profile.evaluated_ms();
-        std::cout << "component_profile phase=prefill"
-                  << " tokens=" << evaluated_prompt_tokens << " reused_tokens=" << reused_tokens
-                  << " wall_ms=" << std::fixed << std::setprecision(3) << wall_ms << " evaluated_ms=" << evaluated_ms
-                  << " unscoped_ms=" << std::max(0.0, wall_ms - evaluated_ms) << std::endl;
-        for (const auto& [name, timing] : prefill_component_profile.timings()) {
-            std::cout << "component_cost phase=prefill"
-                      << " name=" << name << " ms=" << timing.elapsed_ms << " calls=" << timing.evaluations
-                      << " pct_evaluated=" << (evaluated_ms > 0.0 ? 100.0 * timing.elapsed_ms / evaluated_ms : 0.0)
-                      << std::endl;
-        }
-    }
     if (prefill_callback) {
         prefill_callback(evaluated_prompt_tokens, llm_prefill_evaluation_ms, multimodal_prefill_evaluation_ms,
                          llm_prefill_evaluation_ms + multimodal_prefill_evaluation_ms);
@@ -1603,38 +1572,8 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(const std::vector<std::int64_t
 
     std::int32_t generated = 0;
     while (generated < max_tokens) {
-        const int decode_step = generated;
-        const int profile_skip = tyloi::metal::component_profile_skip_steps();
-        const bool profile_this_step = tyloi::metal::component_profile_requested() && decode_step >= profile_skip &&
-                                       decode_step - profile_skip < tyloi::metal::component_profile_steps();
-        tyloi::profiling::Components component_profile;
-        tyloi::profiling::ProfileScope profile_scope(profile_this_step ? &component_profile : nullptr);
-        const auto component_started = std::chrono::steady_clock::now();
-        const auto report_components = [&] {
-            if (!profile_this_step) {
-                return;
-            }
-            const double wall_ms =
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - component_started).count();
-            const double evaluated_ms = component_profile.evaluated_ms();
-            std::cout << "component_profile"
-                      << " step=" << decode_step << " cache_position=" << cache_position_ << " wall_ms=" << std::fixed
-                      << std::setprecision(3) << wall_ms << " evaluated_ms=" << evaluated_ms
-                      << " unscoped_ms=" << std::max(0.0, wall_ms - evaluated_ms) << std::endl;
-            for (const auto& [name, timing] : component_profile.timings()) {
-                std::cout << "component_cost"
-                          << " step=" << decode_step << " name=" << name << " ms=" << timing.elapsed_ms
-                          << " calls=" << timing.evaluations
-                          << " pct_evaluated=" << (evaluated_ms > 0.0 ? 100.0 * timing.elapsed_ms / evaluated_ms : 0.0)
-                          << std::endl;
-            }
-        };
         auto sampled = counts ? sampler.sample(logits, *counts) : sampler.sample(logits);
-        if (profile_this_step) {
-            tyloi::metal::profile_eval("model.sampling", sampled);
-        } else {
-            sampled.eval();
-        }
+        sampled.eval();
         auto token = sampled.data<std::int32_t>()[0];
         if (token < 0 || token >= vocab) {
             throw std::runtime_error("DeepSeek-V4 sampler returned an "
@@ -1667,13 +1606,11 @@ std::int32_t MlxDeepseekV4CausalLm::generate_impl(const std::vector<std::int64_t
             break;
         }
         if ((!sampling.warmup && mlx_token_in_set(eos, token)) || generated == max_tokens) {
-            report_components();
             break;
         }
         auto decoded = forward_chunk(token_ids, cache_position_, true);
         ++cache_position_;
         logits = mlx_last_token_logits(decoded, vocab);
-        report_components();
     }
     return generated;
 }

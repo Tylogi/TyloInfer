@@ -3,7 +3,6 @@
 #include "engine/ops/host_experts.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph/routed_profile.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/residency/storage.h"
 #include "engine/backends/cuda/executor/residency/upload_slots.h"
 #include "engine/backends/cuda/executor/residency/routed_groups.h"
@@ -275,24 +274,16 @@ inline DecodeWindow::Task routed_graph_task(const void* identity, std::array<Dec
 template <class Wait, class Serve>
 void prepare_routed_graph(DecodeWindow& window, bool mapped, bool direct, DecodeWindow::Task task, Wait wait,
                           Serve serve) {
-    const auto* trace = env_lookup("TYLOINFER_TRACE_MOE_SERVE");
-    const bool verbose = trace && trace[0] == '3';
-    const auto prepare = [serve, verbose] {
-        if (verbose)
-            std::fputs("decode_window route=serve\n", stderr);
+    const auto prepare = [serve] {
         auto* profile = routed_replay_profile;
         const auto started = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         serve();
         if (profile)
             profile->host_prepare += std::chrono::steady_clock::now() - started;
-        if (verbose)
-            std::fputs("decode_window route=published\n", stderr);
     };
-    task.serve = [mapped, wait, prepare, verbose] {
+    task.serve = [mapped, wait, prepare] {
         if (!mapped)
             return;
-        if (verbose)
-            std::fputs("decode_window route=wait\n", stderr);
         auto* profile = routed_replay_profile;
         const auto started = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         wait();

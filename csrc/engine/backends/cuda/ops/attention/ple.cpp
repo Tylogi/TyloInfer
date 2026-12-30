@@ -1,6 +1,5 @@
 #include "engine/ops/ple.h"
 #include "engine/ops/ops.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/backends/cuda/kernels/embedding/ple.h"
 #include "engine/backends/cuda/native/context.h"
@@ -58,12 +57,11 @@ Tensor ple(const Tensor& input, const Tensor& embeddings, const PleWeights& w, T
             }
         }
     };
-    const auto native = cuda::options::ple_native_fusion();
     // The gate runs one block per stream row and the convolution reads the
     // complete normalized sequence. Neither launch depends on a decode window.
     const auto taps = w.conv.dense().size(-1);
     const bool compatible_state = !cache || !conv.defined() || (conv.is_contiguous() && conv.scalar_type() == kFloat32);
-    if ((!native || *native) && x.is_contiguous() && hidden > 128 && hidden <= 8192 && compatible_state && t > 0 &&
+    if (x.is_contiguous() && hidden > 128 && hidden <= 8192 && compatible_state && t > 0 &&
         t <= INT_MAX && b > 0 && x.numel() / hidden <= INT_MAX && taps > 0 && taps <= 32 && dilation > 0 &&
         dilation <= INT_MAX && (taps - 1) * dilation <= INT_MAX - t && x.size(2) <= INT_MAX / taps &&
         (x.scalar_type() == kFloat16 || x.scalar_type() == kFloat32)) {

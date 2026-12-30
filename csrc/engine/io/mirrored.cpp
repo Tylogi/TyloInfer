@@ -8,36 +8,6 @@
 #include <string>
 
 namespace tyloi {
-std::vector<std::filesystem::path> model_read_replica_paths(const std::filesystem::path& primary) {
-    std::vector<std::filesystem::path> result{primary};
-#if defined(_WIN32)
-    const auto* value = _wgetenv(L"TYLOINFER_MODEL_MIRROR_DIRS");
-    if (!value || !*value)
-        return result;
-    const std::wstring settings(value);
-#else
-    const auto* value = std::getenv("TYLOINFER_MODEL_MIRROR_DIRS");
-    if (!value || !*value)
-        return result;
-    const std::string settings(value);
-#endif
-    for (std::size_t begin = 0; begin < settings.size();) {
-        const auto end = settings.find(';', begin);
-        const auto segment = settings.substr(begin, end == settings.npos ? end : end - begin);
-        const auto directory = std::filesystem::path(segment);
-        if (directory.empty() || !std::filesystem::is_directory(directory))
-            throw std::invalid_argument("TYLOINFER_MODEL_MIRROR_DIRS requires existing directories");
-        const auto candidate = directory / primary.filename();
-        if (std::filesystem::is_regular_file(candidate) &&
-            std::none_of(result.begin(), result.end(),
-                         [&](const auto& path) { return std::filesystem::equivalent(path, candidate); }))
-            result.push_back(candidate);
-        if (end == std::string::npos)
-            break;
-        begin = end + 1;
-    }
-    return result;
-}
 MirroredFileReader::MirroredFileReader(std::vector<std::filesystem::path> paths, FileReadMode mode,
                                        std::uint64_t header_bytes) {
     if (paths.empty())

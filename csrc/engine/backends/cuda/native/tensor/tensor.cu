@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 #include "tensor.h"
 #include "pinned_copy.h"
 #include "inline_values.h"
@@ -372,8 +371,7 @@ void launch_convert(DenseTensor& destination, const DenseTensor& source, cudaStr
     constexpr int threads = 256;
     const auto blocks = static_cast<int>(std::min<std::int64_t>(4096, (source.numel() + threads - 1) / threads));
     if constexpr (std::is_same_v<Destination, __half> && std::is_same_v<Source, __nv_bfloat16>) {
-        const char* disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_BF16_TO_F16");
-        if (source.is_contiguous() && destination.is_contiguous() && (disabled == nullptr || disabled[0] != '1')) {
+        if (source.is_contiguous() && destination.is_contiguous()) {
             convert_contiguous_bf16_to_f16_kernel<<<blocks, threads, 0, stream>>>(
                 reinterpret_cast<const __nv_bfloat16*>(source.data_ptr()),
                 reinterpret_cast<__half*>(destination.data_ptr()), source.numel());
@@ -407,9 +405,7 @@ void launch_convert(DenseTensor& destination, const DenseTensor& source, cudaStr
             return;
         }
     }
-    const char* contiguous_disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_CONVERT");
-    if (source.is_contiguous() && destination.is_contiguous() &&
-        (contiguous_disabled == nullptr || contiguous_disabled[0] != '1')) {
+    if (source.is_contiguous() && destination.is_contiguous()) {
         convert_contiguous_kernel<Destination, Source>
             <<<blocks, threads, 0, stream>>>(static_cast<Destination*>(destination.data_ptr()),
                                              static_cast<const Source*>(source.data_ptr()), source.numel());

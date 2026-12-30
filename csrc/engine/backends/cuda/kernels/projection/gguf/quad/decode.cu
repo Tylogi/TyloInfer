@@ -1,14 +1,10 @@
 #include "decode.h"
-#include "engine/backends/cuda/native/env.h"
 #include "storage.h"
 #include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "../decode.cuh"
 #include "q2.cuh"
 #include "iq1m.cuh"
 #include <algorithm>
-#include <atomic>
-#include <cstdio>
-#include <cstdlib>
 #include <stdexcept>
 
 #include "../prefill/scale.cuh"
@@ -152,18 +148,6 @@ __global__ void decode_quad(const unsigned char* packed, std::int64_t storage_ro
         __syncwarp();
     }
 }
-void trace_decode(bool scaled) {
-    const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-    if (!setting || setting[0] != '1')
-        return;
-    static std::atomic<unsigned> seen{0};
-    const unsigned bit = scaled ? 2 : 1;
-    if (!(seen.fetch_or(bit, std::memory_order_relaxed) & bit))
-        std::fprintf(
-            stderr,
-            "native_gguf_quad_decode actual_match=1 warp_per_block=1 blocks_per_cta=4 shared_codebook=1 scaled=%d\n",
-            int(scaled));
-}
 } // namespace
 void decode_quad_rows(ggml_type type, const void* packed, std::int64_t storage_rows, std::int64_t columns,
                       std::int64_t begin, std::int64_t rows, const std::int64_t* indices, std::int64_t count,
@@ -179,7 +163,6 @@ void decode_quad_rows(ggml_type type, const void* packed, std::int64_t storage_r
         (indices && reinterpret_cast<uintptr_t>(indices) % 8))
         throw std::invalid_argument("Invalid GGUF compute-storage decode buffers");
     const auto blocks = std::uint64_t(columns / 256), work = std::uint64_t(count) * blocks;
-    trace_decode(false);
     const auto launch = [&]<int F, bool Half>() {
         decode_quad<F, Half><<<unsigned(std::min<std::uint64_t>((work + 3) / 4, 65535)), 128, 0, stream>>>(
             static_cast<const unsigned char*>(packed), storage_rows, blocks, begin, rows, indices, count, output);
@@ -208,7 +191,6 @@ void decode_quad_rows_scaled(ggml_type type, const void* packed, std::int64_t st
     if (begin < 0 || rows < 1 || begin > storage_rows - rows || !exponents || !packed || !output)
         throw std::invalid_argument("Invalid GGUF scaled compute-storage view");
     const auto blocks = std::uint64_t(columns / 256), work = std::uint64_t(rows) * blocks;
-    trace_decode(true);
     switch (type) {
 #define SCALED_QUAD(F, T)                                                                                              \
     case GGML_TYPE_##F:                                                                                                \

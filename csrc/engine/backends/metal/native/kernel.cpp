@@ -5,7 +5,6 @@
 #include <array>
 #include <atomic>
 #include <CommonCrypto/CommonDigest.h>
-#include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <iostream>
@@ -86,8 +85,6 @@ MTL::Library* precompiled_library(MTL::Device* device, const std::string& source
     filename += ".metallib";
     static const auto roots = [] {
         std::vector<std::filesystem::path> paths;
-        if (const auto* value = std::getenv("TYLOINFER_METAL_LIBRARY_DIR"))
-            paths.emplace_back(value);
         std::uint32_t size = 0;
         _NSGetExecutablePath(nullptr, &size);
         std::string executable(size, '\0');

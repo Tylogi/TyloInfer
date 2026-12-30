@@ -212,14 +212,6 @@ bool read_sequential_files(const std::vector<RamKvReadInto>& requests, std::uint
                 std::memmove(request.destination + extent, request.destination + backing.key_bytes,
                              backing.value_bytes);
         }
-    if (const auto* trace = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic<bool> reported{false};
-        if (!reported.exchange(true))
-            std::fprintf(stderr,
-                         "native_qsa_sequential_files actual_match=1 requests=%zu groups=%zu threads=%u "
-                         "window_bytes=%zu max_read_amplification=2\n",
-                         requests.size(), groups.size(), threads, sequential_read_window);
-    }
     return true;
 }
 } // namespace

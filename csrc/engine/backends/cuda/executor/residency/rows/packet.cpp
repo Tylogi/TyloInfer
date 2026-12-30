@@ -2,7 +2,6 @@
 #include "engine/weights/layout/prefetch.h"
 #include "engine/weights/source/source.h"
 #include "engine/memory/parallel.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include <algorithm>
 #include <atomic>
@@ -185,11 +184,6 @@ RowPacketRead::RowPacketRead(std::shared_ptr<const Source> source) : impl_(std::
     if (!source)
         throw std::invalid_argument("missing row packet source");
     impl_->source = std::move(source);
-    const auto* trace = cuda::env_lookup("TYLOINFER_TRACE_MOE_SERVE");
-    if (trace && (trace[0] == '2' || trace[0] == '3')) {
-        static std::atomic<std::uint64_t> readers{0};
-        impl_->profile_reader = readers.fetch_add(1, std::memory_order_relaxed) + 1;
-    }
 }
 RowPacketRead::~RowPacketRead() { clear(); }
 bool RowPacketRead::issue(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,

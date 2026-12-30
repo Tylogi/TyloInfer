@@ -95,8 +95,7 @@ static bool streamed_decode_graphs() {
 }
 static ::tyloi::DenseTensor join_request_outputs(
         const std::vector<::tyloi::DenseTensor>& outputs,int64_t axis) {
-    const auto option=::tyloi::cuda::options::single_output_view();
-    if(outputs.size()==1 && outputs.front().is_contiguous() && (!option || *option))
+    if(outputs.size()==1 && outputs.front().is_contiguous())
         return outputs.front();
     return ::tyloi::cuda::cat(outputs,axis);
 }
@@ -115,10 +114,7 @@ static BatchGrowth batch_position_growth(const auto& graph, const auto& requests
 
 static ::tyloi::DenseTensor append_decode_positions(
         const ::tyloi::DenseTensor& previous,const ::tyloi::DenseTensor& current,
-        ::tyloi::DenseTensor& storage,int64_t maximum,
-        const char* option_name="TYLOINFER_QWEN4_POSITION_BUFFER") {
-    if(const auto option=::tyloi::cuda::options::position_buffer(option_name))if(!*option)
-        return previous.defined()?::tyloi::cuda::cat({previous,current},-1):current.clone();
+        ::tyloi::DenseTensor& storage,int64_t maximum) {
     auto result = ::tyloi::cuda::reserve_position_history(previous, current, storage, maximum);
     result.narrow(-1, result.size(-1) - current.size(-1), current.size(-1)).copy_(current);
     return result;
@@ -194,7 +190,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
         Cell(int tokens,int64_t hidden,Device device,const std::vector<std::unique_ptr<family::Layer>>& weights,
                 const std::vector<std::unique_ptr<family::LayerState>>& layers,int confirmed,
                 std::vector<GraphCheckpoint>& shared_checkpoints)
-            :window(::tyloi::cuda::options::layer_timings()) {
+            :window(false) {
             const auto options=::tyloi::TensorOptions().device(device).dtype(::tyloi::kInt64);
             ids=window.buffer({1,tokens},options,true).dense();
             positions=window.buffer({tokens},options,true).dense();
@@ -361,7 +357,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
             const auto ple_count = std::count_if(model.layers.begin(), model.layers.end(),
                 [](const auto& layer) { return bool(layer->ple); });
             std::vector<std::pair<Device, std::size_t>> pinned;
-            auto fixed = DecodeWindow::fixed_growth(device, ::tyloi::cuda::options::layer_timings(), kind == 4 && tokens > 1, ple_count, &pinned);
+            auto fixed = DecodeWindow::fixed_growth(device, false, kind == 4 && tokens > 1, ple_count, &pinned);
             const bool allow_mapped_indexer = !model.config.experts;
             graph.add_indexer_capture_growth(fixed, pinned, allow_mapped_indexer);
             RoutedGraphRequirements experts;
@@ -420,9 +416,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
             // rather than leaving that CPU interval outside the I/O overlap.
             // Task reset repeats issue() idempotently; it never advances the
             // context, which is still committed by upload_graph().
-            const auto* early_ple=tyloi::cuda::env_lookup("TYLOINFER_PLE_EARLY_ISSUE");
-            if(!early_ple || early_ple[0]!='0')
-                for(const auto& stage:cell.ple)stage->ple->prefetch_tokens(*stage->state,cell.host_ids);
+            for(const auto& stage:cell.ple)stage->ple->prefetch_tokens(*stage->state,cell.host_ids);
             if (!cell.window.valid()) co_yield tyloi::GraphPhase::ready;
             // Prefix restoration and eager prefill update the same KV/index
             // storage; refresh pooled keys even when this graph is already valid.
@@ -447,8 +441,7 @@ struct Qwen4DecodeGraph final : DecodeGraph {
                     models::TargetTaps taps(tap_layers,target_tap_plan.streams(model.metadata.hc_mult),model.device);
                     std::size_t ple_index=0;int layer=0;
                     std::optional<tyloi::ops::Residual::Result> pending_residual;
-                    const auto chain_setting=::tyloi::cuda::options::gr_chain_ffn_post();
-                    const bool chain_post=(!chain_setting || *chain_setting) && tokens<=8;
+                    const bool chain_post=tokens<=8;
                     for(const auto& block:model.layers) {
                         cell.window.mark(layer,"block_begin");
                         auto& b=*block;::tyloi::DenseTensor rows;
@@ -645,10 +638,8 @@ tyloi::StepSequence<tyloi::models::Decoded> family::Model::warmup(
         tyloi::models::State& value, const tyloi::models::DecodeOptions& options) const {
     auto& state=dynamic_cast<family::State&>(value);
     if (!state.belongs_to(*this)) throw std::invalid_argument("Qwen4 state belongs to a different model");
-    const auto* reuse=tyloi::cuda::env_lookup("TYLOINFER_QWEN4_REUSE_GRAPHS");
-    state.reuse_decode_graphs=!reuse || reuse[0]!='0';
-    const auto* setting=tyloi::cuda::env_lookup("TYLOINFER_QWEN4_WARMUP_GRAPHS");
-    if(!state.reuse_decode_graphs || (setting && setting[0]=='0') || !options.enabled ||
+    state.reuse_decode_graphs=true;
+    if(!options.enabled ||
         max_position_embeddings()<32 || !streamed_decode_graphs()) co_return;
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& block = *layers[i];

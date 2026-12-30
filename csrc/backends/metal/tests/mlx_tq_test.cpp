@@ -17,7 +17,6 @@
 #include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/backends/metal/native/profile.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "mfq_tq_embedded.h"
 #include "qwen4_ops.h"
 
@@ -197,7 +196,7 @@ static MlxTqWeight pooled_weight(const std::vector<std::uint8_t>& blob, int widt
 static void check_ffn_column_inputs();
 
 static void check_shared_pair_prefill() {
-    const bool nax = !mlx_metal_nax_disabled() && metal_supports_nax();
+    const bool nax = metal_supports_nax();
     constexpr int tokens = 257, routes = 2, experts = 7, width = 1025, outputs = 129;
     std::vector<int> selected;
     for (int expert = 0, count = 257; expert < 6; ++expert, count /= 2)
@@ -252,7 +251,7 @@ y[index] = half(gate * up);
 }
 
 static void check_shared_dense_prefill() {
-    if (mlx_metal_nax_disabled() || !metal_supports_nax())
+    if (!metal_supports_nax())
         return;
     constexpr int width = 4097, outputs = 16385;
     const auto blob = random_blob(outputs, width, 3841, 512, true);
@@ -1086,8 +1085,7 @@ static void check_dense_dispatch() {
                     auto input = astype(reshape(sin(arange(tokens * width, float32)), {tokens, width}), dtype);
                     auto expected = matmul(astype(input, float32), transpose(reference));
                     check(op.matmul(input), expected, dtype == bfloat16 ? .004f : .001f);
-                    if (dtype == float16 && tokens == 6 && outputs == 2561 && !mlx_metal_nax_disabled() &&
-                        metal_supports_nax()) {
+                    if (dtype == float16 && tokens == 6 && outputs == 2561 && metal_supports_nax()) {
                         const auto expanded = concatenate({input, zeros({1, width}, dtype)}, 0);
                         check(op.matmul(input), slice(op.matmul(expanded), {0, 0}, {tokens, outputs}), .001f);
                     }
@@ -1446,7 +1444,7 @@ static void check_compact_repeated_routes() {
                     }
                 }
         }
-    const bool hardware_nax = !mlx_metal_nax_disabled() && metal_supports_nax();
+    const bool hardware_nax = metal_supports_nax();
     for (const auto geometry : {std::array{1024, 512, 2, 16}, std::array{1024, 1024, 7, 16},
                                 std::array{1024, 1024, 8, 8}, std::array{1024, 2048, 1, 8}}) {
         const int k = geometry[0], n = geometry[1], selected_routes = geometry[2];

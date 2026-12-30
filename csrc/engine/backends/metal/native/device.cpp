@@ -6,7 +6,6 @@
 #include <mlx/backend/metal/device.h>
 #include <mach-o/dyld.h>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
@@ -57,19 +56,9 @@ void self_test() {
 void initialize() {
     static std::once_flag initialized;
     std::call_once(initialized, [] {
-        if (std::getenv("MLX_MAX_MB_PER_BUFFER") == nullptr) {
-            ::setenv("MLX_MAX_MB_PER_BUFFER", "512", 0);
-        }
         std::vector<std::filesystem::path> candidates;
-        if (const char* configured = std::getenv("TYLOINFER_MLX_METALLIB")) {
-            if (*configured != '\0') {
-                candidates.emplace_back(configured);
-            }
-        }
         candidates.push_back(executable_path().parent_path() / "lib" / "mlx.metallib");
-#ifdef TYLOINFER_MLX_METALLIB_DEFAULT
-        candidates.emplace_back(TYLOINFER_MLX_METALLIB_DEFAULT);
-#endif
+        candidates.push_back(executable_path().parent_path() / ".." / "Resources" / "mlx.metallib");
         for (const auto& candidate : candidates) {
             std::error_code error;
             if (std::filesystem::is_regular_file(candidate, error) && !error) {
@@ -95,8 +84,7 @@ void initialize() {
                 return;
             }
         }
-        throw std::runtime_error("cannot locate mlx.metallib; set TYLOINFER_MLX_METALLIB or keep "
-                                 "lib/mlx.metallib beside the runtime executable");
+        throw std::runtime_error("cannot locate mlx.metallib beside the runtime executable");
     });
 }
 

@@ -62,7 +62,8 @@ void validate(const EngineOptions& options) {
 
 std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
     validate(options);
-    const auto quantization = kv_quantization();
+    const auto& kv_precision = options.kv.precision;
+    const auto quantization = kv_precision.resolve(state::KvPrecisionCapability::packed);
     const auto kv_fingerprint = quantization.enabled() ? "tq-k" + std::to_string(quantization.key_bits()) + "v" +
                                                              std::to_string(quantization.value_bits())
                                                        : std::string{};
@@ -105,6 +106,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
             policy.context = options.context_size;
             policy.dflash2_draft_path = options.dflash2_draft_path;
             policy.kv_quantization = quantization;
+            policy.kv_precision = kv_precision;
             definition = models::configure_yarn(policy.yarn, options.yarn_context_extension, std::move(definition),
                                                 models::graph(*source).backbone, options.context_size);
             models::load(model, source, definition, loader, placement, policy);

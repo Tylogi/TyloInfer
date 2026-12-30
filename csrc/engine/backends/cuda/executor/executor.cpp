@@ -1,18 +1,15 @@
 #include "executor.h"
 
 #include "engine/backends/cuda/executor/tq/resources.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/working_set.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/profile.h"
 #include "engine/backends/cuda/native/scope.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
-#include "engine/backends/cuda/kernels/ffn/residual/prefill_blas.h"
 #include "engine/backends/cuda/ops/projection/mmq.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/budget.h"
@@ -242,8 +239,7 @@ Executor::Executor(Options options, int primary)
       profiler_(*owned_profiler_), owned_mmq_(std::make_unique<KlMmqState>()), mmq_(*owned_mmq_),
       tq_(std::make_shared<TqExec>()), owned_branches_(std::make_unique<Branches>()), branches_(*owned_branches_),
       owned_collectives_(std::make_unique<Collectives>()), collectives_(*owned_collectives_),
-      owned_routes_(std::make_unique<RouteStats>(env_value("TYLOINFER_MOE_ROUTE_STATS").value_or(""),
-                                                 env_flag("TYLOINFER_MOE_ROUTE_OUTPUT_ENERGY", false))),
+      owned_routes_(std::make_unique<RouteStats>("", false)),
       routes_(*owned_routes_), budget_(std::make_shared<BudgetLink>()), primary_(primary) {
     profiler_.filter = options_.profile_filter;
     mode_.linear.shared_input = options_.projection.grouped && options_.tensor_parallel_shared_linear_attention_input;
@@ -352,8 +348,6 @@ void Executor::drain() {
 
 void Executor::clear() {
     drain();
-    if (env_frozen() && env_flag("TYLOINFER_CUDA_ENV_DUMP", false))
-        std::cerr << "cuda knobs in use:\n" << env_dump();
     clear_working_storage();
     configure_kv({}, {});
     drain_failed_contexts(contexts_);
@@ -502,18 +496,8 @@ void Executor::configure_kv(std::shared_ptr<KvMemoryManager> memory, std::shared
 void Executor::init_kv(const engine::KvOptions& policy, bool explicit_policy) {
     if (!owned_contexts_)
         throw std::logic_error("KV initialization requires the root CUDA executor");
-    const auto options = cuda::options::qsa_kv_offload();
-    if (explicit_policy || policy.qsa_ram_bits || !options.gpu_budget_bytes) {
-        configure_kv(std::make_shared<KvMemoryManager>(policy), {});
-        return;
-    }
-    state::KvOffloadConfig config;
-    config.gpu_budget_bytes = options.gpu_budget_bytes;
-    config.ram_budget_bytes = separate_memory(primary_) ? options.ram_budget_bytes : 0;
-    config.buffer_bytes = std::min<std::size_t>(config.buffer_bytes, config.gpu_budget_bytes / 4);
-    config.directory = options.directory;
-    config.device = Device(kCUDA, primary_);
-    configure_kv({}, std::make_shared<state::KvOffloadStore>(std::move(config)));
+    (void)explicit_policy;
+    configure_kv(std::make_shared<KvMemoryManager>(policy), {});
 }
 
 void Executor::finalize_kv() {

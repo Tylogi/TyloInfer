@@ -1,7 +1,6 @@
 #pragma once
 #include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "../quantize.cuh"
-#include "../../../kernel_dispatch_trace.h"
 #include "../../../dependent_launch.cuh"
 #include <algorithm>
 #include <climits>
@@ -125,21 +124,14 @@ void submit_gr(const float* residual, const void* branch, const void* injection,
             launch_dependent(true, function, dim3(replicas, groups), Threads, 0, stream, residual,
                              static_cast<const Branch*>(branch), static_cast<const Injection*>(injection), norm,
                              updated, normalized, static_cast<block_q8_1*>(q8), hidden, streams, eps);
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(stream, "gguf_gr_input_q8_dependent", reinterpret_cast<const void*>(function),
-                                       "groups=" + std::to_string(groups) +
-                                           " hidden=2048 post=" + std::to_string(Post));
+
             return;
         }
     const auto function = prepare_gr_input<Branch, Injection, Post, Threads, WarpReduce>;
     function<<<dim3(replicas, groups), Threads, 0, stream>>>(
         residual, static_cast<const Branch*>(branch), static_cast<const Injection*>(injection), norm, updated,
         normalized, static_cast<block_q8_1*>(q8), hidden, streams, eps);
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(
-            stream, WarpReduce ? "gguf_gr_input_q8_warp" : "gguf_gr_input_q8", reinterpret_cast<const void*>(function),
-            "groups=" + std::to_string(groups) + " hidden=" + std::to_string(hidden) +
-                " replicas=" + std::to_string(replicas) + " post=" + std::to_string(Post));
+
 }
 template <bool WarpReduce>
 void launch_residual_input(const float* residual, const void* branch, bool half_branch, const void* injection,

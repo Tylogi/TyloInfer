@@ -353,33 +353,17 @@ void Engine::prepare_request(Request& request, bool batched) try {
     borrow_execution_storage(request);
     if (auto* predictor = model_->predictor();
         predictor && !predictor->weights_ready() && needs_mtp(request.input.sampling)) {
-        const bool trace = environment_enabled("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-        auto phase_start = std::chrono::steady_clock::now();
-        const auto report_phase = [&](const char* phase) {
-            if (!trace)
-                return;
-            const auto now = std::chrono::steady_clock::now();
-            std::cerr << "runtime_predictor_prepare phase=" << phase
-                      << " ms=" << std::chrono::duration<double, std::milli>(now - phase_start).count() << '\n';
-            phase_start = now;
-        };
         try {
             drain();
-            report_phase("drain");
             weights::LoadScope memory_load(*ledger_);
             budget_->reserve(predictor->weight_growth());
-            report_phase("reserve");
             weights::Resident resident(weights::Resident::Kind::dense_weight);
             auto sources = executor_->residency().begin_source_registration();
             predictor->prepare_weights([&] {
-                report_phase("weights");
                 sources.commit();
-                report_phase("sources");
             });
             executor_->drain();
-            report_phase("submit");
             executor_->reclaim(config_.device);
-            report_phase("reclaim");
         } catch (const ResourceExhausted& error) {
             request.output.reset();
             request.input = {};

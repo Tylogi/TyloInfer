@@ -28,11 +28,6 @@ struct Profile {
     }
 };
 
-bool batch_attention_projections(const ops::Trace* trace) {
-    const auto* option = engine::environment_value("TYLOINFER_BATCH_ATTENTION_PROJECTIONS");
-    return !trace && (!option || option[0] != '0');
-}
-
 bool valid_cache_positions(const Tensor& positions, std::int64_t batch, std::int64_t tokens) {
     return (positions.dim() == 1 && positions.size(0) == tokens) ||
            (positions.dim() == 2 && positions.size(0) == batch && positions.size(1) == tokens);
@@ -121,13 +116,6 @@ std::optional<AttentionRow> AttentionRowBatch::join_paged_decode_rows(std::span<
         entry->joined = {ops::cat(positions, 0), ops::cat(write_positions, 0), ops::cat(lengths, 0),
                          ops::cat(page_tables, 0)};
         entry->sources = std::move(source_views);
-    } else if (const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH");
-               trace && trace[0] == '1') {
-        static thread_local bool reported = false;
-        if (!reported) {
-            reported = true;
-            std::fprintf(stderr, "native_paged_batch_metadata reused=1 rows=%zu\n", rows.size());
-        }
     }
     step.positions = entry->joined[0];
     step.cache_positions = entry->joined[1];
@@ -414,7 +402,7 @@ std::array<Tensor, 2> FullAttention::forward_rows(const Tensor& input, std::span
     if (rows.size() == 1)
         return forward(input, rows.front().step, rows.front().cache, rope, trace);
     const auto view = [](const Tensor& value, std::int64_t i) { return ops::slice(value, 0, i, i + 1); };
-    if (!batch_attention_projections(trace)) {
+    if (trace) {
         std::vector<Tensor> residuals, outputs;
         residuals.reserve(rows.size());
         outputs.reserve(rows.size());
@@ -429,15 +417,6 @@ std::array<Tensor, 2> FullAttention::forward_rows(const Tensor& input, std::span
     auto heads = project_heads(input, nullptr);
     if (!official_bf16 && !sliding) {
         if (auto joined = batch.join_paged_decode_rows(rows, input.size(1))) {
-            if (const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH");
-                trace && trace[0] == '1') {
-                static thread_local bool reported = false;
-                if (!reported) {
-                    reported = true;
-                    std::fprintf(stderr, "native_paged_attention_batch joined=1 rows=%zu tokens=%lld kv_bits=%.1f\n",
-                                 rows.size(), static_cast<long long>(input.size(1)), joined->cache.quantization.bits);
-                }
-            }
             auto values = attend(heads, joined->step, std::move(joined->cache), rope, nullptr, false);
             return {std::move(heads.residual), project_output(values, heads.gate, nullptr)};
         }
@@ -485,7 +464,7 @@ std::array<Tensor, 2> FullAttention::forward_packed(const Tensor& input, std::sp
     const auto view = [&](const Tensor& value, int axis, std::size_t row) {
         return ops::slice(value, axis, offsets[row], offsets[row + 1]);
     };
-    if (!batch_attention_projections(trace)) {
+    if (trace) {
         std::vector<Tensor> residuals, outputs;
         residuals.reserve(rows.size());
         outputs.reserve(rows.size());

@@ -8,26 +8,15 @@
 #include <atomic>
 #include <future>
 #include <map>
-#include <cstdlib>
-#include <chrono>
 #include <condition_variable>
-#include <cstdio>
 #include <mutex>
 #include <optional>
 #include <thread>
 namespace tb = mfq_tensor_backend;
 namespace {
-using RowClock = std::chrono::steady_clock;
-uint64_t row_elapsed(RowClock::time_point start) {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(RowClock::now() - start).count();
-}
-struct GatherStats {
-    uint64_t queue_ns = 0, gather_ns = 0, read_ns = 0, source_bytes = 0, misses = 0;
-};
-struct Gathered : GatherStats {
+struct Gathered {
     tyloi::NintRowBatch batch;
     std::vector<int64_t> inverse;
-    uint64_t serial = 0;
 };
 int64_t shape_rows(const std::vector<int64_t>& shape) {
     int64_t n = 1;
@@ -50,10 +39,6 @@ struct NintRowStage::Impl {
     int width;
     std::size_t payload_bytes, host_bytes;
     bool mapped;
-    bool profile = false;
-    uint64_t uploads = 0, gathers = 0, last_gather = 0, queue_ns = 0, gather_ns = 0, read_ns = 0, source_bytes = 0,
-             misses = 0;
-    uint64_t future_ns = 0, pack_ns = 0, copy_api_ns = 0;
     std::vector<int64_t> shape;
     mfq::cuda::HostBuffer host;
     tb::Tensor packet, packed, descriptors, inverse, flat, shaped;
@@ -61,15 +46,11 @@ struct NintRowStage::Impl {
          const tb::Device& device, bool use_mapped)
         : source(identity), rows(n), width(w), payload_bytes(capacity), host_bytes(capacity + n * 32),
           mapped(use_mapped), shape(std::move(dimensions)), host(host_bytes, use_mapped) {
-        const auto* trace = std::getenv("TYLOINFER_TRACE_PLE_TIMINGS");
-        profile = trace && trace[0] == '1';
         const MfqCudaGuard guard(device);
         auto options = tb::TensorOptions().device(device);
         std::vector<int32_t> initial(static_cast<std::size_t>(n) * 6, 0);
         for (int64_t row = 0; row < n; ++row)
             initial[row * 6 + 4] = w;
-        const auto* packed_option = std::getenv("TYLOINFER_PLE_PACKED_UPLOAD");
-        const bool packed_upload = !packed_option || packed_option[0] != '0';
         if (mapped) {
             // The stage owns this locked host allocation until the captured
             // window and all of its readers have finished. Host publication
@@ -83,7 +64,7 @@ struct NintRowStage::Impl {
             packed = tb::from_blob(address, {static_cast<int64_t>(capacity)}, options.dtype(tb::kUInt8));
             descriptors = tb::from_blob(address + capacity, {n, 6}, options.dtype(tb::kInt32));
             inverse = tb::from_blob(address + capacity + n * 24, {n}, options.dtype(tb::kInt64));
-        } else if (packed_upload) {
+        } else {
             // One stable packet contains the payload, row descriptors and
             // inverse map. All views remain alive through the stage owner.
             std::memset(host.data(), 0, host_bytes);
@@ -96,10 +77,6 @@ struct NintRowStage::Impl {
             inverse = tb::from_blob(address + capacity + n * 24, {n}, options.dtype(tb::kInt64));
             TYLOINFER_CUDA_CHECK(
                 hipMemcpyAsync(address, host.data(), host_bytes, hipMemcpyHostToDevice, mfq_current_cuda_stream()));
-        } else {
-            packed = tb::zeros({static_cast<int64_t>(capacity)}, options.dtype(tb::kUInt8));
-            descriptors = tb::tensor(initial).reshape({n, 6}).to(device);
-            inverse = tb::zeros({n}, options.dtype(tb::kInt64));
         }
         flat = tb::zeros({n, w}, options.dtype(tb::kFloat16));
         auto out_shape = shape;
@@ -108,16 +85,6 @@ struct NintRowStage::Impl {
         mfq::cuda::charge_tensor_host_bytes(host_bytes);
     }
     ~Impl() {
-        if (profile)
-            std::fprintf(stderr,
-                         "ple_rows_host mapped_rows=%d uploads=%llu gathers=%llu queue_ns=%llu gather_ns=%llu "
-                         "read_ns=%llu source_bytes=%llu misses=%llu future_ns=%llu pack_ns=%llu copy_api_ns=%llu\n",
-                         int(mapped), static_cast<unsigned long long>(uploads),
-                         static_cast<unsigned long long>(gathers), static_cast<unsigned long long>(queue_ns),
-                         static_cast<unsigned long long>(gather_ns), static_cast<unsigned long long>(read_ns),
-                         static_cast<unsigned long long>(source_bytes), static_cast<unsigned long long>(misses),
-                         static_cast<unsigned long long>(future_ns), static_cast<unsigned long long>(pack_ns),
-                         static_cast<unsigned long long>(copy_api_ns));
         mfq::cuda::tensor_host_bytes.fetch_sub(host_bytes);
     }
 };
@@ -135,14 +102,10 @@ struct NintRowPipeline::Impl {
     uint64_t source_id = 0;
     int64_t rows = 0;
     int width = 0;
-    bool profile = false, serial_small = false;
-    uint64_t serial = 0;
     std::vector<int64_t> current_ids, current_shape;
-    bool early_prefix = false;
-    unsigned reported_prefix_sizes = 0;
     std::future<Gathered> pending;
     std::optional<Gathered> ready;
-    bool reuse_worker = true, active_read_pool = true, stopping = false;
+    bool stopping = false;
     mfq::HostParallelPool read_pool{{}, false};
     std::mutex work_mutex;
     std::condition_variable work_ready;
@@ -152,14 +115,6 @@ struct NintRowPipeline::Impl {
         : tables(std::move(data)) {
         if (rows_cache)
             cache = std::move(rows_cache);
-        const auto* trace = std::getenv("TYLOINFER_TRACE_PLE_TIMINGS");
-        profile = trace && trace[0] == '1';
-        const auto* serial_setting = std::getenv("TYLOINFER_PLE_SERIAL_SMALL_GATHER");
-        serial_small = serial_setting && serial_setting[0] == '1';
-        const auto* worker_setting = std::getenv("TYLOINFER_PLE_REUSE_WORKER");
-        reuse_worker = !worker_setting || worker_setting[0] != '0';
-        const auto* pool_setting = std::getenv("TYLOINFER_PLE_ACTIVE_READ_POOL");
-        active_read_pool = !pool_setting || pool_setting[0] != '0';
         static std::atomic<uint64_t> next{1};
         source_id = next.fetch_add(1);
         if (tables.empty() || !tables.front())
@@ -187,14 +142,9 @@ struct NintRowPipeline::Impl {
         if (pending.valid())
             pending.wait();
     }
-    std::future<Gathered> submit(std::vector<int64_t> ids, uint64_t sequence, RowClock::time_point issued,
-                                 GatherStats carried) {
-        if (!reuse_worker)
-            return std::async(std::launch::async, [this, ids = std::move(ids), sequence, issued, carried] {
-                return gather(ids, sequence, issued, carried);
-            });
+    std::future<Gathered> submit(std::vector<int64_t> ids) {
         std::packaged_task<Gathered()> next(
-            [this, ids = std::move(ids), sequence, issued, carried] { return gather(ids, sequence, issued, carried); });
+            [this, ids = std::move(ids)] { return gather(ids); });
         auto result = next.get_future();
         {
             std::lock_guard<std::mutex> lock(work_mutex);
@@ -220,14 +170,8 @@ struct NintRowPipeline::Impl {
         work_ready.notify_one();
         return result;
     }
-    Gathered gather(const std::vector<int64_t>& ids, uint64_t sequence, RowClock::time_point issued,
-                    GatherStats carried) {
+    Gathered gather(const std::vector<int64_t>& ids) {
         Gathered out;
-        static_cast<GatherStats&>(out) = carried;
-        out.serial = sequence;
-        const auto started = profile ? RowClock::now() : RowClock::time_point{};
-        if (profile)
-            out.queue_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(started - issued).count();
         std::map<int64_t, std::shared_ptr<const tyloi::NintRowBatch>> selected;
         std::vector<std::vector<int64_t>> misses(tables.size());
         for (const auto id : ids) {
@@ -241,45 +185,25 @@ struct NintRowPipeline::Impl {
                 misses[id / rows].push_back(id % rows);
         }
         std::vector<tyloi::NintRowBatch> fetched(tables.size());
-        const auto read_started = profile ? RowClock::now() : RowClock::time_point{};
-        std::size_t missing_rows = 0;
-        for (const auto& shard : misses)
-            missing_rows += shard.size();
-        const int threads = serial_small && missing_rows <= 32 ? 1 : mfq_get_num_threads();
+        const int threads = mfq_get_num_threads();
         const auto fetch = [&](std::size_t shard) {
             mfq::MappedPrefetchScope prefetch(misses[shard].size() > 128, true);
             tyloi::weights::append_nint_rows(*tables[shard], misses[shard].data(), misses[shard].size(), fetched[shard], 1);
         };
-        if (active_read_pool) {
-            // Decode normally misses only a few of the 128 tables. Give each
-            // active shard its own work item instead of partitioning empty
-            // shards too. Finish when the reads finish; sleeping workers do
-            // not own the callback and need not acknowledge an empty slice.
-            std::vector<std::size_t> active;
-            for (std::size_t shard = 0; shard < misses.size(); ++shard)
-                if (!misses[shard].empty())
-                    active.push_back(shard);
-            read_pool.run(0, static_cast<int64_t>(active.size()), 1, threads, [&](int64_t first, int64_t last) {
-                for (auto i = first; i < last; ++i) {
-                    const auto shard = active[i];
-                    fetch(shard);
-                }
-            });
-        } else {
-            mfq::host_parallel_for(0, static_cast<int64_t>(tables.size()), 1, threads,
-                                   [&](int64_t first, int64_t last) {
-                                       for (auto shard = first; shard < last; ++shard)
-                                           if (!misses[shard].empty())
-                                               fetch(shard);
-                                   });
-        }
-        if (profile) {
-            out.read_ns += row_elapsed(read_started);
-            for (const auto& batch : fetched) {
-                out.source_bytes += batch.source_bytes_read();
-                out.misses += batch.rows();
+        // Decode normally misses only a few of the 128 tables. Give each
+        // active shard its own work item instead of partitioning empty
+        // shards too. Finish when the reads finish; sleeping workers do
+        // not own the callback and need not acknowledge an empty slice.
+        std::vector<std::size_t> active;
+        for (std::size_t shard = 0; shard < misses.size(); ++shard)
+            if (!misses[shard].empty())
+                active.push_back(shard);
+        read_pool.run(0, static_cast<int64_t>(active.size()), 1, threads, [&](int64_t first, int64_t last) {
+            for (auto i = first; i < last; ++i) {
+                const auto shard = active[i];
+                fetch(shard);
             }
-        }
+        });
         for (std::size_t shard = 0; shard < tables.size(); ++shard)
             for (std::size_t i = 0; i < misses[shard].size(); ++i) {
                 auto value = std::make_shared<tyloi::NintRowBatch>();
@@ -295,8 +219,6 @@ struct NintRowPipeline::Impl {
         }
         for (auto id : ids)
             out.inverse.push_back(locations.at(id));
-        if (profile)
-            out.gather_ns += row_elapsed(started);
         return out;
     }
 };
@@ -304,46 +226,23 @@ NintRowPipeline::NintRowPipeline(std::vector<std::shared_ptr<tyloi::NintRows>> d
                                  std::shared_ptr<mfq::NintRowCache> cache)
     : impl_(std::make_unique<Impl>(std::move(data), std::move(cache))) {}
 NintRowPipeline::~NintRowPipeline() = default;
-void NintRowPipeline::issue(const std::vector<int64_t>& ids, const std::vector<int64_t>& shape, bool early_prefix) {
+void NintRowPipeline::issue(const std::vector<int64_t>& ids, const std::vector<int64_t>& shape, bool) {
     auto& s = *impl_;
     if (s.current_ids == ids && s.current_shape == shape && (s.ready || s.pending.valid()))
         return;
     if (s.pending.valid())
         s.ready.emplace(s.pending.get());
-    // Attribute the hint's actual I/O to the window that consumes it; otherwise
-    // moving reads earlier would incorrectly appear to reduce source bytes.
-    const GatherStats carried =
-        s.profile && s.early_prefix && s.ready ? static_cast<const GatherStats&>(*s.ready) : GatherStats{};
-    // Only the immutable rows are prefetched. Recompute the complete window
-    // from its committed ngram context, then reuse matching cache entries.
-    if (s.early_prefix && s.ready && s.current_shape.size() == 3 && shape.size() == 3 && s.current_shape[0] == 1 &&
-        s.current_shape[1] >= 1 && shape[0] == 1 && shape[1] > s.current_shape[1] && shape[1] <= 8 &&
-        shape[2] == s.current_shape[2] && s.current_ids.size() <= ids.size() &&
-        std::equal(s.current_ids.begin(), s.current_ids.end(), ids.begin())) {
-        const auto bit = 1u << unsigned(shape[1]);
-        if (!(s.reported_prefix_sizes & bit)) {
-            s.reported_prefix_sizes |= bit;
-            std::fprintf(stderr, "ple_prefix_prefetch_reuse enabled=1 tokens=%lld prefix_tokens=%lld rows=%zu\n",
-                         static_cast<long long>(shape[1]), static_cast<long long>(s.current_shape[1]),
-                         s.current_ids.size());
-        }
-    }
     s.current_ids = ids;
     s.current_shape = shape;
     s.ready.reset();
-    s.early_prefix = early_prefix;
-    const auto issued = s.profile ? RowClock::now() : RowClock::time_point{};
-    const auto sequence = ++s.serial;
-    s.pending = s.submit(ids, sequence, issued, carried);
+    s.pending = s.submit(ids);
 }
 tb::Tensor NintRowPipeline::collect(const std::vector<int64_t>& ids, const std::vector<int64_t>& shape,
                                     const tb::Device& device) {
     auto& s = *impl_;
-    const auto started = s.profile ? RowClock::now() : RowClock::time_point{};
     issue(ids, shape);
     if (s.pending.valid())
         s.ready.emplace(s.pending.get());
-    s.early_prefix = false;
     const auto& result = *s.ready;
     auto out_shape = shape;
     out_shape.push_back(s.width);
@@ -358,13 +257,6 @@ tb::Tensor NintRowPipeline::collect(const std::vector<int64_t>& ids, const std::
     std::vector<int32_t> words(result.batch.descriptors().size());
     std::memcpy(words.data(), result.batch.descriptors().data(), words.size() * 4);
     auto descriptors = tb::tensor(words).reshape({static_cast<int64_t>(result.batch.rows()), 6}).to(device);
-    if (s.profile && ids.size() > 128)
-        std::fprintf(stderr,
-                     "ple_prefill_rows rows=%zu unique_rows=%zu misses=%llu source_bytes=%llu packed_bytes=%zu "
-                     "queue_ms=%.3f gather_ms=%.3f read_ms=%.3f collect_ms=%.3f\n",
-                     ids.size(), result.batch.rows(), static_cast<unsigned long long>(result.misses),
-                     static_cast<unsigned long long>(result.source_bytes), result.batch.packed_nbytes(),
-                     result.queue_ns / 1e6, result.gather_ns / 1e6, result.read_ns / 1e6, row_elapsed(started) / 1e6);
     return nint_selected_rows_cuda(packed, descriptors, s.width)
         .index_select(0, tb::tensor(result.inverse).to(device))
         .reshape(out_shape);
@@ -380,13 +272,12 @@ std::shared_ptr<NintRowStage> NintRowPipeline::make_stage(const std::vector<int6
     if (row_bytes > std::size_t(INT_MAX) / n)
         throw std::overflow_error("PLE graph payload exceeds bounds");
     const auto capacity = (row_bytes * n + 7) & ~std::size_t(7);
-    const auto* setting = std::getenv("TYLOINFER_PLE_MAPPED_ROWS");
     // Small decode packets need only a few PCIe cache lines. Reading the
     // locked packet in the existing decoder avoids a separate DMA submission
     // and host completion callback. Large windows keep the device upload.
     const bool small_shape = shape.size() == 1 || (shape.size() == 3 && shape[0] == 1 && shape[1] <= 6);
     const bool small_decode = small_shape && capacity + std::size_t(n) * 32 <= 16u * 1024;
-    const bool mapped = setting ? setting[0] == '1' : small_decode;
+    const bool mapped = small_decode;
     return std::shared_ptr<NintRowStage>(new NintRowStage(
         std::make_unique<NintRowStage::Impl>(s.source_id, n, s.width, capacity, shape, device, mapped)));
 }
@@ -395,27 +286,11 @@ void NintRowPipeline::upload(NintRowStage& stage, const std::vector<int64_t>& id
     auto& target = *stage.impl_;
     if (target.source != s.source_id || target.shape != shape || int64_t(ids.size()) != target.rows)
         throw std::invalid_argument("PLE graph upload differs from its prepared stage");
-    auto point = target.profile ? RowClock::now() : RowClock::time_point{};
     issue(ids, shape);
     if (s.pending.valid())
         s.ready.emplace(s.pending.get());
-    s.early_prefix = false;
-    if (target.profile) {
-        target.future_ns += row_elapsed(point);
-        point = RowClock::now();
-        ++target.uploads;
-    }
     const auto& result = *s.ready;
     result.batch.validate();
-    if (target.profile && target.last_gather != result.serial) {
-        target.last_gather = result.serial;
-        ++target.gathers;
-        target.queue_ns += result.queue_ns;
-        target.gather_ns += result.gather_ns;
-        target.read_ns += result.read_ns;
-        target.source_bytes += result.source_bytes;
-        target.misses += result.misses;
-    }
     if (result.batch.packed_nbytes() > target.payload_bytes || result.batch.rows() > std::size_t(target.rows) ||
         result.inverse.size() != ids.size())
         throw std::overflow_error("PLE graph upload exceeds its prepared stage");
@@ -426,10 +301,6 @@ void NintRowPipeline::upload(NintRowStage& stage, const std::vector<int64_t>& id
     std::memcpy(host, result.batch.packed().data(), result.batch.packed_nbytes());
     std::memcpy(descriptors, result.batch.descriptors().data(), descriptor_bytes);
     std::memcpy(inverse, result.inverse.data(), result.inverse.size() * sizeof(int64_t));
-    if (target.profile) {
-        target.pack_ns += row_elapsed(point);
-        point = RowClock::now();
-    }
     if (target.mapped)
         return;
     const MfqCudaGuard guard(target.packed.device());
@@ -445,6 +316,4 @@ void NintRowPipeline::upload(NintRowStage& stage, const std::vector<int64_t>& id
         TYLOINFER_CUDA_CHECK(hipMemcpyAsync(target.inverse.data_ptr(), inverse, result.inverse.size() * sizeof(int64_t),
                                             hipMemcpyHostToDevice, stream));
     }
-    if (target.profile)
-        target.copy_api_ns += row_elapsed(point);
 }

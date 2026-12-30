@@ -2,7 +2,6 @@
 // LICENSES/Strata-MIT.txt). The kernels/quantizer are llama.cpp's
 // matching vendored sources. Scratch uses the runtime's budgeted allocator.
 #include "mmq.h"
-#include "engine/backends/cuda/native/env.h"
 #include "tab.h"
 #include "common.cuh"
 #include "engine/backends/cuda/kernels/ggml/mmq.cuh"
@@ -117,12 +116,6 @@ void clear_activation_guard(void* output, std::size_t bytes, cudaStream_t stream
     auto* guard = static_cast<char*>(output) + bytes - 128 * sizeof(block_q8_1_mmq);
     clear_activation_guard_kernel<<<1, 256, 0, stream>>>(reinterpret_cast<std::uint32_t*>(guard));
     check();
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic<bool> reported{false};
-        if (!reported.exchange(true, std::memory_order_relaxed))
-            std::fprintf(stderr, "native_gguf_mmq_guard_clear actual_match=1 method=kernel bytes=%zu\n",
-                         128 * sizeof(block_q8_1_mmq));
-    }
 }
 __global__ void activate(const float* gu, float* hidden, std::int64_t count, std::int64_t width, float limit) {
     const auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -219,12 +212,6 @@ void quantize_f16(const void* input, void* output, int type, std::int64_t column
     quantize_mmq_q8_1_cuda_f16(static_cast<const half*>(input), output, ggml_type(type), columns, pad_columns(columns),
                                int(rows), stream, static_cast<const half*>(gate), silu);
     check();
-    if (const auto* trace = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic<bool> reported[2]{};
-        if (!reported[gate != nullptr].exchange(true, std::memory_order_relaxed))
-            std::fprintf(stderr, "native_prefill_mmq_f16_input actual_match=1 M=%lld K=%lld gated=%d\n",
-                         static_cast<long long>(rows), static_cast<long long>(columns), int(gate != nullptr));
-    }
 }
 static __global__ void scatter_output_ids_kernel(const std::int32_t* inverse, std::int32_t* output,
                                                  std::int64_t slots) {
@@ -268,14 +255,6 @@ void swiglu_quantize(const float* gate_up, void* output, int type, std::int64_t 
     quantize_swiglu_mmq_q8_1_cuda(gate_up, output, ggml_type(type), columns, pad_columns(columns), int(rows), limit,
                                   stream, static_cast<int>(rounding));
     check();
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic<bool> reported{false};
-        if (!reported.exchange(true))
-            std::fprintf(stderr,
-                         "native_gguf_mmq_swiglu_quantize actual_match=1 type=%d width=%lld rows=%lld "
-                         "materialized_hidden=0 guard_in_kernel=1\n",
-                         type, static_cast<long long>(columns), static_cast<long long>(rows));
-    }
 }
 struct Context::Impl {
     ggml_backend_cuda_context context;
@@ -331,15 +310,6 @@ void Context::run(const Product& p, cudaStream_t stream) {
     args.nsamples_x = args.nsamples_y = 1;
     args.ncols_max = maximum_tokens;
     args.J_best = best;
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic<std::uint64_t> reported[2]{};
-        const auto bit = std::uint64_t(1) << unsigned(type);
-        if (!(reported[p.weight_addresses ? 1 : 0].fetch_or(bit, std::memory_order_relaxed) & bit))
-            std::fprintf(stderr,
-                         "native_gguf_mmq_upstream actual_match=1 commit=51fe42c5 format=%d pointer_table=%d J=%d "
-                         "precision=Q8\n",
-                         int(type), p.weight_addresses != nullptr, best);
-    }
     if (p.weight_addresses) {
         if (p.experts > group_capacity || !direct_fits(p.type, p.rows, p.columns, ggml_cuda_get_device()))
             throw std::invalid_argument("GGUF direct MMQ requires complete tiles without a K over-read");
@@ -372,13 +342,6 @@ void Context::run(const Product& p, cudaStream_t stream) {
 #undef TYLOINFER_MMQ_TAB
         default:
             throw std::invalid_argument("unsupported direct MMQ format");
-        }
-        if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<std::uint64_t> reported{0};
-            const auto bit = std::uint64_t(1) << unsigned(type);
-            if (!(reported.fetch_or(bit, std::memory_order_relaxed) & bit))
-                std::fprintf(stderr, "native_gguf_prefill_inplace_mmq actual_match=1 format=%d rows=%lld K=%lld\n",
-                             int(type), static_cast<long long>(p.rows), static_cast<long long>(p.columns));
         }
         check();
         return;

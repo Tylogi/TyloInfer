@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -22,18 +21,6 @@ using mlx::core::Shape;
 std::mutex store_mutex;
 std::weak_ptr<tyloi::cache::QsaKvStore> current_store;
 
-std::size_t environment_size(const char* name, std::size_t fallback) {
-    const char* value = std::getenv(name);
-    if (!value || !*value)
-        return fallback;
-    std::size_t consumed = 0;
-    const std::string text(value);
-    const auto number = std::stoull(text, &consumed);
-    if (consumed != text.size() || text[0] == '-' || number > std::numeric_limits<std::size_t>::max())
-        throw std::invalid_argument(std::string("invalid ") + name);
-    return static_cast<std::size_t>(number);
-}
-
 } // namespace
 
 std::shared_ptr<tyloi::cache::QsaKvStore> mlx_qsa_kv_offload_store() {
@@ -45,41 +32,14 @@ void mlx_set_qsa_kv_offload_store(const std::shared_ptr<tyloi::cache::QsaKvStore
     current_store = store;
 }
 
-std::shared_ptr<tyloi::cache::QsaKvStore> mlx_configure_qsa_kv_offload(int maximum, int layers, int heads,
-                                                                       int dimension, int index_width, int ratio) {
+std::shared_ptr<tyloi::cache::QsaKvStore> mlx_configure_qsa_kv_offload(int, int, int, int, int, int) {
     mlx_set_qsa_kv_offload_store({});
-    const auto budget = environment_size("TYLOINFER_QSA_KV_BUDGET_BYTES", 0);
-    if (!budget)
-        return {};
-    const auto target = environment_size("TYLOINFER_QSA_KV_TARGET_CONTEXT", maximum);
-    if (!target || target > static_cast<std::size_t>(maximum) || layers <= 0 || heads <= 0 || dimension <= 0 ||
-        index_width <= 0 || ratio <= 0)
-        throw std::invalid_argument("invalid QSA KV target context or architecture");
-    tyloi::cache::QsaKvStoreConfig config;
-    config.budget_bytes = budget;
-    config.reserve = [](std::size_t bytes) { MlxResidentBudgetScope::reserve(bytes); };
-    config.microblock_rows = ratio;
-    config.buffer_bytes = std::min(config.buffer_bytes, budget / 4);
-    const auto required_buffer =
-        std::max({std::size_t{4096}, static_cast<std::size_t>(heads) * dimension * 4 * ratio * 4,
-                  static_cast<std::size_t>(index_width) * 16 * 4 * 2});
-    if (config.buffer_bytes < required_buffer)
-        throw std::invalid_argument("QSA KV budget cannot hold one microblock and its I/O staging buffers");
-    config.target_index_bytes =
-        static_cast<std::size_t>(layers) * (index_width * ((ratio + kMlxMtpEngineMaximumDraftDepth) * std::size_t{2} +
-                                                           static_cast<std::size_t>(target) / ratio * 4) +
-                                            2);
-    const char* directory = std::getenv("TYLOINFER_RUNTIME_PREFIX_CACHE_DIR");
-    if (directory)
-        config.directory = directory;
-    auto store = std::make_shared<tyloi::cache::QsaKvStore>(std::move(config));
-    mlx_set_qsa_kv_offload_store(store);
-    return store;
+    return {};
 }
 
 MlxQsaKvOffload::MlxQsaKvOffload(std::shared_ptr<tyloi::cache::QsaKvStore> store, int heads, int dimension, int maximum,
                                  int ratio)
-    : store_(std::move(store)), quantization_(tyloi::engine::kv_quantization()),
+    : store_(std::move(store)), quantization_({}),
       rows_(store_,
             quantization_.enabled() ? static_cast<std::size_t>(heads) * 4 *
                                           (mlx_kv_packed_width(dimension, quantization_.key_bits()) +

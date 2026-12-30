@@ -10,7 +10,6 @@
 #include "engine/models/session/state.h"
 #include "engine/models/source/model_graph.h"
 #include "engine/requests/media.h"
-#include "engine/backends/cuda/executor/options.h"
 
 #include <stdexcept>
 #include <algorithm>
@@ -161,6 +160,7 @@ void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<co
           const tyloi::models::LoadOptions& options) {
     owner = std::make_unique<Model>(read(std::move(source), definition, options.context));
     auto* model = static_cast<Model*>(owner.get());
+    model->preallocate_kv = options.preallocate;
     load(*model, weights, placement, options.gpu_layers, options.expert_parallel, true, true, options.yarn);
     model->primary = placement.primary_device();
     if (options.optional_components && model->graph.has_component("vision")) {
@@ -201,7 +201,7 @@ tyloi::engine::Metrics Model::metrics() const {
 std::unique_ptr<tyloi::models::State> Model::make_state() const { return std::make_unique<State>(*this); }
 std::vector<std::pair<tyloi::Device, std::size_t>> State::preallocate_growth() const {
     std::vector<std::pair<tyloi::Device, std::size_t>> result;
-    if (!::tyloi::cuda::options::kv_vram_preallocated())
+    if (!model_->preallocate_kv)
         return result;
     for (std::size_t i = 0; i < layers.size(); ++i) {
         const auto& l = layout_[i];
@@ -262,7 +262,7 @@ State::State(const Model& model) : layers(model.layers.size()), model_(&model) {
     }
 }
 void State::preallocate() {
-    if (!::tyloi::cuda::options::kv_vram_preallocated())
+    if (!model_->preallocate_kv)
         return;
     for (size_t i = 0; i < layers.size(); ++i) {
         const auto& l = layout_[i];

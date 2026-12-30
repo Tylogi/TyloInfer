@@ -1,6 +1,5 @@
 #include "engine/models/minicpmo45/duplex.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/ops/sampling/sampler.h"
 #include "engine/backends/cuda/native/tensor/shape.h"
 #include "engine/state/kv/view.h"
@@ -81,7 +80,7 @@ Duplex::Duplex(const text::Model& model) : model_(model) {
 Growth Duplex::growth(const MfqDuplexSessionParams& params, const ForwardOptions& mode) const {
     validate(model_, params);
     Growth result;
-    const bool preallocate = cuda::options::kv_vram_preallocated();
+    const bool preallocate = model_.preallocate_kv;
     std::int64_t first = static_cast<std::int64_t>(params.system_prefix.size());
     if (!first && params.reference_audio_frames > 0)
         first = std::max<std::int64_t>(1, (std::int64_t(params.reference_audio_frames) + 1) / 10);

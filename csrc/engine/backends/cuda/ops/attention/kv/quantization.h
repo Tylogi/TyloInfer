@@ -11,9 +11,7 @@ struct KvQuantizationTables {
 };
 KvQuantizationTables kv_quantization_tables(int width, int bits, bool value, const Device& device);
 
-tyloi::state::KvQuantization cuda_kv_quantization();
 int cuda_kv_packed_width(int dimension, int bits);
-std::string cuda_kv_quantization_tag();
 ::tyloi::DenseTensor cuda_kv_encode(const ::tyloi::DenseTensor&, int bits, bool value);
 ::tyloi::DenseTensor cuda_kv_decode(const ::tyloi::DenseTensor&, int dimension, int bits, bool value,
                                     ::tyloi::ScalarType dtype = ::tyloi::kFloat16);

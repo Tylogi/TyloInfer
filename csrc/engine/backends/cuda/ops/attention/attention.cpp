@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <initializer_list>
 #include <limits>
 #include <stdexcept>
@@ -313,10 +312,6 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
                     window->value = std::move(value);
                     return 0;
                 });
-                if (const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH");
-                    trace && trace[0] == '1')
-                    std::fprintf(stderr, "native_complete_attention_window tokens=%lld kv_bits=%.1f decoded_once=1\n",
-                                 static_cast<long long>(visible), kv.quantization.bits);
             }
             auto key = window ? dense(window->key) : decode(false);
             auto value = window ? dense(window->value) : decode(true);
@@ -375,18 +370,6 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
         if (kv.quantization.enabled()) {
             attention_token_major = true;
             if (tokens >= 32) {
-                static thread_local bool reported = false;
-                const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH");
-                if (!reported && trace && trace[0] == '1') {
-                    reported = true;
-                    std::fprintf(stderr,
-                                 "native_quantized_attention_prefill tokens=%lld width=%lld sequential=%d lengths=%d "
-                                 "mask=%d mma=%d paged=%d ring=%d\n",
-                                 static_cast<long long>(tokens), static_cast<long long>(head_dim),
-                                 int(input.sequential_kv), int(bool(request.sequence_lengths)),
-                                 int(bool(request.attention_mask)), int(config.kernels.mma_prefill), int(kv.paged()),
-                                 int(public_kv.ring));
-                }
             }
             // Decode just this layer's visible prefix for tensor-core prefill.
             if (input.sequential_kv && tokens >= 32 && head_dim == 256 && !config.sliding && !public_kv.ring &&
@@ -406,14 +389,6 @@ tyloi::ops::AttentionResult ops::attention(const tyloi::ops::AttentionInput& inp
                     bytes <= available) {
                     try {
                         return profiler.measure("full.quantized_prefill_mma", [&] {
-                            static thread_local bool reported = false;
-                            const auto* trace = engine::environment_value("TYLOINFER_TRACE_KERNEL_DISPATCH");
-                            if (!reported && trace && trace[0] == '1') {
-                                reported = true;
-                                std::fprintf(stderr,
-                                             "native_quantized_prefill_mma actual_match=1 paged=%d tokens=%lld\n",
-                                             int(kv.paged()), static_cast<long long>(tokens));
-                            }
                             const auto decode = [&](bool value) {
                                 const auto bits = value ? kv.quantization.value_bits() : kv.quantization.key_bits();
                                 if (kv.paged())

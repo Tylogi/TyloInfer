@@ -5,7 +5,6 @@
 #include "engine/backends/cuda/executor/residency/kv_expert_loan.h"
 #include "engine/backends/cuda/executor/residency/resources.h"
 #include "engine/backends/cuda/executor/residency/pool.h"
-#include "env.h"
 #include "resident_allocations.h"
 #include "engine/weights/source/source.h"
 #include "engine/backends/cuda/executor/graph/registry.h"
@@ -332,20 +331,6 @@ void Residency::restore_dense(Device device, std::size_t reserve, std::uint64_t 
     const cuda::DeviceGuard guard(device.index);
     const auto context = cuda::default_context(device.index);
     context->reclaim_idle_memory();
-    const bool trace_return = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_MEMORY", false);
-    const auto report_return = [&](const char* phase) {
-        if (!trace_return)
-            return;
-        const auto [pool_used, pool_reserved] = context->pool_memory_stats();
-        std::fprintf(stderr,
-                     "dense_return phase=%s available=%zu local=%zu owned=%zu pool_used=%llu pool_reserved=%llu "
-                     "ordinary_idle=%zu borrowed=%zu reserve=%zu\n",
-                     phase, context->available_memory(), context->local_memory_usage(),
-                     context->memory_stats().allocated, static_cast<unsigned long long>(pool_used),
-                     static_cast<unsigned long long>(pool_reserved), context->reusable_workspace_bytes(),
-                     borrowed_dense_bytes(device, borrowed_after), reserve);
-    };
-    report_return("begin");
     const auto stream = cuda::current_stream(device.index).stream();
     auto& loans = data_->borrowed_dense;
     std::erase_if(loans, [](const auto& loan) { return loan.projections.expired(); });
@@ -426,7 +411,6 @@ void Residency::restore_dense(Device device, std::size_t reserve, std::uint64_t 
             loans.erase(loans.begin() + it->loan_index);
         }
     }
-    report_return("end");
 }
 
 void Residency::prepare_kv() {
@@ -545,18 +529,6 @@ void Residency::restore_workspace(std::size_t reserve_bytes, const tyloi::source
     if (!ssd)
         return;
 
-    if (const auto* profile = env_lookup("TYLOINFER_PROFILE_SSD_EXPERTS"); profile && profile[0] == '1' && source) {
-        const auto io = source->file_read_stats();
-        std::cerr << "runtime_model_io_stats boundary=prefill_end calls=" << io.calls
-                  << " logical_bytes=" << io.logical_bytes << " physical_bytes=" << io.physical_bytes
-                  << " read_ms=" << double(io.read_nanoseconds) / 1e6 << '\n';
-        std::cerr << "runtime_moe_pipeline_stats boundary=prefill_end";
-        for (const auto& [name, value] : expert_metrics)
-            if (name == "expert_route_wait_ms" || name == "expert_plan_ms" || name == "expert_host_fetch_ms" ||
-                name == "expert_logical_transfer_bytes" || name == "ssd_expert_read_wait_ms")
-                std::cerr << ' ' << name << '=' << value;
-        std::cerr << '\n';
-    }
 
     const auto existing = prefill_workspace_capacity();
     const auto decode = (std::size_t(1280) << 20) + transfer;
@@ -635,18 +607,8 @@ struct Loan::Impl {
                 try {
                     const cuda::DeviceGuard device(compute.device_index());
                     const cuda::StreamGuard stream(compute);
-                    const auto trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-                    const auto started =
-                        trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     pool->return_workspace(writes ? std::optional<WorkspaceRegions>{*writes} : std::nullopt,
                                            writes ? route_hint.get() : nullptr);
-                    if (trace)
-                        std::cerr << "runtime_prefill_loan_return regions=" << storage.size()
-                                  << " touched=" << (writes ? writes->size() : storage.size()) << " elapsed_ms="
-                                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
-                                                                               started)
-                                         .count()
-                                  << '\n';
                 } catch (const std::exception& error) {
                     std::cerr << "runtime_prefill_loan cleanup_error=" << error.what() << '\n';
                 }
@@ -680,9 +642,7 @@ std::size_t Loan::begin(std::size_t bytes, bool preserve_residency, std::size_t 
     if (active_)
         throw std::logic_error("prefill workspace loan is already active");
     const auto& pools = impl_->weights.data_->routed_pools;
-    const auto* option = preserve_residency ? nullptr : cuda::env_lookup("TYLOINFER_PREFILL_BORROW");
-    const bool force = option && std::string_view(option) == "force";
-    if (bytes && !pools.empty() && (!option || option[0] != '0')) {
+    if (bytes && !pools.empty()) {
         const auto device = mfq_current_cuda_device();
         const Device target(kCUDA, device);
         const auto context = cuda::default_context(device);
@@ -692,11 +652,11 @@ std::size_t Loan::begin(std::size_t bytes, bool preserve_residency, std::size_t 
         if (capture != cudaStreamCaptureStatusNone || cuda::GraphAllocationPlan::warming())
             return 0;
         if (!context->workspace_loan_active()) {
-            if (!force && context->available_memory() >= bytes)
+            if (context->available_memory() >= bytes)
                 return 0;
             context->reclaim_idle_memory();
             const auto available = context->available_memory();
-            if (!force && available >= bytes)
+            if (available >= bytes)
                 return 0;
             const auto required = bytes > available ? bytes - available : 1;
             const auto contiguous_demand = contiguous_bytes ? std::min(required, contiguous_bytes)
@@ -704,18 +664,14 @@ std::size_t Loan::begin(std::size_t bytes, bool preserve_residency, std::size_t 
                                                ? required
                                                : std::min(required, impl_->weights.prefill_budget(false).reserve_bytes);
             const auto lease = [&](const std::shared_ptr<RoutedWeightPool>& pool) {
-                const auto trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-                const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 auto backing = std::make_shared<Impl::Backing>();
                 backing->pool = pool;
                 backing->compute = compute;
                 backing->storage = pool->take_workspace(target, required);
                 if (backing->storage.empty())
                     return std::size_t{0};
-                const auto selected = trace ? std::chrono::steady_clock::now() : started;
                 // Drain readers of the former cache image before making it writable.
                 TYLOINFER_CUDA_CHECK(cudaDeviceSynchronize());
-                const auto drained = trace ? std::chrono::steady_clock::now() : started;
                 std::vector<std::pair<void*, std::size_t>> regions;
                 regions.reserve(backing->storage.size());
                 for (const auto& storage : backing->storage) {
@@ -729,24 +685,12 @@ std::size_t Loan::begin(std::size_t bytes, bool preserve_residency, std::size_t 
                     // staging arena. Return the untouched loan and reclaim
                     // ordinary workspace through the caller's admission.
                     context->end_workspace_loan();
-                    if (trace)
-                        std::cerr << "runtime_prefill_loan fragmented_bytes=" << contiguous
-                                  << " required_bytes=" << contiguous_demand << '\n';
                     return std::size_t{0};
                 }
                 backing->writes.reset();
                 impl_->context = context;
                 impl_->compute = compute;
                 impl_->backing = backing;
-                if (trace)
-                    std::cerr
-                        << "runtime_prefill_loan regions=" << regions.size()
-                        << " bytes=" << context->workspace_available() << " contiguous_bytes=" << contiguous
-                        << " select_ms=" << std::chrono::duration<double, std::milli>(selected - started).count()
-                        << " drain_ms=" << std::chrono::duration<double, std::milli>(drained - selected).count()
-                        << " elapsed_ms="
-                        << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count()
-                        << '\n';
                 return context->workspace_available();
             };
             if (pools.size() == 1) {

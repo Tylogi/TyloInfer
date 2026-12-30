@@ -8,7 +8,7 @@ struct Recurrence {
     const float *q, *k, *v, *g, *beta, *state;
     float *output, *next, *decay;
     int batch, query_heads, value_heads, tokens, width, columns;
-    bool kda, transposed, tiled, warp, column, short_columns, prepared_decay;
+    bool kda, transposed, tiled, prepared_decay;
 };
 /** Describe fused decode inputs, output and optional state storage. */
 struct Decode {

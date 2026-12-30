@@ -229,7 +229,7 @@ class Fixture final : public ModelSource {
         }
         for (const auto& file : spec.at("source_files"))
             files_.push_back(
-                std::make_shared<FileRangeReader>(resolve(file.get<std::string>()), model_file_read_mode()));
+                std::make_shared<FileRangeReader>(resolve(file.get<std::string>()), FileReadMode::Buffered));
         json segmented = json::object();
         for (auto& tensor : tensors_) {
             const auto item = spec.at("tensors").find(tensor.name);

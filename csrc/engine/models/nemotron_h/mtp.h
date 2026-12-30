@@ -2,7 +2,6 @@
 
 #include "engine/weights/loader.h"
 #include "engine/models/session/snapshot.h"
-#include "engine/backends/cuda/executor/options.h"
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/ops/norm/rms.h"
@@ -48,6 +47,7 @@ struct Mtp final : tyloi::models::Mtp {
     tyloi::cuda::nemotron_h::Config config;
     ::tyloi::Tensor embedding;
     int primary = 0;
+    bool preallocate_kv = false;
     ::tyloi::Tensor fusion;
     ::tyloi::Tensor embedding_norm, hidden_norm, output_norm;
     std::vector<Layer> layers;
@@ -56,9 +56,8 @@ struct Mtp final : tyloi::models::Mtp {
     // loader may have overridden with --ctx-size.
     int64_t predictor_capacity() const noexcept { return config.max_position_embeddings; }
 
-    static std::optional<Mtp> load_if_present(const ::tyloi::weights::Loader& weights,
-                                              const tyloi::models::nemotron_h::Config& main,
-                                              ::tyloi::Tensor embedding) {
+    static std::optional<Mtp> load_if_present(const ::tyloi::weights::Loader& weights, const Model& model) {
+        const auto& main = model.config;
         const bool fusion_present = weights.has("predictor.fusion.weight");
         if (!fusion_present) {
             if (!(!weights.has_prefix("predictor.")))
@@ -69,7 +68,8 @@ struct Mtp final : tyloi::models::Mtp {
             throw std::runtime_error("Nemotron-H MTP requires one declared predictor stage");
         Mtp result;
         result.config = main;
-        result.embedding = std::move(embedding);
+        result.embedding = model.embed;
+        result.preallocate_kv = model.preallocate_kv;
         result.primary = weights.placement.target.index;
         result.embedding_norm = weights.tensor("predictor.embedding_norm.weight");
         result.hidden_norm = weights.tensor("predictor.hidden_norm.weight");
@@ -82,7 +82,7 @@ struct Mtp final : tyloi::models::Mtp {
         for (std::size_t index = 0; index < main.mtp_mixers.size(); ++index) {
             const auto type = std::string(tyloi::models::nemotron_h::Config::mixer_name(main.mtp_mixers[index]));
             result.layers.push_back(load_layer(weights, main, static_cast<int>(index), type,
-                                               tyloi::models::DenseFfnRole::predictor, "predictor"));
+                                               tyloi::models::DenseFfnRole::predictor, model.kv_quantization, "predictor"));
         }
         return result;
     }
@@ -94,7 +94,7 @@ struct Mtp final : tyloi::models::Mtp {
             const auto& layer = layers[index];
             if (const auto* full = std::get_if<::tyloi::models::FullAttention>(&layer.weights)) {
                 auto& cache = result->states[index].emplace<tyloi::state::KvView>();
-                if (::tyloi::cuda::options::kv_vram_preallocated()) {
+                if (preallocate_kv) {
                     MfqCudaGuard guard(layer.device);
                     cache = tyloi::state::allocate_kv(
                         1, full->kv_heads, full->sliding ? full->attention_window : full->max_position_embeddings,

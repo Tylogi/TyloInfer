@@ -67,13 +67,6 @@ void report(Registry& state, const std::string& id, const char* reason) {
 }
 } // namespace
 std::filesystem::path directory() {
-#ifdef _WIN32
-    if (const auto* setting = _wgetenv(L"TYLOINFER_PLUGIN_DIR"); setting && *setting)
-        return std::filesystem::absolute(setting);
-#else
-    if (const auto* setting = std::getenv("TYLOINFER_PLUGIN_DIR"); setting && *setting)
-        return std::filesystem::absolute(setting);
-#endif
     const auto path = executable();
     if (path.empty())
         return {};

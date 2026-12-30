@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <future>
 #include <limits>
@@ -151,23 +150,11 @@ array dense_array(const MfqContainer& model, const std::string& name, mlx::core:
 }
 
 std::size_t cache_capacity_rows(const DeepseekV41Config& config) {
-    const char* raw = std::getenv("TYLOINFER_DEEPSEEK_V41_ENGRAM_CACHE_ROWS");
-    if (raw != nullptr && *raw != '\0') {
-        char* end = nullptr;
-        const auto parsed = std::strtoull(raw, &end, 10);
-        if (end == raw || *end != '\0' || parsed > std::numeric_limits<std::size_t>::max()) {
-            throw std::runtime_error("invalid TYLOINFER_DEEPSEEK_V41_ENGRAM_CACHE_ROWS");
-        }
-        return static_cast<std::size_t>(parsed);
-    }
     constexpr std::size_t fallback_mib = 256;
-    raw = std::getenv("TYLOINFER_DEEPSEEK_V41_ENGRAM_CACHE_MIB");
-    char* end = nullptr;
-    const auto cache_mib = raw == nullptr || *raw == '\0' ? fallback_mib : std::strtoull(raw, &end, 10);
-    if ((raw != nullptr && *raw != '\0' && (end == raw || *end != '\0')) || cache_mib == 0 ||
-        cache_mib > std::numeric_limits<std::size_t>::max() / (std::size_t{1} << 20) ||
+    const auto cache_mib = fallback_mib;
+    if (cache_mib == 0 || cache_mib > std::numeric_limits<std::size_t>::max() / (std::size_t{1} << 20) ||
         config.engram_layer_ids.empty() || config.engram_head_dim <= 0) {
-        throw std::runtime_error("invalid TYLOINFER_DEEPSEEK_V41_ENGRAM_CACHE_MIB");
+        throw std::runtime_error("invalid DeepSeek-V4.1 Engram cache configuration");
     }
     const auto bytes_per_table =
         static_cast<std::size_t>(cache_mib) * (std::size_t{1} << 20) / config.engram_layer_ids.size();
@@ -176,16 +163,7 @@ std::size_t cache_capacity_rows(const DeepseekV41Config& config) {
 }
 
 std::size_t io_worker_count() {
-    const auto fallback = std::clamp<std::size_t>(std::size_t{2} * std::thread::hardware_concurrency(), 8, 32);
-    const char* raw = std::getenv("TYLOINFER_DEEPSEEK_V41_ENGRAM_IO_WORKERS");
-    if (raw == nullptr || *raw == '\0')
-        return fallback;
-    char* end = nullptr;
-    const auto parsed = std::strtoull(raw, &end, 10);
-    if (end == raw || *end != '\0' || parsed == 0 || parsed > std::numeric_limits<std::size_t>::max()) {
-        throw std::runtime_error("invalid TYLOINFER_DEEPSEEK_V41_ENGRAM_IO_WORKERS");
-    }
-    return static_cast<std::size_t>(parsed);
+    return std::clamp<std::size_t>(std::size_t{2} * std::thread::hardware_concurrency(), 8, 32);
 }
 
 std::uint64_t checked_product(std::uint64_t left, std::uint64_t right, std::string_view description) {

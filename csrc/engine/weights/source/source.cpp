@@ -46,10 +46,7 @@ ModelReadPolicy model_read_policy(const std::vector<std::filesystem::path>& file
                                   std::optional<FileReadMode> requested) {
     if (requested)
         return {*requested};
-    const auto mode = model_file_read_mode();
 #ifdef _WIN32
-    const auto* explicit_mode = std::getenv("TYLOINFER_MODEL_FILE_IO");
-    if (!explicit_mode || !*explicit_mode) {
         try {
             auto room = sample_host_memory().available_host_bytes();
             for (const auto& path : files) {
@@ -65,11 +62,10 @@ ModelReadPolicy model_read_policy(const std::vector<std::filesystem::path>& file
             }
         } catch (const std::runtime_error&) {
         }
-    }
 #else
     (void)files;
 #endif
-    return {mode};
+    return {FileReadMode::Buffered};
 }
 
 Files::Files(std::vector<std::filesystem::path> paths, FileReadMode mode) : paths_(std::move(paths)), mode_(mode) {
@@ -261,8 +257,6 @@ std::function<void(std::uint64_t, std::byte*, std::size_t)> buffered_reader(cons
 namespace tyloi {
 namespace {
 
-std::array<std::atomic<std::uint64_t>, 5> mapped_read_totals{};
-using MappedClock = std::chrono::steady_clock;
 thread_local bool mapped_prefetch_context = false;
 thread_local bool mapped_release_context = false;
 
@@ -270,8 +264,6 @@ class MappedTensorRange {
     void* view_ = nullptr;
     std::size_t mapped_bytes_ = 0, prefix_ = 0, page_bytes_ = 0;
     std::uint64_t bytes_ = 0;
-    bool profile_ = false;
-    int prefetch_override_ = -1;
 #ifdef _WIN32
     HANDLE file_ = INVALID_HANDLE_VALUE, mapping_ = nullptr;
 #else
@@ -296,11 +288,6 @@ class MappedTensorRange {
   public:
     explicit MappedTensorRange(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes)
         : bytes_(bytes) {
-        const auto* profile = std::getenv("TYLOINFER_PROFILE_SSD_EXPERTS");
-        profile_ = profile && profile[0] == '1';
-        const auto* prefetch = std::getenv("TYLOINFER_MAPPED_BATCH_PREFETCH");
-        if (prefetch)
-            prefetch_override_ = prefetch[0] != '0';
         if (!bytes_)
             return;
         try {
@@ -426,16 +413,8 @@ class MappedTensorRange {
             return;
         if (!destination)
             throw std::invalid_argument("mapped tensor destination is null");
-        const auto started = profile_ ? MappedClock::now() : MappedClock::time_point{};
         std::memcpy(destination, static_cast<const std::byte*>(view_) + prefix_ + static_cast<std::size_t>(offset),
                     size);
-        if (profile_) {
-            mapped_read_totals[1].fetch_add(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(MappedClock::now() - started).count(),
-                std::memory_order_relaxed);
-            mapped_read_totals[2].fetch_add(size, std::memory_order_relaxed);
-            mapped_read_totals[3].fetch_add(1, std::memory_order_relaxed);
-        }
     }
     void read(std::uint64_t offset, std::byte* destination, std::size_t size) const {
         copy_range(offset, destination, size);
@@ -460,8 +439,7 @@ class MappedTensorRange {
         // Like Strata's PLE prefetch, submit the independent pages together.
         // NINT stores q, sub-scale/min and neuron anchors in separate streams;
         // sequential mapped reads otherwise fault those five streams in turn.
-        const auto started = profile_ ? MappedClock::now() : MappedClock::time_point{};
-        if (prefetch_override_ < 0 ? mapped_prefetch_context : prefetch_override_ != 0) {
+        if (mapped_prefetch_context) {
 #ifdef _WIN32
             std::vector<WIN32_MEMORY_RANGE_ENTRY> ranges;
             ranges.reserve(std::min<std::size_t>(spans.size(), 4096));
@@ -490,12 +468,6 @@ class MappedTensorRange {
                     }
 #endif
         }
-        if (profile_) {
-            mapped_read_totals[0].fetch_add(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(MappedClock::now() - started).count(),
-                std::memory_order_relaxed);
-            mapped_read_totals[4].fetch_add(1, std::memory_order_relaxed);
-        }
         for (const auto& span : spans)
             if (span.size)
                 copy_range(span.offset, span.destination, span.size);
@@ -518,13 +490,6 @@ std::shared_ptr<MappedTensorRange> map_tensor_range(const std::filesystem::path&
 }
 
 } // namespace
-
-std::array<std::uint64_t, 5> mapped_tensor_read_profile() {
-    std::array<std::uint64_t, 5> result{};
-    for (std::size_t i = 0; i < result.size(); ++i)
-        result[i] = mapped_read_totals[i].load(std::memory_order_relaxed);
-    return result;
-}
 
 std::size_t release_mapped_tensor_pages() {
     std::lock_guard lock(mapped_ranges_mutex);

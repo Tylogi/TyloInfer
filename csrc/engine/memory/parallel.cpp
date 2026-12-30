@@ -644,24 +644,9 @@ CpuTopology detect_cpu_topology(bool reserve_caller, PoolAffinity affinity, Host
     return result;
 }
 
-HostCore host_core_setting() {
-    const auto* value = std::getenv("TYLOINFER_CPU_HOST_CORE");
-    if (!value || std::string(value) == "first")
-        return HostCore::First;
-    if (std::string(value) == "last")
-        return HostCore::Last;
-    throw std::invalid_argument("TYLOINFER_CPU_HOST_CORE must be first or last");
-}
-
 int planned_host_core() {
-    const auto requested = host_core_setting();
-    thread_local HostCore cached_setting = HostCore::First;
-    thread_local int cached_core = -1;
-    if (cached_core < 0 || requested != cached_setting) {
-        cached_core = detect_cpu_topology(true, PoolAffinity::All, requested).host_core;
-        cached_setting = requested;
-    }
-    return cached_core;
+    thread_local const int core = detect_cpu_topology(true).host_core;
+    return core;
 }
 
 std::vector<int> physical_cores(bool reserve_caller, PoolAffinity affinity) {

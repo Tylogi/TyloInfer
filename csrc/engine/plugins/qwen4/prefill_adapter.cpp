@@ -6,7 +6,6 @@
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/error.h"
 #include <cublas_v2.h>
@@ -68,9 +67,8 @@ std::vector<DenseTensor> project_tq_wide_numeric(const DenseTensor& source, std:
 }
 } // namespace
 std::vector<Tensor> project_tq_group(const Tensor& input, std::span<const Tensor> weights, std::size_t prefix) {
-    const auto* setting = cuda::env_lookup("TYLOINFER_QWEN4_TQ_WIDE");
     const auto* source = input.representation<DenseTensor>();
-    if ((setting && setting[0] == '0') || !source || !source->is_cuda() || source->scalar_type() != kFloat32 ||
+    if (!source || !source->is_cuda() || source->scalar_type() != kFloat32 ||
         !source->is_contiguous() || source->dim() < 2 || source->size(-1) < 1 || source->numel() != source->size(-1) ||
         !tq_wide_available())
         return {};
@@ -89,9 +87,6 @@ Tensor project_tq(const Tensor& input, const Tensor& tensor) {
     return project_tq_prefill(input, tensor);
 }
 Tensor project_tq_decode(const Tensor& input, const Tensor& tensor) {
-    const auto* setting = cuda::env_lookup("TYLOINFER_QWEN4_TQ_DECODE");
-    if (setting && setting[0] == '0')
-        return {};
     const auto* weight = tensor.representation<encoding::TqTensor>();
     const auto* source = input.representation<DenseTensor>();
     if (!weight || !source || !source->is_cuda() || weight->device() != input.device() || !source->is_contiguous() ||
@@ -128,12 +123,6 @@ Tensor project_tq_decode(const Tensor& input, const Tensor& tensor) {
     return Tensor{std::move(output)};
 }
 Tensor project_tq_prefill(const Tensor& input, const Tensor& tensor) {
-    const auto* setting = cuda::env_lookup("TYLOINFER_QWEN4_TQ_PREFILL");
-    if (setting && setting[0] == '0')
-        return {};
-    const auto* tensorcore = cuda::env_lookup("TYLOINFER_PREFILL_TENSORCORE");
-    if (tensorcore && tensorcore[0] == '1')
-        return {};
     const auto* weight = tensor.representation<encoding::TqTensor>();
     const auto* source = input.representation<DenseTensor>();
     if (!weight || !source || !source->is_cuda() || weight->device() != input.device() || !source->is_contiguous() ||

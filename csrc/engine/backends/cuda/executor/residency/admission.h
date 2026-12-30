@@ -3,7 +3,6 @@
 
 #include "engine/error.h"
 #include "engine/memory/host.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/executor/residency/storage.h"
 #include "engine/weights/moe/cost.h"
@@ -431,10 +430,8 @@ class RoutedAdmission {
     std::unordered_map<std::uint64_t, std::shared_ptr<const void>> completed_backups_;
     std::optional<std::size_t> budget_;
     std::uint64_t windows_ = 0;
-    const std::uint64_t interval_ = cuda::options::residency_interval();
-    const std::optional<float> retention_ = cuda::env_lookup("TYLOINFER_MOE_RESIDENCY_HEAT_RETENTION")
-                                                ? std::optional{cuda::options::residency_heat_retention()}
-                                                : std::nullopt;
+    const std::uint64_t interval_ = engine::expert_usage_interval;
+    const std::optional<float> retention_ = std::nullopt;
     std::uint64_t warmup_remaining_ = interval_;
     bool sampled_ = false, forced_ = false;
     std::vector<Candidate> candidates_;

@@ -1,4 +1,3 @@
-#include "env.h"
 #include "../../ops/attention/kv/hot_cache.h"
 #include "resident_allocations.h"
 #include <stdexcept>
@@ -534,11 +533,10 @@ void HotKvCache::append(const ::tyloi::DenseTensor& k, const ::tyloi::DenseTenso
 bool HotKvCache::append_decode(const ::tyloi::DenseTensor& k, const ::tyloi::DenseTensor& v,
                                const ::tyloi::DenseTensor& positions, const ::tyloi::DenseTensor& index_rows,
                                const ::tyloi::DenseTensor& index_storage, bool begin_prepare) {
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_KV_APPEND_FUSED");
-    if ((option && option[0] == '0') || !exclusive() || positions.numel() < 1 || positions.numel() > 32 ||
+    if (!exclusive() || positions.numel() < 1 || positions.numel() > 32 ||
         positions.numel() > keys.size(2) || positions.scalar_type() != ::tyloi::kInt64 || !positions.is_contiguous())
         return false;
-    if (!option && positions.numel() > 8)
+    if (positions.numel() > 8)
         return false;
     const int count = int(positions.numel()), cells = int(keys.size(2)), cold_cells = int(cold_keys.size(2)),
               heads = int(keys.size(1)), kw = int(keys.size(3)), vw = int(values.size(3));

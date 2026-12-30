@@ -25,7 +25,6 @@
 #include "engine/weights/source/source.h"
 #include "engine/weights/tables/rows.h"
 #include "engine/weights/tables/tq.h"
-#include "env.h"
 
 #include <algorithm>
 #include <array>
@@ -57,10 +56,8 @@ tyloi::weights::Loader tyloi::weights::Loader::for_streamed_layers(std::string_v
     if (spare_memory_only || working_set > sample_host_memory().headroom()) {
         result.layer_files_ = std::make_shared<LayerFileRanges>();
         // Every layer is read on each pass, so cached file pages also benefit from physical headroom.
-        const auto released = spare_memory_only ? 0 : reclaim_host_duplicates(working_set);
-        if (released && cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"))
-            std::fprintf(stderr, "native_layer_stream reclaim_host_bytes=%zu planned_host_bytes=%zu\n", released,
-                         working_set);
+        if (!spare_memory_only)
+            reclaim_host_duplicates(working_set);
     }
     return result;
 }
@@ -695,20 +692,14 @@ tyloi::DenseTensor read_native_host(const tyloi::source::Source& source, const t
         !placement.target.is_cuda())
         return weight(name);
     const int device = cuda_device(placement);
-    const auto* mapped = tyloi::cuda::env_lookup("TYLOINFER_EMBEDDING_MAPPED");
-    const bool mapped_control = mapped && mapped[0] == '2';
-    if (mapped && mapped[0] != '1' && !mapped_control)
+    if (!tyloi::cuda::separate_memory(device))
         return weight(name);
-    if (!mapped) {
-        if (!tyloi::cuda::separate_memory(device))
-            return weight(name);
-        const auto& tensors = source.tensors();
-        const bool routed = std::any_of(tensors.begin(), tensors.end(), [](const TensorMetadata& tensor) {
-            return tensor.name.starts_with("model.block.") && tensor.name.find(".mlp.experts.") != std::string::npos;
-        });
-        if (!streamed && !routed)
-            return weight(name);
-    }
+    const auto& tensors = source.tensors();
+    const bool routed = std::any_of(tensors.begin(), tensors.end(), [](const TensorMetadata& tensor) {
+        return tensor.name.starts_with("model.block.") && tensor.name.find(".mlp.experts.") != std::string::npos;
+    });
+    if (!streamed && !routed)
+        return weight(name);
     const bool table = !source.find_tensor(name) && tyloi::is_tq_table(source, name);
     const auto dtype = table ? std::string("TQ") : tyloi::require_tensor(source, name).dtype;
     const bool tq = dtype == "TQ";
@@ -726,18 +717,15 @@ tyloi::DenseTensor read_native_host(const tyloi::source::Source& source, const t
                 ::tyloi::Tensor result;
                 std::size_t bytes = 0;
                 if (const auto* packed = cpu.representation<tyloi::GgmlQuantizedTensor>()) {
-                    if (packed->rotation || packed->correction) {
-                        if (mapped)
-                            throw std::invalid_argument("mapped GGUF weights require self-contained storage");
+                    if (packed->rotation || packed->correction)
                         return weight(name);
-                    }
                     auto mapped_weight = std::make_shared<tyloi::GgmlQuantizedTensor>(*packed);
                     bytes = packed->packed.nbytes();
-                    mapped_weight->packed = map_embedding_storage(packed->packed, device, mapped_control);
+                    mapped_weight->packed = map_embedding_storage(packed->packed, device, false);
                     result = std::move(mapped_weight);
                 } else if (const auto* packed = cpu.representation<tyloi::encoding::TqTensor>()) {
                     bytes = packed->image().nbytes();
-                    auto image = map_embedding_storage(packed->image(), device, mapped_control);
+                    auto image = map_embedding_storage(packed->image(), device, false);
                     result = std::make_shared<tyloi::encoding::TqTensor>(image, packed->size(0), packed->size(1),
                                                                          packed->layout());
                 } else {
@@ -746,27 +734,23 @@ tyloi::DenseTensor read_native_host(const tyloi::source::Source& source, const t
                 if (host_bytes)
                     *host_bytes = bytes;
                 std::cerr << "mapped_token_embedding rows=" << result.size(0) << " width=" << result.size(1)
-                          << " dtype=" << dtype << " read=" << (mapped_control ? "device_control" : "mapped_host")
+                          << " dtype=" << dtype << " read=mapped_host"
                           << std::endl;
                 return result;
             }
             auto cpu = host_value(name);
-            auto result = map_dense_embedding(cpu, device, mapped_control);
+            auto result = map_dense_embedding(cpu, device, false);
             if (host_bytes)
                 *host_bytes = cpu.nbytes();
             std::cerr << "mapped_token_embedding bytes=" << cpu.numel() * cpu.element_size() << " rows=" << cpu.size(0)
                       << " width=" << cpu.size(1) << " dtype=" << dtype
-                      << " read=" << (mapped_control ? "device_control" : "mapped_host") << std::endl;
+                      << " read=mapped_host" << std::endl;
             return result;
         } catch (const ResourceExhausted& error) {
-            if (mapped)
-                throw;
             report_fallback(error);
         } catch (const tyloi::cuda::Error& error) {
             // Strata keeps the original GPU table when mapped pinning is
             // unavailable. Explicit diagnostic controls must report failure.
-            if (mapped)
-                throw;
             report_fallback(error);
         }
     }

@@ -70,7 +70,7 @@ LinearGroup grouped_linear(CudaExecutionContext& execution, std::vector<Linear>&
             std::vector<Tensor> outputs(separate.size());
             const bool concurrent = qsa_batch && input.scalar_type() == tb::kFloat32 && input.dim() == 3 &&
                                     input.size(1) == 1 && input.size(0) >= 2 && input.size(0) <= 6;
-            if (!tq_q8_enabled() && input.is_cuda() && (input.numel() == input.size(-1) || concurrent)) {
+            if (input.is_cuda() && (input.numel() == input.size(-1) || concurrent)) {
                 std::vector<const TqWeight*> weights;
                 for (const auto& weight : tq_weights)
                     weights.push_back(&weight->tq);

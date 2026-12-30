@@ -540,13 +540,24 @@ export class Model {
       const { input } = await this.resolveLoadSettings(requested, this.requestLifetime.signal);
       this.progress = undefined;
       this.state = 'loading';
-      this.instance = await this.consumeLoad(
-        this.models.rpc.reloadInstance(
-          { instanceId, replacement: loadSpec(input) },
-          this.requestLifetime.signal,
-        ),
-        this.requestLifetime.signal,
-      );
+      const signal = this.requestLifetime.signal;
+      const spec = loadSpec(input, instanceId);
+      // Device visibility is fixed when the worker process starts.
+      if (
+        this.instance &&
+        !isDeepStrictEqual(
+          this.instance.effectiveLoadSpec?.effective?.placement?.devices.map((d) => d.index) ?? [],
+          spec.placement?.devices.map((d) => d.index) ?? [],
+        )
+      ) {
+        await this.models.rpc.unloadInstance({ instanceId }, signal);
+        this.instance = undefined;
+      }
+      const events = this.instance
+        ? this.models.rpc.reloadInstance({ instanceId, replacement: spec }, signal)
+        : this.models.rpc.loadInstance(spec, signal);
+      this.instance = await this.consumeLoad(events, signal);
+      this.videoCache.clear();
       this.updateInputs(this.instance);
       await this.models.policy.applyWeightBudget(this.instanceId!, this.requestLifetime.signal);
       this.models.saveSettings(this.id, requested);

@@ -1259,7 +1259,7 @@ service WorkerInferenceService {
 
 ### 7.2 清空 601 个 `TYLOINFER_*` 环境变量与硬门禁
 
-当前 `csrc/` 非测试代码中累计存在 **601 个独立 `"TYLOINFER_*"` 环境变量**（1,056 处引用），绝大多数为历史临时调试、禁用某优化或单模型微调留下的 verify 开关（如 `TYLOINFER_MOE_*` 85 个、`TYLOINFER_GR_*` 75 个、`TYLOINFER_METAL_*` 39 个、`TYLOINFER_QSA_*` 35 个、`TYLOINFER_DISABLE_*` 32 个、`TYLOINFER_GDN_*` 28 个、`TYLOINFER_MTP_*` 26 个、`TYLOINFER_TRACE_*` 25 个、`TYLOINFER_QWEN4_*` 23 个）。
+迁移前 `csrc/` 非测试代码中累计存在 **601 个独立 `"TYLOINFER_*"` 环境变量**（1,056 处引用），绝大多数为历史临时调试、禁用某优化或单模型微调留下的 verify 开关（如 `TYLOINFER_MOE_*` 85 个、`TYLOINFER_GR_*` 75 个、`TYLOINFER_METAL_*` 39 个、`TYLOINFER_QSA_*` 35 个、`TYLOINFER_DISABLE_*` 32 个、`TYLOINFER_GDN_*` 28 个、`TYLOINFER_MTP_*` 26 个、`TYLOINFER_TRACE_*` 25 个、`TYLOINFER_QWEN4_*` 23 个）。
 
 治理规则（零例外）：
 
@@ -1313,7 +1313,7 @@ TyloInfer/
 - TS 使用 `ts-proto` 生成两套输出。`app/contracts/generated/` 导出类型与纯 ES 枚举常量，不导入 Node 或外部运行库。`app/inference/rpc/generated/` 仅供 inference 层导入，使用 `@grpc/grpc-js` 和 `@bufbuild/protobuf/wire`。两者均为直接运行时依赖，由根目录 `build-node.ts` 编译，插件和打包流程扫描产出的 JavaScript。
 - 仓库根 `vcpkg.json` 声明依赖，`vcpkg-configuration.json` 锁定 registry baseline。gRPC 的 OpenSSL 依赖通过 `csrc/cmake/ports/openssl` 选择 BoringSSL，避免同时安装两套 SSL 实现。gRPC、Protobuf、Abseil 和 BoringSSL 静态链接，生成头文件和依赖只在 RPC 目标内部使用。
 - Windows x64 使用 `x64-windows-tyloinfer` triplet，动态 CRT、静态库，编译 BoringSSL 时设置 `OPENSSL_NO_ASM=ON`。上游 port 仍可能下载 NASM。macOS 使用静态依赖，避免新增待签名的动态库。
-- `lint/ts` 限制只有 `app/inference/` 可以导入 gRPC 客户端。`lint/cpp` 阻止引擎核心包含 RPC 头文件或反向引用 `engine/worker`。清空测试环境变量的门禁在阶段 5 完成。
+- `lint/ts` 限制只有 `app/inference/` 可以导入 gRPC 客户端。`lint/cpp` 阻止引擎核心包含 RPC 头文件或反向引用 `engine/worker`。引擎、后端与优化包的环境变量访问由 C4 直接拒绝，不能写入基线。
 
 ### 8.3 Phase 0 构建与验证
 

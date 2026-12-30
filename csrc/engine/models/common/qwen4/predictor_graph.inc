@@ -53,8 +53,6 @@ struct PredictorGraphs {
 
     std::size_t history_growth(const PredictorState& state, int64_t tokens) const {
         const auto required = state.position() + tokens, maximum = state.owner.config.maximum;
-        if (!cuda::options::position_buffer("TYLOINFER_MTP_POSITION_BUFFER").value_or(true))
-            return std::size_t(required) * 3 * sizeof(int32_t);
         if (history.defined() && history.data_ptr() == state.positions[0].dense().data_ptr() &&
             required <= history.size(-1)) return 0;
         const auto doubled = required > maximum / 2 ? maximum : required * 2;
@@ -64,7 +62,7 @@ struct PredictorGraphs {
     template<class Buffers>
     Tensor positions(const PredictorState& state, const Buffers& cell) {
         return append_decode_positions(state.positions[0].dense(), cell.positions.dense(),
-            history, state.owner.config.maximum, "TYLOINFER_MTP_POSITION_BUFFER");
+            history, state.owner.config.maximum);
     }
 
     static void advance(PredictorState& state, Tensor positions, int64_t tokens, int64_t attention_rows = -1) {
@@ -77,7 +75,7 @@ struct PredictorGraphs {
 namespace {
 
 bool predictor_graph_enabled() {
-    return cuda::options::mtp_predictor_graph().value_or(true) && mfq_cuda_graph_capture_supported();
+    return mfq_cuda_graph_capture_supported();
 }
 
 std::vector<Tensor> predictor_graph_storage(const Predictor& model, PredictorState& state) {
@@ -107,8 +105,7 @@ StepSequence<MtpStep> Predictor::graph_step(const CausalModel& target, MtpRow ro
             !expert_graph_requirements(block.ffn, device, mode == MtpStepMode::tail ? 1 : tokens)))
         co_return;
     if (mode == MtpStepMode::tail && tokens == 1) mode = MtpStepMode::full;
-    const auto* history_chain = cuda::env_lookup("TYLOINFER_MTP_HISTORY_CHAIN");
-    if (mode == MtpStepMode::tail && ((history_chain && history_chain[0] == '0') || cuda::Executor::current().kv_offload()))
+    if (mode == MtpStepMode::tail && cuda::Executor::current().kv_offload())
         co_return;
     if (row.positions && (!row.positions.representation<DenseTensor>() || row.positions.is_encoded() ||
         (!row.positions.device().is_cpu() && !row.positions.device().is_cuda()))) co_return;
@@ -398,8 +395,6 @@ StepSequence<std::vector<MtpStep>> Predictor::graph_batch_step(const CausalModel
         auto recording = record_forward(cell.window, cell.output, forward, [] {});
         while (auto step = recording.next()) if (step.graph) co_yield *step.graph;
         cell.window.retain(attention.storage(), storage);
-        if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false))
-            std::fprintf(stderr, "native_mtp_predictor_batch_graph actual_match=1 rows=%lld\n", static_cast<long long>(count));
     }
     std::vector<Tensor> positions;
     for (std::size_t row = 0; row < rows.size(); ++row)

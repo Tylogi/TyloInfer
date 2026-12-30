@@ -118,8 +118,7 @@ class Gdn {
     Tensor forward_graph(CudaExecutionContext& execution, const Tensor& x, int64_t confirmed) {
         if (!confirmed)
             return forward_chunk(execution, x, true);
-        const auto* window_option = std::getenv("TYLOINFER_MTP_GDN_REGISTER_WINDOW");
-        if ((!window_option || window_option[0] != '0') && confirmed > 0 && confirmed < x.size(1) && x.size(0) == 1 &&
+        if (confirmed > 0 && confirmed < x.size(1) && x.size(0) == 1 &&
             x.size(1) >= 2 && x.size(1) <= 8 && d_ == 128 && kernel_ == 4 && fused_core_ && fused_decode_ &&
             fused_preparation_ && fused_output_ && transposed_state_ && conv_.defined() && state_.defined() &&
             nv_ <= 65535 && (x.scalar_type() == tb::kFloat16 || x.scalar_type() == tb::kFloat32)) {
@@ -1180,7 +1179,7 @@ class Qsa {
     std::shared_ptr<RotaryEmbedding> rotary_;
     bool fused_projection_;
     bool grouped_projection_;
-    KvQuantization quantization_ = cuda_kv_quantization();
+    KvQuantization quantization_;
     SequenceCache keys_, values_, index_;
     Tensor graph_keys_, graph_values_, graph_pooled_;
     Tensor retained_keys_, retained_values_, retained_pooled_, retained_index_;

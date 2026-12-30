@@ -13,12 +13,10 @@
 #include "engine/backends/metal/native/kernel_prepare.h"
 #include "engine/generation/mtp/policy.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 
 #include <algorithm>
 #include <cmath>
 #include <chrono>
-#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -56,8 +54,8 @@ int detail::dflash2_history_columns(int window, std::span<const int> positions) 
 std::optional<detail::DFlash2Tiles> detail::dflash2_tiles(std::span<const int> positions) {
     // A full ring and eight proposal tokens need at most 65 tiles.
     // The reduction visits up to three tiles per SIMD lane.
-    if (positions.empty() || positions.size() > 8 || mlx_metal_nax_disabled() || std::getenv("MLX_SDPA_BLOCKS") ||
-        !metal_supports_nax() || !metal_threadgroup_supported(128, 14 * 1024))
+    if (positions.empty() || positions.size() > 8 || !metal_supports_nax() ||
+        !metal_threadgroup_supported(128, 14 * 1024))
         return std::nullopt;
     const auto [first, last] = std::minmax_element(positions.begin(), positions.end());
     if (*first < 0)
@@ -874,7 +872,7 @@ MlxDFlash2::proposal_lattice(std::span<const MlxDFlash2Context* const> contexts,
     const bool direct_ring =
         batch >= 2 && batch <= 8 && c.block_size == 8 && c.window == 2048 &&
         ((c.query_heads == 32 && c.kv_heads == 8) || (batch == 2 && c.query_heads == 16 && c.kv_heads == 2)) &&
-        c.head_dimension == 128 && metal_threadgroup_supported(1024, 4096) && !std::getenv("MLX_SDPA_BLOCKS") &&
+        c.head_dimension == 128 && metal_threadgroup_supported(1024, 4096) &&
         std::all_of(contexts.begin(), contexts.end(), [&](const auto* context) {
             return context && (batch <= 4 ? context->position < c.window : context->position <= 512);
         });
@@ -1217,8 +1215,7 @@ void MlxDFlash2::prepare(const std::function<array(const array&)>& output_head, 
             preparation->add(proposal.confidence);
             if (tree_batch) {
                 if (c.block_size == 8 && c.window == 2048 && c.query_heads == 32 && c.kv_heads == 8 &&
-                    c.head_dimension == 128 && metal_threadgroup_supported(1024, 4096) &&
-                    !std::getenv("MLX_SDPA_BLOCKS")) {
+                    c.head_dimension == 128 && metal_threadgroup_supported(1024, 4096)) {
                     const auto ring = zeros({1, c.kv_heads, 2048, 128}, bfloat16);
                     const std::vector<array> past(8, ring);
                     const auto kv = zeros({8, c.kv_heads, 8, 128}, bfloat16);

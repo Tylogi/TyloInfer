@@ -22,5 +22,4 @@ class MirroredFileReader final {
 };
 // Optional directories may contain only some model shards. Invalid directory
 // configuration is reported; missing shards in an existing mirror are skipped.
-std::vector<std::filesystem::path> model_read_replica_paths(const std::filesystem::path& primary);
 } // namespace tyloi

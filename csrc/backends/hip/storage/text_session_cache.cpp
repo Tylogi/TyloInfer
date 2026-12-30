@@ -1,4 +1,3 @@
-#include "mfq_hip_kv_quantization.h"
 #include "models/nemotron_h/ops.h"
 #include "hip/hip_runtime.h"
 #include "storage/text_session_cache.h"
@@ -41,9 +40,6 @@ static std::string cuda_prefix_cache_compatibility_key(const mfq::ModelSource& s
         << '\n'
         << "context=" << max_position_embeddings << '\n'
         << "architecture=" << source.architecture() << '\n';
-    const auto quantization = mfq::cuda::cuda_kv_quantization_tag();
-    if (!quantization.empty())
-        key << "kv=" << quantization << '\n';
     for (std::size_t index = 0; index < source.source_paths().size(); ++index) {
         const auto& path = source.source_paths()[index];
         std::error_code error;

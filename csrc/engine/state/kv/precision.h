@@ -4,7 +4,7 @@
 
 #include <optional>
 #include <string>
-#include <string_view>
+#include <stdexcept>
 
 namespace tyloi::state {
 
@@ -36,29 +36,15 @@ struct KvPrecisionPolicy {
     }
 };
 
-inline KvPrecisionPolicy parse_kv_precision(std::string_view dtype, std::string_view turboquant,
-                                            std::optional<double> key_bits = {},
-                                            std::optional<double> value_bits = {}) {
-    KvPrecisionPolicy result;
-    if (dtype == "q8" || dtype == "int8")
-        result.raw = RawKvPrecision::int8;
-    else if (dtype == "fp16")
-        result.raw = RawKvPrecision::fp16;
-    else if (!dtype.empty())
-        throw std::invalid_argument("invalid raw KV dtype");
-
+inline KvPrecisionPolicy kv_precision(RawKvPrecision raw, std::optional<double> key_bits = {},
+                                      std::optional<double> value_bits = {}) {
+    KvPrecisionPolicy result{raw, {}};
     if (key_bits || value_bits) {
         const auto k = key_bits ? *key_bits : *value_bits;
         const auto v = value_bits.value_or(k);
         const auto bits = (k + v) / 2;
         if (!kv_bits_valid(bits) || std::floor(bits) != k || std::ceil(bits) != v)
             throw std::invalid_argument("unsupported TurboQuant K/V precision");
-        result.turboquant_bits = bits;
-    } else if (!turboquant.empty()) {
-        std::size_t consumed = 0;
-        const auto bits = std::stod(std::string(turboquant), &consumed);
-        if (consumed != turboquant.size() || !kv_bits_valid(bits))
-            throw std::invalid_argument("invalid TurboQuant KV bit width");
         result.turboquant_bits = bits;
     }
     return result;

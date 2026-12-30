@@ -5,7 +5,6 @@
 
 #include "mfq_mfe_prefill_embedded.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 
 #include <mlx/backend/metal/device.h>
 #include <mlx/backend/metal/utils.h>
@@ -17,7 +16,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
@@ -319,12 +317,12 @@ const Kernel& sparse_block_nax_prefill_kernel() {
                                       {"out"}, kSparseBlockNaxSource,
                                       "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n"
                                       "#define UNROLL _Pragma(\"clang loop unroll(full)\")\n"
-                                      "#define TYLOINFER_QSA_PREFILL 1\n",
+                                      "#define MFQ_QSA_PREFILL 1\n",
                                       false, false, options);
     return kernel;
 }
 
-bool sparse_block_nax_available() { return !mlx_metal_nax_disabled() && metal_supports_nax(); }
+bool sparse_block_nax_available() { return metal_supports_nax(); }
 
 const Kernel& sparse_selected_mla_short_kernel() {
     static const auto kernel =
@@ -729,12 +727,12 @@ class SparseBlockGqaPrimitive final : public mlx::core::UnaryPrimitive, public t
             std::string source = "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n";
             source += sparse_attention_source();
             source += "\n#define UNROLL _Pragma(\"clang loop unroll(full)\")\n"
-                      "#define TYLOINFER_QSA_SPLIT_PARTITIONS 64\n#define GQA " +
+                      "#define MFQ_QSA_SPLIT_PARTITIONS 64\n#define GQA " +
                       std::to_string(params_.gqa_factor) +
                       "\n"
                       "#define TOPK configuration.selected_blocks\n";
             if (tree_)
-                source += "#define TYLOINFER_QSA_TREE 1\n";
+                source += "#define MFQ_QSA_TREE 1\n";
             source += "template<typename T> [[kernel, max_total_threads_per_threadgroup(64)]] void " + name +
                       "(const device T* q_data [[buffer(0)]], const device T* k_data [[buffer(1)]], "
                       "const device T* v_data [[buffer(2)]], const device int* sel [[buffer(3)]], "
@@ -757,7 +755,7 @@ class SparseBlockGqaPrimitive final : public mlx::core::UnaryPrimitive, public t
                 const float scale[] = {configuration.scale};
             )MSL";
             if (simd_tree_reduction())
-                source += "\n#define TYLOINFER_QSA_HALF_TILE 1\n";
+                source += "\n#define MFQ_QSA_HALF_TILE 1\n";
             source += kSparseBlockNaxSource;
             source += "\n}\ntemplate [[host_name(\"" + name + "\")]] [[kernel]] decltype(" + name + "<" +
                       (dtype_ == mlx::core::float16 ? "half" : "bfloat") + ">) " + name + "<" +
@@ -920,10 +918,6 @@ bool mlx_deepselect_topk512_preferred(int width, int rows) noexcept {
     if (!favorable_shape) {
         return false;
     }
-    if (const auto* requested = std::getenv("TYLOINFER_METAL_DEEPSELECT")) {
-        return std::strcmp(requested, "0") != 0 && std::strcmp(requested, "false") != 0 &&
-               std::strcmp(requested, "off") != 0;
-    }
     return mlx_apple_chip_is("Apple M3 Ultra");
 }
 
@@ -1071,9 +1065,7 @@ static array sparse_block_gqa_attention_impl(const array& query, const array& ke
         throw std::invalid_argument("selected-block sparse GQA requires Metal");
     }
 
-    const char* gather_setting = std::getenv("TYLOINFER_METAL_SPARSE_GQA_DECODE_GATHER");
-    if (selected_query.shape(0) > 0 && selected_query.shape(2) > 0 && selected_query.shape(2) < (prefill ? 24 : 9) &&
-        (prefill || gather_setting == nullptr || std::string(gather_setting) != "0")) {
+    if (selected_query.shape(0) > 0 && selected_query.shape(2) > 0 && selected_query.shape(2) < (prefill ? 24 : 9)) {
         const int queries = selected_query.shape(2);
         const int rows = selected_query.shape(0) * queries;
         const int visible = query_offset + queries;

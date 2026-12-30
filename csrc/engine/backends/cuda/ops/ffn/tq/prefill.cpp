@@ -3,11 +3,9 @@
 #include "engine/backends/cuda/executor/routed_prefill.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
 #include "engine/backends/cuda/native/profile.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/projection/tq/layout.h"
 #include "engine/backends/cuda/executor/residency/tq/cache.h"
 
-#include <cstdio>
 #include <climits>
 #include <cstring>
 #include <limits>
@@ -302,9 +300,6 @@ tyloi::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks, const ty
         throw ResourceExhausted("insufficient routed prefill arithmetic workspace");
     if (execution_stats)
         *execution_stats = stats;
-    if (cuda::env_lookup("TYLOINFER_TQ_PROFILE_CACHE"))
-        std::fprintf(stderr, "tq_prefill_shared jobs=%zu waves=%zu buffers=%zu capacity=%zu\n", experts.size(),
-                     stats.waves, stats.buffers, stats.capacity);
     return pairs;
 }
 } // namespace tq_ops

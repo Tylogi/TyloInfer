@@ -481,7 +481,6 @@ add_library(mfq-metal-runtime STATIC
     ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_axial_patch_vision.cpp
     ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_grid_vision.cpp
     ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_mtp.cpp
-    ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_mtp_lora.cpp
     ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_ane_matmul.cpp
     ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mtp_lora_sessions.cpp
     ${PROJECT_SOURCE_DIR}/backends/metal/runtime/mlx_multimodal.cpp

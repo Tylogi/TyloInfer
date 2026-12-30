@@ -12,7 +12,6 @@ namespace tyloi { class Residency; }
 #include <cstdint>
 #include <string>
 #include <unordered_set>
-#include <utility>
 #include <vector>
 
 
@@ -31,12 +30,6 @@ class Collectives;
 // Read once at owner construction; controls read on access stay in options.h.
 struct CudaLoadConfig {
     tyloi::weights::Loader::Options weights;
-    /** Decode profiling policy read by the CUDA configuration loader. */
-    bool profile_decode = false;
-    /** Speculative cycle profiling policy read by the CUDA configuration loader. */
-    bool profile_mtp = false;
-    /** MoE summary tracing policy read by the CUDA configuration loader. */
-    bool trace_moe = false;
     /** Early token row prefetch policy frozen at load time. */
     tyloi::engine::PrefetchConfig prefetch;
     bool report_cuda_memory = false;
@@ -68,7 +61,6 @@ tyloi::models::LoadOptions model_options(const CudaLoadConfig& config, std::int6
 void configure_generation(tyloi::engine::Config& runtime, const CudaLoadConfig& config, Executor& executor,
                           const tyloi::Residency& weights, const tyloi::models::Info& info);
 
-std::pair<CudaLoadConfig, Executor::Options> load_cuda_execution_config();
 std::vector<tyloi::Device> cuda_devices(const CudaLoadConfig& config);
 bool model_parallel_enabled(const CudaLoadConfig& config);
 const ParallelConfig& model_parallel_config(const CudaLoadConfig& config);

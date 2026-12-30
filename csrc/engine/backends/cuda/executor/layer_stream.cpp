@@ -4,7 +4,6 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/native/weight_upload.h"
@@ -138,7 +137,7 @@ struct LayerStream::Impl {
 
     Impl(Device target, bool prefetch, bool pack_host)
         : device(target), copy(target.index), staging(target.index), slot_count(prefetch ? 2 : 1), pack_host(pack_host),
-          host_limit(cuda::env_size("TYLOINFER_MOE_HOST_PHYSICAL_BYTES", 0)) {}
+          host_limit(0) {}
 
     Slot& slot(std::size_t index) { return slots[index % slot_count]; }
     std::shared_ptr<RamImages::Image> cached(std::size_t index) {
@@ -481,7 +480,7 @@ void LayerStream::append(std::size_t index, std::size_t offset, const DenseTenso
             if (!range.read) {
                 auto& reader = impl_->readers[range.path];
                 if (!reader)
-                    reader = std::make_unique<FileRangeReader>(range.path, model_file_read_mode());
+                    reader = std::make_unique<FileRangeReader>(range.path, FileReadMode::Buffered);
                 if (range.offset > reader->size() || range.nbytes > reader->size() - range.offset)
                     throw std::out_of_range("streamed layer weight exceeds its file");
                 file = reader.get();
@@ -524,13 +523,6 @@ void LayerStream::bind(const std::shared_ptr<LayerStream>& stream) {
     if (stream->impl_->file > stream->impl_->host)
         throw std::logic_error("file weight bytes exceed streamed layer image sizes");
     cuda::Executor::current().bind_layer_stream(stream);
-    if (cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"))
-        std::fprintf(stderr,
-                     "native_layer_stream host_bytes=%zu file_bytes=%zu pinned_image_bytes=%zu staging_bytes=%zu "
-                     "device_bytes=%zu slots=%zu files=%zu\n",
-                     stream->host_bytes(), stream->file_bytes(), stream->impl_->pinned,
-                     stream->impl_->staging.allocated_bytes(), stream->device_bytes(), stream->impl_->slot_count,
-                     stream->impl_->readers.size());
 }
 
 void LayerStream::stage(std::size_t index) {
@@ -544,9 +536,6 @@ void LayerStream::stage(std::size_t index) {
     if (index >= impl_->layers.size())
         throw std::out_of_range("streamed layer index is out of range");
     materialize();
-    if (impl_->transient && cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"))
-        std::fprintf(stderr, "native_layer_stream stage=%zu ram_cache_bytes=%zu\n", index,
-                     impl_->ram ? impl_->ram->bytes().first : 0);
     if (impl_->prefetch.valid())
         impl_->prefetch.get();
     if (impl_->active) {

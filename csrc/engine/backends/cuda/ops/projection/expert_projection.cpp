@@ -1,7 +1,6 @@
 #include "projection.h"
 #include "engine/backends/cuda/executor/residency/mfe.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/profile.h"

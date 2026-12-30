@@ -179,6 +179,61 @@ await test('RPC keeps generated headers private', (t) => {
   );
 });
 
+await test('gRPC, protobuf, and Abseil cannot leak into engine or backend modules', (t) => {
+  const { scan } = fixture(t, {
+    'engine/core.cpp': '#include "rpc.h"',
+    'engine/rpc.h': '#include <grpcpp/grpcpp.h>',
+    'engine/backends/cuda/core.cpp': '#include "rpc.h"',
+    'engine/backends/cuda/rpc.h': '#include "host.grpc.pb.h"',
+    'backends/hip/core.hip': '#include "rpc.h"',
+    'backends/hip/rpc.h': '#include <absl/strings/string_view.h>',
+    'engine/worker/runtime.cpp': '#include "rpc.h"',
+    'engine/worker/rpc.h': '#include <grpcpp/grpcpp.h>',
+  });
+  const leaks = scan(1).diagnostics.filter((d) => d.rule === 'C3');
+  assert.deepEqual(
+    leaks.map(({ file, summary }) => [file, summary]),
+    [
+      ['csrc/backends/hip/core.hip', 'leaks absl/strings/string_view.h'],
+      ['csrc/backends/hip/rpc.h', 'leaks absl/strings/string_view.h'],
+      ['csrc/engine/backends/cuda/core.cpp', 'leaks host.grpc.pb.h'],
+      ['csrc/engine/backends/cuda/rpc.h', 'leaks host.grpc.pb.h'],
+      ['csrc/engine/core.cpp', 'leaks grpcpp/grpcpp.h'],
+      ['csrc/engine/rpc.h', 'leaks grpcpp/grpcpp.h'],
+    ],
+  );
+});
+
+await test('a new baseline cannot absorb environment access or RPC dependencies', (t) => {
+  const { scan } = fixture(t, {
+    'engine/core.cpp': '#include <grpcpp/grpcpp.h>\nstd::getenv("HOME");',
+  });
+  const { diagnostics } = scan(1, '--write-baseline', 'baseline.json');
+  assert.deepEqual(
+    diagnostics.map((d) => d.summary),
+    ['leaks grpcpp/grpcpp.h', 'environment access is forbidden'],
+  );
+});
+
+await test('environment hygiene scans HIP sources and ignores test fixtures', (t) => {
+  const { scan } = fixture(t, {
+    'backends/hip/kernels/env.hip': 'std::getenv("TYLOINFER_HIP_SCAN");',
+    'backends/hip/kernels/native.hip': '#include <hip/hip_runtime.h>\n#include <cuda_runtime.h>',
+    'backends/hip/tests/env.hip': 'std::getenv("TYLOINFER_TEST");',
+  });
+  const { diagnostics } = scan(1);
+  assert.deepEqual(
+    diagnostics.filter((d) => d.rule === 'C1').map(({ file, line }) => [file, line]),
+    [['csrc/backends/hip/kernels/native.hip', 2]],
+  );
+  assert.deepEqual(
+    diagnostics
+      .filter((d) => d.summary === 'environment access is forbidden')
+      .map(({ file, line }) => [file, line]),
+    [['csrc/backends/hip/kernels/env.hip', 1]],
+  );
+});
+
 await test('C1 applies the JSON consumer matrix even when the library resolves inside csrc', (t) => {
   const allowed = [
     'host/model/inspect.cpp',

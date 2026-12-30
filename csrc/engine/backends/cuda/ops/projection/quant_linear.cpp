@@ -23,9 +23,7 @@ namespace tyloi::cuda {
 
 bool can_prefill_f16_residual(std::int64_t tokens, std::int64_t rows, std::int64_t columns, Device device,
                               const DenseTensor& residual) {
-    const auto* setting = prefill_tensorcore_setting();
-    if (tokens <= 32 || tokens > INT_MAX || (setting && setting[0] != '1' && setting[0] != 'a') ||
-        ((!setting || setting[0] == 'a') && tokens < 512) || !device.is_cuda() || rows < 1 || rows > INT_MAX ||
+    if (tokens < 512 || tokens > INT_MAX || !device.is_cuda() || rows < 1 || rows > INT_MAX ||
         columns < 1 || columns > INT_MAX || !residual.defined() || residual.device() != device ||
         !residual.is_contiguous() || residual.scalar_type() != kFloat16 || residual.dim() < 1 ||
         residual.size(-1) != rows || residual.numel() / rows != tokens)

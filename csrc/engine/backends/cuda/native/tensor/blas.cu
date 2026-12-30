@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 #include "ops_common.cuh"
 #include "engine/backends/cuda/native/matmul_rows.h"
 #include "engine/backends/cuda/native/context.h"
@@ -318,9 +317,7 @@ DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_sour
     }
     const auto left_batch_stride = regular_batch_stride(left, batch_shape);
     const auto right_batch_stride = regular_batch_stride(right, batch_shape);
-    const char* strided_disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_STRIDED_BATCH_MATMUL");
-    if (batches > 1 && batches <= std::numeric_limits<int>::max() && left_batch_stride && right_batch_stride &&
-        (strided_disabled == nullptr || strided_disabled[0] != '1')) {
+    if (batches > 1 && batches <= std::numeric_limits<int>::max() && left_batch_stride && right_batch_stride) {
         const float alpha = 1.0f, beta = 0.0f;
         const double alpha64 = 1.0, beta64 = 0.0;
         const bool fp64 = left.scalar_type() == kFloat64;
@@ -338,11 +335,10 @@ DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_sour
         return output;
     }
 
-    const char* parallel_batch_disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_PARALLEL_BATCH_MATMUL");
     cudaStreamCaptureStatus capture_status = cudaStreamCaptureStatusNone;
     const bool parallel_batch_eligible =
         !row_pipeline_handle && batches >= static_cast<std::int64_t>(ParallelBatchMatmulContext::kStreams) &&
-        rows >= 32 && (parallel_batch_disabled == nullptr || parallel_batch_disabled[0] != '1');
+        rows >= 32;
     if (parallel_batch_eligible) {
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamIsCapturing(stream, &capture_status));
     }
@@ -478,9 +474,8 @@ DenseTensor scaled_dot_product_attention(const DenseTensor& query_source, const 
     }
     // Bound score storage to one query tile. Each tile still uses GEMM and the
     // existing dtype-specific softmax, preserving reduced-precision semantics.
-    const char* tiled_disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_TILED_SDPA");
     if (query_source.dim() == 4 && query_source.size(-2) > 128 && key_source.size(0) == query_source.size(0) &&
-        value_source.size(0) == query_source.size(0) && (tiled_disabled == nullptr || tiled_disabled[0] != '1')) {
+        value_source.size(0) == query_source.size(0)) {
         auto shape = query_source.sizes().vec();
         shape.back() = value_source.size(-1);
         auto output = empty(shape, query_source.options());
@@ -525,11 +520,9 @@ DenseTensor scaled_dot_product_attention(const DenseTensor& query_source, const 
     auto scores = matmul(query, key.transpose(-2, -1));
     if (grouped_view)
         scores = scores.reshape({scores.size(0), query_source.size(1), query_source.size(-2), key_source.size(-2)});
-    const char* fused_causal_scale_disabled = tyloi::cuda::env_lookup("TYLOINFER_DISABLE_NATIVE_FUSED_CAUSAL_SCALE");
     const bool fused_causal_scale = causal && !mask.has_value() && scores.scalar_type() == kBFloat16 &&
                                     scores.is_contiguous() && scores.dim() >= 2 && scores.size(-2) > 0 &&
-                                    scores.size(-1) > 0 &&
-                                    (fused_causal_scale_disabled == nullptr || fused_causal_scale_disabled[0] != '1');
+                                    scores.size(-1) > 0;
     if (fused_causal_scale) {
         auto fused_scores = empty(scores.sizes(), scores.options());
         const auto [blocks, threads] = launch_geometry(scores.numel());

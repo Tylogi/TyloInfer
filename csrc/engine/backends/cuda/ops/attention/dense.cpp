@@ -1,5 +1,4 @@
 #include "backend.h"
-#include "env.h"
 #include "engine/backends/cuda/kernels/attention/raw.h"
 #include "engine/backends/cuda/ops/attention/launch.h"
 #include <stdexcept>
@@ -81,8 +80,7 @@ static ::tyloi::DenseTensor attention_impl_cuda(::tyloi::DenseTensor q, ::tyloi:
     int total = B * Hq * T;
     int parts = 1;
     const int visible_keys = window > 0 ? std::min(Tk, window) : Tk;
-    const char* split_env = tyloi::cuda::env_lookup("TYLOINFER_ATTENTION_SPLITK");
-    if (total < 128 && visible_keys >= 512 && !(split_env && split_env[0] == '0')) {
+    if (total < 128 && visible_keys >= 512) {
         parts = 1 + (visible_keys - 1) / 256;
         parts = parts < 2 ? 1 : parts;
         parts = parts > 16 ? 16 : parts;

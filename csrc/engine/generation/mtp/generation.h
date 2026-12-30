@@ -71,6 +71,6 @@ Generation generate_mtp(const models::CausalModel& model, models::State& state, 
                         InferenceOutput& output, std::int64_t prefill_chunk_size, std::int64_t prefill_compute_chunk,
                         double prefill_prepare_ms, const models::Prepared* prepared, std::size_t reused_tokens,
                         Tensor restored_last_hidden, Tensor* session_last_hidden, std::size_t stable_prefix_tokens,
-                        Device device, models::ForwardOptions options, bool profile, bool graph_enabled);
+                        Device device, models::ForwardOptions options, bool graph_enabled);
 } // namespace engine
 } // namespace tyloi

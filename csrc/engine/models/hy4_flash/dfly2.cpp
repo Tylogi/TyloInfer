@@ -252,7 +252,7 @@ class Draft final : public Dfly2 {
 Tensor Draft::block(Tensor hidden, const Tensor& previous, const Tensor& positions,
                     const std::vector<History>& history) const {
     const auto& meta = geometry_.metadata;
-    const auto batch = hidden.size(0), tokens = hidden.size(1), nope = meta.head_dim - meta.rotary_dim;
+    const auto batch = hidden.size(0), tokens = hidden.size(1);
     const auto eps = meta.rms_norm_eps;
     if (config_.fusion == "slot0") {
         const auto anchor = ops::contiguous(ops::slice(hidden, 1, 0, (0) + (1)));
@@ -455,8 +455,7 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
 #if TYLOINFER_HAS_CUDA
     const auto stream = gpu::current_stream(device.index).stream();
     const auto context = gpu::default_context(device.index);
-    const auto* option = gpu::env_lookup("TYLOINFER_DFLASH2_GRAPH");
-    if (!graph || !context->supports_async_allocations() || (option && option[0] == '0')) {
+    if (!graph || !context->supports_async_allocations()) {
         co_yield Tensor(block(embeddings, state.hidden, positions, history));
         co_return;
     }

@@ -365,36 +365,29 @@ bool Predictor::target_bootstrap_decode() const noexcept { return true; }
 
 bool Predictor::preserve_output_dtype() const noexcept { return true; }
 bool Predictor::stream_prompt_history(std::int64_t tokens) const {
-    const auto* option=tyloi::engine::environment_value("TYLOINFER_MTP_STREAM_PROMPT_HISTORY");
-    return tokens>16384 && (!option || option[0]!='0');
+    return tokens>16384;
 }
 bool Predictor::host_prompt_history(std::int64_t tokens, std::size_t available,
                                     std::size_t raw_row_bytes) const {
-    const auto* option=tyloi::engine::environment_value("TYLOINFER_MTP_HOST_PROMPT_HISTORY");
-    return option ? option[0]!='0' : tyloi::models::Mtp::host_prompt_history(tokens,available,raw_row_bytes);
+    return tyloi::models::Mtp::host_prompt_history(tokens,available,raw_row_bytes);
 }
 bool Predictor::bootstrap_before_publication() const {
-    const auto* option=tyloi::engine::environment_value("TYLOINFER_MTP_EARLY_BOOTSTRAP");
-    return !option || option[0]!='0';
+    return true;
 }
 std::size_t Predictor::predictor_history_flush_threshold() const {
-    const auto* option=tyloi::engine::environment_value("TYLOINFER_MTP_HISTORY_EARLY_FLUSH");
-    return !option || option[0]!='0' ? 4 : 512;
+    return 4;
 }
 std::size_t Predictor::predictor_parked_history_flush_threshold() const {
-    const auto* option=tyloi::engine::environment_value("TYLOINFER_MTP_HISTORY_EARLY_FLUSH");
-    return !option || option[0]!='0' ? 16 : 512;
+    return 16;
 }
 std::size_t Predictor::prefill_workspace_bytes(std::int64_t tokens) const {
-    const auto* option=tyloi::engine::environment_value("TYLOINFER_MTP_CACHE_ONLY_PRIME");
-    if (config.predictor_layers!=1 || (option && option[0]=='0') || tokens<=128) return 0;
+    if (config.predictor_layers!=1 || tokens<=128) return 0;
     return (std::size_t(64)<<20)+std::size_t(tokens)*config.hidden*config.streams*sizeof(float)*12;
 }
 tyloi::models::MtpStep Predictor::prefill(tyloi::models::MtpState& value,
         const tyloi::Tensor& hidden, const tyloi::Tensor& ids, const tyloi::Tensor& positions,
         const tyloi::models::ForwardOptions& options) const {
-    const auto* option=tyloi::engine::environment_value("TYLOINFER_MTP_CACHE_ONLY_PRIME");
-    if (layers.size()!=1 || (option && option[0]=='0'))
+    if (layers.size()!=1)
         return step(value,hidden,ids,positions,options);
     (void)evaluate(value,hidden,ids,0,true,positions,{},true);
     return {};
@@ -403,9 +396,7 @@ tyloi::models::MtpStep Predictor::prefill(tyloi::models::MtpState& value,
 std::unique_ptr<tyloi::engine::mtp::DepthPolicy> Predictor::depth_policy(
         int maximum_depth, tyloi::engine::mtp::PolicyState& state,
         tyloi::engine::mtp::DepthCost cost) const {
-    const auto* option = tyloi::engine::environment_value("TYLOINFER_MTP_METAL_POLICY");
-    const bool batch = !option || option[0] != '0';
-    return std::make_unique<tyloi::engine::mtp::AdaptivePolicy>(maximum_depth, &state, true, batch, 0,
+    return std::make_unique<tyloi::engine::mtp::AdaptivePolicy>(maximum_depth, &state, true, true, 0,
         blockwise_drafting(), cost.periodic_transfers);
 }
 

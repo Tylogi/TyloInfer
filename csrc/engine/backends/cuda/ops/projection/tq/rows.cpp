@@ -1,7 +1,6 @@
 #include "rows.h"
 #include "backend.h"
 
-#include "env.h"
 #include "engine/backends/cuda/ops/row_stage.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 #include "engine/weights/layout/prefetch.h"
@@ -10,10 +9,8 @@
 #include "engine/backends/cuda/native/memory.h"
 
 #include <algorithm>
-#include <atomic>
 #include <climits>
 #include <cstring>
-#include <cstdio>
 #include <stdexcept>
 #include <utility>
 
@@ -170,11 +167,6 @@ std::size_t segment_for(const tyloi::TqTable& table, std::uint64_t row) {
             throw std::invalid_argument("TQ table shard widths differ");
         }
     }
-    static std::atomic<bool> reported{false};
-    if (tyloi::cuda::env_lookup("TYLOINFER_TQ_PROFILE_CACHE") && !reported.exchange(true)) {
-        std::fprintf(stderr, "tq_table_shards_dispatch enabled=1 shards=%zu lookups=%zu width=%lld CPU_ids=1\n",
-                     tables.size(), ids.size(), static_cast<long long>(columns));
-    }
     const MfqCudaGuard guard(device);
     auto result = ::tyloi::cuda::empty({static_cast<std::int64_t>(ids.size()), columns},
                                        ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat16));
@@ -317,8 +309,7 @@ class TqRowStage final : public RowStage {
         retain_stream();
         int can_map = 0;
         TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, device.index));
-        const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_PLE_MAPPED_ROWS");
-        mapped_ = can_map && (setting ? setting[0] == '1' : bytes_ <= 16u * 1024);
+        mapped_ = can_map && bytes_ <= 16u * 1024;
         host_ = std::make_unique<tyloi::cuda::RowStageStorage>(bytes_, mapped_);
         if (mapped_) {
             void* address = nullptr;

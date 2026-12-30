@@ -59,7 +59,6 @@ add_executable(tyloinfer-native-tensor-test
 tyloinfer_link_engine_test(tyloinfer-native-tensor-test)
 if(NOT TARGET mfq-cuda-core)
     target_sources(tyloinfer-native-tensor-test PRIVATE
-        ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/env.cpp
         ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/tensor/tensor.cpp
         ${PROJECT_SOURCE_DIR}/engine/backends/cuda/tests/mfq_native_tensor_cpu_test_stubs.cpp
     )

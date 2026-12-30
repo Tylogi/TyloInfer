@@ -23,6 +23,7 @@ namespace tyloi::cuda::minicpmo45::text {
 using Config = tyloi::models::minicpmo45::Config;
 
 struct Model : tyloi::models::CausalModel {
+    bool preallocate_kv = false;
     tyloi::models::Info info() const override;
     MfqModelCapabilities capabilities() const override;
     tyloi::engine::Metrics metrics() const override;

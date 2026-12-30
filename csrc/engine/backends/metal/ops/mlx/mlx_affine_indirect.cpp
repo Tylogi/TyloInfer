@@ -3,7 +3,6 @@
 #include "engine/backends/metal/native/tensor/buffer.h"
 #include "engine/backends/metal/native/indirect.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "mlx_moe_ops.h"
 #include "mlx_affine_nax.h"
 #include "engine/tensor/encoding/mx/affine.h"
@@ -264,7 +263,7 @@ array MlxAffineIndirectWeight::routed_matmul(const array& input, const array& id
     }
     if (auto result = MlxAffineStaged::project_indirect(*this, input, ids, shared, *plan))
         return *result;
-    const bool nax = input.dtype() != float32 && !mlx_metal_nax_disabled() && metal_supports_nax();
+    const bool nax = input.dtype() != float32 && metal_supports_nax();
     const int tile_width = nax ? 128 : 32;
     return prefill_kernel(nax)(
                {tables_[0], tables_[1], tables_[2], input, plan->order, plan->bounds, plan->tile_offsets, params},

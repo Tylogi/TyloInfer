@@ -45,6 +45,8 @@ struct Layer {
 };
 
 struct Model : tyloi::models::CausalModel {
+    bool preallocate_kv = false;
+    tyloi::state::KvQuantization kv_quantization;
     std::shared_ptr<const tyloi::ModelSource> source;
     tyloi::ModelGraph graph;
     Config config;

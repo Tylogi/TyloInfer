@@ -20,7 +20,6 @@
 #include "dense/streamed_q5.cuh"
 #include "dense/interleaved.cuh"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
-#include "../../kernel_dispatch_trace.h"
 #include <algorithm>
 #include <numeric>
 #include <atomic>
@@ -252,9 +251,6 @@ bool single_token_dense_cooperative(std::int64_t rows, std::int64_t parts, std::
     else {
         if (parts < 64 || rows < 1 || rows > INT_MAX)
             return false;
-        if (const auto* option = tyloi::cuda::env_lookup("TYLOINFER_GGUF_DENSE_M1_COOPERATIVE");
-            option && option[0] == '0')
-            return false;
         // Four warps shorten the serial chain on long reductions. Require
         // four weight fragments per cooperating lane to amortize the shared
         // partial reduction; the cutoff is independent of model dimensions.
@@ -475,10 +471,7 @@ void reduce_moe_output(const float* pairs, const float* weights, std::int64_t to
             const auto function = moe_reduce_detail::reduce_float_pairs<Half, MultiWordMask>;
             function<<<blocks, 256, 0, stream>>>(pairs, weights, tokens, routes, columns, output, cpu_values, cpu_masks,
                                                  static_cast<const half*>(shared_f16));
-            if (dispatch_trace::enabled() && (cpu_masks || shared_f16))
-                dispatch_trace::record(stream, "gguf_routed_reduce", reinterpret_cast<const void*>(function),
-                                       "shared_output=" + std::to_string(shared_f16 != nullptr) +
-                                           " packed_cpu_mask=" + std::to_string(cpu_masks != nullptr));
+
         };
         if (cpu_masks && routes > 32)
             run.template operator()<true>();
@@ -504,9 +497,7 @@ void reduce_moe_output_shared_f32(const float* pairs, const float* weights, std:
         const auto function = moe_reduce_detail::reduce_half_pairs_shared_float<MultiWordMask>;
         function<<<blocks, 256, 0, stream>>>(pairs, weights, tokens, routes, columns, output, cpu_values, cpu_masks,
                                              shared);
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "gguf_routed_reduce_shared_f32", reinterpret_cast<const void*>(function),
-                                   "routed_rounding=f16 shared=f32");
+
     };
     if (cpu_masks && routes > 32)
         launch.template operator()<true>();
@@ -587,11 +578,7 @@ void submit_q8(const Input* input, std::int64_t tokens, std::int64_t columns, vo
     const auto kernel = count % 256 == 0 ? quantize_q8<Input, true> : quantize_q8<Input, false>;
     launch_dependent(true, kernel, blocks, 256, 0, stream, input, count, output);
     checked_launch();
-    if (dispatch_trace::enabled())
-        dispatch_trace::record(
-            stream, "gguf_quantize_q8", reinterpret_cast<const void*>(kernel),
-            "M=" + std::to_string(tokens) + " full=" + std::to_string(count % 256 == 0) +
-                " dependent=" + std::to_string(dependent_kernel_supported(reinterpret_cast<const void*>(kernel))));
+
 }
 } // namespace
 void quantize_input(const float* input, std::int64_t tokens, std::int64_t columns, void* packed, cudaStream_t stream) {
@@ -647,12 +634,7 @@ void matvec_interleaved(ggml_type type, const void* packed, std::uint64_t stride
             function<<<unsigned((rows + Outputs - 1) / Outputs), dim3(32, Warps), 0, stream>>>(
                 static_cast<const std::uint8_t*>(packed), stride, rows, int(columns), input, scales, output,
                 half_output);
-            if (tyloi::cuda::dispatch_trace::enabled())
-                tyloi::cuda::dispatch_trace::record(
-                    stream, "gguf_dense_position_major", reinterpret_cast<const void*>(function),
-                    "format=" + std::to_string(Format) + " M=" + std::to_string(Count) +
-                        " cooperative=" + std::to_string(Cooperative) + " warps=" + std::to_string(Warps) +
-                        " streamed_iq4=" + std::to_string(Format == GGML_TYPE_IQ4_XS && Cooperative));
+
         };
         if constexpr (Format == GGML_TYPE_IQ4_XS) {
             const int warps = canonical_iq4_k_warps(columns);
@@ -733,10 +715,7 @@ void matvec_group(const DenseProjection* projections, std::size_t count, std::in
         if (hc) {
             launch_dependent(true, project_dense_hc_q8_prefetched, blocks, dim3(32, 4), 0, stream, packet,
                              static_cast<const block_q8_1*>(native_input));
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(stream, "gguf_hc_down_prefetched",
-                                       reinterpret_cast<const void*>(project_dense_hc_q8_prefetched),
-                                       "M=1 columns=8192 rows=256+4 warps=4 prefetch_fragments=8");
+
             checked_launch();
             packet = {};
             blocks = 0;
@@ -804,10 +783,7 @@ void matvec_group(const DenseProjection* projections, std::size_t count, std::in
                     }
                     launch_dependent(true, project_dense_group_q8_prefetched, end, dim3(32, 4), 0, stream, packet,
                                      static_cast<const block_q8_1*>(native_input));
-                    if (dispatch_trace::enabled())
-                        dispatch_trace::record(stream, qsa ? "gguf_qsa_input_prefetched" : "gguf_gdn_input_prefetched",
-                                               reinterpret_cast<const void*>(project_dense_group_q8_prefetched),
-                                               "M=1 columns=2048 outputs=8 prefetch_fragments=4");
+
                     checked_launch();
                     packet = {};
                     blocks = 0;
@@ -815,10 +791,7 @@ void matvec_group(const DenseProjection* projections, std::size_t count, std::in
                 }
                 project_dense_group_q8_single<4><<<end, dim3(32, 4), 0, stream>>>(
                     packet, int(columns), static_cast<const block_q8_1*>(native_input), half_output);
-                if (tyloi::cuda::dispatch_trace::enabled())
-                    tyloi::cuda::dispatch_trace::record(stream, "gguf_dense_group_q8_reuse",
-                                                        reinterpret_cast<const void*>(project_dense_group_q8_single<4>),
-                                                        "M=1 matrices=" + std::to_string(packet.count) + " outputs=16");
+
                 checked_launch();
                 packet = {};
                 blocks = 0;
@@ -827,10 +800,7 @@ void matvec_group(const DenseProjection* projections, std::size_t count, std::in
             const auto function = long_k ? project_dense_group_single_long : project_dense_group_single;
             function<<<blocks, dim3(32, 4), 0, stream>>>(packet, int(columns),
                                                          static_cast<const block_q8_1*>(native_input), half_output);
-            if (tyloi::cuda::dispatch_trace::enabled())
-                tyloi::cuda::dispatch_trace::record(stream, "gguf_dense_group_single",
-                                                    reinterpret_cast<const void*>(function),
-                                                    "M=1 matrices=" + std::to_string(packet.count));
+
             checked_launch();
             packet = {};
             blocks = 0;
@@ -868,12 +838,7 @@ void matvec_group(const DenseProjection* projections, std::size_t count, std::in
                     const dim3 grid(next, unsigned(tokens / M));
                     launch_dependent(Format == GGML_TYPE_Q8_0, function, grid, dim3(32, BlockWarps), 0, stream, packet,
                                      int(columns), static_cast<const block_q8_1*>(native_input), half_output);
-                    if (tyloi::cuda::dispatch_trace::enabled())
-                        tyloi::cuda::dispatch_trace::record(
-                            stream, "gguf_dense_group_whole", reinterpret_cast<const void*>(function),
-                            "M=" + std::to_string(tokens) + " matrices=" + std::to_string(packet.count) +
-                                " tile=" + std::to_string(M) + " block_warps=" + std::to_string(BlockWarps) +
-                                " whole_q8_groups=1 format=" + std::to_string(Format));
+
                 };
                 // Each warp reduces two rows. Up to sixteen tokens fit
                 // without changing the dot product or cross-warp reduction.
@@ -921,18 +886,7 @@ void matvec_group(const DenseProjection* projections, std::size_t count, std::in
             const auto function = project_dense_group<M>;
             function<<<blocks, dim3(32, 4), 0, stream>>>(
                 packet, int(columns), static_cast<const block_q8_1*>(native_input), interleaved_input, half_output);
-            if (tyloi::cuda::dispatch_trace::enabled())
-                tyloi::cuda::dispatch_trace::record(
-                    stream, "gguf_dense_group", reinterpret_cast<const void*>(function),
-                    "M=" + std::to_string(M) + " matrices=" + std::to_string(packet.count) + " whole_q8_groups=" +
-                        std::to_string(std::count_if(packet.entries, packet.entries + packet.count,
-                                                     [](const auto& entry) { return entry.whole_group; })) +
-                        " streamed_iq4=" +
-                        std::to_string(
-                            std::count_if(packet.entries, packet.entries + packet.count, [](const auto& entry) {
-                                return entry.position_major && entry.cooperative &&
-                                       entry.projection.type == GGML_TYPE_IQ4_XS;
-                            })));
+
         };
         if (tokens == 1)
             launch.template operator()<1>();
@@ -1088,15 +1042,7 @@ bool try_dense_cooperative(const void* packed, std::uint64_t stride, std::int64_
                         function<<<unsigned((rows + Outputs - 1) / Outputs), dim3(32, Warps), 0, stream>>>(
                             static_cast<const std::uint8_t*>(packed), int(stride), int(rows), int(columns), int(tokens),
                             static_cast<const block_q8_1*>(input), output, std::is_same_v<Output, half>);
-                        if (tyloi::cuda::dispatch_trace::enabled())
-                            tyloi::cuda::dispatch_trace::record(
-                                stream,
-                                Format == GGML_TYPE_Q5_K && Count <= 4 ? "gguf_dense_streamed_q5"
-                                                                       : "gguf_dense_affine_group32",
-                                reinterpret_cast<const void*>(function),
-                                "format=" + std::to_string(Format) + " M=" + std::to_string(tokens) +
-                                    " outputs=" + std::to_string(Outputs) + " warps=" + std::to_string(Warps) +
-                                    " affine_group=32 direct_weight_gather=1 warp_first=" + std::to_string(WarpFirst));
+
                     };
                     dispatch_k_warps(warps, run);
                 };
@@ -1136,8 +1082,7 @@ bool try_dense_cooperative(const void* packed, std::uint64_t stride, std::int64_
             const auto run = [&]<int Warps>() {
                 if constexpr (Format == GGML_TYPE_Q8_0 && Count == 1 && Warps == 4)
                     if (columns == 4096) {
-                        const auto* option = tyloi::cuda::env_lookup("TYLOINFER_GGUF_Q8_PREFETCH");
-                        if (!option || option[0] != '0') {
+                        {
                             // Two rows amortize scheduling and activation reads. The
                             // fragment, cross-warp and shuffle sums stay unchanged.
                             if (rows == 2048) {
@@ -1146,22 +1091,14 @@ bool try_dense_cooperative(const void* packed, std::uint64_t stride, std::int64_
                                                               static_cast<const std::uint8_t*>(packed), stride,
                                                               static_cast<const block_q8_1*>(input),
                                                               static_cast<void*>(output), std::is_same_v<Output, half>);
-                                if (tyloi::cuda::dispatch_trace::enabled())
-                                    tyloi::cuda::dispatch_trace::record(
-                                        stream, "gguf_dense_q8_pair_prefetched",
-                                        reinterpret_cast<const void*>(project_dense_q8_rows_prefetched<2>),
-                                        "M=1 columns=4096 rows=2048 outputs=2 immutable_weight_prefetch=1");
+
                                 return;
                             }
                             tyloi::cuda::launch_dependent(
                                 true, project_dense_q8_prefetched, unsigned(rows), dim3(32, 4), 0, stream,
                                 static_cast<const std::uint8_t*>(packed), stride, static_cast<const block_q8_1*>(input),
                                 static_cast<void*>(output), std::is_same_v<Output, half>);
-                            if (tyloi::cuda::dispatch_trace::enabled())
-                                tyloi::cuda::dispatch_trace::record(
-                                    stream, "gguf_dense_q8_prefetched",
-                                    reinterpret_cast<const void*>(project_dense_q8_prefetched),
-                                    "M=1 columns=4096 warps=4 immutable_weight_prefetch=1");
+
                             return;
                         }
                     }
@@ -1172,13 +1109,7 @@ bool try_dense_cooperative(const void* packed, std::uint64_t stride, std::int64_
                     Prefetch, function, unsigned((rows + Outputs - 1) / Outputs), dim3(32, Warps), 0, stream,
                     static_cast<const std::uint8_t*>(packed), int(stride), int(rows), int(columns), int(tokens),
                     static_cast<const block_q8_1*>(input), static_cast<void*>(output), std::is_same_v<Output, half>);
-                if (tyloi::cuda::dispatch_trace::enabled())
-                    tyloi::cuda::dispatch_trace::record(
-                        stream, "gguf_dense_cooperative", reinterpret_cast<const void*>(function),
-                        "format=" + std::to_string(Format) + " M=" + std::to_string(tokens) +
-                            " outputs=" + std::to_string(Outputs) + " warps=" + std::to_string(Warps) +
-                            " whole_q8_group=" + std::to_string(WholeQ8) +
-                            " immutable_weight_prefetch=" + std::to_string(Prefetch));
+
             };
             const int warps = Format == GGML_TYPE_IQ4_XS
                                   ? canonical_iq4_k_warps(columns)
@@ -1247,31 +1178,12 @@ void matvec_q8_typed(ggml_type type, const void* packed, std::uint64_t stride, s
         for (std::int64_t first = 0; first < tokens; first += 8)
             matvec_q8_typed(type, packed, stride, rows, columns, activation + first * (columns / 32),
                             std::min<std::int64_t>(8, tokens - first), output + first * rows, stream);
-        if (tyloi::cuda::dispatch_trace::enabled() && tokens <= 32 && type >= 0 && type < GGML_TYPE_COUNT) {
-            static thread_local std::uint64_t seen[GGML_TYPE_COUNT]{};
-            const auto bit = std::uint64_t(1) << tokens;
-            if (!(seen[type] & bit)) {
-                seen[type] |= bit;
-                std::fprintf(stderr, "native_gguf_dense_history_tiles format=%d rows=%lld tile_rows=8 calls=%lld\n",
-                             int(type), static_cast<long long>(tokens), static_cast<long long>((tokens + 7) / 8));
-            }
-        }
+
         return;
     }
     const dim3 threads(32, 4);
     const auto blocks = static_cast<unsigned>((rows + 3) / 4);
     const bool shared_rows = tokens >= 2 && tokens <= 8;
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-        trace && trace[0] != '0' && type >= 0 && type < GGML_TYPE_COUNT && tokens <= 32) {
-        static thread_local std::uint64_t seen[GGML_TYPE_COUNT]{};
-        const auto bit = std::uint64_t(1) << tokens;
-        if (!(seen[type] & bit)) {
-            seen[type] |= bit;
-            std::fprintf(
-                stderr, "native_gguf_dense_dispatch format=%d rows=%lld shared_weight_blocks=%d output_half=%d\n",
-                int(type), static_cast<long long>(tokens), int(shared_rows), int(std::is_same_v<Output, half>));
-        }
-    }
     switch (type) {
 #define TYLOINFER_GGUF_Q8(name)                                                                                        \
     case GGML_TYPE_##name:                                                                                             \
@@ -1292,11 +1204,7 @@ void matvec_q8_typed(ggml_type type, const void* packed, std::uint64_t stride, s
             function<<<unsigned((rows + outputs - 1) / outputs), dim3(32, k_warps == 3 ? 3 : 4), 0, stream>>>(         \
                 static_cast<const std::uint8_t*>(packed), stride, int(rows), int(columns),                             \
                 static_cast<const block_q8_1*>(input), output, std::is_same_v<Output, half>);                          \
-            if (tyloi::cuda::dispatch_trace::enabled())                                                                \
-                tyloi::cuda::dispatch_trace::record(                                                                   \
-                    stream, "gguf_dense_reused", reinterpret_cast<const void*>(function),                              \
-                    "format=" + std::to_string(GGML_TYPE_##name) + " M=1 k_warps=" + std::to_string(k_warps) +         \
-                        " output_rows=" + std::to_string(outputs));                                                    \
+                                                                \
         } else if (try_dense_cooperative<GGML_TYPE_##name, Output>(packed, stride, rows, columns, input, tokens,       \
                                                                    output, stream)) {                                  \
         } else if (shared_rows) {                                                                                      \
@@ -1345,10 +1253,7 @@ void quantize_moe_hidden(const float* gate, const float* up, std::int64_t rows, 
     const auto launch = [&]<bool Half, bool Masked>() {
         swiglu_q8<Half, Masked><<<unsigned((rows * columns + 255) / 256), 256, 0, stream>>>(
             gate, up, rows * columns, limit, static_cast<block_q8_1*>(output), columns, active_slots);
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream, "gguf_moe_swiglu_q8", reinterpret_cast<const void*>(swiglu_q8<Half, Masked>),
-                "half=" + std::to_string(Half) + " slot_mask=" + std::to_string(Masked));
+
     };
     const auto select = [&]<bool Half>() {
         if (active_slots)
@@ -1385,11 +1290,7 @@ void gate_up_swiglu_q8_f16(const void* gate, const void* up, int64_t gate_stride
         swiglu_paired_half_q8<decltype(interleaved)::value><<<unsigned((tokens * width + 255) / 256), 256, 0, stream>>>(
             static_cast<const half*>(gate), static_cast<const half*>(up), gate_stride, up_stride, tokens, width,
             static_cast<block_q8_1*>(quantized));
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream, "gguf_shared_swiglu_q8",
-                reinterpret_cast<const void*>(swiglu_paired_half_q8<decltype(interleaved)::value>),
-                "rows=" + std::to_string(tokens) + " position_major=" + std::to_string(position_major));
+
     };
     if (position_major)
         launch(std::true_type{});
@@ -1439,12 +1340,7 @@ void routed_matvec_q8(ggml_type type, const std::uint64_t* addresses, std::uint6
                         addresses, stride, int(experts), int(rows), int(columns), ids, int(tokens * routes),
                         int(routes), static_cast<const block_q8_1*>(input), routed_input, output, preserve_missing,
                         groups);
-                if (tyloi::cuda::dispatch_trace::enabled())
-                    tyloi::cuda::dispatch_trace::record(
-                        stream, "gguf_routed_subrow",
-                        reinterpret_cast<const void*>(project_routed_subrow_q8<Format, Lanes>),
-                        "format=" + std::to_string(Format) + " M=" + std::to_string(tokens) +
-                            " lanes=" + std::to_string(Lanes));
+
             };
             if (items < 64 && Dot<Format>::qk <= 64)
                 invoke(std::integral_constant<int, 8>{});
@@ -1456,10 +1352,7 @@ void routed_matvec_q8(ggml_type type, const std::uint64_t* addresses, std::uint6
                 project_q8<Format, true><<<unsigned((tokens * routes * rows + 3) / 4), dim3(32, 4), 0, stream>>>(
                     nullptr, addresses, stride, experts, rows, columns, ids, tokens, routes,
                     static_cast<const block_q8_1*>(input), routed_input, output, preserve_missing, false, groups);
-                if (tyloi::cuda::dispatch_trace::enabled())
-                    tyloi::cuda::dispatch_trace::record(
-                        stream, "gguf_routed_warp", reinterpret_cast<const void*>(project_q8<Format, true>),
-                        "format=" + std::to_string(Format) + " M=" + std::to_string(tokens));
+
             }
         };
         switch (type) {
@@ -1543,12 +1436,7 @@ template <int Format, int Lanes> bool launch_direct_projection_pair(const Routed
                 a.preserve_missing);
         function = reinterpret_cast<const void*>(project_gate_up_direct_q8<Format, Lanes>);
     }
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(a.stream, "gguf_routed_gate_up_direct", function,
-                                            "format=" + std::to_string(Format) + " M=1 lanes=" + std::to_string(Lanes) +
-                                                " expert_cta=" + std::to_string(staged || a.groups) +
-                                                " shared_lookup=" + std::to_string(staged) +
-                                                " slot_groups=" + std::to_string(a.groups != nullptr));
+
     return true;
 }
 template <int Format, int Capacity, int Lanes, bool Paired, bool Quantized>
@@ -1580,16 +1468,7 @@ bool launch_planar_projection(const RoutedProjectionLaunch& a) {
             a.gate_addresses, a.up_addresses, a.gate_stride, a.up_stride, a.experts, a.rows, a.columns,
             a.tokens * a.routes, a.ids, a.groups, a.routes, static_cast<const block_q8_1*>(a.input), a.gate, a.up,
             a.preserve_missing, a.routed_input, static_cast<block_q8_1*>(a.hidden), a.half_output, a.limit);
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(a.stream,
-                                            Quantized ? "gguf_routed_gate_up_hidden_q8"
-                                            : Paired  ? "gguf_routed_gate_up_planar"
-                                                      : "gguf_routed_planar",
-                                            function,
-                                            "paired=" + std::to_string(Paired) + " format=" + std::to_string(Format) +
-                                                " M=" + std::to_string(a.tokens) + " lanes=" + std::to_string(Lanes) +
-                                                " direct_codebook=" + std::to_string(Quantized && Capacity == 1) +
-                                                " shared_bytes=" + std::to_string(bytes));
+
     return true;
 }
 template <int Format, int Lanes, bool Paired, bool Quantized>
@@ -1755,11 +1634,7 @@ void grouped_routed_matvec_q8(ggml_type type, const std::uint64_t* addresses, st
                         project_routed_shared_q8<Format, Capacity><<<dim3(x, y), dim3(32, 8), bytes, stream>>>(
                             addresses, stride, int(experts), int(rows), int(columns), int(tokens * routes), ids, groups,
                             int(routes), static_cast<const block_q8_1*>(input), routed_input, output, preserve_missing);
-                        if (tyloi::cuda::dispatch_trace::enabled())
-                            tyloi::cuda::dispatch_trace::record(
-                                stream, "gguf_routed_shared", function,
-                                "format=" + std::to_string(Format) + " M=" + std::to_string(tokens) +
-                                    " lanes=" + std::to_string(Lanes) + " shared_bytes=" + std::to_string(bytes));
+
                         launched = true;
                     };
                     if (tokens == 2)
@@ -1819,14 +1694,6 @@ void grouped_routed_matvec_q8(ggml_type type, const std::uint64_t* addresses, st
         throw std::invalid_argument("unsupported CUDA GGUF grouped routed projection");
     }
     checked_launch();
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic<std::uint64_t> reported[9]{};
-        const auto mask = std::uint64_t(1) << unsigned(type);
-        if (!(reported[capacity].fetch_or(mask, std::memory_order_relaxed) & mask))
-            std::fprintf(stderr,
-                         "native_gguf_routed_dispatch format=%d rows=%lld group_capacity=%d shared_weight_decode=1\n",
-                         int(type), static_cast<long long>(tokens), capacity);
-    }
 }
 
 void routed_matvec(ggml_type type, const std::uint64_t* addresses, std::uint64_t stride, std::int64_t experts,

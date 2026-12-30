@@ -1,10 +1,8 @@
-#include "engine/backends/cuda/native/env.h"
 #include "../../ops/ffn/experts/shared_gate.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
 #include "shared_gate.cuh"
 #include "../moe/reduce.cuh"
-#include "../kernel_dispatch_trace.h"
 #include "engine/tensor/encoding/quant/nint_tensor.h"
 #include <cstdlib>
 #include <algorithm>
@@ -144,11 +142,7 @@ void reduce_gated_experts_cuda(const ::tyloi::DenseTensor& input, const ::tyloi:
             static_cast<const Expert*>(expert.data_ptr()), pairs.data_ptr<float>(), coefficients.data_ptr<float>(),
             output.data_ptr<float>(), coefficients.size(1), columns, host_values, host_masks);
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream.stream(), "reduce_gated_experts", reinterpret_cast<const void*>(function),
-                "rows=" + std::to_string(input.size(0)) + " routes=" + std::to_string(coefficients.size(1)) +
-                    " host=" + std::to_string(Host));
+
     };
     const auto run = [&]<typename Expert>() {
         if (host_masks)
@@ -199,10 +193,7 @@ std::optional<::tyloi::DenseTensor> try_shared_gate_multiply_cuda(const ::tyloi:
             static_cast<__half*>(output.data_ptr()), input.size(1),
             static_cast<const __half*>(expert_output.data_ptr()), expert_output.size(1));
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream, "shared_gate_multiply_f16", reinterpret_cast<const void*>(function),
-                "rows=" + std::to_string(input.size(0)) + " K=" + std::to_string(input.size(1)));
+
         return output;
     }
     auto output = ::tyloi::cuda::empty(expert_output.sizes(), expert_output.options().dtype(::tyloi::kFloat32));
@@ -239,13 +230,7 @@ std::optional<::tyloi::DenseTensor> try_shared_gate_multiply_cuda(const ::tyloi:
             function<<<dim3(unsigned(input.size(0)), tiles), Threads, shared, stream>>>(
                 source, weight.data_ptr<float>(), expert, output.data_ptr<float>(), input.size(1),
                 expert_output.size(1));
-            if (tyloi::cuda::dispatch_trace::enabled())
-                tyloi::cuda::dispatch_trace::record(
-                    stream, "shared_gate_multiply_f32", reinterpret_cast<const void*>(function),
-                    "rows=" + std::to_string(input.size(0)) + " K=" + std::to_string(input.size(1)) +
-                        " output_width=" + std::to_string(expert_output.size(1)) +
-                        " threads=" + std::to_string(Threads) + " input_cache=" + std::to_string(Staged) +
-                        " output_tiles=" + std::to_string(tiles) + " original_dot_threads=128 output_float=1");
+
             return true;
         };
         // Roughly eight input/output coordinates per lane bound the serial
@@ -302,10 +287,6 @@ std::optional<::tyloi::DenseTensor> try_shared_gate_sigmoid_cuda(const ::tyloi::
         static_cast<const __half*>(input.data_ptr()), static_cast<const __nv_bfloat16*>(weight.data_ptr()), nullptr,
         static_cast<__half*>(output.data_ptr()), input.size(1));
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
-    if (tyloi::cuda::dispatch_trace::enabled())
-        tyloi::cuda::dispatch_trace::record(
-            stream, "shared_gate_sigmoid",
-            reinterpret_cast<const void*>(tyloi::cuda::shared_gate_detail::project_sigmoid<128, true, false, true>),
-            "rows=" + std::to_string(input.size(0)) + " K=" + std::to_string(input.size(1)) + " output_half=1");
+
     return output;
 }

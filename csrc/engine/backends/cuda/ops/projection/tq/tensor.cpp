@@ -1,4 +1,3 @@
-#include "env.h"
 #include "tensor.h"
 #include "layout.h"
 #include "engine/backends/cuda/executor/residency/tq/device.h"
@@ -15,8 +14,6 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
-#include <cstdlib>
-#include <cstdio>
 #include <cmath>
 #include <climits>
 #include <stdexcept>
@@ -81,8 +78,7 @@ ProjectionScratch projection_scratch(std::int64_t outputs, std::int64_t columns,
     const auto minimum = std::max(minimum_gemm_workspace, prefill_budget_add(row_bytes, half ? 15 : 36));
     // A larger FP32 decoded wave serves independent original-size GEMMs.
     // Operand precision and each mathematical subtile remain unchanged.
-    const bool parallel_float = type == tyloi::kFloat32 && groups == 1 && tokens >= 128 &&
-                                tyloi::cuda::env_flag("TYLOINFER_TQ_PARALLEL_PREFILL", true);
+    const bool parallel_float = type == tyloi::kFloat32 && groups == 1 && tokens >= 128;
     const auto preferred =
         (half && tokens >= 256) || parallel_float
             ? std::max(
@@ -95,10 +91,9 @@ ProjectionScratch projection_scratch(std::int64_t outputs, std::int64_t columns,
 }
 
 bool scaled_prefill_enabled(std::int64_t tokens) {
-    const auto* setting = tyloi::cuda::prefill_tensorcore_setting();
     if (tokens <= 32 || tokens > INT_MAX)
         return false;
-    return (!setting || setting[0] == 'a') ? tokens >= 512 : setting[0] == '1';
+    return tokens >= 512;
 }
 
 struct ScaledPrefillScratch {
@@ -169,10 +164,6 @@ void project_tokens(const TrellisProjectionView& view, tyloi::cuda::BlasResource
         TYLOINFER_CUDA_CHECK(cudaMemGetInfo(&available, &total));
         bytes = std::max(bytes, std::min(required.preferred, available / 16));
     }
-    if (bytes > (std::uint64_t(8) << 20) && tyloi::cuda::env_lookup("TYLOINFER_TQ_PROFILE_CACHE"))
-        std::fprintf(stderr, "tq_projection_workspace tokens=%d K=%lld N=%lld groups=%d bytes=%llu\n", tokens,
-                     static_cast<long long>(weight.size(1)), static_cast<long long>(weight.size(0)), groups,
-                     static_cast<unsigned long long>(bytes));
     try {
         return ::tyloi::cuda::empty({workspace_length(bytes)}, weight.options().dtype(::tyloi::kUInt8));
     } catch (const tyloi::ResourceExhausted&) {
@@ -357,8 +348,7 @@ std::vector<tyloi::DenseTensor> tyloi::cuda::tq::residual_down(const encoding::T
     const auto element = source.element_size();
     const auto workspace_tokens = static_cast<int>(std::min<std::int64_t>(tokens, 65535));
     auto* gemm = tokens >= tq_detail::gemm_min_tokens(source.scalar_type()) ? blas : nullptr;
-    const bool parallel_requested =
-        source.scalar_type() == kFloat32 && tokens >= 128 && cuda::env_flag("TYLOINFER_TQ_PARALLEL_PREFILL", true);
+    const bool parallel_requested = source.scalar_type() == kFloat32 && tokens >= 128;
     const auto original_bytes =
         std::max(minimum_gemm_workspace, prefill_budget_add(prefill_budget_mul(std::size_t(neuron_len), 8), 36));
     const auto decoded_row_bytes = prefill_budget_mul(std::size_t(neuron_len), sizeof(float));
@@ -492,8 +482,7 @@ std::vector<tyloi::DenseTensor> tyloi::cuda::tq::residual_down(const encoding::T
     auto result = ::tyloi::cuda::empty(shape, input.options());
     const auto workspace = projection_workspace(weight, static_cast<int>(std::min<std::int64_t>(tokens, 65535)),
                                                 source.scalar_type(), static_cast<int>(groups));
-    const bool exact_parallel_setting = source.scalar_type() == kFloat32 && groups == 1 && tokens >= 128 &&
-                                        cuda::env_flag("TYLOINFER_TQ_PARALLEL_PREFILL", true);
+    const bool exact_parallel_setting = source.scalar_type() == kFloat32 && groups == 1 && tokens >= 128;
     const auto original_bytes =
         std::max(minimum_gemm_workspace, prefill_budget_add(prefill_budget_mul(std::size_t(neuron_len), 8), 36));
     const auto available_bytes = workspace.defined() ? workspace.nbytes() : std::size_t{0};

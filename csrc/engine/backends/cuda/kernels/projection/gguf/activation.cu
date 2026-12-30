@@ -4,7 +4,6 @@
 #include "engine/backends/cuda/kernels/ggml/common.cuh"
 #include "quantize.cuh"
 #include "head_gate.h"
-#include "../../kernel_dispatch_trace.h"
 #include "../../elementwise/acc_raw.h"
 #include "../../elementwise/activation_raw.h"
 #include <climits>
@@ -340,9 +339,7 @@ void quantize_gated_input_interleaved(const void* up, const void* gate, bool hal
         kernel<<<unsigned((tokens * columns + 255) / 256), 256, 0, stream>>>(
             static_cast<const Input*>(up), static_cast<const Input*>(gate), tokens * columns, silu,
             static_cast<block_q8_1*>(output), int(columns), int(tokens));
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "gguf_interleaved_gated_q8", reinterpret_cast<const void*>(kernel),
-                                   "M=" + std::to_string(tokens) + " materialized_activation=0");
+
     };
     if (half_input)
         launch.template operator()<half>();
@@ -376,10 +373,7 @@ static void quantize_gated_head_input_impl(const void* input, const void* gate, 
             kernel<<<unsigned((count + 255) / 256), 256, 0, stream>>>(
                 static_cast<const Input*>(input), static_cast<const Input*>(gate), count, tokens, int(heads),
                 int(width), batch_stride, token_stride, head_stride, silu, static_cast<block_q8_1*>(output));
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(stream, "gguf_head_gated_q8", reinterpret_cast<const void*>(kernel),
-                                       "strided heads, aligned_m1=" + std::to_string(Aligned) +
-                                           " position_major=" + std::to_string(PositionMajor));
+
         };
         if constexpr (PositionMajor)
             emit.template operator()<false>();
@@ -456,11 +450,6 @@ static void quantize_rms_input_impl(const void* input, bool half_input, const fl
         kernel<<<dim3(replicas, unsigned(rows)), Threads, 0, stream>>>(
             static_cast<const Input*>(input), weight, int(width), eps, offset, normalized,
             static_cast<block_q8_1*>(output), int(rows), static_cast<block_q8_1*>(native));
-        if constexpr (PositionMajor)
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(stream, "gguf_interleaved_rms_q8", reinterpret_cast<const void*>(kernel),
-                                       "M=" + std::to_string(rows) +
-                                           " native_packet=" + std::to_string(native != nullptr));
     };
     // The larger block shortens the row's serial chain; narrow rows keep a
     // small block. No weight layout or device-model specialization is needed.
@@ -529,11 +518,6 @@ static void quantize_acc_rms_input_impl(const void* residual, const void* projec
             static_cast<const half2*>(residual), static_cast<const Added*>(projection), weight, int(width), eps, offset,
             static_cast<half*>(sum), static_cast<half*>(normalized), static_cast<block_q8_1*>(output), int(rows),
             static_cast<block_q8_1*>(native));
-        if constexpr (PositionMajor)
-            if (dispatch_trace::enabled())
-                dispatch_trace::record(stream, "gguf_interleaved_acc_rms_q8", reinterpret_cast<const void*>(kernel),
-                                       "M=" + std::to_string(rows) +
-                                           " native_packet=" + std::to_string(native != nullptr));
     };
     const bool pairs = acc_raw::f16_rms_pairs(width, residual, projection, projection_float, weight, sum, normalized);
     const auto typed = [&]<class Added>() {
@@ -585,10 +569,6 @@ static void quantize_rms_gated_input_impl(const float* input, const float* gate,
     kernel<<<unsigned(batch * heads * tokens), 256, 0, stream>>>(input, gate, weight, int(heads), int(tokens),
                                                                  int(width), gate_batch_stride, gate_token_stride, eps,
                                                                  silu, static_cast<block_q8_1*>(output), int(batch));
-    if constexpr (PositionMajor)
-        if (dispatch_trace::enabled())
-            dispatch_trace::record(stream, "gguf_interleaved_rms_gated_q8", reinterpret_cast<const void*>(kernel),
-                                   "M=" + std::to_string(batch * tokens) + " materialized_normalized_activation=0");
     const auto e = cudaGetLastError();
     if (e != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(e));

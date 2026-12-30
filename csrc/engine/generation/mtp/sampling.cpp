@@ -85,9 +85,8 @@ std::vector<float> probabilities(const Tensor& logits, const MfqSamplingParams& 
     return distribution(ops::read_floats(logits), parameters.temperature, parameters.top_k, parameters.top_p);
 }
 
-std::vector<CompactDistribution> compact_rows(const Tensor& logits, const MfqSamplingParams& parameters,
-                                              bool force_compact) {
-    return distributions(ops::read_topk(logits, parameters.top_k, force_compact), parameters);
+std::vector<CompactDistribution> compact_rows(const Tensor& logits, const MfqSamplingParams& parameters) {
+    return distributions(ops::read_topk(logits, parameters.top_k), parameters);
 }
 
 std::vector<CompactDistribution> compact_rows(const Tensor& logits, std::span<const MfqSamplingParams> parameters) {
@@ -96,7 +95,7 @@ std::vector<CompactDistribution> compact_rows(const Tensor& logits, std::span<co
     const auto count = std::ranges::max(parameters, {}, &MfqSamplingParams::top_k).top_k;
     if (std::ranges::any_of(parameters, [](const auto& value) { return value.top_k < 1; }))
         throw std::invalid_argument("compact sampling rows require a positive top-k");
-    const auto [values, tokens] = ops::read_topk(logits, count, true);
+    const auto [values, tokens] = ops::read_topk(logits, count);
     std::vector<CompactDistribution> result;
     result.reserve(parameters.size());
     for (std::size_t i = 0; i < parameters.size(); ++i) {

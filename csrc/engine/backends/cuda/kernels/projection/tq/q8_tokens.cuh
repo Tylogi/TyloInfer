@@ -2,10 +2,8 @@
 #pragma once
 #include "compact.cuh"
 #include "../../ffn/residual/bf16_activation.cuh"
-#include "../../kernel_dispatch_trace.h"
 #include "../../parameter.h"
 #include <climits>
-#include "env.h"
 
 // The fixed book before its final FP16 rounding is affine in the byte sum
 // of state*0x83dcd12d. Center at 510: integers fit signed 10 bits. This avoids
@@ -491,8 +489,7 @@ extern "C" int mfq_tq_q8_tokens(TrellisProjectionView m, const void* x, void* y,
     bool contraction = false;
     if (const int status = tq_q8_contraction(m, contraction))
         return status;
-    if (contraction && dtype == 2 && tokens == 1 && m.columns &&
-        tyloi::cuda::env_flag("TYLOINFER_TQ_Q8_COLUMN_CONTRACTION", true)) {
+    if (contraction && dtype == 2 && tokens == 1 && m.columns) {
         q8_column_ordered_projection<2, 1>
             <<<unsigned(m.rows), 256, 0, stream>>>(m, quant, static_cast<float*>(y), qc, groups);
         return int(cudaGetLastError());
@@ -612,11 +609,7 @@ static int tq_residual(TrellisProjectionView matrix, const float* input, const f
             constexpr auto kernel = q8_residual_mix<Rows>;
             kernel<<<unsigned(blocks), 128, 0, stream>>>(matrix, quant, normalized, output, columns, streams);
             const int status = int(cudaGetLastError());
-            if (!status && tyloi::cuda::dispatch_trace::enabled())
-                tyloi::cuda::dispatch_trace::record(stream, "tq_residual_mix", reinterpret_cast<const void*>(kernel),
-                                                    "M=" + std::to_string(rows) +
-                                                        " K=" + std::to_string(matrix.input_columns) +
-                                                        " N=" + std::to_string(matrix.rows));
+
             return status;
         }
         const auto project = [&](auto strategy) {
@@ -636,12 +629,7 @@ static int tq_residual(TrellisProjectionView matrix, const float* input, const f
                                                                         columns, streams, int(weight_blocks), gate);
             }
             const int status = int(cudaGetLastError());
-            if (!status && tyloi::cuda::dispatch_trace::enabled())
-                tyloi::cuda::dispatch_trace::record(
-                    stream, injection ? "tq_residual_down_injection" : "tq_residual_activation",
-                    reinterpret_cast<const void*>(kernel),
-                    "M=" + std::to_string(rows) + " K=" + std::to_string(matrix.input_columns) +
-                        " N=" + std::to_string(matrix.rows) + " contraction=" + std::to_string(Contraction));
+
             return status;
         };
         return contraction ? project(std::true_type{}) : project(std::false_type{});
@@ -723,11 +711,10 @@ extern "C" int mfq_tq_q8_parallel_tokens(const TrellisProjectionJob* host_jobs, 
         const int end = host_jobs[first + batch - 1].block_end;
         if (end <= begin || end > blocks)
             return -1;
-        const bool specialize_columns = tyloi::cuda::env_flag("TYLOINFER_TQ_Q8_COLUMN_INLINE", true);
         bool all_columns = true;
         for (int i = 0; i < batch; ++i)
             all_columns &= plan.jobs[i].weight.columns != 0;
-        if (specialize_columns && dtype == 2 && tokens == 1 && all_columns) {
+        if (dtype == 2 && tokens == 1 && all_columns) {
             q8_inline_projection<2, 1, true>
                 <<<end - begin, 128, 0, stream>>>(plan, jobs, batch, first, begin, column_scaled ? count : 0, quant,
                                                   static_cast<float*>(y), qc, joined_count, joined_rows);

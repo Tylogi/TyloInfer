@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
 #include <iterator>
 #include <stdexcept>
 #include <thread>
@@ -314,32 +313,7 @@ void check_cooperative_execution() {
     require(primary.status().healthy);
 }
 
-struct Environment {
-    const char* name;
-    std::optional<std::string> previous;
-    Environment(const char* name, const char* value) : name(name) {
-        if (const char* old = std::getenv(name))
-            previous = old;
-        set(value);
-    }
-    void set(const char* value) {
-#ifdef _WIN32
-        _putenv_s(name, value ? value : "");
-#else
-        if (value)
-            setenv(name, value, 1);
-        else
-            unsetenv(name);
-#endif
-    }
-    ~Environment() { set(previous ? previous->c_str() : nullptr); }
-};
-
 static void check_runtime_config() {
-    Environment sessions("TYLOINFER_RUNTIME_MAX_KV_SESSIONS", "3");
-    Environment block("TYLOINFER_RUNTIME_PREFIX_CACHE_BLOCK_TOKENS", "512");
-    Environment directory("TYLOINFER_RUNTIME_PREFIX_CACHE_DIR", "cache-example");
-    Environment budget("TYLOINFER_CONTINUOUS_BATCH_PREFILL_TOKEN_BUDGET", "7");
     auto config = resolve_config(16);
     require(config.continuous_batch.max_sequences == default_concurrent_requests);
     EngineOptions options;
@@ -355,45 +329,24 @@ static void check_runtime_config() {
     options.device = tyloi::Device(tyloi::kCPU);
     require(resolve_config(options).continuous_batch.max_sequences == 0);
     require(config.generation.prefill_chunk_size == 16);
-    require(config.session_cache.snapshots.max_sessions == 3);
+    options.prefix_cache.directory = "cache-example";
+    options.prefix_cache.block_tokens = 512;
+    config = resolve_config(options);
     require(config.prefix_cache.block_tokens == 512 && config.prefix_cache.directory == "cache-example");
-    directory.set(nullptr);
-#ifdef _WIN32
-    Environment home("USERPROFILE", "test-home");
-#else
-    Environment home("HOME", "test-home");
-#endif
-    require(resolve_config(16).prefix_cache.directory == std::filesystem::path("test-home") / ".tyloinfer" / "cache");
+    options.prefix_cache.block_tokens = 0;
+    rejects([&] { resolve_config(options); });
+    options.prefix_cache.block_tokens = 65537;
+    rejects([&] { resolve_config(options); });
     auto batch = resolve_batch_config(2, 16);
-    require(batch.max_sequences == 2 && batch.prefill_token_budget == 7);
+    require(batch.max_sequences == 2 && batch.prefill_token_budget == 16);
     require(resolve_batch_config(0, 16).max_sequences == 0);
     require(resolve_batch_config(32, 16).max_sequences == 32);
     rejects([] { resolve_batch_config(33, 16); });
     require(resolve_config(0).prefill_chunk_auto);
     rejects([] { resolve_config(-1); });
     rejects([] { resolve_batch_config(-1, 16); });
-    for (const char* bad : {"-1", "12x", "18446744073709551616"}) {
-        sessions.set(bad);
-        rejects([] { resolve_config(16); });
-    }
-    sessions.set("3");
-    for (const char* bad : {"0", "65537"}) {
-        block.set(bad);
-        rejects([] { resolve_config(16); });
-    }
-    budget.set("0");
-    rejects([] { resolve_batch_config(2, 16); });
-    budget.set(nullptr);
-    require(resolve_batch_config(2, 16).prefill_token_budget == 16);
-    Environment packed("TYLOINFER_BATCH_PACKED_PREFILL_TOKEN_BUDGET", nullptr);
     require(resolve_batch_config(3, 2048).packed_tokens == 2048);
-    packed.set("256");
-    require(resolve_batch_config(3, 2048).packed_tokens == 256);
     require(resolve_batch_config(3, 128).packed_tokens == 128);
-    packed.set("0");
-    rejects([] { resolve_batch_config(3, 2048); });
-    Environment enabled("TYLOINFER_RUNTIME_TRACE_SESSION_CACHE", "false");
-    rejects([] { environment_enabled("TYLOINFER_RUNTIME_TRACE_SESSION_CACHE"); });
 }
 
 void check_draft_eligibility() {

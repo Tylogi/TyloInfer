@@ -2,11 +2,9 @@
 #include "engine/tensor/indexing.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "projection.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/routed_prefill.h"
 #include "engine/backends/cuda/kernels/projection/dense.h"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/collectives.h"
 #include "engine/backends/cuda/executor/tq/resources.h"
@@ -109,15 +107,6 @@ bool project_mixed_groups(const tyloi::DenseTensor& input, std::span<const tyloi
                 dense = try_dense_bf16_projection_group_cuda(input, weights, outputs);
                 return {};
             });
-            if (dense && dispatch_trace::enabled()) {
-                static thread_local bool reported = false;
-                cudaStreamCaptureStatus status{};
-                if (!reported && cudaStreamIsCapturing(parent.stream(), &status) == cudaSuccess &&
-                    status == cudaStreamCaptureStatusActive) {
-                    std::fprintf(stderr, "native_mixed_projection_branch captured=1 rows=1\n");
-                    reported = true;
-                }
-            }
         }
     }
     project_encoded();

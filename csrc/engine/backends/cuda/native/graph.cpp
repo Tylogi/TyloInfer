@@ -1,14 +1,10 @@
-#include "env.h"
 #include "graph.h"
 #include "context.h"
 #include "device.h"
 #include <cuda.h>
 
 #include <algorithm>
-#include <cstdlib>
 #include <exception>
-#include <iostream>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -232,97 +228,12 @@ void Graph::capture_end() {
     }
     release_participant_marks();
     TYLOINFER_NATIVE_CUDA_CHECK(capture_status);
-    if (const char* dot_path = tyloi::cuda::env_lookup("TYLOINFER_NATIVE_CUDA_GRAPH_DOT");
-        dot_path != nullptr && dot_path[0] != '\0') {
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphDebugDotPrint(graph_, dot_path, cudaGraphDebugDotFlagsVerbose));
-    }
-    if (const char* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH");
-        trace != nullptr && std::atoi(trace) != 0) {
-        std::size_t count = 0;
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphGetNodes(graph_, nullptr, &count));
-        std::vector<cudaGraphNode_t> nodes(count);
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphGetNodes(graph_, nodes.data(), &count));
-        std::unordered_set<void*> allocations;
-        std::unordered_set<void*> frees;
-        std::unordered_set<void*> reported_kernels;
-        const char* resources = tyloi::cuda::env_lookup("TYLOINFER_TRACE_NATIVE_CUDA_KERNEL_RESOURCES");
-        std::size_t kernels = 0;
-        std::size_t copies = 0;
-        std::size_t memops = 0;
-        for (auto node : nodes) {
-            // The Runtime API cannot classify a driver BatchMemOp node in
-            // older toolkits, even though capture/instantiate/replay support
-            // it. Query through the API that defines that node type.
-            CUgraphNodeType type = CU_GRAPH_NODE_TYPE_EMPTY;
-            const auto queried = cuGraphNodeGetType(reinterpret_cast<CUgraphNode>(node), &type);
-            if (queried != CUDA_SUCCESS) {
-                const char* error = nullptr;
-                cuGetErrorString(queried, &error);
-                throw Error(std::string("CUDA graph node type: ") + (error ? error : "driver error"));
-            }
-            if (type == CU_GRAPH_NODE_TYPE_KERNEL) {
-                ++kernels;
-                if (resources && std::atoi(resources) != 0) {
-                    cudaKernelNodeParams params{};
-                    TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphKernelNodeGetParams(node, &params));
-                    if (reported_kernels.insert(params.func).second) {
-                        cudaFuncAttributes attributes{};
-                        TYLOINFER_NATIVE_CUDA_CHECK(cudaFuncGetAttributes(&attributes, params.func));
-                        std::cerr << "native_cuda_kernel function=" << params.func << " grid=" << params.gridDim.x
-                                  << ',' << params.gridDim.y << ',' << params.gridDim.z
-                                  << " block=" << params.blockDim.x << ',' << params.blockDim.y << ','
-                                  << params.blockDim.z << " registers=" << attributes.numRegs
-                                  << " local_bytes=" << attributes.localSizeBytes
-                                  << " static_shared_bytes=" << attributes.sharedSizeBytes
-                                  << " dynamic_shared_bytes=" << params.sharedMemBytes << '\n';
-                    }
-                }
-            } else if (type == CU_GRAPH_NODE_TYPE_MEMCPY) {
-                ++copies;
-            } else if (type == CU_GRAPH_NODE_TYPE_BATCH_MEM_OP) {
-                ++memops;
-            } else if (type == CU_GRAPH_NODE_TYPE_MEM_ALLOC) {
-                cudaMemAllocNodeParams params{};
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphMemAllocNodeGetParams(node, &params));
-                allocations.insert(reinterpret_cast<void*>(params.dptr));
-            } else if (type == CU_GRAPH_NODE_TYPE_MEM_FREE) {
-                void* pointer = nullptr;
-                TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphMemFreeNodeGetParams(node, &pointer));
-                frees.insert(pointer);
-            }
-        }
-        std::size_t allocation_only = 0;
-        std::size_t free_only = 0;
-        for (auto pointer : allocations) {
-            allocation_only += frees.contains(pointer) ? 0 : 1;
-        }
-        for (auto pointer : frees) {
-            free_only += allocations.contains(pointer) ? 0 : 1;
-        }
-        std::cerr << "native_cuda_graph nodes=" << count << " kernels=" << kernels << " copies=" << copies
-                  << " memops=" << memops << " allocations=" << allocations.size() << " frees=" << frees.size()
-                  << " allocation_only=" << allocation_only << " free_only=" << free_only << '\n';
-    }
-    const bool trace_submission = tyloi::cuda::env_flag("TYLOINFER_TRACE_MOE_SERVE", false);
-    if (trace_submission)
-        std::cerr << "native_cuda_graph instantiate=begin\n";
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphInstantiate(&executable_, graph_, 0));
-    if (trace_submission)
-        std::cerr << "native_cuda_graph instantiate=end\n";
     // A first replay may block in the driver while it uploads a large graph.
     // Prepare it before replay can wait for CPU-produced mapped flags.
-    if (const char* upload = tyloi::cuda::env_lookup("TYLOINFER_NATIVE_CUDA_GRAPH_UPLOAD");
-        upload == nullptr || std::atoi(upload) != 0) {
-        if (trace_submission)
-            std::cerr << "native_cuda_graph upload=begin\n";
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphUpload(executable_, stream_.stream()));
-        if (trace_submission)
-            std::cerr << "native_cuda_graph upload_sync=begin\n";
-        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream_.stream()));
-        if (trace_submission)
-            std::cerr << "native_cuda_graph upload_sync=end\n";
-        default_context(stream_.device_index())->check_memory_limit();
-    }
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaGraphUpload(executable_, stream_.stream()));
+    TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream_.stream()));
+    default_context(stream_.device_index())->check_memory_limit();
 }
 
 void Graph::replay() {

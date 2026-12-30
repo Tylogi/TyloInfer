@@ -1,4 +1,3 @@
-#include "env.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 
@@ -7,11 +6,8 @@
 
 #include <stdexcept>
 #include <cmath>
-#include <cstdlib>
 #include <limits>
 #include <type_traits>
-#include <atomic>
-#include <cstdio>
 #include "qwen4_raw.h"
 
 namespace mfq_qwen4_exp {
@@ -203,18 +199,6 @@ bool try_gated_residual_post_out(const DenseTensor& branch, const DenseTensor& r
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     for (const auto& t : {branch, residual, injection, output})
         mfq_cuda_record_stream(t, stream);
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-        trace && trace[0] == '1' && branch.numel() / hidden > 32) {
-        static std::atomic<unsigned> reported{0};
-        const bool inplace = output.data_ptr() == residual.data_ptr();
-        const unsigned bit = inplace ? 1 : 2;
-        if (!(reported.fetch_or(bit, std::memory_order_relaxed) & bit))
-            std::fprintf(
-                stderr,
-                "native_gr_prefill_post actual_match=1 M=%lld hidden=%d streams=%lld type_flags=%d inplace=%d\n",
-                static_cast<long long>(branch.numel() / hidden), hidden, static_cast<long long>(streams), mode,
-                int(inplace));
-    }
     return true;
 }
 
@@ -289,15 +273,6 @@ std::vector<DenseTensor> gated_residual_post_norm(const DenseTensor& branch, con
 DenseTensor block_scores(const DenseTensor& query, const DenseTensor& pooled) {
     mfq_selected_attention::values({&query, &pooled});
     MfqCudaGuard guard(query.device());
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_QSA_PREFILL_SCORE_GEMM");
-    if (query.size(1) >= 32 && option && option[0] == '1') {
-        // Each index head owns a token matrix. This replaces thousands of
-        // four-row GEMMs with a few large GEMMs and retains head reduction.
-        auto q = query.to(::tyloi::kFloat32).permute({0, 2, 1, 3}).contiguous();
-        auto keys = pooled.to(::tyloi::kFloat32).transpose(-1, -2).unsqueeze(1);
-        auto products = ::tyloi::cuda::matmul(q, keys).permute({0, 2, 1, 3}).clamp_min(0.0);
-        return products.sum(-2) / std::sqrt(double(query.size(-1)));
-    }
     return mfq_selected_attention::dots(query, pooled).sum(-2) / std::sqrt(double(query.size(-1)));
 }
 
@@ -311,8 +286,7 @@ DenseTensor live_block_scores(const DenseTensor& query, const DenseTensor& poole
         throw std::runtime_error("invalid live QSA score geometry");
     const bool supported = (query.scalar_type() == ::tyloi::kFloat16 || query.scalar_type() == ::tyloi::kFloat32) &&
                            (pooled.scalar_type() == ::tyloi::kFloat16 || pooled.scalar_type() == ::tyloi::kFloat32);
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_QSA_LIVE_SCORES");
-    if (!supported || (option && option[0] == '0')) {
+    if (!supported) {
         auto scores = block_scores(query, pooled);
         auto ends = (::tyloi::cuda::arange(pooled.size(1), positions.options()) * pool + pool - 1).reshape({1, 1, -1});
         return ::tyloi::cuda::where(ends <= positions.reshape({1, -1, 1}), scores,
@@ -335,8 +309,7 @@ static constexpr auto live_topk_tile_columns = 4096;
 static int64_t live_topk_tiles(int64_t columns) { return 1 + (columns - 1) / live_topk_tile_columns; }
 
 static bool use_live_topk(int64_t count) {
-    const auto* option = tyloi::cuda::env_lookup("TYLOINFER_QSA_LIVE_TOPK");
-    return count <= 1024 && (!option || option[0] != '0');
+    return count <= 1024;
 }
 
 std::size_t LiveTopkWorkspace::bytes() const {
@@ -389,8 +362,6 @@ static DenseTensor live_topk_impl(const DenseTensor& scores, const DenseTensor& 
         throw std::runtime_error("invalid live QSA top-k geometry");
     MfqCudaGuard guard(scores.device());
     const int rows = int(scores.size(1)), pools = int(scores.size(2));
-    const auto* compact_option = tyloi::cuda::env_lookup("TYLOINFER_QSA_TOPK_LIVE_TILE");
-    const bool compact = !compact_option || compact_option[0] != '0';
     int columns = pools, stage = 0;
     auto keys = scores;
     DenseTensor ids;
@@ -411,7 +382,7 @@ static DenseTensor live_topk_impl(const DenseTensor& scores, const DenseTensor& 
         raw::live_topk(keys.data_ptr<float>(), ids.defined() ? ids.data_ptr<int64_t>() : nullptr,
                        write_candidates ? next.data_ptr<float>() : nullptr,
                        write_candidates ? next_ids.data_ptr<int64_t>() : nullptr, positions.data_ptr<int64_t>(), rows,
-                       columns, pools, int(pool), int(count), stage, compact,
+                       columns, pools, int(pool), int(count), stage,
                        selected.defined() ? selected.data_ptr<int32_t>() : nullptr, int(budget), emit_blocks,
                        mfq_current_cuda_stream());
         ++stage;

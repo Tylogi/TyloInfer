@@ -4,8 +4,6 @@
 #include "gguf_cpu_q2.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <stdexcept>
-#include <cstdlib>
-#include <cstring>
 #include <cstdio>
 #include <atomic>
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
@@ -105,7 +103,9 @@ int simd::vnni_encoding() noexcept {
         };
         int r[4];
         cpuid(7, 0, r);
+#if defined(STRATA_AVXVNNI) && STRATA_AVXVNNI
         const int maximum = r[0];
+#endif
 #if defined(TYLOINFER_GGUF_VNNI_EVEX)
         const bool evex = (std::uint32_t(r[1]) & ((1u << 16) | (1u << 31))) == ((1u << 16) | (1u << 31)) &&
                           (r[2] & (1 << 11)); // AVX512F, VL and VNNI: Intel CPUID leaf 7.0.
@@ -312,17 +312,13 @@ void quantize_hidden(const float* x, void* y, int n, int type) {
     }
 }
 ProjectionDispatch projection_dispatch() {
-    const auto* isa = std::getenv("TYLOINFER_GGUF_CPU_ISA");
-    const bool wide = isa && std::strcmp(isa, "avx512") == 0 && avx512_available();
-    const bool allow_wide = !isa || std::strcmp(isa, "avx2") != 0;
-    const auto* trace = std::getenv("TYLOINFER_TRACE_KERNEL_DISPATCH");
-    const auto* vnni = std::getenv("TYLOINFER_GGUF_CPU_VNNI");
-    const bool use_vnni = allow_wide && (!vnni || vnni[0] != '0') && simd::vnni_encoding() != 0;
+    const bool wide = avx512_available();
+    const bool use_vnni = simd::vnni_encoding() != 0;
     bool use_iq3_register = false;
 #if defined(TYLOINFER_GGUF_CPU_IQ3_REGISTER)
-    use_iq3_register = allow_wide && iq3_register_available();
+    use_iq3_register = iq3_register_available();
 #endif
-    return {wide, trace && trace[0] == '1', use_vnni, use_iq3_register};
+    return {wide, false, use_vnni, use_iq3_register};
 }
 void project(const Projection& p, const void* const* input, int tokens, float* const* output, int begin, int end) {
     project(p, input, tokens, output, begin, end, projection_dispatch());

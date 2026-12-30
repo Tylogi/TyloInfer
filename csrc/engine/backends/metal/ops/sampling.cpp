@@ -1159,9 +1159,7 @@ void apply_penalties(Tensor& logits, const Tensor& counts, double presence, doub
     metal::ops::copy_into(logits, result);
 }
 
-std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(const Tensor& logits, std::int64_t count,
-                                                                   bool force_compact) {
-    (void)force_compact;
+std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(const Tensor& logits, std::int64_t count) {
     const auto& values = checked_logits(logits);
     if (count < 1 || count > kHierarchicalTopK || count > logits.size(1))
         throw std::invalid_argument("top-k count must be in [1,min(vocab,128)]");

@@ -257,12 +257,8 @@ Tensor matmul(const Tensor& left_source, const Tensor& right_source) {
     }
 
 
-    static const bool native_bf16=[] {
-        const auto* value=std::getenv("TYLOINFER_HIP_BF16_GEMV");return !value || value[0]!='0';
-    }();
-    static const bool native_bf16_small=[] {
-        const auto* value=std::getenv("TYLOINFER_HIP_BF16_SMALL");return !value || value[0]!='0';
-    }();
+    constexpr bool native_bf16 = true;
+    constexpr bool native_bf16_small = true;
     const bool small_bf16_shape=(contraction==5120 && (columns==512 || columns==32)) ||
         (contraction==512 && columns==128);
     if(native_bf16 && native_bf16_small && batches==1 && rows==1 && small_bf16_shape &&
@@ -280,12 +276,6 @@ Tensor matmul(const Tensor& left_source, const Tensor& right_source) {
                 output.data_ptr(),int(columns),int(contraction),false);
         }
         TYLOINFER_NATIVE_CUDA_CHECK(hipGetLastError());
-        static const bool log=std::getenv("TYLOINFER_HIP_BF16_GEMV_LOG")!=nullptr;
-        static std::atomic<unsigned> logged{0};
-        const unsigned bit=columns==512?1u:columns==32?2u:4u;
-        if(log && !(logged.fetch_or(bit,std::memory_order_relaxed)&bit))
-            std::fprintf(stderr,"native_bf16_small shape=%lldx%lld lanes=%d vector=16\n",
-                static_cast<long long>(columns),static_cast<long long>(contraction),contraction==512?32:64);
         if(left_vector)output=output.squeeze(-2);
         if(right_vector)output=output.squeeze(-1);
         return output;
@@ -295,23 +285,10 @@ Tensor matmul(const Tensor& left_source, const Tensor& right_source) {
             right.stride(-2)==1 && right.stride(-1)==contraction) {
         DeviceGuard device_guard(left.get_device());
         const auto stream=current_stream(left.get_device()).stream();
-        static const bool streaming=[] {
-            const auto* value=std::getenv("TYLOINFER_HIP_BF16_STREAMING");return !value || value[0]!='0';
-        }();
-        if(streaming) {
         bf16_decode_gemv_kernel<64,8,false,512,true><<<(int(columns)+7)/8,512,0,stream>>>(
             reinterpret_cast<const uint16_t*>(right.data_ptr()),reinterpret_cast<const uint16_t*>(left.data_ptr()),
             output.data_ptr(),int(columns),int(contraction),false);
-        } else {
-        bf16_decode_gemv_kernel<64,8,false><<<(int(columns)+3)/4,256,0,stream>>>(
-            reinterpret_cast<const uint16_t*>(right.data_ptr()),reinterpret_cast<const uint16_t*>(left.data_ptr()),
-            output.data_ptr(),int(columns),int(contraction),false);
-        }
         TYLOINFER_NATIVE_CUDA_CHECK(hipGetLastError());
-        static const bool log=std::getenv("TYLOINFER_HIP_BF16_GEMV_LOG")!=nullptr;
-        static std::atomic_flag logged=ATOMIC_FLAG_INIT;
-        if(log && !logged.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr,"native_bf16_gemv shape=129280x5120 lanes=64 vector=8 threads=%d streaming=%d\n",streaming?512:256,int(streaming));
         if(left_vector)output=output.squeeze(-2);
         if(right_vector)output=output.squeeze(-1);
         return output;
@@ -343,10 +320,8 @@ Tensor matmul(const Tensor& left_source, const Tensor& right_source) {
     }
     const auto left_batch_stride = regular_batch_stride(left, batch_shape);
     const auto right_batch_stride = regular_batch_stride(right, batch_shape);
-    const char* strided_disabled = std::getenv("TYLOINFER_DISABLE_NATIVE_STRIDED_BATCH_MATMUL");
     if (batches > 1 && batches <= std::numeric_limits<int>::max() &&
-        left_batch_stride && right_batch_stride &&
-        (strided_disabled == nullptr || strided_disabled[0] != '1')) {
+        left_batch_stride && right_batch_stride) {
         const float alpha = 1.0f, beta = 0.0f;
         const double alpha64 = 1.0, beta64 = 0.0;
         const bool fp64 = left.scalar_type() == kFloat64;
@@ -374,15 +349,11 @@ Tensor matmul(const Tensor& left_source, const Tensor& right_source) {
         return output;
     }
 
-    const char* parallel_batch_disabled =
-        std::getenv("TYLOINFER_DISABLE_NATIVE_PARALLEL_BATCH_MATMUL");
     hipStreamCaptureStatus capture_status = hipStreamCaptureStatusNone;
     const bool parallel_batch_eligible =
         batches >= static_cast<std::int64_t>(
             ParallelBatchMatmulContext::kStreams) &&
-        rows >= 32 &&
-        (parallel_batch_disabled == nullptr ||
-         parallel_batch_disabled[0] != '1');
+        rows >= 32;
     if (parallel_batch_eligible) {
         TYLOINFER_NATIVE_CUDA_CHECK(hipStreamIsCapturing(stream, &capture_status));
     }
@@ -541,11 +512,9 @@ Tensor scaled_dot_product_attention(
     }
     // Bound score storage to one query tile. Each tile still uses GEMM and the
     // existing dtype-specific softmax, preserving reduced-precision semantics.
-    const char* tiled_disabled = std::getenv("TYLOINFER_DISABLE_NATIVE_TILED_SDPA");
     if (query_source.dim() == 4 && query_source.size(-2) > 128 &&
         key_source.size(0) == query_source.size(0) &&
-        value_source.size(0) == query_source.size(0) &&
-        (tiled_disabled == nullptr || tiled_disabled[0] != '1')) {
+        value_source.size(0) == query_source.size(0)) {
         auto shape = query_source.sizes().vec();
         shape.back() = value_source.size(-1);
         auto output = empty(shape, query_source.options());
@@ -592,13 +561,9 @@ Tensor scaled_dot_product_attention(
     auto scores = matmul(query, key.transpose(-2, -1));
     if (grouped_view) scores = scores.reshape({scores.size(0), query_source.size(1),
         query_source.size(-2), key_source.size(-2)});
-    const char* fused_causal_scale_disabled =
-        std::getenv("TYLOINFER_DISABLE_NATIVE_FUSED_CAUSAL_SCALE");
     const bool fused_causal_scale = causal && !mask.has_value() &&
         scores.scalar_type() == kBFloat16 && scores.is_contiguous() &&
-        scores.dim() >= 2 && scores.size(-2) > 0 && scores.size(-1) > 0 &&
-        (fused_causal_scale_disabled == nullptr ||
-         fused_causal_scale_disabled[0] != '1');
+        scores.dim() >= 2 && scores.size(-2) > 0 && scores.size(-1) > 0;
     if (fused_causal_scale) {
         auto fused_scores = empty(scores.sizes(), scores.options());
         const auto [blocks, threads] = launch_geometry(scores.numel());

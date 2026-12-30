@@ -7,8 +7,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdlib>
-#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <variant>
@@ -477,25 +475,6 @@ struct PreparedMtpDraft {
     std::vector<std::vector<float>> host_probabilities;
 };
 
-bool mtp_phase_profile_requested() noexcept {
-    static const bool requested = [] {
-        const char* value = std::getenv("TYLOINFER_METAL_PROFILE_MTP");
-        return value != nullptr && std::atoi(value) != 0;
-    }();
-    return requested;
-}
-
-void materialize_profiled_draft(PreparedMtpDraft& draft) {
-    std::vector<array> pending{draft.tokens};
-    if (draft.compact_indices) {
-        pending.push_back(*draft.compact_indices);
-    }
-    if (draft.compact_probabilities) {
-        pending.push_back(*draft.compact_probabilities);
-    }
-    tyloi::metal::eval(std::move(pending));
-}
-
 array mtp_sampling_row(const array& logits, int vocab, const char* source) {
     if (logits.ndim() == 2 && logits.shape() == Shape{1, vocab}) {
         return logits;
@@ -786,9 +765,7 @@ MlxMtpGeneration mlx_mtp_generation(MlxMtpEngineRequest request, MlxMtpEngineCal
     MlxMtpDraftContext initial_context{
         true, pending, bounded_depth(desired_depth()), callbacks.target_cache_position(), 0, nullptr, {}, &time_sample,
     };
-    const bool profile_phases = mtp_phase_profile_requested();
-    const auto initial_draft_started = std::chrono::steady_clock::now();
-    auto cycle_started = initial_draft_started;
+    auto cycle_started = std::chrono::steady_clock::now();
     PreparedMtpDraft draft{0, mlx::core::zeros(Shape{0}, mlx::core::int32), {}, {}, {}};
     auto preparation =
         prepare_mtp_draft(initial_context, request, callbacks, sampler, counts, compact_stochastic, draft_sampling);
@@ -799,13 +776,6 @@ MlxMtpGeneration mlx_mtp_generation(MlxMtpEngineRequest request, MlxMtpEngineCal
             else
                 draft = std::move(std::get<PreparedMtpDraft>(*step.value));
         }
-    if (profile_phases) {
-        materialize_profiled_draft(draft);
-        std::cerr << "mtp_phase initial=1 depth=" << draft.depth << " draft_ms="
-                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - initial_draft_started)
-                         .count()
-                  << '\n';
-    }
 
     while (generated < request.generation_limit) {
         const int cycle_cache_start = callbacks.target_cache_position();
@@ -858,27 +828,10 @@ MlxMtpGeneration mlx_mtp_generation(MlxMtpEngineRequest request, MlxMtpEngineCal
             continue;
         }
         const int draft_count = draft.depth;
-        tyloi::profiling::Components target_profile;
-        const bool profile_target_components = profile_phases && tyloi::metal::component_profile_requested();
         co_yield MlxMtpTargetRequest{pending, draft.tokens, draft_count};
-        const auto target_started = std::chrono::steady_clock::now();
-        auto target = [&]() {
-            tyloi::profiling::ProfileScope profile_scope(profile_target_components ? &target_profile : nullptr);
-            auto result = callbacks.verify_target(pending, draft.tokens, draft_count);
-            if (profile_phases) {
-                tyloi::metal::eval(std::vector<array>{result.logits, result.hidden});
-            }
-            return result;
-        }();
+        auto target = callbacks.verify_target(pending, draft.tokens, draft_count);
         if (target.logits.ndim() != 2 || target.logits.shape() != Shape{draft_count + 1, request.vocab}) {
             throw std::runtime_error("MTP target adapter returned incompatible logits");
-        }
-        const auto target_finished = std::chrono::steady_clock::now();
-        if (profile_target_components) {
-            for (const auto& [name, timing] : target_profile.timings()) {
-                std::cerr << "mtp_component cycle=" << (stats.cycles + 1) << " depth=" << draft_count
-                          << " name=" << name << " ms=" << timing.elapsed_ms << " evals=" << timing.evaluations << '\n';
-            }
         }
 
         ++stats.cycles;
@@ -1011,7 +964,6 @@ MlxMtpGeneration mlx_mtp_generation(MlxMtpEngineRequest request, MlxMtpEngineCal
                 break;
             }
         }
-        const auto resolve_started = std::chrono::steady_clock::now();
         callbacks.resolve_target(emitted_accepted, draft_count);
         if (callbacks.verified_round && draft_count > 0) {
             callbacks.verified_round(
@@ -1023,7 +975,6 @@ MlxMtpGeneration mlx_mtp_generation(MlxMtpEngineRequest request, MlxMtpEngineCal
                 false, pending, 0, cycle_cache_start, emitted_accepted, &target.hidden,
                 std::span<const std::int32_t>(draft_ids.data(), static_cast<std::size_t>(emitted_accepted))});
         }
-        const auto resolve_finished = std::chrono::steady_clock::now();
         if (!continue_generation) {
             co_return;
         }
@@ -1033,16 +984,6 @@ MlxMtpGeneration mlx_mtp_generation(MlxMtpEngineRequest request, MlxMtpEngineCal
 
         const double cycle_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cycle_started).count();
-        if (profile_phases) {
-            std::cerr << "mtp_phase cycle=" << stats.cycles << " depth=" << draft_count << " accepted=" << accepted
-                      << " target_ms="
-                      << std::chrono::duration<double, std::milli>(target_finished - target_started).count()
-                      << " decision_ms="
-                      << std::chrono::duration<double, std::milli>(resolve_started - target_finished).count()
-                      << " resolve_ms="
-                      << std::chrono::duration<double, std::milli>(resolve_finished - resolve_started).count()
-                      << " cycle_ms=" << cycle_ms << '\n';
-        }
         if (!callbacks.draft_depth)
             depth_controller.observe(draft_count, accepted, cycle_ms, time_sample);
         stats.selected_depth = desired_depth();
@@ -1065,8 +1006,7 @@ MlxMtpGeneration mlx_mtp_generation(MlxMtpEngineRequest request, MlxMtpEngineCal
             accepted, &target.hidden, std::span<const std::int32_t>(next_ids), &time_sample,
         };
         time_sample = true;
-        const auto draft_started = std::chrono::steady_clock::now();
-        cycle_started = draft_started;
+        cycle_started = std::chrono::steady_clock::now();
         preparation =
             prepare_mtp_draft(next_context, request, callbacks, sampler, counts, compact_stochastic, draft_sampling);
         while (auto step = preparation.next())
@@ -1076,13 +1016,6 @@ MlxMtpGeneration mlx_mtp_generation(MlxMtpEngineRequest request, MlxMtpEngineCal
                 else
                     draft = std::move(std::get<PreparedMtpDraft>(*step.value));
             }
-        if (profile_phases) {
-            materialize_profiled_draft(draft);
-            std::cerr
-                << "mtp_phase initial=0 depth=" << draft.depth << " draft_ms="
-                << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - draft_started).count()
-                << '\n';
-        }
     }
     co_return;
 }

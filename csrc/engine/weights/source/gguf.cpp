@@ -475,7 +475,7 @@ std::vector<std::filesystem::path> physical_paths(const std::filesystem::path& p
 Shard::Shard(const std::filesystem::path& path, int split_count, std::size_t split_no,
              std::optional<source::ModelReadPolicy> requested) {
     auto parts = raw_part_paths(path);
-    const auto policy = requested ? *requested : source::ModelReadPolicy{model_file_read_mode()};
+    const auto policy = requested ? *requested : source::ModelReadPolicy{FileReadMode::Buffered};
     auto mode = policy.mode;
     const auto open = [&] {
         try {
@@ -509,10 +509,9 @@ Shard::Shard(const std::filesystem::path& path, int split_count, std::size_t spl
             scalar_value(context.get(), split_count_key) != split_count)
             throw std::runtime_error("inconsistent GGUF shard metadata");
     }
-    const auto* configured = std::getenv("TYLOINFER_MODEL_FILE_IO");
     const bool standalone_rows =
         gguf_get_n_tensors(context.get()) == 1 && sparse_row_table(gguf_get_tensor_name(context.get(), 0));
-    if (standalone_rows && (!configured || !*configured)) {
+    if (standalone_rows && !requested) {
         // Standalone sparse tables issue independent, coalesced sector reads.
         try {
             file = std::make_shared<File>(parts, FileReadMode::Direct);

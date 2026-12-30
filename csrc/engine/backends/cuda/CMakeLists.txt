@@ -31,8 +31,8 @@ find_package(Threads REQUIRED)
 
 add_subdirectory("${PROJECT_SOURCE_DIR}/engine/models/lfm3" d1)
 
-# Only descriptor sizes and environment options. No device code, driver or CUDA runtime.
-add_library(mfq-model-layout STATIC native/env.cpp executor/qsa/layout.cpp)
+# Only descriptor sizes. No device code, driver or CUDA runtime.
+add_library(mfq-model-layout STATIC executor/qsa/layout.cpp)
 target_compile_features(mfq-model-layout PRIVATE cxx_std_20)
 target_include_directories(mfq-model-layout PRIVATE ${PROJECT_SOURCE_DIR} ${CUDAToolkit_INCLUDE_DIRS})
 target_link_libraries(mfq-model-layout PRIVATE mfq-qsa-kv-store)
@@ -226,12 +226,6 @@ endforeach()
 set_property(SOURCE
     ${TYLOINFER_CUDA_KERNEL_ROOT}/moe/pipeline.cu
     APPEND PROPERTY OBJECT_DEPENDS "${TYLOINFER_CUDA_KERNEL_ROOT}/shared_storage.cuh")
-set_source_files_properties(${TYLOINFER_CUDA_KERNEL_ROOT}/ffn/residual/fused.cu PROPERTIES
-    COMPILE_OPTIONS "--maxrregcount=80")
-if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 13.0)
-    set_property(SOURCE ${TYLOINFER_CUDA_KERNEL_ROOT}/ffn/residual/fused.cu APPEND
-        PROPERTY COMPILE_OPTIONS "--split-compile=0")
-endif()
 target_include_directories(mfq-cuda-native-kernels PRIVATE
     ${PROJECT_SOURCE_DIR}
     ${TYLOINFER_REPOSITORY_ROOT}

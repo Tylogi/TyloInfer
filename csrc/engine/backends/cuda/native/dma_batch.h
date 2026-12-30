@@ -1,5 +1,4 @@
 #pragma once
-#include "env.h"
 #include "engine/backends/cuda/native/copy_batch.h"
 #include "engine/backends/cuda/native/stream_context.h"
 #include <cuda.h>
@@ -79,11 +78,6 @@ class NativeDmaBatch {
             return false;
         const StreamContext context(stream);
         constexpr std::size_t capacity = 128;
-        if (copies.size() > capacity) {
-            const auto* multiple = tyloi::cuda::env_lookup("TYLOINFER_MOE_NATIVE_DMA_MULTI_BATCH");
-            if (multiple && multiple[0] == '0')
-                return false;
-        }
         struct Packet {
             std::array<CUdeviceptr, capacity> destinations{}, sources{};
             std::array<std::size_t, capacity> sizes{};
@@ -136,13 +130,6 @@ class NativeDmaBatch {
                 }
                 throw std::runtime_error(detail);
             }
-        }
-        if (const auto* trace = env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-            static std::atomic<unsigned> reported{0};
-            const auto bit = 1u << unsigned(waiting);
-            if (!(reported.fetch_or(bit, std::memory_order_relaxed) & bit))
-                std::fprintf(stderr, "native_routed_dma_dispatch waiting_consumer=%d overlap_hint=%u\n", int(waiting),
-                             attributes.flags);
         }
         if (!extra_packets.empty()) {
             static std::atomic<bool> reported{false};

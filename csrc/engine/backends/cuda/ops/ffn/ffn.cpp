@@ -11,7 +11,6 @@
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/dma_batch.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/ffn/options.h"
 #include "engine/backends/cuda/ops/ffn/experts/host.h"
@@ -37,13 +36,10 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cassert>
 #include <climits>
 #include <cmath>
 #include <chrono>
-#include <cstdio>
-#include <cstdlib>
 #include <limits>
 #include <map>
 #include <optional>
@@ -93,10 +89,9 @@ bool routed_graph_requirements(std::span<const Tensor> gate_up, const Tensor& do
         return true;
 
     const auto selected = std::span{banks}.first(count);
-    const bool overlap = options::routed_resident_overlap() &&
-                         std::ranges::all_of(std::span{projection_weights}.first(count), [&](const auto* weight) {
-                             return supports_indexed_expert_mask(*weight, rows, routes);
-                         });
+    const bool overlap = std::ranges::all_of(std::span{projection_weights}.first(count), [&](const auto* weight) {
+        return supports_indexed_expert_mask(*weight, rows, routes);
+    });
     // The graph entry accepts both ID widths. Its shape-only plan must cover
     // the larger mailbox before the actual route tensor is available.
     routed_stage_requirements(device, selected, rows * routes, sizeof(std::int64_t), tiles, true,
@@ -220,11 +215,10 @@ stage_experts(cuda::DecodeWindow* recording, std::span<const Tensor> gate_up, co
         auto stage = std::make_shared<IndexedExperts>();
         stage->ggml = ggml;
         stage->split_activation = overlap_resident;
-        const bool overlap =
-            overlap_resident && cuda::options::routed_resident_overlap() &&
-            std::ranges::all_of(std::span{projections}.first(selected_banks.size()), [&](const auto& weight) {
-                return cuda::supports_indexed_expert_mask(weight, ids.size(0), ids.size(1));
-            });
+        const bool overlap = overlap_resident &&
+                             std::ranges::all_of(std::span{projections}.first(selected_banks.size()), [&](const auto& weight) {
+                                 return cuda::supports_indexed_expert_mask(weight, ids.size(0), ids.size(1));
+                             });
         stage->initialize(window, projections, selected_banks.size(), ids, row_offset, row_total, mode.tile, mode.tiles,
                           visit, visits, std::move(workspace), true, overlap ? 3 * sizeof(std::uint64_t) : 0, overlap);
         if (!stage->uses_staging())
@@ -241,13 +235,6 @@ stage_experts(cuda::DecodeWindow* recording, std::span<const Tensor> gate_up, co
         stage->row_offset != row_offset || stage->row_total != row_total || stage->visits != visits)
         throw std::logic_error("streamed expert graph geometry changed");
     stage->begin(window, ids);
-    if (stage->capturing && stage->resident_addresses[0].defined() &&
-        cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-        static std::atomic_flag reported{};
-        if (!reported.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr, "native_routed_resident_overlap actual_match=1 rows=%lld roles=%zu masked=1\n",
-                         static_cast<long long>(ids.size(0)), stage->count);
-    }
     const auto stream = cuda::current_stream(ids.get_device());
     auto& copy = *stage->workspace->copy;
     const auto publish_indexed = [&] { indexed->emplace(stage->index_routes(ids, true)); };
@@ -552,23 +539,15 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                      : DenseTensor{};
         if (window)
             window->mark_current("shared_input_end");
-        if (shared_input.defined() && streamed->capturing && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-            static std::atomic<bool> reported[2]{};
-            if (!reported[source.size(0) > 1].exchange(true))
-                std::fprintf(stderr, "native_shared_indexed_input rows=%lld captured=1\n",
-                             static_cast<long long>(source.size(0)));
-        }
         const bool reduce_pairs = streamed && selected.ggml && !selected.tq.gate;
         const auto* scalar = gate_weight.representation<DenseTensor>();
-        const auto gate_fused = cuda::options::shared_gate_fused();
         // The reduction consumes the original activation. An interleaved
         // projection can prepare its own input and still fuse the gate.
         bool defer_gate =
             reduce_pairs && !spec.shared_scale && shared_source.dim() == 2 && shared_source.scalar_type() == kFloat16 &&
             shared_source.sizes() == source.sizes() && shared_source.device() == source.device() &&
             shared_source.size(0) > 0 && shared_source.size(0) <= 32 &&
-            (projection_rows <= 0 || shared_source.size(0) <= projection_rows) && (!gate_fused || *gate_fused) &&
-            cuda::env_flag("TYLOINFER_MOE_FUSED_SHARED_REDUCE", true) && scalar && !scalar->is_encoded() &&
+            (projection_rows <= 0 || shared_source.size(0) <= projection_rows) && scalar && !scalar->is_encoded() &&
             scalar->scalar_type() == kFloat32 && scalar->is_contiguous() && scalar->dim() == 2 &&
             scalar->size(0) == 1 && scalar->size(1) == shared_source.size(1) && scalar->device() == source.device() &&
             shared_source.is_contiguous() && shared_source.size(1) == selected.down_weight.size(1);
@@ -619,15 +598,6 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
             shared_branch->join(shared);
             window->mark_current("shared_join_end");
             shared_branch.reset();
-            if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
-                TYLOINFER_NATIVE_CUDA_CHECK(
-                    cudaStreamIsCapturing(cuda::current_stream(source.get_device()).stream(), &capture));
-                static std::atomic<bool> reported[2]{};
-                if (capture != cudaStreamCaptureStatusNone && !reported[source.size(0) > 1].exchange(true))
-                    std::fprintf(stderr, "native_shared_stream actual_match=1 rows=%lld fork_join=1 captured=1\n",
-                                 static_cast<long long>(source.size(0)));
-            }
         };
         if (streamed) {
             cuda::warmup_routed_stage(*streamed);
@@ -735,7 +705,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                         // F16 rounding boundaries inside the ordered reducer.
                         const bool shared_f32 =
                             defer_gate ||
-                            (indexed_rows->tokens == 1 && cuda::env_flag("TYLOINFER_MOE_FUSED_SHARED_REDUCE", true) &&
+                            (indexed_rows->tokens == 1 &&
                              source.scalar_type() == kFloat16 && shared.scalar_type() == kFloat32 &&
                              shared.dim() == 2 && shared.size(0) == indexed_rows->tokens &&
                              shared.size(1) == down_bank.out && shared.is_contiguous() &&
@@ -744,8 +714,7 @@ Tensor Ffn::routed_shared(const Tensor& input_tensor, const Tensor& route_weight
                                                   shared_f32 ? source.options().dtype(kFloat32) : source.options());
                         const auto stream = cuda::current_stream(result.get_device());
                         shared_added =
-                            shared_f32 || (cuda::env_flag("TYLOINFER_MOE_FUSED_SHARED_REDUCE", false) &&
-                                           source.scalar_type() == kFloat16 && shared.scalar_type() == kFloat16 &&
+                            shared_f32 || (source.scalar_type() == kFloat16 && shared.scalar_type() == kFloat16 &&
                                            shared.sizes() == result.sizes() && shared.is_contiguous() &&
                                            shared.device() == result.device());
                         if (shared_added) {

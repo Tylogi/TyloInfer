@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -254,17 +253,6 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(::tyloi::DenseTensor q, ::t
     const auto status = cudaGetLastError();
     if (!(status == cudaSuccess))
         throw std::runtime_error(std::string("mfq_attention_mma256 launch failed: ") + cudaGetErrorString(status));
-    if (const char* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static std::atomic_flag reported = ATOMIC_FLAG_INIT;
-        if (!reported.test_and_set()) {
-            cudaFuncAttributes attributes{};
-            const auto result = cudaFuncGetAttributes(&attributes, kernel);
-            std::fprintf(stderr,
-                         "native_attention_prefill_mma actual_launch=1 q_tile=%d head_tile=%d "
-                         "M=%d q_heads=%d kv_heads=%d registers=%d shared_bytes=%zu resource_status=%d\n",
-                         ncols1, ncols2, T, Hq, Hk, attributes.numRegs, shared_total, int(result));
-        }
-    }
     return out;
 }
 
@@ -733,9 +721,6 @@ static ::tyloi::DenseTensor mfq_attention_mma_decode_impl(::tyloi::DenseTensor q
     const int tile_waves = (ntiles_dst + resident_blocks - 1) / resident_blocks;
     const int tile_efficiency = 100 * ntiles_dst / (resident_blocks * tile_waves);
     bool stream_k = tile_efficiency < 75;
-    const char* stream_k_env = tyloi::cuda::env_lookup("TYLOINFER_MMA_ATTENTION_DECODE_STREAMK");
-    if (stream_k_env != nullptr)
-        stream_k = stream_k_env[0] != '0';
     int raw_blocks = stream_k ? std::min(resident_blocks, ntiles_dst * ntiles_kv) : ntiles_dst;
     if (stream_k) {
         // Filling every resident block slot makes the serial fixup

@@ -16,9 +16,7 @@ extern "C" uint64_t mfq_tq_prefill_f32_workspace(ProjectionView, int);
 #include <climits>
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <atomic>
-#include <cstdio>
 #include <unordered_map>
 #include <unordered_set>
 #include <future>
@@ -39,32 +37,7 @@ int dtype(tb::ScalarType type) {
     throw std::invalid_argument("TQ HIP activation dtype must be FP16, BF16 or FP32");
 }
 void status(int code) { TYLOINFER_CUDA_CHECK(static_cast<hipError_t>(code)); }
-void trace(int role, const char* name, const tb::Tensor& x) {
-    static const bool enabled = [] {
-        const char* option = std::getenv("TYLOINFER_HIP_TQ_TRACE");
-        return option && std::strcmp(option, "1") == 0;
-    }();
-    if (!enabled || x.numel() != x.size(-1))
-        return;
-    static std::atomic<unsigned> seen{0};
-    const int type = dtype(x.scalar_type());
-    const unsigned bit = 1u << (role * 3 + type);
-    if (!(seen.fetch_or(bit) & bit))
-        std::fprintf(stderr, "tq_hip_path role=%s activation=%s tokens=1 input_columns=%lld\n", name,
-                     type == 0   ? "FP16"
-                     : type == 1 ? "BF16"
-                                 : "FP32",
-                     static_cast<long long>(x.size(-1)));
-}
 } // namespace
-
-bool tq_q8_enabled() {
-    static const bool enabled = [] {
-        const char* option = std::getenv("TYLOINFER_HIP_TQ_Q8");
-        return option && std::strcmp(option, "1") == 0;
-    }();
-    return enabled;
-}
 
 tb::Tensor tq_gate_input(tb::Tensor input, tb::Tensor gate, int mode) {
     if (!input.is_cuda() || !gate.is_cuda() || input.device() != gate.device() || input.sizes() != gate.sizes() ||
@@ -90,7 +63,6 @@ std::vector<tb::Tensor> tq_forward_group(const std::vector<const TqWeight*>& wei
     if ((x.numel() != weights[0]->neuron_len && !concurrent) || x.size(-1) != weights[0]->neuron_len)
         throw std::invalid_argument("TQ fused group input geometry is unsupported");
     const MfqCudaGuard guard(x.get_device());
-    trace(1, "group", x);
     std::vector<tb::Tensor> result;
     for (const auto* w : weights) {
         if (w->neuron_len != x.size(-1) || w->image.get_device() != x.get_device())
@@ -160,7 +132,6 @@ tb::Tensor tq_swiglu(const TqWeight& gate, const TqWeight& up, tb::Tensor input)
     const auto x = input.contiguous();
     auto shape = x.sizes().vec();
     shape.back() = gate.out;
-    trace(2, "swiglu", x);
     auto result = tb::empty(shape, x.options());
     status(mfq_tq_swiglu(gate.view, up.view, x.data_ptr(), result.data_ptr(), dtype(x.scalar_type()),
                          mfq_current_cuda_stream()));
@@ -175,7 +146,6 @@ tb::Tensor tq_forward_residual(const TqWeight& weight, tb::Tensor input, tb::Ten
         throw std::invalid_argument("TQ fused residual requires compatible single-token tensors");
     const MfqCudaGuard guard(input.get_device());
     const auto x = input.contiguous(), skip = residual.contiguous();
-    trace(3, "residual", x);
     auto shape = x.sizes().vec();
     shape.back() = weight.out;
     auto result = tb::empty(shape, x.options());
@@ -273,7 +243,6 @@ tb::Tensor TqWeight::forward(tb::Tensor input) const {
     const MfqCudaGuard guard(image.get_device());
     const auto x = input.contiguous();
     const auto tokens = x.numel() / neuron_len;
-    trace(0, "projection", x);
     auto shape = x.sizes().vec();
     shape.back() = out;
     if (!tokens)
@@ -282,17 +251,6 @@ tb::Tensor TqWeight::forward(tb::Tensor input) const {
     // temporary per invocation; compressed weights remain the model storage.
     const auto area = out * neuron_len;
     const bool small = tokens <= 8 || (tokens <= 32 && out <= 64);
-    // Match CUDA's optional Q8 activation algorithm. Exact FP16 weight
-    // reconstruction remains the default and is used for calibration.
-    const bool q8 = tq_q8_enabled();
-    if (q8 && tokens <= 4 && out > 64 && type != 1 && (view.columns || view.gslog >= 4)) {
-        auto result = tb::empty(shape, x.options());
-        const auto bytes = tokens * ((neuron_len + 511) / 512 * 512 / 16) * 24;
-        auto scratch = tb::empty({bytes}, x.options().dtype(tb::kUInt8));
-        status(mfq_tq_q8_tokens(view, x.data_ptr(), result.data_ptr(), int(tokens), type, scratch.data_ptr(), bytes,
-                                mfq_current_cuda_stream()));
-        return result;
-    }
     const bool staged =
         !small && neuron_len > 64 && area >= 16384 && (neuron_len >= 512 || tokens * area >= (1LL << 27));
     // Only enable the direct FP32 geometry that beats the existing native
@@ -725,10 +683,6 @@ struct TqMoePeer {
         status(hipEventRecord(joined, parent.stream()));
         pending = true;
         last_primary = parent.stream();
-        static const bool log = std::getenv("TYLOINFER_HIP_TQ_EP_PREFILL_LOG") != nullptr;
-        static std::atomic_flag logged = ATOMIC_FLAG_INIT;
-        if (prefill && log && !logged.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr, "native_tq_ep_prefill streams=2 local_input_copy=1 grouped=1\n");
         return output;
     }
 };
@@ -742,11 +696,8 @@ tb::Tensor TqMoeBanks::forward(tb::Tensor input_value, tb::Tensor ids, tb::Tenso
     if (gate && !gate->shards.empty()) {
         if (!up || !down || gate->shards.size() != up->shards.size() || gate->shards.size() != down->shards.size())
             throw std::invalid_argument("TQ expert shard banks differ");
-        const auto* enabled = std::getenv("TYLOINFER_HIP_TQ_EP_PEER");
-        const auto* pp = std::getenv("TYLOINFER_HIP_TQ_EP_PREFILL");
-        const bool prefill_enabled = !pp || pp[0] != '0';
-        if ((!enabled || enabled[0] != '0') && gate->shards.size() == 2 && input_value.scalar_type() == tb::kFloat16 &&
-            input_value.dim() == 2 && input_value.size(0) >= 1 && (input_value.size(0) <= 6 || prefill_enabled) &&
+        if (gate->shards.size() == 2 && input_value.scalar_type() == tb::kFloat16 &&
+            input_value.dim() == 2 && input_value.size(0) >= 1 &&
             input_value.size(1) == gate->input && ids.dim() == 2 && ids.size(0) == input_value.size(0) &&
             ids.device() == input_value.device() && weights.device() == input_value.device() &&
             weights.sizes() == ids.sizes() && gate->shards[0].device == input_value.get_device() &&
@@ -1002,10 +953,6 @@ tb::Tensor lookup_tq_shards(const std::vector<std::shared_ptr<TqRowTable>>& shar
     for (const auto& table : shards)
         if (!table || table->width() != columns)
             throw std::invalid_argument("TQ table shard widths differ");
-    static std::atomic<bool> reported{false};
-    if (std::getenv("TYLOINFER_TQ_PROFILE_CACHE") && !reported.exchange(true))
-        std::fprintf(stderr, "tq_table_shards_dispatch enabled=1 shards=%zu lookups=%zu width=%lld CPU_ids=1\n",
-                     shards.size(), ids.size(), static_cast<long long>(columns));
     const MfqCudaGuard guard(device);
     auto result = tb::empty({static_cast<std::int64_t>(ids.size()), columns},
                             tb::TensorOptions().device(device).dtype(tb::kFloat16));
@@ -1105,8 +1052,7 @@ class TqRowStage final : public RowStage {
         retain_stream();
         int can_map = 0;
         TYLOINFER_CUDA_CHECK(hipDeviceGetAttribute(&can_map, hipDeviceAttributeCanMapHostMemory, device.index));
-        const auto* setting = std::getenv("TYLOINFER_PLE_MAPPED_ROWS");
-        mapped_ = can_map && (setting ? setting[0] == '1' : bytes_ <= 16u * 1024);
+        mapped_ = can_map && bytes_ <= 16u * 1024;
         host_ = std::make_unique<mfq::cuda::HostBuffer>(bytes_, mapped_);
         if (mapped_) {
             void* address = nullptr;

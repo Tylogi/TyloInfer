@@ -17,8 +17,9 @@ import {
 const tokens =
   /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(?:u8|[uUL])?R"([^\s()\\]{0,16})\([\s\S]*?\)\1"|"(?:\\.|[^"\\\n])*"|(?<!\w)(?:u8|[uUL])?'(?:\\.|[^'\\\n])+'/g;
 
-export function maskCpp(source: string): string {
-  return source.replace(tokens, (token) => {
+export function maskCpp(source: string, literal?: (text: string, offset: number) => void): string {
+  return source.replace(tokens, (token: string, _delimiter: string | undefined, offset: number) => {
+    if (!token.startsWith('/') && token.endsWith('"')) literal?.(token, offset);
     const blank = token.replace(/[^\n]/g, ' ');
     // Keep delimiters and offsets so a quoted include can be read from the original text.
     return token.startsWith('/') ? blank : token[0]! + blank.slice(1, -1) + token.at(-1)!;

@@ -1,13 +1,11 @@
 #include "dense.h"
 
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/norm/launch.h"
 #include "engine/backends/cuda/native/branches.h"
 #include "engine/backends/cuda/native/collectives.h"
 
-#include <cstdio>
 #include <array>
 #include <optional>
 #include <stdexcept>
@@ -168,14 +166,6 @@ std::optional<DenseTensor> mlp_residual_rms(const DenseTensor& residual, const D
         auto projected = project.gated(down, parts[1], parts[0], InputGateMode::Silu);
         return acc_cuda(sum, projected.to(kFloat16).contiguous());
     });
-    if (const auto* trace = env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1') {
-        static thread_local std::array<bool, 32> reported{};
-        if (!reported.at(rows - 1)) {
-            reported[rows - 1] = true;
-            std::fprintf(stderr, "native_gguf_ffn_acc_rms actual_match=1 q8_pack=1 aligned_m1=%d rows=%lld\n",
-                         int(packet.aligned_m1), static_cast<long long>(rows));
-        }
-    }
     return result;
 }
 

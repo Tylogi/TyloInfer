@@ -1,7 +1,6 @@
 #pragma once
 
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -158,13 +157,7 @@ template <class Buffers, class Request, class Checkpoint> class BatchGraphCache 
 
   private:
     void trace(const char* action) const {
-        if (!env_flag("TYLOINFER_TRACE_NATIVE_CUDA_GRAPH", false))
-            return;
-        std::fprintf(stderr, "runtime_batch_graph_cache action=%s rows=%zu cohorts=%zu variants=%zu signature=", action,
-                     requests.size(), held_.size(), variants.size());
-        for (auto value : signature)
-            std::fprintf(stderr, "%d,", value);
-        std::fputc('\n', stderr);
+        (void)action;
     }
     struct Group {
         Buffers buffers;

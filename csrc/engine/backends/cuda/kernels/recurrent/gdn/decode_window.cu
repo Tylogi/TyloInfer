@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "../../../ops/attention/gdn/launch.h"
 #include "update.cuh"
@@ -564,13 +563,6 @@ void gdn_replay_commit_layers_cuda(const ::tyloi::DenseTensor& descriptors, int 
                                        stream>>>(data + first);
     }
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
-    static std::atomic<unsigned> reported{0};
-    const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-    const auto bit = recorded_updates ? 2u : 1u;
-    if (trace && trace[0] == '1' && !(reported.fetch_or(bit) & bit))
-        std::fprintf(stderr,
-                     "runtime_gdn_replay_batch enabled=1 layers=%d kernels=2 maximum_heads=%d recorded_updates=%d\n",
-                     layers, maximum_heads, int(recorded_updates));
 }
 
 static std::vector<::tyloi::DenseTensor>
@@ -694,14 +686,6 @@ gdn_window_impl(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gat
         using Gate = decltype(g);
         using Output = decltype(o);
         const auto kernel = gdn_decode_window_kernel<Gate, Output, Mode>;
-        static bool reported = false;
-        if (!reported && tyloi::cuda::env_lookup("TYLOINFER_GDN_PROBE_RESOURCES")) {
-            cudaFuncAttributes a;
-            TYLOINFER_CUDA_CHECK(cudaFuncGetAttributes(&a, kernel));
-            reported = true;
-            std::fprintf(stderr, "gdn_register_resources mode=%d registers=%d local=%zu shared=%zu\n", int(Mode),
-                         a.numRegs, a.localSizeBytes, a.sharedSizeBytes);
-        }
         if constexpr (Mode == GdnWindowMode::RecordUpdates)
             gdn_prepare_window_inputs<Gate><<<dim3(nv, tokens, batch), 128, 0, mfq_current_cuda_stream()>>>(
                 qkv.data_ptr(), alpha.data_ptr<Gate>(), beta.data_ptr<Gate>(), conv.data_ptr<float>(),

@@ -2,9 +2,7 @@
 
 namespace tyloi::weights {
 int routed_dma_mode() {
-    const auto* option = cuda::env_lookup("TYLOINFER_MOE_NATIVE_DMA_BATCH");
-    const auto mode = option ? std::clamp(std::atoi(option), 0, 2) : 2;
-    return mode && cuda::NativeDmaBatch::available() ? mode : 0;
+    return cuda::NativeDmaBatch::available() ? 2 : 0;
 }
 
 void submit_routed_backup_host_copy(const std::shared_ptr<RoutedBackupHostCopy>& copy) {
@@ -58,7 +56,6 @@ void queue_routed_resident_copies(std::span<const RoutedResidentCopy> copies, st
     if (batch)
         aliases.reserve(copies.size());
     std::size_t offset = 0;
-    std::size_t coalesced = 0;
     std::optional<CUdeviceptr> packet_alias;
     {
         std::size_t group = 0;
@@ -121,7 +118,6 @@ void queue_routed_resident_copies(std::span<const RoutedResidentCopy> copies, st
                     if (static_cast<const std::byte*>(previous.source) + previous.bytes == source &&
                         static_cast<std::byte*>(previous.destination) + previous.bytes == copy.target.data_ptr()) {
                         previous.bytes += bytes;
-                        ++coalesced;
                         continue;
                     }
                 }
@@ -146,11 +142,6 @@ void queue_routed_resident_copies(std::span<const RoutedResidentCopy> copies, st
             progress.record(group++, transfer.stream(), profile);
             begin = end;
         }
-    }
-    if (coalesced && cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false)) {
-        static std::atomic_flag reported;
-        if (!reported.test_and_set(std::memory_order_relaxed))
-            std::fprintf(stderr, "runtime_routed_dma_coalesced ranges_removed=%zu\n", coalesced);
     }
 }
 

@@ -1,6 +1,5 @@
 #include "plugins/cuda/qwen4/indexed.h"
 #include "plugins/cuda/trellis.h"
-#include "engine/backends/cuda/kernels/kernel_dispatch_trace.h"
 #include <cuda_fp16.h>
 #include <cstdint>
 #include <algorithm>
@@ -178,9 +177,6 @@ bool tq_indexed_down_cuda(const void* host_jobs, const void* device_jobs, std::u
             static_cast<const TrellisIndexedWideProjectionJob*>(device_jobs) + first,
             static_cast<const std::uint16_t*>(input), static_cast<std::uint16_t*>(output), 8);
     }
-    if (cuda::dispatch_trace::enabled())
-        cuda::dispatch_trace::record(stream, "qwen4_tq_indexed_down", reinterpret_cast<const void*>(candidate_down<1>),
-                                     "K=512 N=2048 tile=5..8 jobs=" + std::to_string(count) + " ordered_mma=1");
     return true;
 }
 } // namespace tyloi::optimizations::qwen4

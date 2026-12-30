@@ -3,7 +3,6 @@
 #include "engine/backends/metal/ops/common/mlx_sparse_attention.h"
 #include <mlx/mlx.h>
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/native/kernel_prepare.h"
 #include <algorithm>
 #include <cmath>
@@ -24,7 +23,6 @@ mx::array cut(const mx::array& x, int axis, int first, int last) {
 }
 using namespace mx;
 using metal::mlx_apple_chip_starts_with;
-using metal::mlx_metal_nax_disabled;
 std::optional<array> absorb_mla_decode_query(const array& query, const array& weights, const array& cosine,
                                              const array& sine) {
     const int heads = query.shape(2);
@@ -82,7 +80,7 @@ std::optional<array> absorb_mla_decode_query(const array& query, const array& we
 }
 
 bool short_mla_nax_available() {
-    if (default_device() != mx::Device::gpu || mlx_metal_nax_disabled())
+    if (default_device() != mx::Device::gpu)
         return false;
     if (!__builtin_available(macOS 26.2, iOS 26.2, tvOS 26.2, visionOS 26.2, *))
         return false;

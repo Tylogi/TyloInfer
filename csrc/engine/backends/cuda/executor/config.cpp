@@ -1,9 +1,7 @@
 #include "config.h"
 
 #include "engine/backends/cuda/native/collectives.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/ops/attention/kv/quantization.h"
 #include "engine/load.h"
 #include "engine/models/load.h"
@@ -152,9 +150,8 @@ void configure_load(CudaLoadConfig& config, const tyloi::engine::LoadOptions& op
         throw std::runtime_error("--moe-gpu-cache-gb cannot be combined with --cpu-offload-layers");
     if (options.moe_gpu_cache_gb > 0.0 && (config.tensor_parallel.enabled() || config.expert_parallel.enabled()))
         throw std::runtime_error("--moe-gpu-cache-gb cannot be combined with tensor/expert parallelism");
-    const auto* automatic = env_lookup("TYLOINFER_MOE_AUTO_CACHE_PROFILE");
     config.cache_profile = tyloi::resolve_moe_cache_profile_path(options.moe_cache_profile_path, options.model_path,
-                                                                 !automatic || automatic[0] != '0');
+                                                                 true);
     if (options.moe_gpu_cache_gb > 0.0) {
         constexpr double gib = 1024.0 * 1024.0 * 1024.0;
         const double bytes = options.moe_gpu_cache_gb * gib;
@@ -172,15 +169,15 @@ tyloi::models::LoadOptions model_options(const CudaLoadConfig& config, std::int6
             .gpu_layers = config.n_gpu_layers,
             .expert_parallel = config.expert_parallel.enabled(),
             .recurrent_transposed = transposed,
-            .preallocate = cuda::options::kv_vram_preallocated(),
-            .vision_resident = cuda::options::vision_resident(),
+            .preallocate = false,
+            .vision_resident = false,
             .mirror_scalars = config.tensor_parallel_mirror_linear_attention_scalars,
             .yarn = config.yarn,
             .cpu_offload_layers = config.dsv4_cpu_offload_layers,
             .engram_cache_rows = config.deepseek_v41_engram_cache_rows,
             .host_tokens = config.cache.pipeline,
             .optional_components = components,
-            .kv_quantization = cuda_kv_quantization()};
+            .kv_quantization = {}};
 }
 
 static bool graph_allowed(const CudaLoadConfig& config, Executor& executor, const tyloi::Residency& weights,
@@ -198,14 +195,11 @@ static bool graph_allowed(const CudaLoadConfig& config, Executor& executor, cons
 
 void configure_generation(tyloi::engine::Config& runtime, const CudaLoadConfig& config, Executor& executor,
                           const tyloi::Residency& weights, const tyloi::models::Info& info) {
-    runtime.profile_decode = config.profile_decode;
-    runtime.profile_mtp = config.profile_mtp;
-    runtime.trace_moe = config.trace_moe;
     runtime.prefetch = config.prefetch;
     runtime.devices = cuda_devices(config);
-    runtime.online_budget = config.layer_placement.devices.size() <= 1 && !config.tensor_parallel.enabled() &&
-                            !config.expert_parallel.enabled();
-    runtime.continuous_batch.preallocate = cuda::options::kv_vram_preallocated();
+    runtime.online_budget = runtime.online_budget && config.layer_placement.devices.size() <= 1 &&
+                            !config.tensor_parallel.enabled() && !config.expert_parallel.enabled();
+    runtime.continuous_batch.preallocate = runtime.preallocate_kv;
     runtime.continuous_batch.cpu_offload = config.dense_cpu_layer_count != 0 || !config.dsv4_cpu_offload_layers.empty();
     runtime.continuous_batch.cached_slots = config.weights.min_slots;
     const bool predictor_graph = info.predictor_graph && model_parallel_cuda_graph_enabled(config, executor);

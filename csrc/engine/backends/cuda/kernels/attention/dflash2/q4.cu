@@ -3,7 +3,6 @@
 // Signed-byte expansion is shared by all activation columns. The Q8
 // activation, F32 partial sums, XOR tree and BF16 output rounding are retained.
 #include "attention.h"
-#include "../../kernel_dispatch_trace.h"
 #include "../../warp_sums.cuh"
 #include <algorithm>
 #include <climits>
@@ -209,11 +208,7 @@ void q4_gemm(const Q8TiledMatrix* matrices, int count, const void* codes, const 
                 const auto function = project_q4<T, N>;
                 function<<<rows / (4 * N), 128, 0, stream>>>(segs, static_cast<const int8_t*>(codes), scales, pk,
                                                              tokens);
-                if (dispatch_trace::enabled())
-                    dispatch_trace::record(stream, "dflash2_q4_projection", reinterpret_cast<const void*>(function),
-                                           "M=" + std::to_string(tokens) + " K=" + std::to_string(k) +
-                                               " rows_per_warp=" + std::to_string(N) + " signed_weight_reuse=1" +
-                                               " butterfly_outputs=" + std::to_string(N * T));
+
             };
             if (tokens == 1)
                 run.template operator()<1>();

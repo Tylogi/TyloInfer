@@ -6,7 +6,6 @@
 #include "mlx_moe_ops.h"
 #include "engine/backends/metal/native/resident_allocations.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "engine/tensor/encoding/mx/affine.h"
 #include <mlx/io.h>
 
@@ -446,7 +445,7 @@ void check_indirect_staged(bool ragged_only = false) {
                                 where(expand_dims(ids != 2, -1), expected, zeros(expected.shape(), dtype));
                             const auto plan = mlx_expert_route_tiles(ids, experts);
                             compare(weight.routed_matmul(input, ids, shared, &plan), gold,
-                                    !mlx_metal_nax_disabled() && metal_supports_nax() ? 0.f
+                                    metal_supports_nax() ? 0.f
                                     : dtype == bfloat16                               ? .02f
                                                                                       : .003f,
                                     "MLX staged indirect bounds, missing pool and route restore");

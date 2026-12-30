@@ -1,7 +1,6 @@
 #include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/stream.h"
 #include "engine/backends/metal/native/device.h"
-#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/ops/gguf/native/mlx_native_gguf.h"
 #include "ggml.h"
 #include <mlx/backend/metal/utils.h>
@@ -343,7 +342,7 @@ void q8_projections() {
     }
     auto full = mx::reshape(mx::astype(mx::cos(mx::arange(33 * (hidden + 2), mx::float32) * .0791f), mx::bfloat16),
                             {1, 33, hidden + 2});
-    const bool supported = metal::metal_apple_gpu_core_count() >= 32 && !metal::mlx_metal_nax_disabled() &&
+    const bool supported = metal::metal_apple_gpu_core_count() >= 32 &&
                            mx::metal::device(mx::Device::gpu).mtl_device()->supportsFamily(MTL::GPUFamilyApple10);
     for (int rows : {4, 5, 15, 16, 17, 24, 32, 33}) {
         auto x = mx::slice(full, {0, 0, 1}, {1, rows, hidden + 1});

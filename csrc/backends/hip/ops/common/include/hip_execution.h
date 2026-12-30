@@ -296,7 +296,6 @@ struct CudaExecutionConfig {
     std::optional<double> moe_ram_pcie_fraction;
 };
 
-CudaExecutionConfig load_cuda_execution_config();
 
 struct MoeRouteLayerStats {
     mfq_tensor_backend::Tensor counts;

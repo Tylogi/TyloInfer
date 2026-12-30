@@ -98,8 +98,7 @@ void launch_batch_vec8_by_format(int format, const Projection& a, int M, int N, 
 
 bool launch_group_vec8(int format, const Projection& a, int M, int N, int ng, int nvec, int nsign, int sub_bits,
                        int sign_mode, cudaStream_t stream) {
-    if (M > 4 || ng > 128 || N < 128 || N > 4096 || (sub_bits != 4 && format != kNvq1L) ||
-        tyloi::cuda::env_lookup("TYLOINFER_NVQ_DENSE_REFERENCE"))
+    if (M > 4 || ng > 128 || N < 128 || N > 4096 || (sub_bits != 4 && format != kNvq1L))
         return false;
     if (M == 1 && ng > 32 && (format == kNvq2Jsc || format == kNvq3Jsc || format == kNvq3JscL))
         return false;

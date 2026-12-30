@@ -5,7 +5,6 @@
 #include "engine/error.h"
 #include "engine/io/path.h"
 #include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/weights/loader.h"
 #include "engine/weights/source/formats.h"
@@ -65,17 +64,8 @@ Config read_config(const std::filesystem::path& directory) {
 struct Loader {
     Safetensors source;
     Device device;
-    bool q4 = false;
 
     Loader(const std::filesystem::path& directory, Device selected) : source(directory), device(selected) {
-        const auto* value = cuda::env_lookup("TYLOINFER_DFLASH2_WEIGHT_TYPE");
-        if (value && value[0]) {
-            if (std::strcmp(value, "q4_0") == 0)
-                q4 = true;
-            else if (std::strcmp(value, "q8_0") != 0)
-                throw std::invalid_argument("TYLOINFER_DFLASH2_WEIGHT_TYPE must be q4_0 or q8_0");
-        }
-        std::cerr << "runtime_dflash2_linear_weights format=" << (q4 ? "Q4_0" : "Q8_0") << '\n';
     }
 
     DenseTensor host(const std::string& name, const std::vector<std::int64_t>& shape) const {
@@ -105,21 +95,18 @@ struct Loader {
             throw std::invalid_argument("DFlash2 tiled linear requires a valid Q8_0 or Q4_0 matrix");
         auto input = host(name + ".weight", {rows, columns});
         auto packed =
-            (q4 ? cuda::dflash2::pack_q4_weight_cpu(input) : cuda::dflash2::pack_q8_weight_cpu(input)).to(device);
+            cuda::dflash2::pack_q8_weight_cpu(input).to(device);
         const auto padded_rows = (rows + 31) / 32 * 32;
         const auto padded_columns = (columns + 511) / 512 * 512;
-        const auto stride = gguf::row_bytes(q4 ? GGML_TYPE_Q4_0 : GGML_TYPE_Q8_0, padded_columns);
+        const auto stride = gguf::row_bytes(GGML_TYPE_Q8_0, padded_columns);
         if (stride > std::uint64_t(std::numeric_limits<std::int64_t>::max() / padded_rows))
             throw std::invalid_argument("DFlash2 tiled linear size overflows");
         auto tiles = cuda::empty({std::int64_t(padded_rows * stride)}, TensorOptions().device(device).dtype(kUInt8));
         const auto stream = mfq_get_current_cuda_stream(device.index);
         mfq_cuda_record_stream(packed, stream);
         mfq_cuda_record_stream(tiles, stream);
-        if (q4)
-            cuda::dflash2::q4_tile(packed.data_ptr(), tiles.data_ptr(), int(rows), int(columns), stream);
-        else
             cuda::dflash2::q8_tile(packed.data_ptr(), tiles.data_ptr(), int(rows), int(columns), stream);
-        return {std::move(tiles), int(rows), int(columns), int(padded_rows), q4};
+        return {std::move(tiles), int(rows), int(columns), int(padded_rows), false};
     }
 };
 
@@ -138,47 +125,17 @@ std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::pa
     const cuda::ResidentAllocationScope resident;
     Loader loader(directory, device);
     auto model = optimizations::dflash2::make_draft(target, config, device);
-    const auto* cache_setting = cuda::env_lookup("TYLOINFER_DFLASH2_KV_BF16");
-    model->compact_kv = cache_setting && cache_setting[0] == '1';
     model->context_projection =
         loader.linear("fc", config.hidden, std::int64_t(config.hidden) * config.target_layers.size());
     model->selector_projection = loader.linear("candidate_selector.hidden_projection", config.rank, config.hidden);
     model->hidden_norm = loader.dense("hidden_norm.weight", {config.hidden});
     model->final_norm = loader.dense("norm.weight", {config.hidden});
-    const auto* stage = cuda::env_lookup("TYLOINFER_DFLASH2_STAGE_SUCCESSOR");
-    const bool staged = stage && stage[0] == '1';
-    const auto* ram = cuda::env_lookup("TYLOINFER_DFLASH2_CODEBOOK_RAM");
-    const bool requested_ram = !staged && ram && ram[0] == '1';
-    int capable = 0;
-    if (requested_ram)
-        TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&capable, cudaDevAttrCanMapHostMemory, device.index));
-    std::size_t mapped_bytes = 0;
     const auto codebook = [&](const std::string& name) {
         auto values = loader.host(name, {config.vocabulary, config.rank}).to(kBFloat16);
-        if (capable) {
-            try {
-                auto mapped = tyloi::weights::Loader::map_embedding_storage(values, device.index);
-                mapped_bytes += mapped.nbytes();
-                return mapped;
-            } catch (const ResourceExhausted&) {
-                // Optional pinned storage can fall back to the device.
-            }
-        }
         return values.to(device);
     };
     model->predecessor = codebook("candidate_selector.predecessor_codebook");
-    if (staged)
-        model->successor =
-            loader.host("candidate_selector.successor_codebook", {config.vocabulary, config.rank}).to(kBFloat16);
-    else
-        model->successor = codebook("candidate_selector.successor_codebook");
-    if (const auto* trace = cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH");
-        trace && trace[0] == '1' && (staged || requested_ram)) {
-        const auto ram_bytes = staged ? model->successor.nbytes() : mapped_bytes;
-        std::cerr << "runtime_dflash2_codebooks actual_match=1 stage=" << (staged ? "successor_rows" : "prepared")
-                  << " ram_bytes=" << ram_bytes
-                  << " vram_bytes=" << model->predecessor.nbytes() + model->successor.nbytes() - ram_bytes << '\n';
-    }
+    model->successor = codebook("candidate_selector.successor_codebook");
     if (loader.source.find("mask_embedding"))
         model->mask_embedding = loader.dense("mask_embedding", {config.hidden});
     model->layers.reserve(config.layers);
@@ -208,7 +165,7 @@ std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::pa
         model->layers.push_back(std::move(layer));
     }
     std::ostringstream identity;
-    identity << "-dflash2-" << (loader.q4 ? "q4_0" : "q8_0") << (model->compact_kv ? "-bf16" : "-fp32");
+    identity << "-dflash2-q8_0-fp32";
     if (config.causal)
         identity << "-causal";
     auto files = loader.source.paths();

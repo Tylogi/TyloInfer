@@ -9,7 +9,6 @@
 #include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/executor/graph/routed_copy.h"
 #include "engine/backends/cuda/executor/graph/routed_resident.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/executor/residency/tq/cache.h"
 #include "engine/backends/cuda/executor/residency/storage.h"
 #include "engine/backends/cuda/executor/residency/routed_groups.h"
@@ -20,18 +19,15 @@
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/error.h"
-#include "env.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include "engine/backends/cuda/kernels/moe/raw.h"
 #include "engine/backends/cuda/ops/projection/quant_linear.h"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <climits>
 #include <cstring>
-#include <cstdio>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
@@ -288,7 +284,6 @@ struct TqMoeGraphStage : tyloi::cuda::RoutedGraphStage {
                                 const float* route_weights, float limit, tyloi::cuda::DecodeWindow& window,
                                 tyloi::ops::ExpertFixed fixed_experts = nullptr) {
         if (fixed_experts && routes == 8 && !cpu_experts &&
-            tyloi::cuda::env_flag("TYLOINFER_TQ_FIXED_RESIDENT_FUSED_DOWN", true) &&
             fixed_experts(views[0], views[1], views[2], device_ids, input_values, route_weights, hidden, result,
                           int(banks[0]->input), int(banks[1]->out), int(banks[2]->out), int(banks[0]->experts), limit,
                           reinterpret_cast<std::uintptr_t>(stream.stream()))) {
@@ -304,7 +299,7 @@ struct TqMoeGraphStage : tyloi::cuda::RoutedGraphStage {
             gate, up, down, device_ids.data_ptr(), int(device_ids.element_size()), input_values, hidden.data_ptr(),
             routes, int(banks[1]->out), int(banks[0]->experts), limit, stream.stream()));
         window.mark_current("gate_up_end");
-        if (routes == 8 && !cpu_experts && tyloi::cuda::env_flag("TYLOINFER_TQ_FIXED_RESIDENT_FUSED_DOWN", true)) {
+        if (routes == 8 && !cpu_experts) {
             tq_detail::status(mfq_tq_fixed_resident_down_reduce_f16(
                 gate, up, down, device_ids.data_ptr(), int(device_ids.element_size()), hidden.data_ptr(), route_weights,
                 result.data_ptr(), int(banks[2]->out), int(banks[1]->out), int(banks[0]->experts), stream.stream()));
@@ -428,7 +423,7 @@ TqMoeBanks::PreparedGraph prepare_tq_graph(TqExec& exec, const TqMoeBanks& banks
     }
     return [stage, source, routes, weights, limit, fixed, &window] {
         tyloi::cuda::warmup_routed_stage(*stage);
-        const bool views = tyloi::cuda::options::window_input_views() && source.is_contiguous() &&
+        const bool views = source.is_contiguous() &&
                            weights.is_contiguous() && weights.scalar_type() == tyloi::kFloat32;
         if (!views) {
             stage->input.copy_(source);
@@ -450,8 +445,7 @@ TqMoeBanks::PreparedGraph prepare_tq_graph(TqExec& exec, const TqMoeBanks& banks
         };
         if (stage->resident) {
             window.mark_current("hot_begin");
-            if (stage->tokens == 1 && stage->type == 0 && !stage->resident_table &&
-                tyloi::cuda::env_flag("TYLOINFER_TQ_FIXED_RESIDENT_DIRECT", true)) {
+            if (stage->tokens == 1 && stage->type == 0 && !stage->resident_table) {
                 if (stage->compute_fixed_resident(input_values, routes,
                                                   views ? weights.data_ptr<float>() : stage->weights.data_ptr<float>(),
                                                   limit, window, fixed)) {
@@ -509,7 +503,7 @@ void TqMoeBanks::graph_requirements(tyloi::Device device, std::int64_t rows, std
     result.add_pinned(device, plan_bytes, tiles);
     const auto streamed_plan =
         plan_bytes +
-        (resident_snapshot && cuda::options::routed_resident_overlap() ? tq_resident_plan_bytes(slots, rows) : 0);
+        (resident_snapshot ? tq_resident_plan_bytes(slots, rows) : 0);
     // Budget admission may change LRU residency before the stage pins images.
     const auto descriptor_tables =
         cache ? std::ranges::count_if(storage, [](const auto* bank) { return !bank->resident_addresses.defined(); })
@@ -519,7 +513,7 @@ void TqMoeBanks::graph_requirements(tyloi::Device device, std::int64_t rows, std
     if (const auto activation = tq_host_activation(rows, wide, 0)) {
         const std::array projections{Tensor(gate), Tensor(up), Tensor(down)};
         cuda::HostExpertMath::graph_requirements(projections, device, rows, routes, tiles,
-                                                 resident_snapshot && cuda::options::routed_resident_overlap(),
+                                                 resident_snapshot,
                                                  *activation, result);
     }
 }

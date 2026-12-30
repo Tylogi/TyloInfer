@@ -7,7 +7,6 @@
 #include "engine/backends/cuda/kernels/attention/dflash2/attention.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
 
 #include <algorithm>
@@ -382,8 +381,7 @@ StepSequence<Tensor> Draft::draft_hidden(MtpState& value, const Tensor& anchor, 
     const auto stream = cuda::current_stream(device.index);
     const std::int64_t shape[] = {1, c.block};
     const auto context = cuda::default_context(device.index);
-    const auto* setting = cuda::env_lookup("TYLOINFER_DFLASH2_GRAPH");
-    const bool use_graph = graph && context->supports_async_allocations() && (!setting || setting[0] != '0');
+    const bool use_graph = graph && context->supports_async_allocations();
     const bool capture_context = use_graph && count && count <= raw::kQ8TileRows;
     if (std::any_of(s.graphs.begin(), s.graphs.end(),
                     [&](const auto& cell) { return cell && cell->stream.stream() != stream.stream(); }))
@@ -418,8 +416,6 @@ StepSequence<Tensor> Draft::draft_hidden(MtpState& value, const Tensor& anchor, 
                 cell->features =
                     cell->window.buffer({1, raw::kQ8TileRows, features.size(2)}, anchor.options().dtype(kFloat32));
                 cell->context_positions = cell->window.buffer({raw::kQ8TileRows}, anchor.options());
-                const auto* overlap = cuda::env_lookup("TYLOINFER_DFLASH2_CONTEXT_OVERLAP");
-                if (!overlap || overlap[0] != '0')
                     cell->branch = std::make_unique<DraftGraph::Branch>(device.index, c.layers);
             }
             slot = std::move(cell);

@@ -323,7 +323,7 @@ static void print_rule_binary(FILE* file, const mfq_text_grammar_rule& rule) {
 static void print_rule(FILE* file, uint32_t rule_id, const mfq_text_grammar_rule& rule,
                        const std::map<uint32_t, std::string>& symbol_id_names) {
     if (rule.empty() || rule.back().type != TYLOINFER_TEXT_GRETYPE_END) {
-        throw std::runtime_error("malformed rule, does not end with TYLOINFER_TEXT_GRETYPE_END: " +
+        throw std::runtime_error("malformed rule, missing end marker: " +
                                  std::to_string(rule_id));
     }
     fprintf(file, "%s ::= ", symbol_id_names.at(rule_id).c_str());
@@ -348,7 +348,7 @@ static void print_rule(FILE* file, uint32_t rule_id, const mfq_text_grammar_rule
             break;
         case TYLOINFER_TEXT_GRETYPE_CHAR_RNG_UPPER:
             if (i == 0 || !is_char_element(rule[i - 1])) {
-                throw std::runtime_error("TYLOINFER_TEXT_GRETYPE_CHAR_RNG_UPPER without preceding char: " +
+                throw std::runtime_error("Range upper bound without preceding character: " +
                                          std::to_string(rule_id) + "," + std::to_string(i));
             }
             fprintf(file, "-");
@@ -356,7 +356,7 @@ static void print_rule(FILE* file, uint32_t rule_id, const mfq_text_grammar_rule
             break;
         case TYLOINFER_TEXT_GRETYPE_CHAR_ALT:
             if (i == 0 || !is_char_element(rule[i - 1])) {
-                throw std::runtime_error("TYLOINFER_TEXT_GRETYPE_CHAR_ALT without preceding char: " +
+                throw std::runtime_error("Alternative without preceding character: " +
                                          std::to_string(rule_id) + "," + std::to_string(i));
             }
             print_grammar_char(file, elem.value);

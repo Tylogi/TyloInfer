@@ -2,7 +2,6 @@
 #include "engine/tensor/encoding/fp8/channel.h"
 #include "engine/backends/metal/native/kernel_prepare.h"
 #include "mlx_moe_ops.h"
-#include "engine/backends/metal/native/env.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #include "engine/backends/metal/ops/tensor.h"
 #include "engine/backends/metal/ops/projection/dense.h"
@@ -16,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <cmath>
@@ -55,21 +53,6 @@ template <typename Variant> array materialize_weight_fp16(const Variant& weight,
         weight);
     dense.eval();
     return dense;
-}
-
-template <typename Variant> std::optional<array> unpack_quantized_weight(const Variant& weight, int output_size) {
-    if (const auto* gguf = std::get_if<MlxGgufWeight>(&weight))
-        return gguf->dequantize();
-    if (const auto* affine = std::get_if<MlxAffineWeight>(&weight))
-        return affine->dequantize();
-    if (const auto* tq = std::get_if<MlxTqWeight>(&weight))
-        return tq->embedding(mlx::core::arange(output_size, mlx::core::int32), mlx::core::float16);
-    return std::nullopt;
-}
-
-array dense_reference_matmul(const array& dense, const array& input) {
-    auto source = input.dtype() == mlx::core::float16 ? input : mlx::core::astype(input, mlx::core::float16);
-    return mlx::core::matmul(source, mlx::core::transpose(dense));
 }
 
 } // namespace
@@ -177,8 +160,7 @@ MlxChannelFp8Weight::Activation MlxChannelFp8Weight::quantize(const array& input
 
 array MlxChannelFp8Weight::product(const array& source) const {
     namespace mx = mlx::core;
-    if (source.dtype() == mx::bfloat16 && source.shape(0) >= 4096 && metal_supports_nax() &&
-        !mlx_metal_nax_disabled()) {
+    if (source.dtype() == mx::bfloat16 && source.shape(0) >= 4096 && metal_supports_nax()) {
         const auto expanded = values_.nbytes() * 2;
         const auto active = mx::get_active_memory(), limit = mx::get_memory_limit();
         if (expanded <= (256u << 20) && active < limit && expanded <= (limit - active) / 4) {
@@ -366,9 +348,6 @@ array MlxLinear::operator()(const array& input) const {
         return weight->matmul(input);
     if (const auto* weight = std::get_if<MlxChannelFp8Weight>(&weight_))
         return weight->matmul(input);
-    if (mlx_reference_enabled())
-        if (auto dense = unpack_quantized_weight(weight_, output_size_))
-            return dense_reference_matmul(*dense, input);
     if (const auto* weight = std::get_if<MlxMxWeight>(&weight_)) {
         auto result = weight->matmul(input);
         return input.dtype() == mlx::core::bfloat16 && result.dtype() != input.dtype()
@@ -405,17 +384,6 @@ array MlxLinear::grouped_row_matmul(const array& input, int group_count) const {
         return tq->grouped_row_matmul(input, group_count);
     if (const auto* gguf = std::get_if<MlxGgufWeight>(&weight_))
         return gguf->grouped_row_matmul(input, group_count);
-    if (mlx_reference_enabled()) {
-        if (auto dense = unpack_quantized_weight(weight_, output_size_)) {
-            auto source = input.dtype() == mlx::core::float16 ? input : mlx::core::astype(input, mlx::core::float16);
-            const auto grouped_weight = mlx::core::reshape(*dense, Shape{
-                                                                       group_count,
-                                                                       output_size_ / group_count,
-                                                                       input_size_,
-                                                                   });
-            return mlx::core::sum(mlx::core::expand_dims(source, -2) * grouped_weight, -1);
-        }
-    }
     if (const auto* packed = std::get_if<MlxMxWeight>(&weight_); packed != nullptr && packed->bits() == 8) {
         return packed->grouped_row_matmul(input, group_count);
     }
@@ -486,16 +454,6 @@ array MlxLinear::grouped_row_matmul_inverse_rope(const array& value, int group_c
 }
 
 std::optional<MlxGroupedLinearWeightRef> MlxLinear::grouped_weight_ref() const noexcept {
-    if (mlx_reference_enabled()) {
-        if (const auto* packed = std::get_if<MlxMxWeight>(&weight_)) {
-            if (packed->bits() == 8 &&
-                (packed->scale_row_block_size() != 128 || packed->scale_column_block_size() != 128)) {
-                return std::nullopt;
-            }
-            return MlxGroupedLinearWeightRef{packed};
-        }
-        return std::nullopt;
-    }
     if (const auto* packed = std::get_if<MlxMxWeight>(&weight_)) {
         return MlxGroupedLinearWeightRef{packed};
     }
@@ -622,11 +580,6 @@ array MlxEmbedding::project(const array& input) const {
         return gguf->matmul(input);
     if (const auto* affine = std::get_if<MlxAffineWeight>(&weight_))
         return affine->matmul(input);
-    if (mlx_reference_enabled()) {
-        if (auto dense = unpack_quantized_weight(weight_, vocabulary_size_)) {
-            return dense_reference_matmul(*dense, input);
-        }
-    }
     if (const auto* packed = std::get_if<MlxMxWeight>(&weight_)) {
         return packed->matmul(input);
     }

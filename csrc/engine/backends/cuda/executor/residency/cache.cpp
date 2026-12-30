@@ -19,7 +19,6 @@
 #include "engine/error.h"
 #include "engine/memory/parallel.h"
 #include "engine/backends/cuda/executor/graph/routed_profile.h"
-#include "engine/backends/cuda/executor/options.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/memory.h"
 #include "engine/weights/memory.h"
@@ -303,7 +302,7 @@ void RoutedExpertCache::Upload::wait() const {
 
 RoutedExpertCache::RoutedExpertCache(std::size_t device_bytes, std::size_t host_bytes, std::size_t host_limit)
     : prefill_packets_(std::make_unique<PrefillHostPackets>()),
-      pinned_(cuda::options::moe_direct_ram() ? std::make_unique<RoutedPinnedHost>() : nullptr),
+      pinned_(std::make_unique<RoutedPinnedHost>()),
       displaced_(std::make_unique<RoutedDisplacements>()), host_(routed_host_cache_budget(host_bytes, host_limit)),
       device_(device_bytes), host_limit_(host_limit), ordinary_host_budget_(*host_.limit()) {}
 
@@ -475,19 +474,6 @@ std::size_t RoutedExpertCache::begin_source_registration() {
 }
 
 void RoutedExpertCache::commit_source_registration(std::size_t first, bool required, std::size_t workspace) {
-    const bool trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-    const auto snapshot = [&] {
-        std::array<std::size_t, 4> state{};
-        {
-            std::lock_guard lock(mutex_);
-            state[0] = host_.used();
-            state[2] = pinned_ ? pinned_->reserved_bytes() : 0;
-            state[1] = host_physical_->load(std::memory_order_relaxed) + state[2];
-        }
-        state[3] = routed_host_headroom(host_limit_);
-        return state;
-    };
-    const auto before = trace ? snapshot() : std::array<std::size_t, 4>{};
     std::vector<std::pair<Device, bool>> devices;
     {
         std::lock_guard lock(mutex_);
@@ -512,14 +498,6 @@ void RoutedExpertCache::commit_source_registration(std::size_t first, bool requi
         std::lock_guard lock(mutex_);
         source_registration_first_.reset();
         source_registration_required_.clear();
-    }
-    if (trace) {
-        const auto after = snapshot();
-        std::fprintf(
-            stderr,
-            "runtime_routed_source_commit devices=%zu logical_before=%zu logical_after=%zu physical_before=%zu "
-            "physical_after=%zu pinned_before=%zu pinned_after=%zu free_before=%zu free_after=%zu\n",
-            devices.size(), before[0], after[0], before[1], after[1], before[2], after[2], before[3], after[3]);
     }
 }
 
@@ -744,30 +722,6 @@ bool RoutedExpertCache::refresh_retention() {
         return false;
     auto& route = *routes_;
     const bool updated = route.admission.update(route.history, route.experts, *device_.limit(), route.bundles);
-    if (updated && cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false)) {
-        for (std::size_t index = 0; index < route.bundles.size(); ++index) {
-            const auto& bundle = route.bundles[index];
-            std::size_t resident = 0, selected = 0, missing_hot = 0, selected_missing = 0;
-            float missing_heat = 0, resident_heat = std::numeric_limits<float>::max();
-            for (std::size_t i = 0; i < bundle.count; ++i) {
-                const auto& expert = route.experts[bundle.first + i];
-                const bool present = bundle.sources[0] && device_.find((std::uint64_t(bundle.sources[0]) << 32) | i);
-                resident += present;
-                selected += expert.retained;
-                selected_missing += expert.retained && !present;
-                missing_hot += !present && expert.heat >= engine::expert_min_admission_heat;
-                if (present)
-                    resident_heat = std::min(resident_heat, expert.heat);
-                else
-                    missing_heat = std::max(missing_heat, expert.heat);
-            }
-            std::fprintf(stderr,
-                         "runtime_routed_heat bundle=%zu experts=%zu resident=%zu selected=%zu "
-                         "selected_missing=%zu missing_hot=%zu max_missing_heat=%.4f min_resident_heat=%.4f\n",
-                         index, bundle.count, resident, selected, selected_missing, missing_hot, missing_heat,
-                         resident ? resident_heat : 0.f);
-        }
-    }
     return updated;
 }
 
@@ -790,8 +744,6 @@ void RoutedExpertCache::prime_sources(Device device, std::size_t workspace_reser
 void RoutedExpertCache::prime_registered_sources(Device device, std::size_t workspace_reserve,
                                                  const ExpertStartupProfile& profile, std::size_t first_source,
                                                  bool seed_routes) {
-    const bool trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-    const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const cuda::DeviceGuard guard(device.index);
     const PrefillExpertResidency preserve;
     const auto context = cuda::default_context(device.index);
@@ -799,10 +751,8 @@ void RoutedExpertCache::prime_registered_sources(Device device, std::size_t work
     std::vector<RoutedStartupSource> sources;
     std::unordered_map<int, int> registered_layers;
     std::size_t device_room;
-    std::array<std::uint64_t, 4> before{};
     {
         std::lock_guard lock(mutex_);
-        before = {fetched_, unique_d2h_bytes_, unique_d2h_copies_, unique_d2h_ns_};
         device_room = device_.available();
         banks.reserve(sources_.size());
         for (std::size_t source_index = first_source; source_index < sources_.size(); ++source_index) {
@@ -935,16 +885,6 @@ void RoutedExpertCache::prime_registered_sources(Device device, std::size_t work
                 routes_->admission.invalidate();
             }
         });
-    if (trace)
-        std::fprintf(stderr,
-                     "runtime_routed_prime_sources device=%d banks=%zu elapsed_ms=%.3f resident_bytes=%zu "
-                     "ram_bytes=%zu source_read_bytes=%llu d2h_bytes=%llu d2h_copies=%llu d2h_ms=%.3f\n",
-                     device.index, banks.size(),
-                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(),
-                     device_.used(), host_.used(), static_cast<unsigned long long>(fetched_ - before[0]),
-                     static_cast<unsigned long long>(unique_d2h_bytes_ - before[1]),
-                     static_cast<unsigned long long>(unique_d2h_copies_ - before[2]),
-                     (unique_d2h_ns_ - before[3]) * 1e-6);
 }
 
 void RoutedExpertCache::restore_decode(Device device, std::size_t workspace_reserve, bool restore_displaced) {
@@ -1113,7 +1053,6 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
             candidates.push_back(std::move(candidate));
         }
     }
-    const auto before_recovery = fetched_;
     AdmissionChanges placement{*this, {}, {}};
     try {
         const auto retain = [&](const RoutedAdmission::Image& source) {
@@ -1212,9 +1151,6 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
     if (boundary)
         retire_prompt();
     release_mirrors_if_resident();
-    if (boundary && fetched_ != before_recovery && cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-        std::fprintf(stderr, "runtime_routed_source_recovery bytes=%llu\n",
-                     static_cast<unsigned long long>(fetched_ - before_recovery));
 }
 
 void RoutedExpertCache::record_graph_packing(std::uint64_t nanoseconds) {
@@ -2066,10 +2002,6 @@ void RoutedExpertCache::read_missing_images(const RoutedExpertBank& bank, std::s
         return;
     if (bank.host_only())
         throw std::logic_error("host-only expert source lost its RAM backing: " + bank.name);
-    const bool trace = (use == ImageUse::prime_device || use == ImageUse::prime_host) &&
-                       cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-    using Clock = std::chrono::steady_clock;
-    const auto started = trace ? Clock::now() : Clock::time_point{};
     std::size_t requested = 0;
     for (const auto i : missing)
         requested = engine::prefill_budget_add(requested, bank.bytes(ids[i]));
@@ -2102,7 +2034,6 @@ void RoutedExpertCache::read_missing_images(const RoutedExpertBank& bank, std::s
     // GPU slots are already allocated. Read missing images directly into the upload packet.
     if (sources.upload_only)
         return;
-    const auto reserved = trace ? Clock::now() : Clock::time_point{};
     std::vector<ReadSpan> reads;
     reads.reserve(missing.size());
     // Preserve page-locked capacity for the host tier. The startup mirrors
@@ -2116,11 +2047,9 @@ void RoutedExpertCache::read_missing_images(const RoutedExpertBank& bank, std::s
         reads.push_back({bank.offset(ids[i]), image->tensor.data_ptr<std::byte>(), bytes});
         host[i] = std::move(image);
     }
-    const auto allocated = trace ? Clock::now() : Clock::time_point{};
     const bool bulk = use == ImageUse::prime_device || use == ImageUse::prime_host || use == ImageUse::prefill_group ||
                       scratch_upload;
     read_routed_images(sources.read, sources.read_batch, reads, bulk);
-    const auto read = trace ? Clock::now() : Clock::time_point{};
     if (auto* profile = cuda::routed_replay_profile)
         profile->source_bytes += requested;
 
@@ -2128,25 +2057,12 @@ void RoutedExpertCache::read_missing_images(const RoutedExpertBank& bank, std::s
     reads_ += reads.size();
     fetched_ += requested;
     if (transient) {
-        if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-            static std::atomic<bool> reported{};
-            if (!reported.exchange(true, std::memory_order_relaxed))
-                std::fprintf(stderr, "native_prefill_temporary_source bytes=%zu\n", requested);
-        }
         return;
     }
     cache_routed_host_sources(
         host_, device_, missing, image_key,
         [&](auto i) { return (std::uint64_t(bank.source_id) << 32) | std::uint32_t(ids[i]); },
         [&](auto i) { return host[i]; }, [&](auto i) { return bank.bytes(ids[i]); }, scratch_upload);
-    if (trace) {
-        const auto ms = [](auto from, auto to) { return std::chrono::duration<double, std::milli>(to - from).count(); };
-        std::fprintf(stderr,
-                     "runtime_routed_source_batch images=%zu bytes=%zu reserve_ms=%.3f allocate_ms=%.3f read_ms=%.3f "
-                     "publish_ms=%.3f\n",
-                     reads.size(), requested, ms(started, reserved), ms(reserved, allocated), ms(allocated, read),
-                     ms(read, Clock::now()));
-    }
 }
 
 namespace {
@@ -2611,8 +2527,7 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                     auto* packet = slot->packet.defined() ? slot->packet.data_ptr<std::byte>() : nullptr;
                     if (sources.upload_only)
                         sources.read_packet(packet, bank, ids, uploads, offsets);
-                    const auto* option = cuda::env_lookup("TYLOINFER_MOE_NATIVE_DMA_BATCH");
-                    const auto mode = option ? std::clamp(std::atoi(option), 0, 2) : 2;
+                    const auto mode = 2;
                     const bool native = mode && uploads.size() > 1 && cuda::NativeDmaBatch::available();
                     const bool mixed = native && prefill && !direct &&
                                        std::ranges::any_of(uploads, [&](auto i) { return host[i]->mapped != nullptr; });
@@ -2673,12 +2588,6 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                                                                         cudaMemcpyHostToDevice, stream.stream()));
                     }
                     ready->record(stream.stream());
-                    if (mixed && cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-                        static std::atomic<bool> reported{};
-                        if (!reported.exchange(true, std::memory_order_relaxed))
-                            std::fprintf(stderr, "native_prefill_mixed_source direct=%zu staged=%zu\n", owners.size(),
-                                         packing.size());
-                    }
                     slot->sources = std::move(owners);
                     slot->ready = ready;
                     slot->exchange.reset();
@@ -2843,23 +2752,11 @@ void RoutedExpertCache::evict_device(std::uint64_t key, bool remember_displaced,
 void RoutedExpertCache::trim_device(std::size_t bytes, bool remember_displaced) {
     if (device_.used() <= bytes)
         return;
-    const bool trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-    const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const auto resident = device_.used();
-    const std::array before{unique_d2h_bytes_, unique_d2h_copies_, unique_d2h_ns_};
     RoutedBackupPlan<std::uint64_t> backups;
     trim_routed_lru(
         device_, bytes, [this, remember_displaced](auto key) { return recoverable_device(key, remember_displaced); },
         [](auto) { return false; }, [&](auto key) { evict_device(key, remember_displaced, prefill_, true, &backups); });
-    if (trace)
-        std::fprintf(stderr,
-                     "runtime_routed_trim target_bytes=%zu resident_before=%zu resident_after=%zu elapsed_ms=%.3f "
-                     "d2h_bytes=%llu d2h_copies=%llu d2h_ms=%.3f\n",
-                     bytes, resident, device_.used(),
-                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(),
-                     static_cast<unsigned long long>(unique_d2h_bytes_ - before[0]),
-                     static_cast<unsigned long long>(unique_d2h_copies_ - before[1]),
-                     (unique_d2h_ns_ - before[2]) * 1e-6);
 }
 
 void RoutedExpertCache::set_device_limit(std::size_t bytes, bool remember_displaced) {
@@ -2889,24 +2786,12 @@ std::shared_ptr<const RoutedExpertCache::HostImage> RoutedExpertCache::workspace
 
 std::vector<RoutedWorkspaceBacking<std::uint64_t>>
 RoutedExpertCache::workspace_backing(Device device, std::size_t minimum, std::size_t* capacity) const {
-    const bool trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false) ||
-                       cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_MEMORY", false);
-    RoutedWorkspaceProbe probe;
     auto result = find_routed_workspace(
         device_, device, minimum, 1, [](const DeviceImage& image) -> const auto& { return image.tensor.storage(); },
         [](const DeviceImage& image) { return !image.completion || !image.completion->pending(true); },
         [this](auto key) { return routes_ && routes_->retained.contains(key, routes_->experts); },
-        [this](auto key) { return recoverable_device(key, true); }, capacity, trace ? &probe : nullptr,
+        [this](auto key) { return recoverable_device(key, true); }, capacity, nullptr,
         !resident_required_.contains(device.index));
-    if (trace)
-        std::fprintf(stderr,
-                     "runtime_routed_workspace_probe device=%d capacity_query=%d minimum_bytes=%zu "
-                     "total_backing_bytes=%zu eligible_backing_bytes=%zu pending_backing_bytes=%zu "
-                     "aliased_backing_bytes=%zu pending_aliased_backing_bytes=%zu backings=%zu "
-                     "pending_backings=%zu aliased_backings=%zu selected_backings=%zu\n",
-                     device.index, int(capacity != nullptr), minimum, probe.total_bytes, probe.eligible_bytes,
-                     probe.pending_bytes, probe.aliased_bytes, probe.pending_aliased_bytes, probe.backings,
-                     probe.pending_backings, probe.aliased_backings, result.size());
     return result;
 }
 
@@ -3033,15 +2918,11 @@ void RoutedExpertCache::return_workspace(std::optional<WorkspaceRegions> writes,
             restored_bytes_ += bytes;
         });
     release_mirrors_if_resident();
-    std::size_t replaced = 0;
     for (const auto& [outgoing, incoming] : replacements) {
         if (const auto* image = device_.find(incoming)) {
             displaced_->consume(image->tensor.get_device(), {&outgoing, 1});
-            ++replaced;
         }
     }
-    if (replaced && cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false))
-        std::fprintf(stderr, "runtime_prefill_loan_refine projections=%zu\n", replaced);
 }
 
 void RoutedExpertCache::reclaim_device(Device device, std::size_t available, bool remember_displaced) {
@@ -3053,10 +2934,7 @@ void RoutedExpertCache::reclaim_device(Device device, std::size_t available, boo
     const auto free_before = context->available_memory();
     if (free_before >= available)
         return;
-    const bool trace = cuda::env_flag("TYLOINFER_TRACE_RESIDENCY_POOLS", false);
-    const auto started = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const auto resident = device_.used();
-    const std::array before{unique_d2h_bytes_, unique_d2h_copies_, unique_d2h_ns_};
     context->reclaim_idle_memory();
 
     auto free = context->available_memory();
@@ -3076,15 +2954,6 @@ void RoutedExpertCache::reclaim_device(Device device, std::size_t available, boo
                 return available - std::min(available, free);
             });
     }
-    if (trace)
-        std::fprintf(
-            stderr,
-            "runtime_routed_reclaim device=%d requested_free=%zu free_before=%zu free_after=%zu resident_before=%zu "
-            "resident_after=%zu elapsed_ms=%.3f d2h_bytes=%llu d2h_copies=%llu d2h_ms=%.3f\n",
-            device.index, available, free_before, free, resident, device_.used(),
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(),
-            static_cast<unsigned long long>(unique_d2h_bytes_ - before[0]),
-            static_cast<unsigned long long>(unique_d2h_copies_ - before[1]), (unique_d2h_ns_ - before[2]) * 1e-6);
 }
 
 void RoutedExpertCache::share_host(std::size_t available) {

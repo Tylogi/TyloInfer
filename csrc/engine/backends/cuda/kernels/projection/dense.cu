@@ -18,7 +18,6 @@
 #include <array>
 #include <cstdio>
 #include <cuda_bf16.h>
-#include "../kernel_dispatch_trace.h"
 #include "../ffn/residual/bf16_prefill_mix.cuh"
 
 namespace {
@@ -425,9 +424,6 @@ __global__ void __launch_bounds__(256)
 ::tyloi::DenseTensor try_gr_bf16_prefill_projection_cuda(const ::tyloi::DenseTensor& input,
                                                          const ::tyloi::DenseTensor& weight) {
 
-    const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_GR_PREFILL_BF16");
-    if (setting && setting[0] == '0')
-        return {};
     // BF16 MMA has a 16-column output tile; smaller projections stay on
     // the existing path rather than paying a tensor-core staging round trip.
     if (!input.defined() || !weight.defined() || !input.is_cuda() || !weight.is_cuda() ||
@@ -468,15 +464,6 @@ __global__ void __launch_bounds__(256)
         return {};
     if (status != CUBLAS_STATUS_SUCCESS)
         throw std::runtime_error("BF16 residual prefill GEMM failed");
-    static std::once_flag traced;
-    if (const auto* trace = tyloi::cuda::env_lookup("TYLOINFER_TRACE_KERNEL_DISPATCH"); trace && trace[0] == '1')
-        std::call_once(traced, [&] {
-            std::fprintf(
-                stderr,
-                "native_gr_prefill_bf16 actual_match=1 tokens=%lld rows=%lld columns=%lld fp32_accumulation=1\n",
-                static_cast<long long>(rows), static_cast<long long>(weight.size(0)),
-                static_cast<long long>(weight.size(1)));
-        });
     return output;
 }
 
@@ -523,11 +510,7 @@ __global__ void __launch_bounds__(256)
         kernel<<<dim3(unsigned((weight.size(0) + 1) / 2), tiles), 256, 0, stream.stream()>>>(
             input.data_ptr<float>(), weight.data_ptr<float>(), output.data_ptr<float>(), int(weight.size(1)),
             int(weight.size(0)), int(rows));
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                stream.stream(), "dense_f32_projection", reinterpret_cast<const void*>(kernel),
-                "M=" + std::to_string(rows) + " N=" + std::to_string(weight.size(0)) +
-                    " K=" + std::to_string(weight.size(1)) + " output_tile=2 query_tiles=" + std::to_string(tiles));
+
     };
     switch (columns) {
     case 1:
@@ -587,11 +570,7 @@ __global__ void __launch_bounds__(256)
         kernel<<<unsigned(weight.size(0)), 128, 0, stream>>>(
             static_cast<const Input*>(input.data_ptr()), static_cast<const uint16_t*>(weight.data_ptr()),
             static_cast<Output*>(output.data_ptr()), int(weight.size(1)), int(weight.size(0)), int(rows));
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream, "dense_bf16_projection", reinterpret_cast<const void*>(kernel),
-                                                "M=" + std::to_string(rows) + " N=" + std::to_string(weight.size(0)) +
-                                                    " K=" + std::to_string(weight.size(1)) +
-                                                    " packed_pairs=" + std::to_string(packed));
+
     };
     dispatch_dense_bf16(int(rows), input.scalar_type(), launch);
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
@@ -638,11 +617,7 @@ __global__ void __launch_bounds__(256)
             static_cast<const T*>(x.data_ptr()), addresses.data_ptr<std::uint64_t>(), indices.data_ptr<std::int64_t>(),
             groups.defined() ? groups.data_ptr<cuda::RouteGroup>() : nullptr, static_cast<T*>(output.data_ptr()),
             int(input.size(-1)), int(outputs), ids.numel(), int(ids.size(1)), addresses.numel(), input.dim() == 3);
-        if (cuda::dispatch_trace::enabled())
-            cuda::dispatch_trace::record(stream.stream(), "floating_indexed_experts",
-                                         reinterpret_cast<const void*>(kernel),
-                                         "M=" + std::to_string(ids.size(0)) + " routes=" + std::to_string(ids.size(1)) +
-                                             " grouped=" + std::to_string(groups.defined()));
+
     };
     if (weight_type == kFloat32)
         launch(float{});
@@ -702,10 +677,7 @@ bool try_dense_bf16_projection_group_cuda(const ::tyloi::DenseTensor& input, std
                                 : dense_bf16_projection_group_kernel<decltype(capacity)::value, Input, Output, false>;
         kernel<<<blocks, 128, 0, stream.stream()>>>(static_cast<const Input*>(input.data_ptr()), group, width,
                                                     int(rows));
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(stream.stream(), "dense_bf16_projection_group",
-                                                reinterpret_cast<const void*>(kernel),
-                                                "M=" + std::to_string(rows) + " matrices=" + std::to_string(count));
+
     });
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
     return true;
@@ -750,12 +722,7 @@ static std::vector<::tyloi::DenseTensor> gr_bf16_activated_projections_cuda(cons
                 output.defined() ? output.data_ptr<float>() : nullptr, width, rank, int(streams),
                 gates.defined() ? static_cast<const uint16_t*>(injection.data_ptr()) : nullptr,
                 gates.defined() ? gates.data_ptr<float>() : nullptr);
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                mfq_current_cuda_stream(),
-                rank ? (gates.defined() ? "gr_bf16_down_silu_injection" : "gr_bf16_down_silu") : "gr_bf16_injection",
-                reinterpret_cast<const void*>(gr_bf16_down_kernel<decltype(capacity)::value, Input>),
-                "M=" + std::to_string(rows) + " N=" + std::to_string(rank) + " K=" + std::to_string(width));
+
     };
     const auto types = [&](auto capacity) {
         if (input.scalar_type() == ::tyloi::kFloat16)
@@ -837,11 +804,7 @@ std::vector<::tyloi::DenseTensor> try_gr_bf16_down_injection_cuda(const ::tyloi:
             <<<(hidden + 7) / 8, 256, 0, mfq_current_cuda_stream()>>>(
                 input.data_ptr<float>(), normalized.data_ptr<Normalized>(),
                 static_cast<const uint16_t*>(weight.data_ptr()), output.data_ptr<float>(), rank, hidden, int(streams));
-        if (tyloi::cuda::dispatch_trace::enabled())
-            tyloi::cuda::dispatch_trace::record(
-                mfq_current_cuda_stream(), "gr_bf16_up_mix",
-                reinterpret_cast<const void*>(gr_bf16_up_mix_kernel<decltype(capacity)::value, Normalized>),
-                "M=" + std::to_string(rows) + " N=" + std::to_string(weight.size(0)) + " K=" + std::to_string(rank));
+
     };
     const auto types = [&](auto capacity) {
         if (normalized.scalar_type() == ::tyloi::kFloat16)

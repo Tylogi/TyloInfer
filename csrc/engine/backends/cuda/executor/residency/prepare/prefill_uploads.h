@@ -4,7 +4,6 @@
 #include "engine/backends/cuda/executor/graph/registry.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/memory/parallel.h"
 #include "engine/weights/layout/prefetch.h"
@@ -107,11 +106,6 @@ class PrefillHostPacket {
             throw;
         }
         uploaded_ = ready;
-        if (cuda::env_flag("TYLOINFER_TRACE_KERNEL_DISPATCH", false)) {
-            static std::atomic<bool> reported{false};
-            if (!reported.exchange(true, std::memory_order_relaxed))
-                std::fprintf(stderr, "native_expert_prefill_host_packet actual_match=1 bytes=%zu\n", bytes);
-        }
         return ready;
     }
 

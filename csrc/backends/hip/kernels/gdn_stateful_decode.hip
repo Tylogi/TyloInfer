@@ -382,9 +382,7 @@ std::vector<mfq_tensor_backend::Tensor> mfq_hip_gdn_stateful::decode(
     mfq_tensor_backend::Tensor checkpoint_convolution,mfq_tensor_backend::Tensor checkpoint_recurrent,
     bool inplace_convolution) {
     constexpr int threads=256;
-    const auto* tile_option=std::getenv("TYLOINFER_HIP_GDN_STATE_TILES");
-    const int tiles=tile_option?std::atoi(tile_option):1;
-    TYLOINFER_RUNTIME_CHECK(tiles==1 || tiles==2 || tiles==4,"HIP GDN state tiles must be 1, 2 or 4");
+    constexpr int tiles = 1;
     namespace tb=mfq_tensor_backend;
     TYLOINFER_RUNTIME_CHECK(width==32 || width==64 || width==128,"GDN decode core width unsupported");
     TYLOINFER_RUNTIME_CHECK(threads==256 || threads==512 || threads==1024,"GDN decode core block width unsupported");
@@ -439,7 +437,7 @@ std::vector<mfq_tensor_backend::Tensor> mfq_hip_gdn_stateful::decode(
         channels_first && transposed_state && inplace_state && !independent &&
         !checkpoint_convolution.defined() && !output_half && qkv.scalar_type()==tb::kFloat32 &&
         alpha.scalar_type()==tb::kFloat32 && gdn_stateful_gfx942(qkv.get_device());
-    const bool separate=dpp && batch<=2 && !tile_option;
+    const bool separate=dpp && batch<=2;
     const auto overlaps_history=[&](const tb::Tensor& value) {
         const auto begin=reinterpret_cast<uintptr_t>(value.data_ptr());
         const auto history=reinterpret_cast<uintptr_t>(convolution_state.data_ptr());
@@ -448,7 +446,7 @@ std::vector<mfq_tensor_backend::Tensor> mfq_hip_gdn_stateful::decode(
     const bool commit_convolution=inplace_convolution && separate && qkv.is_contiguous() && output_gate.is_contiguous() &&
         !overlaps_history(qkv) && !overlaps_history(output_gate) && !overlaps_history(norm_weight);
     auto conv=commit_convolution?convolution_state:tb::empty({batch,taps-1,channels},convolution_state.options());
-    if((tiles>1 || separate) && !workspace.defined() && !independent)workspace=tb::zeros({batch,value_heads,width+1},convolution_state.options());
+    if(separate && !workspace.defined() && !independent)workspace=tb::zeros({batch,value_heads,width+1},convolution_state.options());
     TYLOINFER_RUNTIME_CHECK(!workspace.defined() || (real(workspace) &&
         workspace.sizes().vec()==std::vector<int64_t>({state_batch,value_heads,width+1})),
         "GDN decode core workspace shape/device/dtype disagrees");
@@ -471,9 +469,6 @@ std::vector<mfq_tensor_backend::Tensor> mfq_hip_gdn_stateful::decode(
             };
             if(commit_convolution){run.template operator()<8,true,true>();finish.template operator()<true>();}
             else{run.template operator()<8,true>();finish.template operator()<false>();}
-            static std::atomic_flag reported=ATOMIC_FLAG_INIT;
-            if(!reported.test_and_set(std::memory_order_relaxed))
-                std::fprintf(stderr,"native_gdn_split tiles=8 stages=2 atomic_join=0 state=f32\n");
         } else run.template operator()<1,false>();
         TYLOINFER_CUDA_CHECK(hipGetLastError());return {output,conv,state};
     }
@@ -491,8 +486,7 @@ std::vector<mfq_tensor_backend::Tensor> mfq_hip_gdn_stateful::decode(
             checkpoint_recurrent.defined()?checkpoint_recurrent.data_ptr<float>():nullptr);
     };
     const auto outputs=[&]<int Tiles,class Qkv,class Gate,bool Snapshot>() {
-        const auto* fixed=std::getenv("TYLOINFER_HIP_GDN_STATE_FIXED");
-        if(width==128 && taps==4 && (!fixed || fixed[0]!='0')) {
+        if(width==128 && taps==4) {
             if(output_half)launch.template operator()<Tiles,Qkv,Gate,mfq_half,Snapshot,128,4>();
             else launch.template operator()<Tiles,Qkv,Gate,float,Snapshot,128,4>();
         } else {

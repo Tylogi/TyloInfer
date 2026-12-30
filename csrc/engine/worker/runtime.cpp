@@ -7,7 +7,6 @@
 
 #if TYLOINFER_WORKER_CUDA
 #include "engine/backends/cuda/native/determinism.h"
-#include "engine/backends/cuda/native/startup.h"
 #elif TYLOINFER_WORKER_METAL
 #include "engine/backends/metal/native/device.h"
 #endif
@@ -115,6 +114,10 @@ std::vector<int> placement_devices(const PlacementSpec& placement, DeviceType ba
             invalid("placement contains duplicate devices");
         result.push_back(index);
     }
+    // CUDA numbers the Host-selected devices in CUDA_VISIBLE_DEVICES order.
+    if (backend == DeviceType::cuda)
+        for (std::size_t i = 0; i < result.size(); ++i)
+            result[i] = static_cast<int>(i);
     if (!placement.split_ratios().empty() && placement.split_ratios_size() != placement.devices_size())
         invalid("split_ratios must match placement devices");
     for (const double ratio : placement.split_ratios())
@@ -182,6 +185,13 @@ EngineOptions options_for(const LoadSpec& spec, const ModelSourceSpec& source, b
             parse_range(range, options.cpu_offload_layers);
         if (placement.has_moe_gpu_cache_bytes())
             options.moe_gpu_cache_gb = static_cast<double>(placement.moe_gpu_cache_bytes()) / (1ull << 30);
+        if (placement.has_moe_host_cache_bytes()) {
+            if (placement.moe_host_cache_bytes() > std::numeric_limits<std::size_t>::max())
+                invalid("placement.moe_host_cache_bytes exceeds the worker address space");
+            options.moe_host_cache_bytes = static_cast<std::size_t>(placement.moe_host_cache_bytes());
+        }
+        if (placement.has_ssd_streaming())
+            options.ssd_streaming = placement.ssd_streaming();
         if (placement.has_moe_cache_profile()) {
             (void)path_value(placement.moe_cache_profile(), "placement.moe_cache_profile");
             options.moe_cache_profile_path = placement.moe_cache_profile();
@@ -197,6 +207,11 @@ EngineOptions options_for(const LoadSpec& spec, const ModelSourceSpec& source, b
 
     if (!paired && spec.has_batching()) {
         const auto& batch = spec.batching();
+        if (batch.has_workspace_bytes()) {
+            if (batch.workspace_bytes() > std::numeric_limits<std::size_t>::max())
+                invalid("batching.workspace_bytes exceeds the worker address space");
+            options.workspace_bytes = static_cast<std::size_t>(batch.workspace_bytes());
+        }
         if (batch.has_cuda_graph())
             options.cuda_graph = batch.cuda_graph();
         if (batch.has_packed_prefill())
@@ -254,33 +269,40 @@ EngineOptions options_for(const LoadSpec& spec, const ModelSourceSpec& source, b
                 invalid("kv.ram_budget_bytes exceeds the worker address space");
             target.ram_budget_bytes = static_cast<std::size_t>(kv->ram_budget_bytes());
         }
-        if (kv->has_key_bits() || kv->has_value_bits()) {
-            const double key = kv->has_key_bits() ? kv->key_bits() : kv->value_bits();
-            const double value = kv->has_value_bits() ? kv->value_bits() : key;
-            if (!std::isfinite(key) || !std::isfinite(value) || key < 0 || value < 0 || std::floor(key) != key ||
-                std::floor(value) != value)
-                invalid("kv key/value bits must be non-negative integers");
-            target.turboquant_k_bits = key;
-            target.turboquant_v_bits = value;
-        } else if (kv->has_precision()) {
-            switch (kv->precision()) {
-            case KV_PRECISION_MODE_FP16:
-                target.turboquant_k_bits = 0;
-                target.turboquant_v_bits = 0;
-                break;
-            case KV_PRECISION_MODE_INT8:
-                target.turboquant_k_bits = 8;
-                target.turboquant_v_bits = 8;
-                break;
-            case KV_PRECISION_MODE_TURBOQUANT:
-                invalid("kv TURBOQUANT requires key_bits/value_bits");
-            case KV_PRECISION_MODE_AUTO:
-            case KV_PRECISION_MODE_UNSPECIFIED:
-                break;
-            default:
-                invalid("unknown kv precision");
-            }
+        if (kv->has_qsa_gpu_budget_bytes()) {
+            if (kv->qsa_gpu_budget_bytes() > std::numeric_limits<std::size_t>::max())
+                invalid("kv.qsa_gpu_budget_bytes exceeds the worker address space");
+            target.qsa_gpu_budget_bytes = static_cast<std::size_t>(kv->qsa_gpu_budget_bytes());
         }
+        if (kv->has_qsa_ram_budget_bytes()) {
+            if (kv->qsa_ram_budget_bytes() > std::numeric_limits<std::size_t>::max())
+                invalid("kv.qsa_ram_budget_bytes exceeds the worker address space");
+            target.qsa_ram_budget_bytes = static_cast<std::size_t>(kv->qsa_ram_budget_bytes());
+        }
+        auto raw = state::RawKvPrecision::unspecified;
+        switch (kv->precision()) {
+        case KV_PRECISION_MODE_FP16:
+            raw = state::RawKvPrecision::fp16;
+            break;
+        case KV_PRECISION_MODE_INT8:
+            raw = state::RawKvPrecision::int8;
+            break;
+        case KV_PRECISION_MODE_TURBOQUANT:
+            if (!kv->has_key_bits() && !kv->has_value_bits())
+                invalid("kv TURBOQUANT requires key_bits/value_bits");
+            break;
+        case KV_PRECISION_MODE_AUTO:
+        case KV_PRECISION_MODE_UNSPECIFIED:
+            break;
+        default:
+            invalid("unknown kv precision");
+        }
+        std::optional<double> key, value;
+        if (kv->has_key_bits())
+            key = kv->key_bits();
+        if (kv->has_value_bits())
+            value = kv->value_bits();
+        target.precision = state::kv_precision(raw, key, value);
         if (kv->has_qsa_mode()) {
             switch (kv->qsa_mode()) {
             case QSA_MODE_ADAPTIVE:
@@ -350,7 +372,6 @@ EngineOptions options_for(const LoadSpec& spec, const ModelSourceSpec& source, b
 
 void configure_startup(const LoadSpec& spec) {
 #if TYLOINFER_WORKER_CUDA
-    cuda::configure_cuda_startup();
     cuda::deterministic_requested.store(spec.has_deterministic() && spec.deterministic(), std::memory_order_relaxed);
 #elif TYLOINFER_WORKER_METAL
     (void)spec;
@@ -469,8 +490,7 @@ struct Runtime::Impl {
             pair_options.kv.gpu_budget_bytes = 0;
             pair_options.kv.ram_budget_bytes = 0;
             pair_options.kv.ram_preallocated = true;
-            pair_options.kv.turboquant_k_bits = 8;
-            pair_options.kv.turboquant_v_bits = 8;
+            pair_options.kv.precision = state::kv_precision(state::RawKvPrecision::int8, 8, 8);
             paired = engine::load(std::move(pair_options));
             if (!paired->info().decisions)
                 invalid("paired_decision source is not a decision model");

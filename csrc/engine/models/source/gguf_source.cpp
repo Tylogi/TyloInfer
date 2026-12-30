@@ -252,7 +252,7 @@ std::vector<std::byte> deepseek_engram_asset(const Metadata& meta, const Metadat
 struct GgufSource::Impl {
     std::vector<std::filesystem::path> paths;
     std::vector<std::shared_ptr<const gguf::File>> files;
-    FileReadMode default_read_mode = model_file_read_mode();
+    FileReadMode default_read_mode = FileReadMode::Buffered;
     std::string arch;
     std::string family;
     std::unordered_map<std::string, std::string> metadata;
