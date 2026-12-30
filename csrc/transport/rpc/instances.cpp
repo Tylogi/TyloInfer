@@ -84,6 +84,8 @@ struct Instances::Entry {
     }
 
     void calibrate(const Control& control, const WorkerTelemetrySnapshot& sample, const InstanceSnapshot& ready) {
+        if (ready.has_runtime())
+            *info.mutable_runtime() = ready.runtime();
         DeviceBytes measured;
         std::uint64_t total = 0;
         for (const auto& device : sample.dynamic_metrics().devices()) {
@@ -498,7 +500,7 @@ Status Instances::change(ServerContext& ctx, const Request& request, Response& r
     auto child = grpc::ClientContext::FromServerContext(ctx);
     worker->authenticate(*child);
     auto status = (worker->stub.get()->*method)(child.get(), request, &response);
-    if constexpr (std::is_same_v<Request, UpdateMemoryBudgetRequest>) {
+    if constexpr (std::is_same_v<Request, UpdateMemoryBudgetRequest> || std::is_same_v<Request, ManageCacheRequest>) {
         if (status.ok()) {
             const auto sample = worker->sample(true);
             std::lock_guard lock(mutex_);
@@ -580,7 +582,12 @@ Status Instances::WatchTelemetry(ServerContext* context, const WatchTelemetryReq
             for (const auto& worker : active) {
                 if (context->IsCancelled())
                     return Status::CANCELLED;
-                const auto snapshot = worker->sample();
+                const auto snapshot = worker->sample(true);
+                if (snapshot.static_snapshot().instances_size()) {
+                    std::lock_guard lock(mutex_);
+                    if (worker->info.state() == "ACTIVE" && !worker->exited)
+                        *worker->info.mutable_runtime() = snapshot.static_snapshot().instances(0).runtime();
+                }
                 for (const auto& instance : snapshot.dynamic_metrics().instances())
                     *frame.add_instances() = instance;
                 for (const auto& sample : snapshot.dynamic_metrics().devices()) {

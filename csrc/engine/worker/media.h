@@ -9,7 +9,8 @@
 
 namespace tyloi::engine {
 struct EngineRequest;
-}
+struct EngineInfo;
+} // namespace tyloi::engine
 
 namespace tyloi::worker {
 
@@ -31,7 +32,8 @@ class MediaService : public WorkerInferenceService::Service {
     Authorize authorize_;
 
     // Decode the wire media envelope into the engine's native multimodal input.
-    void attach_media(const GenerateRequest&, engine::EngineRequest&, const Runtime&) const;
+    void attach_media(const google::protobuf::RepeatedPtrField<MediaAttachment>&, engine::EngineRequest&,
+                      const Runtime&, const engine::EngineInfo&) const;
 
   private:
     std::timed_mutex realtime_mutex_;

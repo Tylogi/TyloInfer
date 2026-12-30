@@ -1,9 +1,8 @@
-import { basename, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { ResourceMonitor } from './monitor.ts';
 import { modelReads } from './rpc/reads.ts';
 import { HostRpcClient } from './rpc/client.ts';
 import { hardwareFromSnapshot, standaloneHardware } from './hardware.ts';
-import { NativeHost } from './native-host.ts';
 import { CATALOG_FILE } from './data-dir.ts';
 import { Database } from './db/database.ts';
 import { DirectoryLock } from './db/lock.ts';
@@ -21,7 +20,7 @@ export interface InferenceOptions extends Partial<ModelsOptions> {
 /** Owns one catalog and its native workers, independently of HTTP or DSH. */
 export class InferenceService {
   readonly database;
-  readonly models;
+  readonly models: Models;
   readonly downloads;
   readonly hub;
   readonly media;
@@ -30,7 +29,6 @@ export class InferenceService {
   readonly monitor = new ResourceMonitor();
   readonly #rpc?: HostRpcClient;
   private readonly lock;
-  private readonly host?: NativeHost;
   private closing?: Promise<void>;
 
   private constructor(options: InferenceOptions) {
@@ -48,11 +46,10 @@ export class InferenceService {
           this.models.reclaimPrefixSpace(path, required),
       });
       this.voice = new Voice(database, this.downloads);
-      if (options.executable && /^tyloi-host(?:\.exe)?$/i.test(basename(options.executable))) {
-        this.#rpc = new HostRpcClient();
-        // The legacy worker manager starts only when a model or media operation needs it.
-        this.host = new NativeHost(options.executable, options.runtimeEnvironment);
-      }
+      if (options.executable)
+        this.#rpc = new HostRpcClient({
+          onFailure: (error) => this.models.hostFailed(error.message),
+        });
       const rpc = this.#rpc;
       let sequence = 0;
       this.hardware =
@@ -62,26 +59,30 @@ export class InferenceService {
           const snapshot = await rpc.getHardware(signal);
           return {
             ...hardwareFromSnapshot(snapshot),
-            engines: this.host?.reservations.size ?? 0,
+            engines: this.models.resources().loadedModels,
             sample_age_ms: Math.max(0, Date.now() - Number(snapshot.sampledAtUnixMs)),
             sequence: ++sequence,
             stale: snapshot.stale ?? false,
           };
         });
-      this.models = new Models(database, {
-        ...options,
-        maxRequests:
-          options.maxRequests ??
-          (process.platform === 'darwin' ? 8 : /hip/i.test(options.executable ?? '') ? 1 : 4),
-        roots: options.roots?.length ? options.roots : [join(directory, 'models')],
-        cacheDirectory: options.cacheDirectory ?? join(directory, 'cache'),
-        realtime:
-          options.realtime ?? ((status) => openAudio(this.host, () => this.voice.assets(), status)),
-        host: this.host,
-        rpc: rpc ? modelReads(rpc) : options.rpc,
-        hardware: this.hardware,
-        media: this.media,
-      });
+      this.models = new Models(
+        database,
+        {
+          ...options,
+          maxRequests:
+            options.maxRequests ??
+            (process.platform === 'darwin' ? 8 : /hip/i.test(options.executable ?? '') ? 1 : 4),
+          roots: options.roots?.length ? options.roots : [join(directory, 'models')],
+          cacheDirectory: options.cacheDirectory ?? join(directory, 'cache'),
+          realtime:
+            options.realtime ??
+            ((status, instanceId) => openAudio(rpc, instanceId, () => this.voice.assets(), status)),
+          rpc: rpc ? modelReads(rpc) : options.rpc,
+          hardware: this.hardware,
+          media: this.media,
+        },
+        rpc,
+      );
       this.hub = new Hub({ database });
     } catch (error) {
       try {
@@ -98,8 +99,10 @@ export class InferenceService {
     const inference = new InferenceService(options);
     try {
       if (inference.#rpc && options.executable) {
-        await inference.#rpc.start(options.executable, options.runtimeEnvironment, signal);
-        inference.monitor.start(inference.#rpc);
+        await inference.#rpc.start(options.executable, signal);
+        inference.monitor.start(inference.#rpc, (id, message) =>
+          inference.models.workerFailed(id, message),
+        );
       }
       await inference.models.refresh(signal);
       signal?.throwIfAborted();
@@ -115,7 +118,7 @@ export class InferenceService {
     return (this.closing ??= (async () => {
       const results = await Promise.allSettled([this.models.close(), this.downloads.close()]);
       await this.monitor.close();
-      results.push(...(await Promise.allSettled([this.host?.close(), this.#rpc?.close()])));
+      results.push(...(await Promise.allSettled([this.#rpc?.close()])));
       try {
         this.database.close();
       } finally {

@@ -13,7 +13,6 @@ import {
 import type { Abortable } from 'node:events';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import {
-  engineEnvironment,
   packagedRuntime,
   usableProgram,
   type FileSystemAccess,
@@ -52,7 +51,6 @@ export interface CoreDependencies
   env: NodeJS.ProcessEnv;
   randomUUID(): string;
   origin?: string;
-  pathSeparator?: string;
 }
 
 export const CONFIG_FILE = 'studio.json';
@@ -499,16 +497,8 @@ export async function startLocal(
   ];
   if (deps.origin) args.push('--origin', deps.origin);
   const runtime = packagedRuntime({ fs, platform, ...paths, development: deps.development });
-  if (runtime) args.push('--runtime', runtime);
-  const env = engineEnvironment({
-    fs,
-    platform,
-    pathSeparator: deps.pathSeparator || ':',
-    baseEnv: deps.env,
-    resourceDir: paths.resourceDir,
-    execPath: paths.execPath,
-    runtimePath: runtime,
-  });
+  const env = { ...deps.env };
+  if (runtime) env.TYLOINFER_RUNTIME = runtime;
 
   const logFd = openLog({ fs }, logPath);
   let logOffset: number;

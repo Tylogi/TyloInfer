@@ -157,6 +157,8 @@ message DecideRequest {
   string cache_salt = 5;
   bool prefix_cache = 6;
   bool full_vocabulary = 7;
+  repeated MediaAttachment media = 8;
+  string media_prompt = 9;
 }
 
 message DecisionReadResult {
@@ -192,6 +194,7 @@ message DuplexSessionInit {
   optional double tts_temperature = 15;
   optional double tts_repetition_penalty = 16;
   optional uint64 seed = 17;
+  optional string system_prompt = 18;
 }
 
 message DuplexStepInput {
@@ -201,6 +204,7 @@ message DuplexStepInput {
   int32 max_new_speak_tokens = 4;
   bool force_listen = 5;
   bool force_speak = 6;
+  optional string text = 7;
 }
 
 message RealtimeClientEvent {
@@ -264,6 +268,7 @@ message ComputeMelRequest {
   string instance_id = 1;
   bytes pcm_f32 = 2;
   int32 sample_rate = 3;
+  optional bool fixed_floor = 4;
 }
 
 message ComputeMelResponse {
@@ -272,13 +277,43 @@ message ComputeMelResponse {
   int32 bins = 3;
 }
 
+// RGB24 frames or 16 kHz mono f32le, in stream order. Cached videos send no bytes.
+message MediaItem {
+  string type = 1;
+  string role = 2;
+  uint32 size = 3;
+  int32 width = 4;
+  int32 height = 5;
+  double fps = 6;
+  double duration = 7;
+  repeated int32 indices = 8;
+  repeated double timestamps = 9;
+  optional string cached_hash = 10;
+}
+
+message MediaInput {
+  string processor = 1;
+  repeated string texts = 2;
+  repeated MediaItem items = 3;
+  bool plan_only = 4;
+  optional uint32 video_index = 5;
+  repeated double times = 6;
+  double fps = 7;
+}
+
 message PrepareMediaChunk {
   string instance_id = 1;
   string mime_type = 2;
   bytes data = 3;
+  // Only the first chunk can describe decoded input. Otherwise data encodes MediaPayload.
+  MediaInput input = 4;
 }
 
 message PrepareMediaResponse {
   string media_handle = 1;
   string sha256 = 2;
+  string separator = 3;
+  repeated int32 indices = 4;
+  repeated string placeholders = 5;
+  repeated string video_hashes = 6;
 }

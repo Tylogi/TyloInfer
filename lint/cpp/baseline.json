@@ -1,5 +1,4 @@
 {
-  "[C1] csrc/backends/hip/commands/minicpmo45.cpp forbidden include hip/hip_runtime.h": 1,
   "[C1] csrc/backends/hip/core/decode_graph.cpp forbidden include hip/hip_runtime.h": 1,
   "[C1] csrc/backends/hip/core/full_block.cpp forbidden include hip/hip_runtime.h": 1,
   "[C1] csrc/backends/hip/core/kv_cache.cpp forbidden include hip/hip_runtime.h": 1,
@@ -464,7 +463,6 @@
   "[C1] csrc/engine/models/qwen4/cuda.h forbidden include engine/backends/cuda/ops/ffn/graph.h": 1,
   "[C1] csrc/engine/plugins/cuda.h forbidden include cuda_runtime_api.h": 1,
   "[C1] csrc/engine/plugins/qwen4/prefill_adapter.cpp forbidden include cublas_v2.h": 1,
-  "[C1] csrc/host/hardware.cpp forbidden include hip/hip_runtime.h": 1,
   "[C1] csrc/optimizations/qwen4/decode.cu forbidden include engine/backends/cuda/kernels/projection/tq/compact.cuh": 1,
   "[C1] csrc/optimizations/qwen4/decode.cu forbidden include engine/backends/cuda/native/env.h": 1,
   "[C1] csrc/optimizations/qwen4/decode.cu forbidden include engine/backends/cuda/kernels/parameter.h": 1,
@@ -540,7 +538,6 @@
     "backends/metal -> engine/requests",
     "backends/metal -> engine/state",
     "backends/metal -> tests",
-    "backends/metal -> transport",
     "engine -> engine/backends/cuda",
     "engine -> engine/generation",
     "engine -> engine/models",
@@ -613,13 +610,7 @@
     "tests -> engine/requests",
     "tests -> engine/requests/text",
     "tests -> engine/scheduler",
-    "tests -> engine/state",
-    "tests -> transport",
-    "tests -> transport/protocol",
-    "transport -> engine",
-    "transport -> transport/protocol",
-    "transport/protocol -> engine",
-    "transport/protocol -> engine/requests"
+    "tests -> engine/state"
   ],
   "[C3] csrc/engine/models/deepseek_v4/forward.h leaks cublas_v2.h": 1,
   "[C3] csrc/engine/models/deepseek_v4/forward.h leaks cuda_bf16.h": 1,

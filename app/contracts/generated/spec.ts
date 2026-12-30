@@ -158,6 +158,40 @@ export interface EffectiveLoadSpec {
   adjustments: AdjustmentReason[];
 }
 
+export interface RuntimeCapabilities {
+  family: string;
+  text: boolean;
+  imageInput: boolean;
+  videoInput: boolean;
+  audioInput: boolean;
+  audioOutput: boolean;
+  fullDuplex: boolean;
+  mtp: boolean;
+  source: string;
+  interleavedVision: boolean;
+  mediaProcessor: string;
+}
+
+export interface RuntimeInfo {
+  modelType: string;
+  maxContext: bigint;
+  maxRequests: number;
+  vocabSize: number;
+  capabilities?: RuntimeCapabilities | undefined;
+  decisionCapabilities?: RuntimeCapabilities | undefined;
+  thinking: boolean;
+  reasoningEffortValues: string[];
+  mtpAvailable: boolean;
+  duplex: boolean;
+  probability: boolean;
+  metrics: { [key: string]: number };
+}
+
+export interface RuntimeInfo_MetricsEntry {
+  key: string;
+  value: number;
+}
+
 export interface InstanceSnapshot {
   instanceId: string;
   state: string;
@@ -166,6 +200,7 @@ export interface InstanceSnapshot {
   reservedVramBytes: bigint;
   reservedRamBytes: bigint;
   effectiveLoadSpec?: EffectiveLoadSpec | undefined;
+  runtime?: RuntimeInfo | undefined;
 }
 
 export interface LoadEvent {

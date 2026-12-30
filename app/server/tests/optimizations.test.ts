@@ -15,12 +15,11 @@ void test('optimization updates verify release assets and preserve disabled pack
   const packages = new Optimizations(
     {
       roots: [],
-      executable: process.execPath,
+      executable: join(root, 'tyloi-host'),
       rpc: {
         ...fixtureReads(),
         getHardware: () => Promise.resolve({ backend: 'cuda', pluginAbi: 1, cudaRuntimeMajor: 12 }),
       },
-      runtimeEnvironment: { TYLOINFER_PLUGIN_DIR: root },
     },
     () => busy,
   );
@@ -30,7 +29,7 @@ void test('optimization updates verify release assets and preserve disabled pack
   });
 
   const library = 'tyloinfer-opt-qwen4' + (process.platform === 'win32' ? '.dll' : '.so');
-  const destination = join(root, 'cuda', 'qwen4', library);
+  const destination = join(root, 'plugins', 'cuda', 'qwen4', library);
   const item = {
     schema: 1,
     id: 'qwen4',
@@ -102,7 +101,7 @@ void test('optimization updates verify release assets and preserve disabled pack
   const current = (await packages.list(false)).data[0];
   assert.equal(current?.installed_version, '2');
   assert.equal(current?.enabled, false);
-  const extra = join(root, 'cuda', 'qwen4', 'notes.txt');
+  const extra = join(root, 'plugins', 'cuda', 'qwen4', 'notes.txt');
   await writeFile(extra, 'user file');
   itemAt(item.files, 0).sha256 = createHash('sha256').update(library).digest('hex');
   await packages.list(true);

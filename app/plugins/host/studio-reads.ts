@@ -18,7 +18,6 @@ import {
 import { servingView, resourceView } from '../../contracts/format/telemetry.ts';
 import { directoryView } from '../../contracts/format/directories.ts';
 import { memoryPolicyView } from '../../contracts/format/policy.ts';
-import { RuntimeCapabilityCache } from '../../inference/runtime-capability-cache.ts';
 import type { StudioValues, StudioParams } from '../../contracts/rpc/schema.ts';
 
 export function studioReads(inference: InferenceService) {
@@ -57,7 +56,6 @@ export function studioReads(inference: InferenceService) {
   };
   let hw: { until: number; value: ReturnType<InferenceService['hardware']> } | undefined;
   const hardware = () => {
-    if (inference.models.options.host) return inference.hardware();
     if (!hw || hw.until < Date.now()) {
       const value = inference.hardware();
       hw = { until: Date.now() + 1000, value };
@@ -67,17 +65,12 @@ export function studioReads(inference: InferenceService) {
     }
     return hw.value;
   };
-  const capabilities = new RuntimeCapabilityCache();
   const statuses = async (signal?: AbortSignal) => {
     const list = await inference.models.list({}, signal);
     const states = await Promise.all(
       list.filter(hasRuntime).map(async (m) => {
         const model = await inference.models.get(m.id, signal);
-        return capabilities.merge(
-          await model.status(signal),
-          (shared) => model.capabilities(shared),
-          signal,
-        );
+        return model.status(signal);
       }),
     );
     return states.filter(hasRuntime);

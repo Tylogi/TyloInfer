@@ -139,6 +139,35 @@ message EffectiveLoadSpec {
   repeated AdjustmentReason adjustments = 3;
 }
 
+message RuntimeCapabilities {
+  string family = 1;
+  bool text = 2;
+  bool image_input = 3;
+  bool video_input = 4;
+  bool audio_input = 5;
+  bool audio_output = 6;
+  bool full_duplex = 7;
+  bool mtp = 8;
+  string source = 9;
+  bool interleaved_vision = 10;
+  string media_processor = 11;
+}
+
+message RuntimeInfo {
+  string model_type = 1;
+  int64 max_context = 2;
+  uint32 max_requests = 3;
+  int32 vocab_size = 4;
+  RuntimeCapabilities capabilities = 5;
+  RuntimeCapabilities decision_capabilities = 6;
+  bool thinking = 7;
+  repeated string reasoning_effort_values = 8;
+  bool mtp_available = 9;
+  bool duplex = 10;
+  bool probability = 11;
+  map<string, double> metrics = 12;
+}
+
 message InstanceSnapshot {
   string instance_id = 1;
   string state = 2;
@@ -147,6 +176,7 @@ message InstanceSnapshot {
   uint64 reserved_vram_bytes = 5;
   uint64 reserved_ram_bytes = 6;
   EffectiveLoadSpec effective_load_spec = 7;
+  RuntimeInfo runtime = 8;
 }
 
 message LoadEvent {

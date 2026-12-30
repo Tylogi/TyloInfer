@@ -1,10 +1,8 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { InferenceSession, Tensor } from 'onnxruntime-node';
 import { decodeMedia } from './media/prepare.ts';
-import type { NativeHost } from './native-host.ts';
+import type { HostRpcClient } from './rpc/client.ts';
 import { ServerError } from './errors.ts';
 
 const f32 = (data: Float32Array, ...shape: number[]) => new Tensor('float32', data, shape);
@@ -67,7 +65,8 @@ function cache(output: InferenceSession.ReturnType, reference: number): Cache {
 }
 
 export class Token2Wav {
-  readonly #host: NativeHost;
+  readonly #host: HostRpcClient;
+  readonly #instanceId: string;
   readonly #assets: string;
   readonly #sessions = new Map<string, InferenceSession>();
   #speaker!: Tensor;
@@ -80,62 +79,54 @@ export class Token2Wav {
   #source = empty;
   #speech = empty;
 
-  constructor(host: NativeHost, root: string) {
+  constructor(host: HostRpcClient, instanceId: string, root: string) {
     this.#host = host;
+    this.#instanceId = instanceId;
     this.#assets = join(root, 'assets');
   }
 
   async #load(name: string, graph = false) {
     const path = join(this.#assets, 'token2wav', name + '.onnx');
-    // ONNX resolves external tensor offsets relative to the graph file.
-    const local = graph ? path + '.' + randomUUID() + '.onnx' : path;
-    try {
-      if (graph) await copyFile(new URL('./voice/' + name + '.onnx', import.meta.url), local);
-      const session = await InferenceSession.create(local, {
-        intraOpNumThreads: 4,
-        enableCpuMemArena: false,
-      });
-      this.#sessions.set(name, session);
-      return session;
-    } finally {
-      if (graph) await rm(local, { force: true });
-    }
+    const options = { intraOpNumThreads: 4, enableCpuMemArena: false };
+    const session = graph
+      ? await InferenceSession.create(
+          Buffer.from(await readFile(new URL('./voice/' + name + '.onnx', import.meta.url))),
+          options,
+        )
+      : await InferenceSession.create(path, options);
+    this.#sessions.set(name, session);
+    return session;
   }
 
   async mel(samples: Float32Array, fixed: boolean) {
-    const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
-    try {
-      await writeFile(join(directory, '0.raw'), samples, { mode: 0o600 });
-      const file = join(directory, 'mfq-multimodal-input.bin');
-      await writeFile(file, '', { mode: 0o600, flag: 'wx' });
-      await this.#host.request(
-        'model.prepare',
-        {
-          directory,
-          token: randomBytes(32).toString('hex'),
-          inputs: [{ type: 'input_audio', fixed_floor: fixed }],
-          processor: 'minicpm_mel',
-        },
-        120000,
-      );
-      const data = await readFile(file);
-      return new Float32Array(data.buffer, data.byteOffset + 64, (data.length - 64) / 4);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    const pcmF32 = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    const result = await this.#host.computeMel({
+      instanceId: this.#instanceId,
+      pcmF32,
+      sampleRate: 16_000,
+      fixedFloor: fixed,
+    });
+    if (
+      !Number.isInteger(result.frames) ||
+      !Number.isInteger(result.bins) ||
+      result.frames <= 0 ||
+      result.bins <= 0 ||
+      result.melF32.byteLength !== result.frames * result.bins * 4
+    )
+      throw new ServerError(502, 'runtime_protocol', 'Invalid Mel response');
+    return new Float32Array(
+      result.melF32.buffer.slice(
+        result.melF32.byteOffset,
+        result.melF32.byteOffset + result.melF32.byteLength,
+      ),
+    );
   }
 
   async prepare(ref?: Float32Array) {
     if (!ref) {
-      const directory = await mkdtemp(join(tmpdir(), 'tylo-media-'));
-      try {
-        const wav = await readFile(join(this.#assets, 'system_ref_audio.wav'));
-        await decodeMedia(directory, 0, 'input_audio', wav, 16000 * 600 * 4);
-        const data = await readFile(join(directory, '0.raw'));
-        ref = new Float32Array(data.buffer, data.byteOffset, data.length / 4);
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
+      const wav = await readFile(join(this.#assets, 'system_ref_audio.wav'));
+      const data = (await decodeMedia('input_audio', wav, 16000 * 600 * 4)).data;
+      ref = new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
     }
     if (ref.length < 1600 || ref.length > 16000 * 30)
       throw new ServerError(

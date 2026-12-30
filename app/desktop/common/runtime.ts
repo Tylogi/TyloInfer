@@ -61,33 +61,3 @@ export function packagedRuntime({
   }
   return null;
 }
-
-type EngineEnvironmentOptions = RuntimeLookup & {
-  pathSeparator: string;
-  baseEnv: NodeJS.ProcessEnv;
-  runtimePath: string | null;
-};
-
-export function engineEnvironment({
-  fs,
-  platform,
-  pathSeparator,
-  baseEnv,
-  resourceDir,
-  execPath,
-  runtimePath,
-}: EngineEnvironmentOptions) {
-  const env = { ...baseEnv };
-  if (platform === 'win32' && runtimePath) {
-    const dllDir = dirnameOf(runtimePath);
-    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
-    env[pathKey] = [dllDir, env[pathKey]].filter(Boolean).join(pathSeparator);
-  }
-  const metallib = `${resourceDir}/mlx.metallib`;
-  if (fs.existsSync(metallib)) env.TYLOINFER_MLX_METALLIB = metallib;
-  if (platform === 'darwin' && execPath) {
-    const library = `${dirnameOf(dirnameOf(execPath))}/Frameworks/libmfq_avfoundation_video.dylib`;
-    if (fs.existsSync(library)) env.TYLOINFER_AVFOUNDATION_VIDEO_LIBRARY = library;
-  }
-  return env;
-}

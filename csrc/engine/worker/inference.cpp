@@ -437,8 +437,8 @@ class InferenceService final : public MediaService {
                                "worker instance is not loaded");
             validate_instance(*runtime, request->instance_id(), *context);
             auto submitted = make_request(*request);
-            if (request->media_size())
-                attach_media(*request, submitted, *runtime);
+            if (!request->media().empty())
+                attach_media(request->media(), submitted, *runtime, runtime->engine().info());
             submitted.input.stop_token_ids = stop_token_ids(*request);
             const auto& speculative = runtime->spec().speculative();
             if (!request->sampling().has_enable_mtp() && speculative.has_enable_mtp() && !speculative.has_draft_model())

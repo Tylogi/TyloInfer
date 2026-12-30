@@ -159,6 +159,40 @@ export interface EffectiveLoadSpec {
   adjustments: AdjustmentReason[];
 }
 
+export interface RuntimeCapabilities {
+  family: string;
+  text: boolean;
+  imageInput: boolean;
+  videoInput: boolean;
+  audioInput: boolean;
+  audioOutput: boolean;
+  fullDuplex: boolean;
+  mtp: boolean;
+  source: string;
+  interleavedVision: boolean;
+  mediaProcessor: string;
+}
+
+export interface RuntimeInfo {
+  modelType: string;
+  maxContext: bigint;
+  maxRequests: number;
+  vocabSize: number;
+  capabilities?: RuntimeCapabilities | undefined;
+  decisionCapabilities?: RuntimeCapabilities | undefined;
+  thinking: boolean;
+  reasoningEffortValues: string[];
+  mtpAvailable: boolean;
+  duplex: boolean;
+  probability: boolean;
+  metrics: { [key: string]: number };
+}
+
+export interface RuntimeInfo_MetricsEntry {
+  key: string;
+  value: number;
+}
+
 export interface InstanceSnapshot {
   instanceId: string;
   state: string;
@@ -167,6 +201,7 @@ export interface InstanceSnapshot {
   reservedVramBytes: bigint;
   reservedRamBytes: bigint;
   effectiveLoadSpec?: EffectiveLoadSpec | undefined;
+  runtime?: RuntimeInfo | undefined;
 }
 
 export interface LoadEvent {
@@ -1434,6 +1469,395 @@ export const EffectiveLoadSpec: MessageFns<EffectiveLoadSpec> = {
   },
 };
 
+function createBaseRuntimeCapabilities(): RuntimeCapabilities {
+  return {
+    family: '',
+    text: false,
+    imageInput: false,
+    videoInput: false,
+    audioInput: false,
+    audioOutput: false,
+    fullDuplex: false,
+    mtp: false,
+    source: '',
+    interleavedVision: false,
+    mediaProcessor: '',
+  };
+}
+
+export const RuntimeCapabilities: MessageFns<RuntimeCapabilities> = {
+  encode(message: RuntimeCapabilities, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.family !== '') {
+      writer.uint32(10).string(message.family);
+    }
+    if (message.text !== false) {
+      writer.uint32(16).bool(message.text);
+    }
+    if (message.imageInput !== false) {
+      writer.uint32(24).bool(message.imageInput);
+    }
+    if (message.videoInput !== false) {
+      writer.uint32(32).bool(message.videoInput);
+    }
+    if (message.audioInput !== false) {
+      writer.uint32(40).bool(message.audioInput);
+    }
+    if (message.audioOutput !== false) {
+      writer.uint32(48).bool(message.audioOutput);
+    }
+    if (message.fullDuplex !== false) {
+      writer.uint32(56).bool(message.fullDuplex);
+    }
+    if (message.mtp !== false) {
+      writer.uint32(64).bool(message.mtp);
+    }
+    if (message.source !== '') {
+      writer.uint32(74).string(message.source);
+    }
+    if (message.interleavedVision !== false) {
+      writer.uint32(80).bool(message.interleavedVision);
+    }
+    if (message.mediaProcessor !== '') {
+      writer.uint32(90).string(message.mediaProcessor);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RuntimeCapabilities {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseRuntimeCapabilities();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.family = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.text = reader.bool();
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.imageInput = reader.bool();
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.videoInput = reader.bool();
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.audioInput = reader.bool();
+          continue;
+        }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.audioOutput = reader.bool();
+          continue;
+        }
+        case 7: {
+          if (tag !== 56) {
+            break;
+          }
+
+          message.fullDuplex = reader.bool();
+          continue;
+        }
+        case 8: {
+          if (tag !== 64) {
+            break;
+          }
+
+          message.mtp = reader.bool();
+          continue;
+        }
+        case 9: {
+          if (tag !== 74) {
+            break;
+          }
+
+          message.source = reader.string();
+          continue;
+        }
+        case 10: {
+          if (tag !== 80) {
+            break;
+          }
+
+          message.interleavedVision = reader.bool();
+          continue;
+        }
+        case 11: {
+          if (tag !== 90) {
+            break;
+          }
+
+          message.mediaProcessor = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseRuntimeInfo(): RuntimeInfo {
+  return {
+    modelType: '',
+    maxContext: 0n,
+    maxRequests: 0,
+    vocabSize: 0,
+    capabilities: undefined,
+    decisionCapabilities: undefined,
+    thinking: false,
+    reasoningEffortValues: [],
+    mtpAvailable: false,
+    duplex: false,
+    probability: false,
+    metrics: {},
+  };
+}
+
+export const RuntimeInfo: MessageFns<RuntimeInfo> = {
+  encode(message: RuntimeInfo, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.modelType !== '') {
+      writer.uint32(10).string(message.modelType);
+    }
+    if (message.maxContext !== 0n) {
+      if (BigInt.asIntN(64, message.maxContext) !== message.maxContext) {
+        throw new globalThis.Error(
+          'value provided for field message.maxContext of type int64 too large',
+        );
+      }
+      writer.uint32(16).int64(message.maxContext);
+    }
+    if (message.maxRequests !== 0) {
+      writer.uint32(24).uint32(message.maxRequests);
+    }
+    if (message.vocabSize !== 0) {
+      writer.uint32(32).int32(message.vocabSize);
+    }
+    if (message.capabilities !== undefined) {
+      RuntimeCapabilities.encode(message.capabilities, writer.uint32(42).fork()).join();
+    }
+    if (message.decisionCapabilities !== undefined) {
+      RuntimeCapabilities.encode(message.decisionCapabilities, writer.uint32(50).fork()).join();
+    }
+    if (message.thinking !== false) {
+      writer.uint32(56).bool(message.thinking);
+    }
+    for (const v of message.reasoningEffortValues) {
+      writer.uint32(66).string(v);
+    }
+    if (message.mtpAvailable !== false) {
+      writer.uint32(72).bool(message.mtpAvailable);
+    }
+    if (message.duplex !== false) {
+      writer.uint32(80).bool(message.duplex);
+    }
+    if (message.probability !== false) {
+      writer.uint32(88).bool(message.probability);
+    }
+    Object.entries(message.metrics).forEach(([key, value]) => {
+      RuntimeInfo_MetricsEntry.encode({ key, value }, writer.uint32(98).fork()).join();
+    });
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RuntimeInfo {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseRuntimeInfo();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.modelType = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.maxContext = reader.int64() as bigint;
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.maxRequests = reader.uint32();
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.vocabSize = reader.int32();
+          continue;
+        }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.capabilities = RuntimeCapabilities.decode(reader, reader.uint32());
+          continue;
+        }
+        case 6: {
+          if (tag !== 50) {
+            break;
+          }
+
+          message.decisionCapabilities = RuntimeCapabilities.decode(reader, reader.uint32());
+          continue;
+        }
+        case 7: {
+          if (tag !== 56) {
+            break;
+          }
+
+          message.thinking = reader.bool();
+          continue;
+        }
+        case 8: {
+          if (tag !== 66) {
+            break;
+          }
+
+          message.reasoningEffortValues.push(reader.string());
+          continue;
+        }
+        case 9: {
+          if (tag !== 72) {
+            break;
+          }
+
+          message.mtpAvailable = reader.bool();
+          continue;
+        }
+        case 10: {
+          if (tag !== 80) {
+            break;
+          }
+
+          message.duplex = reader.bool();
+          continue;
+        }
+        case 11: {
+          if (tag !== 88) {
+            break;
+          }
+
+          message.probability = reader.bool();
+          continue;
+        }
+        case 12: {
+          if (tag !== 98) {
+            break;
+          }
+
+          const entry12 = RuntimeInfo_MetricsEntry.decode(reader, reader.uint32());
+          if (entry12.value !== undefined) {
+            message.metrics[entry12.key] = entry12.value;
+          }
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseRuntimeInfo_MetricsEntry(): RuntimeInfo_MetricsEntry {
+  return { key: '', value: 0 };
+}
+
+export const RuntimeInfo_MetricsEntry: MessageFns<RuntimeInfo_MetricsEntry> = {
+  encode(
+    message: RuntimeInfo_MetricsEntry,
+    writer: BinaryWriter = new BinaryWriter(),
+  ): BinaryWriter {
+    if (message.key !== '') {
+      writer.uint32(10).string(message.key);
+    }
+    if (message.value !== 0) {
+      writer.uint32(17).double(message.value);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RuntimeInfo_MetricsEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseRuntimeInfo_MetricsEntry();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.key = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 17) {
+            break;
+          }
+
+          message.value = reader.double();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
 function createBaseInstanceSnapshot(): InstanceSnapshot {
   return {
     instanceId: '',
@@ -1443,6 +1867,7 @@ function createBaseInstanceSnapshot(): InstanceSnapshot {
     reservedVramBytes: 0n,
     reservedRamBytes: 0n,
     effectiveLoadSpec: undefined,
+    runtime: undefined,
   };
 }
 
@@ -1483,6 +1908,9 @@ export const InstanceSnapshot: MessageFns<InstanceSnapshot> = {
     }
     if (message.effectiveLoadSpec !== undefined) {
       EffectiveLoadSpec.encode(message.effectiveLoadSpec, writer.uint32(58).fork()).join();
+    }
+    if (message.runtime !== undefined) {
+      RuntimeInfo.encode(message.runtime, writer.uint32(66).fork()).join();
     }
     return writer;
   },
@@ -1548,6 +1976,14 @@ export const InstanceSnapshot: MessageFns<InstanceSnapshot> = {
           }
 
           message.effectiveLoadSpec = EffectiveLoadSpec.decode(reader, reader.uint32());
+          continue;
+        }
+        case 8: {
+          if (tag !== 66) {
+            break;
+          }
+
+          message.runtime = RuntimeInfo.decode(reader, reader.uint32());
           continue;
         }
       }

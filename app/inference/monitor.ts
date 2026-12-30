@@ -4,6 +4,8 @@ import type { HostRpcClient } from './rpc/client.ts';
 import type { ResourceSample } from '../contracts/api/native.ts';
 export type { ResourceSample } from '../contracts/api/native.ts';
 
+type WorkerFailure = (id: string, message: string) => void;
+
 const reconnectDelayMs = 100;
 const maxReconnectDelayMs = 5_000;
 
@@ -24,18 +26,21 @@ export class ResourceMonitor {
   private readonly lifetime = new AbortController();
   private watching?: Promise<void>;
 
-  start(client: Pick<HostRpcClient, 'watchTelemetry'>) {
+  start(client: Pick<HostRpcClient, 'watchTelemetry'>, onFailure?: WorkerFailure) {
     if (this.watching || this.lifetime.signal.aborted) return;
-    this.watching = this.watch(client);
+    this.watching = this.watch(client, onFailure);
   }
 
-  private async watch(client: Pick<HostRpcClient, 'watchTelemetry'>) {
+  private async watch(client: Pick<HostRpcClient, 'watchTelemetry'>, onFailure?: WorkerFailure) {
     let delayMs = reconnectDelayMs;
     while (!this.lifetime.signal.aborted) {
       try {
         await client.watchTelemetry(({ event }) => {
           const gpu: Record<string, number> = {};
-          if (event?.$case === 'staticSnapshot' && event.value.hardware) {
+          if (event?.$case === 'error' && event.value.metadata.event === 'INSTANCE_CRASHED') {
+            const id = event.value.metadata.instance_id;
+            if (id) onFailure?.(id, event.value.message);
+          } else if (event?.$case === 'staticSnapshot' && event.value.hardware) {
             for (const [index, device] of event.value.hardware.devices.entries())
               gpu[device.id?.uuid || String(device.id?.index ?? index)] = device.utilizationPercent;
             this.latest = this.read(Number(event.value.hardware.sampledAtUnixMs), gpu);

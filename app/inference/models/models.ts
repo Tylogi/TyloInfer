@@ -1,8 +1,7 @@
 import { isNodeUrl, isNodeId, isNodeName } from '../../contracts/rules/network.ts';
 import { isRecord } from '../../contracts/api/protocol.ts';
-import type { EngineLogEntry } from '../engine.ts';
 import type { GenerationEvent } from '../types.ts';
-import type { NativeHost } from '../native-host.ts';
+import type { HostRpcClient } from '../rpc/client.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readdir, realpath, stat, statfs } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -16,11 +15,11 @@ import {
   MAX_CONCURRENT_REQUESTS,
   validateLoadOptions,
 } from '../../contracts/rules/load-context.ts';
-import { InputBudget, PreparationQueue } from './admission.ts';
+import { InputBudget } from './admission.ts';
 import { ModelPolicy } from './policy.ts';
 import type {
   DeletionPlan,
-  LoadPlan,
+  EngineLogEntry,
   ModelAlias,
   GgufDetails,
   ModelsConfiguration,
@@ -56,7 +55,7 @@ export interface RealtimeAdapter {
 
 export interface ModelsOptions {
   roots: string[];
-  realtime?(status: NativeRuntimeStatus): Promise<RealtimeAdapter>;
+  realtime?(status: NativeRuntimeStatus, instanceId: string): Promise<RealtimeAdapter>;
   media?: {
     get(id: string): { mimeType: string; size: number };
     read(id: string, signal?: AbortSignal): Promise<Buffer>;
@@ -66,14 +65,9 @@ export interface ModelsOptions {
     ): Promise<{ text: string }>;
   };
   executable?: string;
-  host?: NativeHost;
   rpc?: ModelReads;
-  runtimeArguments?: string[];
-  runtimeEnvironment?: Record<string, string>;
   maxInstances?: number;
   maxRequests?: number;
-  startupTimeoutMs?: number;
-  cancelTimeoutMs?: number;
   memoryBudgetBytes?: number;
   cacheDirectory?: string;
   hardware?: () => Promise<Hardware>;
@@ -184,12 +178,26 @@ export class Models {
   readonly options: ModelsOptions;
   private readonly configuredRoots: Set<string>;
   private instances = new Map<string, Model>();
-  private localReservations = new Map<string, number | null>();
-  readonly planning = new PreparationQueue();
-  readonly pendingLoads = new Map<string, LoadPlan>();
-  private get reservations() {
-    return this.options.host?.reservations ?? this.localReservations;
+  private readonly reservations = new Map<string, number | null>();
+  private readonly client?: HostRpcClient;
+  get rpc() {
+    if (!this.client)
+      throw new ServerError(
+        503,
+        'engine_unconfigured',
+        'Configure a native host for local inference',
+      );
+    return this.client;
   }
+
+  hostFailed(message: string) {
+    for (const model of this.instances.values()) model.workerFailed(message);
+  }
+
+  workerFailed(id: string, message: string) {
+    this.instances.get(id)?.workerFailed(message);
+  }
+
   private refreshJob?: { pending: Promise<void>; scope: RequestLifetime; readers: number };
   private readonly lifetime = new AbortController();
   private readonly catalogWrites = new Set<Promise<unknown>>();
@@ -202,7 +210,8 @@ export class Models {
   >();
   private remoteHealth = new Map<string, RemoteNode['health']>();
 
-  constructor(database: Database, options: ModelsOptions) {
+  constructor(database: Database, options: ModelsOptions, client?: HostRpcClient) {
+    this.client = client;
     this.database = database;
     this.configuredRoots = new Set(options.roots.map((root) => resolve(root)));
     this.optimizations = new Optimizations(options);
@@ -919,12 +928,12 @@ export class Models {
 
   reserve(id: string, requested?: number): number | null {
     const bytes = this.plannedReservation(id, requested);
-    if (!this.options.host) this.localReservations.set(id, bytes);
+    this.reservations.set(id, bytes);
     return bytes;
   }
 
   release(id: string): void {
-    this.localReservations.delete(id);
+    this.reservations.delete(id);
   }
 
   recordLog(id: string, entry: EngineLogEntry): void {
@@ -962,7 +971,7 @@ export class Models {
     analysis = false,
     settings = this.effectiveSettings(record.id),
     cancel?: AbortSignal,
-    resolved?: Awaited<ReturnType<Models['companionArguments']>>,
+    resolved?: Awaited<ReturnType<Models['companionPaths']>>,
   ): Promise<Record<string, unknown>> {
     if (!record.path)
       throw new ServerError(409, 'remote_model', 'File analysis is available for local models');
@@ -972,7 +981,7 @@ export class Models {
         : undefined;
     const signal = inspection?.signal ?? this.lifetime.signal;
     signal.throwIfAborted();
-    const { rpc, runtimeArguments: args = [] } = this.options;
+    const { rpc } = this.options;
     if (!rpc)
       throw new ServerError(
         503,
@@ -980,11 +989,9 @@ export class Models {
         'Configure a native engine executable for model analysis',
       );
     try {
-      const companions = resolved ?? (await this.companionArguments(record, settings, signal));
-      const config = args.indexOf('--config');
+      const companions = resolved ?? (await this.companionPaths(record, settings, signal));
       return await rpc.inspectModel(record.path, {
         companionPaths: companions.paths,
-        configPath: config >= 0 ? args[config + 1] : undefined,
         analysis,
         signal,
       });
@@ -995,12 +1002,7 @@ export class Models {
     }
   }
 
-  async companionArguments(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal) {
-    const { paths, detached } = await this.companionPaths(record, settings, signal);
-    return { paths, args: paths.flatMap((path) => ['--gguf-companion', path]), detached };
-  }
-
-  private async companionPaths(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal) {
+  async companionPaths(record: ModelRecord, settings: LoadOptions, signal?: AbortSignal) {
     let detached: ModelRecord | undefined;
     const projector =
       record.gguf?.projectorId && settings.companionPaths === undefined

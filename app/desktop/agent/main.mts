@@ -1,10 +1,10 @@
 import fs from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog } from 'electron';
 import { startHost } from './host.mts';
 import { dataPaths } from '../../inference/data-dir.ts';
-import { configureDesktopData, packagedRuntime, engineEnvironment } from '../common/runtime.ts';
+import { configureDesktopData, packagedRuntime } from '../common/runtime.ts';
 
 const appId = 'com.tylogi.tyloinfer.agent';
 const agentDirectory = app.isPackaged
@@ -71,15 +71,7 @@ async function main() {
       development: !app.isPackaged,
     });
     if (app.isPackaged && !engine) throw new Error('The package is missing the TyloInfer engine.');
-    const env = engineEnvironment({
-      fs,
-      platform: process.platform,
-      execPath: process.execPath,
-      resourceDir,
-      pathSeparator: delimiter,
-      baseEnv: process.env,
-      runtimePath: engine,
-    });
+    const env = { ...process.env };
     env.TYLOINFER_DATA_DIR = serverDir;
     if (engine) env.TYLOINFER_RUNTIME = engine;
     host = startHost(runtime, home, app.getPath('home'), env);

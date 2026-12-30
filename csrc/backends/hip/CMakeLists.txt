@@ -6,11 +6,6 @@
 # excluded from the source lists until they gain MFMA or direct-path
 # implementations.
 
-if(NOT TARGET mfq-runtime-communication)
-    message(FATAL_ERROR
-        "The HIP runtime requires TYLOINFER_BUILD_RUNTIME_COMMUNICATION=ON")
-endif()
-
 enable_language(HIP)
 
 set(TYLOINFER_HIP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -180,7 +175,6 @@ function(mfq_configure_hip_runtime_target target)
     mfq_configure_hip_backend_target(${target})
     target_include_directories(${target} PRIVATE
         ${TYLOINFER_HIP_ROOT}/models
-        ${TYLOINFER_HIP_ROOT}/commands
         ${TYLOINFER_HIP_ROOT}/engine
     )
     target_link_libraries(${target} PRIVATE mfq-models mfq-engine)
@@ -254,8 +248,6 @@ set(TYLOINFER_HIP_INSTANTIATION_SOURCES
     ${TYLOINFER_HIP_ROOT}/storage/deepseek_v41_paged_session.cpp
     ${TYLOINFER_HIP_ROOT}/engine/mtp.cpp
     ${TYLOINFER_HIP_ROOT}/engine/cuda_batching.cpp
-    ${TYLOINFER_HIP_ROOT}/commands/cli.cpp
-    ${TYLOINFER_HIP_ROOT}/commands/minicpmo45.cpp
     ${TYLOINFER_HIP_MODEL_SOURCES}
     ${TYLOINFER_HIP_TRANSFORMER_SOURCES}
 )
@@ -282,33 +274,6 @@ set_target_properties(mfq-hip-runtime PROPERTIES
     HIP_ARCHITECTURES "${TYLOINFER_HIP_ARCHITECTURES}"
     POSITION_INDEPENDENT_CODE ON
 )
-
-
-
-add_executable(tyloi-engine
-    ${TYLOINFER_HIP_ROOT}/apps/runtime_main.cpp
-    ${TYLOINFER_HIP_ROOT}/commands/runtime.cpp
-    # Shared host hardware sampler for the one-shot --hardware-json query.
-    ${PROJECT_SOURCE_DIR}/host/hardware.cpp
-)
-target_link_libraries(tyloi-engine PRIVATE
-    mfq-hip-runtime mfq-runtime-communication hip::host mfq-json mfq-host-memory)
-if(WIN32)
-    target_link_libraries(tyloi-engine PRIVATE advapi32)
-endif()
-target_include_directories(tyloi-engine PRIVATE
-    ${TYLOINFER_HIP_ROOT}
-    ${TYLOINFER_HIP_ROOT}/include
-    ${TYLOINFER_HIP_ROOT}/engine
-    ${PROJECT_SOURCE_DIR}
-)
-# __HIP_PLATFORM_AMD__ lets host-only C++ sources include hip_runtime.h.
-target_compile_definitions(tyloi-engine PRIVATE TYLOINFER_CLI_HIP=1 __HIP_PLATFORM_AMD__=1)
-target_compile_features(tyloi-engine PRIVATE cxx_std_20)
-set_target_properties(tyloi-engine PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
-)
-
 if(BUILD_TESTING)
     add_executable(mfq-hip-decode-test ${TYLOINFER_HIP_ROOT}/tests/decode_hotspots_test.cpp)
     mfq_configure_hip_backend_target(mfq-hip-decode-test)
@@ -402,12 +367,6 @@ if(BUILD_TESTING)
         mfq-hip-core mfq-hip-native-kernels)
 endif()
 
-set(TYLOINFER_SYSTEM_RUNTIME_DIR
-    "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}" CACHE PATH
-    "directory containing the host libstdc++ runtime")
-set_property(TARGET tyloi-engine PROPERTY
-    BUILD_RPATH "${TYLOINFER_SYSTEM_RUNTIME_DIR}")
-
 if(BUILD_TESTING)
     # This bridge contains host code only. Match the runtime's C++ compiler
     # for the model/template ABI; GPU work is supplied by the linked kernels.
@@ -426,7 +385,7 @@ if(BUILD_TESTING)
     set_target_properties(mfq-hip-flash-next-test PROPERTIES HIP_STANDARD 20
         HIP_ARCHITECTURES "${TYLOINFER_HIP_ARCHITECTURES}" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/hip-tests")
     target_link_libraries(mfq-hip-flash-next-test PRIVATE mfq-hip-runtime mfq-hip-native-kernels
-        mfq-hip-core mfq-core mfq-json mfq-formats mfq-model-graph mfq-runtime-communication)
+        mfq-hip-core mfq-core mfq-json mfq-formats mfq-model-graph)
     add_test(NAME mfq-hip-flash-next COMMAND mfq-hip-flash-next-test)
     set_tests_properties(mfq-hip-flash-next PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()

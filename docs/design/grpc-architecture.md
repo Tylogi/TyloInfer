@@ -244,6 +244,8 @@ message ManageCacheRequest {
   string instance_id = 1;
   CacheOperation operation = 2;
   optional uint64 budget_bytes = 3;
+  optional uint64 ram_budget_bytes = 4;
+  optional uint64 disk_budget_bytes = 5;
 }
 
 message ManageCacheResponse {
@@ -458,6 +460,35 @@ message EffectiveLoadSpec {
   repeated AdjustmentReason adjustments = 3;
 }
 
+message RuntimeCapabilities {
+  string family = 1;
+  bool text = 2;
+  bool image_input = 3;
+  bool video_input = 4;
+  bool audio_input = 5;
+  bool audio_output = 6;
+  bool full_duplex = 7;
+  bool mtp = 8;
+  string source = 9;
+  bool interleaved_vision = 10;
+  string media_processor = 11;
+}
+
+message RuntimeInfo {
+  string model_type = 1;
+  int64 max_context = 2;
+  uint32 max_requests = 3;
+  int32 vocab_size = 4;
+  RuntimeCapabilities capabilities = 5;
+  RuntimeCapabilities decision_capabilities = 6;
+  bool thinking = 7;
+  repeated string reasoning_effort_values = 8;
+  bool mtp_available = 9;
+  bool duplex = 10;
+  bool probability = 11;
+  map<string, double> metrics = 12;
+}
+
 message InstanceSnapshot {
   string instance_id = 1;
   string state = 2;
@@ -466,6 +497,7 @@ message InstanceSnapshot {
   uint64 reserved_vram_bytes = 5;
   uint64 reserved_ram_bytes = 6;
   EffectiveLoadSpec effective_load_spec = 7;
+  RuntimeInfo runtime = 8;
 }
 
 message LoadEvent {
@@ -918,6 +950,8 @@ message DecideRequest {
   string cache_salt = 5;
   bool prefix_cache = 6;
   bool full_vocabulary = 7;
+  repeated MediaAttachment media = 8;
+  string media_prompt = 9;
 }
 
 message DecisionReadResult {
@@ -953,6 +987,7 @@ message DuplexSessionInit {
   optional double tts_temperature = 15;
   optional double tts_repetition_penalty = 16;
   optional uint64 seed = 17;
+  optional string system_prompt = 18;
 }
 
 message DuplexStepInput {
@@ -962,6 +997,7 @@ message DuplexStepInput {
   int32 max_new_speak_tokens = 4;
   bool force_listen = 5;
   bool force_speak = 6;
+  optional string text = 7;
 }
 
 message RealtimeClientEvent {
@@ -1025,6 +1061,7 @@ message ComputeMelRequest {
   string instance_id = 1;
   bytes pcm_f32 = 2;
   int32 sample_rate = 3;
+  optional bool fixed_floor = 4;
 }
 
 message ComputeMelResponse {
@@ -1033,15 +1070,45 @@ message ComputeMelResponse {
   int32 bins = 3;
 }
 
+// RGB24 frames or 16 kHz mono f32le, in stream order. Cached videos send no bytes.
+message MediaItem {
+  string type = 1;
+  string role = 2;
+  uint32 size = 3;
+  int32 width = 4;
+  int32 height = 5;
+  double fps = 6;
+  double duration = 7;
+  repeated int32 indices = 8;
+  repeated double timestamps = 9;
+  optional string cached_hash = 10;
+}
+
+message MediaInput {
+  string processor = 1;
+  repeated string texts = 2;
+  repeated MediaItem items = 3;
+  bool plan_only = 4;
+  optional uint32 video_index = 5;
+  repeated double times = 6;
+  double fps = 7;
+}
+
 message PrepareMediaChunk {
   string instance_id = 1;
   string mime_type = 2;
   bytes data = 3;
+  // Only the first chunk can describe decoded input. Otherwise data encodes MediaPayload.
+  MediaInput input = 4;
 }
 
 message PrepareMediaResponse {
   string media_handle = 1;
   string sha256 = 2;
+  string separator = 3;
+  repeated int32 indices = 4;
+  repeated string placeholders = 5;
+  repeated string video_hashes = 6;
 }
 ```
 
@@ -1239,9 +1306,7 @@ TyloInfer/
 
 `csrc/engine/worker/` 是 lint/cpp 标记的最外层单向入口模块，单独编译为 `tyloi-engine`，不得并入 `mfq-engine` 核心库。该目录可以依赖 `transport/rpc` 与 `csrc/engine/**`，而 `csrc/engine/**` 其余模块不得反向引用它，也不得包含 gRPC、Protobuf 或 Abseil 头文件。`csrc/host/` 只通过 `transport/rpc` 的公开 C++ 头文件使用 RPC。
 
-**可整块删除的旧通信、CLI 与双写代码**：
-- C++ 侧：整目录删除 [csrc/commands/](../../csrc/commands/)、原 `csrc/transport/src/stdio.cpp`、`csrc/transport/src/http.cpp`、旧 `csrc/transport/protocol/` 手写 JSON 编解码与帧协议，以及 `csrc/engine/` 中全部无用的 `TYLOINFER_*` 环境变量与 `environment_*` 读取入口；
-- TS 侧：[native-host.ts](../../app/inference/native-host.ts)、[engine.ts](../../app/inference/engine.ts)、旧 stdio 帧解析、进程命令行拼接与环境变量注入逻辑（[launch.ts](../../app/inference/models/launch.ts)）。
+旧的 C++ CLI、stdio/HTTP 传输、手写协议、TS 子进程命令行拼接和帧解析均已移除。宿主入口统一由 `InferenceService` 管理。
 
 ### 8.2 依赖选型与三端打包约束
 
@@ -1295,7 +1360,7 @@ ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure --no-test
 
 每个 Worker 由独立监管线程启动并等待退出，Linux 父线程与子进程寿命一致。Unix 使用独立的私有运行目录和 `worker.sock`，Windows 使用 Job Object 和带进程 ID 的私有发现文件。Host 保持双向租约，使用独立的控制与推理 Channel。下游 RPC 从上游的 `ServerContext` 派生，继承截止时间和取消通知。
 
-`Decide` 接管独立 D1 进程的推理入口。对于已预处理的多模态张量，`inline_bytes` 或按发送顺序拼接的 `PrepareMediaChunk.data` 均编码一个 `MediaPayload`，各张量直接携带二进制数据、类型和形状。句柄仅对当前已加载的实例有效。每个实例最多保留 256 个句柄和 1 GiB 的已上传数据，超限按上传顺序淘汰，已有请求持有的数据保留到请求结束。
+`Decide` 接管独立 D1 进程的推理入口。上传解码后的媒体时，首包 `input` 描述各项的顺序、字节长度和帧信息，后续分块发送 RGB24 或 16 kHz 单声道 f32le。设置 `plan_only` 可仅验证输入及查询抽帧下标。Worker 在内存内预处理并返回占位符、分隔符、视频摘要和句柄。对于已预处理的多模态张量，`inline_bytes` 或按发送顺序拼接的 `PrepareMediaChunk.data` 均编码一个 `MediaPayload`，各张量直接携带二进制数据、类型和形状。句柄仅对当前已加载的实例有效。每个实例最多保留 256 个句柄和 1 GiB 的已上传数据，超限按上传顺序淘汰，已有请求持有的数据保留到请求结束。
 
 ## 9. 验证面与分阶段落地路线图
 

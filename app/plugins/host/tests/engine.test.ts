@@ -10,7 +10,6 @@ import test, { type MockFunctionContext, type TestContext } from 'node:test';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ServerError } from '#plugin-inference/errors';
 import { InferenceService, type InferenceOptions } from '#plugin-inference/service';
 import type { Model } from '#plugin-inference/models/model';
@@ -272,7 +271,7 @@ const hardware = (): Promise<Hardware> =>
     host: { totalBytes: 2 ** 30, availableBytes: 2 ** 30 },
     devices: [],
   });
-async function fixture(t: TestContext, ...args: string[]) {
+async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-plugin-'));
   let cleaned = 0;
   const options: InferenceOptions = {
@@ -287,13 +286,7 @@ async function fixture(t: TestContext, ...args: string[]) {
       decodeTokens: () => Promise.reject(new Error('Unexpected fixture token decoding')),
       planModel: fixturePlan,
     },
-    executable: process.execPath,
-    runtimeArguments: [
-      fileURLToPath(new URL('../../../server/tests/fixtures/engine.mjs', import.meta.url)),
-      ...args,
-    ],
     hardware,
-    startupTimeoutMs: 2000,
   };
   const runtime = await InferenceService.open(options);
   t.after(async () => {
@@ -348,7 +341,7 @@ void test(
   'the plugin tracks expert bytes and waits while loading advances',
   { timeout: 10000 },
   async (t) => {
-    const f = await fixture(t, '--progressive-load');
+    const f = await fixture(t);
     const rpc = createRpcHandler(f.runtime, 'test', 5000, 600);
     const call = checkedCall(rpc, owner);
     const loading = call('models/load', { id: f.model.id, options: {} });
@@ -579,7 +572,7 @@ void test('Studio refreshes capabilities when the same model gets a new worker b
   assert.equal(probes, 2);
 });
 
-void test('plugin manages models and generates through stdio with HTTP unavailable', async (t) => {
+void test('plugin manages models and generates through the host with HTTP unavailable', async (t) => {
   t.mock.method(globalThis, 'fetch', () => {
     throw new Error('HTTP must not be used');
   });
@@ -1155,7 +1148,7 @@ void test('cancelling a pending model lookup or attachment read does not wait fo
 });
 
 void test('image input reads the DSH attachment and cancellation releases the model', async (t) => {
-  const f = await fixture(t, '--fixture-vision');
+  const f = await fixture(t);
   const attachment = imageAttachment({ id: 'image', mediaType: 'image/png' });
   const adapter = new EngineAdapter(f.runtime.models, (ref) => {
     assert.equal(ref, attachment);

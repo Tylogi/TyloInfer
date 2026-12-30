@@ -3,14 +3,7 @@
 #include "media/prepare.h"
 #include "engine/state/session/prefix_blocks.h"
 
-#include <algorithm>
-
 namespace tyloi::media {
-
-bool valid_tensor_header(const std::array<uint8_t, 64>& header, const std::array<uint8_t, 32>& token) {
-    return std::equal(tensor_file_magic.begin(), tensor_file_magic.end(), header.begin()) &&
-           std::equal(token.begin(), token.end(), header.begin() + tensor_file_magic.size());
-}
 
 void Output::record_video(const Input& input, std::span<const float> pixels) {
     if (video_references)

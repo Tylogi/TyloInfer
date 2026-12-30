@@ -16,27 +16,6 @@ add_library(mfq-json INTERFACE)
 add_library(mfq::json ALIAS mfq-json)
 target_include_directories(mfq-json SYSTEM INTERFACE "${json_SOURCE_DIR}/single_include")
 
-if(TYLOINFER_BUILD_TRANSPORT)
-    FetchContent_Declare(cpp_httplib
-        URL https://codeload.github.com/yhirose/cpp-httplib/tar.gz/refs/tags/v0.48.0
-        URL_HASH SHA256=d9ed142d319c6e19a961f477257e67f846909ce15288502188df2281941be84e
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        SOURCE_SUBDIR include)
-    FetchContent_MakeAvailable(cpp_httplib)
-    add_library(mfq-http INTERFACE)
-    add_library(mfq::http ALIAS mfq-http)
-    target_include_directories(mfq-http SYSTEM INTERFACE "${cpp_httplib_SOURCE_DIR}")
-    target_compile_definitions(mfq-http INTERFACE
-        CPPHTTPLIB_FORM_URL_ENCODED_PAYLOAD_MAX_LENGTH=1048576
-        CPPHTTPLIB_LISTEN_BACKLOG=512
-        CPPHTTPLIB_REQUEST_URI_MAX_LENGTH=32768
-        CPPHTTPLIB_TCP_NODELAY=1)
-    target_link_libraries(mfq-http INTERFACE Threads::Threads)
-    if(WIN32)
-        target_link_libraries(mfq-http INTERFACE ws2_32)
-    endif()
-endif()
-
 # Keep MLX's shared-library settings local to its source build.
 function(tyloinfer_fetch_mlx)
     set(TYLOINFER_MLX_ROOT "${CMAKE_CURRENT_BINARY_DIR}/mlx")

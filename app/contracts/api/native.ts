@@ -307,20 +307,16 @@ export interface LoadPlan {
   pairedSettings?: LoadOptions;
 }
 export interface ModelPlanInput {
+  cacheDirectory?: string;
+  prefixHotBytes?: number;
   modelPath: string;
   companionPaths: string[];
-  configPath?: string;
   draftPath?: string;
   pairedPath?: string;
   settings: LoadOptions;
   pairedSettings?: LoadOptions;
   hardware: Hardware;
   diskAvailableBytes: number | null;
-  reservations: Record<
-    string,
-    Pick<LoadPlan, 'requiredRamBytes' | 'ssdRequiredBytes' | 'perDevice'>
-  >;
-  environment?: Record<string, string | undefined>;
 }
 export interface ModelResources {
   loadedModels: number;

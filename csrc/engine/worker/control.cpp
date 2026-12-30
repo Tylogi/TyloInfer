@@ -93,8 +93,44 @@ std::uint64_t host_ram(const engine::ScheduledEngine::Snapshot& snapshot) {
            nonnegative_metric(snapshot.session, "prefix_cache_ram_bytes");
 }
 
-void calibrate_ready(const Runtime& runtime, InstanceSnapshot& instance) {
-    const auto snapshot = runtime.engine().snapshot();
+void capabilities(const MfqModelCapabilities& input, RuntimeCapabilities& output) {
+    output.set_family(input.family);
+    output.set_text(input.text);
+    output.set_image_input(input.image_input);
+    output.set_video_input(input.video_input);
+    output.set_audio_input(input.audio_input);
+    output.set_audio_output(input.audio_output);
+    output.set_full_duplex(input.full_duplex);
+    output.set_mtp(input.mtp);
+    output.set_source(input.source);
+    output.set_interleaved_vision(input.interleaved_vision);
+    output.set_media_processor(input.media_processor);
+}
+
+void calibrate_ready(const Runtime& runtime, const engine::ScheduledEngine::Snapshot& snapshot,
+                     InstanceSnapshot& instance) {
+    const auto info = runtime.engine().info();
+    auto& out = *instance.mutable_runtime();
+    out.set_model_type(info.model_type);
+    out.set_max_context(info.max_context);
+    out.set_max_requests(static_cast<std::uint32_t>(info.max_requests));
+    out.set_vocab_size(info.vocab_size);
+    capabilities(info.capabilities, *out.mutable_capabilities());
+    const auto decision = runtime.decisions().info();
+    if (decision.decisions)
+        capabilities(decision.decision_capabilities, *out.mutable_decision_capabilities());
+    out.set_thinking(info.chat.thinking);
+    out.mutable_reasoning_effort_values()->Assign(info.chat.reasoning_effort_values.begin(),
+                                                  info.chat.reasoning_effort_values.end());
+    out.set_mtp_available(info.mtp_available);
+    out.set_duplex(info.duplex);
+    out.set_probability(info.probability);
+    auto& metrics = *out.mutable_metrics();
+    for (const auto* group : {&snapshot.engine, &snapshot.session})
+        for (const auto& [key, value] : *group)
+            if (std::isfinite(value))
+                metrics[key] = value;
+    metrics["active_requests"] = static_cast<double>(snapshot.requests);
     auto gpu = resident(snapshot);
     auto ram = host_ram(snapshot);
     if (&runtime.engine() != &runtime.decisions()) {
@@ -114,7 +150,7 @@ void telemetry(const Runtime& runtime, WorkerTelemetrySnapshot& output, bool inc
         initial->set_host_version(TYLOINFER_HOST_VERSION);
         auto* instance = initial->add_instances();
         *instance = runtime.ready();
-        calibrate_ready(runtime, *instance);
+        calibrate_ready(runtime, snapshot, *instance);
     }
 
     auto* dynamic = output.mutable_dynamic_metrics();
@@ -327,7 +363,7 @@ Status WorkerControl::load(ServerContext& context, const LoadSpec& spec, grpc::S
         };
         auto next = std::make_shared<Runtime>(spec, emit);
         if (ready) {
-            calibrate_ready(*next, *ready->mutable_ready());
+            calibrate_ready(*next, next->engine().snapshot(), *ready->mutable_ready());
             cancelled = context.IsCancelled() || !writer.Write(*ready);
         }
         if (cancelled || context.IsCancelled()) {
@@ -476,6 +512,10 @@ Status WorkerControl::ManageCache(ServerContext* context, const ManageCacheReque
                 return reject(*context, StatusCode::INVALID_ARGUMENT, ERROR_CODE_INVALID_SPEC,
                               "SET_BUDGET requires budget_bytes", "budget_bytes");
             command.bytes = request->budget_bytes();
+            if (request->has_ram_budget_bytes())
+                command.ram_bytes = request->ram_budget_bytes();
+            if (request->has_disk_budget_bytes())
+                command.disk_bytes = request->disk_budget_bytes();
             break;
         default:
             return reject(*context, StatusCode::INVALID_ARGUMENT, ERROR_CODE_INVALID_SPEC, "Unknown cache operation",

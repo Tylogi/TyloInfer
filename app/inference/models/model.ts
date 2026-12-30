@@ -1,26 +1,43 @@
 import { isRecord } from '../../contracts/api/protocol.ts';
+import { TransformStream, type WritableStreamDefaultWriter } from 'node:stream/web';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Abortable } from 'node:events';
-import { stat } from 'node:fs/promises';
-import { join } from 'node:path';
-import { Engine, type Realtime } from '../engine.ts';
+import type { InstanceSnapshot, LoadEvent } from '../rpc/generated/spec.ts';
+import type {
+  DuplexSessionInit,
+  DuplexStepInput,
+  RealtimeClientEvent,
+  RealtimeServerEvent,
+} from '../rpc/generated/inference.ts';
+import { detailError } from '../rpc/client.ts';
+import { CacheOperation, SessionOperation } from '../rpc/generated/common.ts';
 import { validateMediaCapabilities, visionInputs } from '../../contracts/rules/capabilities.ts';
 import { validateMediaInput } from '../media/validation.ts';
 import { guardObserver, ServerError } from '../errors.ts';
 import { maxInFlightRequests, PreparationQueue } from './admission.ts';
 import { RequestLifetime, waitWithSignal } from '../wait.ts';
-import { standaloneHardware } from '../hardware.ts';
-import type { LoadProgress } from '../load-progress.ts';
+import type { LoadProgress } from '../../contracts/format/load-progress.ts';
 import type { GenerationEvent, GenerationOptions, Message, MessagePart, Usage } from '../types.ts';
 import type { ModelRecord, Models, RemoteNode, RealtimeAdapter } from './models.ts';
-import { launchOptions } from './launch.ts';
 import { analyzeInspection } from './analysis.ts';
 import { type MediaCache, prepareMedia, type VideoCache } from '../media/prepare.ts';
 import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
 import { validateLoadOptions, withoutManualKv } from '../../contracts/rules/load-context.ts';
 import { storageUnavailable } from './model-files.ts';
+import { loadSpec } from '../rpc/plan.ts';
+import {
+  countTokensRequest,
+  countTokensResponse,
+  decideRequest,
+  decideResponse,
+  generateRequest,
+  generationEvent as rpcGenerationEvent,
+  mediaAttachments,
+  scoreRequest,
+  scoreResponse,
+} from '../rpc/inference.ts';
 
 import type {
   LoadOptions,
@@ -28,18 +45,17 @@ import type {
   ModelDescription,
   ModelStatus,
   CacheQuery,
+  NativeRuntimeStatus,
 } from '../../contracts/api/native.ts';
 export type { LoadOptions, ModelDescription } from '../../contracts/api/native.ts';
 
 type PreparedInput = {
   messages: Message[];
-  media?: Record<string, unknown>;
-  prompt?: string;
+  mediaHandle?: string;
   reasoningFormat?: string;
   transform?(event: GenerationEvent): Promise<GenerationEvent[]>;
   usedReferences?: boolean;
   rememberVideos?(): void;
-  cleanup(): Promise<void>;
 };
 
 export function mergeLoadSettings(saved: LoadOptions, options: LoadOptions): LoadOptions {
@@ -62,7 +78,7 @@ export class Model {
   private models: Models;
   private record: ModelRecord;
   private replacement?: ModelRecord;
-  private engine: Engine | undefined;
+  private instance?: InstanceSnapshot;
   private progress: ModelDescription['loadProgress'];
   private readonly progressListeners = new Set<(progress: LoadProgress) => void>();
   private inputs = visionInputs({});
@@ -80,6 +96,7 @@ export class Model {
   private configuring?: Promise<void>;
   private deleting = false;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  private workerLifetime?: ReturnType<typeof Promise.withResolvers<void>>;
 
   constructor(models: Models, record: ModelRecord) {
     this.models = models;
@@ -106,7 +123,7 @@ export class Model {
   updateRecord(record: ModelRecord): void {
     const changed = this.checkpointChanged(record);
     // Paths identify catalog entries, not the weights owned by a running worker.
-    if (changed && (this.engine?.alive || this.loadController)) {
+    if (changed && (this.instance || this.loadController)) {
       this.replacement = record;
       return;
     }
@@ -121,6 +138,99 @@ export class Model {
     this.record = this.replacement;
     this.replacement = undefined;
     this.videoCache.clear();
+  }
+
+  private get instanceId(): string | undefined {
+    return this.instance?.instanceId;
+  }
+
+  private setProgress(completed: number, total: number, stage = ''): void {
+    this.progress =
+      stage === 'experts' ? { completed, total, phase: 'experts' } : { completed, total };
+    for (const listener of this.progressListeners) listener(this.progress);
+  }
+
+  private async consumeLoad(
+    events: AsyncIterable<LoadEvent>,
+    signal: AbortSignal,
+  ): Promise<InstanceSnapshot> {
+    let ready: InstanceSnapshot | undefined;
+    for await (const event of events) {
+      signal.throwIfAborted();
+      const item = event.event;
+      if (!item)
+        throw new ServerError(502, 'runtime_protocol', 'Host load event is missing its type');
+      if (item.$case === 'progress') {
+        this.setProgress(item.value.completed, item.value.total, item.value.stage);
+      } else if (item.$case === 'log') {
+        try {
+          this.models.recordLog(this.id, {
+            time: new Date(Number(item.value.emittedAtUnixMs)).toISOString(),
+            message: item.value.message,
+          });
+        } catch {
+          // A log sink failure must not turn a successful native load into a failed load.
+        }
+      } else if (item.$case === 'error') {
+        throw detailError(item.value);
+      } else if (item.$case === 'ready') {
+        ready = item.value;
+      }
+    }
+    if (!ready)
+      throw new ServerError(502, 'runtime_protocol', 'Host ended load without a ready event');
+    return ready;
+  }
+
+  private updateInputs(snapshot: InstanceSnapshot): void {
+    const runtime = snapshot.runtime;
+    if (!runtime) return;
+    const profile = (value: NonNullable<typeof runtime.capabilities>) => ({
+      architecture_family: value.family,
+      source: value.source,
+      media_processor: value.mediaProcessor,
+      features: {
+        text: value.text,
+        image_input: value.imageInput,
+        video_input: value.videoInput,
+        audio_input: value.audioInput,
+        audio_output: value.audioOutput,
+        full_duplex: value.fullDuplex,
+        mtp: value.mtp,
+        interleaved_vision: value.interleavedVision,
+      },
+    });
+    const health = {
+      model_type: runtime.modelType,
+      model_capabilities: runtime.capabilities && profile(runtime.capabilities),
+      decision_capabilities: runtime.decisionCapabilities && profile(runtime.decisionCapabilities),
+      vision_available: runtime.capabilities?.imageInput ?? false,
+      video_available: runtime.capabilities?.videoInput ?? false,
+    };
+    this.inputs = visionInputs(health);
+    this.decisionInputs = visionInputs(health, 'decision_capabilities');
+    if (runtime.modelType) this.record = { ...this.record, architecture: runtime.modelType };
+  }
+
+  private beginWorker(): void {
+    if (this.workerLifetime) return;
+    this.workerLifetime = Promise.withResolvers<void>();
+    this.models.optimizations.trackWorker(this.workerLifetime.promise);
+  }
+
+  private finishWorker(): void {
+    this.workerLifetime?.resolve();
+    this.workerLifetime = undefined;
+  }
+
+  workerFailed(message: string): void {
+    if (!this.instance && this.state !== 'loading') return;
+    this.loadController?.abort(new ServerError(503, 'runtime_closed', message));
+    this.instance = undefined;
+    this.models.release(this.id);
+    this.finishWorker();
+    this.state = 'failed';
+    this.error = message;
   }
   invalidate(): void {
     this.state = 'deleted';
@@ -140,7 +250,7 @@ export class Model {
   }
 
   describe(): ModelDescription {
-    if (this.state === 'loaded' && this.engine && !this.engine.alive) this.state = 'failed';
+    if (this.state === 'loaded' && !this.instance) this.state = 'failed';
     const settings =
       this.state === 'deleted' || this.record.source === 'remote'
         ? {}
@@ -217,7 +327,7 @@ export class Model {
       return this.load(options);
     }
     const settings = mergeLoadSettings(this.models.settings(this.id), options);
-    if (this.state === 'loaded' && this.engine?.alive) {
+    if (this.state === 'loaded' && this.instance) {
       if (!isDeepStrictEqual(settings, this.models.settings(this.id)))
         throw new ServerError(409, 'model_loaded', 'Use configure to change a loaded model');
       return;
@@ -233,11 +343,11 @@ export class Model {
   private async prepareCheckpoint(settings: LoadOptions, signal?: AbortSignal) {
     this.assertCurrentCheckpoint();
     const original = this.record;
-    const companions = await this.models.companionArguments(original, settings, signal);
+    const companions = await this.models.companionPaths(original, settings, signal);
     signal?.throwIfAborted();
     // Accept only the record published by this resolution, never a concurrent replacement.
     const { detached } = companions;
-    if (detached && detached === this.replacement && !this.engine?.alive) this.adoptReplacement();
+    if (detached && detached === this.replacement && !this.instance) this.adoptReplacement();
     this.assertCurrentCheckpoint(detached ?? original);
     return { record: this.record, companions };
   }
@@ -245,9 +355,9 @@ export class Model {
   private async prepareLoad(settings: LoadOptions, signal?: AbortSignal) {
     const checkpoint = await this.prepareCheckpoint(settings, signal);
     const { hardware: probe } = this.models.options;
-    const hardware = probe
-      ? await waitWithSignal(probe(), signal)
-      : await waitWithSignal(standaloneHardware(), signal);
+    if (!probe)
+      throw new ServerError(503, 'engine_unconfigured', 'Native host hardware is unavailable');
+    const hardware = await waitWithSignal(probe(), signal);
     return { ...checkpoint, hardware };
   }
 
@@ -257,7 +367,7 @@ export class Model {
     this.validateSettings(settings);
     const prepared = await this.prepareLoad(settings, signal);
     this.assertStandalone();
-    const plan = await this.planSettings(settings, prepared, signal);
+    const { plan, input } = await this.resolvePlan(settings, prepared, signal);
     if (!plan.usable || !plan.contextSize) {
       const capacity = (bytes: number | null) =>
         bytes === null ? 'unknown' : `${(bytes / 2 ** 30).toFixed(2)} GiB`;
@@ -270,9 +380,7 @@ export class Model {
       );
     }
     settings = { ...plan.settings, contextSize: plan.contextSize };
-    this.models.pendingLoads.set(this.id, plan);
-    const loadEstimate = plan.residentBytes ?? undefined;
-    return { settings, estimate: loadEstimate, plan, ...prepared };
+    return { settings, plan, input: { ...input, settings }, ...prepared };
   }
 
   private async loadEngine(savedSettings: LoadOptions): Promise<void> {
@@ -284,11 +392,9 @@ export class Model {
     try {
       await this.startEngine(savedSettings, controller.signal);
     } finally {
-      // Planning can reject before the worker and its reservation exist.
       if (this.state === 'loading') this.state = previous;
       this.loadController = undefined;
-      this.models.pendingLoads.delete(this.id);
-      if (!this.engine?.alive) this.adoptReplacement();
+      if (!this.instance) this.adoptReplacement();
     }
   }
 
@@ -299,213 +405,30 @@ export class Model {
     if (!original.path)
       throw new ServerError(404, 'model_file_missing', 'Local model path is missing');
     try {
-      if (original.format === 'safetensors') await stat(original.path);
-      else await this.models.files(original.path);
+      if (original.format !== 'safetensors') await this.models.files(original.path);
     } catch (error) {
       if (!storageUnavailable(error)) throw error;
-      throw new ServerError(
-        404,
-        'model_file_missing',
-        'Model storage is unavailable. Reconnect the drive or check the model path.',
-      );
+      throw new ServerError(404, 'model_file_missing', 'Model storage is unavailable');
     }
     signal.throwIfAborted();
     this.assertCurrentCheckpoint(original);
-    // Serialize admission until the native footprint is visible to the next load.
-    const release = await this.models.planning.enter(signal, 1);
-    const { settings, estimate, plan, record, companions } = await this.resolveLoadSettings(
-      savedSettings,
-      signal,
-    ).finally(release);
-    signal.throwIfAborted();
-    if (!this.models.options.executable)
-      throw new ServerError(503, 'engine_unconfigured', 'Configure a native engine executable');
-    if (this.engine) {
-      await this.engine.close();
-      this.engine = undefined;
-      this.models.release(this.id);
-    }
-    // The host plan includes any paired decision context before reservation.
-    const jevArgs: string[] = [];
-    if (settings.jevModelId) {
-      const auxiliary = await this.models.get(settings.jevModelId);
-      if (!auxiliary.record.path || auxiliary.id === this.id || auxiliary.deleting)
-        throw new ServerError(400, 'invalid_jev_model', 'Jev must be a different local model');
-      const jev = plan.pairedSettings;
-      if (!jev) throw new ServerError(502, 'runtime_protocol', 'Missing paired model plan');
-      jevArgs.push(
-        '--jev-model',
-        auxiliary.record.path,
-        '--jev-priority',
-        settings.jevPriority ?? 'primary',
-      );
-      const jevContext = jev.contextSize;
-      if (jevContext !== undefined && jevContext !== null)
-        jevArgs.push('--jev-ctx-size', String(jevContext));
-      if (jev.yarn) jevArgs.push('--jev-yarn-context-extension');
-    }
+    const { settings, record, input } = await this.resolveLoadSettings(savedSettings, signal);
     signal.throwIfAborted();
     this.assertCurrentCheckpoint(record);
-    const command = this.models.options.executable;
-    const relative = plan.relative === true;
-    const reservation = this.models.reserve(this.id, settings.residentMemoryBytes);
-    const args = [
-      ...(this.models.options.runtimeArguments ?? []),
-      '--model',
-      original.path,
-      ...(this.models.options.host ? [] : ['--transport', 'stdio']),
-      '--model-name',
-      this.id,
-      ...jevArgs,
-    ];
-    if (settings.contextSize !== undefined) args.push('--ctx-size', String(settings.contextSize));
-    const capacity = settings.maxConcurrentRequests ?? this.models.configuration().maxRequests;
-    args.push('--continuous-batching', String(capacity));
-    const allocation = settings.kvAllocation;
-    if (allocation === 'safe' || allocation === 'streaming')
-      args.push('--kv-allocation', allocation);
-    if (settings.prefillChunkSize !== undefined)
-      args.push('--prefill-chunk-size', String(settings.prefillChunkSize));
-    if (settings.yarn) args.push('--yarn-context-extension');
-    if (settings.moeGpuCacheGb !== undefined)
-      args.push('--moe-gpu-cache-gb', String(settings.moeGpuCacheGb));
     try {
-      args.push(...companions.args);
-      if (settings.draftModelId) {
-        const draft = await this.models.get(settings.draftModelId);
-        if (!draft.record.path || draft.id === this.id)
-          throw new ServerError(
-            400,
-            'invalid_draft_model',
-            'Draft must be a different local model',
-          );
-        args.push('--dflash2-draft', draft.record.path);
-      }
-      const prepared = await launchOptions(record, command);
-      if (prepared?.arguments) args.push(...prepared.arguments);
-      const environment: NodeJS.ProcessEnv = {
-        ...this.models.policy.environment(),
-        ...prepared?.environment,
-        ...this.models.options.runtimeEnvironment,
-      };
-      if (settings.deviceIds?.length)
-        environment.CUDA_VISIBLE_DEVICES = settings.deviceIds.join(',');
-      const variables = {
-        TYLOINFER_DETERMINISTIC:
-          settings.deterministic === undefined ? undefined : settings.deterministic ? 1 : 0,
-        TYLOINFER_LOAD_NATIVE_MTP:
-          settings.loadNativeMtp === undefined ? undefined : settings.loadNativeMtp ? 1 : 0,
-        TYLOINFER_KV_TURBOQUANT_BITS: relative ? 0 : settings.kvQuantizationBits,
-        TYLOINFER_KV_DTYPE: relative ? (settings.kvQuantizationBits ? 'q8' : 'fp16') : undefined,
-        TYLOINFER_KV_PLACEMENT: settings.kvPlacement,
-        TYLOINFER_KV_GPU_BUDGET_BYTES: settings.kvGpuBudgetBytes,
-        TYLOINFER_KV_RAM_LIMIT_BYTES: plan.kvRamLimitBytes,
-        TYLOINFER_REPORT_LOAD_PROGRESS: 1,
-        TYLOINFER_LAYER_WEIGHT_STREAMING:
-          settings.streamLayerWeights === undefined
-            ? undefined
-            : settings.streamLayerWeights
-              ? 1
-              : 0,
-        TYLOINFER_KV_ALLOCATION:
-          allocation === 'dynamic' || allocation === 'preallocated' ? allocation : undefined,
-        TYLOINFER_KV_RAM_PREALLOCATED:
-          settings.kvRamPreallocated === undefined ? undefined : settings.kvRamPreallocated ? 1 : 0,
-        TYLOINFER_KV_VRAM_PREALLOCATED:
-          settings.kvVramPreallocated === undefined
-            ? undefined
-            : settings.kvVramPreallocated
-              ? 1
-              : 0,
-        TYLOINFER_QSA_CACHE_MODE: plan.cacheMode,
-        TYLOINFER_SERVER_RESIDENT_BUDGET_BYTES: reservation ?? undefined,
-        TYLOINFER_RUNTIME_DISABLE_PREFIX_CACHE: settings.prefixCache === false ? 1 : undefined,
-        TYLOINFER_RUNTIME_PREFIX_CACHE_RAM_BYTES: settings.prefixCacheRamBytes,
-        TYLOINFER_RUNTIME_PREFIX_CACHE_DISK_BYTES: settings.prefixCacheDiskBytes,
-        TYLOINFER_QSA_KV_BUDGET_BYTES: settings.qsaKvBudgetBytes,
-        TYLOINFER_QSA_KV_RAM_BUDGET_BYTES: settings.qsaKvRamBudgetBytes,
-        TYLOINFER_RUNTIME_PREFIX_CACHE_DIR: this.models.options.cacheDirectory,
-        TYLOINFER_QSA_TQ_DIRECTORY: this.models.options.cacheDirectory
-          ? join(this.models.options.cacheDirectory, 'qsa-kv')
-          : undefined,
-      };
-      for (const [key, value] of Object.entries(variables))
-        if (value !== undefined) environment[key] = String(value);
-      this.models.assertOpen();
-      this.assertCurrentCheckpoint(record);
-      if (this.unloading) throw new ServerError(409, 'model_busy', 'Model is unloading');
-      const host = this.models.options.host;
-      const policy = this.models.configuration();
-      this.engine = new Engine({
-        managed: host
-          ? {
-              host,
-              model: this.id,
-              bytes: reservation,
-              estimate,
-              devices: settings.deviceIds,
-              maxModels: policy.maxModels,
-              budget: policy.memoryBudgetBytes,
-            }
-          : undefined,
-        command,
-        args,
-        environment,
-        startupTimeoutMs: this.models.options.startupTimeoutMs,
-        cancelTimeoutMs: this.models.options.cancelTimeoutMs,
-        onProgress: (completed, total, phase) => {
-          this.progress = phase ? { completed, total, phase } : { completed, total };
-          for (const listener of this.progressListeners) listener(this.progress);
-        },
-        onLog: (entry) => {
-          this.models.recordLog(this.id, entry);
-        },
-      });
-      const engine = this.engine;
-      // start() creates the process lifetime synchronously, before its first await.
-      const starting = engine.start();
-      const reportPackages = this.models.optimizations.trackWorker(engine.finished);
-      await starting;
-      void engine.finished.then(() => {
-        if (this.engine === engine) {
-          this.models.release(this.id);
-          if (this.state === 'loaded') {
-            this.state = 'failed';
-            this.error = 'Native engine exited';
-          }
-        }
-      });
-      const health = await this.engine.request('health');
-      if (health.status !== 'ok' || health.model !== this.id)
-        throw new ServerError(
-          502,
-          'runtime_identity',
-          'Runtime did not confirm the requested model identity and health',
-        );
-      reportPackages(health.optimization_packages);
-      if (settings.kvQuantizationBits) {
-        const status = await this.engine.request('status');
-        const active = relative
-          ? status.relative_kv_int8 === 1
-          : status.kv_quantization_supported === 1 &&
-            status.kv_quantization_bits === settings.kvQuantizationBits;
-        if (!active)
-          throw new ServerError(
-            422,
-            'kv_quantization_unavailable',
-            'Native engine did not enable the requested KV precision',
-          );
-      }
+      this.models.reserve(this.id, settings.residentMemoryBytes);
+      const spec = loadSpec(input, this.id);
+      this.beginWorker();
+      const events = this.models.rpc.loadInstance(spec, signal);
+      const ready = await this.consumeLoad(events, signal);
+      this.instance = ready;
+      this.updateInputs(ready);
+      await this.models.policy.applyWeightBudget(this.instanceId!, signal);
       this.videoCache.clear();
-      this.inputs = visionInputs(health);
-      this.decisionInputs = visionInputs(health, 'decision_capabilities');
-      const { architecture } = this.inputs;
-      if (typeof architecture === 'string') this.record = { ...this.record, architecture };
-      await this.models.policy.applyWeightBudget(engine, signal);
+      if (ready.effectiveLoadSpec?.effective?.context?.maxTokens)
+        settings.contextSize = ready.effectiveLoadSpec.effective.context.maxTokens;
       signal.throwIfAborted();
       this.assertCurrentCheckpoint(record);
-      if (!engine.alive)
-        throw new ServerError(503, 'runtime_closed', 'Native engine exited during model load');
       // A failed settings write must not prevent reloading the last committed configuration.
       if (!isDeepStrictEqual(savedSettings, this.models.settings(this.id)))
         this.models.saveSettings(this.id, savedSettings);
@@ -514,14 +437,12 @@ export class Model {
     } catch (error) {
       this.state = 'failed';
       this.error = error instanceof Error ? error.message : String(error);
-      try {
-        await this.engine?.close();
-      } catch (cleanupError) {
-        if (this.engine?.alive)
-          throw new AggregateError([error, cleanupError], this.error, { cause: cleanupError });
+      if (this.instanceId) {
+        await this.models.rpc.unloadInstance({ instanceId: this.instanceId }).catch(() => {});
       }
-      this.engine = undefined;
+      this.instance = undefined;
       this.models.release(this.id);
+      this.finishWorker();
       throw error;
     }
   }
@@ -545,10 +466,7 @@ export class Model {
   private async stopAndUnload() {
     this.loadController?.abort(new ServerError(409, 'model_busy', 'Model is unloading'));
     const starting = this.loading ?? this.configuring;
-    if (starting) {
-      if (this.state === 'loading') await this.engine?.close().catch(() => {});
-      await starting.catch(() => {});
-    }
+    if (starting) await starting.catch(() => {});
     await this.unloadEngine();
   }
 
@@ -557,18 +475,21 @@ export class Model {
     clearTimeout(this.idleTimer);
     const previous = this.state;
     this.state = 'unloading';
-    try {
-      await this.engine?.close();
-    } catch (error) {
-      if (this.engine?.alive) {
+    if (this.instanceId) {
+      try {
+        await this.models.rpc.unloadInstance(
+          { instanceId: this.instanceId },
+          this.requestLifetime.signal,
+        );
+      } catch (error) {
         this.state = previous;
         this.scheduleIdleUnload();
         throw error;
       }
-      // An exit notification can win the race with the unload acknowledgement.
     }
-    this.engine = undefined;
+    this.instance = undefined;
     this.models.release(this.id);
+    this.finishWorker();
     this.adoptReplacement();
     if (!this.deleting) this.state = 'unloaded';
   }
@@ -596,7 +517,7 @@ export class Model {
     if (this.record.source === 'remote')
       throw new ServerError(409, 'remote_model', 'Remote model settings are owned by its server');
     const settings = { ...options };
-    if (!this.engine?.alive) {
+    if (!this.instanceId) {
       this.models.saveSettings(this.id, settings);
       return this.describe();
     }
@@ -610,15 +531,37 @@ export class Model {
   }
 
   private async reloadEngine(settings: LoadOptions, previous: LoadOptions) {
-    await this.unloadEngine();
+    const instanceId = this.instanceId;
+    if (!instanceId) {
+      this.models.saveSettings(this.id, settings);
+      return;
+    }
+    const reload = async (requested: LoadOptions) => {
+      const { input } = await this.resolveLoadSettings(requested, this.requestLifetime.signal);
+      this.progress = undefined;
+      this.state = 'loading';
+      this.instance = await this.consumeLoad(
+        this.models.rpc.reloadInstance(
+          { instanceId, replacement: loadSpec(input) },
+          this.requestLifetime.signal,
+        ),
+        this.requestLifetime.signal,
+      );
+      this.updateInputs(this.instance);
+      await this.models.policy.applyWeightBudget(this.instanceId!, this.requestLifetime.signal);
+      this.models.saveSettings(this.id, requested);
+      this.state = 'loaded';
+      this.scheduleIdleUnload();
+    };
     try {
-      await this.loadEngine(settings);
+      await reload(settings);
     } catch (error) {
       if (!this.unloading) {
         try {
-          await this.loadEngine(previous);
+          await reload(previous);
         } catch {
-          /* Failed restoration remains visible in model status. */
+          this.instance = undefined;
+          this.models.release(this.id);
         }
       }
       throw error;
@@ -634,7 +577,7 @@ export class Model {
         messages: Message[],
         options: GenerationOptions,
         acceptInput?: () => Promise<void>,
-      ) => this.generate(messages, { ...options, signal: request.signal }, acceptInput, request),
+      ) => this.generate(messages, { ...options, signal: request.signal }, acceptInput),
       [Symbol.dispose]: () => request[Symbol.dispose](),
     };
   }
@@ -643,7 +586,6 @@ export class Model {
     messages: Message[],
     options: GenerationOptions = {},
     acceptInput?: () => Promise<void>,
-    scope?: RequestLifetime,
   ): AsyncGenerator<GenerationEvent> {
     this.usable();
     const settings = this.models.effectiveSettings(this.id);
@@ -657,14 +599,7 @@ export class Model {
       );
     const request = this.admit(options.signal);
     const { signal } = request;
-    const events = this.generateEvents(
-      messages,
-      options,
-      settings,
-      request,
-      scope ?? request,
-      acceptInput,
-    );
+    const events = this.generateEvents(messages, options, settings, request, acceptInput);
     // A caller can stop reading at a yield. Close the producer so cleanup still runs.
     const stop = () => {
       void events.return(undefined).catch(() => {});
@@ -690,12 +625,10 @@ export class Model {
     options: GenerationOptions,
     settings: LoadOptions,
     request: RequestLifetime,
-    scope: RequestLifetime,
     acceptInput?: () => Promise<void>,
   ): AsyncGenerator<GenerationEvent> {
     const { signal } = request;
     let preparation: ReturnType<PreparationQueue['request']> | undefined;
-    let unwatch: (() => void) | undefined;
     let usage: Usage | undefined;
     let metrics: Record<string, unknown> | undefined;
     let complete = false;
@@ -768,7 +701,9 @@ export class Model {
       const candidates = this.record.nodeId
         ? [{ node: this.models.node(this.record.nodeId), modelId: this.record.remoteId! }]
         : this.models.candidates(this.id);
-      await this.resolveMedia(snapshot, candidates.length > 0, signal);
+      // Remote forwarding uses inline data, but local preparation must retain the original media parts.
+      const remoteSnapshot = structuredClone(snapshot);
+      await this.resolveMedia(remoteSnapshot, candidates.length > 0, signal);
       if (candidates.length) preparation.ready();
       for (const candidate of candidates) {
         let emitted = false;
@@ -776,7 +711,7 @@ export class Model {
           for await (const event of this.remoteGenerate(
             candidate.node,
             candidate.modelId,
-            snapshot,
+            remoteSnapshot,
             { ...options, signal },
           )) {
             emitted = true;
@@ -810,11 +745,6 @@ export class Model {
       }
       await this.loadForRequest(signal);
       signal.throwIfAborted();
-      const engine = this.engine!;
-      unwatch = engine.watchFailure((error) => {
-        if (!signal.aborted) scope.abort(error);
-      });
-      signal.throwIfAborted();
       validateMediaCapabilities(media, this.inputs);
       const dialect = outputDialect(this.record.architecture);
       const cache =
@@ -833,10 +763,17 @@ export class Model {
           ...output,
         };
         const input = prepared.messages;
-        const params = this.generationParameters(input, {
-          ...options,
-          reasoningFormat: prepared.reasoningFormat ?? options.reasoningFormat,
-        });
+        const requestId = randomUUID();
+        const rpcRequest = generateRequest(
+          this.instanceId!,
+          requestId,
+          input,
+          {
+            ...options,
+            reasoningFormat: prepared.reasoningFormat ?? options.reasoningFormat,
+          },
+          mediaAttachments(prepared.mediaHandle),
+        );
         // A cached video may still need decoding if its native prefix was evicted.
         if (acceptInput && !prepared.usedReferences) {
           signal.throwIfAborted();
@@ -844,17 +781,13 @@ export class Model {
           acceptInput = undefined;
         }
         signal.throwIfAborted();
-        if (prepared.media) params.media = prepared.media;
-        if (prepared.prompt)
-          (params.input as Record<string, unknown>).preformatted_prompt = prepared.prompt;
         let emitted = false;
         try {
           preparation.ready();
-          for await (const raw of engine.stream('generate', params, signal, (error) =>
-            scope.abort(error),
-          )) {
+          for await (const raw of this.models.rpc.generate(rpcRequest, signal)) {
             emitted = true;
-            const frame = generationEvent(raw);
+            const frame = rpcGenerationEvent(raw);
+            if (!frame) continue;
             // A streaming parser can buffer a whole delta without emitting an event.
             checkOrder(frame, 'runtime_protocol');
             if (acceptInput) {
@@ -883,7 +816,6 @@ export class Model {
             throw error;
           this.forgetVideos(cache.sessionId);
           retried = true;
-          await prepared.cleanup();
           prepared = undefined;
         }
       }
@@ -895,13 +827,8 @@ export class Model {
         );
       this.reportMetrics(usage, metrics);
     } finally {
-      unwatch?.();
-      try {
-        await prepared?.cleanup();
-      } finally {
-        preparation?.release();
-        this.release(request);
-      }
+      preparation?.release();
+      this.release(request);
     }
   }
 
@@ -917,13 +844,21 @@ export class Model {
         ({ content }) => Array.isArray(content) && content.some((part) => part.type !== 'text'),
       )
     )
-      return { messages, async cleanup() {} };
-    const { host, media } = this.models.options;
-    if (!host)
-      throw new ServerError(503, 'media_unavailable', 'Media input requires the native host');
+      return { messages };
+    const { media } = this.models.options;
+    if (!this.instanceId)
+      throw new ServerError(503, 'media_unavailable', 'The model instance is not loaded');
     if (!inputs.processor)
       throw new ServerError(422, 'media_unavailable', 'The loaded model has no media processor');
-    return prepareMedia(host, inputs.processor, messages, signal, media, cache);
+    return prepareMedia(
+      this.models.rpc,
+      inputs.processor,
+      messages,
+      signal,
+      media,
+      cache,
+      this.instanceId,
+    );
   }
 
   private async resolveMedia(
@@ -996,45 +931,6 @@ export class Model {
     request[Symbol.dispose]();
     this.active.delete(request);
     this.scheduleIdleUnload();
-  }
-
-  private generationParameters(
-    messages: Message[],
-    options: GenerationOptions,
-  ): Record<string, unknown> {
-    const sampling: Record<string, unknown> = {};
-    const mapping: Record<string, string> = {
-      maxTokens: 'max_new_tokens',
-      temperature: 'temperature',
-      topP: 'top_p',
-      topK: 'top_k',
-      presencePenalty: 'presence_penalty',
-      frequencyPenalty: 'frequency_penalty',
-      repetitionPenalty: 'repetition_penalty',
-      seed: 'seed',
-      enableVision: 'enable_vision',
-      enableMtp: 'enable_mtp',
-      mtpMaxDraftTokens: 'mtp_max_draft_tokens',
-    };
-    for (const [key, value] of Object.entries(options))
-      if (mapping[key] && value !== undefined) sampling[mapping[key]] = value;
-    return {
-      model: this.id,
-      input: { messages },
-      sampling,
-      stream: true,
-      include_usage: true,
-      ...(options.template ? { template: options.template } : {}),
-      ...(options.reasoningFormat ? { output: { reasoning_format: options.reasoningFormat } } : {}),
-      ...(options.tools ? { tools: options.tools } : {}),
-      ...(options.toolChoice ? { tool_choice: options.toolChoice } : {}),
-      ...(options.parallelToolCalls !== undefined
-        ? { parallel_tool_calls: options.parallelToolCalls }
-        : {}),
-      ...(options.responseFormat ? { response_format: options.responseFormat } : {}),
-      ...(options.sessionId ? { session_id: options.sessionId } : {}),
-      ...(options.prefixCache !== undefined ? { cache: { enabled: options.prefixCache } } : {}),
-    };
   }
 
   private async *remoteGenerate(
@@ -1249,19 +1145,72 @@ export class Model {
       if (messages.length) {
         validateMediaCapabilities(summary, this.decisionInputs);
         prepared = await this.prepareInput(messages, this.decisionInputs, signal);
-        input.mfq_multimodal = prepared.media;
-        input.media_prompt = prepared.messages[0]!.content;
       }
       signal.throwIfAborted();
       preparation.ready();
-      return await this.engine!.request('decide', { ...input, model: this.id }, 1_800_000, signal);
+      const settings = this.models.effectiveSettings(this.id);
+      const mediaPrompt =
+        prepared && typeof prepared.messages[0]?.content === 'string'
+          ? prepared.messages[0].content
+          : '';
+      const request = decideRequest(
+        this.instanceId!,
+        input,
+        settings.jevPriority === 'jev',
+        mediaAttachments(prepared?.mediaHandle),
+        mediaPrompt,
+      );
+      const response = await this.models.rpc.decide(request, signal);
+      return decideResponse(response, input, this.name);
     } finally {
-      try {
-        await prepared?.cleanup();
-      } finally {
-        preparation?.release();
-        this.release(request);
-      }
+      preparation?.release();
+      this.release(request);
+    }
+  }
+
+  async countTokens(
+    input: string | Message[],
+    options: Abortable = {},
+  ): Promise<Record<string, unknown>> {
+    this.usable();
+    const request = this.admit(options.signal);
+    const { signal } = request;
+    try {
+      await this.loadForRequest(signal);
+      const instanceId = this.instanceId;
+      if (!instanceId) throw new ServerError(503, 'runtime_closed', 'Native model is not loaded');
+      const response = await this.models.rpc.countTokens(
+        countTokensRequest(instanceId, input),
+        signal,
+      );
+      return countTokensResponse(response);
+    } finally {
+      this.release(request);
+    }
+  }
+
+  async score(
+    prompt: string,
+    continuations: string[],
+    nextTokenOrOptions: boolean | Abortable = false,
+    options: Abortable = {},
+  ): Promise<Record<string, unknown>> {
+    const nextToken = typeof nextTokenOrOptions === 'boolean' ? nextTokenOrOptions : undefined;
+    const abortable = typeof nextTokenOrOptions === 'boolean' ? options : nextTokenOrOptions;
+    this.usable();
+    const request = this.admit(abortable.signal);
+    const { signal } = request;
+    try {
+      await this.loadForRequest(signal);
+      const instanceId = this.instanceId;
+      if (!instanceId) throw new ServerError(503, 'runtime_closed', 'Native model is not loaded');
+      const response = await this.models.rpc.score(
+        scoreRequest(instanceId, prompt, continuations, nextToken),
+        signal,
+      );
+      return scoreResponse(response);
+    } finally {
+      this.release(request);
     }
   }
 
@@ -1285,17 +1234,17 @@ export class Model {
     try {
       await this.loadForRequest(signal);
       signal.throwIfAborted();
-      const engine = this.engine!;
+      const instanceId = this.instanceId;
+      if (!instanceId) throw new ServerError(503, 'runtime_closed', 'Native model is not loaded');
+      const runtime = this.runtimeView();
+      if (runtime?.duplex_available === false)
+        throw new ServerError(
+          501,
+          'unsupported_operation',
+          'This model does not support realtime audio',
+        );
       if (this.models.options.realtime) {
-        const status = await engine.request('status', {}, undefined, signal);
-        signal.throwIfAborted();
-        if (status.duplex_available === false)
-          throw new ServerError(
-            501,
-            'unsupported_operation',
-            'This model does not support realtime audio',
-          );
-        const preparing = this.models.options.realtime(status);
+        const preparing = this.models.options.realtime(runtime ?? {}, instanceId);
         try {
           adapter = await waitWithSignal(preparing, signal);
         } catch (error) {
@@ -1304,14 +1253,8 @@ export class Model {
         }
         signal.throwIfAborted();
       }
-      const connection = new ModelRealtime(
-        await engine.realtime((error) => request.abort(error), signal),
-        signal,
-        adapter,
-      );
-      const unwatch = engine.watchFailure((error) => request.abort(error));
+      const connection = new ModelRealtime(this.models.rpc, signal, adapter, instanceId);
       void connection.finished.then(() => {
-        unwatch();
         this.release(request);
       });
       return connection;
@@ -1325,33 +1268,75 @@ export class Model {
     }
   }
 
-  private async readRuntime(op: 'status' | 'health', signal?: AbortSignal) {
+  private async readRuntime(signal?: AbortSignal) {
     signal?.throwIfAborted();
-    const engine = this.engine;
-    if (this.state !== 'loaded' || !engine?.alive) return;
+    if (this.state !== 'loaded' || !this.instanceId) return;
     try {
-      const data = await engine.request(op, {}, undefined, signal);
+      const result = await this.models.rpc.listInstances({}, signal);
       signal?.throwIfAborted();
-      if (this.engine === engine && engine.alive) return data;
+      const snapshot = result.instances.find((item) => item.instanceId === this.instanceId);
+      if (!snapshot) return;
+      this.instance = snapshot;
+      return snapshot;
     } catch (error) {
       signal?.throwIfAborted();
-      // Unloading can close a worker between two dashboard polls.
-      if (this.engine === engine && this.state === 'loaded') throw error;
+      if (this.state === 'loaded') throw error;
     }
   }
 
+  private runtimeView(snapshot = this.instance): NativeRuntimeStatus | undefined {
+    const runtime = snapshot?.runtime;
+    if (!runtime) return;
+    const capabilities = (value: NonNullable<typeof runtime.capabilities>) => ({
+      architecture_family: value.family,
+      source: value.source,
+      media_processor: value.mediaProcessor,
+      features: {
+        text: value.text,
+        image_input: value.imageInput,
+        video_input: value.videoInput,
+        audio_input: value.audioInput,
+        audio_output: value.audioOutput,
+        full_duplex: value.fullDuplex,
+        mtp: value.mtp,
+        interleaved_vision: value.interleavedVision,
+      },
+    });
+    return {
+      model_type: runtime.modelType,
+      max_context: Number(runtime.maxContext),
+      max_requests: runtime.maxRequests,
+      vocab_size: runtime.vocabSize,
+      ...(runtime.capabilities ? { model_capabilities: capabilities(runtime.capabilities) } : {}),
+      ...(runtime.decisionCapabilities
+        ? { decision_capabilities: capabilities(runtime.decisionCapabilities) }
+        : {}),
+      chat_template_capabilities: {
+        thinking: { supported: runtime.thinking },
+        reasoning_effort: { values: runtime.reasoningEffortValues },
+      },
+      mtp_available: runtime.mtpAvailable,
+      duplex_available: runtime.duplex,
+      probability: runtime.probability,
+      instance_id: snapshot?.instanceId,
+      ...runtime.metrics,
+    };
+  }
+
   async status(signal?: AbortSignal): Promise<ModelStatus> {
-    const runtime = await this.readRuntime('status', signal);
+    const snapshot = await this.readRuntime(signal);
+    const runtime = this.runtimeView(snapshot);
     const description = this.describe();
     return runtime && description.state === 'loaded' ? { ...description, runtime } : description;
   }
 
   async capabilities(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    return (await this.readRuntime('health', signal)) ?? { loaded: false };
+    const snapshot = await this.readRuntime(signal);
+    return this.runtimeView(snapshot) ?? { loaded: false };
   }
 
   get cacheWorker(): Promise<void> | undefined {
-    return this.engine?.alive ? this.engine.finished : undefined;
+    return this.instanceId ? Promise.resolve() : undefined;
   }
 
   async cache(
@@ -1362,7 +1347,7 @@ export class Model {
     this.usable();
     if (!['clear', 'trim', 'budget', 'refresh'].includes(action))
       throw new ServerError(400, 'invalid_cache_action', 'Unknown cache action');
-    if (!this.engine?.alive)
+    if (!this.instanceId)
       throw new ServerError(409, 'model_unloaded', 'Load the model before managing its cache');
     if (action === 'budget' && this.models.effectiveSettings(this.id).prefixCache === false)
       throw new ServerError(
@@ -1372,35 +1357,71 @@ export class Model {
       );
     if (this.active.size && ['clear', 'trim'].includes(action))
       throw new ServerError(409, 'model_busy', 'Model has active requests');
-    const engine = this.engine;
-    if (action === 'budget')
-      return this.models.policy.writeBudget(
-        this,
-        () => engine.request('cache.budget', params, 1_800_000),
-        owner,
-      );
-    const result = await engine.request(`cache.${action}`, params, 1_800_000);
+    const operations = {
+      clear: CacheOperation.CACHE_OPERATION_CLEAR,
+      trim: CacheOperation.CACHE_OPERATION_TRIM,
+      budget: CacheOperation.CACHE_OPERATION_SET_BUDGET,
+      refresh: CacheOperation.CACHE_OPERATION_REFRESH,
+    } as const;
+    const numberParam = (key: string) => {
+      const value = params[key];
+      return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+        ? BigInt(value)
+        : undefined;
+    };
+    const request = {
+      instanceId: this.instanceId,
+      operation: operations[action],
+      budgetBytes: numberParam('target_bytes'),
+      ramBudgetBytes: numberParam('ram_target_bytes'),
+      diskBudgetBytes: numberParam('disk_target_bytes'),
+    } as Parameters<typeof this.models.rpc.manageCache>[0];
+    const run = () => this.models.rpc.manageCache(request);
+    const result =
+      action === 'budget' ? await this.models.policy.writeBudget(this, run, owner) : await run();
     if (action === 'clear') this.videoCache.clear();
-    return result;
+    return {
+      affected_bytes: Number(result.affectedBytes),
+      remaining_bytes: Number(result.remainingBytes),
+    };
   }
 
   async memoryBudget(params: Record<string, unknown>): Promise<Record<string, unknown>> {
     this.usable();
-    if (!this.engine?.alive)
+    if (!this.instanceId)
       throw new ServerError(
         409,
         'model_unloaded',
         'Load the model before changing its memory budget',
       );
-    const engine = this.engine;
-    return this.models.policy.writeBudget(this, () => engine.request('memory.budget', params));
+    const value = (key: string) => {
+      const amount = params[key];
+      return typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0
+        ? BigInt(amount)
+        : undefined;
+    };
+    return this.models.policy.writeBudget(this, async () => {
+      const result = await this.models.rpc.updateMemoryBudget({
+        instanceId: this.instanceId!,
+        gpuBudgetBytes: value('target_bytes'),
+        ramBudgetBytes: value('ram_target_bytes'),
+        residentBudgetBytes: value('resident_budget_bytes'),
+      });
+      return {
+        target_bytes: Number(result.gpuBudgetBytes),
+        ram_target_bytes: Number(result.ramBudgetBytes),
+        resident_budget_bytes: Number(result.residentBudgetBytes),
+      };
+    });
   }
 
   async forkContext(source: string, target: string): Promise<void> {
-    if (this.engine?.alive)
-      await this.engine.request('session.fork', {
-        source_session_id: source,
-        target_session_id: target,
+    if (this.instanceId)
+      await this.models.rpc.manageSession({
+        instanceId: this.instanceId,
+        sessionId: target,
+        operation: SessionOperation.SESSION_OPERATION_FORK,
+        parentSessionId: source,
       });
   }
 
@@ -1410,11 +1431,16 @@ export class Model {
   }
 
   async closeContext(id: string): Promise<void> {
-    if (this.engine?.alive) await this.engine.request('session.close', { session_id: id });
+    if (this.instanceId)
+      await this.models.rpc.manageSession({
+        instanceId: this.instanceId,
+        sessionId: id,
+        operation: SessionOperation.SESSION_OPERATION_CLOSE,
+      });
     this.forgetVideos(id);
   }
 
-  logs(): Engine['logs'] {
+  logs(): Array<{ time: string; message: string }> {
     return this.models.logs(this.id);
   }
   async analysis(signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -1435,25 +1461,14 @@ export class Model {
     return this.planSettings(settings, await this.prepareLoad(settings, signal), signal);
   }
 
-  // Configure replaces the saved settings. Planning must not merge the old row a second time.
-  private async planSettings(
+  private async planInput(
     settings: LoadOptions,
     prepared: Awaited<ReturnType<Model['prepareLoad']>>,
     signal?: AbortSignal,
-  ) {
+  ): Promise<ModelPlanInput> {
     const { record, companions, hardware } = prepared;
     this.assertCurrentCheckpoint(record);
-    if (settings.kvAllocation === 'safe')
-      settings.maxConcurrentRequests ??= this.models.configuration().maxRequests;
-    const reservation = this.models.plannedReservation(this.id, settings.residentMemoryBytes);
-    if (reservation !== null) settings.residentMemoryBytes = reservation;
-    const rpc = this.models.options.rpc;
-    if (!rpc)
-      throw new ServerError(
-        503,
-        'engine_unconfigured',
-        'Configure a native host for model load planning',
-      );
+    settings.maxConcurrentRequests ??= this.models.configuration().maxRequests;
     signal?.throwIfAborted();
     const [draft, paired] = await Promise.all([
       settings.draftModelId ? this.models.get(settings.draftModelId, signal) : undefined,
@@ -1470,36 +1485,53 @@ export class Model {
           `${kind} must be a different local model`,
         );
     }
-    const config = this.models.options.runtimeArguments?.indexOf('--config') ?? -1;
-    const configPath = config >= 0 ? this.models.options.runtimeArguments?.[config + 1] : undefined;
     const diskAvailableBytes = await this.models.diskAvailable(signal);
-    const result = await rpc.planModel(
-      {
-        modelPath: record.path!,
-        companionPaths: companions.paths,
-        ...(configPath ? { configPath } : {}),
-        ...(draft?.record.path ? { draftPath: draft.record.path } : {}),
-        ...(paired?.record.path ? { pairedPath: paired.record.path } : {}),
-        settings,
-        ...(paired
-          ? {
-              pairedSettings: {
-                ...this.models.effectiveSettings(paired.id),
-                streamLayerWeights: true,
-              },
-            }
-          : {}),
-        hardware,
-        diskAvailableBytes,
-        reservations: Object.fromEntries(
-          [...this.models.pendingLoads].filter(([id]) => id !== this.id),
-        ),
-        environment: this.models.options.runtimeEnvironment,
-      } satisfies ModelPlanInput,
-      signal,
-    );
-    this.assertCurrentCheckpoint(record);
-    return result;
+    return {
+      modelPath: record.path!,
+      companionPaths: companions.paths,
+      ...(draft?.record.path ? { draftPath: draft.record.path } : {}),
+      ...(paired?.record.path ? { pairedPath: paired.record.path } : {}),
+      settings,
+      ...(paired
+        ? {
+            pairedSettings: {
+              ...this.models.effectiveSettings(paired.id),
+              streamLayerWeights: true,
+            },
+          }
+        : {}),
+      hardware,
+      diskAvailableBytes,
+      cacheDirectory: this.models.options.cacheDirectory,
+      prefixHotBytes: this.models.policy.prefixHotBytes,
+    };
+  }
+
+  private async resolvePlan(
+    settings: LoadOptions,
+    prepared: Awaited<ReturnType<Model['prepareLoad']>>,
+    signal?: AbortSignal,
+  ) {
+    const rpc = this.models.options.rpc;
+    if (!rpc)
+      throw new ServerError(
+        503,
+        'engine_unconfigured',
+        'Configure a native host for model planning',
+      );
+    const input = await this.planInput(settings, prepared, signal);
+    const plan = await rpc.planModel(input, signal);
+    this.assertCurrentCheckpoint(prepared.record);
+    return { plan, input };
+  }
+
+  // Configure replaces the saved settings. Planning must not merge the old row a second time.
+  private async planSettings(
+    settings: LoadOptions,
+    prepared: Awaited<ReturnType<Model['prepareLoad']>>,
+    signal?: AbortSignal,
+  ) {
+    return (await this.resolvePlan(settings, prepared, signal)).plan;
   }
 
   private diskCache(): ModelCache {
@@ -1527,7 +1559,7 @@ export class Model {
   }
   async purgeCache(namespace?: string, releaseBytes = Infinity) {
     this.usable();
-    if (this.active.size || this.loading || this.engine?.alive)
+    if (this.active.size || this.loading || this.instanceId)
       throw new ServerError(409, 'model_busy', 'Unload the model before removing its disk cache');
     this.deleting = true;
     try {
@@ -1548,7 +1580,7 @@ export class Model {
 
   async delete(token: string): Promise<void> {
     this.usable();
-    if (this.active.size || this.loading || this.engine?.alive)
+    if (this.active.size || this.loading || this.instanceId)
       throw new ServerError(409, 'model_busy', 'Unload the model before deleting its files');
     this.deleting = true;
     try {
@@ -1561,7 +1593,7 @@ export class Model {
 
   private scheduleIdleUnload(): void {
     clearTimeout(this.idleTimer);
-    if (this.state === 'deleted' || this.active.size || !this.engine?.alive) return;
+    if (this.state === 'deleted' || this.active.size || !this.instanceId) return;
     const settings = this.models.effectiveSettings(this.id);
     if (settings.pinned || !settings.idleTimeoutSeconds) return;
     // Node turns delays larger than a signed 32-bit integer into a 1 ms timer.
@@ -1577,21 +1609,55 @@ export class Model {
   }
 }
 
+function melBytes(value: unknown): Uint8Array {
+  if (!(value instanceof Uint8Array) || value.byteLength % Float32Array.BYTES_PER_ELEMENT !== 0)
+    throw new ServerError(422, 'realtime_protocol', 'Expected float32 mel features');
+  return value;
+}
+
+function numberField(value: unknown, field: string, required: false): number | undefined;
+function numberField(value: unknown, field: string, required?: true): number;
+function numberField(value: unknown, field: string, required = true): number | undefined {
+  if (value === undefined && !required) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    throw new ServerError(422, 'realtime_protocol', `${field} must be finite`);
+  return value;
+}
+
 export class ModelRealtime {
   readonly finished: Promise<void>;
-  private connection: Realtime;
+  private readonly writer: WritableStreamDefaultWriter<RealtimeClientEvent>;
+  private readonly stream: AsyncIterable<RealtimeServerEvent>;
   private signal: AbortSignal;
+  private readonly adapter?: RealtimeAdapter;
+  private readonly instanceId: string;
   private resolve!: () => void;
   private closed: Promise<void> | undefined;
   private abort: () => void;
-  private adapter?: RealtimeAdapter;
   private processing = 0;
   private drained?: () => void;
 
-  constructor(connection: Realtime, signal: AbortSignal, adapter?: RealtimeAdapter) {
-    this.connection = connection;
+  constructor(
+    rpc: {
+      realtime(
+        events: AsyncIterable<RealtimeClientEvent>,
+        signal?: AbortSignal,
+      ): AsyncIterable<RealtimeServerEvent>;
+    },
+    signal: AbortSignal,
+    adapter?: RealtimeAdapter,
+    instanceId = '',
+  ) {
+    const { readable, writable } = new TransformStream<RealtimeClientEvent, RealtimeClientEvent>(
+      undefined,
+      undefined,
+      { highWaterMark: 1 },
+    );
+    this.writer = writable.getWriter();
+    this.stream = rpc.realtime(readable, signal);
     this.signal = signal;
     this.adapter = adapter;
+    this.instanceId = instanceId;
     this.finished = new Promise((resolve) => {
       this.resolve = resolve;
     });
@@ -1602,28 +1668,153 @@ export class ModelRealtime {
     if (signal.aborted) this.abort();
   }
 
-  private async convert(direction: 'input' | 'output', data: Record<string, unknown>) {
-    if (!this.adapter) return [data];
+  private async convert(
+    direction: 'input',
+    data: Record<string, unknown>,
+  ): Promise<RealtimeClientEvent[]> {
+    if (!this.adapter)
+      throw new ServerError(501, 'unsupported_operation', 'Realtime audio is unavailable');
     this.processing++;
     try {
-      return await this.adapter[direction](data);
+      const frames = await this.adapter[direction](data);
+      return frames.flatMap((frame) => this.inputEvent(frame));
     } finally {
       if (--this.processing === 0) this.drained?.();
     }
   }
 
+  private inputEvent(frame: Record<string, unknown>): RealtimeClientEvent[] {
+    if (frame.type === 'session.close') return [];
+    if (frame.type === 'session.init') {
+      const payload = frame.payload as Record<string, unknown>;
+      const reference = payload.reference_audio_features;
+      const config = (payload.config ?? {}) as Record<string, unknown>;
+      const init: DuplexSessionInit = {
+        instanceId: this.instanceId,
+        systemPrefix: [],
+        systemSuffix: [],
+        referenceAudioMelF32: melBytes(reference),
+        referenceAudioFrames: numberField(payload.reference_audio_frames, 'reference_audio_frames'),
+        specialIds: [],
+        forbiddenIds: [],
+        ...(typeof config.decode_mode === 'string'
+          ? { greedy: config.decode_mode === 'greedy' }
+          : {}),
+        ...(numberField(config.temperature, 'temperature', false) === undefined
+          ? {}
+          : { temperature: numberField(config.temperature, 'temperature') }),
+        ...(numberField(config.top_k, 'top_k', false) === undefined
+          ? {}
+          : { topK: numberField(config.top_k, 'top_k') }),
+        ...(numberField(config.top_p, 'top_p', false) === undefined
+          ? {}
+          : { topP: numberField(config.top_p, 'top_p') }),
+        ...(numberField(config.listen_prob_scale, 'listen_prob_scale', false) === undefined
+          ? {}
+          : { listenProbabilityScale: numberField(config.listen_prob_scale, 'listen_prob_scale') }),
+        ...(numberField(config.text_repetition_penalty, 'text_repetition_penalty', false) ===
+        undefined
+          ? {}
+          : {
+              repetitionPenalty: numberField(
+                config.text_repetition_penalty,
+                'text_repetition_penalty',
+              ),
+            }),
+        ...(numberField(
+          config.text_repetition_window_size,
+          'text_repetition_window_size',
+          false,
+        ) === undefined
+          ? {}
+          : {
+              repetitionWindow: numberField(
+                config.text_repetition_window_size,
+                'text_repetition_window_size',
+              ),
+            }),
+        ...(numberField(config.tts_temperature, 'tts_temperature', false) === undefined
+          ? {}
+          : { ttsTemperature: numberField(config.tts_temperature, 'tts_temperature') }),
+        ...(numberField(config.tts_repetition_penalty, 'tts_repetition_penalty', false) ===
+        undefined
+          ? {}
+          : {
+              ttsRepetitionPenalty: numberField(
+                config.tts_repetition_penalty,
+                'tts_repetition_penalty',
+              ),
+            }),
+        systemPrompt: typeof payload.system_prompt === 'string' ? payload.system_prompt : undefined,
+      };
+      return [{ event: { $case: 'init', value: init } }];
+    }
+    if (frame.type !== 'input.append')
+      throw new ServerError(422, 'realtime_protocol', 'Invalid realtime input');
+    const input = (frame.input ?? {}) as Record<string, unknown>;
+    const step: DuplexStepInput = {
+      audioMelF32:
+        input.audio_features === undefined ? new Uint8Array() : melBytes(input.audio_features),
+      audioFrames: numberField(input.audio_frames, 'audio_frames', false) ?? 0,
+      textTokens: [],
+      maxNewSpeakTokens: numberField(input.max_new_speak_tokens, 'max_new_speak_tokens'),
+      forceListen: input.force_listen === true,
+      forceSpeak: input.force_speak === true,
+      text: typeof input.text === 'string' ? input.text : undefined,
+    };
+    return [{ event: { $case: 'step', value: step } }];
+  }
+
+  private async outputEvents(event: RealtimeServerEvent): Promise<Record<string, unknown>[]> {
+    const value = event.event;
+    if (!value)
+      throw new ServerError(502, 'runtime_protocol', 'Realtime event is missing its type');
+    if (value.$case === 'error') throw detailError(value.value);
+    if (value.$case === 'ready') {
+      if (!value.value) return [];
+      return (
+        (await this.adapter?.output({ type: 'session.created' })) ?? [{ type: 'session.created' }]
+      );
+    }
+    if (value.$case !== 'step') return [];
+    const step = value.value;
+    return (
+      (await this.adapter?.output({
+        kind: 'audio_tokens',
+        audio_tokens: step.audioTokens.map((token) => Number(token)),
+        text_delta: step.textDelta,
+        end_of_turn: step.turnEos,
+        force_flush: step.chunkEos,
+      })) ?? [
+        {
+          kind: 'audio_tokens',
+          audio_tokens: step.audioTokens.map((token) => Number(token)),
+          text_delta: step.textDelta,
+          end_of_turn: step.turnEos,
+          force_flush: step.chunkEos,
+        },
+      ]
+    );
+  }
+
   async send(data: Record<string, unknown>): Promise<void> {
     if (this.closed) throw new ServerError(409, 'realtime_closed', 'Realtime channel is closed');
-    for (const frame of await this.convert('input', data)) await this.connection.send(frame);
+    if (data.type === 'session.close') {
+      await this.close();
+      return;
+    }
+    for (const event of await this.convert('input', data)) {
+      await this.writer.write(event);
+    }
   }
 
   async *events(): AsyncGenerator<Record<string, unknown>> {
     try {
       if (this.closed) return;
       yield { type: 'session.queue_done' };
-      for await (const event of this.connection.events()) {
+      for await (const event of this.stream) {
         if (this.closed) return;
-        for (const frame of await this.convert('output', event)) {
+        for (const frame of await this.outputEvents(event)) {
           if (this.closed) return;
           yield frame;
         }
@@ -1640,7 +1831,8 @@ export class ModelRealtime {
 
   private async finish(): Promise<void> {
     try {
-      await this.connection.close();
+      if (this.signal.aborted) await this.writer.abort(this.signal.reason);
+      else if (this.writer.desiredSize !== null) await this.writer.close();
     } finally {
       try {
         // Leave the renderer alive until pending preparation and synthesis finish.

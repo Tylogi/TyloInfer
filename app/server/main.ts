@@ -17,7 +17,6 @@ export async function main(args = process.argv.slice(2)) {
       'data-dir': { type: 'string' },
       models: { type: 'string', multiple: true, default: [] },
       runtime: { type: 'string' },
-      'runtime-argument': { type: 'string', multiple: true, default: [] },
       'max-models': { type: 'string', default: '1' },
       'max-requests': { type: 'string' },
       'memory-budget': { type: 'string' },
@@ -30,7 +29,7 @@ export async function main(args = process.argv.slice(2)) {
   });
   if (values.help) {
     process.stdout.write(
-      'TyloInfer TS Server\n\nnode main.ts --models /models --runtime /path/to/tyloi-host\n\n--id UUID --host ADDRESS --port PORT --data-dir DIRECTORY --models DIRECTORY (repeatable)\n--runtime EXECUTABLE --runtime-argument ARGUMENT (repeatable)\n--max-models COUNT --max-requests COUNT --memory-budget BYTES\n--token-env NAME --origin URL (repeatable) --web DIRECTORY --exit-on-stdin-close\n\nThe TS Server uses a new database. Old private routes and data formats are not supported.\n',
+      'TyloInfer TS Server\n\nnode main.ts --models /models --runtime /path/to/tyloi-host\n\n--id UUID --host ADDRESS --port PORT --data-dir DIRECTORY --models DIRECTORY (repeatable)\n--runtime HOST_EXECUTABLE\n--max-models COUNT --max-requests COUNT --memory-budget BYTES\n--token-env NAME --origin URL (repeatable) --web DIRECTORY --exit-on-stdin-close\n\nThe TS Server uses a new database. Old private routes and data formats are not supported.\n',
     );
     return;
   }
@@ -71,8 +70,7 @@ export async function main(args = process.argv.slice(2)) {
       {
         directory,
         roots: values.models,
-        executable: values.runtime,
-        runtimeArguments: values['runtime-argument'],
+        executable: values.runtime ?? process.env.TYLOINFER_RUNTIME,
         maxInstances: Number(values['max-models']),
         maxRequests:
           values['max-requests'] === undefined ? undefined : Number(values['max-requests']),

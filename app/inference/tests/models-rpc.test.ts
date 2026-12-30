@@ -119,24 +119,6 @@ void test('model reads maps a native plan request and response at the RPC seam',
     settings: { contextSize: 2048, maxContextSize: 8192, qsaMode: 'auto' },
     hardware,
     diskAvailableBytes: 10_000,
-    reservations: {
-      inflight: {
-        requiredRamBytes: 32,
-        ssdRequiredBytes: 8,
-        perDevice: [
-          {
-            id: '0',
-            totalRequiredBytes: 120,
-            weightBytes: 120,
-            kvBytes: 0,
-            qsaBytes: 0,
-            workspaceBytes: 0,
-            overheadBytes: 0,
-            availableBytes: 7000,
-          },
-        ],
-      },
-    },
   };
   let request: PlanModelRequest | undefined;
   const result: PlanResult = {
@@ -184,7 +166,7 @@ void test('model reads maps a native plan request and response at the RPC seam',
   assert.equal(request?.loadSpec?.context?.maxTokens, 2048);
   assert.equal(request?.loadSpec?.context?.maxContextSize, 8192);
   assert.equal(request?.loadSpec?.kv?.qsaMode, QsaMode.QSA_MODE_AUTOMATIC);
-  assert.equal(request?.hardware?.devices[0]?.reservedByHostBytes, 200n);
+  assert.equal(request?.hardware?.devices[0]?.reservedByHostBytes, 80n);
   assert.equal(plan.ramWorkingSetBytes, 5);
   assert.equal(plan.tier?.ssdCapacityBytes, 6);
 });

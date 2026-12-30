@@ -119,6 +119,8 @@ export interface ManageCacheRequest {
   instanceId: string;
   operation: CacheOperation;
   budgetBytes?: bigint | undefined;
+  ramBudgetBytes?: bigint | undefined;
+  diskBudgetBytes?: bigint | undefined;
 }
 
 export interface ManageCacheResponse {

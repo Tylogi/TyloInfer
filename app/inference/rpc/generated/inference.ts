@@ -176,6 +176,8 @@ export interface DecideRequest {
   cacheSalt: string;
   prefixCache: boolean;
   fullVocabulary: boolean;
+  media: MediaAttachment[];
+  mediaPrompt: string;
 }
 
 export interface DecideRequest_ChatTemplateKwargsEntry {
@@ -216,6 +218,7 @@ export interface DuplexSessionInit {
   ttsTemperature?: number | undefined;
   ttsRepetitionPenalty?: number | undefined;
   seed?: bigint | undefined;
+  systemPrompt?: string | undefined;
 }
 
 export interface DuplexStepInput {
@@ -225,6 +228,7 @@ export interface DuplexStepInput {
   maxNewSpeakTokens: number;
   forceListen: boolean;
   forceSpeak: boolean;
+  text?: string | undefined;
 }
 
 export interface RealtimeClientEvent {
@@ -291,6 +295,7 @@ export interface ComputeMelRequest {
   instanceId: string;
   pcmF32: Uint8Array;
   sampleRate: number;
+  fixedFloor?: boolean | undefined;
 }
 
 export interface ComputeMelResponse {
@@ -299,15 +304,45 @@ export interface ComputeMelResponse {
   bins: number;
 }
 
+/** RGB24 frames or 16 kHz mono f32le, in stream order. Cached videos send no bytes. */
+export interface MediaItem {
+  type: string;
+  role: string;
+  size: number;
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  indices: number[];
+  timestamps: number[];
+  cachedHash?: string | undefined;
+}
+
+export interface MediaInput {
+  processor: string;
+  texts: string[];
+  items: MediaItem[];
+  planOnly: boolean;
+  videoIndex?: number | undefined;
+  times: number[];
+  fps: number;
+}
+
 export interface PrepareMediaChunk {
   instanceId: string;
   mimeType: string;
   data: Uint8Array;
+  /** Only the first chunk can describe decoded input. Otherwise data encodes MediaPayload. */
+  input?: MediaInput | undefined;
 }
 
 export interface PrepareMediaResponse {
   mediaHandle: string;
   sha256: string;
+  separator: string;
+  indices: number[];
+  placeholders: string[];
+  videoHashes: string[];
 }
 
 function createBaseSamplingParams(): SamplingParams {
@@ -1946,6 +1981,8 @@ function createBaseDecideRequest(): DecideRequest {
     cacheSalt: '',
     prefixCache: false,
     fullVocabulary: false,
+    media: [],
+    mediaPrompt: '',
   };
 }
 
@@ -1971,6 +2008,12 @@ export const DecideRequest: MessageFns<DecideRequest> = {
     }
     if (message.fullVocabulary !== false) {
       writer.uint32(56).bool(message.fullVocabulary);
+    }
+    for (const v of message.media) {
+      MediaAttachment.encode(v, writer.uint32(66).fork()).join();
+    }
+    if (message.mediaPrompt !== '') {
+      writer.uint32(74).string(message.mediaPrompt);
     }
     return writer;
   },
@@ -2039,6 +2082,22 @@ export const DecideRequest: MessageFns<DecideRequest> = {
           }
 
           message.fullVocabulary = reader.bool();
+          continue;
+        }
+        case 8: {
+          if (tag !== 66) {
+            break;
+          }
+
+          message.media.push(MediaAttachment.decode(reader, reader.uint32()));
+          continue;
+        }
+        case 9: {
+          if (tag !== 74) {
+            break;
+          }
+
+          message.mediaPrompt = reader.string();
           continue;
         }
       }
@@ -2307,6 +2366,7 @@ function createBaseDuplexSessionInit(): DuplexSessionInit {
     ttsTemperature: undefined,
     ttsRepetitionPenalty: undefined,
     seed: undefined,
+    systemPrompt: undefined,
   };
 }
 
@@ -2395,6 +2455,9 @@ export const DuplexSessionInit: MessageFns<DuplexSessionInit> = {
         );
       }
       writer.uint32(136).uint64(message.seed);
+    }
+    if (message.systemPrompt !== undefined) {
+      writer.uint32(146).string(message.systemPrompt);
     }
     return writer;
   },
@@ -2582,6 +2645,14 @@ export const DuplexSessionInit: MessageFns<DuplexSessionInit> = {
           message.seed = reader.uint64() as bigint;
           continue;
         }
+        case 18: {
+          if (tag !== 146) {
+            break;
+          }
+
+          message.systemPrompt = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -2600,6 +2671,7 @@ function createBaseDuplexStepInput(): DuplexStepInput {
     maxNewSpeakTokens: 0,
     forceListen: false,
     forceSpeak: false,
+    text: undefined,
   };
 }
 
@@ -2629,6 +2701,9 @@ export const DuplexStepInput: MessageFns<DuplexStepInput> = {
     }
     if (message.forceSpeak !== false) {
       writer.uint32(48).bool(message.forceSpeak);
+    }
+    if (message.text !== undefined) {
+      writer.uint32(58).string(message.text);
     }
     return writer;
   },
@@ -2696,6 +2771,14 @@ export const DuplexStepInput: MessageFns<DuplexStepInput> = {
           }
 
           message.forceSpeak = reader.bool();
+          continue;
+        }
+        case 7: {
+          if (tag !== 58) {
+            break;
+          }
+
+          message.text = reader.string();
           continue;
         }
       }
@@ -3249,7 +3332,7 @@ export const ScoreResponse: MessageFns<ScoreResponse> = {
 };
 
 function createBaseComputeMelRequest(): ComputeMelRequest {
-  return { instanceId: '', pcmF32: new Uint8Array(0), sampleRate: 0 };
+  return { instanceId: '', pcmF32: new Uint8Array(0), sampleRate: 0, fixedFloor: undefined };
 }
 
 export const ComputeMelRequest: MessageFns<ComputeMelRequest> = {
@@ -3262,6 +3345,9 @@ export const ComputeMelRequest: MessageFns<ComputeMelRequest> = {
     }
     if (message.sampleRate !== 0) {
       writer.uint32(24).int32(message.sampleRate);
+    }
+    if (message.fixedFloor !== undefined) {
+      writer.uint32(32).bool(message.fixedFloor);
     }
     return writer;
   },
@@ -3295,6 +3381,14 @@ export const ComputeMelRequest: MessageFns<ComputeMelRequest> = {
           }
 
           message.sampleRate = reader.int32();
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.fixedFloor = reader.bool();
           continue;
         }
       }
@@ -3366,8 +3460,302 @@ export const ComputeMelResponse: MessageFns<ComputeMelResponse> = {
   },
 };
 
+function createBaseMediaItem(): MediaItem {
+  return {
+    type: '',
+    role: '',
+    size: 0,
+    width: 0,
+    height: 0,
+    fps: 0,
+    duration: 0,
+    indices: [],
+    timestamps: [],
+    cachedHash: undefined,
+  };
+}
+
+export const MediaItem: MessageFns<MediaItem> = {
+  encode(message: MediaItem, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.type !== '') {
+      writer.uint32(10).string(message.type);
+    }
+    if (message.role !== '') {
+      writer.uint32(18).string(message.role);
+    }
+    if (message.size !== 0) {
+      writer.uint32(24).uint32(message.size);
+    }
+    if (message.width !== 0) {
+      writer.uint32(32).int32(message.width);
+    }
+    if (message.height !== 0) {
+      writer.uint32(40).int32(message.height);
+    }
+    if (message.fps !== 0) {
+      writer.uint32(49).double(message.fps);
+    }
+    if (message.duration !== 0) {
+      writer.uint32(57).double(message.duration);
+    }
+    writer.uint32(66).fork();
+    for (const v of message.indices) {
+      writer.int32(v);
+    }
+    writer.join();
+    writer.uint32(74).fork();
+    for (const v of message.timestamps) {
+      writer.double(v);
+    }
+    writer.join();
+    if (message.cachedHash !== undefined) {
+      writer.uint32(82).string(message.cachedHash);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): MediaItem {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseMediaItem();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.type = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.role = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.size = reader.uint32();
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.width = reader.int32();
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.height = reader.int32();
+          continue;
+        }
+        case 6: {
+          if (tag !== 49) {
+            break;
+          }
+
+          message.fps = reader.double();
+          continue;
+        }
+        case 7: {
+          if (tag !== 57) {
+            break;
+          }
+
+          message.duration = reader.double();
+          continue;
+        }
+        case 8: {
+          if (tag === 64) {
+            message.indices.push(reader.int32());
+
+            continue;
+          }
+
+          if (tag === 66) {
+            const end2 = reader.uint32() + reader.pos;
+            while (reader.pos < end2) {
+              message.indices.push(reader.int32());
+            }
+
+            continue;
+          }
+
+          break;
+        }
+        case 9: {
+          if (tag === 73) {
+            message.timestamps.push(reader.double());
+
+            continue;
+          }
+
+          if (tag === 74) {
+            const end2 = reader.uint32() + reader.pos;
+            while (reader.pos < end2) {
+              message.timestamps.push(reader.double());
+            }
+
+            continue;
+          }
+
+          break;
+        }
+        case 10: {
+          if (tag !== 82) {
+            break;
+          }
+
+          message.cachedHash = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseMediaInput(): MediaInput {
+  return {
+    processor: '',
+    texts: [],
+    items: [],
+    planOnly: false,
+    videoIndex: undefined,
+    times: [],
+    fps: 0,
+  };
+}
+
+export const MediaInput: MessageFns<MediaInput> = {
+  encode(message: MediaInput, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.processor !== '') {
+      writer.uint32(10).string(message.processor);
+    }
+    for (const v of message.texts) {
+      writer.uint32(18).string(v);
+    }
+    for (const v of message.items) {
+      MediaItem.encode(v, writer.uint32(26).fork()).join();
+    }
+    if (message.planOnly !== false) {
+      writer.uint32(32).bool(message.planOnly);
+    }
+    if (message.videoIndex !== undefined) {
+      writer.uint32(40).uint32(message.videoIndex);
+    }
+    writer.uint32(50).fork();
+    for (const v of message.times) {
+      writer.double(v);
+    }
+    writer.join();
+    if (message.fps !== 0) {
+      writer.uint32(57).double(message.fps);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): MediaInput {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseMediaInput();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.processor = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.texts.push(reader.string());
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.items.push(MediaItem.decode(reader, reader.uint32()));
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.planOnly = reader.bool();
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.videoIndex = reader.uint32();
+          continue;
+        }
+        case 6: {
+          if (tag === 49) {
+            message.times.push(reader.double());
+
+            continue;
+          }
+
+          if (tag === 50) {
+            const end2 = reader.uint32() + reader.pos;
+            while (reader.pos < end2) {
+              message.times.push(reader.double());
+            }
+
+            continue;
+          }
+
+          break;
+        }
+        case 7: {
+          if (tag !== 57) {
+            break;
+          }
+
+          message.fps = reader.double();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
 function createBasePrepareMediaChunk(): PrepareMediaChunk {
-  return { instanceId: '', mimeType: '', data: new Uint8Array(0) };
+  return { instanceId: '', mimeType: '', data: new Uint8Array(0), input: undefined };
 }
 
 export const PrepareMediaChunk: MessageFns<PrepareMediaChunk> = {
@@ -3380,6 +3768,9 @@ export const PrepareMediaChunk: MessageFns<PrepareMediaChunk> = {
     }
     if (message.data.length !== 0) {
       writer.uint32(26).bytes(message.data);
+    }
+    if (message.input !== undefined) {
+      MediaInput.encode(message.input, writer.uint32(34).fork()).join();
     }
     return writer;
   },
@@ -3415,6 +3806,14 @@ export const PrepareMediaChunk: MessageFns<PrepareMediaChunk> = {
           message.data = reader.bytes();
           continue;
         }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.input = MediaInput.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -3426,7 +3825,14 @@ export const PrepareMediaChunk: MessageFns<PrepareMediaChunk> = {
 };
 
 function createBasePrepareMediaResponse(): PrepareMediaResponse {
-  return { mediaHandle: '', sha256: '' };
+  return {
+    mediaHandle: '',
+    sha256: '',
+    separator: '',
+    indices: [],
+    placeholders: [],
+    videoHashes: [],
+  };
 }
 
 export const PrepareMediaResponse: MessageFns<PrepareMediaResponse> = {
@@ -3436,6 +3842,20 @@ export const PrepareMediaResponse: MessageFns<PrepareMediaResponse> = {
     }
     if (message.sha256 !== '') {
       writer.uint32(18).string(message.sha256);
+    }
+    if (message.separator !== '') {
+      writer.uint32(26).string(message.separator);
+    }
+    writer.uint32(34).fork();
+    for (const v of message.indices) {
+      writer.int32(v);
+    }
+    writer.join();
+    for (const v of message.placeholders) {
+      writer.uint32(42).string(v);
+    }
+    for (const v of message.videoHashes) {
+      writer.uint32(50).string(v);
     }
     return writer;
   },
@@ -3461,6 +3881,48 @@ export const PrepareMediaResponse: MessageFns<PrepareMediaResponse> = {
           }
 
           message.sha256 = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.separator = reader.string();
+          continue;
+        }
+        case 4: {
+          if (tag === 32) {
+            message.indices.push(reader.int32());
+
+            continue;
+          }
+
+          if (tag === 34) {
+            const end2 = reader.uint32() + reader.pos;
+            while (reader.pos < end2) {
+              message.indices.push(reader.int32());
+            }
+
+            continue;
+          }
+
+          break;
+        }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.placeholders.push(reader.string());
+          continue;
+        }
+        case 6: {
+          if (tag !== 50) {
+            break;
+          }
+
+          message.videoHashes.push(reader.string());
           continue;
         }
       }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import fs, {
+import {
   accessSync,
   chmodSync,
   constants,
@@ -12,7 +12,6 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { join, parse, resolve } from 'node:path';
-import { engineEnvironment } from '../../app/desktop/common/runtime.ts';
 import {
   deleteEnv,
   getEnv,
@@ -131,7 +130,7 @@ export function createNativeCompilerEnv(context: ReleaseContext): NodeJS.Process
 }
 
 export function buildNative(context: ReleaseContext, cudaRoot?: string): void {
-  const { windows, nativeBuild, hostTarget } = context;
+  const { windows, nativeBuild, hostTarget, nativeTarget } = context;
   const env = createNativeCompilerEnv(context);
 
   const options = windows
@@ -173,9 +172,21 @@ export function buildNative(context: ReleaseContext, cudaRoot?: string): void {
     ],
     { env },
   );
-  run(['cmake', '--build', nativeBuild, '--target', hostTarget, '--parallel', context.jobs], {
-    env,
-  });
+  run(
+    [
+      'cmake',
+      '--build',
+      nativeBuild,
+      '--target',
+      hostTarget,
+      nativeTarget,
+      '--parallel',
+      context.jobs,
+    ],
+    {
+      env,
+    },
+  );
 }
 
 export function macLibraries(context: Pick<ReleaseContext, 'nativeBuild'>): string[] {
@@ -236,8 +247,6 @@ export function stageWindowsRuntime(context: ReleaseContext, cudaRoot: string): 
   }
   if (!isFile(join(windowsRuntime, 'tyloi-runtime.dll')))
     throw new Error('Missing staged tyloi-runtime.dll');
-  // Check the staged binaries before parallel tests race their first launch on Windows.
-  run([hostSidecar, '--help'], { env, capture: true });
 }
 
 export function stageMacRuntime(context: ReleaseContext): void {
@@ -302,16 +311,8 @@ export function stageMacRuntime(context: ReleaseContext): void {
 }
 
 export function nativeTestEnvironment(context: ReleaseContext): NodeJS.ProcessEnv {
-  const env = engineEnvironment({
-    fs,
-    platform: context.windows ? 'win32' : 'darwin',
-    pathSeparator: context.windows ? ';' : ':',
-    baseEnv: context.env,
-    resourceDir: context.resources,
-    execPath: context.hostSidecar,
-    runtimePath: context.hostSidecar,
-  });
-  env.TYLOINFER_TEST_HOST = context.hostSidecar;
-  if (!context.windows) env.TYLOINFER_METAL_LIBRARY_DIR = join(context.resources, 'mfq-metal');
+  const env = { ...context.env, TYLOINFER_TEST_HOST: context.hostSidecar };
+  if (context.windows)
+    setEnv(env, 'PATH', [context.windowsRuntime, getEnv(env, 'PATH')].filter(Boolean).join(';'));
   return env;
 }

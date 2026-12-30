@@ -121,6 +121,8 @@ export interface ManageCacheRequest {
   instanceId: string;
   operation: CacheOperation;
   budgetBytes?: bigint | undefined;
+  ramBudgetBytes?: bigint | undefined;
+  diskBudgetBytes?: bigint | undefined;
 }
 
 export interface ManageCacheResponse {
@@ -852,7 +854,13 @@ export const MemoryBudgetResponse: MessageFns<MemoryBudgetResponse> = {
 };
 
 function createBaseManageCacheRequest(): ManageCacheRequest {
-  return { instanceId: '', operation: 0, budgetBytes: undefined };
+  return {
+    instanceId: '',
+    operation: 0,
+    budgetBytes: undefined,
+    ramBudgetBytes: undefined,
+    diskBudgetBytes: undefined,
+  };
 }
 
 export const ManageCacheRequest: MessageFns<ManageCacheRequest> = {
@@ -870,6 +878,22 @@ export const ManageCacheRequest: MessageFns<ManageCacheRequest> = {
         );
       }
       writer.uint32(24).uint64(message.budgetBytes);
+    }
+    if (message.ramBudgetBytes !== undefined) {
+      if (BigInt.asUintN(64, message.ramBudgetBytes) !== message.ramBudgetBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.ramBudgetBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(32).uint64(message.ramBudgetBytes);
+    }
+    if (message.diskBudgetBytes !== undefined) {
+      if (BigInt.asUintN(64, message.diskBudgetBytes) !== message.diskBudgetBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.diskBudgetBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(40).uint64(message.diskBudgetBytes);
     }
     return writer;
   },
@@ -903,6 +927,22 @@ export const ManageCacheRequest: MessageFns<ManageCacheRequest> = {
           }
 
           message.budgetBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.ramBudgetBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.diskBudgetBytes = reader.uint64() as bigint;
           continue;
         }
       }

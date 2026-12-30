@@ -1,4 +1,5 @@
 import type { DeviceId } from './generated/common.ts';
+import { join } from 'node:path';
 import type {
   CacheProfile as RpcCacheProfile,
   PlanModelRequest,
@@ -64,7 +65,7 @@ function deviceId(value: string): DeviceId {
   return /^\d+$/.test(value) ? { index: Number(value) } : { uuid: value };
 }
 
-function hardware(value: Hardware, reserved: Map<string, bigint>) {
+function hardware(value: Hardware) {
   return {
     os: process.platform,
     cpuModel: value.cpuName ?? '',
@@ -78,9 +79,7 @@ function hardware(value: Hardware, reserved: Map<string, bigint>) {
       architecture: '',
       totalVramBytes: bytes(item.totalBytes) ?? 0n,
       freeVramBytes: bytes(item.availableBytes),
-      reservedByHostBytes:
-        (bytes(item.reservedBytes) ?? 0n) +
-        (reserved.get(item.id) ?? 0n),
+      reservedByHostBytes: bytes(item.reservedBytes) ?? 0n,
       utilizationPercent: 0,
       unifiedMemory: item.unified,
     })),
@@ -101,12 +100,8 @@ function hardware(value: Hardware, reserved: Map<string, bigint>) {
   };
 }
 
-function source(
-  modelPath: string,
-  companionPaths: string[] = [],
-  configPath?: string,
-): ModelSourceSpec {
-  return { modelPath, companionPaths, pluginPaths: [], configPath };
+function source(modelPath: string, companionPaths: string[] = []): ModelSourceSpec {
+  return { modelPath, companionPaths, pluginPaths: [] };
 }
 
 function context(settings: LoadOptions) {
@@ -118,25 +113,13 @@ function context(settings: LoadOptions) {
   };
 }
 
-function workspaceBytes(value?: string) {
-  if (value === undefined) return undefined;
-  const amount = Math.floor(Number(value) * 2 ** 30);
-  if (!value.trim() || !Number.isSafeInteger(amount) || amount < 0)
-    throw new ServerError(
-      400,
-      'invalid_configuration',
-      'TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB must be finite and non-negative',
-    );
-  return BigInt(amount);
-}
-
-function loadSpec(input: ModelPlanInput, env: NodeJS.ProcessEnv): LoadSpec {
+export function loadSpec(input: ModelPlanInput, instanceId?: string): LoadSpec {
   const { settings: s, pairedPath, pairedSettings, draftPath } = input;
   const bits = s.kvQuantizationBits;
-  const limit = Number(env.TYLOINFER_MOE_HOST_CACHE_BYTES);
   return {
+    ...(instanceId ? { instanceId } : {}),
     labels: {},
-    source: source(input.modelPath, input.companionPaths, input.configPath),
+    source: source(input.modelPath, input.companionPaths),
     context: context(s),
     placement: {
       devices: s.deviceIds?.map(deviceId) ?? [],
@@ -144,10 +127,7 @@ function loadSpec(input: ModelPlanInput, env: NodeJS.ProcessEnv): LoadSpec {
       cpuOffloadLayers: [],
       moeGpuCacheBytes:
         s.moeGpuCacheGb === undefined ? undefined : bytes(Math.floor(s.moeGpuCacheGb * 2 ** 30)),
-      moeHostCacheBytes: limit > 0 ? bytes(limit) : undefined,
-      ssdStreaming:
-        env.TYLOINFER_MOE_SSD_EXPERTS !== '0' && !Number(env.TYLOINFER_MOE_ASSERT_RESIDENT),
-      streamLayerWeights: s.streamLayerWeights ?? env.TYLOINFER_LAYER_WEIGHT_STREAMING !== '0',
+      streamLayerWeights: s.streamLayerWeights,
     },
     kv: {
       precision:
@@ -164,12 +144,15 @@ function loadSpec(input: ModelPlanInput, env: NodeJS.ProcessEnv): LoadSpec {
       gpuBudgetBytes: bytes(s.kvGpuBudgetBytes),
       ramBudgetBytes: bytes(s.kvRamBudgetBytes),
       qsaMode: s.qsaMode && modes[s.qsaMode],
+      qsaSsdDirectory: input.cacheDirectory ? join(input.cacheDirectory, 'qsa-kv') : undefined,
       allocation: s.kvAllocation && allocations[s.kvAllocation],
       qsaGpuBudgetBytes: bytes(s.qsaKvBudgetBytes),
       qsaRamBudgetBytes: bytes(s.qsaKvRamBudgetBytes),
     },
     prefixCache: {
       enabled: s.prefixCache,
+      directory: input.cacheDirectory,
+      hotBytes: bytes(input.prefixHotBytes),
       ramBytes: bytes(s.prefixCacheRamBytes),
       diskBytes: bytes(s.prefixCacheDiskBytes),
     },
@@ -178,10 +161,6 @@ function loadSpec(input: ModelPlanInput, env: NodeJS.ProcessEnv): LoadSpec {
       prefillChunkTokens: bytes(s.prefillChunkSize),
       residentBudgetBytes: bytes(s.residentMemoryBytes),
       reservePercent: s.reservePercent,
-      workspaceBytes:
-        input.hardware.backend === 'cuda'
-          ? workspaceBytes(env.TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB)
-          : undefined,
     },
     speculative:
       draftPath || s.loadNativeMtp !== undefined
@@ -202,30 +181,10 @@ function loadSpec(input: ModelPlanInput, env: NodeJS.ProcessEnv): LoadSpec {
 }
 
 export function planRequest(input: ModelPlanInput): PlanModelRequest {
-  const env = { ...process.env, ...input.environment };
-  const reserved = new Map<string, bigint>();
-  let reservedRamBytes = 0n;
-  let reservedSsdBytes = 0n;
-  for (const load of Object.values(input.reservations)) {
-    reservedRamBytes += bytes(load.requiredRamBytes) ?? 0n;
-    reservedSsdBytes += bytes(load.ssdRequiredBytes) ?? 0n;
-    // Unified memory is already included in the host total.
-    if (input.hardware.memoryArchitecture === 'unified' || input.hardware.backend === 'cpu') continue;
-    for (const device of load.perDevice ?? [])
-      reserved.set(device.id, (reserved.get(device.id) ?? 0n) + BigInt(device.totalRequiredBytes));
-  }
-  const dtype = env.TYLOINFER_KV_DTYPE;
-  const quantization = env.TYLOINFER_KV_TURBOQUANT_BITS;
   return {
-    loadSpec: loadSpec(input, env),
-    hardware: hardware(input.hardware, reserved),
+    loadSpec: loadSpec(input),
+    hardware: hardware(input.hardware),
     ssdAvailableBytes: bytes(input.diskAvailableBytes),
-    reservedRamBytes,
-    reservedSsdBytes,
-    rawInt8:
-      dtype === undefined && quantization === undefined
-        ? undefined
-        : !quantization && (dtype === 'q8' || dtype === 'int8'),
   };
 }
 
@@ -253,7 +212,7 @@ function options(result: PlanResult, original: LoadOptions): LoadOptions {
   if (kv.gpuBudgetBytes !== undefined)
     settings.kvGpuBudgetBytes = number(kv.gpuBudgetBytes) ?? undefined;
   if (kv.ramBudgetBytes !== undefined)
-    settings.kvRamBudgetBytes = number(result.ramBudgetBytes) ?? undefined;
+    settings.kvRamBudgetBytes = number(kv.ramBudgetBytes) ?? undefined;
   return settings;
 }
 

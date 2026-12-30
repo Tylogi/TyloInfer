@@ -1,10 +1,6 @@
 #include "host/hardware.h"
 #include "engine/memory/host.h"
 
-#if TYLOINFER_CLI_HIP
-#include <nlohmann/json.hpp>
-#endif
-
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -31,20 +27,15 @@
 #endif
 #endif
 
-#if TYLOINFER_CLI_HIP
-#include <hip/hip_runtime.h>
-#endif
-
 namespace tyloi::host {
 namespace {
-
 
 bool is_unified_cpu(const std::string& name) {
     static const std::regex pattern(R"(^Apple M\d+( (Pro|Max|Ultra))?$)");
     return std::regex_match(name, pattern);
 }
 
-#if TYLOINFER_CLI_HIP || defined(TYLOINFER_HOST_CUDA_MAJOR)
+#if defined(TYLOINFER_HOST_CUDA_MAJOR)
 bool is_unified_gpu(const std::string& name) {
     static const std::regex pattern(R"(\bGB10\b|\bMI300A\b|\bRadeon\s+(80[456]0S|8065S)\b)",
                                     std::regex_constants::icase);
@@ -234,29 +225,6 @@ std::vector<HardwareDevice> sample_devices() {
     }
     return devices;
 }
-#elif TYLOINFER_CLI_HIP
-std::vector<HardwareDevice> sample_devices() {
-    std::vector<HardwareDevice> devices;
-    int count = 0;
-    if (hipGetDeviceCount(&count) != hipSuccess)
-        return devices;
-    for (int index = 0; index < count; ++index) {
-        hipDeviceProp_t props{};
-        if (hipGetDeviceProperties(&props, index) != hipSuccess)
-            continue;
-        auto& entry = devices.emplace_back();
-        entry.id = std::to_string(index);
-        entry.name = props.name;
-        entry.unified = is_unified_gpu(props.name);
-        if (props.totalGlobalMem > 0)
-            entry.total_bytes = static_cast<std::uint64_t>(props.totalGlobalMem);
-        // hipMemGetInfo lazily initializes a context; acceptable for a one-shot query.
-        std::size_t free_bytes = 0, total_bytes = 0;
-        if (hipSetDevice(index) == hipSuccess && hipMemGetInfo(&free_bytes, &total_bytes) == hipSuccess)
-            entry.available_bytes = free_bytes;
-    }
-    return devices;
-}
 #else
 std::vector<HardwareDevice> sample_devices() { return {}; }
 #endif
@@ -276,8 +244,6 @@ std::string platform_name() {
 std::string backend_name() {
 #if defined(TYLOINFER_HOST_BACKEND)
     return TYLOINFER_HOST_BACKEND;
-#elif TYLOINFER_CLI_HIP
-    return "hip";
 #else
     return "cpu";
 #endif
@@ -328,11 +294,6 @@ void sample_runtime_info(HardwareInfo& result) {
     result.cuda_runtime_minor = TYLOINFER_HOST_CUDA_MINOR;
 #endif
     result.driver_version = cuda_driver_version();
-#if TYLOINFER_CLI_HIP
-    int hip_version = 0;
-    if (hipRuntimeGetVersion(&hip_version) == hipSuccess && hip_version > 0)
-        result.hip_runtime_version = std::to_string(hip_version);
-#endif
 }
 
 void sample_memory_architecture(HardwareInfo& result) {
@@ -377,34 +338,5 @@ void refresh_hardware(HardwareInfo& hardware) {
     sample_host_memory(hardware);
     hardware.devices = sample_devices();
 }
-
-#if TYLOINFER_CLI_HIP
-std::string hardware() {
-    using nlohmann::json;
-    const auto sample = sample_hardware();
-    const auto value = [](const auto& bytes) { return bytes ? json(*bytes) : json(nullptr); };
-    auto devices = json::array();
-    for (const auto& device : sample.devices)
-        devices.push_back({{"id", device.id},
-                           {"name", device.name},
-                           {"totalBytes", value(device.total_bytes)},
-                           {"availableBytes", value(device.available_bytes)},
-                           {"unified", device.unified}});
-    json result{{"backend", sample.backend},
-                {"cpuName", sample.cpu_model.empty() ? json(nullptr) : json(sample.cpu_model)},
-                {"cpuCores", sample.cpu_physical_cores ? json(sample.cpu_physical_cores) : json(nullptr)},
-                {"memoryArchitecture", sample.memory_architecture},
-                {"host",
-                 {{"totalBytes", value(sample.total_ram_bytes)},
-                  {"availableBytes", value(sample.available_ram_bytes)},
-                  {"commitLimitBytes", value(sample.commit_limit_bytes)},
-                  {"commitAvailableBytes", value(sample.commit_available_bytes)}}},
-                {"devices", std::move(devices)}};
-    if (sample.cuda_managed_kv_bytes && sample.cuda_staging_bytes)
-        result["cudaWorkspace"] = {{"managedKvBytes", *sample.cuda_managed_kv_bytes},
-                                   {"stagingBytes", *sample.cuda_staging_bytes}};
-    return result.dump();
-}
-#endif
 
 } // namespace tyloi::host

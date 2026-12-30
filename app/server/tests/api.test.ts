@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, mkdir, realpath, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import { Database } from '../../inference/db/database.ts';
 import { Models } from '../../inference/models/models.ts';
 import { maxInFlightRequests } from '../../inference/models/admission.ts';
@@ -137,11 +136,7 @@ async function fixture(token?: string, existing?: string) {
           tensors: { 'model.block.0.attention.q.weight': { nbytes: 32768, dtype: 'Q4_K' } },
         }),
     },
-    executable: process.execPath,
-    runtimeArguments: [fileURLToPath(new URL('./fixtures/engine.mjs', import.meta.url))],
     maxRequests: 2,
-    startupTimeoutMs: 3000,
-    cancelTimeoutMs: 500,
   });
   const sessions = new Sessions(database, media);
   const downloads = new Downloads(database, join(directory, 'downloads'));

@@ -4,99 +4,16 @@
 
 ## Transport and request lifecycle
 
-The TypeScript Server owns the public API. Studio and Agent use the
-[resident native host](../host/README.md) on Metal and CUDA. The Host CLI also
-supports standalone stdio and HTTP for tools and diagnostics. [Shared engine transport](../../../../app/inference/engine.ts)
-
-```text
-TypeScript Runtime -> dual IPC -> C++ Host -> dual IPC -> Engine transport -> Scheduler
-```
-
-The transport only speaks the private protocol; scheduling owns request
-lifecycle and dispatches work to the backend inference engine.
-
-Finite generation requests (text, prepared multimodal input, MTP and continuous
-batches) all enter `MfqScheduler::submit` and advance through `Engine::step` and
-one `RequestExecutor`. They share preparation, session transactions, output,
-cancellation and terminal cleanup. Batching groups pending numerical operations;
-each row uses the same prefill/decode sequence as single-request execution.
-Internal batching yields never enter transport outboxes. Requests requiring
-MTP, session reuse or multimodal preparation currently execute individually
-through this same lifecycle. Duplex migration is deferred and retains its
-existing control API.
-
-Internal execution steps distinguish waiting, progress and completion; these
-states are separate from public request events. Waiting does not count as an
-advanced request. CUDA Grid-Vision and MiniCPM image/audio preparation yield between
-encoder layers and preparation stages, so cancellation can release their
-suspended tensors before text prefill. CUDA measures each preparation quantum
-separately, excluding time spent between steps.
-
-Metal uses the same engine interface, text processor and request executor.
-Its existing asynchronous MLX generation pipeline runs on a device-owning
-thread and publishes only owned token/timing values through a four-event
-queue. The scheduler never runs a transport writer on that thread; a paused
-consumer bounds native work without blocking health or cancellation controls.
-Cancellation is observed at native prefill reports and token boundaries;
-in-flight device work is drained and the worker is joined before a terminal
-event, reload, shutdown or resource destruction. MTP, multimodal generation,
-session controls and duplex adapters remain private to the Metal engine.
-
-The generation flow owns serial model cleanup, and each batch row owns its
-physical slot cleanup. The executor destroys the suspended flow, observes any
-cleanup failure, and only then publishes a terminal event. Cleanup errors mark
-the engine unhealthy, including errors encountered during explicit shutdown.
-
-CUDA runtime tuning uses `TYLOINFER_RUNTIME_*` environment variables.
-
-### stdio framing
-
-stdin and stdout carry UTF-8 NDJSON protocol version 1. stderr carries all
-runtime logs. Every request has a string `id`, an `op`, and an object `params`:
-
-```jsonl
-{"v":1,"id":"1","op":"health","params":{}}
-{"v":1,"id":"2","op":"generate","params":{"model":"...","input":{"messages":[{"role":"user","content":"hi"}]},"sampling":{"max_new_tokens":128},"stream":true,"include_usage":true}}
-```
-
-Responses use the same ID:
-
-```jsonl
-{"v":1,"type":"ready"}
-{"v":1,"id":"1","type":"result","data":{"status":"ok"}}
-{"v":1,"id":"2","type":"event","data":{"event":"delta","request_id":"run-...","delta":{"content":"hello"}}}
-{"v":1,"id":"2","type":"done"}
-{"v":1,"id":"2","type":"error","error":{"code":"...","message":"...","status_code":500,"retryable":false}}
-```
-
-Supported operations are `generate`, `count_tokens`, `score`, `health`, `status`, `models`,
-`session.fork`, `session.close`, `session.cancel`, `request.cancel`, `reload`,
-`cache.clear`, `cache.trim`, `realtime.capabilities`, `realtime.open`,
-`realtime.send`, `realtime.close`, and `shutdown`.
-
-Writes are serialized and response frames are multiplexed by ID. EOF cancels
-unfinished generation and closes realtime state. Large multimodal tensors stay
-out of band in the existing controlled temporary files.
-
-### Private HTTP
-
-HTTP mode exposes the same runtime concepts under `/runtime/*`, including
-`/runtime/generate`, `/runtime/count_tokens`, `/runtime/score`, `/runtime/health`, `/runtime/status`, `/runtime/models`,
-cache/session controls, and `/runtime/realtime`. Select it with
-`--transport http` when starting the native executable directly.
-
-`count_tokens` (`POST /runtime/count_tokens`) accepts only a nonempty `prompt`
-string of at most 262144 UTF-8 bytes. It returns `prompt_tokens`, the loaded
-`context_size`, and `tokenization: "raw-no-special-tokens"`. It uses the same
-raw tokenizer settings as probability scoring and performs no model inference.
-Prompts longer than the loaded context can be counted so callers can shorten
-them before scoring. MMLU uses this operation to reduce demonstrations until
-the prompt fits both the loaded context and its official 2048-token limit.
+The TypeScript server, Studio and Agent share [InferenceService](../../../../app/inference/service.ts).
+The [resident Host](../host/README.md) supervises one worker per loaded instance.
+The [worker](../../../../csrc/engine/worker) translates gRPC messages into typed engine requests.
+Scheduling, KV allocation and token generation live in the engine library.
+Cancellation propagates through both gRPC calls to the active engine request.
 
 ## Native tokenizer
 
 This is MFQ's minimal native text-processing runtime. It contains only the
-components needed by `mfq-runtime-communication`:
+components needed by the engine and CPU model inspector.
 
 - GGUF metadata parsing;
 - tokenizer and detokenizer implementations;
@@ -116,60 +33,10 @@ See the repository `NOTICE` and `LICENSES/llama.cpp-MIT.txt`.
 
 ## Runtime sampling profiles
 
-MFQ runtime sampling profiles are versioned, partial JSON objects. Missing
-fields are not serialized, so runtimes can add defaults without rewriting model
-files.
-
-The effective value of each field is resolved independently, from highest to
-lowest priority:
-
-1. An explicit API request field.
-2. An explicit native runtime profile passed with `--sampling-profile PROFILE.json`.
-3. A model sidecar.
-4. The `runtime.sampling.v1` metadata embedded in the MFQ header.
-5. An exact model registry entry.
-6. An architecture registry entry.
-7. The runtime's generic default.
-
-An unsharded `model.mfq` accepts `model.runtime.json` and
-`model.tyloinfer.runtime.json`.
-
-A sharded model such as `model-00001-of-00008.mfq` accepts the family sidecar
-`model.runtime.json` and an optional shard-specific sidecar. The shard-specific
-file wins. Embedded global metadata lives in shard zero; both native loaders
-find shard zero even when given another shard.
-
-Example:
-
-```json
-{
-  "schema": "mfq.runtime.sampling",
-  "version": 1,
-  "chat": {
-    "temperature": 0.7,
-    "top_k": 100,
-    "top_p": 0.8,
-    "repetition_penalty": 1.02
-  },
-  "duplex": {
-    "system_prompt": "Streaming Omni Conversation.",
-    "decode_mode": "sampling",
-    "temperature": 0.7,
-    "top_k": 100,
-    "top_p": 0.8,
-    "force_listen_count": 0
-  },
-  "tts": {
-    "temperature": 0.8,
-    "repetition_penalty": 1.05,
-    "token2wav_steps": 10
-  }
-}
-```
-
-The native runtime reports resolved chat, duplex, and TTS defaults in its
-status. The TypeScript Server exposes native status at
-`GET /api/models/{id}/status` for loaded models.
+Use [LoadSpec](../../../../protocol/spec.proto) for model defaults and
+[SamplingParams](../../../../protocol/inference.proto) for per-request overrides.
+Optional fields preserve explicit zero and false values. The ready event
+reports the effective load settings and any adjustments.
 
 ## TQ format and execution
 
@@ -248,10 +115,7 @@ checkpoint to the native engine. Changing the draft for a loaded model
 requires a reload, which clears active KV state. [Model loading](../../../../app/inference/models/model.ts)
 
 The Metal Flash-Next worker can batch ordinary decode, native MTP with a
-compatible single-layer predictor, and DFlash2. For direct diagnostics, set
-`--dflash2-draft PATH` and `--continuous-batching N` on the native executable.
-`TYLOINFER_METAL_DFLASH2_TREES=1` enables tree verification for eligible greedy
-requests. The DFlash2 batch path requires text input, an output budget above
+compatible single-layer predictor, and DFlash2. The DFlash2 batch path requires text input, an output budget above
 one token, zero presence and frequency penalties, and a repetition penalty of
 one. Grammar, schema, and tool constraints can affect eligibility. [Metal Flash-Next implementation](../../../../csrc/backends/metal/models/flash_next/mlx_qwen4_causal_lm.cpp)
 
@@ -267,9 +131,8 @@ use the NextN predictor embedded in the GGUF.
 Hy4 Flash reads Engram rows from its CPU-mapped second GGUF shard. Its
 TurboQuant setting compresses the indexed MLA cache. Pooled IndexPool keys
 are stored in FP16, and index scores and incomplete pooling groups use FP32.
-Set `TYLOINFER_QSA_KV_BUDGET_BYTES` to enable the RAM/SSD store shared by the
-IndexPool and latent KV. The native `--dfly2-draft` option accepts the official
-BF16 draft shard with `config.json` in the same directory.
+Set QSA memory budgets in `LoadSpec.kv` and select a draft checkpoint
+in `LoadSpec.speculative`.
 
 ### CUDA Jev inputs and weight placement
 
@@ -284,9 +147,9 @@ can reduce the length of an accepted clip. Text-only checkpoints retain text dec
 CUDA Jev decision models stream layer weights from RAM by default. Two GPU
 buffers are each sized for the largest layer. Eligible embedding and output
 tables use mapped RAM when available. Device fallback, output normalization,
-any trained readout and D1 vision weights consume VRAM. The native `--jev-weights vram` option
+any trained readout and D1 vision weights consume VRAM. The `paired_decision.full_vram` setting
 keeps layer weights in VRAM and avoids streaming transfers. Execution
-workspaces require a separate memory allowance. [CUDA runtime options](../../../../csrc/commands/runtime.cpp)
+workspaces require a separate memory allowance. [CUDA runtime options](../../../../csrc/engine/worker/runtime.cpp)
 
 ## MiniCPM-o 4.5 runtime
 
@@ -294,16 +157,11 @@ The native CUDA and Apple MLX runtimes implement the official
 `OpenBMB/MiniCPM-o-4_5` composite graph. It includes SigLIP, the Resampler,
 Whisper, the Qwen3-8B language backbone, TTS, attention masks, and streaming caches.
 
-The native diagnostic examples below use MFQ weights. Check the required
-[native compatibility build](../../../guide/build.md#native-format-profiles) for the
-checkpoint's tensor formats.
-
 ### Native C++ composite graph
 
 `mfq-runtime` has a CUDA-native tensor interface for SigLIP, the Resampler,
 Whisper, the audio projector, Qwen3, and the TTS code decoder. The same graph is
-available on Apple platforms through `MlxMiniCPMO45Runtime`; the Metal HTTP
-server loads the full visual graph for MiniCPM-o models.
+available on Apple platforms through `MlxMiniCPMO45Runtime`; the Metal worker loads the full visual graph for MiniCPM-o models.
 
 TyloInfer Server applies the MiniCPM-o image pipeline to HTTP input:
 
@@ -323,87 +181,21 @@ The converter embeds the NumPy-generated Resampler position table as a
 versioned BF16 runtime asset, avoiding platform-dependent sin/cos rounding in
 cross-attention.
 
-The CUDA diagnostic interface reads files with a shared prefix:
-
-- `<prefix>.input_ids.pt` is required.
-- `<prefix>.position_ids.pt` and `<prefix>.attention_mask.pt` are optional.
-  Supplying them preserves per-batch RoPE positions and the padding mask;
-  omitted position IDs use consecutive cache positions.
-- Image input uses `pixel_values`, `patch_mask`, `target_sizes`, and
-  `image_bounds` files. Bounds have rows `[batch, source, begin, end]`.
-- Audio input uses `audio_features`, `audio_lengths`, and `audio_bounds` files
-  with the same bound layout.
-- TTS accepts `tts_inputs_embeds` directly, or derives the condition from LLM
-  hidden states selected by the two-element `tts_bound` tensor.
-
-The `.pt` suffix is kept for CLI compatibility. The self-contained CUDA runtime
-uses MFQ's `MFQTNSR1` envelope, not Python pickle. Files written by `torch.save`
-work only with the optional `mfq-runtime-torch` A/B runtime. Normal TyloInfer Server image,
-audio, and video requests do not use this diagnostic interface.
-
-```bash
-mfq-runtime \
-  --model /models/MiniCPM-o-4_5-Q4KM-table.mfq \
-  --minicpmo-input-prefix /data/request \
-  --minicpmo-output-prefix /data/result \
-  --minicpmo-tts-steps 2
-```
-
-The output prefix contains component states, merged input embeddings, Qwen3
-hidden states and logits, and—when enabled—TTS logits and generated codes.
-Qwen3 and TTS keep the BF16 projection, SDPA, residual, and KV-cache boundaries.
-TTS uses the model's default temperature, top-p, top-k, 16-token repetition
-penalty, minimum length, and multinomial sampling. The graph produces S3 audio
-codes; Token2wav renders them with assets from the official model directory.
+The server streams RGB24 frames or mono float PCM through `PrepareMedia`.
+The worker selects frames, creates the processor-specific tensors in memory,
+and returns a handle for the next generation or decision request.
 
 ### Native full-duplex session
 
-The native CUDA runtime also accepts a sequence of processor-produced units in
-one process. The Apple runtime exposes the equivalent state machine through
-`prepare_duplex()` and `duplex_step()`. Both preserve the official streaming
-Whisper, Qwen3, and TTS caches across units and follow the listen/speak,
-chunk-end, and turn-end state transitions used by `MiniCPMODuplex`.
-
-The session prefix contains:
-
-- `<prefix>.special_ids.pt`: 15 token IDs in this order: unit start/end,
-  image start/end, slice start/end, listen, speak, TTS BOS/EOS, chunk EOS,
-  chunk TTS EOS, turn EOS, TTS pad, and audio BOS.
-- `<prefix>.forbidden_ids.pt`: optional tokenizer `bad_token_ids`.
-- `<prefix>.system_ids.pt`: optional tokenized system prompt.
-
-Each zero-based unit uses `<prefix>.stepNNNN` and may contain image tensors
-(`pixel_values`, `patch_mask`, `target_sizes`, and optional
-`image_slice_counts`), `audio_features`, or `text_ids`. Streaming audio features
-come from the official processor. Optional `audio_prefix_extra_frames`,
-`audio_suffix_extra_frames`, and `force_listen` scalar tensors override their
-official defaults. A `reset_session` scalar clears the Whisper, Qwen3, TTS,
-sampling, and turn state before processing that unit.
-
-```bash
-mfq-runtime \
-  --model models/MiniCPM-o-4_5-Q4KM-table.mfq \
-  --minicpmo-duplex-input-prefix fixtures/session \
-  --minicpmo-duplex-output-prefix outputs/result \
-  --minicpmo-duplex-steps 4
-```
-
-Every output unit contains decision logits, generated text token IDs, S3 TTS
-codes, and a state tensor. Audio units also contain the pooled Whisper
-embeddings. The six state values are listen, end-of-turn, Qwen cache length,
-Whisper cache length, TTS cache length, and the official streaming time index.
-`--minicpmo-duplex-greedy` and `--minicpmo-duplex-seed` provide deterministic
-validation modes.
-
-On Apple, `MlxMiniCPMO45DuplexResult` reports all three cache positions and the
-streaming audio index after every unit. TTS only returns codes that have already
-advanced the TTS KV cache, so the next unit can verify its expected position
-exactly. `reset()` destroys the duplex state and clears all modality caches.
+A bidirectional `Realtime` stream starts with session settings and reference
+audio. Each subsequent step can carry text or Mel features. The worker
+preserves Whisper, Qwen3 and TTS caches across steps and reports listen,
+speak, chunk-end and turn-end events. Closing the stream releases the session.
 
 ### Realtime audio
 
 Clients connect to the TypeScript Server at `/api/models/{id}/realtime`. The
-C++ Host converts 16 kHz mono PCM into streaming Mel features. The model
+C++ worker converts 16 kHz mono PCM into streaming Mel features. The model
 produces text and S3 audio codes. The [TypeScript renderer](../../../../app/inference/token2wav.ts)
 runs the [Token2Wav graphs](../../../runtime/minicpmo45.md) through ONNX Runtime to
 produce 24 kHz mono PCM. The native runtime reports the resolved duplex and TTS

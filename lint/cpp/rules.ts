@@ -33,7 +33,6 @@ export const includeRoots = [
   'engine/tensor/encoding/ggml/src',
   'engine/backends/cuda/kernels/ggml',
   'engine/backends/metal/ops/gguf/runtime',
-  'transport/include',
 ];
 
 const modules = [
@@ -41,7 +40,6 @@ const modules = [
   /^transport\/rpc\//,
   /^engine\/requests\/(?:text|media)\//,
   /^engine\/backends\/[^/]+\//,
-  /^transport\/protocol\//,
   /^(?:engine|optimizations|backends)\/[^/]+\//,
   /^[^/]+\//,
 ];
@@ -93,7 +91,7 @@ export const budgets = [
 ];
 
 export const firstPartyPattern =
-  /^(?:engine|apps|commands|host|transport|plugins|optimizations|tools|tests)\//;
+  /^(?:engine|apps|host|transport|plugins|optimizations|tools|tests)\//;
 const publicRequests =
   /^engine\/requests\/(?:chat|capabilities|sampling|media|decision|constraint|request|result|progress)\.h$/;
 const text = /^engine\/requests\/text\/|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
@@ -104,42 +102,25 @@ const weightDependencies =
 const basic =
   /^(?:cstddef|cstdint|cstdbool|climits|cfloat|stddef\.h|stdint\.h|stdbool\.h|limits\.h|float\.h|inttypes\.h|cinttypes)$/;
 const types = 'engine/tensor/types.h';
-const httpSource = 'transport/src/http.cpp';
-
 // A matching deny wins, and all applicable allow lists must hold.
 type Direction = { from: RegExp; allow?: RegExp; deny?: RegExp };
 const directions: Direction[] = [
   {
-    from: /^(?:apps|commands)\//,
-    allow: /^(?:apps\/|commands\/|host\/|transport\/include\/|engine\/[^/]+\.h$)/,
+    from: /^apps\//,
+    allow: /^(?:apps\/|host\/|engine\/[^/]+\.h$)/,
   },
-  { from: /^commands\//, deny: /^apps\// },
   {
     from: /^host\//,
     allow:
-      /^(?:host\/|transport\/include\/|transport\/rpc\/(?:server|client|auth|convert)\.(?:h|hpp)$|engine\/(?:[^/]+\.h$|models\/source\/|memory\/host\.h$))/,
+      /^(?:host\/|transport\/rpc\/(?:server|client|auth|convert)\.(?:h|hpp)$|engine\/(?:[^/]+\.h$|models\/source\/|memory\/host\.h$))/,
   },
   {
     from: /^transport\//,
     allow:
       /^(?:transport\/|engine\/(?:engine\.h$|requests\/(?:chat|capabilities|sampling|media|decision|request|result)\.h$))/,
   },
-  {
-    from: /^transport\/src\/(?:http|stdio)\.cpp$/,
-    allow: /^(?:transport\/(?:include\/transport\.h$|protocol\/)|engine\/engine\.h$)/,
-  },
-  {
-    from: /^transport\/protocol\/.*\.cpp$/,
-    allow: /^(?:transport\/protocol\/|engine\/engine\.h$)/,
-  },
-  { from: /^transport\/include\/transport\.h$/, allow: /^transport\/protocol\/profile\.h$/ },
-  {
-    from: /^transport\/protocol\/profile\.h$/,
-    allow: /^engine\/requests\/(?:capabilities|sampling)\.h$/,
-  },
-  { from: /^transport\/protocol\//, deny: /^transport\/(?:include|src)\// },
-  { from: /^transport\/rpc\//, deny: /^transport\/(?!rpc\/)/ },
   { from: /^transport\/(?!.*\.cpp$)/, deny: /^engine\/engine\.h$/ },
+  { from: /^transport\/rpc\//, deny: /^transport\/(?!rpc\/)/ },
   {
     from: /^engine\/worker\//,
     allow: /^(?:engine\/|transport\/rpc\/)/,
@@ -226,7 +207,7 @@ export function forbiddenEdge({ file, target, kind }: Edge): boolean {
   // A vendored nlohmann header and a fetched one have the same consumers.
   if (json.test(target)) return !jsonConsumers.some((pattern) => pattern.test(file));
   if (file.startsWith('engine/weights/') && target === 'fstream') return !weightReaders.test(file);
-  if (http.test(target)) return file !== httpSource;
+  if (http.test(target)) return true;
   if (kind === 'local') return forbiddenLocal(file, target);
   if (kind === 'sdk') {
     if (file.startsWith('optimizations/')) return false;
@@ -236,10 +217,7 @@ export function forbiddenEdge({ file, target, kind }: Edge): boolean {
   }
   if (kind !== 'external') return false;
   if (mlx.test(target)) return !file.startsWith('engine/backends/metal/');
-  return (
-    publicRequests.test(file) ||
-    /^(?:apps|commands|plugins|optimizations|transport\/include)\//.test(file)
-  );
+  return publicRequests.test(file) || /^(?:apps|plugins|optimizations)\//.test(file);
 }
 
 type Isolation = { from: RegExp; units?: boolean; forbidden: (edge: Edge) => boolean };
@@ -285,7 +263,7 @@ export const isolation: Isolation[] = [
 ];
 
 export function leaksHttp(file: string, target: string): boolean {
-  return file !== httpSource && http.test(target);
+  return http.test(target);
 }
 
 export const hygieneRules = {

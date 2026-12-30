@@ -113,22 +113,9 @@ void test(
     const models = join(directory, 'models');
     await mkdir(models);
     await writeFile(join(models, 'fixture.tq'), 'weights');
-    const inspector = join(directory, 'inspect.mjs');
-    await writeFile(inspector, "setTimeout(() => console.log('{}'), 4000);");
     const child = spawn(
       process.execPath,
-      [
-        main,
-        '--data-dir',
-        directory,
-        '--port',
-        '0',
-        '--runtime',
-        process.execPath,
-        '--runtime-argument',
-        inspector,
-        '--exit-on-stdin-close',
-      ],
+      [main, '--data-dir', directory, '--port', '0', '--exit-on-stdin-close'],
       { stdio: 'pipe' },
     );
     const closed = whenClosed(child);

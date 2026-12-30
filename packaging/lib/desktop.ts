@@ -246,7 +246,6 @@ export function verifyDesktop(
   if (windows) {
     if (!isFile(join(native, 'tyloi-runtime.dll')))
       throw new Error('Missing packaged tyloi-runtime.dll');
-    run([host, '--help'], { env, capture: true });
   } else selfTestMetal(host, join(resources, 'mlx.metallib'), env);
   verifyRuntime(join(resources, agent ? 'agent-runtime' : SERVER_NAME), agent, env);
 }

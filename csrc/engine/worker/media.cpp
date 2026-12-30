@@ -199,6 +199,8 @@ std::pair<std::vector<Value>, std::vector<std::int64_t>> decode_tensor(const Med
 }
 
 std::vector<std::string> encoded_cached_hashes(const MediaPayload& root, std::size_t video_count) {
+    if (root.cached_video_hashes().empty())
+        return {};
     if (root.cached_video_hashes_size() != static_cast<int>(video_count))
         throw std::invalid_argument("media.cached_video_hashes must contain one hash per video");
     std::vector<std::string> result;
@@ -530,6 +532,70 @@ grpc::Status realtime_error(grpc::ServerContext& context,
     return status(code, message);
 }
 
+void prepare_input(const MediaInput& input, std::string& data, PrepareMediaResponse& response) {
+    if (input.items_size() == 0 || input.items_size() > 64)
+        throw std::invalid_argument("invalid media count");
+    media::PlanRequest plan;
+    plan.processor = input.processor();
+    plan.texts.assign(input.texts().begin(), input.texts().end());
+    for (const auto& item : input.items())
+        plan.inputs.push_back({item.type(), item.role()});
+    plan.validate_only = !input.has_video_index();
+    if (input.has_video_index()) {
+        if (!input.plan_only())
+            throw std::invalid_argument("video selection requires plan_only");
+        plan.video_index = input.video_index();
+        plan.fps = input.fps();
+        plan.times.assign(input.times().begin(), input.times().end());
+    }
+    const auto selection = media::plan(plan);
+    response.set_separator(selection.separator);
+    if (input.plan_only()) {
+        if (!data.empty())
+            throw std::invalid_argument("media planning cannot include pixel data");
+        if (selection.indices)
+            response.mutable_indices()->Assign(selection.indices->begin(), selection.indices->end());
+        return;
+    }
+
+    media::PrepareRequest request;
+    request.processor = input.processor();
+    std::string_view bytes(data);
+    for (const auto& item : input.items()) {
+        if (item.size() > bytes.size())
+            throw std::invalid_argument("truncated media upload");
+        auto& value = request.inputs.emplace_back();
+        value.type = item.type();
+        value.data = bytes.substr(0, item.size());
+        bytes.remove_prefix(item.size());
+        value.width = item.width();
+        value.height = item.height();
+        value.fps = item.fps();
+        value.duration = item.duration();
+        value.indices.assign(item.indices().begin(), item.indices().end());
+        value.timestamps.assign(item.timestamps().begin(), item.timestamps().end());
+        if (item.has_cached_hash())
+            value.cached_hash = item.cached_hash();
+    }
+    if (!bytes.empty())
+        throw std::invalid_argument("unexpected media upload bytes");
+    auto prepared = media::prepare(request);
+    response.mutable_placeholders()->Assign(prepared.placeholders.begin(), prepared.placeholders.end());
+    response.mutable_video_hashes()->Assign(prepared.video_hashes.begin(), prepared.video_hashes.end());
+    MediaPayload payload;
+    payload.set_processor(prepared.processor);
+    payload.mutable_cached_video_hashes()->Assign(prepared.cached_video_hashes.begin(),
+                                                  prepared.cached_video_hashes.end());
+    for (auto& [name, tensor] : prepared.tensors) {
+        auto& field = (*payload.mutable_tensors())[name];
+        field.set_dtype(tensor.dtype);
+        field.mutable_shape()->Assign(tensor.shape.begin(), tensor.shape.end());
+        field.set_data(std::move(tensor.data));
+    }
+    if (payload.ByteSizeLong() > maximum_media_bytes || !payload.SerializeToString(&data))
+        throw std::length_error("prepared media exceeds the size limit");
+}
+
 } // namespace
 
 MediaService::MediaService(std::function<std::shared_ptr<Runtime>()> acquire, Authorize authorize)
@@ -558,24 +624,23 @@ std::shared_ptr<const PreparedMedia> Runtime::find_media(std::string_view handle
     return {};
 }
 
-void MediaService::attach_media(const GenerateRequest& request, engine::EngineRequest& work,
-                                const Runtime& runtime) const {
-    if (request.media_size() == 0)
-        return;
-    if (request.input_case() != GenerateRequest::kChat || !work.input.chat)
+void MediaService::attach_media(const google::protobuf::RepeatedPtrField<MediaAttachment>& attachments,
+                                engine::EngineRequest& work, const Runtime& runtime,
+                                const engine::EngineInfo& info) const {
+    if (!work.decision && !work.input.chat)
         throw std::invalid_argument("media attachments require chat input");
-    if (!work.input.sampling.enable_vision)
+    if (!work.decision && !work.input.sampling.enable_vision)
         throw std::invalid_argument("vision is disabled for this request");
-    const auto info = runtime.engine().info();
-    if (!info.multimodal ||
-        (!info.capabilities.image_input && !info.capabilities.video_input && !info.capabilities.audio_input))
+    const auto& capabilities = work.decision ? info.decision_capabilities : info.capabilities;
+    if ((!work.decision && !info.multimodal) ||
+        (!capabilities.image_input && !capabilities.video_input && !capabilities.audio_input))
         throw std::invalid_argument("the loaded model has no native media runtime");
 
     MfqMultimodalInput media;
     bool decoded = false;
     std::vector<std::string> attachment_hashes;
-    attachment_hashes.reserve(request.media_size());
-    for (const auto& attachment : request.media()) {
+    attachment_hashes.reserve(attachments.size());
+    for (const auto& attachment : attachments) {
         std::string_view payload;
         std::shared_ptr<const PreparedMedia> prepared;
         if (attachment.has_inline_bytes()) {
@@ -624,7 +689,6 @@ void MediaService::attach_media(const GenerateRequest& request, engine::EngineRe
         media.cached_video_hashes = std::move(attachment_hashes);
     }
 
-    const auto& capabilities = info.capabilities;
     const bool has_audio = !media.audio_features.empty();
     const bool has_video = media.processor == MfqMultimodalProcessor::grid_vision && !media.video_grid.empty();
     const bool has_image = media.processor == MfqMultimodalProcessor::grid_vision ? !media.image_grid.empty()
@@ -649,30 +713,45 @@ grpc::Status MediaService::PrepareMedia(grpc::ServerContext* context, grpc::Serv
         return unavailable();
 
     PrepareMediaChunk chunk;
-    std::string instance_id, mime_type, data;
-    while (reader->Read(&chunk)) {
-        if (context->IsCancelled())
-            return status(grpc::StatusCode::CANCELLED, "media upload was cancelled");
-        if (chunk.data().empty() && data.empty())
-            continue;
-        if (instance_id.empty()) {
-            instance_id = chunk.instance_id();
-            mime_type = chunk.mime_type();
-            if (auto result = check_instance(*runtime, instance_id); !result.ok())
-                return result;
-            if (mime_type.empty() || mime_type.size() > 255 || mime_type.find('\0') != std::string::npos)
-                return status(grpc::StatusCode::INVALID_ARGUMENT, "mime_type must be a non-empty bounded string");
-        } else if (chunk.instance_id() != instance_id || chunk.mime_type() != mime_type) {
-            return status(grpc::StatusCode::INVALID_ARGUMENT, "media chunks must share instance_id and mime_type");
+    if (!reader->Read(&chunk))
+        return context->IsCancelled() ? grpc::Status::CANCELLED
+                                      : status(grpc::StatusCode::INVALID_ARGUMENT, "empty media stream");
+    if (auto result = check_instance(*runtime, chunk.instance_id()); !result.ok())
+        return result;
+    const auto instance_id = chunk.instance_id();
+    auto mime_type = chunk.mime_type();
+    const auto input = std::unique_ptr<MediaInput>(chunk.release_input());
+    if ((!input && mime_type.empty()) || mime_type.size() > 255 || mime_type.find('\0') != std::string::npos)
+        return status(grpc::StatusCode::INVALID_ARGUMENT, "invalid media MIME type");
+    std::string data = std::move(*chunk.mutable_data());
+    try {
+        while (reader->Read(&chunk)) {
+            if (context->IsCancelled())
+                return grpc::Status::CANCELLED;
+            if (chunk.has_input() || chunk.instance_id() != instance_id || chunk.mime_type() != mime_type)
+                return status(grpc::StatusCode::INVALID_ARGUMENT, "inconsistent media stream");
+            if (chunk.data().size() > maximum_media_bytes - data.size())
+                return status(grpc::StatusCode::RESOURCE_EXHAUSTED, "media upload exceeds the size limit");
+            data.append(chunk.data());
         }
-        if (chunk.data().size() > maximum_media_bytes - data.size())
-            return status(grpc::StatusCode::RESOURCE_EXHAUSTED, "prepared media exceeds the size limit");
-        data.append(chunk.data());
+        if (context->IsCancelled())
+            return grpc::Status::CANCELLED;
+        if (input) {
+            prepare_input(*input, data, *response);
+            if (input->plan_only())
+                return grpc::Status::OK;
+        }
+    } catch (const std::bad_alloc&) {
+        return status(grpc::StatusCode::RESOURCE_EXHAUSTED, "insufficient memory for media");
+    } catch (const std::length_error& error) {
+        return status(grpc::StatusCode::RESOURCE_EXHAUSTED, error.what());
+    } catch (const std::exception& error) {
+        return status(grpc::StatusCode::INVALID_ARGUMENT, error.what());
     }
     if (context->IsCancelled())
-        return status(grpc::StatusCode::CANCELLED, "media upload was cancelled");
-    if (instance_id.empty() || data.empty())
-        return status(grpc::StatusCode::INVALID_ARGUMENT, "media upload requires a non-empty chunk");
+        return grpc::Status::CANCELLED;
+    if (data.empty())
+        return status(grpc::StatusCode::INVALID_ARGUMENT, "empty media payload");
 
     const auto handle = cache::block_hash_hex(cache::sha256(data.data(), data.size()));
     if (!runtime->store_media({handle, std::move(mime_type), std::move(data)}))
@@ -697,7 +776,7 @@ grpc::Status MediaService::ComputeMel(grpc::ServerContext* context, const Comput
         return status(grpc::StatusCode::INVALID_ARGUMENT, "sample_rate must be 16000");
     try {
         const auto samples = decode_f32(request->pcm_f32(), 16000ULL * 600, "pcm_f32");
-        const auto mel = media::mel(samples, true);
+        const auto mel = media::mel(samples, !request->has_fixed_floor() || request->fixed_floor());
         response->set_frames(static_cast<std::int32_t>(mel.size() / mel_bins));
         response->set_bins(mel_bins);
         set_f32_bytes(response->mutable_mel_f32(), mel);
@@ -723,7 +802,7 @@ grpc::Status MediaService::Decide(grpc::ServerContext* context, const DecideRequ
         return result;
     if (request->reads().empty() || request->reads_size() > 64)
         return status(grpc::StatusCode::INVALID_ARGUMENT, "decisions require 1 to 64 reads");
-    std::size_t request_bytes = request->cache_salt().size();
+    std::size_t request_bytes = request->cache_salt().size() + request->media_prompt().size();
     for (const auto& read : request->reads()) {
         if (read.labels_size() == 0 || read.labels_size() > 255 || read.labels_size() != read.option_texts_size() ||
             (read.type() != "choice" && read.type() != "noul" && read.type() != "score"))
@@ -750,6 +829,12 @@ grpc::Status MediaService::Decide(grpc::ServerContext* context, const DecideRequ
         work.input.chat = false;
         work.input.stream = true;
         work.decision = decision_text(*request, d1);
+        if (request->media().empty() != request->media_prompt().empty())
+            throw std::invalid_argument("decision media and placeholders must be supplied together");
+        if (!request->media().empty()) {
+            work.input.prompt = request->media_prompt();
+            attach_media(request->media(), work, *runtime, info);
+        }
         auto output = selected.submit(std::move(work));
         for (;;) {
             if (context->IsCancelled()) {
@@ -818,13 +903,18 @@ grpc::Status MediaService::Realtime(grpc::ServerContext* context,
         try {
             if (event.event_case() == RealtimeClientEvent::kInit) {
                 if (active)
-                    return realtime_error(*context, *stream, grpc::StatusCode::ALREADY_EXISTS,
-                                          "realtime session is already initialized");
+                    throw std::invalid_argument("realtime session is already initialized");
                 const auto& init = event.init();
                 if (auto result = check_instance(*runtime, init.instance_id()); !result.ok()) {
                     return realtime_error(*context, *stream, result.error_code(), result.error_message());
                 }
                 auto parameters = duplex_init(init);
+                if (init.has_system_prompt()) {
+                    if (!parameters.system_prefix.empty() || !parameters.system_suffix.empty() ||
+                        !parameters.special_ids.empty() || !parameters.forbidden_ids.empty())
+                        throw std::invalid_argument("system_prompt cannot be combined with explicit token IDs");
+                    engine.prepare_duplex_session(init.system_prompt(), parameters);
+                }
                 control_tokens.insert(parameters.special_ids.begin(), parameters.special_ids.end());
                 (void)engine.control(std::move(parameters));
                 active = true;
@@ -838,7 +928,15 @@ grpc::Status MediaService::Realtime(grpc::ServerContext* context,
                 if (!active)
                     return realtime_error(*context, *stream, grpc::StatusCode::FAILED_PRECONDITION,
                                           "realtime session init must precede steps");
-                const auto result = std::get<MfqDuplexStepResult>(engine.control(duplex_step(event.step())));
+                auto input = duplex_step(event.step());
+                if (event.step().has_text()) {
+                    if (event.step().text().empty() || !input.text_tokens.empty())
+                        throw std::invalid_argument("text must be non-empty and cannot be combined with text_tokens");
+                    engine.prepare_duplex_step(event.step().text(), input);
+                }
+                if (input.text_tokens.empty() && !input.audio_frames)
+                    throw std::invalid_argument("duplex input requires audio or text");
+                const auto result = std::get<MfqDuplexStepResult>(engine.control(std::move(input)));
                 if (context->IsCancelled()) {
                     stop();
                     return status(grpc::StatusCode::CANCELLED, "realtime request was cancelled");
@@ -856,8 +954,7 @@ grpc::Status MediaService::Realtime(grpc::ServerContext* context,
                     return status(grpc::StatusCode::CANCELLED, "realtime response stream was closed");
                 }
             } else {
-                return realtime_error(*context, *stream, grpc::StatusCode::INVALID_ARGUMENT,
-                                      "realtime event must contain init or step");
+                throw std::invalid_argument("realtime event must contain init or step");
             }
         } catch (const std::invalid_argument& error) {
             stop();

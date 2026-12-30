@@ -63,7 +63,7 @@ ifneq ($(filter test,$(MAKECMDGOALS)),)
 engine: test
 else
 engine: configure
-	cmake --build $(BUILD_DIR) --target $(or $(R),$(TARGET)) --parallel $(JOBS)
+	cmake --build $(BUILD_DIR) --target $(or $(R),$(TARGET) tyloi-engine) --parallel $(JOBS)
 endif
 
 # A named part makes make build <part> build just that part.
@@ -86,7 +86,7 @@ package: node_modules/.modules.yaml
 
 ifneq ($(filter agent,$(MAKECMDGOALS)),)
 serve: export TYLOINFER_RUNTIME := $(abspath $(BUILD_DIR)/$(TARGET)$(EXE))
-serve: $(if $(wildcard $(BUILD_DIR)/$(TARGET)$(EXE)),,engine) app/plugins/dist/dsh/package.json
+serve: $(if $(and $(wildcard $(BUILD_DIR)/$(TARGET)$(EXE)),$(wildcard $(BUILD_DIR)/tyloi-engine$(EXE))),,engine) app/plugins/dist/dsh/package.json
 	node scripts/serve-agent.mjs
 
 app/plugins/dist/dsh/package.json: package.json tsconfig.json build-node.ts $(wildcard app/plugins/*.ts app/plugins/*.yml app/plugins/host/*.ts app/plugins/client/*) | node_modules/.bin/dsh

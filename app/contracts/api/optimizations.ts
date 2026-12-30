@@ -11,7 +11,6 @@ export interface OptimizationPackage {
 }
 export interface OptimizationCatalog {
   data: OptimizationPackage[];
-  globally_disabled?: boolean;
   catalog_error?: string | null;
   backend?: string;
   active_install?: OptimizationJob;

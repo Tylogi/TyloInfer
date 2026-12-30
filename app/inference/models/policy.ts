@@ -1,6 +1,5 @@
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import type { Engine } from '../engine.ts';
 import type { Models } from './models.ts';
 import type { Model } from './model.ts';
 import type { LoadOptions } from '../../contracts/api/native.ts';
@@ -126,14 +125,9 @@ export class ModelPolicy {
     };
   }
 
-  environment(): Record<string, string> {
-    const result: Record<string, string> = {},
-      count = this.models.configuration().maxModels;
-    if (this.current.prefixHotBytes !== null)
-      result.TYLOINFER_RUNTIME_PREFIX_CACHE_HOT_BYTES = String(
-        Math.floor(this.current.prefixHotBytes / count),
-      );
-    return result;
+  get prefixHotBytes() {
+    const bytes = this.current.prefixHotBytes;
+    return bytes === null ? undefined : Math.floor(bytes / this.models.configuration().maxModels);
   }
 
   async configure(input: Partial<RuntimePolicy>) {
@@ -253,17 +247,14 @@ export class ModelPolicy {
     }
   }
 
-  async applyWeightBudget(engine: Engine, signal: AbortSignal) {
+  async applyWeightBudget(instanceId: string, signal: AbortSignal) {
     const bytes = this.current.weightBytes;
     if (bytes === null) return;
-    const status = await engine.request('status', {}, undefined, signal);
-    await engine.request(
-      'memory.budget',
+    await this.models.rpc.updateMemoryBudget(
       {
-        target_bytes: Number(status.resident_memory_budget_bytes ?? 0),
-        weight_target_bytes: Math.floor(bytes / this.models.configuration().maxModels),
+        instanceId,
+        gpuBudgetBytes: BigInt(Math.floor(bytes / this.models.configuration().maxModels)),
       },
-      undefined,
       signal,
     );
   }

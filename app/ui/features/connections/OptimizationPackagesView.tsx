@@ -163,14 +163,6 @@ export function OptimizationPackagesView({
             )
           )}
         </div>
-        {catalog?.globally_disabled && (
-          <p className="configuration-effect">
-            {tr(
-              '启动参数已禁用所有优化包。',
-              'All optimization packages are disabled by the startup configuration.',
-            )}
-          </p>
-        )}
         {!catalog && !error && (
           <p className="optimization-empty" role="status">
             {tr('正在读取优化包…', 'Loading optimization packages…')}
@@ -244,7 +236,7 @@ export function OptimizationPackagesView({
                       <Switch
                         label={tr('启用 ', 'Enable ') + item.id}
                         checked={item.enabled}
-                        disabled={blocked || !item.compatible || catalog?.globally_disabled}
+                        disabled={blocked || !item.compatible}
                         onCheckedChange={(enabled) =>
                           void run(async (signal) => {
                             await services.configureOptimization(item.id, enabled, signal);

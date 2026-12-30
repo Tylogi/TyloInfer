@@ -175,6 +175,8 @@ export interface DecideRequest {
   cacheSalt: string;
   prefixCache: boolean;
   fullVocabulary: boolean;
+  media: MediaAttachment[];
+  mediaPrompt: string;
 }
 
 export interface DecideRequest_ChatTemplateKwargsEntry {
@@ -215,6 +217,7 @@ export interface DuplexSessionInit {
   ttsTemperature?: number | undefined;
   ttsRepetitionPenalty?: number | undefined;
   seed?: bigint | undefined;
+  systemPrompt?: string | undefined;
 }
 
 export interface DuplexStepInput {
@@ -224,6 +227,7 @@ export interface DuplexStepInput {
   maxNewSpeakTokens: number;
   forceListen: boolean;
   forceSpeak: boolean;
+  text?: string | undefined;
 }
 
 export interface RealtimeClientEvent {
@@ -290,6 +294,7 @@ export interface ComputeMelRequest {
   instanceId: string;
   pcmF32: Uint8Array;
   sampleRate: number;
+  fixedFloor?: boolean | undefined;
 }
 
 export interface ComputeMelResponse {
@@ -298,13 +303,43 @@ export interface ComputeMelResponse {
   bins: number;
 }
 
+/** RGB24 frames or 16 kHz mono f32le, in stream order. Cached videos send no bytes. */
+export interface MediaItem {
+  type: string;
+  role: string;
+  size: number;
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  indices: number[];
+  timestamps: number[];
+  cachedHash?: string | undefined;
+}
+
+export interface MediaInput {
+  processor: string;
+  texts: string[];
+  items: MediaItem[];
+  planOnly: boolean;
+  videoIndex?: number | undefined;
+  times: number[];
+  fps: number;
+}
+
 export interface PrepareMediaChunk {
   instanceId: string;
   mimeType: string;
   data: Uint8Array;
+  /** Only the first chunk can describe decoded input. Otherwise data encodes MediaPayload. */
+  input?: MediaInput | undefined;
 }
 
 export interface PrepareMediaResponse {
   mediaHandle: string;
   sha256: string;
+  separator: string;
+  indices: number[];
+  placeholders: string[];
+  videoHashes: string[];
 }

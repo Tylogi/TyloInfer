@@ -1,6 +1,6 @@
 import { ServerError } from './errors.ts';
 import type { RealtimeAdapter } from './models/models.ts';
-import type { NativeHost } from './native-host.ts';
+import type { HostRpcClient } from './rpc/client.ts';
 import type { NativeRuntimeStatus } from '../contracts/api/native.ts';
 
 export const SAMPLE_RATE_IN = 16_000;
@@ -230,7 +230,11 @@ export function realtimeAudio(
               mode: 'full_duplex',
               system_prompt: systemPrompt,
               config: effective,
-              reference_audio_features: encodeFloat32(features),
+              reference_audio_features: new Uint8Array(
+                features.buffer,
+                features.byteOffset,
+                features.byteLength,
+              ),
               reference_audio_frames: channelCount(features),
             },
           },
@@ -278,7 +282,11 @@ export function realtimeAudio(
           result.push({
             type: kind,
             input: {
-              audio_features: encodeFloat32(chunk.features),
+              audio_features: new Uint8Array(
+                chunk.features.buffer,
+                chunk.features.byteOffset,
+                chunk.features.byteLength,
+              ),
               audio_frames: chunk.frames,
               audio_prefix_extra_frames: chunk.prefix,
               audio_suffix_extra_frames: chunk.suffix,
@@ -328,12 +336,13 @@ export function realtimeAudio(
 }
 
 export async function openAudio(
-  host: NativeHost | undefined,
+  rpc: HostRpcClient | undefined,
+  instanceId: string,
   assets: () => string,
   status: NativeRuntimeStatus,
 ) {
-  if (!host)
+  if (!rpc)
     throw new ServerError(503, 'voice_unavailable', 'Realtime audio requires the native host');
   const { Token2Wav } = await import('./token2wav.ts');
-  return realtimeAudio(status, new Token2Wav(host, assets()));
+  return realtimeAudio(status, new Token2Wav(rpc, instanceId, assets()));
 }

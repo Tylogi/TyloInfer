@@ -829,8 +829,6 @@ void test(
       settings: { contextSize: 32, reservePercent: 0, kvPlacement: 'vram' },
       hardware: { ...hardware, backend: 'cuda', devices: [gpu, { ...gpu, id: '1' }] },
       diskAvailableBytes: null,
-      reservations: {},
-      environment: { TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB: '0' },
     });
     const primary = inspectionFixture(inspection, profile);
     const loadSpec = request.loadSpec;

@@ -678,23 +678,6 @@ foreach(target IN LISTS cuda_targets)
     endif()
 endforeach()
 
-if(TARGET tyloi-engine)
-    tyloinfer_test(cpu tyloi-engine-cli-options tyloi-host --transport stdio --continuous-batching 2 --ctx-size 4096 --jev-model jev.tq
-                --jev-ctx-size 262144 --jev-yarn-context-extension --help)
-    tyloinfer_test(cpu tyloi-engine-rejects-bad-jev-context tyloi-host --jev-ctx-size 0 --help)
-    tyloinfer_test(cpu tyloi-engine-rejects-check tyloi-host --check-mfq-container)
-    tyloinfer_test(cpu tyloi-engine-rejects-kl tyloi-host --kl-base reference.bin)
-    tyloinfer_test(cpu tyloi-engine-rejects-bad-number tyloi-host --port 3x --help)
-    tyloinfer_test(cpu tyloi-engine-rejects-missing-value tyloi-host --model --help)
-    tyloinfer_test(cpu tyloi-engine-rejects-token-input tyloi-host --ids 1,2 --help)
-    set(rejected_cli_tests
-        tyloi-engine-rejects-check tyloi-engine-rejects-kl
-        tyloi-engine-rejects-bad-number tyloi-engine-rejects-missing-value
-        tyloi-engine-rejects-token-input tyloi-engine-rejects-bad-jev-context)
-    set_tests_properties(${rejected_cli_tests} PROPERTIES WILL_FAIL TRUE)
-    set_property(TEST tyloi-engine-cli-options
-        ${rejected_cli_tests} APPEND PROPERTY LABELS tyloi-host)
-endif()
 if(TARGET mfq-diagnostics)
     tyloinfer_test(gpu-fast mfq-deepseek-v41-runtime-check mfq-diagnostics --check-deepseek-v41)
     tyloinfer_test(cpu mfq-diagnostics-cli-options mfq-diagnostics --ids 1,2 --gen 3 --help)

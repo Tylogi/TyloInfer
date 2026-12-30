@@ -13,6 +13,7 @@ import {
   type ClientDuplexStream,
   type ClientReadableStream,
   type ClientUnaryCall,
+  type ClientWritableStream,
   type ServiceError,
 } from '@grpc/grpc-js';
 import type {
@@ -20,9 +21,48 @@ import type {
   ModelInspection,
   TelemetryEvent,
 } from '../../contracts/generated/plan.ts';
-import { ErrorCode, ErrorDetail, type LeasePing, type LeasePong } from './generated/common.ts';
-import { HostControlServiceClient, HostInferenceServiceClient } from './generated/host.ts';
+import {
+  ErrorCode,
+  ErrorDetail,
+  type LeasePing,
+  type LeasePong,
+  type ManageCacheRequest,
+  type ManageCacheResponse,
+  type ManageSessionRequest,
+  type ManageSessionResponse,
+  type MemoryBudgetResponse,
+  type UpdateMemoryBudgetRequest,
+} from './generated/common.ts';
+import {
+  HostControlServiceClient,
+  HostInferenceServiceClient,
+  type ReloadInstanceRequest,
+} from './generated/host.ts';
+import type {
+  ComputeMelRequest,
+  ComputeMelResponse,
+  CountTokensRequest,
+  CountTokensResponse,
+  DecideRequest,
+  DecideResponse,
+  GenerateEvent,
+  GenerateRequest,
+  PrepareMediaChunk,
+  PrepareMediaResponse,
+  RealtimeClientEvent,
+  RealtimeServerEvent,
+  ScoreRequest,
+  ScoreResponse,
+} from './generated/inference.ts';
 import type { DecodeTokensResponse, PlanModelRequest, PlanResult } from './generated/plan.ts';
+import type {
+  ListInstancesRequest,
+  ListInstancesResponse,
+  LoadEvent,
+  LoadSpec,
+  UnloadInstanceRequest,
+  UnloadInstanceResponse,
+} from './generated/spec.ts';
 import { ServerError } from '../errors.ts';
 
 const messageLimit = 64 * 1024 * 1024;
@@ -34,6 +74,7 @@ const endpointRetryCodes = new Set(['ENOENT', 'EPERM', 'EACCES', 'EBUSY']);
 export interface HostRpcClientOptions {
   workerBin?: string;
   logLevel?: string;
+  onFailure?: (error: ServerError) => void;
 }
 
 export interface InspectModelOptions {
@@ -73,6 +114,7 @@ function statusCode(code: status): number {
       return 403;
     case status.NOT_FOUND:
       return 404;
+    case status.ABORTED:
     case status.ALREADY_EXISTS:
       return 409;
     case status.FAILED_PRECONDITION:
@@ -90,6 +132,31 @@ function statusCode(code: status): number {
   }
 }
 
+const errorStatuses: Partial<Record<ErrorCode, number>> = {
+  [ErrorCode.ERROR_CODE_INVALID_SPEC]: 422,
+  [ErrorCode.ERROR_CODE_MODEL_NOT_FOUND]: 404,
+  [ErrorCode.ERROR_CODE_MODEL_UNSUPPORTED]: 422,
+  [ErrorCode.ERROR_CODE_VRAM_INSUFFICIENT]: 422,
+  [ErrorCode.ERROR_CODE_RAM_INSUFFICIENT]: 422,
+  [ErrorCode.ERROR_CODE_CONTEXT_EXCEEDED]: 422,
+  [ErrorCode.ERROR_CODE_PREFIX_CACHE_MISS]: 412,
+  [ErrorCode.ERROR_CODE_INSTANCE_NOT_FOUND]: 404,
+  [ErrorCode.ERROR_CODE_INSTANCE_BUSY]: 409,
+  [ErrorCode.ERROR_CODE_WORKER_CRASHED]: 503,
+  [ErrorCode.ERROR_CODE_CANCELLED]: 499,
+};
+
+export function detailError(detail: ErrorDetail, httpStatus?: number) {
+  const reason = detail.metadata.reason;
+  if (detail.code === ErrorCode.ERROR_CODE_INVALID_SPEC && reason)
+    return new ServerError(httpStatus === 503 ? 503 : 422, reason, detail.message);
+  return new ServerError(
+    httpStatus ?? errorStatuses[detail.code] ?? 502,
+    errorCodeName(detail.code),
+    detail.message || 'Native operation failed',
+  );
+}
+
 function mapGrpcError(error: ServiceError): ServerError {
   const trailer = error.metadata
     .get('tyloi-error-bin')
@@ -97,15 +164,8 @@ function mapGrpcError(error: ServiceError): ServerError {
   if (trailer) {
     try {
       const detail = ErrorDetail.decode(trailer);
-      const reason = detail.metadata.reason;
-      if (detail.code === ErrorCode.ERROR_CODE_INVALID_SPEC && reason)
-        return new ServerError(
-          error.code === status.UNAVAILABLE ? 503 : 422,
-          reason,
-          detail.message,
-        );
       if (detail.code !== ErrorCode.ERROR_CODE_UNSPECIFIED)
-        return new ServerError(statusCode(error.code), errorCodeName(detail.code), detail.message);
+        return detailError(detail, statusCode(error.code));
       if (detail.message)
         return new ServerError(
           statusCode(error.code),
@@ -154,10 +214,27 @@ function signalReason(signal: AbortSignal): Error {
     : new DOMException('The operation was aborted', 'AbortError');
 }
 
+function isGrpcError(error: unknown): error is ServiceError {
+  return isRecord(error) && typeof error.code === 'number' && error.metadata instanceof Metadata;
+}
+
+function mapStreamError(error: unknown): Error {
+  if (isGrpcError(error)) return mapGrpcError(error);
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+function closeIterator<T>(iterator: AsyncIterator<T>): void {
+  try {
+    const closing = iterator.return?.();
+    if (closing !== undefined) void Promise.resolve(closing).catch(() => {});
+  } catch {
+    // Iterator cleanup must not mask the RPC result.
+  }
+}
+
 export class HostRpcClient {
   private readonly options: HostRpcClientOptions;
   private executable?: string;
-  private environment?: NodeJS.ProcessEnv;
   private starting?: Promise<void>;
   private child?: ChildProcess;
   private control?: HostControlServiceClient;
@@ -180,23 +257,18 @@ export class HostRpcClient {
     return this.child?.pid;
   }
 
-  async start(executable: string, environment?: NodeJS.ProcessEnv, signal?: AbortSignal) {
+  async start(executable: string, signal?: AbortSignal) {
     if (this.closing) throw connectionFailure('Host client closed');
     if (this.starting) return this.starting;
     if (this.control && !this.failure) throw connectionFailure('Host client already started');
     this.executable = executable;
-    this.environment = environment;
-    this.starting = this.startHost(executable, environment, signal).finally(() => {
+    this.starting = this.startHost(executable, signal).finally(() => {
       this.starting = undefined;
     });
     return this.starting;
   }
 
-  private async startHost(
-    executable: string,
-    environment?: NodeJS.ProcessEnv,
-    signal?: AbortSignal,
-  ): Promise<void> {
+  private async startHost(executable: string, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     if (this.failure) {
       await this.stopping;
@@ -225,7 +297,6 @@ export class HostRpcClient {
 
     try {
       const child = (this.child = spawn(executable, args, {
-        env: { ...process.env, ...environment },
         stdio: ['ignore', 'ignore', 'inherit'],
         windowsHide: true,
       }));
@@ -333,6 +404,196 @@ export class HostRpcClient {
     return response.text;
   }
 
+  async listInstances(
+    request: ListInstancesRequest,
+    signal?: AbortSignal,
+  ): Promise<ListInstancesResponse> {
+    return this.unary<ListInstancesResponse>(
+      (metadata, options, callback) =>
+        this.requireControl().listInstances(request, metadata, options, callback),
+      signal,
+    );
+  }
+
+  async unloadInstance(
+    request: UnloadInstanceRequest,
+    signal?: AbortSignal,
+  ): Promise<UnloadInstanceResponse> {
+    return this.unary<UnloadInstanceResponse>(
+      (metadata, options, callback) =>
+        this.requireControl().unloadInstance(request, metadata, options, callback),
+      signal,
+    );
+  }
+
+  async updateMemoryBudget(
+    request: UpdateMemoryBudgetRequest,
+    signal?: AbortSignal,
+  ): Promise<MemoryBudgetResponse> {
+    return this.unary<MemoryBudgetResponse>(
+      (metadata, options, callback) =>
+        this.requireControl().updateMemoryBudget(request, metadata, options, callback),
+      signal,
+    );
+  }
+
+  async manageCache(
+    request: ManageCacheRequest,
+    signal?: AbortSignal,
+  ): Promise<ManageCacheResponse> {
+    return this.unary<ManageCacheResponse>(
+      (metadata, options, callback) =>
+        this.requireControl().manageCache(request, metadata, options, callback),
+      signal,
+    );
+  }
+
+  async manageSession(
+    request: ManageSessionRequest,
+    signal?: AbortSignal,
+  ): Promise<ManageSessionResponse> {
+    return this.unary<ManageSessionResponse>(
+      (metadata, options, callback) =>
+        this.requireControl().manageSession(request, metadata, options, callback),
+      signal,
+    );
+  }
+
+  async decide(request: DecideRequest, signal?: AbortSignal): Promise<DecideResponse> {
+    return this.unary<DecideResponse>(
+      (metadata, options, callback) =>
+        this.requireInference().decide(request, metadata, options, callback),
+      signal,
+      1_800_000,
+    );
+  }
+
+  async countTokens(
+    request: CountTokensRequest,
+    signal?: AbortSignal,
+  ): Promise<CountTokensResponse> {
+    return this.unary<CountTokensResponse>(
+      (metadata, options, callback) =>
+        this.requireInference().countTokens(request, metadata, options, callback),
+      signal,
+    );
+  }
+
+  async score(request: ScoreRequest, signal?: AbortSignal): Promise<ScoreResponse> {
+    return this.unary<ScoreResponse>(
+      (metadata, options, callback) =>
+        this.requireInference().score(request, metadata, options, callback),
+      signal,
+      1_800_000,
+    );
+  }
+
+  async computeMel(request: ComputeMelRequest, signal?: AbortSignal): Promise<ComputeMelResponse> {
+    return this.unary<ComputeMelResponse>(
+      (metadata, options, callback) =>
+        this.requireInference().computeMel(request, metadata, options, callback),
+      signal,
+    );
+  }
+
+  loadInstance(request: LoadSpec, signal?: AbortSignal): AsyncIterable<LoadEvent> {
+    return this.readable(
+      () => this.requireControl().loadInstance(request, this.metadata()),
+      signal,
+    );
+  }
+
+  reloadInstance(request: ReloadInstanceRequest, signal?: AbortSignal): AsyncIterable<LoadEvent> {
+    return this.readable(
+      () => this.requireControl().reloadInstance(request, this.metadata()),
+      signal,
+    );
+  }
+
+  generate(request: GenerateRequest, signal?: AbortSignal): AsyncIterable<GenerateEvent> {
+    return this.readable(() => this.requireInference().generate(request, this.metadata()), signal);
+  }
+
+  async *realtime(
+    events: AsyncIterable<RealtimeClientEvent>,
+    signal?: AbortSignal,
+  ): AsyncIterable<RealtimeServerEvent> {
+    signal?.throwIfAborted();
+    await this.ensureStarted(signal);
+    signal?.throwIfAborted();
+    const stream = this.requireInference().realtime(this.metadata());
+    const iterator = events[Symbol.asyncIterator]();
+    let writerError: Error | undefined;
+    void this.writeIterator(stream, iterator, signal).catch((error: unknown) => {
+      writerError = mapStreamError(error);
+      stream.cancel();
+    });
+    let ended = false;
+    const abort = () => stream.cancel();
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    try {
+      try {
+        for await (const event of stream) yield event;
+        ended = true;
+      } catch (error) {
+        if (signal?.aborted) throw signalReason(signal);
+        if (writerError) throw writerError;
+        throw mapStreamError(error);
+      }
+      if (!ended) return;
+      if (writerError) throw writerError;
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      if (!ended) stream.cancel();
+      closeIterator(iterator);
+    }
+  }
+
+  async prepareMedia(
+    chunks: AsyncIterable<PrepareMediaChunk>,
+    signal?: AbortSignal,
+  ): Promise<PrepareMediaResponse> {
+    signal?.throwIfAborted();
+    await this.ensureStarted(signal);
+    signal?.throwIfAborted();
+    const result = Promise.withResolvers<PrepareMediaResponse>();
+    const stream = this.requireInference().prepareMedia(this.metadata(), (error, response) => {
+      if (error) {
+        result.reject(mapGrpcError(error));
+      } else result.resolve(response);
+    });
+    void result.promise.catch(() => {});
+    const abort = () => stream.cancel();
+    const onError = (error: ServiceError) => {
+      result.reject(mapGrpcError(error));
+      stream.cancel();
+    };
+    stream.on('error', onError);
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    let ended = false;
+    const iterator = chunks[Symbol.asyncIterator]();
+    const writer = this.writeIterator(stream, iterator, signal);
+    void writer.catch(() => {});
+    try {
+      await waitWithSignal(Promise.race([writer, result.promise.then(() => undefined)]), signal);
+      ended = true;
+      return await waitWithSignal(result.promise, signal);
+    } catch (error) {
+      stream.cancel();
+      if (signal?.aborted) throw signalReason(signal);
+      throw mapStreamError(error);
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      stream.removeListener('error', onError);
+      if (!ended) {
+        stream.cancel();
+        closeIterator(iterator);
+      }
+    }
+  }
+
   async watchTelemetry(
     listener: (event: TelemetryEvent) => void,
     signal: AbortSignal,
@@ -372,6 +633,7 @@ export class HostRpcClient {
       stream.on('error', (error: ServiceError) => finish(mapGrpcError(error)));
       stream.on('end', () => finish());
       signal.addEventListener('abort', abort, { once: true });
+      if (signal.aborted) abort();
     });
   }
 
@@ -410,7 +672,7 @@ export class HostRpcClient {
     if (!this.executable) {
       throw this.failure ?? connectionFailure('Host client is not started');
     }
-    await waitWithSignal(this.start(this.executable, this.environment), signal);
+    await waitWithSignal(this.start(this.executable), signal);
     signal?.throwIfAborted();
   }
 
@@ -420,9 +682,93 @@ export class HostRpcClient {
     return metadata;
   }
 
+  private requireInference(): HostInferenceServiceClient {
+    if (this.failure) throw this.failure;
+    if (this.closing) throw connectionFailure('Host client closed');
+    if (!this.inference) throw connectionFailure('Host client is not started');
+    return this.inference;
+  }
+
+  private async *readable<T>(
+    invoke: () => ClientReadableStream<T>,
+    signal?: AbortSignal,
+  ): AsyncIterable<T> {
+    signal?.throwIfAborted();
+    await this.ensureStarted(signal);
+    signal?.throwIfAborted();
+    const stream = invoke();
+    let ended = false;
+    const abort = () => stream.cancel();
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    try {
+      try {
+        for await (const value of stream) yield value;
+        ended = true;
+      } catch (error) {
+        if (signal?.aborted) throw signalReason(signal);
+        throw mapStreamError(error);
+      }
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      if (!ended) stream.cancel();
+    }
+  }
+
+  private async writeIterator<T>(
+    stream: ClientWritableStream<T>,
+    iterator: AsyncIterator<T>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        const next = await iterator.next();
+        if (next.done) {
+          stream.end();
+          return;
+        }
+        if (!stream.write(next.value)) await this.waitForDrain(stream, signal);
+      }
+    } catch (error) {
+      try {
+        await iterator.return?.();
+      } finally {
+        stream.cancel();
+      }
+      throw mapStreamError(error);
+    }
+  }
+
+  private waitForDrain<T>(stream: ClientWritableStream<T>, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        stream.removeListener('drain', onDrain);
+        stream.removeListener('error', onError);
+        signal?.removeEventListener('abort', onAbort);
+        if (error) reject(error);
+        else resolve();
+      };
+      const onDrain = () => finish();
+      const onError = (error: Error) => finish(mapStreamError(error));
+      const onAbort = () => {
+        stream.cancel();
+        finish(signalReason(signal!));
+      };
+      stream.once('drain', onDrain);
+      stream.once('error', onError);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) onAbort();
+    });
+  }
+
   private async unary<TResponse>(
     invoke: UnaryCall<TResponse>,
     signal?: AbortSignal,
+    timeoutMs = requestTimeoutMs,
   ): Promise<TResponse> {
     signal?.throwIfAborted();
     await this.ensureStarted(signal);
@@ -430,7 +776,7 @@ export class HostRpcClient {
     const result = Promise.withResolvers<TResponse>();
     const call = invoke(
       this.metadata(),
-      { deadline: Date.now() + requestTimeoutMs },
+      { deadline: Date.now() + timeoutMs },
       (error, response) => {
         if (error) result.reject(mapGrpcError(error));
         else result.resolve(response);
@@ -441,6 +787,7 @@ export class HostRpcClient {
       result.reject(signalReason(signal!));
     };
     signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
     try {
       return await result.promise;
     } finally {
@@ -523,7 +870,12 @@ export class HostRpcClient {
     this.failure = error;
     this.leaseConnected = false;
     this.resetConnections();
-    void this.stopHost();
+    try {
+      this.options.onFailure?.(error);
+    } catch {
+      // A failure observer must not interrupt connection cleanup.
+    }
+    void this.stopHost().catch(() => {});
   }
 
   private resetConnections(): void {

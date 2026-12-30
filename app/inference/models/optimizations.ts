@@ -91,12 +91,10 @@ export class Optimizations {
   constructor(options: ModelsOptions, inUse: (id: string) => boolean = () => false) {
     this.options = options;
     this.externalUse = inUse;
-    const root =
-      options.runtimeEnvironment?.TYLOINFER_PLUGIN_DIR || process.env.TYLOINFER_PLUGIN_DIR;
-    this.base = join(root || join(dirname(options.executable ?? ''), 'plugins'), 'cuda');
+    this.base = join(dirname(options.executable ?? ''), 'plugins', 'cuda');
   }
 
-  // A starting or legacy worker may hold any module. Its state blocks replacement
+  // A starting worker may hold any module. Its state blocks replacement
   // without claiming that every installed package is actually loaded.
   trackWorker(finished: Promise<void>) {
     const key = Symbol();
@@ -144,7 +142,6 @@ export class Optimizations {
   }
 
   async list(refresh: boolean) {
-    const { runtimeEnvironment } = this.options;
     if (!this.options.rpc) return { data: [], backend: 'unconfigured' };
     if (!this.info) {
       try {
@@ -245,9 +242,6 @@ export class Optimizations {
       backend: 'cuda',
       catalog_error,
       active_install: this.installing ? this.job : undefined,
-      globally_disabled:
-        (runtimeEnvironment?.TYLOINFER_MODEL_OPTIMIZATIONS ??
-          process.env.TYLOINFER_MODEL_OPTIMIZATIONS) === 'off',
     };
   }
 

@@ -95,7 +95,6 @@ const deps = {
   development: !app.isPackaged,
   origin: `${pageUrl.protocol}//${pageUrl.host}`,
   platform: process.platform,
-  pathSeparator: path.delimiter,
   fetchImpl: fetch,
 } satisfies CoreDependencies;
 

@@ -10,9 +10,9 @@
 csrc/
   cmake/             # 构建辅助脚本与未改源码外部库的 FetchContent 拉取定义
   apps/              # 可执行程序入口（main）与平台清单
-  commands/          # CLI 参数解析、信号处理与库装配调用
+  engine/worker/     # tyloi-engine 进程入口和模型装配
   host/              # 常驻进程 tyloi-host（硬件采样、模型检查、预算预留、子进程托管）
-  transport/         # 私有 NDJSON stdio / HTTP 传输与统一 protocol/ 编解码
+  transport/rpc/     # gRPC 端点、双通道、鉴权与转发
   engine/            # 核心推理库（requests / scheduler / generation / state / weights / models / tensor / ops / memory / io / plugins / backends）
   plugins/           # 版本化 C ABI 头文件与插件加载器自测
   optimizations/     # 可选独立模型优化包动态库（<package>/）
@@ -24,9 +24,9 @@ csrc/
 | --- | --- | --- |
 | `csrc/cmake/` | CMake 工具模块、未修改源码上游库的拉取声明（`deps.cmake`） | 任何 C/C++ 源码文件 |
 | `csrc/apps/` | 可执行程序入口、平台启动清单 | 业务逻辑、参数解析、模型装配 |
-| `csrc/commands/` | CLI 参数解析、信号处理、子命令分派与装配调用 | 推理引擎实现、模型家族白名单、协议状态机 |
+| `csrc/engine/worker/` | 引擎租约、模型装配、控制和推理服务 | 推理引擎实现、模型家族白名单、协议状态机 |
 | `csrc/host/` | 硬件采样、模型元数据检查、跨实例预算账本、`tyloi-engine` 进程托管与双通道转发 | 模型权重加载、逐 token 推理、产品数据库 |
-| `csrc/transport/` | 私有 stdio NDJSON / HTTP 监听、`protocol/` 编解码、帧多路复用、背压与取消握手 | 引擎调度、模型家族选择、权重/KV 缓存 |
+| `csrc/transport/` | 本地 gRPC 监听、鉴权、双通道、转发和取消 | 引擎调度、模型家族选择、权重/KV 缓存 |
 | `csrc/engine/` | 核心推理库及各设备后端实现 | 进程托管、HTTP 监听、鉴权、持久化会话数据库 |
 | `csrc/plugins/` | 版本化 C ABI（仅指针、定宽标量、函数表）与加载器自测 | 具体模型算子 kernel、引擎内部状态类 |
 | `csrc/optimizations/<pkg>/` | 可选独立动态库（DLL/SO），经 `csrc/plugins/` 覆盖特定算子或规划器 | 独立内存管理器、Stream/Graph 生命周期、核心库链接依赖 |
@@ -40,7 +40,7 @@ csrc/
 ### 2.1 单向依赖拓扑
 
 ```text
-apps/ ──► commands/ ──► host/ ──► transport/ ──► engine/
+host/ ──► transport/rpc/ ◄── engine/worker/ ──► engine/
                                                     │
              ┌──────────────────────────────────────┴──────────────────────────────┐
              ▼                                                                     ▼
@@ -56,10 +56,10 @@ apps/ ──► commands/ ──► host/ ──► transport/ ──► engine/
 
 | 源目录 | 允许直接 `#include` / 链接 | 明确禁止（黑名单） |
 | --- | --- | --- |
-| `apps/`、`commands/` | `host/`、`transport/include/`、`engine/` 公共入口 | `engine/backends/*` 内部实现、外部拉取库、`optimizations/*` |
-| `host/` | `transport/include/`、`engine/` 公共入口、`engine/models/source/`（元数据检查）、`engine/memory/host.h`、`mfq::json`（仅 `.cpp`） | `engine/backends/*` 私有头、`engine/generation/*`、`engine/state/*`、`optimizations/*` |
-| `transport/` | `engine/requests/{chat,request,result,capabilities}.h`、`engine/engine.h`（仅 `.cpp`）、`mfq::json` / `mfq::http`（仅 `.cpp`） | `engine/requests/text/` 私有头（含 Jinja/PEG 解析器）、`engine/models/*`、`engine/weights/*`、`engine/backends/*` |
-| `engine/` | `engine/` 内部按子目录单向依赖、`csrc/plugins/`（仅 `engine/plugins/`）、`mfq::json`（仅指定解析 `.cpp`）、`mfq::mlx`（仅 `engine/backends/metal/`） | `apps/`、`commands/`、`host/`、`transport/`、`optimizations/*`、`mfq::http` |
+| `engine/worker/` | `transport/rpc/`、`engine/` | `engine/backends/*` 内部实现、外部拉取库、`optimizations/*` |
+| `host/` | `transport/rpc/`、`engine/` 公共入口、`engine/models/source/`（元数据检查）、`engine/memory/host.h`、`mfq::json`（仅 `.cpp`） | `engine/backends/*` 私有头、`engine/generation/*`、`engine/state/*`、`optimizations/*` |
+| `transport/` | `engine/requests/{chat,request,result,capabilities}.h`、`engine/engine.h`（仅 `.cpp`）、`mfq::json`（仅 `.cpp`） | `engine/requests/text/` 私有头（含 Jinja/PEG 解析器）、`engine/models/*`、`engine/weights/*`、`engine/backends/*` |
+| `engine/` | `engine/` 内部按子目录单向依赖、`csrc/plugins/`（仅 `engine/plugins/`）、`mfq::json`（仅指定解析 `.cpp`）、`mfq::mlx`（仅 `engine/backends/metal/`） | `apps/`、`host/`、`transport/`、`optimizations/*` |
 | `plugins/` | 标准 C/C++ 基础头文件（`<cstdint>`、`<cstddef>` 等） | `engine/*`、`transport/*`、`host/*`、外部拉取库、任何设备 SDK 头 |
 | `optimizations/<pkg>/` | `csrc/plugins/`、本包私有文件、目标设备原生 SDK | `engine/*` 内部头、`host/`、`transport/` |
 
@@ -67,7 +67,7 @@ apps/ ──► commands/ ──► host/ ──► transport/ ──► engine/
 
 1. **`engine/weights/` 禁止反向依赖 `engine/backends/<device>/`**：`weights/` 只定义后端无关的权重描述、加载编排、放置/预算策略与抽象传输接缝；直接触碰设备原语（`cudaStream_t`、`cudaEvent_t`、`cudaMemcpyAsync`、pinned arena、DMA batch、Graph registry）的代码属于 `engine/backends/<device>/`。
 2. **`engine/models/` 禁止直连后端具体算子实现头**：`models/` 只调用 `engine/ops/` 公开算子契约，禁止 `#include` 后端具体的量化投影聚合头（如 `backends/cuda/ops/projection/quant_linear.h`）或设备格式头。
-3. **`engine/` 禁止任何方向引用 `transport/` 或 `host/`**：请求与事件契约由 `engine/requests/` 定义并单向提供给 `transport/` 消费。
+3. **`engine/` 核心库（不含独立的 `worker/` 入口）禁止引用 `transport/` 或 `host/`**：请求与事件契约由 `engine/requests/` 定义并单向提供给 `transport/` 消费。
 4. **`engine/tensor/`、`engine/memory/`、`engine/io/` 构成最底层基础**：禁止反向依赖 `ops/`、`weights/`、`state/`、`models/`、`generation/`、`scheduler/`、`requests/` 或任何 `backends/`。
 
 ---
@@ -82,8 +82,8 @@ apps/ ──► commands/ ──► host/ ──► transport/ ──► engine/
 
 | 上游库 | 唯一合法消费者（CMake `PRIVATE`） | 头文件暴露禁令 |
 | --- | --- | --- |
-| **`nlohmann/json`**（target `mfq::json`） | `host/*.cpp`、`transport/src/*.cpp`、`transport/protocol/*.cpp`、`engine/` 内负责元数据/配置/媒体解析的 `.cpp` | 全仓 `csrc/engine/` 公共头文件禁止 `#include <nlohmann/json.hpp>` 与 `json_fwd.hpp`；`host/`、`transport/` 头文件禁止 `#include <nlohmann/json.hpp>` |
-| **`cpp-httplib`**（target `mfq::http`，通过 CMake 宏配置参数） | 仅 `csrc/transport/src/http.cpp` | 严禁出现在 `http.cpp` 以外的任何文件 |
+| **`nlohmann/json`**（target `mfq::json`） | `host/*.cpp`、`transport/rpc/*.cpp`、`engine/worker/*.cpp`、`engine/` 内负责元数据/配置/媒体解析的 `.cpp` | 全仓 `csrc/engine/` 公共头文件禁止 `#include <nlohmann/json.hpp>` 与 `json_fwd.hpp`；`host/`、`transport/` 头文件禁止 `#include <nlohmann/json.hpp>` |
+| **gRPC、Protobuf、Abseil** | `transport/rpc/`、`engine/worker/` | 禁止引擎核心或其他入口引用生成头和运行库 |
 | **`mlx`**（含其传递依赖 `metal-cpp`、`fmt`，target `mfq::mlx`，仅 macOS） | 仅 `csrc/engine/backends/metal/` | 严禁出现在任何非 Metal 目录或引擎公共头 |
 
 拉取与复现硬契约：

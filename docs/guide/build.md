@@ -8,14 +8,14 @@ the [TypeScript Server](server.md) and `--runtime`.
 
 ## Quick start
 
-Install CMake 3.26 or newer, a C++ toolchain, Node.js (`^24.22.3 || >=26.13.1`) and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram.
+Install CMake 3.26 or newer, a C++ toolchain, Node.js (`^24.22.3 || >=26.13.1`) and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram. Set `VCPKG_ROOT` to a bootstrapped [vcpkg checkout](../design/grpc-architecture.md#83-phase-0-构建与验证) for the native gRPC dependencies.
 
 ```shell
 cd /path/to/TyloInfer
 
 # NVIDIA (Linux or Windows)
 cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target tyloi-host --parallel
+cmake --build build --target tyloi-host tyloi-engine --parallel
 
 (cd app && pnpm install --frozen-lockfile && pnpm build:studio)
 node app/server/main.ts --web app/web/dist --models ./models \
@@ -31,7 +31,7 @@ make test engine                       # build and run the engine tests
 make build engine BUILD_DIR=build/native  # separate build directory
 ```
 
-For Linux HIP builds use the separate `tyloi-engine` target and executable.
+The experimental HIP backend has no standalone CLI.
 For CUDA and Metal, keep the `tyloi-engine` worker next to `tyloi-host`.
 
 On Apple silicon the target is `tyloi-host` and the binary lands in
@@ -39,7 +39,7 @@ On Apple silicon the target is `tyloi-host` and the binary lands in
 
 ```shell
 cmake -S csrc -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target tyloi-host --parallel
+cmake --build build --target tyloi-host tyloi-engine --parallel
 
 (cd app && pnpm install --frozen-lockfile && pnpm build:studio)
 node app/server/main.ts --web app/web/dist --models ./models \
@@ -81,6 +81,7 @@ model.
 | `-DTYLOINFER_MLX_ROOT=PATH` | MLX C++ SDK root with `include/`, `lib/libmlx.dylib`, and `lib/mlx.metallib`. | MLX 0.32.4 built from source |
 | `-DTYLOINFER_BUILD_PRECOMPILED_METAL=ON` | Build the bundled Metal libraries for packaging. | `OFF` |
 | `-DTYLOINFER_BUILD_TRANSPORT=ON/OFF` | Build the runtime transport component. | `ON` |
+| `-DTYLOINFER_BUILD_RPC=ON/OFF` | Build the gRPC Host and Worker when transport is enabled. | `ON` |
 | `-DBUILD_TESTING=OFF` | Skip the native test executables. | `ON` |
 
 CUDA architectures follow `CMAKE_CUDA_ARCHITECTURES`, for example

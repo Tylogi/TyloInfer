@@ -6,7 +6,7 @@ import {
   isLoopbackHost,
   normalizeHost,
 } from '../../contracts/rules/network.ts';
-import { packagedRuntime, engineEnvironment, type RuntimeLookup } from '../common/runtime.ts';
+import { packagedRuntime, type RuntimeLookup } from '../common/runtime.ts';
 import assert from 'node:assert/strict';
 import { ChildProcess } from 'node:child_process';
 import { PassThrough } from 'node:stream';
@@ -228,7 +228,7 @@ void test('program discovery requires the packaged Node and TS entry', (t) => {
   });
 });
 
-void test('runtime and environment follow the packaged layout', () => {
+void test('runtime follows the packaged layout', () => {
   const directory = tempDir();
   const appDir = path.join(directory, 'TyloInfer.app', 'Contents', 'MacOS');
   const frameworks = path.join(directory, 'TyloInfer.app', 'Contents', 'Frameworks');
@@ -243,33 +243,6 @@ void test('runtime and environment follow the packaged layout', () => {
   fs.writeFileSync(path.join(resourceDir, 'mlx.metallib'), 'metal');
   fs.writeFileSync(path.join(frameworks, 'libmfq_avfoundation_video.dylib'), 'dylib');
   assert.equal(packagedRuntime({ fs, platform: 'darwin', execPath, resourceDir }), runtime);
-  const env = engineEnvironment({
-    fs,
-    platform: 'darwin',
-    pathSeparator: ':',
-    baseEnv: { PATH: '/usr/bin' },
-    resourceDir,
-    execPath,
-    runtimePath: runtime,
-  });
-  assert.equal(env.TYLOINFER_MLX_METALLIB, `${resourceDir}/mlx.metallib`);
-  assert.ok(
-    env.TYLOINFER_AVFOUNDATION_VIDEO_LIBRARY?.endsWith(
-      'Frameworks/libmfq_avfoundation_video.dylib',
-    ),
-  );
-  assert.equal(env.PATH, '/usr/bin');
-
-  const winEnv = engineEnvironment({
-    fs,
-    platform: 'win32',
-    pathSeparator: ';',
-    baseEnv: { Path: 'C:\\Windows' },
-    resourceDir,
-    execPath: 'C:\\apps\\TyloInfer.exe',
-    runtimePath: 'C:\\resources\\tyloi-host.exe',
-  });
-  assert.equal(winEnv.Path, 'C:\\resources;C:\\Windows');
   fs.rmSync(directory, { recursive: true, force: true });
 });
 

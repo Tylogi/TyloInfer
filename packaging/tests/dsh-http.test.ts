@@ -3,7 +3,6 @@ import test, { type TestContext } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { InferenceService } from '#plugin-inference/service';
 import type { LoadPlan, ModelPlanInput } from '#plugin-contracts/api/native';
 import { HttpListener } from '#plugin-server/listener';
@@ -43,7 +42,6 @@ async function fixture(t: TestContext) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   const runtime = await InferenceService.open({
     directory,
-    executable: process.execPath,
     rpc: {
       inspectModel: () =>
         Promise.resolve({
@@ -54,9 +52,6 @@ async function fixture(t: TestContext) {
       decodeTokens: () => Promise.reject(new Error('Unexpected fixture token decoding')),
       planModel: fixturePlan,
     },
-    runtimeArguments: [
-      fileURLToPath(new URL('../../app/server/tests/fixtures/engine.mjs', import.meta.url)),
-    ],
     hardware: () =>
       Promise.resolve({
         backend: 'cuda',
