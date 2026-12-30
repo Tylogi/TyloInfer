@@ -1,5 +1,5 @@
 # vcpkg resolves the manifest when project() loads the toolchain.
-get_filename_component(VCPKG_MANIFEST_DIR "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+get_filename_component(VCPKG_MANIFEST_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 if(NOT CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMAKE_TOOLCHAIN_FILE})
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
     if(NOT EXISTS "${CMAKE_TOOLCHAIN_FILE}")
