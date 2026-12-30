@@ -91,18 +91,7 @@ add_library(mfq-engine STATIC
     models/qwen35/predictor.cpp
     models/qwen4_exp/config.cpp
     models/qwen4/config.cpp
-    requests/dsml.cpp
-    requests/text/constraint.cpp
-    requests/emitter.cpp
-    requests/output.cpp
-    requests/policy.cpp
-    requests/processor.cpp
     models/source/tokenizer.cpp
-    requests/text/chat_runtime.cpp
-    requests/text/deepseek.cpp
-    requests/text/minicpm.cpp
-    requests/progress.cpp
-    requests/media.cpp
     scheduler/scheduler.cpp
     scheduler/request.cpp
     state/session/paged.cpp
@@ -150,10 +139,11 @@ target_link_libraries(mfq-engine PUBLIC
     mfq-prefix-blocks
     mfq-qsa-kv-store
     mfq-cpu-ops
+    mfq-requests
 )
 set_target_properties(mfq-engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-target_link_libraries(mfq-engine PRIVATE mfq-tokenizer)
+target_link_libraries(mfq-engine PRIVATE mfq-requests-text mfq-tokenizer mfq-io)
 
 if(NOT TYLOINFER_BUILD_CUDA_ENGINE AND NOT TYLOINFER_BUILD_METAL_RUNTIME)
     target_sources(mfq-engine PRIVATE backends/cpu/executor/executor.cpp)

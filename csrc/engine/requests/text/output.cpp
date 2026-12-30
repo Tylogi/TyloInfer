@@ -1,8 +1,8 @@
-#include "output.h"
+#include "../output.h"
 
-#include "emitter.h"
-#include "tokenizer.h"
-#include "text/chat_runtime.h"
+#include "../emitter.h"
+#include "../tokenizer.h"
+#include "chat_runtime.h"
 
 #include <algorithm>
 #include <memory>
@@ -10,27 +10,6 @@
 #include <utility>
 
 namespace tyloi::engine {
-
-void InferenceMetrics::mark_prefill(const MfqPrefillTiming& timing) {
-    prefill_end = Clock::now();
-    prefill_tokens = timing.prompt_tokens;
-    prefill_ms = timing.llm_ms;
-    multimodal_ms = timing.multimodal_ms;
-    model_prefill_ms = timing.model_ms;
-    saw_prefill = timing.llm_ms > 0.0 || timing.model_ms > 0.0;
-}
-
-void InferenceMetrics::mark_token(std::size_t tokens) {
-    if (!tokens)
-        return;
-    const auto now = Clock::now();
-    if (!saw_token) {
-        first_token = now;
-        first_step_tokens = tokens;
-        saw_token = true;
-    }
-    last_token = now;
-}
 
 struct InferenceOutput::ParserState {
     ParserState(const InferenceRequest& request, const MfqTokenizer& tokenizer, std::string request_id)

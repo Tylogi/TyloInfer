@@ -5,7 +5,7 @@
 #include "engine/backends/metal/native/encoded.h"
 #include "engine/backends/metal/native/tensor/tensor.h"
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
-#include "engine/state/session/prefix_blocks.h"
+#include "engine/io/sha256.h"
 #endif
 #include "engine/backends/metal/native/kernel.h"
 #include "mlx_tensor.h"
@@ -523,7 +523,7 @@ struct Loader {
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
         std::ifstream config(directory / "config.json", std::ios::binary);
         const std::string bytes{std::istreambuf_iterator<char>{config}, std::istreambuf_iterator<char>{}};
-        fingerprint = tyloi::cache::block_hash_hex(tyloi::cache::sha256(bytes));
+        fingerprint = tyloi::sha256_hex(tyloi::sha256(bytes));
 #endif
     }
     array dense(const std::string& name, const Shape& shape, bool retain = true) {
@@ -536,7 +536,7 @@ struct Loader {
         store.read(record.location.shard, record.location.offset,
                    reinterpret_cast<std::byte*>(value.data<std::uint8_t>()), std::size_t(metadata.nbytes));
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
-        fingerprint += tyloi::cache::block_hash_hex(tyloi::cache::sha256(value.data<std::uint8_t>(), metadata.nbytes));
+        fingerprint += tyloi::sha256_hex(tyloi::sha256(value.data<std::uint8_t>(), metadata.nbytes));
 #endif
         if (retain) {
             bytes += value.nbytes();
@@ -662,7 +662,7 @@ struct MlxDFlash2::Impl {
         bytes = loader.bytes;
         allocations = std::move(loader.allocations);
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
-        prefix_key = "dflash2-ring:" + tyloi::cache::block_hash_hex(tyloi::cache::sha256(loader.fingerprint));
+        prefix_key = "dflash2-ring:" + tyloi::sha256_hex(tyloi::sha256(loader.fingerprint));
 #endif
     }
     void validate_context(const MlxDFlash2Context& context) const {

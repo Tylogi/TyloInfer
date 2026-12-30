@@ -9,7 +9,7 @@
 #include "engine/requests/media/prepare.h"
 #include "engine/requests/request.h"
 #include "engine/requests/result.h"
-#include "engine/state/session/prefix_blocks.h"
+#include "engine/io/sha256.h"
 
 #include <algorithm>
 #include <atomic>
@@ -648,7 +648,7 @@ grpc::Status MediaService::PrepareMedia(grpc::ServerContext* context, grpc::Serv
     if (data.empty())
         return status(grpc::StatusCode::INVALID_ARGUMENT, "empty media payload");
 
-    const auto handle = cache::block_hash_hex(cache::sha256(data.data(), data.size()));
+    const auto handle = tyloi::sha256_hex(tyloi::sha256(data.data(), data.size()));
     if (!runtime->store_media({handle, std::move(mime_type), std::move(data)}))
         return status(grpc::StatusCode::ALREADY_EXISTS, "media handle collides with a different payload");
     response->set_media_handle(handle);

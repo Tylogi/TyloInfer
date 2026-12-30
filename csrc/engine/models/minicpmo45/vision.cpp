@@ -4,7 +4,7 @@
 #include "engine/models/minicpmo45/audio.h"
 #include "engine/models/common/vision/prepare.h"
 #include "engine/requests/media.h"
-#include "engine/state/session/prefix_blocks.h"
+#include "engine/io/sha256.h"
 
 namespace tyloi::cuda::minicpmo45::text {
 namespace vision = tyloi::models::vision;
@@ -12,7 +12,7 @@ namespace {
 
 std::string media_cache_key(const MfqMultimodalInput& media) {
     const auto hash = [](const auto& values) {
-        return cache::block_hash_hex(cache::sha256(values.data(), values.size() * sizeof(values[0])));
+        return tyloi::sha256_hex(tyloi::sha256(values.data(), values.size() * sizeof(values[0])));
     };
     return "minicpmo45|" + hash(media.pixel_values) + hash(media.pixel_shape) + hash(media.patch_mask) +
            hash(media.patch_mask_shape) + hash(media.target_sizes) + hash(media.target_sizes_shape);

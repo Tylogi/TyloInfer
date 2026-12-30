@@ -224,9 +224,8 @@ target_link_libraries(tyloinfer-moe-host-memory-test PRIVATE mfq-host-parallel m
 tyloinfer_test(cpu tyloinfer-moe-host-memory-test)
 
 if(TARGET mfq-tokenizer)
-add_executable(tyloinfer-inference-test inference_test.cpp
-    ${PROJECT_SOURCE_DIR}/engine/requests/text/tests/parser.cpp)
-target_link_libraries(tyloinfer-inference-test PRIVATE mfq-engine mfq-tokenizer mfq::json)
+add_executable(tyloinfer-inference-test inference_test.cpp)
+target_link_libraries(tyloinfer-inference-test PRIVATE mfq-engine mfq-text-test-parser mfq::json)
 tyloinfer_test(cpu tyloinfer-inference-test)
 
 add_executable(tyloinfer-request-executor-test request_executor_test.cpp)

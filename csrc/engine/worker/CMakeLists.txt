@@ -13,16 +13,14 @@ else()
     add_executable(tyloi-engine)
     set(worker tyloi-engine)
 endif()
-target_sources(${worker} PRIVATE main.cpp control.cpp runtime.cpp inference.cpp media.cpp inputs.cpp
-    ../requests/media/prepare.cpp ../requests/media/grid.cpp ../requests/media/images.cpp
-    ../requests/media/minicpm.cpp ../requests/media/mel.cpp)
+target_sources(${worker} PRIVATE main.cpp control.cpp runtime.cpp inference.cpp media.cpp inputs.cpp)
 target_compile_features(${worker} PRIVATE cxx_std_20)
 target_compile_definitions(${worker} PRIVATE NOMINMAX TYLOINFER_HOST_VERSION="${host_version}"
     TYLOINFER_WORKER_CUDA=$<BOOL:${TYLOINFER_BUILD_CUDA_ENGINE}>
     TYLOINFER_WORKER_METAL=$<BOOL:${TYLOINFER_BUILD_METAL_RUNTIME}>)
 target_include_directories(${worker} PRIVATE "${generated}" "${PROJECT_SOURCE_DIR}")
 target_link_libraries(${worker} PRIVATE mfq-transport-rpc gRPC::grpc++ protobuf::libprotobuf absl::base
-    mfq-engine mfq::json)
+    mfq-engine mfq-media mfq-io mfq::json)
 if(MSVC)
     target_compile_options(${worker} PRIVATE /utf-8 /EHsc /bigobj)
 endif()

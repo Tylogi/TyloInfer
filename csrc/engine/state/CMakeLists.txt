@@ -35,9 +35,6 @@ target_include_directories(mfq-prefix-blocks PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/session
 )
 target_link_libraries(mfq-prefix-blocks PRIVATE Threads::Threads mfq-io mfq-disk-budget)
-if(WIN32)
-    target_link_libraries(mfq-prefix-blocks PRIVATE bcrypt)
-endif()
 target_compile_features(mfq-prefix-blocks PUBLIC cxx_std_17)
 set_target_properties(mfq-prefix-blocks PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

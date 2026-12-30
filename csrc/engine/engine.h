@@ -5,7 +5,6 @@ class Residency;
 
 #include "models/metadata.h"
 #include "requests/capabilities.h"
-#include "requests/dsml.h"
 #include "scheduler/admission.h"
 #include "requests/request.h"
 #include "requests/result.h"

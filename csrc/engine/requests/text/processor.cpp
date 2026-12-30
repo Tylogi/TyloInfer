@@ -1,18 +1,14 @@
-#include "processor.h"
+#include "../processor.h"
 
-#include "policy.h"
-#include "tokenizer.h"
-#include "text/chat_runtime.h"
-#include "text/media.h"
+#include "../policy.h"
+#include "../tokenizer.h"
+#include "chat_runtime.h"
+#include "media.h"
 
 #include <algorithm>
 #include <utility>
 
 namespace tyloi::engine {
-
-InferenceInputError::InferenceInputError(InferenceInputErrorCode input_code, std::string message,
-                                         std::string input_field)
-    : std::runtime_error(std::move(message)), code(input_code), field(std::move(input_field)) {}
 
 struct TextProcessor::Impl {
     Impl(std::unique_ptr<MfqTokenizer> input_tokenizer, std::int32_t expected_vocabulary, std::string input_model_type)

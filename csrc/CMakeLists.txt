@@ -175,10 +175,9 @@ add_subdirectory(engine/backends/cpu)
 add_subdirectory(engine/state)
 add_subdirectory(engine/io)
 add_subdirectory(engine/weights/source)
-# Engine request/text headers include the tokenizer chat API even for
-# communication-free CUDA/CPU consumers. Keep that real dependency available
-# independently of the transport modules.
-add_subdirectory(engine/requests/text)
+# Engine request contracts, tokenizer/text runtime, and media preprocessing
+# are pure CPU L0 libraries independent of transport and GPU backends.
+add_subdirectory(engine/requests)
 
 add_subdirectory(engine)
 add_subdirectory(engine/models)

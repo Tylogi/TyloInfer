@@ -12,6 +12,8 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/engram_normalization.inc"
 add_library(mfq-tokenizer STATIC
     "${CMAKE_CURRENT_BINARY_DIR}/engram_normalization.inc"
     engram.cpp
+    hf_tokenizer.cpp
+    tokenizer.cpp
     include/mfq_text.h
     src/mfq_text.cpp
     src/mfq_vocab.cpp
@@ -48,9 +50,8 @@ add_library(mfq::tokenizer ALIAS mfq-tokenizer)
 # Keep the established target name while downstream build files migrate.
 add_library(mfq-text-runtime ALIAS mfq-tokenizer)
 target_include_directories(mfq-tokenizer
-    PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${PROJECT_SOURCE_DIR}
         ${CMAKE_CURRENT_BINARY_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/chat
@@ -59,7 +60,7 @@ target_include_directories(mfq-tokenizer
 # GGML logging macros share a header with unused static tensor helpers.
 target_include_directories(mfq-tokenizer SYSTEM PRIVATE
     ${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src)
-target_compile_features(mfq-tokenizer PUBLIC cxx_std_17)
+target_compile_features(mfq-tokenizer PUBLIC cxx_std_17 PRIVATE cxx_std_20)
 target_link_libraries(mfq-tokenizer
     PUBLIC mfq-ggml Threads::Threads
     PRIVATE mfq::json
@@ -79,11 +80,43 @@ else()
     set_source_files_properties(src/unicode-data.cpp PROPERTIES COMPILE_OPTIONS -w)
 endif()
 
+add_library(mfq-requests-text STATIC
+    chat_runtime.cpp
+    constraint.cpp
+    deepseek.cpp
+    minicpm.cpp
+    output.cpp
+    processor.cpp
+)
+add_library(mfq::requests-text ALIAS mfq-requests-text)
+target_include_directories(mfq-requests-text PRIVATE
+    ${PROJECT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/chat
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_features(mfq-requests-text PUBLIC cxx_std_20)
+target_link_libraries(mfq-requests-text PUBLIC mfq-requests PRIVATE mfq-tokenizer mfq::json)
+set_target_properties(mfq-requests-text PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(mfq-requests-text PRIVATE /utf-8 /EHsc)
+endif()
+
 if(BUILD_TESTING)
+    add_library(mfq-text-test-parser STATIC tests/parser.cpp)
+    target_include_directories(mfq-text-test-parser PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/chat
+        ${PROJECT_SOURCE_DIR}
+    )
+    target_compile_features(mfq-text-test-parser PRIVATE cxx_std_20)
+    target_link_libraries(mfq-text-test-parser PRIVATE mfq-requests-text mfq-tokenizer mfq::json)
+
     add_executable(mfq-tokenizer-test
         tests/mfq_text_runtime_test.cpp
     )
-    target_include_directories(mfq-tokenizer-test PRIVATE src ${PROJECT_SOURCE_DIR})
+    target_include_directories(mfq-tokenizer-test PRIVATE include src ${PROJECT_SOURCE_DIR})
     target_link_libraries(mfq-tokenizer-test PRIVATE mfq-tokenizer mfq::json)
     target_compile_features(mfq-tokenizer-test PRIVATE cxx_std_17)
     tyloinfer_test(cpu mfq-tokenizer-test)

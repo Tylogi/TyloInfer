@@ -1,7 +1,7 @@
 #include "grid_vision.h"
 #include "engine/models/source/model_graph.h"
 #include "engine/requests/media.h"
-#include "engine/state/session/prefix_blocks.h"
+#include "engine/io/sha256.h"
 
 #include <algorithm>
 #include <cmath>
@@ -72,7 +72,7 @@ std::string GridMedia::hash(std::size_t index) const {
     if (!references.at(index).empty())
         return std::string(references[index]);
     const auto data = pixels[index];
-    return cache::block_hash_hex(cache::sha256(data.data(), data.size_bytes()));
+    return sha256_hex(sha256(data.data(), data.size_bytes()));
 }
 
 GridMropePositions GridMedia::positions(const std::vector<std::int64_t>& tokens, std::int64_t image_token,

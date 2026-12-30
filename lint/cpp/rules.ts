@@ -95,7 +95,7 @@ export const budgets = [
 export const firstPartyPattern =
   /^(?:engine|apps|host|transport|plugins|optimizations|tools|tests)\//;
 const publicRequests =
-  /^engine\/requests\/(?:chat|capabilities|sampling|media|decision|constraint|request|result|progress)\.h$/;
+  /^engine\/requests\/(?:chat|capabilities|sampling|media|metrics|decision|constraint|request|result|progress)\.h$/;
 const text = /^engine\/requests\/text\/|(?:^|\/)(?:jinja\/|(?:chat-)?peg-parser\.h$|common_chat_)/;
 const backend = /^(?:engine\/)?backends\/[^/]+\//;
 const kernels = /^engine\/backends\/[^/]+\/kernels\//;
@@ -153,7 +153,10 @@ const directions: Direction[] = [
     allow: /^engine\/tensor\/(?:types\.h$|tensor\.h$|encoding\/)/,
   },
   { from: /^engine\/requests\//, deny: /^engine\/(?:models|weights|backends)\// },
-  { from: /^engine\/requests\/media\/.*\.(?:cpp|mm)$/, allow: /^engine\/requests\/media\// },
+  {
+    from: /^engine\/requests\/media\/.*\.(?:cpp|mm)$/,
+    allow: /^engine\/(?:requests\/media\/|io\/sha256\.h$)/,
+  },
   {
     from: /^engine\/requests\/media\/.*\.(?:h|hpp|cuh)$/,
     allow: /^engine\/(?:requests\/media\.h|tensor\/types\.h)$/,
@@ -189,11 +192,7 @@ function forbiddenLocal(file: string, target: string): boolean {
     target !== 'engine/tensor/encoding/encoded.h'
   )
     return file.split('/')[3] !== target.split('/')[3];
-  if (publicRequests.test(file))
-    return (
-      !publicRequests.test(target) &&
-      !/^engine\/(?:metrics|generation\/mtp\/metrics|error)\.h$/.test(target)
-    );
+  if (publicRequests.test(file)) return !publicRequests.test(target) && target !== 'engine/error.h';
 
   return (
     file.startsWith('engine/requests/') &&

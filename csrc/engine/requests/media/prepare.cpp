@@ -1,4 +1,5 @@
 #include "prepare.h"
+#include "engine/io/sha256.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -110,6 +111,13 @@ std::vector<float> Input::audio() const {
     for (float x : samples)
         require(std::isfinite(x), "Non-finite audio");
     return samples;
+}
+
+void Output::record_video(const Input& input, std::span<const float> pixels) {
+    if (video_references)
+        video_hashes.push_back(input.cached_hash
+                                   ? *input.cached_hash
+                                   : tyloi::sha256_hex(tyloi::sha256(pixels.data(), pixels.size_bytes())));
 }
 
 void Output::write(const std::string& name, std::vector<int64_t> shape, const char* dtype, const void* data,

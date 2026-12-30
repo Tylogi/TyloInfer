@@ -1,6 +1,6 @@
 #include "vision.h"
 #include "model.h"
-#include "engine/state/session/prefix_blocks.h"
+#include "engine/io/sha256.h"
 #include "engine/models/common/vision/prepare.h"
 
 namespace tyloi::cuda::nemotron_h {
@@ -85,8 +85,7 @@ std::vector<std::int64_t> Vision::placeholder_indices(const std::vector<std::int
 
 static std::string media_cache_key(const MfqMultimodalInput& media, const std::vector<RadioImageGrid>& grids) {
     std::string key = media.processor_name + '|';
-    key += tyloi::cache::block_hash_hex(
-        tyloi::cache::sha256(media.pixel_values.data(), media.pixel_values.size() * sizeof(float)));
+    key += tyloi::sha256_hex(tyloi::sha256(media.pixel_values.data(), media.pixel_values.size() * sizeof(float)));
     for (const auto& grid : grids) {
         key.push_back('|');
         key += std::to_string(grid.rows);

@@ -1,7 +1,7 @@
 #include "vision.h"
 #include "engine/models/common/vision/prepare.h"
 #include "engine/ops/ops.h"
-#include "engine/state/session/prefix_blocks.h"
+#include "engine/io/sha256.h"
 
 #include <algorithm>
 #include <atomic>
@@ -113,7 +113,7 @@ tyloi::StepSequence<tyloi::models::Prepared> Vision::prepare(const deepseek_v41:
         const auto patch_width = media.pixel_shape[2];
         const auto* first = media.pixel_values.data() + int64_t(i) * media.pixel_shape[1] * patch_width;
         const std::span<const float> pixels(first, span.height * span.width * patch_width);
-        auto key = cache::block_hash_hex(cache::sha256(pixels.data(), pixels.size_bytes()));
+        auto key = tyloi::sha256_hex(tyloi::sha256(pixels.data(), pixels.size_bytes()));
         key += "|" + std::to_string(span.height) + "|" + std::to_string(span.width);
         Tensor visual;
         auto encoding = vision::encode_cached(encode(pixels, int(span.height), int(span.width), device), images, key,
