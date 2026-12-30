@@ -3,7 +3,6 @@
 #include "engine/models/session/snapshot.h"
 #include "engine/state/kv/view.h"
 #include "engine/models/state.h"
-#include "engine/state/media.h"
 
 #include <vector>
 
@@ -38,7 +37,6 @@ class State : public tyloi::models::State {
 
     std::vector<tyloi::state::KvView> layers;
     ::tyloi::Tensor attention_mask;
-    tyloi::cache::Media images;
     int64_t cache_pos = 0, decode_position_delta = 0, batch = 0;
 
   private:

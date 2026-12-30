@@ -386,7 +386,6 @@ const fixtureCompleted = (finishReason: string, tools = false): GenerateEvent =>
         mtpAcceptedTokens: 0,
         mtpProposedTokens: 0,
       },
-      gridPixelHashes: [],
     },
   },
 });
@@ -536,11 +535,9 @@ HostRpcClient.prototype.prepareMedia = async (
   if (!input) throw new Error('Fixture media request is missing its description');
   return {
     mediaHandle: 'fixture-media',
-    sha256: createHash('sha256').update('fixture-media').digest('hex'),
     separator: '\n',
     indices: input.times.map((_time, index) => index),
     placeholders: input.items.map((_item, index) => `<fixture-media-${index}>`),
-    videoHashes: [],
   };
 };
 

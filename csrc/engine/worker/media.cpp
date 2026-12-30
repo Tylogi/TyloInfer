@@ -9,7 +9,6 @@
 #include "engine/requests/media/prepare.h"
 #include "engine/requests/request.h"
 #include "engine/requests/result.h"
-#include "engine/io/sha256.h"
 
 #include <algorithm>
 #include <atomic>
@@ -37,6 +36,7 @@ constexpr std::size_t mel_bins = 80;
 constexpr std::int32_t mel_sample_rate = 16'000;
 
 std::atomic<std::uint64_t> request_sequence{0};
+std::atomic<std::uint64_t> media_sequence{0};
 
 grpc::Status status(grpc::StatusCode code, std::string message) { return {code, std::move(message)}; }
 
@@ -159,21 +159,6 @@ std::pair<std::vector<Value>, std::vector<std::int64_t>> decode_tensor(const Med
     return {std::move(values), shape};
 }
 
-std::vector<std::string> encoded_cached_hashes(const MediaPayload& root, std::size_t video_count) {
-    if (root.cached_video_hashes().empty())
-        return {};
-    if (root.cached_video_hashes_size() != static_cast<int>(video_count))
-        throw std::invalid_argument("media.cached_video_hashes must contain one hash per video");
-    std::vector<std::string> result;
-    result.reserve(video_count);
-    for (const auto& hash : root.cached_video_hashes()) {
-        if (!hash.empty() && (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos))
-            throw std::invalid_argument("media.cached_video_hashes entries must be lowercase SHA-256 hashes");
-        result.push_back(hash);
-    }
-    return result;
-}
-
 MfqMultimodalInput decode_media_payload(std::string_view encoded) {
     if (encoded.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         throw std::invalid_argument("media payload is too large");
@@ -183,8 +168,6 @@ MfqMultimodalInput decode_media_payload(std::string_view encoded) {
     if (value.processor().empty())
         throw std::invalid_argument("media payload requires a processor");
     const auto& processor = value.processor();
-    if (processor != "grid_vision" && processor != "radio_cpe" && value.cached_video_hashes_size() != 0)
-        throw std::invalid_argument("cached_video_hashes are only valid for grid-Vision media");
     if (processor == "deepseek_v4" || processor == "deepseek_v41") {
         MfqMultimodalInput result;
         result.processor =
@@ -225,7 +208,7 @@ MfqMultimodalInput decode_media_payload(std::string_view encoded) {
         MfqMultimodalInput result;
         result.processor = MfqMultimodalProcessor::grid_vision;
         result.processor_name = processor;
-        auto pixels = decode_tensor<float>(value, "pixel_values", "float32", true);
+        auto pixels = decode_tensor<float>(value, "pixel_values", "float32");
         auto grid = decode_tensor<std::int32_t>(value, "vision_grid_thw", "int32");
         auto types = decode_tensor<std::int32_t>(value, "vision_types", "int32");
         result.pixel_values = std::move(pixels.first);
@@ -233,13 +216,12 @@ MfqMultimodalInput decode_media_payload(std::string_view encoded) {
         result.vision_grid = std::move(grid.first);
         result.vision_grid_shape = std::move(grid.second);
         result.vision_types = std::move(types.first);
-        if (result.pixel_shape.size() != 2 || result.pixel_shape[0] < 0 || result.pixel_shape[1] <= 0 ||
+        if (result.pixel_shape.size() != 2 || result.pixel_shape[0] <= 0 || result.pixel_shape[1] <= 0 ||
             result.vision_grid_shape.size() != 2 || result.vision_grid_shape[0] <= 0 ||
             result.vision_grid_shape[1] != 3 || types.second != std::vector<std::int64_t>{result.vision_grid_shape[0]})
             throw std::invalid_argument("grid-Vision media tensor geometry is invalid");
         std::vector<std::int32_t> images, videos;
         std::uint64_t patches = 0;
-        std::uint64_t cached_patches = 0;
         for (std::int64_t item = 0; item < result.vision_grid_shape[0]; ++item) {
             const auto offset = static_cast<std::size_t>(3 * item);
             const auto temporal = result.vision_grid[offset];
@@ -263,17 +245,7 @@ MfqMultimodalInput decode_media_payload(std::string_view encoded) {
             if (type == 1 && temporal != 1)
                 throw std::invalid_argument("grid-Vision images must have temporal size one");
         }
-        result.cached_video_hashes = encoded_cached_hashes(value, videos.size() / 3);
-        for (std::size_t index = 0; index < result.cached_video_hashes.size(); ++index) {
-            if (result.cached_video_hashes[index].empty())
-                continue;
-            const auto offset = static_cast<std::size_t>(3 * index);
-            const auto temporal = static_cast<std::uint64_t>(videos[offset]);
-            const auto height = static_cast<std::uint64_t>(videos[offset + 1]);
-            const auto width = static_cast<std::uint64_t>(videos[offset + 2]);
-            cached_patches += temporal * height * width;
-        }
-        if (patches < cached_patches || patches - cached_patches != static_cast<std::uint64_t>(result.pixel_shape[0]))
+        if (patches != static_cast<std::uint64_t>(result.pixel_shape[0]))
             throw std::invalid_argument("grid-Vision pixel count disagrees with its grids");
         const auto optional_grid = [&](const char* name, const std::vector<std::int32_t>& expected) {
             const auto found = value.tensors().find(name);
@@ -472,18 +444,13 @@ void prepare_input(const MediaInput& input, std::string& data, PrepareMediaRespo
         value.duration = item.duration();
         value.indices.assign(item.indices().begin(), item.indices().end());
         value.timestamps.assign(item.timestamps().begin(), item.timestamps().end());
-        if (item.has_cached_hash())
-            value.cached_hash = item.cached_hash();
     }
     if (!bytes.empty())
         throw std::invalid_argument("unexpected media upload bytes");
     auto prepared = media::prepare(request);
     response.mutable_placeholders()->Assign(prepared.placeholders.begin(), prepared.placeholders.end());
-    response.mutable_video_hashes()->Assign(prepared.video_hashes.begin(), prepared.video_hashes.end());
     MediaPayload payload;
     payload.set_processor(prepared.processor);
-    payload.mutable_cached_video_hashes()->Assign(prepared.cached_video_hashes.begin(),
-                                                  prepared.cached_video_hashes.end());
     for (auto& [name, tensor] : prepared.tensors) {
         auto& field = (*payload.mutable_tensors())[name];
         field.set_dtype(tensor.dtype);
@@ -496,11 +463,8 @@ void prepare_input(const MediaInput& input, std::string& data, PrepareMediaRespo
 
 } // namespace
 
-bool Runtime::store_media(PreparedMedia media) {
+void Runtime::store_media(PreparedMedia media) {
     std::lock_guard lock(media_mutex_);
-    for (const auto& entry : media_)
-        if (entry->handle == media.handle)
-            return entry->mime_type == media.mime_type && entry->data == media.data;
     // Active requests retain their shared blobs across FIFO eviction.
     while (!media_.empty() && (media_.size() >= 256 || media_bytes_ > maximum_media_bytes - media.data.size())) {
         media_bytes_ -= media_.front()->data.size();
@@ -508,7 +472,6 @@ bool Runtime::store_media(PreparedMedia media) {
     }
     media_.push_back(std::make_shared<const PreparedMedia>(std::move(media)));
     media_bytes_ += media_.back()->data.size();
-    return true;
 }
 
 std::shared_ptr<const PreparedMedia> Runtime::find_media(std::string_view handle) const {
@@ -533,8 +496,6 @@ void MediaService::attach_media(const google::protobuf::RepeatedPtrField<MediaAt
 
     MfqMultimodalInput media;
     bool decoded = false;
-    std::vector<std::string> attachment_hashes;
-    attachment_hashes.reserve(attachments.size());
     for (const auto& attachment : attachments) {
         std::string_view payload;
         std::shared_ptr<const PreparedMedia> prepared;
@@ -553,12 +514,6 @@ void MediaService::attach_media(const google::protobuf::RepeatedPtrField<MediaAt
             payload = prepared->data;
             if (payload.empty())
                 throw std::invalid_argument("prepared media payload must be non-empty");
-        } else if (attachment.has_cached_video_hash()) {
-            const auto& hash = attachment.cached_video_hash();
-            if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos)
-                throw std::invalid_argument("cached_video_hash must be a lowercase SHA-256 hash");
-            attachment_hashes.push_back(hash);
-            continue;
         } else {
             throw std::invalid_argument("media attachment payload is required");
         }
@@ -572,17 +527,7 @@ void MediaService::attach_media(const google::protobuf::RepeatedPtrField<MediaAt
         }
     }
     if (!decoded)
-        throw std::invalid_argument("cached_video_hash requires an encoded grid-Vision payload");
-    if (!attachment_hashes.empty()) {
-        if (media.processor != MfqMultimodalProcessor::grid_vision)
-            throw std::invalid_argument("cached_video_hash is only valid for grid-Vision media");
-        const auto video_count = media.video_grid.size() / 3;
-        if (attachment_hashes.size() != video_count)
-            throw std::invalid_argument("cached_video_hash count does not match video grids");
-        if (!media.cached_video_hashes.empty() && media.cached_video_hashes != attachment_hashes)
-            throw std::invalid_argument("cached_video_hash disagrees with the encoded media payload");
-        media.cached_video_hashes = std::move(attachment_hashes);
-    }
+        throw std::invalid_argument("media attachment payload is required");
 
     const bool has_audio = !media.audio_features.empty();
     const bool has_video = media.processor == MfqMultimodalProcessor::grid_vision && !media.video_grid.empty();
@@ -648,11 +593,9 @@ grpc::Status MediaService::PrepareMedia(grpc::ServerContext* context, grpc::Serv
     if (data.empty())
         return status(grpc::StatusCode::INVALID_ARGUMENT, "empty media payload");
 
-    const auto handle = tyloi::sha256_hex(tyloi::sha256(data.data(), data.size()));
-    if (!runtime->store_media({handle, std::move(mime_type), std::move(data)}))
-        return status(grpc::StatusCode::ALREADY_EXISTS, "media handle collides with a different payload");
+    const auto handle = "media-" + std::to_string(media_sequence.fetch_add(1, std::memory_order_relaxed) + 1);
+    runtime->store_media({handle, std::move(mime_type), std::move(data)});
     response->set_media_handle(handle);
-    response->set_sha256(handle);
     return grpc::Status::OK;
 }
 

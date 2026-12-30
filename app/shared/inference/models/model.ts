@@ -25,7 +25,7 @@ import type { LoadProgress } from '../../contracts/format/load-progress.ts';
 import type { GenerationEvent, GenerationOptions, Message, MessagePart, Usage } from '../types.ts';
 import type { ModelRecord, Models, RemoteNode, RealtimeAdapter } from './models.ts';
 import { analyzeInspection } from './analysis.ts';
-import { type MediaCache, prepareMedia, type VideoCache } from '../media/prepare.ts';
+import { prepareMedia } from '../media/prepare.ts';
 import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
 import { validateLoadOptions, withoutManualKv } from '../../contracts/rules/load-context.ts';
@@ -58,8 +58,6 @@ type PreparedInput = {
   mediaHandle?: string;
   reasoningFormat?: string;
   transform?(event: GenerationEvent): Promise<GenerationEvent[]>;
-  usedReferences?: boolean;
-  rememberVideos?(): void;
 };
 
 export function mergeLoadSettings(saved: LoadOptions, options: LoadOptions): LoadOptions {
@@ -94,7 +92,6 @@ export class Model {
   private readonly progressListeners = new Set<(progress: LoadProgress) => void>();
   private inputs = visionInputs({});
   private decisionInputs = visionInputs({});
-  private readonly videoCache: VideoCache = new Map();
   private loading: Promise<void> | undefined;
   private loadController?: AbortController;
   private unloading: Promise<void> | undefined;
@@ -148,7 +145,6 @@ export class Model {
     if (!this.replacement) return;
     this.record = this.replacement;
     this.replacement = undefined;
-    this.videoCache.clear();
   }
 
   private get instanceId(): string | undefined {
@@ -444,7 +440,6 @@ export class Model {
       this.instance = ready;
       this.updateInputs(ready);
       await this.models.policy.applyWeightBudget(this.instanceId!, signal);
-      this.videoCache.clear();
       signal.throwIfAborted();
       this.assertCurrentCheckpoint(record);
       // A failed settings write must not prevent reloading the last committed configuration.
@@ -489,7 +484,6 @@ export class Model {
   }
 
   private async unloadEngine(): Promise<void> {
-    this.videoCache.clear();
     clearTimeout(this.idleTimer);
     const previous = this.state;
     this.state = 'unloading';
@@ -593,7 +587,6 @@ export class Model {
         this.beginWorker();
         this.instance = await this.consumeLoad(this.models.rpc.loadInstance(spec, signal), signal);
       }
-      this.videoCache.clear();
       this.updateInputs(this.instance);
       await this.models.policy.applyWeightBudget(this.instanceId!, signal);
       if (requested !== previous) this.models.saveSettings(this.id, requested);
@@ -806,76 +799,41 @@ export class Model {
       signal.throwIfAborted();
       validateMediaCapabilities(media, this.inputs);
       const dialect = outputDialect(this.record.architecture);
-      const cache =
-        media.videos &&
-        options.sessionId &&
-        settings.prefixCache !== false &&
-        options.prefixCache !== false
-          ? { sessionId: options.sessionId, videos: this.videoCache }
-          : undefined;
-      let retried = false;
-      while (true) {
-        const output = dialect ? modelOutput(dialect, { ...options, signal }) : {};
-        if (candidates.length || retried) await preparation.enter();
-        prepared = {
-          ...(await this.prepareInput(snapshot, this.inputs, signal, cache)),
-          ...output,
-        };
-        const input = prepared.messages;
-        const requestId = randomUUID();
-        const rpcRequest = generateRequest(
-          this.instanceId!,
-          requestId,
-          input,
-          {
-            ...options,
-            reasoningFormat: prepared.reasoningFormat ?? options.reasoningFormat,
-          },
-          mediaAttachments(prepared.mediaHandle),
-        );
-        // A cached video may still need decoding if its native prefix was evicted.
-        if (acceptInput && !prepared.usedReferences) {
-          signal.throwIfAborted();
-          await waitWithSignal(acceptInput(), signal);
-          acceptInput = undefined;
-        }
+      const output = dialect ? modelOutput(dialect, { ...options, signal }) : {};
+      if (candidates.length) await preparation.enter();
+      prepared = {
+        ...(await this.prepareInput(snapshot, this.inputs, signal)),
+        ...output,
+      };
+      const input = prepared.messages;
+      const requestId = randomUUID();
+      const rpcRequest = generateRequest(
+        this.instanceId!,
+        requestId,
+        input,
+        {
+          ...options,
+          reasoningFormat: prepared.reasoningFormat ?? options.reasoningFormat,
+        },
+        mediaAttachments(prepared.mediaHandle),
+      );
+      if (acceptInput) {
         signal.throwIfAborted();
-        let emitted = false;
-        try {
-          preparation.ready();
-          for await (const raw of this.models.rpc.generate(rpcRequest, signal)) {
-            emitted = true;
-            const frame = rpcGenerationEvent(raw);
-            if (!frame) continue;
-            // A streaming parser can buffer a whole delta without emitting an event.
-            checkOrder(frame, 'runtime_protocol');
-            if (acceptInput) {
-              signal.throwIfAborted();
-              await waitWithSignal(acceptInput(), signal);
-              acceptInput = undefined;
-            }
-            const events = prepared.transform ? await prepared.transform(frame) : [frame];
-            for (const event of events) {
-              signal.throwIfAborted();
-              record(event);
-              if (event.event === 'complete') prepared.rememberVideos?.();
-              yield event;
-            }
-          }
-          break;
-        } catch (error) {
-          if (
-            emitted ||
-            retried ||
-            !cache ||
-            !prepared.usedReferences ||
-            !(error instanceof ServerError) ||
-            error.code !== 'prefix_cache_miss'
-          )
-            throw error;
-          this.forgetVideos(cache.sessionId);
-          retried = true;
-          prepared = undefined;
+        await waitWithSignal(acceptInput(), signal);
+        acceptInput = undefined;
+      }
+      signal.throwIfAborted();
+      preparation.ready();
+      for await (const raw of this.models.rpc.generate(rpcRequest, signal)) {
+        const frame = rpcGenerationEvent(raw);
+        if (!frame) continue;
+        // A streaming parser can buffer a whole delta without emitting an event.
+        checkOrder(frame, 'runtime_protocol');
+        const events = prepared.transform ? await prepared.transform(frame) : [frame];
+        for (const event of events) {
+          signal.throwIfAborted();
+          record(event);
+          yield event;
         }
       }
       if (!complete)
@@ -895,7 +853,6 @@ export class Model {
     messages: Message[],
     inputs: ReturnType<typeof visionInputs>,
     signal: AbortSignal,
-    cache?: MediaCache,
   ): Promise<PreparedInput> {
     signal.throwIfAborted();
     if (
@@ -915,7 +872,6 @@ export class Model {
       messages,
       signal,
       media,
-      cache,
       this.instanceId,
     );
   }
@@ -1442,7 +1398,6 @@ export class Model {
     const run = () => this.models.rpc.manageCache(request);
     const result =
       action === 'budget' ? await this.models.policy.writeBudget(this, run, owner) : await run();
-    if (action === 'clear') this.videoCache.clear();
     return {
       affected_bytes: Number(result.affectedBytes),
       remaining_bytes: Number(result.remainingBytes),
@@ -1488,11 +1443,6 @@ export class Model {
       });
   }
 
-  private forgetVideos(id: string) {
-    for (const key of this.videoCache.keys())
-      if (key.slice(0, key.lastIndexOf(':')) === id) this.videoCache.delete(key);
-  }
-
   async closeContext(id: string): Promise<void> {
     if (this.instanceId)
       await this.models.rpc.manageSession({
@@ -1500,7 +1450,6 @@ export class Model {
         sessionId: id,
         operation: SessionOperation.SESSION_OPERATION_CLOSE,
       });
-    this.forgetVideos(id);
   }
 
   logs(): Array<{ time: string; message: string }> {

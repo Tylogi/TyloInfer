@@ -308,36 +308,26 @@ StepSequence<Prepared> Vision::prepare(const CausalModel& language, cache::Media
     std::vector<std::vector<int64_t>> indices(count);
     for (std::size_t i = 0; i < count; ++i) {
         const auto& grid = items.grids[i];
-        const auto hash = media.grid_pixel_hashes.empty() ? items.hash(i) : media.grid_pixel_hashes.at(i);
+        const auto hash = items.hash(i);
         keys.push_back(media.processor_name + (items.types[i] == 1 ? "|image|" : "|video|") +
                        std::to_string(grid.temporal) + '|' + std::to_string(grid.height) + '|' +
                        std::to_string(grid.width) + '|' + std::to_string(width) + '|' + hash);
     }
     const auto semantic = items.positions(token_ids, image_token_id_, video_token_id_, merge);
     std::vector<MediaSpan> spans;
-    std::size_t required_prefix = 0;
     for (std::size_t i = 0; i < count; ++i) {
         for (int frame = 0; frame < items.grids[i].temporal; ++frame) {
             const auto [begin, end] = semantic.frames.at(spans.size());
             spans.push_back({begin, end, keys[i], std::size_t(items.grids[i].width / merge)});
-            if (items.pixels[i].empty()) {
-                required_prefix = end;
-                continue;
-            }
             for (auto index = begin; index < end; ++index)
                 indices[i].push_back(index);
         }
     }
 
     images.retain(keys);
-    auto prompt = vision::embed(language, token_ids, target, required_prefix);
+    auto prompt = vision::embed(language, token_ids, target);
     prompt.media_spans = std::move(spans);
     for (std::size_t i = 0; i < count; ++i) {
-        if (indices[i].empty() || indices[i].back() < std::int64_t(required_prefix))
-            continue;
-        if (required_prefix)
-            for (auto& index : indices[i])
-                index -= std::int64_t(required_prefix);
         Tensor features;
         auto encoding =
             vision::encode_cached(encode(items.pixels[i], items.grids[i], target), images, keys[i], indices[i].size(),

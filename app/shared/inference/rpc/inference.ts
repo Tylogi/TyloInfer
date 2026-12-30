@@ -192,7 +192,6 @@ function completed(value: GenerateCompleted): GenerationEvent {
       tokens_per_second: Number.isFinite(metrics.tokensPerSecond) ? metrics.tokensPerSecond : 0,
       mtp_accepted_tokens: nonNegativeInteger(metrics.mtpAcceptedTokens, 'mtp_accepted_tokens'),
       mtp_drafted_tokens: nonNegativeInteger(metrics.mtpProposedTokens, 'mtp_proposed_tokens'),
-      ...(value.gridPixelHashes.length ? { grid_pixel_hashes: value.gridPixelHashes } : {}),
     },
   };
 }

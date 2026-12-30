@@ -101,16 +101,6 @@ void merge_media(MfqMultimodalInput& destination, MfqMultimodalInput source) {
     }
     append_tensor(destination.image_grid, destination.image_grid_shape, source.image_grid, source.image_grid_shape,
                   "image_grid");
-    const auto destination_video_count = destination.video_grid.size() / 3;
-    const auto source_video_count = source.video_grid.size() / 3;
-    if (destination.cached_video_hashes.empty())
-        destination.cached_video_hashes.resize(destination_video_count);
-    else if (destination.cached_video_hashes.size() != destination_video_count)
-        invalid("media cached video hashes do not match video grids");
-    if (source.cached_video_hashes.empty())
-        source.cached_video_hashes.resize(source_video_count);
-    else if (source.cached_video_hashes.size() != source_video_count)
-        invalid("media cached video hashes do not match video grids");
     append_tensor(destination.video_grid, destination.video_grid_shape, source.video_grid, source.video_grid_shape,
                   "video_grid");
     append_tensor(destination.audio_features, destination.audio_features_shape, source.audio_features,
@@ -126,8 +116,6 @@ void merge_media(MfqMultimodalInput& destination, MfqMultimodalInput source) {
         destination.audio_lengths.insert(destination.audio_lengths.end(), source.audio_lengths.begin(),
                                          source.audio_lengths.end());
     }
-    destination.cached_video_hashes.insert(destination.cached_video_hashes.end(), source.cached_video_hashes.begin(),
-                                           source.cached_video_hashes.end());
 }
 
 void apply_kv_input(const KvCacheSpec& spec, engine::KvLoadOptions& options) {

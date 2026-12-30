@@ -81,8 +81,6 @@ VisualInput Vision::prepare(const MfqMultimodalInput& input, std::span<const int
     const auto& v = config_.vision;
     const auto width = 3 * v.temporal_patch * v.patch * v.patch;
     const auto merge = v.merge;
-    if (!input.cached_video_hashes.empty())
-        throw std::invalid_argument("D1 requires complete image or video patches");
     const auto media = split_grid_media(input, merge, width);
     const auto& grids = media.grids;
     const auto rows = input.pixel_shape[0];

@@ -49,7 +49,6 @@ struct Input {
     double fps = 0, duration = 0;
     std::vector<int> indices;
     std::vector<double> timestamps;
-    std::optional<std::string> cached_hash;
     Image frame(std::size_t index = 0) const;
     std::vector<float> audio() const;
 };
@@ -64,13 +63,9 @@ Image resize(const Image& image, int width, int height, Resize mode = Resize::pi
 std::vector<float> mel(std::span<const float> samples, bool fixed_floor);
 
 struct Output {
-    std::vector<std::string> cached_video_hashes;
     std::map<std::string, Tensor> tensors;
     std::string processor;
     std::vector<std::string> placeholders; // one per Input, in order
-    bool video_references = false;
-    std::vector<std::string> video_hashes;
-    void record_video(const Input&, std::span<const float> pixels);
     void add(const std::string& name, std::vector<std::int64_t> shape, const std::vector<float>& values);
     void add(const std::string& name, std::vector<std::int64_t> shape, const std::vector<std::int32_t>& values);
     void add(const std::string& name, std::vector<std::int64_t> shape, const std::vector<std::int64_t>& values);
@@ -98,7 +93,6 @@ struct Processor {
     bool audio = false;
     bool system_image = true;
     bool interleaved_vision = false;
-    bool video_references = false;
 };
 std::vector<int> qwen_frames(std::span<const double> times, double fps);
 std::vector<int> d3_frames(std::span<const double> times, double fps);

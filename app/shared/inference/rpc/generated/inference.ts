@@ -66,7 +66,6 @@ export interface MediaTensor {
 export interface MediaPayload {
   processor: string;
   tensors: { [key: string]: MediaTensor };
-  cachedVideoHashes: string[];
 }
 
 export interface MediaPayload_TensorsEntry {
@@ -79,10 +78,6 @@ export interface MediaAttachment {
   payload?:
     | { $case: 'inlineBytes'; value: Uint8Array }
     | { $case: 'preparedMediaHandle'; value: string }
-    | {
-        $case: 'cachedVideoHash';
-        value: string;
-      }
     | undefined;
 }
 
@@ -146,7 +141,6 @@ export interface InferenceMetrics {
 export interface GenerateCompleted {
   finishReason: string;
   metrics?: InferenceMetrics | undefined;
-  gridPixelHashes: string[];
 }
 
 export interface GenerateEvent {
@@ -306,7 +300,7 @@ export interface ComputeMelResponse {
   bins: number;
 }
 
-/** RGB24 frames or 16 kHz mono f32le, in stream order. Cached videos send no bytes. */
+/** RGB24 frames or 16 kHz mono f32le, in stream order. */
 export interface MediaItem {
   type: string;
   role: string;
@@ -317,7 +311,6 @@ export interface MediaItem {
   duration: number;
   indices: number[];
   timestamps: number[];
-  cachedHash?: string | undefined;
 }
 
 export interface MediaInput {
@@ -340,11 +333,9 @@ export interface PrepareMediaChunk {
 
 export interface PrepareMediaResponse {
   mediaHandle: string;
-  sha256: string;
   separator: string;
   indices: number[];
   placeholders: string[];
-  videoHashes: string[];
 }
 
 function createBaseSamplingParams(): SamplingParams {
@@ -976,7 +967,7 @@ export const MediaTensor: MessageFns<MediaTensor> = {
 };
 
 function createBaseMediaPayload(): MediaPayload {
-  return { processor: '', tensors: {}, cachedVideoHashes: [] };
+  return { processor: '', tensors: {} };
 }
 
 export const MediaPayload: MessageFns<MediaPayload> = {
@@ -987,9 +978,6 @@ export const MediaPayload: MessageFns<MediaPayload> = {
     Object.entries(message.tensors).forEach(([key, value]) => {
       MediaPayload_TensorsEntry.encode({ key, value }, writer.uint32(18).fork()).join();
     });
-    for (const v of message.cachedVideoHashes) {
-      writer.uint32(26).string(v);
-    }
     return writer;
   },
 
@@ -1017,14 +1005,6 @@ export const MediaPayload: MessageFns<MediaPayload> = {
           if (entry2.value !== undefined) {
             message.tensors[entry2.key] = entry2.value;
           }
-          continue;
-        }
-        case 3: {
-          if (tag !== 26) {
-            break;
-          }
-
-          message.cachedVideoHashes.push(reader.string());
           continue;
         }
       }
@@ -1104,9 +1084,6 @@ export const MediaAttachment: MessageFns<MediaAttachment> = {
       case 'preparedMediaHandle':
         writer.uint32(26).string(message.payload.value);
         break;
-      case 'cachedVideoHash':
-        writer.uint32(34).string(message.payload.value);
-        break;
     }
     return writer;
   },
@@ -1140,14 +1117,6 @@ export const MediaAttachment: MessageFns<MediaAttachment> = {
           }
 
           message.payload = { $case: 'preparedMediaHandle', value: reader.string() };
-          continue;
-        }
-        case 4: {
-          if (tag !== 34) {
-            break;
-          }
-
-          message.payload = { $case: 'cachedVideoHash', value: reader.string() };
           continue;
         }
       }
@@ -1727,7 +1696,7 @@ export const InferenceMetrics: MessageFns<InferenceMetrics> = {
 };
 
 function createBaseGenerateCompleted(): GenerateCompleted {
-  return { finishReason: '', metrics: undefined, gridPixelHashes: [] };
+  return { finishReason: '', metrics: undefined };
 }
 
 export const GenerateCompleted: MessageFns<GenerateCompleted> = {
@@ -1737,9 +1706,6 @@ export const GenerateCompleted: MessageFns<GenerateCompleted> = {
     }
     if (message.metrics !== undefined) {
       InferenceMetrics.encode(message.metrics, writer.uint32(18).fork()).join();
-    }
-    for (const v of message.gridPixelHashes) {
-      writer.uint32(26).string(v);
     }
     return writer;
   },
@@ -1765,14 +1731,6 @@ export const GenerateCompleted: MessageFns<GenerateCompleted> = {
           }
 
           message.metrics = InferenceMetrics.decode(reader, reader.uint32());
-          continue;
-        }
-        case 3: {
-          if (tag !== 26) {
-            break;
-          }
-
-          message.gridPixelHashes.push(reader.string());
           continue;
         }
       }
@@ -3497,7 +3455,6 @@ function createBaseMediaItem(): MediaItem {
     duration: 0,
     indices: [],
     timestamps: [],
-    cachedHash: undefined,
   };
 }
 
@@ -3534,9 +3491,6 @@ export const MediaItem: MessageFns<MediaItem> = {
       writer.double(v);
     }
     writer.join();
-    if (message.cachedHash !== undefined) {
-      writer.uint32(82).string(message.cachedHash);
-    }
     return writer;
   },
 
@@ -3638,14 +3592,6 @@ export const MediaItem: MessageFns<MediaItem> = {
           }
 
           break;
-        }
-        case 10: {
-          if (tag !== 82) {
-            break;
-          }
-
-          message.cachedHash = reader.string();
-          continue;
         }
       }
       if ((tag & 7) === 4 || tag === 0) {
@@ -3851,23 +3797,13 @@ export const PrepareMediaChunk: MessageFns<PrepareMediaChunk> = {
 };
 
 function createBasePrepareMediaResponse(): PrepareMediaResponse {
-  return {
-    mediaHandle: '',
-    sha256: '',
-    separator: '',
-    indices: [],
-    placeholders: [],
-    videoHashes: [],
-  };
+  return { mediaHandle: '', separator: '', indices: [], placeholders: [] };
 }
 
 export const PrepareMediaResponse: MessageFns<PrepareMediaResponse> = {
   encode(message: PrepareMediaResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     if (message.mediaHandle !== '') {
       writer.uint32(10).string(message.mediaHandle);
-    }
-    if (message.sha256 !== '') {
-      writer.uint32(18).string(message.sha256);
     }
     if (message.separator !== '') {
       writer.uint32(26).string(message.separator);
@@ -3879,9 +3815,6 @@ export const PrepareMediaResponse: MessageFns<PrepareMediaResponse> = {
     writer.join();
     for (const v of message.placeholders) {
       writer.uint32(42).string(v);
-    }
-    for (const v of message.videoHashes) {
-      writer.uint32(50).string(v);
     }
     return writer;
   },
@@ -3899,14 +3832,6 @@ export const PrepareMediaResponse: MessageFns<PrepareMediaResponse> = {
           }
 
           message.mediaHandle = reader.string();
-          continue;
-        }
-        case 2: {
-          if (tag !== 18) {
-            break;
-          }
-
-          message.sha256 = reader.string();
           continue;
         }
         case 3: {
@@ -3941,14 +3866,6 @@ export const PrepareMediaResponse: MessageFns<PrepareMediaResponse> = {
           }
 
           message.placeholders.push(reader.string());
-          continue;
-        }
-        case 6: {
-          if (tag !== 50) {
-            break;
-          }
-
-          message.videoHashes.push(reader.string());
           continue;
         }
       }

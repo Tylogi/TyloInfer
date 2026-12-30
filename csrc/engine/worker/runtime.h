@@ -33,7 +33,7 @@ class Runtime {
     const engine::ScheduledEngine& decisions() const;
     const LoadSpec& spec() const;
     const InstanceSnapshot& ready() const;
-    bool store_media(PreparedMedia media);
+    void store_media(PreparedMedia media);
     std::shared_ptr<const PreparedMedia> find_media(std::string_view handle) const;
     void stop();
 

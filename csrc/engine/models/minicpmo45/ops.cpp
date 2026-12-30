@@ -286,9 +286,6 @@ void State::reset(int64_t next_batch) {
 }
 std::vector<::tyloi::Tensor> State::storage() const {
     std::vector<::tyloi::Tensor> result;
-    for (const auto& value : images.storage())
-        if (value.defined())
-            result.push_back(value);
     for (const auto& cache : layers) {
         if (cache.paged()) {
             if (cache.key_chunk_ptrs.defined())

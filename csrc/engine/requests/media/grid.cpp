@@ -315,7 +315,6 @@ void grid(const Family& family, const std::vector<Input>& inputs, Output& output
     size_t video_tokens = 0;
 
     for (const auto& input : inputs) {
-        const auto first_pixel = pixels.size();
         require(input.type == "image_url" || input.type == "video_url", "Grid inputs must be images or videos");
         const int h = input.height, w = input.width;
         require(h > 0 && w > 0, "Invalid frame dimensions");
@@ -337,25 +336,21 @@ void grid(const Family& family, const std::vector<Input>& inputs, Output& output
             video_tokens += rows / (kMerge * kMerge);
             require(video_tokens <= family.max_video_tokens, "Video exceeds the decision model token limit");
         }
-        if (!input.cached_hash) {
-            require(rows <= (kMaxFloats - pixels.size()) / columns, "Media tensors exceed 2 GiB");
-            pixels.reserve(pixels.size() + rows * columns);
-            const auto frame = [&](size_t i) {
-                auto values = normalize(resize(input.frame(i), cw, ch, mode), family, mode);
-                if (height != ch || width != cw)
-                    return pad(values, ch, cw, height, width, family);
-                return values;
-            };
-            for (size_t i = 0; i < count; i += kTemporal) {
-                const auto first = frame(i);
-                if (i + 1 < count)
-                    patchify(pixels, first, frame(i + 1), family, grid_height, grid_width);
-                else
-                    patchify(pixels, first, first, family, grid_height, grid_width);
-            }
+        require(rows <= (kMaxFloats - pixels.size()) / columns, "Media tensors exceed 2 GiB");
+        pixels.reserve(pixels.size() + rows * columns);
+        const auto frame = [&](size_t i) {
+            auto values = normalize(resize(input.frame(i), cw, ch, mode), family, mode);
+            if (height != ch || width != cw)
+                return pad(values, ch, cw, height, width, family);
+            return values;
+        };
+        for (size_t i = 0; i < count; i += kTemporal) {
+            const auto first = frame(i);
+            if (i + 1 < count)
+                patchify(pixels, first, frame(i + 1), family, grid_height, grid_width);
+            else
+                patchify(pixels, first, first, family, grid_height, grid_width);
         }
-        if (video)
-            output.record_video(input, std::span<const float>(pixels).subspan(first_pixel));
         auto& split = video ? video_grids : image_grids;
         for (int value : {groups, grid_height, grid_width}) {
             grids.push_back(value);

@@ -4,19 +4,10 @@
 #include "engine/models/minicpmo45/audio.h"
 #include "engine/models/common/vision/prepare.h"
 #include "engine/requests/media.h"
-#include "engine/io/sha256.h"
 
 namespace tyloi::cuda::minicpmo45::text {
 namespace vision = tyloi::models::vision;
 namespace {
-
-std::string media_cache_key(const MfqMultimodalInput& media) {
-    const auto hash = [](const auto& values) {
-        return tyloi::sha256_hex(tyloi::sha256(values.data(), values.size() * sizeof(values[0])));
-    };
-    return "minicpmo45|" + hash(media.pixel_values) + hash(media.pixel_shape) + hash(media.patch_mask) +
-           hash(media.patch_mask_shape) + hash(media.target_sizes) + hash(media.target_sizes_shape);
-}
 
 StepSequence<Tensor> encode(const Model& model, const MfqMultimodalInput& media, Device device) {
     auto pixels = tyloi::ops::reshape(tyloi::ops::tensor(media.pixel_values, device), media.pixel_shape);
@@ -56,11 +47,20 @@ StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens
                 throw std::invalid_argument("MiniCPM-o image bound does not match encoded length");
         }
         Tensor features;
-        const auto key = media_cache_key(media);
-        auto encoding = vision::encode_cached(encode(*this, media, device), state->images, key, count * queries,
-                                              config.hidden_size, features);
-        while (auto step = encoding.next())
-            co_yield std::move(step);
+        auto encoding = encode(*this, media, device);
+        while (auto step = encoding.next()) {
+            if (step.layer || step.graph)
+                throw std::logic_error("vision encoding does not support layer or graph events");
+            if (step.workspace)
+                co_yield *step.workspace;
+            else if (step.value)
+                features = std::move(*step.value);
+            else
+                co_yield step.state;
+        }
+        if (!features || features.dim() != 2 || features.size(0) != count * queries ||
+            features.size(1) != config.hidden_size)
+            throw std::invalid_argument("vision features do not match the placeholder count or embedding width");
         for (const auto& bound : images) {
             auto first = bound.source * queries;
             auto image = tyloi::ops::slice(features, 0, first, first + queries);

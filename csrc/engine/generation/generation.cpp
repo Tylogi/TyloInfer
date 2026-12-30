@@ -514,8 +514,7 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
                                                   cache_plan.session_id, prompt, plan.stable_prefix_tokens, input_key,
                                                   {}, media);
     }
-    const auto required = prepared ? prepared->required_prefix_tokens : 0;
-    require_cached_prefix(std::max(cache_plan.minimum_cached_tokens, required), restored.tokens);
+    require_cached_prefix(cache_plan.minimum_cached_tokens, restored.tokens);
     output.metrics.cached_tokens = restored.tokens;
     if (!continued && (restored.tokens || use_mtp))
         ops.graph.invalidate();
@@ -603,9 +602,7 @@ Generation generate_prepared(Native ops, InferenceRequest& input, InferenceOutpu
         if (output.stopped())
             co_return;
         const auto elapsed = output.metrics.multimodal_ms;
-        // A missing video prefix must be reported before any visible progress.
-        if (!prepared->required_prefix_tokens)
-            co_yield PrefillProgress{{0, 0.0, elapsed, elapsed}};
+        co_yield PrefillProgress{{0, 0.0, elapsed, elapsed}};
     }
     if (output.stopped())
         co_return;

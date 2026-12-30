@@ -851,7 +851,6 @@ message MediaTensor {
 message MediaPayload {
   string processor = 1;
   map<string, MediaTensor> tensors = 2;
-  repeated string cached_video_hashes = 3;
 }
 
 message MediaAttachment {
@@ -859,7 +858,6 @@ message MediaAttachment {
   oneof payload {
     bytes inline_bytes = 2;
     string prepared_media_handle = 3;
-    string cached_video_hash = 4;
   }
 }
 
@@ -920,7 +918,6 @@ message InferenceMetrics {
 message GenerateCompleted {
   string finish_reason = 1;
   InferenceMetrics metrics = 2;
-  repeated string grid_pixel_hashes = 3;
 }
 
 message GenerateEvent {
@@ -1072,7 +1069,7 @@ message ComputeMelResponse {
   int32 bins = 3;
 }
 
-// RGB24 frames or 16 kHz mono f32le, in stream order. Cached videos send no bytes.
+// RGB24 frames or 16 kHz mono f32le, in stream order.
 message MediaItem {
   string type = 1;
   string role = 2;
@@ -1083,7 +1080,6 @@ message MediaItem {
   double duration = 7;
   repeated int32 indices = 8;
   repeated double timestamps = 9;
-  optional string cached_hash = 10;
 }
 
 message MediaInput {
@@ -1106,11 +1102,9 @@ message PrepareMediaChunk {
 
 message PrepareMediaResponse {
   string media_handle = 1;
-  string sha256 = 2;
   string separator = 3;
   repeated int32 indices = 4;
   repeated string placeholders = 5;
-  repeated string video_hashes = 6;
 }
 ```
 

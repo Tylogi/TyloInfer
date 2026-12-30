@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { dirname, join } from 'node:path';
@@ -310,11 +309,8 @@ type MediaInput = {
   duration?: number;
   indices?: number[];
   timestamps?: number[];
-  cached_hash?: string;
   times?: number[];
 };
-export type VideoCache = Map<string, { lastIndex: number; input: MediaInput }>;
-export type MediaCache = { sessionId: string; videos: VideoCache };
 
 interface MediaRpc {
   prepareMedia(
@@ -332,7 +328,6 @@ type PreparedItem = {
   duration: number;
   indices: number[];
   timestamps: number[];
-  cachedHash?: string;
   size: number;
 };
 
@@ -379,7 +374,6 @@ export async function prepareMedia(
   messages: Message[],
   signal?: AbortSignal,
   storage?: ModelsOptions['media'],
-  cache?: MediaCache,
   instanceId = processor,
 ) {
   signal?.throwIfAborted();
@@ -410,26 +404,11 @@ export async function prepareMedia(
   validateMediaInput(messages, storage);
   const decoded: (MediaInput | undefined)[] = [];
   const sources: (Buffer | undefined)[] = [];
-  const videos: { key: string; index: number }[] = [];
-  let usedReferences = false;
   let budget = MAX_MEDIA_BYTES;
   for (const [index, part] of parts.entries()) {
     signal?.throwIfAborted();
-    const type = types[index]!;
-    const video = type === 'video_url';
     const id = part.type.endsWith('_url') || part.type === 'input_audio' ? undefined : part.mediaId;
     const inline = id ? undefined : Buffer.from(inlineData(part), 'base64');
-    if (cache && video) {
-      const digest = id ?? createHash('sha256').update(inline!).digest('hex');
-      const key = cache.sessionId + ':' + digest;
-      videos.push({ key, index });
-      const previous = cache.videos.get(key);
-      if (previous && index <= previous.lastIndex) {
-        decoded[index] = { ...previous.input, data: Buffer.alloc(0) };
-        usedReferences = true;
-        continue;
-      }
-    }
     const data = inline ?? (await waitWithSignal(storage!.read(id!, signal), signal));
     if (id && data.length !== storage!.get(id).size)
       throw new ServerError(409, 'media_changed', 'Media size differs from its stored metadata');
@@ -446,8 +425,7 @@ export async function prepareMedia(
       duration: value?.duration ?? 0,
       indices: value?.indices ?? [],
       timestamps: value?.timestamps ?? [],
-      ...(value?.cached_hash ? { cachedHash: value.cached_hash } : {}),
-      size: value?.cached_hash ? 0 : (value?.size ?? 0),
+      size: value?.size ?? 0,
     };
   };
   const plan = async (videoIndex?: number, times: number[] = [], fps = 0) => {
@@ -467,7 +445,6 @@ export async function prepareMedia(
   };
   let response = await plan();
   for (const [index, type] of types.entries()) {
-    if (decoded[index]?.cached_hash) continue;
     const media = await decodeMedia(
       type,
       sources[index]!,
@@ -489,43 +466,21 @@ export async function prepareMedia(
     prepareChunk(instanceId, { processor, texts, items: actualItems }),
   ];
   for (const value of decoded)
-    for (const bytes of byteChunks(
-      value?.cached_hash ? new Uint8Array() : (value?.data ?? new Uint8Array()),
-    ))
+    for (const bytes of byteChunks(value?.data ?? new Uint8Array()))
       chunks.push(dataChunk(instanceId, bytes));
   const prepared = await host.prepareMedia(Readable.from(chunks), signal);
   const separator = prepared.separator ?? response.separator;
   const placeholders = prepared.placeholders;
-  const hashes = prepared.videoHashes;
   if (
     typeof separator !== 'string' ||
     !isStringArray(placeholders) ||
     placeholders.length !== types.length ||
-    !isStringArray(hashes) ||
-    (hashes.length !== 0 &&
-      hashes.length !== types.filter((type) => type === 'video_url').length) ||
-    hashes.some((hash) => !/^[a-f0-9]{64}$/.test(hash)) ||
     typeof prepared.mediaHandle !== 'string' ||
-    !prepared.mediaHandle ||
-    typeof prepared.sha256 !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(prepared.sha256)
+    !prepared.mediaHandle
   )
     throw new ServerError(502, 'runtime_protocol', 'Invalid prepared media');
-  let rememberVideos: (() => void) | undefined;
-  if (cache && hashes.length) {
-    rememberVideos = () => {
-      for (const [i, { key, index }] of videos.entries()) {
-        const cached = { ...decoded[index]!, data: Buffer.alloc(0), cached_hash: hashes[i]! };
-        cache.videos.delete(key);
-        cache.videos.set(key, { lastIndex: index, input: cached });
-        if (cache.videos.size > 64) cache.videos.delete(cache.videos.keys().next().value!);
-      }
-    };
-  }
   let index = 0;
   return {
-    usedReferences,
-    rememberVideos,
     mediaHandle: prepared.mediaHandle,
     messages: messages.map((message) =>
       Array.isArray(message.content)

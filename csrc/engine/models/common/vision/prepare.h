@@ -16,8 +16,7 @@ namespace vision {
 StepSequence<Prepared> encode_cached(StepSequence<Tensor> encoder, cache::Media& images, std::string key,
                                      std::int64_t rows, std::int64_t width, Tensor& features, bool multi_media = false);
 
-Prepared embed(const CausalModel& model, const std::vector<std::int64_t>& tokens, Device device,
-               std::size_t required_prefix = 0);
+Prepared embed(const CausalModel& model, const std::vector<std::int64_t>& tokens, Device device);
 void inject(Prepared& prompt, const Tensor& features, std::span<const std::int64_t> indices);
 void inject(Prepared& prompt, const Tensor& features, std::int64_t begin, std::int64_t end);
 

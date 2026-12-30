@@ -155,7 +155,7 @@ const directions: Direction[] = [
   { from: /^engine\/requests\//, deny: /^engine\/(?:models|weights|backends)\// },
   {
     from: /^engine\/requests\/media\/.*\.(?:cpp|mm)$/,
-    allow: /^engine\/(?:requests\/media\/|io\/sha256\.h$)/,
+    allow: /^engine\/requests\/media\//,
   },
   {
     from: /^engine\/requests\/media\/.*\.(?:h|hpp|cuh)$/,

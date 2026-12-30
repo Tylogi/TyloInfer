@@ -65,7 +65,6 @@ export interface MediaTensor {
 export interface MediaPayload {
   processor: string;
   tensors: { [key: string]: MediaTensor };
-  cachedVideoHashes: string[];
 }
 
 export interface MediaPayload_TensorsEntry {
@@ -78,10 +77,6 @@ export interface MediaAttachment {
   payload?:
     | { $case: 'inlineBytes'; value: Uint8Array }
     | { $case: 'preparedMediaHandle'; value: string }
-    | {
-        $case: 'cachedVideoHash';
-        value: string;
-      }
     | undefined;
 }
 
@@ -145,7 +140,6 @@ export interface InferenceMetrics {
 export interface GenerateCompleted {
   finishReason: string;
   metrics?: InferenceMetrics | undefined;
-  gridPixelHashes: string[];
 }
 
 export interface GenerateEvent {
@@ -305,7 +299,7 @@ export interface ComputeMelResponse {
   bins: number;
 }
 
-/** RGB24 frames or 16 kHz mono f32le, in stream order. Cached videos send no bytes. */
+/** RGB24 frames or 16 kHz mono f32le, in stream order. */
 export interface MediaItem {
   type: string;
   role: string;
@@ -316,7 +310,6 @@ export interface MediaItem {
   duration: number;
   indices: number[];
   timestamps: number[];
-  cachedHash?: string | undefined;
 }
 
 export interface MediaInput {
@@ -339,9 +332,7 @@ export interface PrepareMediaChunk {
 
 export interface PrepareMediaResponse {
   mediaHandle: string;
-  sha256: string;
   separator: string;
   indices: number[];
   placeholders: string[];
-  videoHashes: string[];
 }

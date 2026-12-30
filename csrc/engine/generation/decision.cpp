@@ -3,7 +3,6 @@
 #include "engine/generation/prefill/preparation.h"
 #include "engine/generation/session.h"
 #include "engine/models/source/decision.h"
-#include "engine/models/common/vision/grid_vision.h"
 #include "engine/ops/ops.h"
 #include "engine/scheduler/request.h"
 #include "engine/state/session/sessions.h"
@@ -81,9 +80,7 @@ StepSequence<EventData> Engine::generate_decisions(Request& request) {
     auto& state = *request.state;
     const auto& decisions = *request.decisions;
     const auto* spec = model_->decisions();
-    auto& media = request.submitted.input.media;
-    if (media && decisions.reads.size() > 1)
-        index_grid_pixels(*media);
+    const auto& media = request.submitted.input.media;
     const auto& first = decisions.reads.front().prompt;
     auto common = first.size();
     for (const auto& read : decisions.reads) {

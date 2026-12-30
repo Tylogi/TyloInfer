@@ -1,5 +1,4 @@
 #include "prepare.h"
-#include "engine/io/sha256.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -113,13 +112,6 @@ std::vector<float> Input::audio() const {
     return samples;
 }
 
-void Output::record_video(const Input& input, std::span<const float> pixels) {
-    if (video_references)
-        video_hashes.push_back(input.cached_hash
-                                   ? *input.cached_hash
-                                   : tyloi::sha256_hex(tyloi::sha256(pixels.data(), pixels.size_bytes())));
-}
-
 void Output::write(const std::string& name, std::vector<int64_t> shape, const char* dtype, const void* data,
                    size_t count, size_t item_size) {
     size_t expected = 1;
@@ -159,8 +151,7 @@ const Processor& processor_for(const std::string& name) {
           .frames = qwen_frames,
           .reserved = qwen,
           .system_image = false,
-          .interleaved_vision = true,
-          .video_references = true}},
+          .interleaved_vision = true}},
         {"d3",
          {.prepare = d3_grid,
           .frames = d3_frames,
@@ -245,17 +236,8 @@ Output prepare(const PrepareRequest& request) {
     const auto& inputs = request.inputs;
     require(!inputs.empty() && inputs.size() <= 64, "Invalid media count");
     Output out;
-    out.video_references = processor.video_references;
     for (const auto& input : inputs) {
         validate(processor, input.type, inputs.size());
-        if (input.cached_hash) {
-            require(processor.video_references && input.type == "video_url" && input.data.empty() &&
-                        input.cached_hash->size() == 64 &&
-                        input.cached_hash->find_first_not_of("0123456789abcdef") == std::string::npos,
-                    "Invalid cached video digest");
-        }
-        if (input.type == "video_url")
-            out.cached_video_hashes.push_back(input.cached_hash.value_or(""));
         if (input.type != "input_audio") {
             const size_t bytes = pixels(input.width, input.height);
             const size_t frames = input.indices.size();
@@ -268,14 +250,11 @@ Output prepare(const PrepareRequest& request) {
             require(input.indices.front() >= 0 && std::adjacent_find(input.indices.begin(), input.indices.end(),
                                                                      std::greater_equal<int>()) == input.indices.end(),
                     "Invalid frame indices");
-            require(input.cached_hash || input.data.size() == bytes * frames, "Incorrect RGB byte count");
+            require(input.data.size() == bytes * frames, "Incorrect RGB byte count");
         }
     }
     processor.prepare(inputs, out);
     require(out.placeholders.size() == inputs.size(), "Incorrect media placeholder count");
-    if (std::none_of(out.cached_video_hashes.begin(), out.cached_video_hashes.end(),
-                     [](const auto& hash) { return !hash.empty(); }))
-        out.cached_video_hashes.clear();
     return out;
 }
 } // namespace tyloi::media

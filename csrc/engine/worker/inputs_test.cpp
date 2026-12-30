@@ -29,13 +29,10 @@ void check_video_alignment() {
     video.processor_name = "grid_vision";
     video.video_grid = {1, 2, 3};
     video.video_grid_shape = {1, 3};
-    auto cached = video;
-    cached.cached_video_hashes = {"digest"};
     auto merged = video;
-    worker::merge_media(merged, cached);
+    worker::merge_media(merged, video);
     worker::merge_media(merged, video);
     ABSL_CHECK(merged.video_grid_shape == std::vector<std::int64_t>({3, 3}));
-    ABSL_CHECK(merged.cached_video_hashes == std::vector<std::string>({"", "digest", ""}));
 }
 
 void check_kv() {

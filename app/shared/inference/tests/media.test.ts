@@ -138,7 +138,7 @@ async function tinyVideo(): Promise<Buffer> {
   });
 }
 
-void test('video prepare without a session cache accepts returned hashes', async () => {
+void test('video prepare plans frame indices and returns a media handle', async () => {
   const video = await tinyVideo();
   const calls: { planOnly?: boolean; bytes: number }[] = [];
   const host = {
@@ -155,9 +155,7 @@ void test('video prepare without a session cache accepts returned hashes', async
       return {
         separator: '\n',
         placeholders: ['<video>'],
-        videoHashes: first?.planOnly ? [] : ['a'.repeat(64)],
         mediaHandle: first?.planOnly ? 'plan' : 'prepared',
-        sha256: 'b'.repeat(64),
         indices: first?.planOnly ? [0] : [],
       };
     },

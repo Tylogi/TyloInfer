@@ -114,7 +114,6 @@ function completed(finishReason: string, completionTokens: number): GenerateEven
       $case: 'completed',
       value: {
         finishReason,
-        gridPixelHashes: [],
         metrics: {
           promptTokens: 2,
           cachedTokens: 1,
