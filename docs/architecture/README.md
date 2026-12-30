@@ -92,10 +92,8 @@ TyloInfer/
   csrc/              # 全部原生 C++/CUDA/Metal/HIP 代码（cmake / engine / host / transport / apps / commands / plugins / optimizations / tools / tests）
   lint/              # 统一 TS / C++ 架构门禁与静态依赖检验系统（ts/ 分层规则 + cpp/ 依赖与头文件检验）
   packaging/         # 发行包构建脚本（归属根 TS 工作区）
-  scripts/           # 工程与构建辅助脚本（归属根 TS 工作区）
+  scripts/           # 工程与构建辅助脚本、在线服务验收脚本（scripts/verify-live.ts）
   docs/              # 架构与使用文档
-  tests/numerics/    # 独立离线数值验证套件
-  bench/             # 性能基准
   Makefile
 ```
 
