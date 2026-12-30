@@ -57,7 +57,7 @@ const nodePackages: Record<string, string[]> = {
   server: ['fastify', '@fastify/websocket', 'ws'],
   host: ['@deepseek-ai/dsh', '@deepseek-ai/dsh-llm', '@deepseek-ai/schemastery'],
   desktop: ['electron'],
-  plugins: ['vite', 'postcss', 'typescript'],
+  plugins: ['esbuild', 'vite', 'postcss'],
   'lint/ts': ['@typescript-eslint/utils', 'eslint', 'typescript'],
   'lint/cpp': [],
 };

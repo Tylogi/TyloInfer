@@ -10,22 +10,19 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { collectLocalModuleGraph } from '../staging/dependencies.ts';
-import { verifyRuntime } from '../staging/runtime.ts';
+import type { ReleaseContext } from '../config.ts';
 import {
   APP_DIR,
   DESKTOP_DIR,
-  isDeveloperSigning,
-  isFile,
   PACKAGING_DIR,
+  PRODUCT_NAMES,
   PROJECT_DIR,
   resolveBuildVersion,
-  run,
   SERVER_NAME,
-  verifyMacAppBundle,
-  type ReleaseContext,
-} from './host.ts';
-import { macLibraries, verifyMacRuntime } from './native.ts';
+} from '../config.ts';
+import { isFile, run } from '../platform/exec.ts';
+import { isDeveloperSigning, verifyMacAppBundle } from '../platform/macos-sign.ts';
+import { macLibraries, verifyDesktop } from './verify.ts';
 
 export interface ResourceMapping {
   from: string;
@@ -60,8 +57,6 @@ export interface DesktopBuilderConfig {
   dmg?: { artifactName: string };
 }
 
-const productNames = { agent: 'TyloInfer Agent', studio: 'TyloInfer' };
-
 function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, 'utf8')) as T;
 }
@@ -76,7 +71,7 @@ function removeMountDirectory(path: string): void {
   }
 }
 
-// The desktop shell bundles local imports. Server and Agent dependencies ship in extraResources.
+// The desktop shell is bundled into self-contained files. Server and Agent dependencies ship in extraResources.
 export function beforeBuild({ appDir }: { appDir: string }): boolean {
   const manifest = readJson<{ dependencies?: object; optionalDependencies?: object }>(
     join(appDir, 'package.json'),
@@ -95,7 +90,7 @@ export function desktopConfig(
   const runtime = agent
     ? resource(join(context.desktopBuild, 'runtime'), 'agent-runtime')
     : resource(context.serverDir, SERVER_NAME);
-  const product = productNames[context.app];
+  const product = PRODUCT_NAMES[context.app];
 
   const config: DesktopBuilderConfig = {
     appId: agent ? 'com.tylogi.tyloinfer.agent' : 'com.tylogi.tyloinfer',
@@ -165,21 +160,16 @@ export function buildDesktop(context: ReleaseContext): { artifact: string; versi
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(stage, { recursive: true });
 
-  const entries = agent
+  const distDir = join(PROJECT_DIR, 'dist');
+  const bundles = agent
     ? ['desktop/agent/main.mjs']
     : ['desktop/studio/main.mjs', 'desktop/studio/studio-preload.cjs'];
-  const distDir = join(PROJECT_DIR, 'dist');
-  const modules = collectLocalModuleGraph(entries, { allowedExternal: ['electron'], distDir });
-  for (const rel of modules) {
-    if (
-      !rel.startsWith('desktop/') &&
-      !rel.startsWith('shared/contracts/') &&
-      rel !== 'shared/inference/data-dir.js'
-    )
-      throw new Error(`Unexpected desktop dependency: ${rel}`);
+  for (const rel of bundles) {
+    const source = join(distDir, rel);
+    if (!isFile(source)) throw new Error(`Missing bundled desktop entry: ${rel}`);
     const destination = join(stage, rel);
     mkdirSync(dirname(destination), { recursive: true });
-    copyFileSync(join(distDir, rel), destination);
+    copyFileSync(source, destination);
   }
   if (agent) {
     cpSync(join(DESKTOP_DIR, 'agent', 'ui'), join(stage, 'desktop/agent/ui'), {
@@ -232,24 +222,6 @@ export function buildDesktop(context: ReleaseContext): { artifact: string; versi
   return { artifact, version };
 }
 
-export async function verifyDesktop(
-  context: Pick<ReleaseContext, 'windows' | 'app' | 'env' | 'nativeBuild'>,
-  root: string,
-): Promise<void> {
-  const { windows, app, env } = context;
-  const agent = app === 'agent';
-  const resources = join(root, windows ? 'resources' : 'Resources');
-  const native = windows ? join(resources, 'runtime') : join(root, 'MacOS');
-  if (!isFile(join(resources, 'app.asar'))) throw new Error('Missing Electron app');
-  if (!agent && !isFile(join(resources, 'web-ui/index.html')))
-    throw new Error('Missing Studio Web UI');
-  if (windows) {
-    for (const name of ['tyloi-host.exe', 'tyloi-engine.exe', 'tyloi-runtime.dll'])
-      if (!isFile(join(native, name))) throw new Error(`Missing packaged ${name}`);
-  } else await verifyMacRuntime(context, native, productNames[app]);
-  verifyRuntime(join(resources, agent ? 'agent-runtime' : SERVER_NAME), agent, env);
-}
-
 export async function collectInstaller(context: ReleaseContext, artifact: string): Promise<string> {
   const { env, windows } = context;
   if (windows) {
@@ -263,7 +235,7 @@ export async function collectInstaller(context: ReleaseContext, artifact: string
         capture: true,
       });
       try {
-        const contents = join(mount, `${productNames[context.app]}.app`, 'Contents');
+        const contents = join(mount, `${PRODUCT_NAMES[context.app]}.app`, 'Contents');
         verifyMacAppBundle(dirname(contents), env);
         await verifyDesktop(context, contents);
       } finally {

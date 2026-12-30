@@ -4,27 +4,23 @@ import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import type * as Fflate from 'fflate';
 import manifest from '../../package.json' with { type: 'json' };
-import { createRequire, registerHooks } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createContext, desktopConfig, nativeTestEnvironment, portablePayload } from '../build.ts';
+import { BuildLock, BuildLockedError } from '../platform/lock.ts';
+import { isMachOFile, resolveSigningIdentity } from '../platform/macos-sign.ts';
 import {
-  BuildLock,
-  BuildLockedError,
   checkCudaTargets,
-  isMachOFile,
   isSupportedNodeVersion,
   NODE_RANGE,
-  resolveSigningIdentity,
   verifyNodeDistribution,
-} from '../lib/host.ts';
-import { verifyDesktop } from '../lib/desktop.ts';
-import { createNativeCompilerEnv, verifyMacRuntime } from '../lib/native.ts';
-import { privateDeepSeekAdapter } from '../staging/agent.ts';
-import { collectLocalModuleGraph } from '../staging/dependencies.ts';
-import { pruneNativeModules, verifyRuntime } from '../staging/runtime.ts';
+} from '../platform/preflight.ts';
+import { externalPackagesFromMetafile } from '../stages/build-js.ts';
+import { createNativeCompilerEnv } from '../stages/build-native.ts';
+import { pruneNativeModules } from '../stages/stage-runtime.ts';
+import { verifyDesktop, verifyMacRuntime, verifyRuntime } from '../stages/verify.ts';
 
 type FileMatcherModule = {
   FileMatcher: new (
@@ -244,16 +240,6 @@ void test('bundled DSH sends images inline without a file upload or tracking ide
     createRequire(import.meta.url).resolve('@deepseek-ai/dsh-base/package.json'),
   );
   const adapter = pathToFileURL(base.resolve('@deepseek-ai/dsh-llm-deepseek')).href;
-  const source = privateDeepSeekAdapter(readFileSync(new URL(adapter), 'utf8'));
-  const hook = registerHooks({
-    load(url, context, next) {
-      if (url === adapter) return { format: 'module', source, shortCircuit: true };
-      return next(url, context);
-    },
-  });
-  t.after(() => {
-    hook.deregister();
-  });
   const requests: Request[] = [];
   t.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => {
     requests.push(new Request(url, options));
@@ -408,36 +394,45 @@ void test('pruneNativeModules strips foreign binaries, PDBs, and helper sources'
   );
 });
 
-void test('collectLocalModuleGraph resolves reachable desktop modules and rejects stray externals', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'tylo-graph-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, 'desktop/app'), { recursive: true });
-  await mkdir(join(root, 'desktop/common'), { recursive: true });
-  await writeFile(
-    join(root, 'desktop/app/main.mjs'),
-    "import { app } from 'electron';\nimport './helper.mjs';\n",
+void test('externalPackagesFromMetafile extracts declared runtime dependencies and rejects undeclared packages', () => {
+  const deps = externalPackagesFromMetafile(
+    {
+      inputs: {},
+      outputs: {
+        'dist/server/main.js': {
+          bytes: 100,
+          inputs: {},
+          exports: [],
+          imports: [
+            { path: 'node:fs', kind: 'import-statement', external: true },
+            { path: '#manifest', kind: 'import-statement', external: true },
+            { path: 'fastify', kind: 'import-statement', external: true },
+            { path: '@grpc/grpc-js/build/src/index.js', kind: 'import-statement', external: true },
+          ],
+        },
+      },
+    },
+    { ignore: ['#manifest'] },
   );
-  await writeFile(join(root, 'desktop/app/helper.mjs'), "import '../common/runtime.js';\n");
-  await writeFile(
-    join(root, 'desktop/common/runtime.js'),
-    "import 'node:path';\nexport const ok = true;\n",
-  );
-  assert.deepEqual(
-    collectLocalModuleGraph(['desktop/app/main.mjs'], {
-      allowedExternal: ['electron'],
-      distDir: root,
-    }),
-    ['desktop/app/helper.mjs', 'desktop/app/main.mjs', 'desktop/common/runtime.js'],
-  );
+  assert.deepEqual(deps, {
+    '@grpc/grpc-js': manifest.dependencies['@grpc/grpc-js'],
+    fastify: manifest.dependencies.fastify,
+  });
 
-  await writeFile(join(root, 'desktop/app/bad.mjs'), "import 'left-pad';\n");
   assert.throws(
     () =>
-      collectLocalModuleGraph(['desktop/app/bad.mjs'], {
-        allowedExternal: ['electron'],
-        distDir: root,
+      externalPackagesFromMetafile({
+        inputs: {},
+        outputs: {
+          'dist/server/main.js': {
+            bytes: 100,
+            inputs: {},
+            exports: [],
+            imports: [{ path: 'left-pad', kind: 'import-statement', external: true }],
+          },
+        },
       }),
-    /Unexpected external import left-pad/,
+    /Undeclared runtime import left-pad/,
   );
 });
 

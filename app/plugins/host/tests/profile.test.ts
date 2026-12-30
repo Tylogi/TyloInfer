@@ -21,8 +21,9 @@ void test(`DSH packages server dependencies and Token2Wav assets without client 
   assert.ok(!('react' in plugin.dependencies));
   assert.deepEqual(plugin.peerDependencies, { react: app.dependencies.react });
   for (const name of ['encoder', 'estimator', 'hift', 'reference']) {
-    const file = `shared/inference/voice/${name}.onnx`;
-    const source = await readFile(resolve(import.meta.dirname, '../../..', file));
-    assert.ok(source.equals(await readFile(join(distDir, file))), file);
+    const source = await readFile(
+      resolve(import.meta.dirname, `../../../shared/inference/voice/${name}.onnx`),
+    );
+    assert.ok(source.equals(await readFile(join(distDir, `lib/voice/${name}.onnx`))), name);
   }
 });

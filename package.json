@@ -7,7 +7,7 @@
   "files": [],
   "scripts": {
     "dev:server": "node app/server/main.ts",
-    "build:server": "pnpm build:node",
+    "build:server": "node packaging/stages/build-js.ts server",
     "check:server": "pnpm typecheck",
     "test:server": "node --test app/server/tests/*.test.ts app/shared/inference/tests/*.test.ts packaging/tests/packaging.test.ts",
     "test:contracts": "vitest run --project contracts",
@@ -20,19 +20,19 @@
     "package": "node packaging/build.ts",
     "package:studio": "pnpm run package --app studio",
     "package:agent": "pnpm run package --app agent",
-    "build:plugins": "pnpm build:node && node app/plugins/build.ts",
+    "build:plugins": "node app/plugins/build.ts",
     "typecheck:plugins": "pnpm typecheck",
     "test:plugins": "pnpm build:plugins && pnpm test:plugins:built",
     "test:plugins:built": "node --test app/plugins/host/tests/*.test.ts packaging/tests/dsh*.test.ts && vitest run --project plugins-client --project dsh-bundle",
-    "build": "pnpm build:studio && pnpm build:plugins",
+    "build": "pnpm build:node && pnpm build:studio && pnpm build:plugins",
     "typecheck": "tsc --noEmit",
-    "test": "pnpm build:plugins && pnpm test:built",
+    "test": "pnpm build:node && pnpm build:plugins && pnpm test:built",
     "test:lint": "node --test lint/ts/*.test.mts lint/cpp/*.test.mts",
     "lint:cpp-deps": "node lint/cpp/check.ts --baseline lint/cpp/baseline.json",
     "test:built": "pnpm test:lint && pnpm test:server && pnpm test:contracts && pnpm test:studio && pnpm test:plugins:built && pnpm test:electron",
-    "build:node": "node build-node.ts",
+    "build:node": "node packaging/stages/build-js.ts",
     "test:electron": "node --test \"app/desktop/**/*.test.mts\"",
-    "electron:studio": "pnpm build:node && electron dist/desktop/studio/main.mjs --dev",
+    "electron:studio": "node packaging/stages/build-js.ts desktop && electron dist/desktop/studio/main.mjs --dev",
     "lint": "eslint --max-warnings 0",
     "lint:fix": "eslint --fix",
     "proto:lint": "buf lint protocol",
@@ -96,6 +96,7 @@
     "@vitejs/plugin-react": "4.7.0",
     "electron": "45.5.0",
     "electron-builder": "26.18.1",
+    "esbuild": "0.25.12",
     "eslint": "10.17.0",
     "eslint-config-prettier": "10.2.0",
     "eslint-plugin-jsx-a11y-x": "0.2.1",
@@ -116,22 +117,6 @@
     "node": "^24.22.3 || >=26.13.1"
   },
   "imports": {
-    "#plugin-host/*": {
-      "types": "./app/plugins/host/*.ts",
-      "default": "./app/plugins/dist/dsh/lib/host/*.js"
-    },
-    "#plugin-inference/*": {
-      "types": "./app/shared/inference/*.ts",
-      "default": "./app/plugins/dist/dsh/shared/inference/*.js"
-    },
-    "#plugin-server/*": {
-      "types": "./app/server/*.ts",
-      "default": "./app/plugins/dist/dsh/server/*.js"
-    },
-    "#plugin-contracts/*": {
-      "types": "./app/shared/contracts/*.ts",
-      "default": "./app/plugins/dist/dsh/shared/contracts/*.js"
-    },
     "#manifest": "./package.json"
   }
 }

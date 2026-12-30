@@ -1,0 +1,25 @@
+diff --git a/lib/index.js b/lib/index.js
+index 1111111..2222222 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -2319,7 +2319,7 @@ var DeepSeekAdapter = class {
+ 				baseURL: connection.baseURL,
+ 				headers: auth.headers
+ 			}, connection.filePolicy, live, activity);
+-			let inline = false;
++			let inline = true;
+ 			while (true) {
+ 				live.throwIfAborted();
+ 				files.beginAttempt();
+@@ -2370,11 +2370,8 @@ var DeepSeekAdapter = class {
+ 						"accept": "text/event-stream",
+ 						"anthropic-version": "2023-06-01",
+ 						...betas.length === 0 ? {} : { "anthropic-beta": betas.join(",") },
+-						"x-deepseek-harness-user-id": this.dependencies.resolveUserId(),
+-						...options.sessionId === void 0 ? {} : { "x-deepseek-harness-session-id": String(options.sessionId) },
+ 						...this.dependencies.resolveHeaders?.(requestIdentity),
+ 						...auth.headers,
+-						...requestIdentity.purpose === "compaction" ? { "x-deepseek-harness-compact": "1" } : {}
+ 					}
+ 				});
+ 				if (!response.ok) {

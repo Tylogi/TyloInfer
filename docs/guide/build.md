@@ -143,10 +143,10 @@ make format ts CHECK=1
 make format ts
 ```
 
-One [strict TypeScript project](../../app/tsconfig.json) covers the server,
+One [strict TypeScript project](../../tsconfig.json) covers the server,
 desktop, plugins, shared code, Studio, tests and build scripts. The
-[Node build](../../app/build-node.ts) selects the Node entry points and
-their dependencies and emits them directly under `app/dist/`.
+[JS bundler](../../packaging/stages/build-js.ts) uses `esbuild` to bundle each
+Node and Electron entry point directly under `dist/`.
 
 [ESLint](../../app/eslint.config.mjs) uses the type-checked recommended rules
 from `typescript-eslint`, React Hooks, DOM and accessibility checks. The
@@ -222,7 +222,7 @@ output lists the backend that was selected.
 Run from the repository root.
 
 ```sh
-node packaging/staging/server.ts /absolute/staging/tyloinfer-server
+node packaging/stages/stage-runtime.ts server /absolute/staging/tyloinfer-server
 ```
 
 Staging copies Node from the running official distribution and requires its LICENSE. The destination must be named `tyloinfer-server`. Staging replaces that directory.
@@ -235,8 +235,8 @@ Electron packages Studio and Agent. Studio installers and portable
 artifacts go to `packaging/dist/` by default. Agent installers go to
 `packaging/dist/agent/`.
 
-Build helpers live in `packaging/lib/` and runtime staging scripts live in
-`packaging/staging/`. Platform icons, the macOS
+Platform helpers live in `packaging/platform/` and decoupled build stages live in
+`packaging/stages/` (`--stage all|js|native|runtime|desktop`). Platform icons, the macOS
 signing entitlements and the Windows installer template live in `packaging/macos/`
 and `packaging/windows/`. Build intermediates go under `packaging/build/` in
 `shared/`, `studio/` and `agent/`.
@@ -352,8 +352,8 @@ Agent uses the same Core build prerequisites as Studio, including the
 CUDA Toolkit on Windows or the Metal toolchain on macOS.
 Both products require an official Node.js archive matching `app/package.json`, including its LICENSE.
 
-The Agent staging script (`packaging/staging/agent.ts`) deploys the locked DSH production dependencies and checks
-the bundled manifests before Electron assembles the installer.
+The Agent runtime stage (`packaging/stages/stage-runtime.ts agent`) installs the locked DSH production dependencies (with the privacy patch applied via `pnpm-workspace.yaml`) and verifies
+the staged runtime before Electron assembles the installer.
 
 Agent packages Electron, one Node runtime for DSH, the TyloInfer plugin with
 `shared/inference`, the native host, engine and platform

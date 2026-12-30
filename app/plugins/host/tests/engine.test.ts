@@ -10,26 +10,30 @@ import test, { type MockFunctionContext, type TestContext } from 'node:test';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ServerError } from '#plugin-inference/errors';
-import { InferenceService, type InferenceOptions } from '#plugin-inference/service';
-import type { Model } from '#plugin-inference/models/model';
-import { HostRpcClient } from '#plugin-inference/rpc/client';
+import { ServerError } from '../../../shared/inference/errors.ts';
+import { InferenceService, type InferenceOptions } from '../../../shared/inference/service.ts';
+import type { Model } from '../../../shared/inference/models/model.ts';
+import { HostRpcClient } from '../../../shared/inference/rpc/client.ts';
 import type {
   GenerateEvent,
   GenerateRequest,
   MessageDelta,
   PrepareMediaChunk,
   PrepareMediaResponse,
-} from '#plugin-contracts/generated/inference';
-import { ErrorCode } from '#plugin-contracts/generated/common';
-import type { ModelInspection, PlanResult } from '#plugin-contracts/generated/plan';
-import type { InstanceSnapshot, LoadEvent, LoadSpec } from '#plugin-contracts/generated/spec';
-import type { ReloadInstanceRequest } from '#plugin-contracts/generated/host';
-import { EngineAdapter, PROVIDER } from '#plugin-host/engine';
-import { createRpcHandler } from '#plugin-host/rpc';
-import { installLoopNotice } from '#plugin-host/loop-notice';
-import type { Message } from '#plugin-inference/types';
-import type { Hardware, LoadPlan, ModelPlanInput } from '#plugin-contracts/api/native';
+} from '../../../shared/contracts/generated/inference.ts';
+import { ErrorCode } from '../../../shared/contracts/generated/common.ts';
+import type { ModelInspection, PlanResult } from '../../../shared/contracts/generated/plan.ts';
+import type {
+  InstanceSnapshot,
+  LoadEvent,
+  LoadSpec,
+} from '../../../shared/contracts/generated/spec.ts';
+import type { ReloadInstanceRequest } from '../../../shared/contracts/generated/host.ts';
+import { EngineAdapter, PROVIDER } from '../engine.ts';
+import { createRpcHandler } from '../rpc.ts';
+import { installLoopNotice } from '../loop-notice.ts';
+import type { Message } from '../../../shared/inference/types.ts';
+import type { Hardware, LoadPlan, ModelPlanInput } from '../../../shared/contracts/api/native.ts';
 import {
   rpcSchema,
   studioResources,
@@ -37,10 +41,10 @@ import {
   type RpcInputs,
   type RpcMethod,
   type RpcValues,
-} from '#plugin-contracts/rpc/schema';
-import type { RpcPeer } from '#plugin-host/types';
-import type { RpcResult } from '#plugin-contracts/rpc/outcomes';
-import type { RuntimePolicy } from '#plugin-contracts/api/native';
+} from '../../../shared/contracts/rpc/schema.ts';
+import type { RpcPeer } from '../types.ts';
+import type { RpcResult } from '../../../shared/contracts/rpc/outcomes.ts';
+import type { RuntimePolicy } from '../../../shared/contracts/api/native.ts';
 
 type SessionId = NonNullable<Parameters<EngineAdapter['stream']>[0]['sessionId']>;
 type Hook = (...args: unknown[]) => unknown;

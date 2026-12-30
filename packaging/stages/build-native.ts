@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   accessSync,
   chmodSync,
@@ -6,27 +5,22 @@ import {
   copyFileSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   realpathSync,
-  statSync,
 } from 'node:fs';
-import { basename, dirname, join, parse, resolve } from 'node:path';
+import { join, parse, resolve } from 'node:path';
+import type { ReleaseContext } from '../config.ts';
+import { PROJECT_DIR } from '../config.ts';
 import {
   deleteEnv,
   getEnv,
   isDirectory,
   isFile,
   powerShell,
-  PROJECT_DIR,
   run,
   setEnv,
-  signBinary,
-  type ReleaseContext,
-} from './host.ts';
-
-function readJson<T>(path: string): T {
-  return JSON.parse(readFileSync(path, 'utf8')) as T;
-}
+} from '../platform/exec.ts';
+import { signBinary } from '../platform/macos-sign.ts';
+import { macLibraries, metalLibraries, verifyMacRuntime } from './verify.ts';
 
 function matchingFiles(directory: string, pattern: RegExp): string[] {
   return isDirectory(directory)
@@ -181,88 +175,8 @@ export function buildNative(context: ReleaseContext, cudaRoot?: string): void {
       '--parallel',
       context.jobs,
     ],
-    {
-      env,
-    },
+    { env },
   );
-}
-
-export function macLibraries(context: Pick<ReleaseContext, 'nativeBuild'>): string[] {
-  const libraries = ['libmlx.dylib', 'libmfq_avfoundation_video.dylib'];
-  if (
-    statSync(join(context.nativeBuild, 'metal/lib/libjaccl.dylib'), {
-      throwIfNoEntry: false,
-    })?.isFile()
-  ) {
-    libraries.push('libjaccl.dylib');
-  }
-  return libraries;
-}
-
-function metalLibraries(directory: string) {
-  const { libraries } = readJson<{ libraries?: { file: string; sha256: string }[] }>(
-    join(directory, 'manifest.json'),
-  );
-  if (!libraries?.length) throw new Error('Missing precompiled Metal libraries');
-  for (const { file } of libraries)
-    if (!/^[a-f0-9]{64}\.metallib$/.test(file)) throw new Error('Invalid Metal library name');
-  return libraries;
-}
-
-export async function verifyMacRuntime(
-  context: Pick<ReleaseContext, 'nativeBuild' | 'env'>,
-  native: string,
-  desktopExecutable?: string,
-): Promise<void> {
-  const host = join(native, 'tyloi-host');
-  const worker = join(native, 'tyloi-engine');
-  const resources = join(native, '..', 'Resources');
-  const frameworks = join(native, '..', 'Frameworks');
-  const libs = macLibraries(context);
-  const binaries = [host, worker, ...libs.map((name) => join(frameworks, name))];
-  for (const file of [...binaries, join(resources, 'mlx.metallib')]) {
-    if (!isFile(file)) throw new Error(`Missing native file: ${file}`);
-  }
-  for (const file of [host, worker]) accessSync(file, constants.X_OK);
-  for (const name of readdirSync(native))
-    if (name !== 'tyloi-host' && name !== 'tyloi-engine' && name !== desktopExecutable)
-      throw new Error(`Unexpected native file: ${name}`);
-  for (const name of matchingFiles(frameworks, /\.dylib$/))
-    if (!libs.includes(name)) throw new Error(`Unexpected native library: ${name}`);
-
-  const metal = join(resources, 'mfq-metal');
-  const expected = new Set(['manifest.json']);
-  for (const { file, sha256 } of metalLibraries(metal)) {
-    expected.add(file);
-    const bytes = readFileSync(join(metal, file));
-    if (createHash('sha256').update(bytes).digest('hex') !== sha256)
-      throw new Error(`Invalid Metal library: ${file}`);
-  }
-  for (const name of readdirSync(metal))
-    if (!expected.has(name)) throw new Error(`Unexpected Metal file: ${name}`);
-
-  const linked = run(['xcrun', 'otool', '-L', ...binaries], { env: context.env, capture: true });
-  const locations = [
-    '@rpath',
-    '@loader_path',
-    '@loader_path/../Frameworks',
-    '@executable_path/../Frameworks',
-  ];
-  for (const line of linked.split('\n')) {
-    if (!/^\s/.test(line)) continue;
-    const dependency = line.trim().split(' (compatibility version')[0]!;
-    if (dependency.startsWith('/usr/lib/') || dependency.startsWith('/System/Library/')) continue;
-    if (!locations.includes(dirname(dependency)) || !libs.includes(basename(dependency)))
-      throw new Error(`Unexpected native dependency: ${dependency}`);
-  }
-
-  // The release entry point installs dependencies before loading the gRPC client.
-  const { HostRpcClient } = await import('../../app/shared/inference/rpc/client.ts');
-  const hardware = await HostRpcClient.probe(host);
-  if (hardware.os !== 'macos' || hardware.backend !== 'metal' || !hardware.pluginAbi)
-    throw new Error(
-      `Unexpected host hardware: ${hardware.os}/${hardware.backend}, ABI ${hardware.pluginAbi}`,
-    );
 }
 
 export function stageWindowsRuntime(context: ReleaseContext, cudaRoot: string): void {

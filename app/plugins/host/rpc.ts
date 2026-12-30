@@ -3,10 +3,10 @@ import { waitWithSignal } from '../../shared/inference/wait.ts';
 import { randomUUID } from 'node:crypto';
 import type { InferenceService } from '../../shared/inference/service.ts';
 import { ServerError } from '../../shared/inference/errors.ts';
-import { coreReads } from './page-reads.js';
-import type { Listener, RpcHandler } from './types.js';
-import { studioReads } from './studio-reads.js';
-import { Operations } from './operations.js';
+import { coreReads } from './page-reads.ts';
+import type { Listener, RpcHandler } from './types.ts';
+import { studioReads } from './studio-reads.ts';
+import { Operations } from './operations.ts';
 import type { Model } from '../../shared/inference/models/model.ts';
 
 import {

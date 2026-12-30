@@ -89,7 +89,7 @@ serve: export TYLOINFER_RUNTIME := $(abspath $(BUILD_DIR)/$(TARGET)$(EXE))
 serve: $(if $(and $(wildcard $(BUILD_DIR)/$(TARGET)$(EXE)),$(wildcard $(BUILD_DIR)/tyloi-engine$(EXE))),,engine) app/plugins/dist/dsh/package.json
 	node scripts/serve-agent.mjs
 
-app/plugins/dist/dsh/package.json: package.json tsconfig.json build-node.ts $(wildcard app/plugins/*.ts app/plugins/*.yml app/plugins/host/*.ts app/plugins/client/*) | node_modules/.bin/dsh
+app/plugins/dist/dsh/package.json: package.json tsconfig.json $(wildcard app/plugins/*.ts app/plugins/*.yml app/plugins/host/*.ts app/plugins/client/*) | node_modules/.bin/dsh
 	pnpm build:plugins
 else
 # Studio uses the existing make build output.

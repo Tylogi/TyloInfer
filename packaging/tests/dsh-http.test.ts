@@ -3,19 +3,23 @@ import test, { type TestContext } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { InferenceService } from '#plugin-inference/service';
-import { HostRpcClient } from '#plugin-inference/rpc/client';
-import type { ModelInspection, PlanResult } from '#plugin-contracts/generated/plan';
-import type { InstanceSnapshot, LoadEvent, LoadSpec } from '#plugin-contracts/generated/spec';
-import type { ReloadInstanceRequest } from '#plugin-contracts/generated/host';
-import { HttpListener } from '#plugin-server/listener';
-import { createRpcHandler } from '#plugin-host/rpc';
+import { InferenceService } from '../../app/shared/inference/service.ts';
+import { HostRpcClient } from '../../app/shared/inference/rpc/client.ts';
+import type { ModelInspection, PlanResult } from '../../app/shared/contracts/generated/plan.ts';
+import type {
+  InstanceSnapshot,
+  LoadEvent,
+  LoadSpec,
+} from '../../app/shared/contracts/generated/spec.ts';
+import type { ReloadInstanceRequest } from '../../app/shared/contracts/generated/host.ts';
+import { HttpListener } from '../../app/server/listener.ts';
+import { createRpcHandler } from '../../app/plugins/host/rpc.ts';
 import {
   rpcSchema,
   type RpcMethod,
   type RpcInputs,
   type RpcValues,
-} from '#plugin-contracts/rpc/schema';
+} from '../../app/shared/contracts/rpc/schema.ts';
 const owner = { principal: { kind: 'owner' } };
 const fixtureInspection = (modelPath: string): ModelInspection => ({
   architecture: 'fixture',

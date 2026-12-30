@@ -13,15 +13,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, relative, sep } from 'node:path';
-import {
-  findCommand,
-  isFile,
-  PACKAGING_DIR,
-  powerShell,
-  run,
-  type ReleaseContext,
-} from './host.ts';
-import { verifyDesktop } from './desktop.ts';
+import type { ReleaseContext } from '../config.ts';
+import { PACKAGING_DIR } from '../config.ts';
+import { findCommand, isFile, powerShell, run } from '../platform/exec.ts';
+import { verifyDesktop } from './verify.ts';
 
 export const PORTABLE_REQUIRED_FILES = [
   'tyloinfer.exe',
