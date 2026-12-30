@@ -1,0 +1,161 @@
+syntax = "proto3";
+
+package tyloi;
+
+enum BackendKind {
+  BACKEND_KIND_UNSPECIFIED = 0;
+  BACKEND_KIND_CPU = 1;
+  BACKEND_KIND_CUDA = 2;
+  BACKEND_KIND_METAL = 3;
+  BACKEND_KIND_HIP = 4;
+}
+
+message DeviceId {
+  optional BackendKind backend = 1;
+  optional int32 index = 2;
+  optional string uuid = 3;
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_INVALID_SPEC = 1;
+  ERROR_CODE_MODEL_NOT_FOUND = 2;
+  ERROR_CODE_MODEL_UNSUPPORTED = 3;
+  ERROR_CODE_VRAM_INSUFFICIENT = 4;
+  ERROR_CODE_RAM_INSUFFICIENT = 5;
+  ERROR_CODE_CONTEXT_EXCEEDED = 6;
+  ERROR_CODE_PREFIX_CACHE_MISS = 7;
+  ERROR_CODE_INSTANCE_NOT_FOUND = 8;
+  ERROR_CODE_INSTANCE_BUSY = 9;
+  ERROR_CODE_WORKER_CRASHED = 10;
+  ERROR_CODE_CANCELLED = 11;
+}
+
+message ErrorDetail {
+  ErrorCode code = 1;
+  string message = 2;
+  map<string, string> metadata = 3;
+}
+
+message AdjustmentReason {
+  string field_path = 1;
+  string requested = 2;
+  string effective = 3;
+  string reason = 4;
+}
+
+message LeasePing {
+  int64 sequence = 1;
+  int64 sent_at_unix_ms = 2;
+}
+
+message LeasePong {
+  int64 sequence = 1;
+  int64 acknowledged_at_unix_ms = 2;
+}
+
+message LoadProgress {
+  int32 completed = 1;
+  int32 total = 2;
+  string stage = 3;
+  string message = 4;
+}
+
+message LogLine {
+  string level = 1;
+  string message = 2;
+  int64 emitted_at_unix_ms = 3;
+}
+
+message UpdateMemoryBudgetRequest {
+  string instance_id = 1;
+  optional uint64 gpu_budget_bytes = 2;
+  optional uint64 ram_budget_bytes = 3;
+  optional uint64 resident_budget_bytes = 4;
+}
+
+message MemoryBudgetResponse {
+  string instance_id = 1;
+  uint64 gpu_budget_bytes = 2;
+  uint64 ram_budget_bytes = 3;
+  uint64 resident_budget_bytes = 4;
+}
+
+enum CacheOperation {
+  CACHE_OPERATION_UNSPECIFIED = 0;
+  CACHE_OPERATION_CLEAR = 1;
+  CACHE_OPERATION_TRIM = 2;
+  CACHE_OPERATION_REFRESH = 3;
+  CACHE_OPERATION_SET_BUDGET = 4;
+}
+
+message ManageCacheRequest {
+  string instance_id = 1;
+  CacheOperation operation = 2;
+  optional uint64 budget_bytes = 3;
+}
+
+message ManageCacheResponse {
+  string instance_id = 1;
+  uint64 affected_bytes = 2;
+  uint64 remaining_bytes = 3;
+}
+
+enum SessionOperation {
+  SESSION_OPERATION_UNSPECIFIED = 0;
+  SESSION_OPERATION_FORK = 1;
+  SESSION_OPERATION_CLOSE = 2;
+  SESSION_OPERATION_CANCEL = 3;
+}
+
+message ManageSessionRequest {
+  string instance_id = 1;
+  string session_id = 2;
+  SessionOperation operation = 3;
+  optional string parent_session_id = 4;
+}
+
+message ManageSessionResponse {
+  string instance_id = 1;
+  string session_id = 2;
+  string state = 3;
+}
+
+message WatchTelemetryRequest {
+  repeated string instance_ids = 1;
+  optional int32 interval_ms = 2;
+}
+
+message DynamicMetrics {
+  int64 sampled_at_unix_ms = 1;
+  repeated DeviceMetrics devices = 2;
+  repeated InstanceMetrics instances = 3;
+}
+
+message DeviceMetrics {
+  DeviceId device = 1;
+  uint64 used_vram_bytes = 2;
+  uint64 kv_cache_bytes = 3;
+  uint64 prefix_cache_bytes = 4;
+  double utilization_percent = 5;
+}
+
+message InstanceMetrics {
+  string instance_id = 1;
+  int32 active_requests = 2;
+  double tokens_per_second = 3;
+  uint64 kv_cache_bytes = 4;
+  uint64 prefix_cache_bytes = 5;
+}
+
+message WorkerTelemetryRequest {
+  optional bool include_static = 1;
+}
+
+message ShutdownRequest {
+  optional int32 grace_ms = 1;
+}
+
+message ShutdownResponse {
+  bool drained = 1;
+}

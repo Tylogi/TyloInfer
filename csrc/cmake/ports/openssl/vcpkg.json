@@ -1,0 +1,6 @@
+{
+  "name": "openssl",
+  "version-string": "boringssl",
+  "description": "Use BoringSSL as the OpenSSL provider required by gRPC.",
+  "dependencies": ["boringssl"]
+}

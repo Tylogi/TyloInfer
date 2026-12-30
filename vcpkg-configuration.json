@@ -1,0 +1,8 @@
+{
+  "default-registry": {
+    "kind": "builtin",
+    "baseline": "5b8ceba742fd2e081353562aa736febf128e939e"
+  },
+  "overlay-ports": ["csrc/cmake/ports"],
+  "overlay-triplets": ["csrc/cmake/triplets"]
+}

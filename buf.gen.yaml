@@ -1,0 +1,27 @@
+version: v2
+clean: true
+plugins:
+  - local: protoc-gen-ts_proto
+    out: app/contracts/generated
+    opt:
+      - enumsAsLiterals=true
+      - exportCommonSymbols=false
+      - forceLong=bigint
+      - importSuffix=.ts
+      - oneof=unions-value
+      - onlyTypes=true
+      - outputServices=none
+      - useOptionals=messages
+  - local: protoc-gen-ts_proto
+    out: app/inference/rpc/generated
+    opt:
+      - enumsAsLiterals=true
+      - exportCommonSymbols=false
+      - forceLong=bigint
+      - importSuffix=.ts
+      - oneof=unions-value
+      - outputClientImpl=grpc-js
+      - outputJsonMethods=false
+      - outputPartialMethods=false
+      - outputServices=grpc-js
+      - useOptionals=messages

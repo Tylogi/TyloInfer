@@ -152,6 +152,39 @@ await test('C1 enforces the direct matrix including relative paths, SDKs and pac
   }
 });
 
+await test('RPC headers are isolated and engine core cannot depend on worker entrypoints', (t) => {
+  const { scan } = fixture(t, {
+    'transport/rpc/server.cpp':
+      '#include <grpcpp/grpcpp.h>\n#include <grpc++/grpc++.h>\n#include <google/protobuf/message.h>\n#include <absl/strings/string_view.h>',
+    'engine/worker/worker.cpp':
+      '#include <grpcpp/grpcpp.h>\n#include <google/protobuf/message.h>\n#include <absl/strings/string_view.h>\n#include "transport/rpc/server.h"',
+    'engine/core.cpp':
+      '#include <grpcpp/grpcpp.h>\n#include <grpc++/grpc++.h>\n#include <google/protobuf/message.h>\n#include <absl/strings/string_view.h>\n#include "worker/worker.h"\n#include "common.pb.h"',
+    'host/main.cpp': '#include "transport/rpc/server.h"',
+    'transport/rpc/server.h': '',
+    'engine/worker/worker.h': '',
+  });
+  const diagnostics = scan(1).diagnostics.filter((d) => d.rule === 'C1');
+  assert.equal(diagnostics.length, 6);
+  assert(diagnostics.every((d) => d.file === 'csrc/engine/core.cpp'));
+});
+
+await test('RPC keeps generated headers private and cannot depend on legacy framing', (t) => {
+  const { scan } = fixture(t, {
+    'transport/rpc/server.h': '#include "detail.h"',
+    'transport/rpc/detail.h': '#include "host.grpc.pb.h"',
+    'transport/rpc/server.cpp': '#include "transport/protocol/profile.h"',
+  });
+  const { diagnostics } = scan(1);
+  assert.deepEqual(
+    diagnostics.map(({ rule, file }) => [rule, file]),
+    [
+      ['C1', 'csrc/transport/rpc/server.cpp'],
+      ['C3', 'csrc/transport/rpc/server.h'],
+    ],
+  );
+});
+
 await test('C1 applies the JSON consumer matrix even when the library resolves inside csrc', (t) => {
   const allowed = [
     'host/model/inspect.cpp',

@@ -1,4 +1,5 @@
 allowBuilds:
+  '@bufbuild/buf': true
   onnxruntime-node: false
   esbuild: true
   '@deepseek-ai/dsh-subprocess-local': true

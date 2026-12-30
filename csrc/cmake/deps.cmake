@@ -1,5 +1,3 @@
-set(TYLOINFER_DEPS_CACHE_DIR "$ENV{TYLOINFER_DEPS_CACHE_DIR}" CACHE PATH
-    "Shared FetchContent directory for native dependencies")
 if(TYLOINFER_DEPS_CACHE_DIR AND NOT DEFINED FETCHCONTENT_BASE_DIR)
     set(FETCHCONTENT_BASE_DIR "${TYLOINFER_DEPS_CACHE_DIR}" CACHE PATH
         "Base directory for FetchContent dependencies")

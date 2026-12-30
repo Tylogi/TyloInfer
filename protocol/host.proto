@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+package tyloi;
+
+import "common.proto";
+import "inference.proto";
+import "plan.proto";
+import "spec.proto";
+
+message ReloadInstanceRequest {
+  string instance_id = 1;
+  LoadSpec replacement = 2;
+}
+
+service HostControlService {
+  rpc AttachOwnerLease(stream LeasePing) returns (stream LeasePong);
+  rpc GetHardware(GetHardwareRequest) returns (HardwareSnapshot);
+  rpc InspectModel(InspectModelRequest) returns (ModelInspection);
+  rpc PlanModel(PlanModelRequest) returns (PlanResult);
+  rpc DecodeTokens(DecodeTokensRequest) returns (DecodeTokensResponse);
+  rpc ListInstances(ListInstancesRequest) returns (ListInstancesResponse);
+  rpc LoadInstance(LoadSpec) returns (stream LoadEvent);
+  rpc UnloadInstance(UnloadInstanceRequest) returns (UnloadInstanceResponse);
+  rpc ReloadInstance(ReloadInstanceRequest) returns (stream LoadEvent);
+  rpc UpdateMemoryBudget(UpdateMemoryBudgetRequest) returns (MemoryBudgetResponse);
+  rpc ManageCache(ManageCacheRequest) returns (ManageCacheResponse);
+  rpc ManageSession(ManageSessionRequest) returns (ManageSessionResponse);
+  rpc WatchTelemetry(WatchTelemetryRequest) returns (stream TelemetryEvent);
+}
+
+service HostInferenceService {
+  rpc Generate(GenerateRequest) returns (stream GenerateEvent);
+  rpc Decide(DecideRequest) returns (DecideResponse);
+  rpc Realtime(stream RealtimeClientEvent) returns (stream RealtimeServerEvent);
+  rpc CountTokens(CountTokensRequest) returns (CountTokensResponse);
+  rpc Score(ScoreRequest) returns (ScoreResponse);
+  rpc PrepareMedia(stream PrepareMediaChunk) returns (PrepareMediaResponse);
+  rpc ComputeMel(ComputeMelRequest) returns (ComputeMelResponse);
+}

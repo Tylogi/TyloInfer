@@ -15,6 +15,8 @@ jobs:
           node-version: '24.22.3'
       - run: npm install --global pnpm@11.28.5
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run proto:lint
+      - run: pnpm run proto:check
       - run: pnpm format:check
       - run: pnpm typecheck
       - run: pnpm lint

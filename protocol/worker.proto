@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package tyloi;
+
+import "common.proto";
+import "inference.proto";
+import "plan.proto";
+import "spec.proto";
+
+message ReloadWorkerRequest {
+  LoadSpec replacement = 1;
+}
+
+message WorkerTelemetrySnapshot {
+  StaticSnapshot static_snapshot = 1;
+  DynamicMetrics dynamic_metrics = 2;
+}
+
+service WorkerControlService {
+  rpc AttachLease(stream LeasePing) returns (stream LeasePong);
+  rpc Initialize(LoadSpec) returns (stream LoadEvent);
+  rpc Reload(ReloadWorkerRequest) returns (stream LoadEvent);
+  rpc UpdateMemoryBudget(UpdateMemoryBudgetRequest) returns (MemoryBudgetResponse);
+  rpc ManageCache(ManageCacheRequest) returns (ManageCacheResponse);
+  rpc ManageSession(ManageSessionRequest) returns (ManageSessionResponse);
+  rpc GetTelemetry(WorkerTelemetryRequest) returns (WorkerTelemetrySnapshot);
+  rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+}
+
+service WorkerInferenceService {
+  rpc Generate(GenerateRequest) returns (stream GenerateEvent);
+  rpc Decide(DecideRequest) returns (DecideResponse);
+  rpc Realtime(stream RealtimeClientEvent) returns (stream RealtimeServerEvent);
+  rpc CountTokens(CountTokensRequest) returns (CountTokensResponse);
+  rpc Score(ScoreRequest) returns (ScoreResponse);
+  rpc PrepareMedia(stream PrepareMediaChunk) returns (PrepareMediaResponse);
+  rpc ComputeMel(ComputeMelRequest) returns (ComputeMelResponse);
+}

@@ -2,6 +2,9 @@
 
 find_package(Threads REQUIRED)
 add_subdirectory(protocol)
+if(TYLOINFER_BUILD_RPC)
+    add_subdirectory(rpc)
+endif()
 
 # Keep httplib's macros and include directory exclusive to the HTTP translation unit.
 add_library(mfq-transport-http OBJECT src/http.cpp)

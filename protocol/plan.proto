@@ -1,0 +1,131 @@
+syntax = "proto3";
+
+package tyloi;
+
+import "common.proto";
+import "spec.proto";
+
+message DeviceInfo {
+  DeviceId id = 1;
+  string name = 2;
+  string architecture = 3;
+  uint64 total_vram_bytes = 4;
+  uint64 free_vram_bytes = 5;
+  uint64 reserved_by_host_bytes = 6;
+  double utilization_percent = 7;
+  optional double temperature_celsius = 8;
+  bool unified_memory = 9;
+}
+
+message HardwareSnapshot {
+  string os = 1;
+  string cpu_model = 2;
+  int32 cpu_physical_cores = 3;
+  int32 cpu_logical_cores = 4;
+  uint64 total_ram_bytes = 5;
+  uint64 available_ram_bytes = 6;
+  repeated DeviceInfo devices = 7;
+  int64 sampled_at_unix_ms = 8;
+  string backend = 9;
+  uint32 plugin_abi = 10;
+  int32 cuda_runtime_major = 11;
+  int32 cuda_runtime_minor = 12;
+  string driver_version = 13;
+  string metal_feature_set = 14;
+  string hip_runtime_version = 15;
+}
+
+message StaticSnapshot {
+  string host_version = 1;
+  HardwareSnapshot hardware = 2;
+  repeated InstanceSnapshot instances = 3;
+}
+
+message TelemetryEvent {
+  oneof event {
+    StaticSnapshot static_snapshot = 1;
+    DynamicMetrics dynamic_metrics = 2;
+    ErrorDetail error = 3;
+  }
+}
+
+message GetHardwareRequest {
+  optional bool refresh = 1;
+}
+
+message TensorEntry {
+  string name = 1;
+  string dtype = 2;
+  repeated int64 shape = 3;
+  uint64 nbytes = 4;
+}
+
+message InspectModelRequest {
+  string model_path = 1;
+  optional int32 page_size = 2;
+  optional string page_token = 3;
+}
+
+message ModelCapabilities {
+  bool chat = 1;
+  bool tools = 2;
+  bool thinking = 3;
+  bool vision = 4;
+  bool video = 5;
+  bool audio_in = 6;
+  bool audio_duplex = 7;
+  bool decision = 8;
+  bool mtp = 9;
+  bool prefix_cache = 10;
+}
+
+message ModelInspection {
+  string architecture = 1;
+  string format = 2;
+  uint64 total_weight_bytes = 3;
+  int32 num_layers = 4;
+  int32 hidden_size = 5;
+  int32 vocab_size = 6;
+  int32 native_context_length = 7;
+  ModelCapabilities capabilities = 8;
+  string graph_json = 9;
+  repeated TensorEntry tensors = 10;
+  string next_page_token = 11;
+  map<string, string> metadata = 12;
+}
+
+message PlanModelRequest {
+  LoadSpec load_spec = 1;
+  optional bool include_breakdown = 2;
+}
+
+message DecodeTokensRequest {
+  string model_path = 1;
+  repeated int64 token_ids = 2;
+}
+
+message DecodeTokensResponse {
+  string text = 1;
+}
+
+message DevicePlanBreakdown {
+  DeviceId device = 1;
+  uint64 weight_bytes = 2;
+  uint64 kv_bytes = 3;
+  uint64 workspace_bytes = 4;
+  uint64 overhead_bytes = 5;
+  uint64 total_required_bytes = 6;
+  uint64 available_bytes = 7;
+}
+
+message PlanResult {
+  bool feasible = 1;
+  repeated string blocking_reasons = 2;
+  repeated string warnings = 3;
+  EffectiveLoadSpec projected_spec = 4;
+  repeated DevicePlanBreakdown per_device = 5;
+  uint64 required_ram_bytes = 6;
+  uint64 required_ssd_bytes = 7;
+  int32 max_feasible_context = 8;
+  double bytes_per_kv_token = 9;
+}

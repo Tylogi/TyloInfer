@@ -46,7 +46,14 @@ const dependencies: Record<string, string[]> = {
   plugins: ['package.json'],
 };
 const nodePackages: Record<string, string[]> = {
-  inference: ['fflate', 'saxes', 'pdfjs-dist', 'onnxruntime-node'],
+  inference: [
+    'fflate',
+    'saxes',
+    'pdfjs-dist',
+    'onnxruntime-node',
+    '@grpc/grpc-js',
+    '@bufbuild/protobuf',
+  ],
   server: ['fastify', '@fastify/websocket', 'ws'],
   host: ['@deepseek-ai/dsh', '@deepseek-ai/dsh-llm', '@deepseek-ai/schemastery'],
   desktop: ['electron'],
@@ -321,6 +328,13 @@ export const layers = ESLintUtils.RuleCreator.withoutDocs({
       const to = layer(file);
       const role = testRole(parts);
       if (role && (role !== test || from !== to)) return `${to} ${role} test code`;
+      if (
+        from !== 'inference' &&
+        to === 'inference' &&
+        parts[2] === 'rpc' &&
+        parts[3] === 'generated'
+      )
+        return 'inference/rpc/generated';
       if (packageLayer === 'web/api' && to === 'ui') return to;
       if (to === 'web' && (webBase || webArea === 'features')) {
         const target = parts

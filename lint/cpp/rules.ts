@@ -37,6 +37,8 @@ export const includeRoots = [
 ];
 
 const modules = [
+  /^engine\/worker\//,
+  /^transport\/rpc\//,
   /^engine\/requests\/(?:text|media)\//,
   /^engine\/backends\/[^/]+\//,
   /^transport\/protocol\//,
@@ -54,6 +56,7 @@ export function moduleOf(file: string): string {
 
 const json = /(?:^|\/)nlohmann\/json[^/]*\.hpp$/;
 const http = /(?:^|\/)httplib\.h$/;
+const rpcHeaders = /(?:^|\/)(?:grpc(?:pp|\+\+)?\/|google\/protobuf\/|absl\/)|\.pb\.h$/;
 const mlx = /^(?:mlx\/|fmt\/|metal-cpp\/)/;
 const weightReaders = /^engine\/weights\/(?:source\/.*|moe\/profile)\.cpp$/;
 const jsonConsumers = [
@@ -114,7 +117,7 @@ const directions: Direction[] = [
   {
     from: /^host\//,
     allow:
-      /^(?:host\/|transport\/include\/|engine\/(?:[^/]+\.h$|models\/source\/|memory\/host\.h$))/,
+      /^(?:host\/|transport\/include\/|transport\/rpc\/(?:server|client|auth|convert)\.(?:h|hpp)$|engine\/(?:[^/]+\.h$|models\/source\/|memory\/host\.h$))/,
   },
   {
     from: /^transport\//,
@@ -135,10 +138,16 @@ const directions: Direction[] = [
     allow: /^engine\/requests\/(?:capabilities|sampling)\.h$/,
   },
   { from: /^transport\/protocol\//, deny: /^transport\/(?:include|src)\// },
+  { from: /^transport\/rpc\//, deny: /^transport\/(?!rpc\/)/ },
   { from: /^transport\/(?!.*\.cpp$)/, deny: /^engine\/engine\.h$/ },
   {
-    from: /^engine\//,
+    from: /^engine\/worker\//,
+    allow: /^(?:engine\/|transport\/rpc\/)/,
+  },
+  {
+    from: /^engine\/(?!worker\/)/,
     allow: /^(?:engine|plugins)\//,
+    deny: /^engine\/worker\//,
   },
   { from: /^engine\/(?!plugins\/)/, deny: /^plugins\// },
   { from: /^engine\/(?:models\/|residency\.h$)/, deny: backend },
@@ -212,6 +221,8 @@ function forbiddenLocal(file: string, target: string): boolean {
 }
 
 export function forbiddenEdge({ file, target, kind }: Edge): boolean {
+  // gRPC, protobuf, and Abseil stay inside the transport adapter and engine worker entrypoint.
+  if (rpcHeaders.test(target) && !/^(?:transport\/rpc|engine\/worker)\//.test(file)) return true;
   // A vendored nlohmann header and a fetched one have the same consumers.
   if (json.test(target)) return !jsonConsumers.some((pattern) => pattern.test(file));
   if (file.startsWith('engine/weights/') && target === 'fstream') return !weightReaders.test(file);
@@ -233,6 +244,10 @@ export function forbiddenEdge({ file, target, kind }: Edge): boolean {
 
 type Isolation = { from: RegExp; units?: boolean; forbidden: (edge: Edge) => boolean };
 export const isolation: Isolation[] = [
+  {
+    from: /^transport\/rpc\/(?:server|client|auth|convert)\.(?:h|hpp)$/,
+    forbidden: ({ target }) => rpcHeaders.test(target),
+  },
   {
     from: /^engine\/(?:weights\/|residency\.h$)/,
     units: true,

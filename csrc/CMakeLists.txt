@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.26)
 
+option(TYLOINFER_BUILD_TRANSPORT "Build private transport for Engine applications" ON)
+option(TYLOINFER_BUILD_RPC "Build the gRPC transport and protocol tests" OFF)
+set(TYLOINFER_DEPS_CACHE_DIR "$ENV{TYLOINFER_DEPS_CACHE_DIR}" CACHE PATH
+    "Shared cache for native dependencies")
+
 # Keep direct Ninja/Makefile builds consistent with make, respecting toolchains and CC/CXX.
 if(NOT CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMAKE_TOOLCHAIN_FILE}
    AND CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
@@ -16,6 +21,9 @@ if(NOT CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMAKE_TOOLCHAIN_FILE}
     if(NOT DEFINED ENV{CXX})
         set(CMAKE_CXX_COMPILER "${_cxx}" CACHE STRING "C++ compiler")
     endif()
+endif()
+if(TYLOINFER_BUILD_TRANSPORT AND TYLOINFER_BUILD_RPC)
+    include(cmake/rpc.cmake)
 endif()
 project(mfq_cpp_runtime LANGUAGES CXX)
 
@@ -114,12 +122,6 @@ if(TYLOINFER_BUILD_CUDA_ENGINE AND TYLOINFER_BUILD_METAL_RUNTIME)
     message(FATAL_ERROR
         "Select either TYLOINFER_BUILD_CUDA_ENGINE or TYLOINFER_BUILD_METAL_RUNTIME; use separate build directories for both backends")
 endif()
-
-option(
-    TYLOINFER_BUILD_TRANSPORT
-    "Build private HTTP/stdio transport for Engine applications"
-    ON
-)
 
 if(TYLOINFER_BUILD_METAL_RUNTIME AND NOT APPLE)
     message(FATAL_ERROR "TYLOINFER_BUILD_METAL_RUNTIME requires macOS")
