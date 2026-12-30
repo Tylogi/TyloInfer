@@ -1,5 +1,5 @@
 // Font normalization adapted from DeepSeek Harness (MIT).
-// See LICENSES/DeepSeek-Harness-MIT.txt.
+// See NOTICE (DeepSeek Harness).
 const genericFamilies = new Set([
   'serif',
   'sans-serif',

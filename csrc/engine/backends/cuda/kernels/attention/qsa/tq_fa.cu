@@ -2,7 +2,7 @@
 // 51fe42c5d14bfb9adf0612ff98a9ab79e0e7275c (MIT).
 // Copyright (c) 2023-2026 The ggml authors.
 // Native additions preserve four-token groups, packed H4 KV, and QSA history.
-// See LICENSES/llama.cpp-MIT.txt.
+// See NOTICE.
 #include "tq_fa_mma.cuh"
 #include "tq_fa.h"
 #include "tq_fa_sparse.cuh"

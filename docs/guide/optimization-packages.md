@@ -41,12 +41,12 @@ plugins/
       tyloinfer-opt-dflash2.dll
       plugin.json
       LICENSE
-      LICENSES/
+      NOTICE
     qwen4/
       tyloinfer-opt-qwen4.dll
       plugin.json
       LICENSE
-      LICENSES/
+      NOTICE
 ```
 
 Linux uses the corresponding `.so` libraries.

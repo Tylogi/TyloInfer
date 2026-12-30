@@ -60,7 +60,7 @@ function validateFiles(item: Manifest) {
   for (const { name, size, url, sha256 } of item.files) {
     total += size;
     if (
-      (name !== library(item.id) && name !== 'LICENSE' && !/^LICENSES\/[\w-][\w.-]*$/.test(name)) ||
+      (name !== library(item.id) && name !== 'LICENSE' && name !== 'NOTICE') ||
       names.has(name) ||
       !Number.isSafeInteger(size) ||
       size < 1 ||
@@ -340,7 +340,7 @@ export class Optimizations {
         throw new Error('Package in use or unfinished update');
       const replacing = existsSync(destination);
       if (replacing) {
-        const expected = new Set([item.library, 'plugin.json', 'LICENSE', 'LICENSES', '.disabled']);
+        const expected = new Set([item.library, 'plugin.json', 'LICENSE', 'NOTICE', '.disabled']);
         if (
           !lstatSync(destination).isDirectory() ||
           !lstatSync(join(destination, item.library)).isFile() ||

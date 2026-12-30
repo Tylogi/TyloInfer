@@ -120,7 +120,7 @@ TyloInfer/
 | `csrc/tools/`、`csrc/tests/` | 独立原生离线工具与原生单元测试 | `make test engine` |
 | `tests/numerics/` | 独立离线数值参考生成脚本、固定样本与比对报告（隔离 PyTorch 等外部框架） | 独立验证环境执行 |
 
-> **源码归属原则**：未修改源码的外部 C++ 库全部通过 `csrc/cmake/` 在配置期拉取，源码不入仓；经过修改、裁剪或接口改造的代码直接归属于消费它的第一方模块目录，上游出处与许可证登记在根目录 `NOTICE` 与 `LICENSES/`，不设独立的 `dependencies/` / `components/` / `third_party/` 目录。
+> **源码归属原则**：未修改源码的外部 C++ 库全部通过 `csrc/cmake/` 在配置期拉取，源码不入仓；经过修改、裁剪或接口改造的代码直接归属于消费它的第一方模块目录，上游出处与许可证登记在根目录 `NOTICE`，不设独立的 `dependencies/` / `components/` / `third_party/` 目录。
 
 ---
 

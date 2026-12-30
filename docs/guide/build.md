@@ -381,7 +381,7 @@ shard family.
 Install FFmpeg and ffprobe for media input. To bundle them for Studio and Agent, point `TYLOINFER_MEDIA_BIN` at a directory with both standalone executables and their `LICENSE.ffmpeg` notice. Otherwise both commands must be on the runtime PATH. The [voice component](../runtime/minicpmo45.md) uses ONNX Runtime through the app workspace.
 
 The package uses the [Apache 2.0 license](../../LICENSE). Third-party
-notices are in [NOTICE](../../NOTICE) and [LICENSES](../../LICENSES/).
+notices are in [NOTICE](../../NOTICE).
 
 ## Fit row residuals
 

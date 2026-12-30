@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createContext, parseArguments, PROJECT_DIR, type ReleaseContext } from './config.ts';
 import { prependPath, run, setEnv } from './platform/exec.ts';
@@ -66,11 +66,6 @@ function stageLicenses(context: ReleaseContext): void {
   mkdirSync(licenses, { recursive: true });
   copyFileSync(join(PROJECT_DIR, 'LICENSE'), join(licenses, 'TyloInfer-Apache-2.0.txt'));
   copyFileSync(join(PROJECT_DIR, 'NOTICE'), join(licenses, 'NOTICE.txt'));
-  for (const name of readdirSync(join(PROJECT_DIR, 'LICENSES'))
-    .filter((name) => name.endsWith('.txt'))
-    .sort()) {
-    copyFileSync(join(PROJECT_DIR, 'LICENSES', name), join(licenses, name));
-  }
 }
 
 async function runJsStage(context: ReleaseContext): Promise<void> {

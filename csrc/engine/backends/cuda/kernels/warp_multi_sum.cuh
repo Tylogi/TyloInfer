@@ -1,6 +1,6 @@
 // Adapted from Strata's src/kernels/cuda/s26_tsum.cuh.
 // Copyright (c) 2026 Niko1221 and the Strata contributors.
-// MIT license: LICENSES/Strata-MIT.txt.
+// MIT license: NOTICE.
 #pragma once
 #include <cuda_runtime.h>
 

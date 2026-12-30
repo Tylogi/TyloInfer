@@ -2,7 +2,7 @@
 #include "../iq_selectors.cuh"
 // Included after Dot inside gguf_dot.cuh. Keep the bundled ggml dot arithmetic
 // and split its weight decode from activation work, as in Strata's multi-row
-// traits (MIT, LICENSES/Strata-MIT.txt).
+// traits (MIT, NOTICE).
 template <int Format> struct PreparedDot : Dot<Format> {
     struct Weight {
         const void* data;

@@ -1,6 +1,6 @@
 // Adapted from Basalt include/basalt/kernels/pdl.hpp at
 // e55557b8bc1202c117a9f31dface8167edc6102e.
-// Copyright (c) 2026 Jesús Gulfo. MIT; see LICENSES/Basalt-MIT.txt.
+// Copyright (c) 2026 Jesús Gulfo. MIT; see NOTICE.
 #pragma once
 #include <cuda_runtime.h>
 #include <map>

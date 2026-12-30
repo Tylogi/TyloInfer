@@ -7,7 +7,7 @@ namespace tyloi::cuda::gguf {
 namespace {
 // Q8_1 activation dots use the bundled llama.cpp/ggml implementation (MIT).
 // Warp/block assignment and the custom Q2_0 dot follow Strata iq_kernels.cu,
-// Copyright (c) 2026 Niko1221 and contributors, MIT: LICENSES/Strata-MIT.txt.
+// Copyright (c) 2026 Niko1221 and contributors, MIT: NOTICE.
 
 // The weighted numerator stays below 2^23 even for signed-byte inputs:
 // 2 * 16 * 43 * 128 * 31 = 5,459,968. Conversion to FP32 is exact.

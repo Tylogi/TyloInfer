@@ -7,7 +7,7 @@
 namespace {
 using namespace tyloi::cuda::dflash2::selector;
 
-// Keep the greedy chain on device (ExLlamaV3, LICENSES/exllamav3-MIT.txt).
+// Keep the greedy chain on device (ExLlamaV3, NOTICE).
 // Warp zero resolves ties by vocabulary ID and normalizes the winning score.
 template <bool Compact, bool Window> __global__ void greedy(TyloInferDFlash2BlockV1 b) {
     const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;

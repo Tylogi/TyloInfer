@@ -2,7 +2,7 @@
 // src/kernels/cpu/kq_dots_avx2.cpp and nvfp4_avx2.cpp.
 // Copyright (c) 2026 Niko1221 and the Strata contributors.
 // Incorporated ggml code: Copyright (c) 2023-2026 The ggml authors.
-// MIT: LICENSES/Strata-MIT.txt and LICENSES/llama.cpp-MIT.txt.
+// MIT: NOTICE.
 #include "gguf_cpu_simd.h"
 #define GGML_COMMON_DECL_C
 #define GGML_COMMON_IMPL_C

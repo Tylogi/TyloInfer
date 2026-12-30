@@ -2,12 +2,13 @@ TyloInfer
 =========
 
 TyloInfer's original code is licensed under the Apache License 2.0 in `LICENSE`.
-Every third-party component below keeps its own license text; the texts live in
-`LICENSES/` and this file is the single index to them.
+Every third-party component below keeps its own copyright and license terms; the
+referenced non-Apache license texts are included in full in the appendices at
+the end of this file.
 
 MiniCPM-o 4.5 speech graphs
---------------------------
-The Token2Wav ONNX graphs in app/shared/inference/voice are derived from
+---------------------------
+The Token2Wav ONNX graphs in `app/shared/inference/voice` are derived from
 OpenBMB MiniCPM-o 4.5, revision 503e754207c94da6bb26850b4469f367c9ea3582.
 Source: https://huggingface.co/openbmb/MiniCPM-o-4_5
 The matching speech weights are downloaded separately.
@@ -16,9 +17,19 @@ The following integrated components retain their original license terms.
 
 Xolotl
 ------
-Xolotl's grouped KV reads and Basalt's tiled Inkling attention informed
-TyloInfer's CUDA relative-attention design.
-License: MIT (`LICENSES/Xolotl-MIT.txt`).
+Xolotl's grouped KV reads informed TyloInfer's CUDA relative-attention design.
+Copyright (c) 2026 Niko1221 and the Strata contributors
+Copyright (c) 2026 Indras Mirror (Malich Coory) and the Xolotl contributors
+License: MIT (Appendix A)
+
+Basalt
+------
+Basalt's tiled Inkling attention informed TyloInfer's CUDA relative-attention
+design, and `csrc/engine/backends/cuda/kernels/dependent_launch.cuh` is adapted
+from Basalt `include/basalt/kernels/pdl.hpp` at revision
+e55557b8bc1202c117a9f31dface8167edc6102e.
+Copyright (c) 2026 Jesús Gulfo
+License: MIT (Appendix A)
 
 LiquidAI d1
 -----------
@@ -26,16 +37,16 @@ The d1 text prompt and readout in the native CUDA and managed System One
 adapters are adapted from LiquidAI/d1-2B prompt.py and api.py at revision
 a6bce774e6dde338dcc3036ceb5d91f78bf4c19e.
 Source: https://huggingface.co/LiquidAI/d1-2B
-License: LFM Open License v1.0 (`LICENSES/LiquidAI-d1-LFM-Open-License.txt`).
+License: LFM Open License v1.0 (Appendix B)
 The LFM3 operators also follow modeling_lfm3.py from that revision.
 Copyright 2026 The HuggingFace Team. All rights reserved.
-License: Apache License 2.0 (`LICENSE`).
+License: Apache License 2.0 (`LICENSE`)
 
 zip
 ---
 The Windows standalone updater uses the zip Rust crate to read release ZIPs.
 Copyright (c) 2014 Mathijs van de Nes
-License: MIT (`LICENSES/zip-MIT.txt`)
+License: MIT (Appendix A)
 
 oMLX
 ----
@@ -81,7 +92,7 @@ Reference: omlx/patches/mlx_lm_mtp/batch_policy.py
 
 The upstream Qwen4 decode-step kernel carries an adaptation from mlx-serve.
 Copyright (c) 2026 David Dalcu
-License: MIT (`LICENSES/mlx-serve-MIT.txt`)
+License: MIT (Appendix A)
 Source: https://github.com/ddalcu/mlx-serve
 
 MLX
@@ -90,8 +101,10 @@ The grouped QSA decode kernel follows the online softmax reduction order of
 the MLX v0.32.4 vector SDPA kernel, with separate FP16 K/V inputs per request.
 DFlash2 draft attention follows the same reduction order and reads BF16 K/V
 directly from each request's cache.
-Copyright (c) 2024 Apple Inc.
-License: MIT (`LICENSES/MLX-MIT.txt`)
+TyloInfer's native-scale MXFP8 small-inner-dimension grouped projection schedule
+is adapted from MLX's fp_qmv_quad_impl, retaining the original scale layout.
+Copyright © 2023-2025 Apple Inc.
+License: MIT (Appendix A)
 Source: https://github.com/ml-explore/mlx
 
 llama.cpp / GGML
@@ -104,7 +117,7 @@ based on commit 25a1d63f4346b472e508c6dbd9ab2ed1d81ace2e, with TyloInfer-specifi
 modifications.
 
 Copyright (c) 2023-2026 The ggml authors
-License: MIT (`LICENSES/llama.cpp-MIT.txt`)
+License: MIT (Appendix A)
 Source: https://github.com/ggml-org/llama.cpp
 The CUDA MMQ and sparse prefill Flash Attention kernels also incorporate
 commit 51fe42c5d14bfb9adf0612ff98a9ab79e0e7275c. Native QSA additions retain
@@ -117,9 +130,11 @@ Its amalgamated headers retain their embedded SPDX copyright
 notices for incorporated MIT-licensed portions.
 
 Copyright (c) 2013-2025 Niels Lohmann
-Additional incorporated MIT portions are copyright Evan Nemerson, the Abseil
-Authors, Björn Hoehrmann, and Florian Loitsch.
-License: MIT (`LICENSES/nlohmann-json-MIT.txt`)
+Copyright (c) 2016-2021 Evan Nemerson
+Copyright (c) 2018 The Abseil Authors
+Copyright (c) 2008-2009 Björn Hoehrmann
+Copyright (c) 2009 Florian Loitsch
+License: MIT (Appendix A)
 Source: https://github.com/nlohmann/json
 
 DeepSelect
@@ -128,16 +143,8 @@ TyloInfer's Metal FP32 top-512 kernel is an independent adaptation of DeepSelect
 moving-threshold candidate-selection algorithm.
 
 Copyright (c) 2025 DeepSeek
-License: MIT (`LICENSES/DeepSelect-MIT.txt`)
+License: MIT (Appendix A)
 Source: https://github.com/deepseek-ai/DeepSelect
-
-MLX
----
-TyloInfer's native-scale MXFP8 small-inner-dimension grouped projection schedule
-is adapted from MLX's fp_qmv_quad_impl, retaining the original scale layout.
-Copyright © 2023-2025 Apple Inc.
-License: MIT (`LICENSES/MLX-MIT.txt`)
-Source: https://github.com/ml-explore/mlx
 
 Strata
 ------
@@ -150,10 +157,9 @@ CPU GGUF projection kernels under `csrc/engine/backends/cpu/native/` adapt
 Strata's IQ, K-quant, Q5_1/Q8_0, NVFP4 and trellis dot products and its
 quantization layer's x86 kernels. Their activation layouts and multi-token
 weight reuse are integrated with TyloInfer's shared host expert operator.
-Incorporated ggml dot products retain the ggml MIT terms
-(`LICENSES/llama.cpp-MIT.txt`).
+Incorporated ggml dot products retain the ggml MIT terms (see llama.cpp / GGML).
 Copyright (c) 2026 Niko1221 and the Strata contributors
-License: MIT (`LICENSES/Strata-MIT.txt`)
+License: MIT (Appendix A)
 Source: https://github.com/Niko1221/strata
 
 Splash
@@ -164,54 +170,8 @@ The GPU operators, attention tile and KV geometry headers under
 (revision cabbad2732b027540f5a141511544e0bb62224b7), and are included by
 TyloInfer's Metal GGUF ops. No Splash server or model runner is included.
 Splash's own third-party material (ggml format tables and decoders) keeps its
-MIT terms in its THIRD_PARTY_NOTICES.
-License: Apache License 2.0 (`csrc/engine/backends/metal/ops/gguf/LICENSE`)
-Source: `csrc/engine/backends/metal/ops/gguf/SOURCE`
+MIT terms (see llama.cpp / GGML and Appendix A).
 
-ExLlamaV3
----------
-The dflash2 GPU chain scheduling in `csrc/engine/backends/cuda/kernels/attention/dflash2/attention.cu`
-follows ExLlamaV3.
-Copyright (c) 2025 Turboderp
-License: MIT (`LICENSES/exllamav3-MIT.txt`)
-Source: https://github.com/turboderp-org/exllamav3
-
-ANE
----
-The private ANE interface and dynamic MIL matmul layout in
-`csrc/engine/backends/metal/native/ane.h` are adapted from maderix/ANE
-(training/ane_runtime.h and training/training_dynamic/mil_dynamic.h).
-Copyright (c) 2026 maderix
-License: MIT (`LICENSES/ANE-MIT.txt`)
-Source: https://github.com/maderix/ANE
-
-DeepSeek Harness
-----------------
-TyloInfer's `dsh/` runtime integration builds on the published deepseek-harness
-packages (version pin recorded in `dsh/package.json`); the upstream repository
-carries its own license text.
-Copyright (c) 2026 DeepSeek
-License: MIT (`LICENSES/DeepSeek-Harness-MIT.txt`)
-Source: https://github.com/deepseek-ai/deepseek-harness
-
-Model vendor icons
-------------------
-The Qwen, DeepSeek, Z.ai and Gemma vector paths in the Studio web UI are
-adapted from LobeHub Icons. Their notice travels with the icons in the web
-bundle.
-Copyright (c) 2023 LobeHub
-License: MIT (`app/web/public/model-vendor-icons.LICENSE.txt` and
-`TyloInferStudio/public/model-vendor-icons.LICENSE.txt`)
-Source: https://github.com/lobehub/lobe-icons
-
-Gyro trellis reference search and codebook
------------------------------------------
-Copyright 2026 AgentionAI (Laurent Zuijdwijk).
-License: Apache License 2.0 (`csrc/engine/tensor/encoding/gyro/LICENSE`).
-See `csrc/engine/tensor/encoding/gyro/NOTICE`.
-
-Splash
-------
 The ancestor-query transform and recurrent scan in the Flash-Next Gated
 DeltaNet verification kernel are adapted from Splash's
 `gdn_decode_prologue`, `gdn_decode_transform`, `gdn_decode_scan`,
@@ -222,9 +182,163 @@ The greedy DFlash2 tree growth and history lookup priors also adapt
 `runtime/metal/kernels/decode/sampling.metal` and `runtime/model/LookupProposals.hpp`.
 Packed row allocation adapts `runtime/model/StepCosts.cpp`.
 Batched QSA split reduction adapts `runtime/metal/kernels/common/paged_attention_tile.h`.
-License: Apache-2.0 (`LICENSE`)
-Source: https://github.com/incoai/splash
-Reference: release 1.7.0, runtime/metal/kernels/decode/gdn.metal
+
+License: Apache License 2.0 (`LICENSE`)
+Source: https://github.com/incoai/splash (also recorded in
+`csrc/engine/backends/metal/ops/gguf/SOURCE`; release 1.7.0,
+`runtime/metal/kernels/decode/gdn.metal`)
+
+ExLlamaV3
+---------
+The dflash2 GPU chain scheduling in `csrc/engine/backends/cuda/kernels/attention/dflash2/attention.cu`
+follows ExLlamaV3.
+Copyright (c) 2025 Turboderp
+License: MIT (Appendix A)
+Source: https://github.com/turboderp-org/exllamav3
+
+ANE
+---
+The private ANE interface and dynamic MIL matmul layout in
+`csrc/engine/backends/metal/native/ane.h` are adapted from maderix/ANE
+(training/ane_runtime.h and training/training_dynamic/mil_dynamic.h).
+Copyright (c) 2026 maderix
+License: MIT (Appendix A)
+Source: https://github.com/maderix/ANE
+
+DeepSeek Harness
+----------------
+TyloInfer's Agent runtime integration builds on the published deepseek-harness
+packages (version pin recorded in `package.json`); the upstream repository
+carries its own license text.
+Copyright (c) 2026 DeepSeek
+License: MIT (Appendix A)
+Source: https://github.com/deepseek-ai/deepseek-harness
+
+Model vendor icons
+------------------
+The Qwen, DeepSeek, Z.ai and Gemma vector paths in the Studio web UI are
+adapted from LobeHub Icons.
+Copyright (c) 2023 LobeHub
+License: MIT (Appendix A)
+Source: https://github.com/lobehub/lobe-icons
+
+The MiniCPM vector path is adapted from the official MiniCPM-o demo favicon
+(coordinates normalized to 24 units; colors removed for outline display).
+Source: https://github.com/OpenBMB/MiniCPM-V/blob/main/web_demos/minicpm-o_2.6/web_server/public/favicon.svg
+Author: OpenBMB MiniCPM-V contributors
+License: Apache License 2.0 (`LICENSE`)
+
+Gyro trellis reference search and codebook
+------------------------------------------
+Gyro TQ trellis tensor formats: specification and reference implementation.
+Copyright 2026 AgentionAI (Laurent Zuijdwijk).
+This product includes the Gyro format specification and reference code developed by
+AgentionAI (https://gitlab.com/agentionai-group/agention-gyro).
+The Gyro format builds on trellis-coded quantization with incoherence processing as
+described in QTIP (Tseng et al., 2024, "QTIP: Quantization with Trellises and
+Incoherence Processing").
+The normative codebook is included with its declaration reformatted.
+The codebook binary16 values are unchanged. Runtime format decoders follow the
+reference bitstream and codebook specification.
+License: Apache License 2.0 (`LICENSE`)
 
 The third-party license notices above must accompany source and binary
 distributions that contain these components or substantial portions of them.
+
+================================================================================
+Appendix A: MIT License
+================================================================================
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+Appendix B: LFM Open License v1.0
+================================================================================
+
+LFM Open License v1.0
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+"License" shall mean the terms and conditions for use, reproduction, and distribution as defined by this document.
+
+"Licensor" shall mean Liquid AI, Inc.
+
+"Legal Entity" shall mean the union of the acting entity and all other entities that control, are controlled by, or are under common control with that entity. For the purposes of this definition, "control" means (i) the power, direct or indirect, to cause the direction or management of such entity, whether by contract or otherwise, or (ii) ownership of fifty percent (50%) or more of the outstanding shares, or (iii) beneficial ownership of such entity.
+
+"You" (or "Your") shall mean an individual or Legal Entity exercising permissions granted by this License.
+
+"Source" form shall mean the preferred form for making modifications, including but not limited to software source code, documentation source, and configuration files.
+
+"Object" form shall mean any form resulting from mechanical transformation or translation of a Source form, including but not limited to compiled object code, generated documentation, and conversions to other media types.
+
+"Work" shall mean the work of authorship, whether in Source or Object form, made available under the License, as indicated by a copyright notice that is included in or attached to the work.
+
+"Derivative Works" shall mean any work, whether in Source or Object form, that is based on (or derived from) the Work and for which the editorial revisions, annotations, elaborations, or other modifications represent, as a whole, an original work of authorship. For the purposes of this License, Derivative Works shall not include works that remain separable from, or merely link (or bind by name) to the interfaces of, the Work and Derivative Works thereof.
+
+"Contribution" shall mean any work of authorship, including the original version of the Work and any modifications or additions to that Work or Derivative Works thereof, that is intentionally submitted to Licensor for inclusion in the Work by the copyright owner or by an individual or Legal Entity authorized to submit on behalf of the copyright owner. For the purposes of this definition, "submitted" means any form of electronic, verbal, or written communication sent to the Licensor or its representatives, including but not limited to communication on electronic mailing lists, source code control systems, and issue tracking systems that are managed by, or on behalf of, the Licensor for the purpose of discussing and improving the Work, but excluding communication that is conspicuously marked or otherwise designated in writing by the copyright owner as "Not a Contribution."
+
+"Contributor" shall mean Licensor and any individual or Legal Entity on behalf of whom a Contribution has been received by Licensor and subsequently incorporated within the Work.
+
+"Commercial Use" shall mean any use of the Work for direct or indirect commercial advantage or monetary compensation.
+
+"Qualified Non-Profit Organization" shall mean a Legal Entity that is organized and operated exclusively for religious, charitable, scientific, testing for public safety, literary, or educational purposes, and which is exempt from federal income tax under Section 501(c)(3) of the United States Internal Revenue Code of 1986, as amended, or any equivalent non-profit or charitable organization in a foreign jurisdiction.
+
+"Non-Commercial or Research Purposes" shall mean purposes that do not involve any use of the Work or a Derivative Work for Commercial Use.
+
+"Threshold" shall mean annual revenue of 10 million United States dollars ($10,000,000) or more.
+
+2. Grant of Copyright License. Subject to the terms and conditions of this License, including the Commercial Use limitation set forth in Section 5, each Contributor hereby grants to You a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare Derivative Works of, publicly display, publicly perform, sublicense, and distribute the Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of this License, including the Commercial Use limitation set forth in Section 5, each Contributor hereby grants to You a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable (except as stated in this section) patent license to make, have made, use, offer to sell, sell, import, and otherwise transfer the Work, where such license applies only to those patent claims licensable by such Contributor that are necessarily infringed by their Contribution(s) alone or by combination of their Contribution(s) with the Work to which such Contribution(s) was submitted. If You institute patent litigation against any entity (including a cross-claim or counterclaim in a lawsuit) alleging that the Work or a Contribution incorporated within the Work constitutes direct or contributory patent infringement, then any patent licenses granted to You under this License for that Work shall terminate as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the Work or Derivative Works thereof in any medium, with or without modifications, and in Source or Object form, provided that You meet the following conditions:
+
+(a) You must give any other recipients of the Work or Derivative Works a copy of this License; and
+
+(b) You must cause any modified files to carry prominent notices stating that You changed the files; and
+
+(c) You must retain, in the Source form of any Derivative Works that You distribute, all copyright, patent, trademark, and attribution notices from the Source form of the Work, excluding those notices that do not pertain to any part of the Derivative Works; and
+
+(d) If the Work includes a "NOTICE" text file as part of its distribution, then any Derivative Works that You distribute must include a readable copy of the attribution notices contained within such NOTICE file, excluding those notices that do not pertain to any part of the Derivative Works, in at least one of the following places: within a NOTICE text file distributed as part of the Derivative Works; within the Source form or documentation, if provided along with the Derivative Works; or, within a display generated by the Derivative Works, if and wherever such third-party notices normally appear. The contents of the NOTICE file are for informational purposes only and do not modify the License. You may add Your own attribution notices within Derivative Works that You distribute, alongside or as an addendum to the NOTICE text from the Work, provided that such additional attribution notices cannot be construed as modifying the License.
+
+You may add Your own copyright statement to Your modifications and may provide additional or different license terms and conditions for use, reproduction, or distribution of Your modifications, or for any such Derivative Works as a whole, provided Your use, reproduction, and distribution of the Work otherwise complies with the conditions stated in this License.
+
+5. Commercial Use Limitation.
+
+(a) The rights granted under this License for Commercial Use are conditioned upon You or Your Legal Entity not exceeding the Threshold.
+
+(b) Any Commercial Use of the Work or a Derivative Work by a Legal Entity that exceeds the Threshold is not licensed under this Agreement.
+
+(c) The Threshold shall not apply to a Qualified Non-Profit Organization's use of the Work or a Derivative Work for Non-Commercial or Research Purposes.
+
+6. Submission of Contributions. Unless You explicitly state otherwise, any Contribution intentionally submitted for inclusion in the Work by You to the Licensor shall be under the terms and conditions of this License, without any additional terms or conditions. Notwithstanding the above, nothing herein shall supersede or modify the terms of any separate license agreement you may have executed with Licensor regarding such Contributions.
+
+7. Trademarks. This License does not grant permission to use the trade names, trademarks, service marks, or product names of the Licensor, except for the reasonable and customary use in describing the origin of the Work and reproducing the content of the NOTICE file.
+
+8. Disclaimer of Warranty. Unless required by applicable law or agreed to in writing, Licensor provides the Work (and each Contributor provides its Contributions) on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE. You are solely responsible for determining the appropriateness of using or redistributing the Work and assume any risks associated with Your exercise of permissions under this License.
+
+9. Limitation of Liability. In no event and under no legal theory, whether in tort (including negligence), contract, or otherwise, unless required by applicable law (such as deliberate and grossly negligent acts) or agreed to in writing, shall any Contributor be liable to You for damages, including any direct, indirect, special, incidental, or consequential damages of any character arising as a result of this License or out of the use or inability to use the Work (including but not limited to damages for loss of goodwill, work stoppage, computer failure or malfunction, or any and all other commercial damages or losses), even if such Contributor has been advised of the possibility of such damages.
+
+10. Accepting Warranty or Additional Liability. While redistributing the Work or Derivative Works thereof, You may choose to offer, and charge a fee for, acceptance of support, warranty, indemnity, or other liability obligations and/or rights consistent with this License. However, in accepting such obligations, You may act only on Your own behalf and on Your sole responsibility, not on behalf of any other Contributor, and only if You agree to indemnify, defend, and hold each Contributor harmless for any liability incurred by, or claims asserted against, such Contributor by reason of your accepting any such warranty or additional liability.
+
+11. Termination. This License will terminate automatically and immediately if You fail to comply with any of its terms and conditions. Upon termination, You must cease all use of the Work and any Derivative Works and delete all copies in Your possession.
+
+END OF TERMS AND CONDITIONS

@@ -33,7 +33,7 @@ namespace tyloi::cuda {
 std::optional<PhysicalDeviceMemoryStats> physical_device_memory_stats(int device) {
 #ifdef _WIN32
     // Adapted from Strata's nvml_device_free (src/core/expert_cache.cpp, MIT;
-    // LICENSES/Strata-MIT.txt). NVML reports the whole card while
+    // NOTICE). NVML reports the whole card while
     // CUDA/DXGI can expose this process's allowance under WDDM. A free-memory
     // bound must honor both before admitting revocable expert pages.
     // nvmlMemory_t ABI: NVIDIA NVML API, structnvmlMemory__t.html (v1).

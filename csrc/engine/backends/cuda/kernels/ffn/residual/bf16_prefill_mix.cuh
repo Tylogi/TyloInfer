@@ -2,7 +2,7 @@
 
 // Adapted from Strata's gr_upmix_cuda_kernel (src/prefill/kernels.cu), MIT:
 // Copyright (c) 2026 Niko1221 and the Strata contributors.
-// LICENSES/Strata-MIT.txt
+// NOTICE
 // Keep the BF16 up projection and gated stream reduction in registers. Shape
 // dimensions are runtime values; groups of four streams bound shared/register
 // storage while arbitrary stream counts and matrix tails remain supported.

@@ -1,5 +1,5 @@
 // Adapted from Strata src/kernels/cuda/dflash2.cu, Copyright (c) 2026
-// Niko1221 and contributors, MIT: LICENSES/Strata-MIT.txt.
+// Niko1221 and contributors, MIT: NOTICE.
 // Signed-byte expansion is shared by all activation columns. The Q8
 // activation, F32 partial sums, XOR tree and BF16 output rounding are retained.
 #include "attention.h"

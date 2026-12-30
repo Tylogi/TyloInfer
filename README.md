@@ -111,4 +111,4 @@ TQ models are produced with [TyloQuant](https://github.com/Tylogi/TyloQuant), wh
 
 [Build](docs/guide/build.md) · [Serving](docs/guide/server.md) · [HTTP API](docs/api/http.md) · [TQ](docs/formats/tq.md) · [Runtime support](docs/runtime/support.md) · [Packaging](docs/guide/build.md#desktop-packaging)
 
-Licensed under [Apache 2.0](LICENSE). Third-party acknowledgements are in [NOTICE](NOTICE) and [LICENSES](LICENSES).
+Licensed under [Apache 2.0](LICENSE). Third-party acknowledgements are in [NOTICE](NOTICE).

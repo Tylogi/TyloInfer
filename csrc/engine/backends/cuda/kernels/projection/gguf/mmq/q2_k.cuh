@@ -1,4 +1,4 @@
-// Q2_K tile math derived from llama.cpp MMQ (MIT; LICENSES/llama.cpp-MIT.txt).
+// Q2_K tile math derived from llama.cpp MMQ (MIT; NOTICE).
 #pragma once
 #include "engine/backends/cuda/kernels/ggml/mmq.cuh"
 

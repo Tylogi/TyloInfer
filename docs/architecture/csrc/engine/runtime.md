@@ -29,7 +29,7 @@ ABI remains `include/mfq_text.h` and the `mfq_text_*` symbol family.
 
 Portions are adapted from `ggml-org/llama.cpp` commit
 `25a1d63f4346b472e508c6dbd9ab2ed1d81ace2e` and remain under the MIT license.
-See the repository `NOTICE` and `LICENSES/llama.cpp-MIT.txt`.
+See the repository `NOTICE` (llama.cpp / GGML).
 
 ## Runtime sampling profiles
 

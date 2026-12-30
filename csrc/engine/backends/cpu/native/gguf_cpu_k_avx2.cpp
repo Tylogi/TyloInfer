@@ -1,6 +1,6 @@
 // Q4_K and Q6_K dots adapted from Strata's kq_dots_avx2.cpp and dot_avx2.cpp.
 // Copyright (c) 2026 Niko1221 and the Strata contributors.
-// MIT license: LICENSES/Strata-MIT.txt.
+// MIT license: NOTICE.
 #include "gguf_cpu_simd.h"
 
 #define GGML_COMMON_DECL_CPP

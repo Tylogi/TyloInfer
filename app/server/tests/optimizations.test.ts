@@ -40,7 +40,7 @@ void test('optimization updates verify release assets and preserve disabled pack
     cuda_runtime_major: 12,
     platform: process.platform === 'win32' ? 'Windows' : 'Linux',
     architecture: process.arch === 'arm64' ? 'aarch64' : 'x86_64',
-    files: [library, 'LICENSE'].map((name) => ({
+    files: [library, 'LICENSE', 'NOTICE'].map((name) => ({
       name,
       size: name.length,
       sha256: createHash('sha256').update(name).digest('hex'),

@@ -111,4 +111,4 @@ TQ 模型由 [TyloQuant](https://github.com/Tylogi/TyloQuant) 生成，可为每
 
 [构建](docs/guide/build.md) · [服务部署](docs/guide/server.md) · [HTTP API](docs/api/http.md) · [TQ](docs/formats/tq.md) · [运行时支持](docs/runtime/support.md) · [打包](docs/guide/build.md#desktop-packaging)
 
-采用 [Apache 2.0](LICENSE) 许可；第三方声明见 [NOTICE](NOTICE) 与 [LICENSES](LICENSES)。
+采用 [Apache 2.0](LICENSE) 许可；第三方声明见 [NOTICE](NOTICE)。

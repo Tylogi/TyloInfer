@@ -1,4 +1,4 @@
-// Adapted from Strata's iq_avx2.hpp (MIT), LICENSES/Strata-MIT.txt.
+// Adapted from Strata's iq_avx2.hpp (MIT), NOTICE.
 // AVX-2 multi-token dot products for the i-quant expert
 // formats (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS) against Q8_K activations (ggml's block_q8_K).
 //

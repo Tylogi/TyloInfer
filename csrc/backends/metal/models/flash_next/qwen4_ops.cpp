@@ -37,7 +37,7 @@ constexpr int kGatedHcProjectionThreads = 256;
 constexpr int kGatedHcUpThreads = 320;
 
 // The online softmax reduction order follows MLX vector SDPA.
-// Copyright © 2024 Apple Inc. See LICENSES/MLX-MIT.txt.
+// Copyright © 2024 Apple Inc. See NOTICE.
 class QsaDenseDecodeBatch final : public mlx::core::Primitive, public tyloi::metal::PreparableKernel {
   public:
     QsaDenseDecodeBatch(mlx::core::Stream stream, bool gate) : Primitive(stream), gate_(gate) {}

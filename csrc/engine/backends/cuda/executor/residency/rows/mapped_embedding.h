@@ -9,7 +9,7 @@
 
 // Storage strategy adapted from Strata's NativeEmbed::load/gather_dev
 // in src/core/native_head.cpp, MIT license in
-// LICENSES/Strata-MIT.txt. Preserve MFQ's native floating dtype
+// NOTICE. Preserve MFQ's native floating dtype
 // and gather kernel; only the read-only embedding table changes placement.
 namespace tyloi::cuda {
 inline std::atomic<std::uint64_t> mapped_embedding_host_bytes{0};
