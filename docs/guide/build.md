@@ -8,7 +8,7 @@ the [TypeScript Server](server.md) and `--runtime`.
 
 ## Quick start
 
-Install CMake 3.26 or newer, a C++ toolchain, Node.js (`^24.22.3 || >=26.13.1`) and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram. Set `VCPKG_ROOT` to a bootstrapped [vcpkg checkout](../design/grpc-architecture.md#83-phase-0-构建与验证) for the native gRPC dependencies.
+Install CMake 3.26 or newer, a C++ toolchain, Node.js (`>=24`) and pnpm. CMake uses Node to generate the Unicode table for DeepSeek Engram. Set `VCPKG_ROOT` to a bootstrapped [vcpkg checkout](../design/grpc-architecture.md#83-phase-0-构建与验证) for the native gRPC dependencies.
 
 ```shell
 cd /path/to/TyloInfer

@@ -3,27 +3,14 @@ import { dirname, join, resolve } from 'node:path';
 import type { ReleaseContext } from '../config.ts';
 import { findCommand, getEnv, isDirectory, isFile, run } from './exec.ts';
 
-export const NODE_RANGE = '^24.22.3 || >=26.13.1';
-
-export function isSupportedNodeVersion(version: string): boolean {
-  if (!/^v?\d+\.\d+\.\d+$/.test(version)) return false;
-  const [major = 0, minor = 0, patch = 0] = version.replace(/^v/, '').split('.').map(Number);
-  if (major === 24) return minor > 22 || (minor === 22 && patch >= 3);
-  if (major === 26) return minor > 13 || (minor === 13 && patch >= 1);
-  return major > 26;
-}
-
-export function requireSupportedNode(version: string): void {
-  if (!isSupportedNodeVersion(version)) {
-    throw new Error(`Packaging requires official Node.js ${NODE_RANGE}. Found v${version}`);
-  }
-}
-
 export function verifyNodeDistribution(
   version = process.versions.node,
   execPath = process.execPath,
 ): string {
-  requireSupportedNode(version);
+  const major = Number(version.replace(/^v/, '').split('.')[0]);
+  if (!Number.isInteger(major) || major < 24) {
+    throw new Error(`Packaging requires Node.js >=24. Found v${version}`);
+  }
   const bin = dirname(execPath);
   const license = [join(bin, 'LICENSE'), join(bin, '..', 'LICENSE')].find((path) =>
     statSync(path, { throwIfNoEntry: false })?.isFile(),

@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { createContext, parseArguments, PROJECT_DIR, type ReleaseContext } from './config.ts';
 import { prependPath, run, setEnv } from './platform/exec.ts';
 import { BuildLock, BuildLockedError } from './platform/lock.ts';
-import { preflight, requireSupportedNode, verifyNodeDistribution } from './platform/preflight.ts';
+import { preflight, verifyNodeDistribution } from './platform/preflight.ts';
 import { buildDesktop, collectInstaller, desktopConfig } from './stages/build-desktop.ts';
 import { buildNodeBundles } from './stages/build-js.ts';
 import {
@@ -17,7 +17,7 @@ import { buildPortable, nsisString, portablePayload } from './stages/build-porta
 import { stageAgent, stageServer } from './stages/stage-runtime.ts';
 
 // Older Node releases silently skip every CLI guarded by import.meta.main.
-if (import.meta.main === undefined) requireSupportedNode(process.versions.node);
+if (import.meta.main === undefined) throw new Error('Packaging requires Node.js >=24.');
 
 export {
   createContext as newContext,

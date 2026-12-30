@@ -12,22 +12,22 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
-          node-version: '24.22.3'
+          node-version: '24'
       - run: npm install --global pnpm@11.28.5
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
-      - run: pnpm test
+      - run: make check ts
+      - run: make test ts
 
   cpu:
     runs-on: ubuntu-latest
     env:
-      CC: clang
-      CXX: clang++
+      BUILD_DIR: build/ci-cpu
+      JOBS: '4'
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
-          node-version: '24.22.3'
+          node-version: '24'
       - run: npm install --global pnpm@11.28.5
       - run: pnpm install --frozen-lockfile
       - name: Install build tools
@@ -39,14 +39,8 @@ jobs:
           vcpkgConfigurationJsonGlob: 'csrc/vcpkg-configuration.json'
       - name: Configure CPU tests
         run: >-
-          cmake -S csrc -B build/ci-cpu -G Ninja
-          -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DVCPKG_TARGET_TRIPLET=x64-linux-release -DVCPKG_HOST_TRIPLET=x64-linux-release
-          -DTYLOINFER_BUILD_TRANSPORT=ON -DTYLOINFER_BUILD_RPC=ON
-          -DTYLOINFER_BUILD_CUDA_ENGINE=OFF
-          -DTYLOINFER_BUILD_HIP_RUNTIME=OFF
-          -DTYLOINFER_BUILD_METAL_RUNTIME=OFF
-      - name: Check C++ module dependencies
-        run: node lint/cpp/check.ts --baseline lint/cpp/baseline.json --compile-commands build/ci-cpu/compile_commands.json
-      - run: cmake --build build/ci-cpu --parallel 4
-      - run: ctest --test-dir build/ci-cpu --parallel $(nproc) --output-on-failure --no-tests=error
+          make configure
+          CMAKE_ARGS="-DVCPKG_TARGET_TRIPLET=x64-linux-release -DVCPKG_HOST_TRIPLET=x64-linux-release
+          -DTYLOINFER_BUILD_CUDA_ENGINE=OFF -DTYLOINFER_BUILD_HIP_RUNTIME=OFF -DTYLOINFER_BUILD_METAL_RUNTIME=OFF"
+      - run: make lint cpp TIDY=0
+      - run: make test cpp

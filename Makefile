@@ -7,6 +7,7 @@ BUILD_TYPE ?= Release
 CLANG_FORMAT   ?= clang-format
 CLANG_TIDY     ?= clang-tidy
 RUN_CLANG_TIDY ?= run-clang-tidy
+TIDY           ?= 1
 
 TARGET := tyloi-host
 
@@ -54,7 +55,7 @@ help:
 
 $(BUILD_DIR)/CMakeCache.txt: Makefile
 	cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
-		-DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)" -DTYLOINFER_BUILD_RPC=ON
+		-DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)" -DTYLOINFER_BUILD_RPC=ON $(CMAKE_ARGS)
 
 configure: $(BUILD_DIR)/CMakeCache.txt
 
@@ -128,7 +129,7 @@ ifneq ($(R),)
 	cmake -Dbuild="$(BUILD_DIR)" -Dselector="$(R)" -Djobs="$(JOBS)" -P csrc/tests/run_selected.cmake
 else
 	cmake --build $(BUILD_DIR) --parallel $(JOBS)
-	ctest --test-dir $(BUILD_DIR) --no-tests=error --output-on-failure
+	ctest --test-dir $(BUILD_DIR) --parallel $(JOBS) --no-tests=error --output-on-failure
 endif
 endif
 endif
@@ -139,6 +140,9 @@ QUALITY_PARTS := $(or $(filter ts cpp,$(MAKECMDGOALS)),ts cpp)
 
 ifneq ($(filter-out 0 1 false true,$(CHECK)),)
 $(error Invalid CHECK='$(CHECK)'; expected 1/true or 0/false)
+endif
+ifneq ($(filter-out 0 1 false true,$(TIDY)),)
+$(error Invalid TIDY='$(TIDY)'; expected 1/true or 0/false)
 endif
 
 CPP_COMMANDS := $(wildcard $(BUILD_DIR)/compile_commands.json)
@@ -158,11 +162,13 @@ endif
 ifneq ($(filter cpp,$(QUALITY_PARTS)),)
 	$(if $(filter check,$@),$(MAKE) format cpp CHECK=1)
 	node lint/cpp/check.ts --baseline lint/cpp/baseline.json $(if $(CPP_COMMANDS),--compile-commands "$(CPP_COMMANDS)")
+ifeq ($(filter 0 false,$(TIDY)),)
 	$(MAKE) configure
 	@command -v "$(RUN_CLANG_TIDY)" >/dev/null || { echo "Missing $(RUN_CLANG_TIDY) on PATH" >&2; exit 1; }
 	@command -v "$(CLANG_TIDY)" >/dev/null || { echo "Missing $(CLANG_TIDY) on PATH" >&2; exit 1; }
 	$(RUN_CLANG_TIDY) -p $(BUILD_DIR) -j $(JOBS) -clang-tidy-binary $(CLANG_TIDY) \
 		-config-file csrc/.clang-tidy '$(CPP_LINT_FILTER)'
+endif
 endif
 
 ifeq ($(words $(QUALITY_PARTS)),2)

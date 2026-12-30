@@ -11,12 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { createContext, desktopConfig, nativeTestEnvironment, portablePayload } from '../build.ts';
 import { BuildLock, BuildLockedError } from '../platform/lock.ts';
 import { isMachOFile, resolveSigningIdentity } from '../platform/macos-sign.ts';
-import {
-  checkCudaTargets,
-  isSupportedNodeVersion,
-  NODE_RANGE,
-  verifyNodeDistribution,
-} from '../platform/preflight.ts';
+import { checkCudaTargets, verifyNodeDistribution } from '../platform/preflight.ts';
 import { externalPackagesFromMetafile } from '../stages/build-js.ts';
 import { createNativeCompilerEnv } from '../stages/build-native.ts';
 import { pruneNativeModules } from '../stages/stage-runtime.ts';
@@ -311,22 +306,9 @@ void test('bundled DSH sends images inline without a file upload or tracking ide
   assert.ok(message.content.some((block) => block.source?.type === 'base64'));
 });
 
-void test('Node distribution version check matches app engines.node', () => {
-  assert.equal(NODE_RANGE, manifest.engines.node);
-  for (const ok of ['24.22.3', 'v24.22.4', '24.23.0', '26.13.1', '26.14.0', '27.0.0']) {
-    assert.equal(isSupportedNodeVersion(ok), true, ok);
-  }
-  for (const bad of [
-    '22.12.0',
-    '24.0.0',
-    '24.1.0',
-    '24.22.2',
-    '25.0.0',
-    '26.13.0',
-    '27.0.0-rc.1',
-  ]) {
-    assert.equal(isSupportedNodeVersion(bad), false, bad);
-    assert.throws(() => verifyNodeDistribution(bad), /Packaging requires official Node.js/);
+void test('verifyNodeDistribution rejects unsupported Node versions', () => {
+  for (const bad of ['20.18.0', '22.12.0', '23.9.0']) {
+    assert.throws(() => verifyNodeDistribution(bad), /Packaging requires Node\.js >=24/);
   }
 });
 
