@@ -211,7 +211,7 @@ target_compile_features(tyloinfer-moe-cache-policy-test PRIVATE cxx_std_17)
 tyloinfer_test(cpu tyloinfer-moe-cache-policy-test)
 tyloinfer_add_core_test(tyloinfer-tensor-parallel-test tensor_parallel_test.cpp)
 
-add_executable(tyloinfer-cuda-startup-test ../commands/cuda_startup_test.cpp)
+add_executable(tyloinfer-cuda-startup-test ../engine/backends/cuda/tests/cuda_startup_test.cpp)
 target_include_directories(tyloinfer-cuda-startup-test PRIVATE ${PROJECT_SOURCE_DIR})
 target_compile_features(tyloinfer-cuda-startup-test PRIVATE cxx_std_17)
 tyloinfer_test(cpu tyloinfer-cuda-startup-test)

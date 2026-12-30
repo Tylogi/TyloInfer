@@ -45,13 +45,27 @@ struct HardwareInfo {
     std::vector<HardwareDevice> devices;
 };
 
+class WorkerProcess {
+  public:
+    virtual ~WorkerProcess() = default;
+    virtual const std::string& address() const = 0;
+    virtual const std::string& token() const = 0;
+    virtual int wait() = 0;
+    virtual void terminate() = 0;
+};
+
+using DeviceBytes = std::vector<std::pair<std::string, std::uint64_t>>;
+
 struct Control {
     HardwareInfo (*hardware)();
     void (*refresh)(HardwareInfo&);
     Inspection (*inspect)(const InspectRequest&);
     std::string (*decode)(const DecodeRequest&);
     planning::Model (*metadata)(const InspectRequest&);
-    planning::Result (*plan)(planning::Request);
+    std::function<planning::Result(planning::Request, const std::string&)> plan;
+    std::function<void(const std::string&, const DeviceBytes&, std::uint64_t)> calibrate;
+    std::function<void(const std::string&)> release;
+    std::function<std::unique_ptr<WorkerProcess>()> spawn;
     std::function<void()> owner_lost;
 };
 

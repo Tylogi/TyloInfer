@@ -54,6 +54,25 @@ export interface ChatInput_ChatTemplateKwargsEntry {
   value: string;
 }
 
+/** Tensor data uses contiguous little-endian values with no padding. */
+export interface MediaTensor {
+  dtype: string;
+  shape: bigint[];
+  data: Uint8Array;
+}
+
+/** Inline and streamed tensor attachments carry the same serialized payload. */
+export interface MediaPayload {
+  processor: string;
+  tensors: { [key: string]: MediaTensor };
+  cachedVideoHashes: string[];
+}
+
+export interface MediaPayload_TensorsEntry {
+  key: string;
+  value?: MediaTensor | undefined;
+}
+
 export interface MediaAttachment {
   mimeType: string;
   payload?:

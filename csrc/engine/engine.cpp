@@ -10,8 +10,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <utility>
 
 #include "engine/metrics.h"
@@ -31,6 +33,7 @@
 #include "engine/models/source/model.h"
 #include "engine/scheduler/request.h"
 #include "engine/requests/processor.h"
+#include "engine/requests/tokenizer.h"
 #include <stdexcept>
 #include <type_traits>
 
@@ -199,6 +202,9 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         info.decisions = model_info_.decision_readout && text_ && text_->supports_decisions();
         if (info.decisions && model_->decisions())
             info.decision_capabilities = caps;
+        // Ordinary causal models expose a common hidden-state/readout path for
+        // scoring. Duplex and decision models use different vocabularies.
+        info.probability = text_ && !info.duplex && !info.decisions;
         info.mtp_available = predictor != nullptr;
         auto scope = executor_->enter();
         tyloi::weights::LoadScope memory_load(*ledger_);
@@ -658,6 +664,136 @@ ControlResult Engine::control_command(ControlRequest request) {
     if (!ready_)
         throw std::runtime_error("engine is unloaded");
     auto scope = executor_->enter();
+    const auto score_tokens = [&](const engine::ScoreTokens& value,
+                                  const std::function<bool()>& cancelled) -> engine::LikelihoodResult {
+        if (!info_.probability)
+            throw std::invalid_argument("probability scoring is unavailable for this model");
+        if (!value.prompt_tokens || value.sequences.empty() || value.sequences.size() != value.targets.size())
+            throw std::invalid_argument("score requires a nonempty prompt and matching candidates");
+        if (value.sequences.size() > 64)
+            throw std::invalid_argument("score requires 1 to 64 candidates");
+
+        const auto max_context = static_cast<std::size_t>(info_.max_context);
+        const auto vocabulary = static_cast<std::size_t>(info_.vocab_size);
+        std::size_t total = 0;
+        for (std::size_t i = 0; i < value.sequences.size(); ++i) {
+            const auto& sequence = value.sequences[i];
+            const auto& targets = value.targets[i];
+            if (sequence.empty() || targets.empty() || value.prompt_tokens > sequence.size())
+                throw std::invalid_argument("score candidate has an invalid token sequence");
+            const auto expected = value.next_token ? 1U : sequence.size() - value.prompt_tokens;
+            if (targets.size() != expected)
+                throw std::invalid_argument("score candidate targets do not match the prompt boundary");
+            if (sequence.size() > 8192 || sequence.size() > max_context)
+                throw std::invalid_argument("score exceeds the loaded context or 8192-token scoring limit");
+            for (const auto token : sequence)
+                if (token < 0 || static_cast<std::size_t>(token) >= vocabulary)
+                    throw std::invalid_argument("score sequence contains a token outside the vocabulary");
+            for (const auto token : targets)
+                if (token < 0 || static_cast<std::size_t>(token) >= vocabulary)
+                    throw std::invalid_argument("score target contains a token outside the vocabulary");
+            if (total > 131072 - sequence.size())
+                throw std::invalid_argument("score exceeds the aggregate token limit");
+            total += sequence.size();
+        }
+
+        // Scoring is serialized by Scheduler. Reuse the idle state when one is
+        // available, otherwise use a temporary state (batch runtimes discard
+        // their serial state after the first request).
+        auto owned_state = idle_state_ ? std::unique_ptr<models::State>{} : model_->make_state();
+        auto* state = idle_state_ ? idle_state_.get() : owned_state.get();
+        if (!state)
+            throw std::logic_error("probability scoring has no model state");
+
+        const auto reset = [&] {
+            budget_->reserve(state->graph_exit_growth());
+            state->release_graphs();
+            budget_->reserve(state->reset_growth(1));
+            state->reset(1);
+        };
+        const auto finish = [&] {
+            if (executor_->requires_state_on_submit())
+                executor_->submit(state->storage());
+            executor_->drain();
+            budget_->reserve(state->graph_exit_growth());
+            state->release_graphs();
+        };
+
+        engine::LikelihoodResult result;
+        result.prompt_tokens = value.prompt_tokens;
+        try {
+            for (std::size_t candidate = 0; candidate < value.sequences.size(); ++candidate) {
+                if (cancelled && cancelled())
+                    throw std::runtime_error("Scoring cancelled");
+                reset();
+                const auto& sequence = value.sequences[candidate];
+                const auto& targets = value.targets[candidate];
+                const auto input_tokens = value.next_token ? sequence.size() : sequence.size() - 1;
+                if (!input_tokens)
+                    throw std::invalid_argument("score requires at least one input token");
+                models::Input input;
+                input.ids = ops::reshape(
+                    ops::tensor(std::span<const std::int64_t>(sequence.data(), input_tokens), config_.device), {1, -1});
+                input.advance = true;
+                budget_->reserve(state->growth(input, forward_options_));
+                auto hidden = model_->forward(std::move(input), *state, forward_options_);
+                const auto first_row = value.next_token ? input_tokens - 1 : value.prompt_tokens - 1;
+                if (hidden.dim() != 3 || hidden.size(0) != 1 || first_row + targets.size() > input_tokens)
+                    throw std::runtime_error("model returned insufficient hidden rows for score candidate");
+                if (executor_->requires_state_on_submit())
+                    executor_->submit(state->storage());
+                engine::TokenLikelihood scored;
+                scored.token_ids = targets;
+                scored.token_logprobs.reserve(targets.size());
+                // Bound each vocabulary readback to 16 MiB, including long continuations.
+                const auto batch_rows = std::max<std::size_t>(1, (16u << 20) / sizeof(float) / vocabulary);
+                for (std::size_t start = 0; start < targets.size(); start += batch_rows) {
+                    const auto count = std::min(batch_rows, targets.size() - start);
+                    if (cancelled && cancelled())
+                        throw std::runtime_error("Scoring cancelled");
+                    const auto begin = first_row + start;
+                    auto slice = ops::contiguous(ops::slice(hidden, 1, begin, begin + count));
+                    auto logits = ops::contiguous(model_->logits(slice, true, models::LogitPrecision::input));
+                    const auto numbers = ops::read_floats(logits);
+                    if (numbers.size() != count * vocabulary)
+                        throw std::runtime_error("Model returned insufficient logits for score candidate");
+                    for (std::size_t offset = start; offset < start + count; ++offset) {
+                        if (cancelled && cancelled())
+                            throw std::runtime_error("Scoring cancelled");
+                        const auto* row = numbers.data() + (offset - start) * vocabulary;
+                        float maximum = -std::numeric_limits<float>::infinity();
+                        for (std::size_t token = 0; token < vocabulary; ++token) {
+                            if (!std::isfinite(row[token]))
+                                throw std::runtime_error("model produced a non-finite score logit");
+                            maximum = std::max(maximum, row[token]);
+                        }
+                        double normalizer = 0.0;
+                        for (std::size_t token = 0; token < vocabulary; ++token)
+                            normalizer += std::exp(static_cast<double>(row[token] - maximum));
+                        const auto logprob = static_cast<double>(row[static_cast<std::size_t>(targets[offset])]) -
+                                             static_cast<double>(maximum) - std::log(normalizer);
+                        if (!std::isfinite(logprob) || logprob > 1e-5)
+                            throw std::runtime_error("model produced an invalid token log probability");
+                        scored.token_logprobs.push_back(logprob);
+                        scored.log_likelihood += logprob;
+                    }
+                }
+                result.scores.push_back(std::move(scored));
+            }
+            finish();
+        } catch (...) {
+            try {
+                finish();
+                if (idle_state_)
+                    reset();
+            } catch (...) {
+            }
+            throw;
+        }
+        if (idle_state_)
+            reset();
+        return result;
+    };
     return std::visit(
         [&](auto&& value) -> engine::ControlResult {
             using T = std::decay_t<decltype(value)>;
@@ -667,9 +803,15 @@ ControlResult Engine::control_command(ControlRequest request) {
                     throw std::invalid_argument("text control requires a tokenizer");
                 if constexpr (std::is_same_v<T, engine::DecodeTokens>)
                     return text_->decode_tokens(value.tokens, value.excluded);
-                else if constexpr (std::is_same_v<T, engine::CountTokens>)
-                    return engine::TokenCount{text_->count_tokens(value.prompt), info_.max_context};
-                else if constexpr (std::is_same_v<T, engine::PrepareDuplex>) {
+                else if constexpr (std::is_same_v<T, engine::CountTokens>) {
+                    if (!value.chat)
+                        return engine::TokenCount{text_->count_tokens(value.prompt), info_.max_context};
+                    InferenceInput input;
+                    input.chat_input = std::move(value.chat);
+                    input.sampling.max_tokens = 0;
+                    input.prefix_cache_enabled = false;
+                    return engine::TokenCount{text_->prepare(std::move(input), 0).prompt.size(), info_.max_context};
+                } else if constexpr (std::is_same_v<T, engine::PrepareDuplex>) {
                     text_->prepare_duplex_session(value.prompt, value.parameters);
                     return std::move(value.parameters);
                 } else {
@@ -685,6 +827,49 @@ ControlResult Engine::control_command(ControlRequest request) {
                     model_info_.streamed_kv, batch_ ? batch_->metrics() : Metrics{}, executor_->metrics(),
                     predictor_metrics, source_.get(), *ledger_, executor_->residency(), *cache_, *budget_,
                     executor_->resource_memory(config_.devices), config_.device, config_.online_budget);
+            } else if constexpr (std::is_same_v<T, engine::ScoreText>) {
+                if (!text_)
+                    throw std::invalid_argument("text control requires a tokenizer");
+                if (value.prompt.empty() || value.prompt.size() > 262144 || value.continuations.empty() ||
+                    value.continuations.size() > 64)
+                    throw std::invalid_argument("score requires a bounded prompt and 1 to 64 continuations");
+                const auto& tokenizer = text_->tokenizer();
+                const auto prompt = tokenizer.tokenize(value.prompt, false, false);
+                if (prompt.empty())
+                    throw std::invalid_argument("score prompt tokenized to an empty sequence");
+                engine::ScoreTokens prepared;
+                prepared.prompt_tokens = prompt.size();
+                prepared.next_token = value.next_token;
+                std::size_t total = 0;
+                for (const auto& continuation : value.continuations) {
+                    if (value.cancelled && value.cancelled())
+                        throw std::runtime_error("Scoring cancelled");
+                    if (continuation.empty() || continuation.size() > 65536)
+                        throw std::invalid_argument("score continuations must be nonempty and bounded");
+                    auto sequence =
+                        value.next_token ? prompt : tokenizer.tokenize(value.prompt + continuation, false, false);
+                    std::vector<std::int64_t> targets;
+                    if (value.next_token) {
+                        targets = tokenizer.tokenize(continuation, false, false);
+                        if (targets.size() != 1)
+                            throw std::invalid_argument("next_token candidates must encode to exactly one token");
+                    } else {
+                        if (sequence.size() <= prompt.size() ||
+                            !std::equal(prompt.begin(), prompt.end(), sequence.begin()))
+                            throw std::invalid_argument(
+                                "continuation changes the prompt token boundary; move the trailing whitespace into the "
+                                "continuation");
+                        targets.assign(sequence.begin() + prompt.size(), sequence.end());
+                    }
+                    total += sequence.size();
+                    if (total > 131072)
+                        throw std::invalid_argument("score exceeds the aggregate token limit");
+                    prepared.sequences.push_back(std::move(sequence));
+                    prepared.targets.push_back(std::move(targets));
+                }
+                return score_tokens(prepared, value.cancelled);
+            } else if constexpr (std::is_same_v<T, engine::ScoreTokens>) {
+                return score_tokens(value, {});
             } else
                 throw std::invalid_argument("model has no duplex component");
         },

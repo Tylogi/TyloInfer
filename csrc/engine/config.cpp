@@ -142,6 +142,24 @@ Config resolve_config(const EngineOptions& options) {
                               ? (options.device.is_cuda() ? default_concurrent_requests : 0)
                               : options.continuous_batching;
     auto config = resolve_config(options.prefill_chunk_size, capacity);
+    if (options.prefix_cache.enabled)
+        config.prefix_cache.enabled = *options.prefix_cache.enabled;
+    if (options.prefix_cache.hot_bytes)
+        config.prefix_cache.hot_bytes = *options.prefix_cache.hot_bytes;
+    if (options.prefix_cache.block_tokens) {
+        const auto tokens = *options.prefix_cache.block_tokens;
+        if (!tokens || tokens > 65536)
+            throw std::invalid_argument("prefix_cache.block_tokens must be in [1, 65536]");
+        config.prefix_cache.block_tokens = tokens;
+    }
+    if (options.cuda_graph)
+        config.decode_graph.enabled = config.continuous_batch.cuda_graph = *options.cuda_graph;
+    if (options.packed_prefill)
+        config.continuous_batch.packed_prefill = *options.packed_prefill;
+    if (options.online_budget)
+        config.online_budget = *options.online_budget;
+    if (options.resident_budget_bytes)
+        config.resident_budget_bytes = *options.resident_budget_bytes;
     if (options.prefix_cache.directory)
         config.prefix_cache.directory = *options.prefix_cache.directory;
     if (options.prefix_cache.disk_bytes)

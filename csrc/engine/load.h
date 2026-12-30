@@ -54,9 +54,12 @@ struct EngineOptions : LoadOptions {
     weights::LoadProgress load_progress;
     struct PrefixCacheOptions {
         std::optional<std::filesystem::path> directory;
-        std::optional<std::uint64_t> disk_bytes, ram_bytes;
+        std::optional<std::uint64_t> disk_bytes, ram_bytes, hot_bytes, block_tokens;
+        std::optional<bool> enabled;
     } prefix_cache;
     KvLoadOptions kv;
+    std::optional<bool> stream_layer_weights, native_mtp, cuda_graph, packed_prefill, online_budget;
+    std::optional<std::uint64_t> resident_budget_bytes;
     // An omitted limit selects automatic admission; zero retains serial compatibility.
     int continuous_batching = -1;
     // Zero selects Auto; the resolved runtime limit is always positive.

@@ -47,6 +47,20 @@ message ChatInput {
   map<string, string> chat_template_kwargs = 9;
 }
 
+// Tensor data uses contiguous little-endian values with no padding.
+message MediaTensor {
+  string dtype = 1;
+  repeated int64 shape = 2;
+  bytes data = 3;
+}
+
+// Inline and streamed tensor attachments carry the same serialized payload.
+message MediaPayload {
+  string processor = 1;
+  map<string, MediaTensor> tensors = 2;
+  repeated string cached_video_hashes = 3;
+}
+
 message MediaAttachment {
   string mime_type = 1;
   oneof payload {

@@ -808,6 +808,20 @@ message ChatInput {
   map<string, string> chat_template_kwargs = 9;
 }
 
+// Tensor data uses contiguous little-endian values with no padding.
+message MediaTensor {
+  string dtype = 1;
+  repeated int64 shape = 2;
+  bytes data = 3;
+}
+
+// Inline and streamed tensor attachments carry the same serialized payload.
+message MediaPayload {
+  string processor = 1;
+  map<string, MediaTensor> tensors = 2;
+  repeated string cached_video_hashes = 3;
+}
+
 message MediaAttachment {
   string mime_type = 1;
   oneof payload {
@@ -1263,7 +1277,7 @@ ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure --no-test
 
 启用 RPC 时，`tyloi-host --listen` 只链接 CPU 模型读取、分词器、硬件采样与 RPC 所需的静态库。CUDA 构建通过 NVML 按需读取设备指标，QSA 布局只使用描述符大小与进程配置。设备布局由原生规划器读取，TS 只消费能力和预算结果。
 
-`InferenceService` 启动时建立所有者租约，硬件查询、模型检查、解码及插件 ABI 查询均使用该连接。HTTP 与插件共用一条 `WatchTelemetry` 流。没有配置二进制时保留 OS 采样。加载或媒体处理首次需要旧传输时才启动 `--serve`，进程退出时先清理旧工作进程，再关闭遥测与租约。过渡期兼容入口在 Unix 转交同目录的 `tyloi-engine`，Windows 仅在调用旧入口时加载 `tyloi-runtime.dll`。
+`InferenceService` 启动时建立所有者租约，硬件查询、模型检查、解码及插件 ABI 查询均使用该连接。HTTP 与插件共用一条 `WatchTelemetry` 流。没有配置二进制时保留 OS 采样。阶段 3 起，Host 与 Worker 均只接受本地 gRPC 引导参数。Windows 由 `tyloi-engine.exe` 调用 `tyloi-runtime.dll` 的 `tyloi_engine_main` 导出入口。
 
 构建上述 RPC 配置后，可运行 `ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure` 验证权限、鉴权、模型分页、流取消与断租退出。单独运行 TS 集成测试时可用 `TYLOINFER_TEST_HOST` 指定可执行文件。
 
@@ -1274,6 +1288,14 @@ ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure --no-test
 `PlanResult` 返回各设备权重、KV、QSA、工作区和额外开销，统一内存只计一次。总 RAM 需求包含常驻开销，`tier` 单独列出 KV 的 RAM 工作集与 SSD 容量。`ram_budget_bytes` 是 KV 总预算，编码 QSA 的生效 `kv.ram_budget_bytes` 扣除工作集后交给运行时。请求配置和生效配置分别保存在 `projected_spec.requested` 和 `projected_spec.effective`，每项调整记录字段路径和原因。模型或资源不满足要求时返回 `feasible = false` 和 `blocking_reasons`，参数格式和读取错误使用 gRPC 状态及二进制错误详情。模型检查首帧也返回缓存结构和 YaRN 上限，客户端据此展示可用选项。
 
 `tyloinfer-kv-plan-test` 逐条核对 KV 参考数据，`tyloinfer-rpc-plan` 通过真实 Host 复验加载边界和可直接作为请求的预算样本。也可运行 `node app/inference/tests/models-load-plan.test.ts <tyloi-host>` 独立对拍。
+
+### 8.6 Phase 3 实例监管与推理转发
+
+`LoadInstance` 和 `ReloadInstance` 由 Host 获取本机模型元数据，在账本锁内重新采样并复核预算。通过后预留每张卡、RAM 与 SSD 的在途用量。初始化完成时按 Worker 的进程内存指标校准，系统空闲量中已扣除的常驻分配只计算一次。进程退出后，Host 回收预留并向订阅方报告异常退出。每个实例的加载、重载、卸载、调预算、缓存与会话变更串行执行。
+
+每个 Worker 由独立监管线程启动并等待退出，Linux 父线程与子进程寿命一致。Unix 使用独立的私有运行目录和 `worker.sock`，Windows 使用 Job Object 和带进程 ID 的私有发现文件。Host 保持双向租约，使用独立的控制与推理 Channel。下游 RPC 从上游的 `ServerContext` 派生，继承截止时间和取消通知。
+
+`Decide` 接管独立 D1 进程的推理入口。对于已预处理的多模态张量，`inline_bytes` 或按发送顺序拼接的 `PrepareMediaChunk.data` 均编码一个 `MediaPayload`，各张量直接携带二进制数据、类型和形状。句柄仅对当前已加载的实例有效。每个实例最多保留 256 个句柄和 1 GiB 的已上传数据，超限按上传顺序淘汰，已有请求持有的数据保留到请求结束。
 
 ## 9. 验证面与分阶段落地路线图
 
@@ -1296,5 +1318,5 @@ Phase 0 使用独立的 C++ 测试进程监听随机本机回环端口。TS 用�
 1. **阶段 1 — 最小通路冒烟**：跑通 TS ↔ C++ 最小 `GetHardware` + `WatchTelemetry` 端到端 gRPC 调用（覆盖 Linux UDS、macOS UDS、Windows Loopback + Bearer Token）。
 2. **阶段 2 — 纯 CPU `plan.*` 收口**：将 TS 侧显存/KV/QSA/上下文规划逻辑迁入 `csrc/engine/plan.*` 并通过 `HostControlService.PlanModel` 暴露，用现有测试套件做新旧规划结果对照验证。
 3. **阶段 3 — 新 `tyloi-engine` Worker 与 `tyloi-host` 重建**：基于 `csrc/transport/rpc/` 落地 `WorkerControlService` / `WorkerInferenceService`、`AttachLease` 生命周期绑定、逐卡显存原子预留账本及两跳取消转发。
-4. **阶段 4 — TS 侧切流与旧通信/CLI 退场**：`app/inference/` 切换至 `app/inference/rpc/` 客户端，全量通过现有端到端与桌面端测试后，整块删除 `csrc/commands/`、旧 `stdio`/`http` 传输、断链的旧 HIP `commands/`、命令行与环境变量拼接代码；`tyloinfer-d1-native` 在后续阶段并入 Decide。`packaging` 中的 `--self-test-metal` 暂放不动。
+4. **阶段 4 — TS 侧切流与旧通信/CLI 退场**：`app/inference/` 切换至 `app/inference/rpc/` 客户端，全量通过现有端到端与桌面端测试后，整块删除旧 `stdio`/`http` 传输、断链的旧 HIP `commands/`、命令行与环境变量拼接代码。`packaging` 中的 `--self-test-metal` 暂放不动。
 5. **阶段 5 — 清空 `TYLOINFER_*` 环境变量与门禁锁死**：删除 `csrc/engine/` 中全部测试/临时 verify 类 `TYLOINFER_*` 环境变量与 `environment_*` 入口，将确有产品价值的项全部纳入 `LoadSpec` → `EngineOptions`，开启 [lint/cpp](../../lint/cpp) 静态禁令彻底防回流。

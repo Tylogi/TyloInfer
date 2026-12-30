@@ -1,5 +1,6 @@
 #include "executable.h"
-#include "engine/plan.h"
+#include "ledger.h"
+#include "process.h"
 #include "hardware.h"
 #include "model/inspect.h"
 #include "transport/rpc/server.h"
@@ -59,27 +60,6 @@ Options parse(int argc, char** argv) {
     return result;
 }
 
-#if TYLOINFER_LEGACY_HOST_ENTRY
-// Only pre-migration entry points load the GPU runtime. Keep the same process
-// and inherited pipes so existing --serve owners can still supervise it.
-int legacy(int argc, char** argv) {
-    const auto directory = tyloi::host::executable_path().parent_path();
-#ifdef _WIN32
-    auto module = LoadLibraryExW((directory / "tyloi-runtime.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!module)
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Load tyloi-runtime");
-    auto entry = reinterpret_cast<int (*)(int, char**)>(GetProcAddress(module, "tyloi_host_main"));
-    if (!entry)
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Find tyloi_host_main");
-    return entry(argc, argv);
-#else
-    (void)argc;
-    execv((directory / "tyloi-engine").c_str(), argv);
-    throw std::system_error(errno, std::generic_category(), "Start tyloi-engine");
-#endif
-}
-#endif
-
 int run(int argc, char** argv) {
     using namespace tyloi;
 #ifdef __linux__
@@ -101,10 +81,25 @@ int run(int argc, char** argv) {
     std::promise<void> stopped;
     auto stop = [&] { stopped.set_value(); };
 #endif
-    const auto options = parse(argc, argv);
-    rpc::Server server(options.listen, options.endpoint_file,
-                       {host::sample_hardware, host::refresh_hardware, host::model::inspect_model,
-                        host::model::decode_tokens, host::model::planning_metadata, planning::plan, stop});
+    auto options = parse(argc, argv);
+    if (options.worker_bin.empty()) {
+#ifdef _WIN32
+        options.worker_bin = host::executable_path().parent_path() / "tyloi-engine.exe";
+#else
+        options.worker_bin = host::executable_path().parent_path() / "tyloi-engine";
+#endif
+    }
+    host::Ledger ledger;
+    rpc::Server server(
+        options.listen, options.endpoint_file,
+        {host::sample_hardware, host::refresh_hardware, host::model::inspect_model, host::model::decode_tokens,
+         host::model::planning_metadata,
+         [&](planning::Request request, const std::string& id) { return ledger.plan(std::move(request), id); },
+         [&](const std::string& id, const rpc::DeviceBytes& bytes, std::uint64_t ram) {
+             ledger.calibrate(id, bytes, ram);
+         },
+         [&](const std::string& id) { ledger.release(id); },
+         [&] { return std::make_unique<host::Process>(options.worker_bin); }, stop});
     if (options.log_level == "debug")
         std::clog << "Host control service listening on " << options.listen << '\n';
 #ifdef __linux__
@@ -120,10 +115,6 @@ int run(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     try {
-#if TYLOINFER_LEGACY_HOST_ENTRY
-        if (argc < 2 || !bootstrap(argv[1]))
-            return legacy(argc, argv);
-#endif
         return run(argc, argv);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

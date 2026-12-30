@@ -17,7 +17,7 @@ constexpr std::size_t terminal_reserve = sizeof(EngineEvent) + 128 + 64 + 512;
 std::size_t request_bytes(const EngineRequest& request) {
     const auto& input = request.input;
     std::size_t bytes = sizeof(request) + request.id.size() + input.prompt.size() + input.cache_plan.session_id.size() +
-                        request.token_ids.size() * sizeof(std::int64_t);
+                        (request.token_ids.size() + input.stop_token_ids.size()) * sizeof(std::int64_t);
     for (const auto& stop : input.stops)
         bytes += sizeof(stop) + stop.size();
     if (const auto& decision = request.decision) {

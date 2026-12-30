@@ -125,6 +125,7 @@ InferenceRequest TextProcessor::prepare(InferenceInput input, std::int64_t max_c
     work.sampling = input.sampling;
     work.cache_plan = std::move(input.cache_plan);
     work.stops = std::move(input.stops);
+    work.stop_token_ids = std::move(input.stop_token_ids);
 
     std::string prompt = std::move(input.prompt);
     std::vector<std::int64_t> system_prefix;

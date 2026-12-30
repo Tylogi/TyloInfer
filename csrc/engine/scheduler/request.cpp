@@ -28,6 +28,13 @@ void prepare_request(Request& current, const TextProcessor* text, const EngineIn
         input.sampling = request.input.sampling;
         input.cache_plan = request.input.cache_plan;
         input.stop_token_ids = info.stop_token_ids;
+        input.stop_token_ids.insert(request.input.stop_token_ids.begin(), request.input.stop_token_ids.end());
+        if (request.input.stream && text) {
+            tokenizer = &text->tokenizer();
+            input.chat = false;
+            input.stream = true;
+            input.stops = std::move(request.input.stops);
+        }
     } else {
         if (!text)
             throw std::invalid_argument("text input requires a tokenizer");

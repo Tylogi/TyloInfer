@@ -94,7 +94,7 @@ TokenOutput InferenceOutput::append(const std::vector<std::int64_t>& tokens) {
             break;
         ++result.completion_tokens;
         output.token_ids.push_back(token);
-        if (parser_ ? parser_->tokenizer.is_eog(token) : request_->stop_token_ids.contains(token)) {
+        if ((parser_ && parser_->tokenizer.is_eog(token)) || request_->stop_token_ids.contains(token)) {
             stopped_ = true;
             result.finish_reason = "stop";
             break;

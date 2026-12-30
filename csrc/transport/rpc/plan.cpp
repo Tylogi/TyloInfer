@@ -442,7 +442,7 @@ void profile(const planning::CacheProfile& src, CacheProfile& dst) {
     }
 }
 
-void plan_model(const Control& control, const PlanModelRequest& request, PlanResult& out) {
+void plan_model(const Control& control, const PlanModelRequest& request, PlanResult& out, bool reserve) {
     const auto& spec = request.load_spec();
     planning::Request input;
     HardwareSnapshot sampled;
@@ -463,6 +463,6 @@ void plan_model(const Control& control, const PlanModelRequest& request, PlanRes
         input.paired_settings.stream_layers = !pair.full_vram();
         context_settings(pair.context(), input.paired_settings);
     }
-    write_plan(control.plan(std::move(input)), request, hw, out);
+    write_plan(control.plan(std::move(input), reserve ? spec.instance_id() : std::string{}), request, hw, out);
 }
 } // namespace tyloi::rpc

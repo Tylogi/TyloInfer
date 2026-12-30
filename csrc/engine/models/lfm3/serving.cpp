@@ -3,8 +3,10 @@
 #include "engine.h"
 #include "engine/weights/source/meta.h"
 
+#if !defined(TYLOINFER_HAS_METAL) || !TYLOINFER_HAS_METAL
 #include "engine/backends/cuda/native/device.h"
 #include "engine/backends/cuda/executor/executor.h"
+#endif
 #include "engine/tensor/encoding/ggml/include/gguf.h"
 #include "engine/engine.h"
 #include "engine/requests/tokenizer.h"
@@ -21,6 +23,14 @@
 #include <string_view>
 
 namespace tyloi::models::lfm3::d1 {
+
+#if !defined(TYLOINFER_HAS_METAL) || !TYLOINFER_HAS_METAL
+std::unique_ptr<::tyloi::Executor> make_executor(int device) {
+    return std::make_unique<cuda::Executor>(cuda::Executor::Options{}, device);
+}
+
+#endif
+
 namespace {
 using nlohmann::json;
 using RequestJson = nlohmann::ordered_json;
@@ -335,8 +345,7 @@ class DecisionEngine final : public engine::Engine {
         for (const auto& value : cal_["temperatures"])
             check_temperature(value.get<double>());
         check_temperature(cal_.value("default", 1.0));
-        auto backend = std::make_unique<cuda::Executor>(cuda::Executor::Options{}, device_);
-        executor_ = std::move(backend);
+        executor_ = make_executor(device_);
         auto scope = executor_->enter();
         runtime_ = std::make_unique<d1::Engine>(input, true, streamed);
         const auto weights = runtime_->ready();
@@ -424,8 +433,11 @@ class DecisionEngine final : public engine::Engine {
             packs.begin(), packs.end(), [](const auto& a, const auto& b) { return a.tokens.size() < b.tokens.size(); });
         if (longest == packs.end())
             throw std::invalid_argument("d1 requires at least one question");
-        if (executor_->transient_storage_bytes())
+        if (executor_->transient_storage_bytes()) {
+#if !defined(TYLOINFER_HAS_METAL) || !TYLOINFER_HAS_METAL
             borrow_execution_storage(Device(kCUDA, device_), runtime_->workspace_bytes(longest->tokens.size()));
+#endif
+        }
         std::optional<VisualInput> visual;
         if (media && !output.stopped()) {
             const auto& first = packs.front();

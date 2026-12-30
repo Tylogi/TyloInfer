@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.26)
 
 option(TYLOINFER_BUILD_TRANSPORT "Build private transport for Engine applications" ON)
-option(TYLOINFER_BUILD_RPC "Build the gRPC transport and protocol tests" OFF)
+option(TYLOINFER_BUILD_RPC "Build the gRPC host and worker" ON)
 set(TYLOINFER_DEPS_CACHE_DIR "$ENV{TYLOINFER_DEPS_CACHE_DIR}" CACHE PATH
     "Shared cache for native dependencies")
 

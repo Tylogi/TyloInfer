@@ -7,6 +7,12 @@
 
 namespace tyloi::rpc {
 
+struct Endpoint {
+    std::string address;
+    std::string token;
+};
+Endpoint read_endpoint(const std::filesystem::path& file, std::uint64_t expected_pid);
+
 // Owns the local listener name and its discovery file for the lifetime of a
 // running server.  The caller keeps this object alive until Server::Shutdown.
 class EndpointLease final {

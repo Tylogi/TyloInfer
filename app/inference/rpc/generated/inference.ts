@@ -55,6 +55,25 @@ export interface ChatInput_ChatTemplateKwargsEntry {
   value: string;
 }
 
+/** Tensor data uses contiguous little-endian values with no padding. */
+export interface MediaTensor {
+  dtype: string;
+  shape: bigint[];
+  data: Uint8Array;
+}
+
+/** Inline and streamed tensor attachments carry the same serialized payload. */
+export interface MediaPayload {
+  processor: string;
+  tensors: { [key: string]: MediaTensor };
+  cachedVideoHashes: string[];
+}
+
+export interface MediaPayload_TensorsEntry {
+  key: string;
+  value?: MediaTensor | undefined;
+}
+
 export interface MediaAttachment {
   mimeType: string;
   payload?:
@@ -831,6 +850,195 @@ export const ChatInput_ChatTemplateKwargsEntry: MessageFns<ChatInput_ChatTemplat
           }
 
           message.value = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseMediaTensor(): MediaTensor {
+  return { dtype: '', shape: [], data: new Uint8Array(0) };
+}
+
+export const MediaTensor: MessageFns<MediaTensor> = {
+  encode(message: MediaTensor, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.dtype !== '') {
+      writer.uint32(10).string(message.dtype);
+    }
+    writer.uint32(18).fork();
+    for (const v of message.shape) {
+      if (BigInt.asIntN(64, v) !== v) {
+        throw new globalThis.Error(
+          'a value provided in array field shape of type int64 is too large',
+        );
+      }
+      writer.int64(v);
+    }
+    writer.join();
+    if (message.data.length !== 0) {
+      writer.uint32(26).bytes(message.data);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): MediaTensor {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseMediaTensor();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.dtype = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag === 16) {
+            message.shape.push(reader.int64() as bigint);
+
+            continue;
+          }
+
+          if (tag === 18) {
+            const end2 = reader.uint32() + reader.pos;
+            while (reader.pos < end2) {
+              message.shape.push(reader.int64() as bigint);
+            }
+
+            continue;
+          }
+
+          break;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.data = reader.bytes();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseMediaPayload(): MediaPayload {
+  return { processor: '', tensors: {}, cachedVideoHashes: [] };
+}
+
+export const MediaPayload: MessageFns<MediaPayload> = {
+  encode(message: MediaPayload, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.processor !== '') {
+      writer.uint32(10).string(message.processor);
+    }
+    Object.entries(message.tensors).forEach(([key, value]) => {
+      MediaPayload_TensorsEntry.encode({ key, value }, writer.uint32(18).fork()).join();
+    });
+    for (const v of message.cachedVideoHashes) {
+      writer.uint32(26).string(v);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): MediaPayload {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseMediaPayload();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.processor = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          const entry2 = MediaPayload_TensorsEntry.decode(reader, reader.uint32());
+          if (entry2.value !== undefined) {
+            message.tensors[entry2.key] = entry2.value;
+          }
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.cachedVideoHashes.push(reader.string());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseMediaPayload_TensorsEntry(): MediaPayload_TensorsEntry {
+  return { key: '', value: undefined };
+}
+
+export const MediaPayload_TensorsEntry: MessageFns<MediaPayload_TensorsEntry> = {
+  encode(
+    message: MediaPayload_TensorsEntry,
+    writer: BinaryWriter = new BinaryWriter(),
+  ): BinaryWriter {
+    if (message.key !== '') {
+      writer.uint32(10).string(message.key);
+    }
+    if (message.value !== undefined) {
+      MediaTensor.encode(message.value, writer.uint32(18).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): MediaPayload_TensorsEntry {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseMediaPayload_TensorsEntry();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.key = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.value = MediaTensor.decode(reader, reader.uint32());
           continue;
         }
       }

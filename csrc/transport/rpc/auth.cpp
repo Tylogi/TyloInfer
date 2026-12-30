@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -399,6 +400,29 @@ class BearerInterceptorFactory final : public grpc::experimental::ServerIntercep
 };
 
 } // namespace
+
+Endpoint read_endpoint(const std::filesystem::path& file, std::uint64_t expected_pid) {
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(file)) ||
+        std::filesystem::file_size(file) > 4096)
+        throw std::invalid_argument("Invalid worker discovery file");
+    std::ifstream stream(file, std::ios::binary);
+    if (!stream)
+        throw std::system_error(errno, std::generic_category(), "Open worker endpoint");
+    const auto document = nlohmann::json::parse(stream);
+    if (document.size() != 4 || document.at("protocol_version") != 1 || document.at("pid") != expected_pid)
+        throw std::invalid_argument("Unexpected worker process or protocol version");
+    Endpoint result{document.at("endpoint").get<std::string>(), document.at("token").get<std::string>()};
+    constexpr std::string_view prefix = "127.0.0.1:";
+    if (!result.address.starts_with(prefix) || result.token.size() != 64 ||
+        result.token.find_first_not_of("0123456789abcdef") != std::string::npos)
+        throw std::invalid_argument("Invalid local endpoint or bearer token");
+    std::uint16_t port = 0;
+    const auto* end = result.address.data() + result.address.size();
+    const auto parsed = std::from_chars(result.address.data() + prefix.size(), end, port);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !port)
+        throw std::invalid_argument("Invalid worker port");
+    return result;
+}
 
 EndpointLease EndpointLease::prepare_unix(std::filesystem::path socket_path) {
 #ifdef _WIN32

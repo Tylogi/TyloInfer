@@ -1,9 +1,12 @@
-#include "models/lfm3/engine.h"
-#include "models/lfm3/layer_weights.h"
-#include "models/lfm3/request.h"
+#include "engine/models/lfm3/engine.h"
+#include "engine/models/lfm3/layer_weights.h"
+#include "engine/models/lfm3/request.h"
+#include "engine/models/lfm3/serving.h"
 #include "mlx_gguf.h"
 #include "engine/backends/metal/native/device.h"
+#include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/env.h"
+#include "engine/backends/metal/native/stream.h"
 #include <mlx/backend/metal/metal.h>
 #include <mlx/fast.h>
 
@@ -16,7 +19,7 @@
 #include <optional>
 #include <variant>
 
-namespace mfq::models::lfm3::d1 {
+namespace tyloi::models::lfm3::d1 {
 namespace {
 namespace mx = mlx::core;
 using mx::array;
@@ -404,29 +407,34 @@ struct Engine::Impl {
 Engine::Engine(Input& input, bool fused, bool streaming) : impl_(std::make_unique<Impl>(input, fused, streaming)) {}
 Engine::~Engine() = default;
 
-std::string Engine::ready() const {
+tyloi::Metadata Engine::ready() const {
     const auto& m = *impl_;
     return tyloi::Metadata{{"ready", true},
-                          {"backend", backend_name},
-                          {"native_runtime", true},
-                          {"weight_format", m.format},
-                          {"fused_projections", m.fused},
-                          {"load_ms", m.load_ms},
-                          {"weight_conversion_ms", m.conversion_ms},
-                          {"weight_placement", m.streaming ? "stream" : "vram"},
-                          {"resident_packed_weight_bytes", m.resident_packed},
-                          {"resident_bf16_weight_bytes", m.resident_bf16},
-                          {"streamed_weight_bytes", m.streamed_bytes},
-                          {"layer_buffer_bytes", m.max_layer_bytes},
-                          {"layer_buffer_count", m.streaming ? 1 : 0},
-                          {"full_matrix_dequant_cache_bytes", 0},
-                          {"tensors", m.manifest}}
-        .dump();
+                           {"backend", backend_name},
+                           {"native_runtime", true},
+                           {"weight_format", m.format},
+                           {"fused_projections", m.fused},
+                           {"load_ms", m.load_ms},
+                           {"weight_conversion_ms", m.conversion_ms},
+                           {"weight_placement", m.streaming ? "stream" : "vram"},
+                           {"resident_packed_weight_bytes", m.resident_packed},
+                           {"resident_bf16_weight_bytes", m.resident_bf16},
+                           {"streamed_weight_bytes", m.streamed_bytes},
+                           {"file_layer_weight_bytes", m.streamed_bytes},
+                           {"layer_buffer_bytes", m.max_layer_bytes},
+                           {"layer_buffer_count", m.streaming ? 1 : 0},
+                           {"vision_available", false},
+                           {"full_matrix_dequant_cache_bytes", 0},
+                           {"tensors", m.manifest}};
 }
 
-std::string Engine::evaluate(std::string_view payload) {
+tyloi::models::lfm3::d1::VisualInput Engine::prepare_media(const MfqMultimodalInput&, std::span<const int>) const {
+    throw std::invalid_argument("Metal native d1 does not support vision input");
+}
+
+tyloi::Metadata Engine::evaluate(const Request& input, const VisualInput*) {
     auto& m = *impl_;
-    const auto input = Request::parse(payload, m.config);
+    input.validate(m.config);
     std::vector<double> timings;
     const auto wall_start = Clock::now();
     std::optional<array> logits;
@@ -454,20 +462,34 @@ std::string Engine::evaluate(std::string_view payload) {
     auto sorted = timings;
     std::sort(sorted.begin(), sorted.end());
     return tyloi::Metadata{{"backend", backend_name},
-                          {"native_runtime", true},
-                          {"logits", std::move(rows)},
-                          {"candidate_ids", input.candidates},
-                          {"fused_projections", m.fused},
-                          {"weight_format", m.format},
-                          {"output_tokens", 0},
-                          {"forward_wall_ms", timings},
-                          {"forward_wall_median_ms", sorted[sorted.size() / 2]},
-                          {"benchmark_wall_ms", elapsed_ms(wall_start)},
-                          {"packed_gemm_calls_per_forward", m.packed_calls},
-                          {"packed_embedding_rows_per_forward", m.packed_embedding_rows},
-                          {"bf16_gemm_calls_per_forward", m.bf16_calls},
-                          {"fp32_candidate_gemm_calls_per_forward", 1}}
-        .dump();
+                           {"native_runtime", true},
+                           {"logits", std::move(rows)},
+                           {"candidate_ids", input.candidates},
+                           {"fused_projections", m.fused},
+                           {"weight_format", m.format},
+                           {"output_tokens", 0},
+                           {"forward_wall_ms", timings},
+                           {"gpu_ms", timings},
+                           {"forward_wall_median_ms", sorted[sorted.size() / 2]},
+                           {"benchmark_wall_ms", elapsed_ms(wall_start)},
+                           {"packed_gemm_calls_per_forward", m.packed_calls},
+                           {"packed_embedding_rows_per_forward", m.packed_embedding_rows},
+                           {"bf16_gemm_calls_per_forward", m.bf16_calls},
+                           {"fp32_candidate_gemm_calls_per_forward", 1}};
 }
 
-} // namespace mfq::models::lfm3::d1
+std::size_t Engine::workspace_bytes(std::size_t) const { return 0; }
+
+void Engine::release() {
+    mx::synchronize();
+    impl_->active = nullptr;
+    impl_->active_streamed_layer.clear();
+}
+
+std::unique_ptr<::tyloi::Executor> make_executor(int) {
+    metal::initialize();
+    return std::make_unique<metal::Executor>(
+        std::make_shared<metal::Stream>(mlx::core::new_thread_unsafe_stream(mlx::core::Device::gpu)));
+}
+
+} // namespace tyloi::models::lfm3::d1

@@ -1,10 +1,12 @@
 #include "engine/load.h"
 #include "engine/engine.h"
 #include "engine/config.h"
+#include "engine/io/path.h"
 #include "engine/backends/metal/executor/executor.h"
 #include "engine/backends/metal/native/stream.h"
 #include "engine/backends/metal/native/device.h"
 #include "engine/models/causal_model.h"
+#include "engine/models/lfm3/serving.h"
 #include "engine/models/common/load.h"
 #include "engine/models/common/mtp.h"
 #include "engine/models/state.h"
@@ -157,7 +159,13 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
 }
 } // namespace
 
-std::unique_ptr<Engine> load(EngineOptions options) { return assemble(std::move(options), nullptr); }
+std::unique_ptr<Engine> load(EngineOptions options) {
+    const auto path = native_path(path_from_utf8(options.model_path));
+    if (models::lfm3::d1::has_model_config(path))
+        return models::lfm3::d1::load_decision_engine(path, options.context_size,
+                                                      !options.jev_full_vram.value_or(false), options.device.index);
+    return assemble(std::move(options), nullptr);
+}
 void reload(Engine& engine, EngineOptions options) {
     if (typeid(engine) != typeid(Engine))
         throw std::invalid_argument("unsupported Metal engine for reload");

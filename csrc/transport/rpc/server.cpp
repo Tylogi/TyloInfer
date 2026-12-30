@@ -3,7 +3,7 @@
 #include "bearer.h"
 #include "wire.h"
 #include "transport.h"
-#include "host.grpc.pb.h"
+#include "instances.h"
 
 #include <algorithm>
 #include <atomic>
@@ -59,9 +59,9 @@ template <class Function> Status with_model(ServerContext& context, const std::s
     }
 }
 
-class HostControl final : public HostControlService::Service {
+class HostControl final : public Instances {
   public:
-    explicit HostControl(Control control) : control_(std::move(control)) {}
+    using Instances::Instances;
 
     void authenticate(grpc::ServerBuilder& builder, const std::string& token) {
         auth_.emplace(token);
@@ -167,64 +167,18 @@ class HostControl final : public HostControlService::Service {
         });
     }
 
-    Status WatchTelemetry(ServerContext* context, const WatchTelemetryRequest* request,
-                          grpc::ServerWriter<TelemetryEvent>* writer) override {
-        if (auto status = authorize(*context); !status.ok())
-            return status;
-        const auto interval = std::chrono::milliseconds(request->has_interval_ms() ? request->interval_ms() : 1000);
-        if (interval < 1ms || interval > 60s)
-            return reject(*context, StatusCode::INVALID_ARGUMENT, ERROR_CODE_INVALID_SPEC, "Invalid telemetry interval",
-                          "interval_ms");
-        try {
-            auto sample = control_.hardware();
-            TelemetryEvent event;
-            auto& initial = *event.mutable_static_snapshot();
-            initial.set_host_version(TYLOINFER_HOST_VERSION);
-            snapshot(sample, *initial.mutable_hardware());
-            while (writer->Write(event)) {
-                std::unique_lock lock(mutex_);
-                const auto deadline = std::chrono::steady_clock::now() + interval;
-                while (!stopping_ && !context->IsCancelled()) {
-                    const auto check = std::chrono::steady_clock::now() + 100ms;
-                    if (wake_.wait_until(lock, deadline < check ? deadline : check, [this] { return stopping_; }))
-                        break;
-                    if (std::chrono::steady_clock::now() >= deadline)
-                        break;
-                }
-                if (stopping_ || context->IsCancelled())
-                    break;
-                lock.unlock();
-                control_.refresh(sample);
-                event.Clear();
-                metrics(sample, *event.mutable_dynamic_metrics());
-            }
-            return Status::OK;
-        } catch (const std::exception& e) {
-            return reject(*context, StatusCode::UNAVAILABLE, ERROR_CODE_UNSPECIFIED, e.what());
-        }
-    }
-
-    void stop() {
-        std::lock_guard lock(mutex_);
-        stopping_ = true;
-        wake_.notify_all();
-    }
+    Status authorize(const ServerContext& context) const override { return auth_ ? auth_->check(context) : Status::OK; }
 
   private:
-    Status authorize(const ServerContext& context) const { return auth_ ? auth_->check(context) : Status::OK; }
-
     std::optional<internal::BearerAuth> auth_;
-    Control control_;
     std::atomic<bool> owned_{false};
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    bool stopping_ = false;
 };
 } // namespace
 
 struct Server::Impl {
     EndpointLease endpoint;
     HostControl service;
+    std::unique_ptr<grpc::Service> inference;
     std::unique_ptr<grpc::Server> server;
 
     Impl(const std::string& address, const std::filesystem::path& file, Control control)
@@ -235,7 +189,10 @@ struct Server::Impl {
         if (endpoint.bearer_required())
             service.authenticate(builder, endpoint.bearer_token());
         builder.AddListeningPort(endpoint.address(), grpc::InsecureServerCredentials(), &port);
+        inference = make_forwarder([this](const std::string& id) { return service.lookup(id); },
+                                   [this](const ServerContext& ctx) { return service.authorize(ctx); });
         builder.RegisterService(&service);
+        builder.RegisterService(inference.get());
         server = builder.BuildAndStart();
         if (!server)
             throw std::runtime_error("Could not bind host listener");

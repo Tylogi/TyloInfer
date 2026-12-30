@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -60,6 +61,7 @@ struct InferenceInput {
     bool prefix_cache_enabled = true;
     std::optional<std::size_t> benchmark_prompt_tokens;
     bool default_output_limit = false;
+    std::unordered_set<std::int64_t> stop_token_ids;
 };
 
 struct InferenceRequest {
@@ -85,8 +87,7 @@ struct EngineRequest {
     InferenceInput input;
     std::optional<Clock::time_point> deadline;
     int priority = 0;
-    // Diagnostics only. Production submits owned text/media and is tokenized
-    // on admission, never against a tokenizer from before a queued reload.
+    // Pretokenized prompts bypass templating but still use the admitted model for streamed output.
     std::vector<std::int64_t> token_ids;
     std::optional<DecisionText> decision;
 };
@@ -115,11 +116,13 @@ struct StopDuplex {};
 struct GetMetrics {};
 struct CountTokens {
     std::string prompt;
+    std::optional<ChatInput> chat;
 };
 struct ScoreText {
     std::string prompt;
     std::vector<std::string> continuations;
     bool next_token = false;
+    std::function<bool()> cancelled;
 };
 struct ScoreTokens {
     std::vector<std::vector<std::int64_t>> sequences;

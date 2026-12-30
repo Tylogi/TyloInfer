@@ -381,6 +381,10 @@ mfq_configure_metal(mfq-metal-compute)
 
 add_library(mfq-metal-engine STATIC
     ${TYLOINFER_MODEL_ASSEMBLY_SOURCES}
+    ${PROJECT_SOURCE_DIR}/engine/models/lfm3/config.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/lfm3/input.cpp
+    ${PROJECT_SOURCE_DIR}/engine/models/lfm3/serving.cpp
+    ${PROJECT_SOURCE_DIR}/backends/metal/models/lfm3/engine.cpp
     $<TARGET_OBJECTS:mfq-metal-compute>
     ${PROJECT_SOURCE_DIR}/engine/backends/metal/native/profile.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/metal/native/memory.cpp
@@ -723,32 +727,13 @@ tyloinfer_test(gpu-fast mfq-qsa-kv-offload-test)
 
 endif()
 
-if(TARGET mfq-transport)
-    include(${PROJECT_SOURCE_DIR}/host/targets.cmake)
-    foreach(target IN LISTS TYLOI_CLI_COMPILE_TARGETS)
-        target_link_libraries(${target} PRIVATE mfq-metal-engine mfq-transport mfq::json)
-        target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR})
-        target_compile_definitions(${target} PRIVATE
-            TYLOINFER_CLI_CUDA=0 TYLOINFER_CLI_METAL=1)
-        target_compile_features(${target} PRIVATE cxx_std_20)
-    endforeach()
-    foreach(runtime IN LISTS TYLOI_RUNTIME_TARGETS)
-        target_link_options(${runtime} PRIVATE -Wl,-dead_strip)
-        set_target_properties(${runtime} PROPERTIES
-            BUILD_RPATH "@executable_path/lib"
-            BUILD_WITH_INSTALL_RPATH ON
-            INSTALL_RPATH "@executable_path/lib")
-        # Keep the executables beside their Metal libraries and expose the common build paths.
-        add_custom_command(TARGET ${runtime} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E create_symlink "$<TARGET_FILE:${runtime}>" "${PROJECT_BINARY_DIR}/${runtime}"
-            BYPRODUCTS "${PROJECT_BINARY_DIR}/${runtime}"
-            VERBATIM)
-    endforeach()
-    if(BUILD_TESTING)
-        tyloinfer_test(gpu-fast tyloi-host-metal-self-test tyloi-host --self-test-metal)
-        set_property(TEST tyloi-host-metal-self-test APPEND PROPERTY LABELS tyloi-host)
-    endif()
+if(TARGET tyloi-engine)
+    target_link_libraries(tyloi-engine PRIVATE mfq-metal-engine)
+    target_link_options(tyloi-engine PRIVATE -Wl,-dead_strip)
+    set_target_properties(tyloi-engine PROPERTIES BUILD_RPATH "@executable_path/lib"
+        BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@executable_path/lib")
 endif()
+
 if(TYLOINFER_BUILD_LEGACY_METAL_TOOLS)
 
 if(TARGET mfq-paged-prefix-cache)
@@ -849,30 +834,6 @@ add_custom_target(mfq-metal-runtime-bundle
 if(TARGET tyloi-engine)
     add_dependencies(tyloi-engine mfq-metal-runtime-bundle)
     add_dependencies(tyloi-engine mfq-avfoundation-video)
-endif()
-
-add_executable(tyloinfer-d1-native
-    "${PROJECT_SOURCE_DIR}/models/lfm3/main.cpp"
-    "${PROJECT_SOURCE_DIR}/models/lfm3/input.cpp"
-    "${PROJECT_SOURCE_DIR}/models/lfm3/config.cpp"
-    ${PROJECT_SOURCE_DIR}/backends/metal/models/lfm3/engine.cpp
-)
-target_include_directories(tyloinfer-d1-native PRIVATE
-    ${TYLOINFER_METAL_INCLUDE_DIRS}
-    "${TYLOINFER_REPOSITORY_ROOT}/csrc"
-    "${PROJECT_SOURCE_DIR}/engine/tensor/encoding/ggml/src"
-    "${TYLOINFER_METAL_ROOT}/ops/gguf"
-)
-target_link_libraries(tyloinfer-d1-native PRIVATE mfq-metal-engine mfq-mlx mfq-formats mfq-ggml)
-target_compile_features(tyloinfer-d1-native PRIVATE cxx_std_20)
-set_target_properties(tyloinfer-d1-native PROPERTIES
-    BUILD_RPATH "@executable_path/lib"
-    BUILD_WITH_INSTALL_RPATH ON
-    INSTALL_RPATH "@executable_path/lib"
-)
-add_dependencies(tyloinfer-d1-native mfq-metal-runtime-bundle)
-if(TARGET tyloi-engine)
-    add_dependencies(tyloi-engine tyloinfer-d1-native)
 endif()
 
 if(TYLOINFER_BUILD_LEGACY_METAL_TOOLS)

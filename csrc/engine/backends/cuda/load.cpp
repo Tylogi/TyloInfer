@@ -121,7 +121,8 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 const auto block_draft = options.dflash2_draft_path.empty() ? env_text("TYLOINFER_DFLASH2_DRAFT", {})
                                                                             : options.dflash2_draft_path;
                 const auto native_draft = env_value("TYLOINFER_MTP_NATIVE_GGUF");
-                const bool native_predictor = block_draft.empty() && env_int("TYLOINFER_LOAD_NATIVE_MTP", 1, 0, 1);
+                const bool native_predictor = block_draft.empty() &&
+                    (options.native_mtp ? *options.native_mtp : env_int("TYLOINFER_LOAD_NATIVE_MTP", 1, 0, 1));
                 const auto model_path = path_from_utf8(options.model_path);
                 auto companions = options.gguf_companions;
                 if (native_draft) {
@@ -188,6 +189,8 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                     if (!decision)
                         throw std::invalid_argument("--jev-weights requires a Jev decision model");
                     policy.stream_layer_weights = !*options.jev_full_vram;
+                } else if (options.stream_layer_weights) {
+                    policy.stream_layer_weights = *options.stream_layer_weights;
                 } else if (env_value("TYLOINFER_LAYER_WEIGHT_STREAMING")) {
                     policy.stream_layer_weights = env_int("TYLOINFER_LAYER_WEIGHT_STREAMING", 0, 0, 1) != 0;
                 }
@@ -254,7 +257,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
             kv_key += state_key;
             kv_key += session_layout_key(load, root->mode().transposed);
             const bool separate = separate_memory(load.layer_placement.primary_device());
-            if (separate)
+            if (separate && !options.prefix_cache.hot_bytes)
                 config.prefix_cache.hot_bytes =
                     engine::environment_uint64("TYLOINFER_RUNTIME_PREFIX_CACHE_HOT_BYTES", 0);
             sessions =
@@ -273,7 +276,8 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
         auto text = engine::TextProcessor::load(*source, options.tokenizer_model, vocab_size, model_info.model_type,
                                                 model->decisions());
         config.stop_token_ids = models::stop_token_ids(models::config_json(*source, options.config_path), vocab_size);
-        config.resident_budget_bytes = ::tyloi::cuda::options::resident_budget_bytes();
+        if (!options.resident_budget_bytes)
+            config.resident_budget_bytes = ::tyloi::cuda::options::resident_budget_bytes();
         models::ForwardOptions forward{mode.kv_capacity, mode.trace, mode.trace_layer, mode.primary,
                                        mode.ffn.batch_serial};
         const bool mini = dynamic_cast<minicpmo45::text::Model*>(model.get()) != nullptr;
