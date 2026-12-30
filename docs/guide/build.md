@@ -128,7 +128,7 @@ from the frozen lockfile when needed.
 
 | Command | TypeScript action |
 | --- | --- |
-| `make check [ts\|cpp]` | Run `pnpm typecheck` and `pnpm lint` in `app/`. |
+| `make check [ts\|cpp]` | Run `pnpm check:types` and `pnpm lint`. |
 | `make lint [ts\|cpp]` | Run ESLint. |
 | `make format [ts\|cpp]` | Write all files matched by the app's Prettier script. Add `CHECK=1` (or `CHECK=true`) for a read-only check. |
 
@@ -157,9 +157,9 @@ Use `pnpm --dir app lint:fix <path-relative-to-app>` (for example
 `pnpm --dir app test:lint` to test the layer rule.
 
 ```sh
-pnpm --dir app typecheck
-pnpm --dir app lint
-pnpm --dir app test
+pnpm check:types
+pnpm lint
+pnpm test
 ```
 
 The app test command builds the plugin and runs lint, server, Studio, plugin and desktop tests.
@@ -242,9 +242,9 @@ and `packaging/windows/`. Build intermediates go under `packaging/build/` in
 `shared/`, `studio/` and `agent/`.
 
 Run `make package` for Studio or `make package agent` for Agent. Both reuse
-the native build by default. To start from scratch, run `make package -- --clean`
-or `make package agent -- --clean`. Only one release build can run per checkout
-because both products write to `app/dist` and the same native build directory.
+the native build by default. To start from scratch, run `make package CLEAN=1`
+or `make package agent CLEAN=1`. Only one release build can run per checkout
+because both products write to `dist/` and the same native build directory.
 
 Packaging checks the official Node distribution against [app/package.json](../../app/package.json) and verifies
 its license before compiling. It runs the product's test suites with
@@ -252,8 +252,8 @@ its license before compiling. It runs the product's test suites with
 selected from compiled imports and installed from the workspace lockfile.
 
 Electron sources live in `app/desktop/`. Packaging uses the JavaScript emitted
-to `app/dist/desktop/` by the app workspace's TypeScript build. For Studio
-development, start `pnpm --dir app dev:studio` and run `pnpm --dir app electron:studio`.
+to `dist/desktop/` by `packaging/stages/build-js.ts`. For Studio
+development, start `pnpm dev:studio` and run `pnpm dev:desktop`.
 
 Both desktop packages include the native host, engine and runtime libraries. Studio bundles the TypeScript Server, Node.js and the web UI.
 Agent runs the engine through DSH and the TyloInfer plugin.

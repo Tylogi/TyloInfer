@@ -15,12 +15,7 @@ jobs:
           node-version: '24.22.3'
       - run: npm install --global pnpm@11.28.5
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run proto:lint
-      - run: pnpm run proto:check
-      - run: pnpm format:check
-      - run: pnpm typecheck
-      - run: pnpm lint
-      - run: pnpm lint:cpp-deps
+      - run: pnpm check
       - run: pnpm test
 
   cpu:
@@ -51,5 +46,7 @@ jobs:
           -DTYLOINFER_BUILD_CUDA_ENGINE=OFF
           -DTYLOINFER_BUILD_HIP_RUNTIME=OFF
           -DTYLOINFER_BUILD_METAL_RUNTIME=OFF
+      - name: Check C++ module dependencies
+        run: node lint/cpp/check.ts --baseline lint/cpp/baseline.json --compile-commands build/ci-cpu/compile_commands.json
       - run: cmake --build build/ci-cpu --parallel 4
       - run: ctest --test-dir build/ci-cpu --parallel $(nproc) --output-on-failure --no-tests=error

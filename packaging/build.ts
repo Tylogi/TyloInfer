@@ -79,7 +79,7 @@ async function runJsStage(context: ReleaseContext): Promise<void> {
     cwd: PROJECT_DIR,
     env: { ...env, CI: 'true' },
   });
-  run(['pnpm', 'run', 'typecheck'], { cwd: PROJECT_DIR, env });
+  run(['pnpm', 'run', 'check:types'], { cwd: PROJECT_DIR, env });
   await buildNodeBundles(app);
   if (app === 'studio') {
     run(['pnpm', 'run', 'build:studio'], { cwd: PROJECT_DIR, env });
@@ -98,8 +98,8 @@ function runReleaseTests(context: ReleaseContext): void {
   const testEnv = nativeTestEnvironment(context);
   const testScripts =
     context.app === 'studio'
-      ? ['test:server', 'test:studio', 'test:electron']
-      : ['test:server', 'test:plugins:built', 'test:electron'];
+      ? ['test:server', 'test:packaging', 'test:studio', 'test:electron']
+      : ['test:server', 'test:packaging', 'test:plugins:built', 'test:electron'];
   for (const script of testScripts) {
     run(['pnpm', 'run', script], { cwd: PROJECT_DIR, env: testEnv });
   }

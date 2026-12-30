@@ -317,7 +317,7 @@ async function main() {
   if (page === STUDIO_PAGE && !fs.existsSync(path.join(webUiDir, 'index.html'))) {
     dialog.showErrorBox(
       'TyloInfer',
-      `Studio web files are missing under ${webUiDir}.\nStart Vite and run: pnpm electron:studio`,
+      `Studio web files are missing under ${webUiDir}.\nStart Vite and run: pnpm dev:desktop`,
     );
     app.exit(1);
     return;

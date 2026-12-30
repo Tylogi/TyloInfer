@@ -106,7 +106,7 @@ TyloInfer/
 | `app/inference/` | Node.js 共享推理服务层（`InferenceService`、SQLite、模型管理、下载、媒体、语音与 `NativeHost`） | `make check ts` / `pnpm test:server` |
 | `app/server/` | 独立 TypeScript API 服务、认证监听与持久化会话 | `make build server` / `pnpm test:server` |
 | `app/plugins/` | DSH 插件（`host/` 与 `client/`） | `pnpm build:plugins` / `pnpm test:plugins` |
-| `app/web/` | Studio 浏览器端单页应用 | `make build ui` / `pnpm test:studio` |
+| `app/web/` | Studio 浏览器端单页应用 | `make build studio` / `pnpm test:studio` |
 | `app/desktop/` | Studio 与 Agent 的 Electron 桌面启动器 | `pnpm test:electron` |
 | `lint/` | 跨 TS / C++ 统一架构门禁（`lint/ts/` 分层与运行环境隔离、`lint/cpp/` 依赖矩阵、环检测、头文件泄漏与扇出预算检验） | `pnpm test:lint` / `make check` |
 | `packaging/` | Studio / Agent 桌面端与便携发行包拼装脚本（直接使用根 TS 工作区依赖） | `make package studio\|agent` |

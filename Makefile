@@ -29,28 +29,28 @@ ifneq ($(filter default undefined,$(origin CXX)),)
   CXX := $(DEFAULT_CXX)
 endif
 
-.PHONY: all help configure engine server ui dev build package serve test clean check lint format
+.PHONY: all help configure engine server studio plugins build package serve test clean check lint format
 
-PARTS := engine server ui
+BUILD_PARTS := engine server studio plugins
+DEFAULT_BUILD_PARTS := engine server studio
 
 all: help
 
 help:
-	@echo "make build                       all three parts below"
-	@echo "make build engine|server|ui      one part: C++ runtime / TS server / Web UI"
-	@echo "make serve [studio]              start Studio on http://127.0.0.1:11435 (needs make build)"
-	@echo "make serve agent                 start Agent Web on http://127.0.0.1:8092 (installs plugin once)"
-	@echo "make engine R=<target>           build one native target, e.g. a test binary"
-	@echo "make test engine                 build and run the native C++ tests (R=<target> for one)"
-	@echo "make configure                   use Clang (override CC/CXX, run make clean when switching)"
-	@echo "make check [ts|cpp]              format check, typecheck TS and lint (both languages by default)"
-	@echo "make lint [ts|cpp]               ESLint and clang-tidy (R=<regex> filters C++ paths)"
-	@echo "make format [ts|cpp]             Prettier and clang-format (CHECK=1 or true for dry run)"
-	@echo "                                 FILES=\"csrc/path.cpp ...\" limits C++ formatting"
-	@echo "make dev                         build all three parts"
-	@echo "make package studio|agent        package one app (default: Studio)"
-	@echo "make package agent -- --clean    clean rebuild of Agent"
-	@echo "make clean                       remove $(BUILD_DIR)/"
+	@echo "make build                          build engine, server and studio Web UI"
+	@echo "make build engine|server|studio|plugins"
+	@echo "                                    build one part"
+	@echo "make serve [studio]                 start Studio on http://127.0.0.1:11435 (needs make build)"
+	@echo "make serve agent                    build plugin and start Agent Web on http://127.0.0.1:8092"
+	@echo "make engine R=<target>              build one native target, e.g. a test binary"
+	@echo "make test [ts|cpp|engine]           run TS and/or C++ tests (R=<target> for one C++ test)"
+	@echo "make configure                      use Clang (override CC/CXX, run make clean when switching)"
+	@echo "make check [ts|cpp]                 format check, type check, lint and proto check (both languages by default)"
+	@echo "make lint [ts|cpp]                  ESLint and clang-tidy (R=<regex> filters C++ paths)"
+	@echo "make format [ts|cpp]                Prettier and clang-format (CHECK=1 or true for dry run)"
+	@echo "                                    FILES=\"csrc/path.cpp ...\" limits C++ formatting"
+	@echo "make package [studio|agent]         package one app (default: studio; CLEAN=1 for clean rebuild)"
+	@echo "make clean                          remove $(BUILD_DIR)/ and JS dist outputs"
 
 $(BUILD_DIR)/CMakeCache.txt: Makefile
 	cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
@@ -60,60 +60,82 @@ configure: $(BUILD_DIR)/CMakeCache.txt
 
 # The native inference runtime; R=<target> builds that one target instead.
 ifneq ($(filter test,$(MAKECMDGOALS)),)
-engine: test
+engine:
+	@:
 else
 engine: configure
 	cmake --build $(BUILD_DIR) --target $(or $(R),$(TARGET) tyloi-engine) --parallel $(JOBS)
 endif
 
-# A named part makes make build <part> build just that part.
-build: $(or $(filter $(PARTS),$(MAKECMDGOALS)),$(PARTS))
-
-server: node_modules/.modules.yaml
-	pnpm build:server
-
-dev: engine server ui
+# A named part makes 'make build <part>' build just that part.
+build: $(or $(filter $(BUILD_PARTS),$(MAKECMDGOALS)),$(DEFAULT_BUILD_PARTS))
 
 node_modules/.modules.yaml: pnpm-lock.yaml pnpm-workspace.yaml package.json
 node_modules/.modules.yaml node_modules/.bin/dsh:
 	pnpm install --frozen-lockfile --prod=false
 
-ui: node_modules/.modules.yaml
+server: node_modules/.modules.yaml
+	pnpm build:server
+
+plugins: node_modules/.modules.yaml
+	pnpm build:plugins
+
+ifneq ($(filter package serve,$(MAKECMDGOALS)),)
+.PHONY: studio agent
+studio agent:
+	@:
+else
+studio: node_modules/.modules.yaml
 	pnpm build:studio
+endif
+
+ifneq ($(filter-out 0 1 false true,$(CLEAN)),)
+$(error Invalid CLEAN='$(CLEAN)'; expected 1/true or 0/false)
+endif
 
 package: node_modules/.modules.yaml
-	node packaging/build.ts --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter --clean,$(MAKECMDGOALS)),--clean)
+	node packaging/build.ts --app "$(or $(filter studio agent,$(MAKECMDGOALS)),studio)" $(if $(filter 1 true,$(CLEAN)),--clean)
 
 ifneq ($(filter agent,$(MAKECMDGOALS)),)
 serve: export TYLOINFER_RUNTIME := $(abspath $(BUILD_DIR)/$(TARGET)$(EXE))
-serve: $(if $(and $(wildcard $(BUILD_DIR)/$(TARGET)$(EXE)),$(wildcard $(BUILD_DIR)/tyloi-engine$(EXE))),,engine) app/plugins/dist/dsh/package.json
-	node scripts/serve-agent.mjs
-
-app/plugins/dist/dsh/package.json: package.json tsconfig.json $(wildcard app/plugins/*.ts app/plugins/*.yml app/plugins/host/*.ts app/plugins/client/*) | node_modules/.bin/dsh
+serve: $(if $(and $(wildcard $(BUILD_DIR)/$(TARGET)$(EXE)),$(wildcard $(BUILD_DIR)/tyloi-engine$(EXE))),,engine) node_modules/.bin/dsh
 	pnpm build:plugins
+	node scripts/serve-agent.mjs
 else
 # Studio uses the existing make build output.
 serve:
 	node dist/server/main.js --runtime "$(abspath $(BUILD_DIR)/$(TARGET)$(EXE))" --web app/web/dist
 endif
 
-# make test engine runs the native tests: the full build covers every test
-# executable CMake configured. R selects a build target and its exact test name
-# or an exact CTest label for targets with a differently named self-test.
-test: configure
+# Language selectors shared by test, check, lint and format.
+ifneq ($(filter test check lint format,$(MAKECMDGOALS)),)
+.PHONY: ts cpp
+ts cpp:
+	@:
+endif
+
+# make test [ts|cpp|engine]: runs both languages by default, or only C++ when R=<target> is set.
+ifneq ($(filter test,$(MAKECMDGOALS)),)
+TEST_SELECTED := $(filter ts cpp,$(MAKECMDGOALS)) $(if $(filter engine,$(MAKECMDGOALS)),cpp)
+TEST_PARTS := $(or $(strip $(TEST_SELECTED)),$(if $(R),cpp,ts cpp))
+
+test: $(if $(filter ts,$(TEST_PARTS)),node_modules/.modules.yaml) $(if $(filter cpp,$(TEST_PARTS)),configure)
+ifneq ($(filter ts,$(TEST_PARTS)),)
+	pnpm test
+endif
+ifneq ($(filter cpp,$(TEST_PARTS)),)
 ifneq ($(R),)
 	cmake -Dbuild="$(BUILD_DIR)" -Dselector="$(R)" -Djobs="$(JOBS)" -P csrc/tests/run_selected.cmake
 else
 	cmake --build $(BUILD_DIR) --parallel $(JOBS)
 	ctest --test-dir $(BUILD_DIR) --no-tests=error --output-on-failure
 endif
+endif
+endif
 
-# Only quality commands accept language selectors.
+# Quality commands: check, lint and format.
 ifneq ($(filter check lint format,$(MAKECMDGOALS)),)
 QUALITY_PARTS := $(or $(filter ts cpp,$(MAKECMDGOALS)),ts cpp)
-.PHONY: ts cpp
-ts cpp:
-	@:
 
 ifneq ($(filter-out 0 1 false true,$(CHECK)),)
 $(error Invalid CHECK='$(CHECK)'; expected 1/true or 0/false)
@@ -131,7 +153,7 @@ CPP_FORMAT_EXCLUDES := ':(exclude,glob)csrc/engine/tensor/encoding/ggml/**' \
 
 check lint: $(if $(filter ts,$(QUALITY_PARTS)),node_modules/.modules.yaml)
 ifneq ($(filter ts,$(QUALITY_PARTS)),)
-	$(if $(filter check,$@),pnpm format:check && pnpm typecheck && )pnpm lint
+	pnpm $(if $(filter check,$@),check,lint)
 endif
 ifneq ($(filter cpp,$(QUALITY_PARTS)),)
 	$(if $(filter check,$@),$(MAKE) format cpp CHECK=1)
@@ -166,21 +188,5 @@ format:
 endif
 endif
 
-# App names select the package or Web entry point.
-ifneq ($(filter package serve,$(MAKECMDGOALS)),)
-.PHONY: studio agent
-studio agent:
-	@:
-endif
-
-ifneq ($(filter package,$(MAKECMDGOALS)),)
-.PHONY: --clean
---clean:
-	@:
-ifneq ($(filter clean,$(MAKECMDGOALS)),)
-$(error Use 'make package $(or $(filter studio agent,$(MAKECMDGOALS)),studio) -- --clean')
-endif
-else
 clean:
-	rm -rf $(BUILD_DIR)
-endif
+	rm -rf $(BUILD_DIR) dist app/web/dist app/plugins/dist
