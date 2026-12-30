@@ -1,5 +1,7 @@
 #include "inference.h"
 
+#include "control.h"
+
 #include "engine/engine.h"
 #include "engine/requests/request.h"
 #include "engine/requests/result.h"
@@ -422,16 +424,15 @@ class ActiveRequest {
 
 class InferenceService final : public MediaService {
   public:
-    InferenceService(std::function<std::shared_ptr<Runtime>()> acquire, Authorize authorize)
-        : MediaService(std::move(acquire), std::move(authorize)) {}
+    using MediaService::MediaService;
 
     grpc::Status Generate(grpc::ServerContext* context, const GenerateRequest* request,
                           grpc::ServerWriter<GenerateEvent>* writer) override {
-        if (auto status = authorize_(*context); !status.ok())
+        if (auto status = control_.authorize(*context); !status.ok())
             return status;
         std::shared_ptr<Runtime> runtime;
         try {
-            runtime = acquire_();
+            runtime = control_.acquire();
             if (!runtime)
                 return failure(*context, grpc::StatusCode::UNAVAILABLE, ERROR_CODE_INSTANCE_NOT_FOUND,
                                "worker instance is not loaded");
@@ -527,10 +528,10 @@ class InferenceService final : public MediaService {
 
     grpc::Status CountTokens(grpc::ServerContext* context, const CountTokensRequest* request,
                              CountTokensResponse* response) override {
-        if (auto status = authorize_(*context); !status.ok())
+        if (auto status = control_.authorize(*context); !status.ok())
             return status;
         try {
-            auto runtime = acquire_();
+            auto runtime = control_.acquire();
             if (!runtime)
                 return failure(*context, grpc::StatusCode::UNAVAILABLE, ERROR_CODE_INSTANCE_NOT_FOUND,
                                "worker instance is not loaded");
@@ -562,10 +563,10 @@ class InferenceService final : public MediaService {
     }
 
     grpc::Status Score(grpc::ServerContext* context, const ScoreRequest* request, ScoreResponse* response) override {
-        if (auto status = authorize_(*context); !status.ok())
+        if (auto status = control_.authorize(*context); !status.ok())
             return status;
         try {
-            auto runtime = acquire_();
+            auto runtime = control_.acquire();
             if (!runtime)
                 return failure(*context, grpc::StatusCode::UNAVAILABLE, ERROR_CODE_INSTANCE_NOT_FOUND,
                                "worker instance is not loaded");
@@ -607,7 +608,7 @@ class InferenceService final : public MediaService {
 };
 } // namespace
 
-std::unique_ptr<grpc::Service> make_inference(std::function<std::shared_ptr<Runtime>()> acquire, Authorize authorize) {
-    return std::make_unique<InferenceService>(std::move(acquire), std::move(authorize));
+std::unique_ptr<grpc::Service> make_inference(WorkerControl& control) {
+    return std::make_unique<InferenceService>(control);
 }
 } // namespace tyloi::worker

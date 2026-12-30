@@ -31,6 +31,7 @@ void check_kv_expert_loan();
 void check_kv_projection_loan();
 void check_reused_projection_observer();
 void check_workspace_loan();
+void check_residency_workspace_policy();
 void check_graph_workspace_reuse();
 void check_gelu_approximations();
 void check_dma_copy_buckets();

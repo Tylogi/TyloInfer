@@ -333,8 +333,7 @@ if(BUILD_TESTING)
     target_link_libraries(mfq-hip-context-test PRIVATE mfq-hip-core)
     target_compile_options(mfq-hip-context-test PRIVATE -UNDEBUG)
     add_test(NAME mfq-hip-context-memory-limit-test COMMAND mfq-hip-context-test --memory-limit)
-    set_tests_properties(mfq-hip-context-memory-limit-test PROPERTIES
-        SKIP_RETURN_CODE 77 ENVIRONMENT "TYLOINFER_CUDA_VRAM_LIMIT_GIB=1")
+    set_tests_properties(mfq-hip-context-memory-limit-test PROPERTIES SKIP_RETURN_CODE 77)
 
     mfq_add_hip_test(mfq-hip-wave-test
         ${TYLOINFER_HIP_ROOT}/tests/mfq_hip_wave_test.hip)

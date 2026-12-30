@@ -23,7 +23,7 @@ class BearerAuth final {
     BearerAuth(const BearerAuth&) = delete;
     BearerAuth& operator=(const BearerAuth&) = delete;
 
-    grpc::Status check(const grpc::ServerContext& context) const;
+    grpc::Status check(const grpc::ServerContextBase& context) const;
 
     std::vector<std::unique_ptr<grpc::experimental::ServerInterceptorFactoryInterface>>
     make_interceptor_creators() const;

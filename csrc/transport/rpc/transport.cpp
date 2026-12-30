@@ -32,7 +32,7 @@ void configure_server(grpc::ServerBuilder& builder) {
     builder.AddChannelArgument(GRPC_ARG_HTTP2_MIN_RECV_PING_INTERVAL_WITHOUT_DATA_MS, keepalive_ms / 2);
 }
 
-grpc::Status failure(grpc::ServerContext& context, grpc::StatusCode status, const ErrorDetail& detail) {
+grpc::Status failure(grpc::ServerContextBase& context, grpc::StatusCode status, const ErrorDetail& detail) {
     context.AddTrailingMetadata(error_key, detail.SerializeAsString());
     return {status, detail.message()};
 }

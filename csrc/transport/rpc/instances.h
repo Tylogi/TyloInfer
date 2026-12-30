@@ -16,7 +16,7 @@ class Instances : public HostControlService::Service {
     explicit Instances(Control control);
     ~Instances() override;
     Route lookup(const std::string& id);
-    virtual grpc::Status authorize(const grpc::ServerContext&) const = 0;
+    virtual grpc::Status authorize(const grpc::ServerContextBase&) const = 0;
     grpc::Status ListInstances(grpc::ServerContext*, const ListInstancesRequest*, ListInstancesResponse*) override;
     grpc::Status LoadInstance(grpc::ServerContext*, const LoadSpec*, grpc::ServerWriter<LoadEvent>*) override;
     grpc::Status ReloadInstance(grpc::ServerContext*, const ReloadInstanceRequest*,

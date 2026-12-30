@@ -6,6 +6,7 @@
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/state/kv/offload.h"
+#include "engine/residency.h"
 
 #include <algorithm>
 #include <cmath>
@@ -85,6 +86,21 @@ void check_workspace_loan() {
     arena.copy_(full({4096}, 7, arena.options()));
     check(arena.data_ptr() == address && arena.cpu().data_ptr<uint8_t>()[2048] == 7,
           "restoring expert bytes changed its address or contents");
+}
+
+void check_residency_workspace_policy() {
+    Residency cache;
+    cache.begin_load();
+    weights::CachePolicy defaults;
+    cache.configure(0, defaults, false, {});
+    check(cache.storage_workspace_reserve() == memory::managed_kv_bytes,
+          "initial routed storage must leave the managed KV headroom");
+
+    weights::CachePolicy explicit_budget;
+    explicit_budget.workspace_bytes = std::size_t(3) << 30;
+    cache.configure(0, explicit_budget, false, {});
+    check(cache.storage_workspace_reserve() == *explicit_budget.workspace_bytes,
+          "explicit routed residency workspace was not retained");
 }
 
 void check_graph_workspace_reuse() {
@@ -222,6 +238,9 @@ void check_streamed_kv_gather(TestExecution& execution) {
             config.ram_budget_bytes = 1024;
             config.directory = (std::filesystem::current_path() / "streamed-kv-test").string();
             auto store = std::make_shared<KvOffloadStore>(config, &execution.executor);
+            check(store->config().preallocate && store->config().ram_preallocated == preallocate_ram &&
+                      store->config().gpu_budget_bytes == 6144 && store->config().ram_budget_bytes == 1024,
+                  "KV preallocation did not keep RAM and VRAM policies independent");
             KvOffloadSequence sequence(store, 128, 2, dtype);
             auto source = tb::arange(64 * 128, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kInt64))
                               .remainder(997)

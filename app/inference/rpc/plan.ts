@@ -174,6 +174,7 @@ export function loadSpec(input: ModelPlanInput, instanceId?: string): LoadSpec {
           source: source(pairedPath),
           context: pairedSettings && context(pairedSettings),
           fullVram: pairedSettings?.streamLayerWeights === false,
+          priority: s.jevPriority === 'jev' ? 1 : 0,
         }
       : undefined,
     deterministic: s.deterministic,

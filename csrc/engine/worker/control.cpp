@@ -69,22 +69,18 @@ std::string runtime_instance_id(const Runtime& runtime) {
                                                                                      : "worker";
 }
 
-double metric(const std::vector<std::pair<std::string, double>>& metrics, const std::string& key) {
+std::uint64_t nonnegative_metric(const std::vector<std::pair<std::string, double>>& metrics, const std::string& key,
+                                 std::uint64_t fallback = 0) {
     for (const auto& [name, value] : metrics)
         if (name == key)
-            return value;
-    return 0;
-}
-
-std::uint64_t nonnegative_metric(const std::vector<std::pair<std::string, double>>& metrics, const std::string& key) {
-    return static_cast<std::uint64_t>(std::max(0.0, metric(metrics, key)));
+            return static_cast<std::uint64_t>(std::max(0.0, value));
+    return fallback;
 }
 
 std::uint64_t resident(const engine::ScheduledEngine::Snapshot& snapshot) {
-    const auto actual = nonnegative_metric(snapshot.engine, "resident_memory_used_bytes");
-    return actual ? actual
-                  : nonnegative_metric(snapshot.engine, "resident_weight_bytes") +
-                        nonnegative_metric(snapshot.engine, "resident_buffer_bytes");
+    return nonnegative_metric(snapshot.engine, "resident_memory_used_bytes",
+                              nonnegative_metric(snapshot.engine, "resident_weight_bytes") +
+                                  nonnegative_metric(snapshot.engine, "resident_buffer_bytes"));
 }
 
 std::uint64_t host_ram(const engine::ScheduledEngine::Snapshot& snapshot) {
@@ -161,9 +157,7 @@ void telemetry(const Runtime& runtime, WorkerTelemetrySnapshot& output, bool inc
         static_cast<std::int32_t>(std::min<std::size_t>(snapshot.requests, std::numeric_limits<std::int32_t>::max())));
     if (snapshot.last_request)
         instance_metrics->set_tokens_per_second(snapshot.last_request->average_decode_tps);
-    const auto bytes = [&](const std::string& key) {
-        return static_cast<std::uint64_t>(std::max(0.0, metric(snapshot.engine, key)));
-    };
+    const auto bytes = [&](const std::string& key) { return nonnegative_metric(snapshot.engine, key); };
     instance_metrics->set_kv_cache_bytes(bytes("kv_cache_bytes"));
     instance_metrics->set_prefix_cache_bytes(nonnegative_metric(snapshot.session, "prefix_cache_bytes"));
 
@@ -184,9 +178,7 @@ void telemetry(const Runtime& runtime, WorkerTelemetrySnapshot& output, bool inc
         if (!identity->has_index())
             identity->set_index(0);
         const auto prefix = "gpu_" + std::to_string(backend == BACKEND_KIND_CUDA ? i : identity->index()) + "_";
-        auto gpu = bytes(prefix + "resident_bytes");
-        if (!gpu && devices.size() <= 1)
-            gpu = resident(snapshot);
+        auto gpu = nonnegative_metric(snapshot.engine, prefix + "resident_bytes", devices.size() <= 1 ? resident(snapshot) : 0);
         if (i == 0 && &runtime.engine() != &runtime.decisions())
             gpu += resident(runtime.decisions().snapshot());
         device->set_used_vram_bytes(gpu);
@@ -216,25 +208,25 @@ Status WorkerControl::authorize(const ServerContext& context) const {
     return auth_ ? auth_->check(context) : Status::OK;
 }
 
-std::shared_ptr<Runtime> WorkerControl::acquire_locked() {
+std::shared_ptr<Runtime> WorkerControl::acquire(grpc::ServerContext* stream) {
+    std::lock_guard lock(mutex_);
     if (stopping_ || transitioning_ || !runtime_)
         return {};
+    if (stream)
+        streams_.insert(stream);
     ++active_;
     auto held = runtime_;
     auto* raw = held.get();
-    return std::shared_ptr<Runtime>(raw, [this, held = std::move(held)](Runtime*) mutable {
+    return std::shared_ptr<Runtime>(raw, [this, stream, held = std::move(held)](Runtime*) mutable {
         held.reset();
-        release();
+        release(stream);
     });
 }
 
-std::shared_ptr<Runtime> WorkerControl::acquire() {
+void WorkerControl::release(grpc::ServerContext* stream) {
     std::lock_guard lock(mutex_);
-    return acquire_locked();
-}
-
-void WorkerControl::release() {
-    std::lock_guard lock(mutex_);
+    if (stream)
+        streams_.erase(stream);
     if (active_ > 0)
         --active_;
     wake_.notify_all();
@@ -243,6 +235,11 @@ void WorkerControl::release() {
 bool WorkerControl::stopping() const {
     std::lock_guard lock(mutex_);
     return stopping_;
+}
+
+bool WorkerControl::wait_for_lease(std::chrono::milliseconds timeout) {
+    std::unique_lock lock(mutex_);
+    return wake_.wait_for(lock, timeout, [this] { return leased_ || stopping_; });
 }
 
 bool WorkerControl::shutdown(std::int32_t grace_ms) {
@@ -254,16 +251,19 @@ bool WorkerControl::shutdown(std::int32_t grace_ms) {
     bool drained = false;
     {
         std::unique_lock lock(mutex_);
-        if (stopping_ && !shutdown_started_)
-            return true;
         if (shutdown_started_) {
             wake_.wait(lock, [this] { return !shutdown_started_; });
-            return true;
+            return last_shutdown_drained_;
         }
+        if (stopping_)
+            return last_shutdown_drained_;
         shutdown_started_ = true;
         stopping_ = true;
         wake_.notify_all();
         active_runtime = runtime_;
+        // A client can leave a streaming handler blocked in Read without submitting any engine work.
+        for (auto* stream : streams_)
+            stream->TryCancel();
     }
     if (active_runtime) {
         try {
@@ -296,6 +296,7 @@ bool WorkerControl::shutdown(std::int32_t grace_ms) {
         stop();
     {
         std::lock_guard lock(mutex_);
+        last_shutdown_drained_ = drained;
         shutdown_started_ = false;
         wake_.notify_all();
     }
@@ -407,6 +408,7 @@ Status WorkerControl::AttachLease(ServerContext* context, grpc::ServerReaderWrit
         if (leased_ || stopping_)
             return {StatusCode::ALREADY_EXISTS, "Worker already has an owner"};
         leased_ = true;
+        wake_.notify_all();
     }
     LeasePing ping;
     while (stream->Read(&ping)) {

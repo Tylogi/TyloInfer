@@ -26,7 +26,7 @@ struct KvPrecisionPolicy;
 namespace tyloi::cuda {
 
 engine::KvOptions kv_memory_options(const state::KvPrecisionPolicy* precision = nullptr);
-void configure_qsa_kv_memory(engine::KvOptions&, const engine::KvLoadOptions&, bool supported_layout, bool packed_kv);
+void configure_qsa_kv_memory(engine::KvOptions&, const engine::KvLoadOptions&, bool supported_layout);
 std::string qsa_session_key(const engine::KvOptions&);
 class QsaTqCache;
 class QsaRamCache;

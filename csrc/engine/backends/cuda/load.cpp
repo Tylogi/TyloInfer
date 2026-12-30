@@ -82,9 +82,8 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
     try {
         configure_load(load, options);
         config = engine::resolve_config(options);
-        config.preallocate_kv = options.kv.vram_preallocated.value_or(false);
-        if (options.kv.allocation)
-            config.preallocate_kv = *options.kv.allocation == engine::KvAllocationMode::safe;
+        config.preallocate_kv =
+            options.kv.vram_preallocated.value_or(options.kv.allocation == engine::KvAllocationMode::safe);
         if (options.cpu_threads > 0)
             mfq_set_num_threads(options.cpu_threads);
         root = std::make_unique<Executor>(Executor::Options{}, options.device.index);
@@ -149,7 +148,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 const auto width = text_config.value("head_dim", 0);
                 const bool qsa = (backbone == "qwen4_exp" || backbone == "qwen4" || backbone == "qwen4_moe") &&
                                  text_config.value("indexer_compress_ratio", 0) == 4 && width > 0 && width <= 1024;
-                configure_qsa_kv_memory(kv_policy, kv, qsa, quantization.enabled());
+                configure_qsa_kv_memory(kv_policy, kv, qsa);
                 load.weights.mirror_attention_kv = true;
                 auto loader =
                     tyloi::weights::Loader(*source, root->residency(), load.weights,

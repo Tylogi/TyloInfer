@@ -286,8 +286,13 @@ void projection(const p::Result& result, const LoadSpec& spec, EffectiveLoadSpec
         kv->set_precision(!bits             ? KV_PRECISION_MODE_FP16
                           : result.relative ? KV_PRECISION_MODE_INT8
                                             : KV_PRECISION_MODE_TURBOQUANT);
-        kv->set_key_bits(std::floor(bits));
-        kv->set_value_bits(std::ceil(bits));
+        if (bits && !result.relative) {
+            kv->set_key_bits(std::floor(bits));
+            kv->set_value_bits(std::ceil(bits));
+        } else {
+            kv->clear_key_bits();
+            kv->clear_value_bits();
+        }
     }
     kv->set_placement(code(placements, s.kv_placement));
     kv->set_qsa_mode(code(modes, result.cache_mode));
@@ -305,6 +310,8 @@ void projection(const p::Result& result, const LoadSpec& spec, EffectiveLoadSpec
         dst->set_reason(a.reason);
     }
 }
+
+} // namespace
 
 void write_plan(const p::Result& result, const PlanModelRequest& request, const HardwareSnapshot& hw, PlanResult& out) {
     projection(result, request.load_spec(), *out.mutable_projected_spec());
@@ -378,7 +385,6 @@ void write_plan(const p::Result& result, const PlanModelRequest& request, const 
         c->set_bytes(bytes);
     }
 }
-} // namespace
 
 void yarn_limits(const planning::YarnLimits& src, YarnLimits& dst) {
     dst.set_supported(src.supported);
@@ -442,13 +448,17 @@ void profile(const planning::CacheProfile& src, CacheProfile& dst) {
     }
 }
 
-void plan_model(const Control& control, const PlanModelRequest& request, PlanResult& out, bool reserve) {
-    const auto& spec = request.load_spec();
-    planning::Request input;
+void plan_model(const Control& control, const PlanModelRequest& request, PlanResult& out) {
     HardwareSnapshot sampled;
     if (!request.has_hardware())
         snapshot(control.hardware(), sampled);
     const auto& hw = request.has_hardware() ? request.hardware() : sampled;
+    write_plan(control.plan(prepare_plan(control, request, hw), {}, {}), request, hw, out);
+}
+
+planning::Request prepare_plan(const Control& control, const PlanModelRequest& request, const HardwareSnapshot& hw) {
+    const auto& spec = request.load_spec();
+    planning::Request input;
     input.hardware = capacity(hw, request);
     input.settings = settings(spec);
     input.model = model(control, spec.source(), request.has_model() ? &request.model() : nullptr);
@@ -463,6 +473,6 @@ void plan_model(const Control& control, const PlanModelRequest& request, PlanRes
         input.paired_settings.stream_layers = !pair.full_vram();
         context_settings(pair.context(), input.paired_settings);
     }
-    write_plan(control.plan(std::move(input), reserve ? spec.instance_id() : std::string{}), request, hw, out);
+    return input;
 }
 } // namespace tyloi::rpc

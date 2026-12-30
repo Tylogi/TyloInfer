@@ -167,7 +167,7 @@ class HostControl final : public Instances {
         });
     }
 
-    Status authorize(const ServerContext& context) const override { return auth_ ? auth_->check(context) : Status::OK; }
+    Status authorize(const grpc::ServerContextBase& context) const override { return auth_ ? auth_->check(context) : Status::OK; }
 
   private:
     std::optional<internal::BearerAuth> auth_;
@@ -190,7 +190,7 @@ struct Server::Impl {
             service.authenticate(builder, endpoint.bearer_token());
         builder.AddListeningPort(endpoint.address(), grpc::InsecureServerCredentials(), &port);
         inference = make_forwarder([this](const std::string& id) { return service.lookup(id); },
-                                   [this](const ServerContext& ctx) { return service.authorize(ctx); });
+                                   [this](const grpc::ServerContextBase& ctx) { return service.authorize(ctx); });
         builder.RegisterService(&service);
         builder.RegisterService(inference.get());
         server = builder.BuildAndStart();

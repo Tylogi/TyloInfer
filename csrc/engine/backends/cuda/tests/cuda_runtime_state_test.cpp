@@ -29,6 +29,7 @@ int main(int argc, char** argv) try {
             tyloi::cuda::test::runtime_state::check_decode_kv_append();
         } else if (option == "--workspace-loan-check") {
             tyloi::cuda::test::runtime_state::check_workspace_loan();
+            tyloi::cuda::test::runtime_state::check_residency_workspace_policy();
             tyloi::cuda::test::runtime_state::check_graph_workspace_reuse();
         } else if (option == "--conditional-compact-sampling-check")
             tyloi::cuda::test::runtime_sampling::check_conditional_compact_sampling();
@@ -49,6 +50,7 @@ int main(int argc, char** argv) try {
     tyloi::cuda::test::runtime_inline_tensor::check_inline_tensors(execution.device);
     tyloi::cuda::test::runtime_state::check_captured_cat();
     tyloi::cuda::test::runtime_state::check_workspace_loan();
+    tyloi::cuda::test::runtime_state::check_residency_workspace_policy();
     tyloi::cuda::test::runtime_state::check_kv_memory(execution);
     tyloi::cuda::test::runtime_state::check_exclusive_kv(execution);
     tyloi::cuda::test::runtime_state::check_decode_kv_append();

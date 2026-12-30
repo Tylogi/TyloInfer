@@ -245,6 +245,45 @@ void check_crash_recovery_and_sibling_isolation(const fs::path& worker) {
     ABSL_CHECK(reader->Finish().ok());
 }
 
+void check_calibration_and_growth() {
+    constexpr std::uint64_t gib = 1ull << 30;
+    const auto control = host::supervisor_control({});
+    auto sample = control.hardware();
+    planning::Request request;
+    request.model = control.metadata({});
+    request.settings.reserve_percent = 0;
+    request.hardware.backend = "cuda";
+    for (const auto& device : sample.devices)
+        request.hardware.devices.push_back({device.id, device.available_bytes});
+    request.hardware.unified = true;
+    sample.available_ram_bytes = 10 * gib;
+    const auto admit = [&](const char* id) {
+        auto result = control.plan(request, id, sample);
+        ABSL_CHECK(result.blocking_reasons.empty());
+        return result;
+    };
+    const auto initial = admit("unified");
+    control.calibrate("unified", {}, 0);
+    ABSL_CHECK(admit("unified").available_bytes == 10 * gib + initial.required_ram_bytes);
+    control.calibrate("unified", {{"0", 2 * gib}}, gib);
+    ABSL_CHECK(admit("unified").available_bytes == 13 * gib);
+    control.calibrate("unified", {{"0", 2 * gib}}, gib);
+    control.calibrate("unified", {{"0", 0}}, 0);
+    ABSL_CHECK(admit("unified").available_bytes == 10 * gib);
+    control.release("unified");
+
+    request.hardware.unified = false;
+    admit("a");
+    control.calibrate("a", {{"0", 0}}, 0);
+    admit("b");
+    ABSL_CHECK(!control.reserve_budget("a", sample, 3 * gib, 0));
+    control.calibrate("b", {{"0", gib}}, 0);
+    ABSL_CHECK(control.reserve_budget("a", sample, 2 * gib, 0));
+    ABSL_CHECK(!control.reserve_budget("b", sample, 2 * gib, 0));
+    control.rollback_budget("a");
+    ABSL_CHECK(control.reserve_budget("b", sample, 2 * gib, 0));
+}
+
 void check_overreservation_and_rollback(const fs::path& worker) {
     Harness harness(worker);
     const auto first = harness.model("first.model");
@@ -315,6 +354,45 @@ void check_large_frame_control_isolation_and_cancellation(const fs::path& worker
     ABSL_CHECK(harness.wait_marker(blocked, ".generate-cancelled"));
 }
 
+void check_early_rejection(const fs::path& worker) {
+    Harness harness(worker);
+    const auto model = harness.model("reject.model");
+    ABSL_CHECK(harness.load("reject", model).status.ok());
+    const auto check = [](const grpc::ClientContext& context, const grpc::Status& status) {
+        ABSL_CHECK(status.error_code() == grpc::StatusCode::FAILED_PRECONDITION) << status.error_message();
+        const auto detail = rpc::read_error(context, status);
+        ABSL_CHECK(detail && detail->code() == ERROR_CODE_MODEL_UNSUPPORTED);
+        ABSL_CHECK(detail->metadata().at("stage") == "worker");
+    };
+
+    grpc::ClientContext realtime;
+    harness.authenticate(realtime);
+    realtime.set_deadline(std::chrono::system_clock::now() + 5s);
+    auto stream = harness.inference()->Realtime(&realtime);
+    RealtimeClientEvent init;
+    init.mutable_init()->set_instance_id("reject");
+    ABSL_CHECK(stream->Write(init));
+    // Do not half-close. A rejected init must finish even while a caller waits for ready.
+    RealtimeServerEvent event;
+    ABSL_CHECK(!stream->Read(&event));
+    check(realtime, stream->Finish());
+
+    grpc::ClientContext media;
+    harness.authenticate(media);
+    media.set_deadline(std::chrono::system_clock::now() + 5s);
+    PrepareMediaResponse response;
+    auto upload = harness.inference()->PrepareMedia(&media, &response);
+    PrepareMediaChunk chunk;
+    chunk.set_instance_id("reject");
+    ABSL_CHECK(upload->Write(chunk));
+    ABSL_CHECK(harness.wait_marker(model, ".upload-rejected"));
+    chunk.set_data(std::string(1u << 20, 'x'));
+    for (int i = 0; i < 16 && upload->Write(chunk); ++i) {
+    }
+    upload->WritesDone();
+    check(media, upload->Finish());
+}
+
 void check_realtime_exchange(const fs::path& worker) {
     Harness harness(worker);
     const auto model = harness.model("realtime.model");
@@ -354,7 +432,9 @@ int main(int argc, char** argv) {
     check_lease_shutdown_and_cleanup(worker);
     check_device_change_requires_rebuild(worker);
     check_crash_recovery_and_sibling_isolation(worker);
+    check_calibration_and_growth();
     check_overreservation_and_rollback(worker);
     check_large_frame_control_isolation_and_cancellation(worker);
     check_realtime_exchange(worker);
+    check_early_rejection(worker);
 }

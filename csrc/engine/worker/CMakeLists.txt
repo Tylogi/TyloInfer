@@ -13,7 +13,7 @@ else()
     add_executable(tyloi-engine)
     set(worker tyloi-engine)
 endif()
-target_sources(${worker} PRIVATE main.cpp control.cpp runtime.cpp inference.cpp media.cpp
+target_sources(${worker} PRIVATE main.cpp control.cpp runtime.cpp inference.cpp media.cpp inputs.cpp
     ../requests/media/prepare.cpp ../requests/media/grid.cpp ../requests/media/images.cpp
     ../requests/media/minicpm.cpp ../requests/media/mel.cpp)
 target_compile_features(${worker} PRIVATE cxx_std_20)
@@ -25,6 +25,18 @@ target_link_libraries(${worker} PRIVATE mfq-transport-rpc gRPC::grpc++ protobuf:
     mfq-engine mfq::json)
 if(MSVC)
     target_compile_options(${worker} PRIVATE /utf-8 /EHsc /bigobj)
+endif()
+if(BUILD_TESTING)
+    add_executable(tyloinfer-worker-input-test inputs_test.cpp inputs.cpp)
+    target_compile_features(tyloinfer-worker-input-test PRIVATE cxx_std_20)
+    target_include_directories(tyloinfer-worker-input-test PRIVATE "${generated}" "${PROJECT_SOURCE_DIR}")
+    target_compile_definitions(tyloinfer-worker-input-test PRIVATE NOMINMAX)
+    if(MSVC)
+        target_compile_options(tyloinfer-worker-input-test PRIVATE /utf-8 /EHsc /bigobj)
+    endif()
+    target_link_libraries(tyloinfer-worker-input-test PRIVATE mfq-transport-rpc protobuf::libprotobuf
+        absl::absl_check mfq::json)
+    tyloinfer_test(cpu tyloinfer-worker-input-test)
 endif()
 if(TYLOINFER_BUILD_METAL_RUNTIME)
     set_target_properties(tyloi-engine PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/metal")

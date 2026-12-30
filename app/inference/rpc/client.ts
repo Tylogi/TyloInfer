@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isRecord } from '../../contracts/api/protocol.ts';
 import { join } from 'node:path';
@@ -223,8 +224,10 @@ function mapStreamError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-function closeIterator<T>(iterator: AsyncIterator<T>): void {
+function closeIterator<T>(source: AsyncIterable<T>, iterator: AsyncIterator<T>): void {
   try {
+    // Node queues return() behind a pending read, which may never receive another chunk.
+    if (source instanceof Readable) source.destroy();
     const closing = iterator.return?.();
     if (closing !== undefined) void Promise.resolve(closing).catch(() => {});
   } catch {
@@ -546,7 +549,7 @@ export class HostRpcClient {
     } finally {
       signal?.removeEventListener('abort', abort);
       if (!ended) stream.cancel();
-      closeIterator(iterator);
+      closeIterator(events, iterator);
     }
   }
 
@@ -563,34 +566,23 @@ export class HostRpcClient {
         result.reject(mapGrpcError(error));
       } else result.resolve(response);
     });
-    void result.promise.catch(() => {});
-    const abort = () => stream.cancel();
-    const onError = (error: ServiceError) => {
-      result.reject(mapGrpcError(error));
-      stream.cancel();
-    };
+    const onError = (error: unknown) => result.reject(mapStreamError(error));
     stream.on('error', onError);
-    signal?.addEventListener('abort', abort, { once: true });
-    if (signal?.aborted) abort();
-    let ended = false;
-    const iterator = chunks[Symbol.asyncIterator]();
-    const writer = this.writeIterator(stream, iterator, signal);
-    void writer.catch(() => {});
+    let completed = false;
+    let iterator: AsyncIterator<PrepareMediaChunk> | undefined;
     try {
-      await waitWithSignal(Promise.race([writer, result.promise.then(() => undefined)]), signal);
-      ended = true;
-      return await waitWithSignal(result.promise, signal);
+      iterator = chunks[Symbol.asyncIterator]();
+      void this.writeIterator(stream, iterator, signal).catch(onError);
+      const response = await waitWithSignal(result.promise, signal);
+      completed = true;
+      return response;
     } catch (error) {
-      stream.cancel();
       if (signal?.aborted) throw signalReason(signal);
-      throw mapStreamError(error);
+      throw error;
     } finally {
-      signal?.removeEventListener('abort', abort);
+      if (!completed) stream.cancel();
+      if (iterator) closeIterator(chunks, iterator);
       stream.removeListener('error', onError);
-      if (!ended) {
-        stream.cancel();
-        closeIterator(iterator);
-      }
     }
   }
 
@@ -720,48 +712,42 @@ export class HostRpcClient {
     iterator: AsyncIterator<T>,
     signal?: AbortSignal,
   ): Promise<void> {
-    try {
-      for (;;) {
-        signal?.throwIfAborted();
-        const next = await iterator.next();
-        if (next.done) {
-          stream.end();
-          return;
-        }
-        if (!stream.write(next.value)) await this.waitForDrain(stream, signal);
+    for (;;) {
+      signal?.throwIfAborted();
+      const next = await iterator.next();
+      if (signal?.aborted || stream.destroyed) return;
+      if (next.done) {
+        stream.end();
+        return;
       }
-    } catch (error) {
-      try {
-        await iterator.return?.();
-      } finally {
-        stream.cancel();
-      }
-      throw mapStreamError(error);
+      if (!stream.write(next.value) && !(await this.waitForDrain(stream, signal))) return;
     }
   }
 
-  private waitForDrain<T>(stream: ClientWritableStream<T>, signal?: AbortSignal): Promise<void> {
+  private waitForDrain<T>(stream: ClientWritableStream<T>, signal?: AbortSignal): Promise<boolean> {
     return new Promise((resolve, reject) => {
-      let settled = false;
-      const finish = (error?: Error) => {
-        if (settled) return;
-        settled = true;
+      const finish = (drained: boolean, error?: Error) => {
         stream.removeListener('drain', onDrain);
         stream.removeListener('error', onError);
+        stream.removeListener('close', onClose);
+        stream.removeListener('status', onStatus);
         signal?.removeEventListener('abort', onAbort);
         if (error) reject(error);
-        else resolve();
+        else resolve(drained);
       };
-      const onDrain = () => finish();
-      const onError = (error: Error) => finish(mapStreamError(error));
-      const onAbort = () => {
-        stream.cancel();
-        finish(signalReason(signal!));
-      };
+      const onDrain = () => finish(true);
+      const onError = (error: Error) => finish(false, mapStreamError(error));
+      const onClose = () => finish(false, connectionFailure('RPC stream closed before drain'));
+      // The response callback or reader owns the final gRPC status and its trailers.
+      const onStatus = () => finish(false);
+      const onAbort = () => finish(false, signalReason(signal!));
       stream.once('drain', onDrain);
       stream.once('error', onError);
+      stream.once('close', onClose);
+      stream.once('status', onStatus);
       signal?.addEventListener('abort', onAbort, { once: true });
       if (signal?.aborted) onAbort();
+      else if (stream.destroyed) onClose();
     });
   }
 

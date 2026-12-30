@@ -229,6 +229,8 @@ export interface DuplexStepInput {
   forceListen: boolean;
   forceSpeak: boolean;
   text?: string | undefined;
+  audioPrefixExtraFrames: number;
+  audioSuffixExtraFrames: number;
 }
 
 export interface RealtimeClientEvent {
@@ -2672,6 +2674,8 @@ function createBaseDuplexStepInput(): DuplexStepInput {
     forceListen: false,
     forceSpeak: false,
     text: undefined,
+    audioPrefixExtraFrames: 0,
+    audioSuffixExtraFrames: 0,
   };
 }
 
@@ -2704,6 +2708,12 @@ export const DuplexStepInput: MessageFns<DuplexStepInput> = {
     }
     if (message.text !== undefined) {
       writer.uint32(58).string(message.text);
+    }
+    if (message.audioPrefixExtraFrames !== 0) {
+      writer.uint32(64).uint32(message.audioPrefixExtraFrames);
+    }
+    if (message.audioSuffixExtraFrames !== 0) {
+      writer.uint32(72).uint32(message.audioSuffixExtraFrames);
     }
     return writer;
   },
@@ -2779,6 +2789,22 @@ export const DuplexStepInput: MessageFns<DuplexStepInput> = {
           }
 
           message.text = reader.string();
+          continue;
+        }
+        case 8: {
+          if (tag !== 64) {
+            break;
+          }
+
+          message.audioPrefixExtraFrames = reader.uint32();
+          continue;
+        }
+        case 9: {
+          if (tag !== 72) {
+            break;
+          }
+
+          message.audioSuffixExtraFrames = reader.uint32();
           continue;
         }
       }

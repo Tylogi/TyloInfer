@@ -58,10 +58,10 @@ namespace routed_decode_budget_detail {
 using routed_coverage_fixture::check;
 using routed_coverage_fixture::metric;
 
-weights::CachePolicy decode_budget_policy() {
+weights::CachePolicy decode_budget_policy(std::optional<std::size_t> workspace = 0) {
     weights::CachePolicy policy;
     policy.host_cache_bytes = 32u << 20;
-    policy.workspace_bytes = 0;
+    policy.workspace_bytes = workspace;
     return policy;
 }
 
@@ -479,7 +479,8 @@ void foreign_idle_restore(Device device, cuda::Executor& executor, bool automati
     TYLOINFER_NATIVE_CUDA_CHECK(cudaMemPoolGetAttribute(threshold.pool, cudaMemPoolAttrReservedMemCurrent, &reserved));
     check(reserved >= used && reserved - used >= idle_bytes,
           "foreign idle restore did not retain its real released allocator pages");
-    f.owner.configure(automatic ? 0 : ceiling, decode_budget_policy(), false, {});
+    const auto policy = automatic ? decode_budget_policy(std::nullopt) : decode_budget_policy(workspace);
+    f.owner.configure(automatic ? 0 : ceiling, policy, false, {});
     f.owner.finalize();
     if (automatic)
         f.cache->resize(3 << 20, false);
@@ -744,6 +745,8 @@ void workspace_budget(Device device, cuda::Executor& executor, bool before_first
     // Unlike the reusable-pool case, this graph must stage a partial resident
     // set. A full bank is correctly pinned for the graph's entire lifetime.
     Loaded f(device, 48, 3 << 20);
+    if (before_first_replay)
+        f.owner.configure(f.configured_budget, decode_budget_policy(std::nullopt), false, {});
     const auto options = TensorOptions{}.device(device).dtype(kFloat16);
     auto input = cuda::full({1, Loaded::width}, .0001, options);
     auto ids = cuda::zeros({1, 1}, options.dtype(kInt32));

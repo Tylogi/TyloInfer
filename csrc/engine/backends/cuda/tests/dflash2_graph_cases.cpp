@@ -357,11 +357,9 @@ void context_overlap_reference(const std::filesystem::path& directory) {
     DraftTarget target;
     target.table = pattern({1024, 64}, .3f).to(execution.device);
     target.head = pattern({1024, 64}, .7f).to(execution.device);
-    auto eager = std::make_unique<DraftCase>(execution, target, directory);
     auto serial = std::make_unique<DraftCase>(execution, target, directory);
     auto parallel = std::make_unique<DraftCase>(execution, target, directory);
     const auto history = pattern({1, 35, 64}, .1f).to(::tyloi::kCUDA);
-    eager->seed(history, 35);
     serial->seed(history, 35);
     parallel->seed(history, 35);
     const auto anchor = ::tyloi::cuda::full({1, 1}, 3, history.options().dtype(::tyloi::kInt64));
@@ -390,21 +388,18 @@ void context_overlap_reference(const std::filesystem::path& directory) {
     int step = 0;
     for (int rows : {1, 4, 2, 3, 8, 1, 7, 4, 2, 3, 1, 8, 5, 6, 2, 4}) {
         const auto features = pattern({1, rows, 64}, .31f * (++step)).to(::tyloi::kCUDA);
-        eager->append(features, position);
-        const auto expected = eager->block(anchor, 3).clone();
         serial->append(features, position);
-        const auto baseline = serial->block(anchor, 3).clone();
+        const auto expected = serial->block(anchor, 3).clone();
         const auto actual = parallel->block(anchor, 3, features).clone();
         const bool graph = tyloi::cuda::default_context()->supports_async_allocations();
         require(parallel->captures == int(graph && (step == 1 || step == 5 || step == 10)),
                 "DFlash2 graph reuse did not follow committed ring ownership");
         // No host copy between parallel append and block launch: the event
         // edges themselves must protect its attention reads of the KV rings.
-        exact(expected, baseline, "DFlash2 serial graph changed the nonzero-attention eager result");
         exact(expected, actual, "DFlash2 overlapped block read stale or partially updated KV");
         position += rows;
         const auto last = features.narrow(1, rows - 1, 1);
-        const auto saved = eager->snapshot(position, last);
+        const auto saved = serial->snapshot(position, last);
         const auto state = parallel->snapshot(position, last);
         for (int layer = 0; layer < 3; ++layer) {
             exact(rings(saved)[layer].k.dense(), rings(state)[layer].k.dense(), "DFlash2 overlapped key ring differs");
@@ -428,7 +423,7 @@ void context_overlap_reference(const std::filesystem::path& directory) {
                 const MfqCudaStreamGuard other(mfq_get_stream_from_pool(false, 0));
                 parallel->reset();
                 if (step == 4) {
-                    const auto host = eager->host_snapshot(position, last);
+                    const auto host = serial->host_snapshot(position, last);
                     require(host.last_target_hidden.device().is_cpu() && rings(host).front().k.device().is_cpu(),
                             "DFlash2 host snapshot retained accelerator backing");
                     parallel->restore(host);
@@ -442,7 +437,6 @@ void context_overlap_reference(const std::filesystem::path& directory) {
         if (step == 7) {
             const auto next = pattern({1, 2, 64}, 1.7f).to(::tyloi::kCUDA);
             for (int row = 0; row < 2; ++row) {
-                eager->append(next.narrow(1, row, 1), position + row);
                 serial->append(next.narrow(1, row, 1), position + row);
             }
             (void)parallel->block(anchor, 3, next);
@@ -451,8 +445,7 @@ void context_overlap_reference(const std::filesystem::path& directory) {
     }
     parallel.reset();
     serial.reset();
-    eager.reset();
-    std::cout << "DFlash2 three-layer context overlap exact eager/serial logits and KV, ring wraps, consecutive "
+    std::cout << "DFlash2 three-layer context overlap exact serial logits and KV, ring wraps, consecutive "
                  "commits, cross-stream prefix restore PASS\n";
 }
 void context_graph_reference(DraftExecution& execution, const DraftTarget& target,

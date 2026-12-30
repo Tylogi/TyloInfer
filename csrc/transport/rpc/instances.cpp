@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <thread>
 #include <type_traits>
 
@@ -55,9 +56,9 @@ std::string visible_devices(const LoadSpec& spec) {
     return indices;
 }
 
-void reserve(const Control& control, const LoadSpec& spec, PlanResult& result) {
-    PlanModelRequest request;
+void prepare_reservation(const HardwareInfo& sample, const LoadSpec& spec, PlanModelRequest& request) {
     *request.mutable_load_spec() = spec;
+    snapshot(sample, *request.mutable_hardware());
     if (spec.kv().placement() == KV_PLACEMENT_MODE_AUTO_SSD) {
         const auto& directory =
             spec.kv().qsa_ssd_directory().empty() ? spec.prefix_cache().directory() : spec.kv().qsa_ssd_directory();
@@ -69,7 +70,6 @@ void reserve(const Control& control, const LoadSpec& spec, PlanResult& result) {
             path = path.parent_path();
         request.set_ssd_available_bytes(std::filesystem::space(path).available);
     }
-    plan_model(control, request, result, true);
 }
 
 bool matches(const WatchTelemetryRequest& request, const std::string& id) {
@@ -101,17 +101,20 @@ struct Instances::Entry {
         DeviceBytes measured;
         std::uint64_t total = 0;
         for (const auto& device : sample.dynamic_metrics().devices()) {
-            if (!device.used_vram_bytes())
-                continue;
             measured.emplace_back(device.device().has_uuid() ? device.device().uuid()
                                                              : std::to_string(device.device().index()),
                                   device.used_vram_bytes());
             total += device.used_vram_bytes();
         }
-        control.calibrate(id, measured, ready.reserved_ram_bytes());
-        if (total || ready.reserved_vram_bytes())
-            info.set_reserved_vram_bytes(total ? total : ready.reserved_vram_bytes());
-        if (ready.reserved_ram_bytes())
+        const bool sampled = !sample.dynamic_metrics().devices().empty();
+        control.calibrate(id, measured, sampled ? ready.reserved_ram_bytes() : 0);
+        if (sampled)
+            info.set_reserved_vram_bytes(total);
+        else if (ready.reserved_vram_bytes())
+            info.set_reserved_vram_bytes(ready.reserved_vram_bytes());
+        if (sampled)
+            info.set_reserved_ram_bytes(ready.reserved_ram_bytes());
+        else if (ready.reserved_ram_bytes())
             info.set_reserved_ram_bytes(ready.reserved_ram_bytes());
     }
 
@@ -293,6 +296,10 @@ Status Instances::load(ServerContext& ctx, LoadSpec spec, bool reload, grpc::Ser
     };
     try {
         const auto devices = visible_devices(spec);
+        PlanModelRequest reservation;
+        const auto hardware = control_.hardware();
+        prepare_reservation(hardware, spec, reservation);
+        auto prepared = prepare_plan(control_, reservation, reservation.hardware());
         PlanResult plan;
         {
             std::lock_guard lock(mutex_);
@@ -309,7 +316,7 @@ Status Instances::load(ServerContext& ctx, LoadSpec spec, bool reload, grpc::Ser
             } else if (workers_.contains(id)) {
                 return reject(ctx, StatusCode::ALREADY_EXISTS, ERROR_CODE_INSTANCE_BUSY, "Instance already exists", id);
             }
-            reserve(control_, spec, plan);
+            write_plan(control_.plan(std::move(prepared), id, hardware), reservation, reservation.hardware(), plan);
             if (!plan.feasible()) {
                 const auto reason = plan.blocking_reasons(0);
                 const auto code = reason == "model_context_limit"      ? ERROR_CODE_CONTEXT_EXCEEDED
@@ -506,22 +513,48 @@ Status Instances::change(ServerContext& ctx, const Request& request, Response& r
     std::unique_lock barrier(worker->change, std::try_to_lock);
     if (!barrier)
         return busy(ctx, worker->id);
+    HardwareInfo hardware;
+    if constexpr (std::is_same_v<Request, UpdateMemoryBudgetRequest>)
+        hardware = control_.hardware();
+    bool growing = false;
     {
         std::lock_guard lock(mutex_);
         if (worker->exited)
             return missing(ctx, worker->id);
         if (stopping_ || worker->info.state() != "ACTIVE")
             return busy(ctx, worker->id);
+        if constexpr (std::is_same_v<Request, UpdateMemoryBudgetRequest>) {
+            const auto& metrics = worker->info.runtime().metrics();
+            const auto budget = [&](const char* key) -> std::uint64_t {
+                auto at = metrics.find(key);
+                return at != metrics.end() && at->second > 0 ? static_cast<std::uint64_t>(at->second) : 0;
+            };
+            const auto current = std::max({worker->info.reserved_vram_bytes(), budget("resident_weight_budget_bytes"),
+                                           budget("resident_memory_budget_bytes")});
+            const auto target = std::max(request.gpu_budget_bytes(), request.resident_budget_bytes());
+            const auto ram = budget("prefix_cache_ram_max_bytes");
+            const auto gpu_growth = target - std::min(current, target);
+            const auto ram_growth = request.ram_budget_bytes() - std::min(ram, request.ram_budget_bytes());
+            growing = gpu_growth || ram_growth;
+            if (growing && !control_.reserve_budget(worker->id, hardware, gpu_growth, ram_growth))
+                return reject(ctx, StatusCode::RESOURCE_EXHAUSTED,
+                              gpu_growth ? ERROR_CODE_VRAM_INSUFFICIENT : ERROR_CODE_RAM_INSUFFICIENT,
+                              "Memory budget exceeds pending reservations", worker->id);
+        }
     }
     auto child = grpc::ClientContext::FromServerContext(ctx);
     worker->authenticate(*child);
     auto status = (worker->stub.get()->*method)(child.get(), request, &response);
     if constexpr (std::is_same_v<Request, UpdateMemoryBudgetRequest> || std::is_same_v<Request, ManageCacheRequest>) {
-        if (status.ok()) {
-            const auto sample = worker->sample(true);
-            std::lock_guard lock(mutex_);
-            if (!worker->exited && sample.static_snapshot().instances_size())
+        const auto sample = status.ok() ? worker->sample(true) : WorkerTelemetrySnapshot{};
+        std::lock_guard lock(mutex_);
+        if (!worker->exited) {
+            if (status.ok() && sample.static_snapshot().instances_size())
                 worker->calibrate(control_, sample, sample.static_snapshot().instances(0));
+            else if (growing && status.ok())
+                control_.calibrate(worker->id, {}, 0);
+            else if (growing)
+                control_.rollback_budget(worker->id);
         }
     }
     return relay(ctx, *child, status);

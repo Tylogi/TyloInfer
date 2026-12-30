@@ -1,5 +1,9 @@
 import { isRecord } from '../../contracts/api/protocol.ts';
-import { TransformStream, type WritableStreamDefaultWriter } from 'node:stream/web';
+import {
+  TransformStream,
+  type TransformStreamDefaultController,
+  type WritableStreamDefaultWriter,
+} from 'node:stream/web';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Abortable } from 'node:events';
@@ -73,6 +77,13 @@ export function mergeLoadSettings(saved: LoadOptions, options: LoadOptions): Loa
 
 type UnloadOptions = { force?: boolean };
 type DecisionInput = Record<string, unknown> & { media?: MessagePart[] };
+
+function instanceMissing(error: unknown): boolean {
+  return (
+    error instanceof ServerError && error.status === 404 && error.code === 'instance_not_found'
+  );
+}
+
 export class Model {
   readonly id: string;
   private models: Models;
@@ -384,7 +395,13 @@ export class Model {
       );
     }
     settings = { ...plan.settings, contextSize: plan.contextSize };
-    return { settings, plan, input: { ...input, settings }, ...prepared };
+    return { record: prepared.record, input: { ...input, settings } };
+  }
+
+  private reserveSpec(input: ModelPlanInput, instanceId: string) {
+    input.settings.residentMemoryBytes =
+      this.models.reserve(this.id, input.settings.residentMemoryBytes) ?? undefined;
+    return loadSpec(input, instanceId);
   }
 
   private async loadEngine(savedSettings: LoadOptions): Promise<void> {
@@ -416,12 +433,11 @@ export class Model {
     }
     signal.throwIfAborted();
     this.assertCurrentCheckpoint(original);
-    const { settings, record, input } = await this.resolveLoadSettings(savedSettings, signal);
+    const { record, input } = await this.resolveLoadSettings(savedSettings, signal);
     signal.throwIfAborted();
     this.assertCurrentCheckpoint(record);
     try {
-      this.models.reserve(this.id, settings.residentMemoryBytes);
-      const spec = loadSpec(input, this.id);
+      const spec = this.reserveSpec(input, this.id);
       this.beginWorker();
       const events = this.models.rpc.loadInstance(spec, signal);
       const ready = await this.consumeLoad(events, signal);
@@ -429,8 +445,6 @@ export class Model {
       this.updateInputs(ready);
       await this.models.policy.applyWeightBudget(this.instanceId!, signal);
       this.videoCache.clear();
-      if (ready.effectiveLoadSpec?.effective?.context?.maxTokens)
-        settings.contextSize = ready.effectiveLoadSpec.effective.context.maxTokens;
       signal.throwIfAborted();
       this.assertCurrentCheckpoint(record);
       // A failed settings write must not prevent reloading the last committed configuration.
@@ -486,9 +500,11 @@ export class Model {
           this.requestLifetime.signal,
         );
       } catch (error) {
-        this.state = previous;
-        this.scheduleIdleUnload();
-        throw error;
+        if (!instanceMissing(error)) {
+          this.state = previous;
+          this.scheduleIdleUnload();
+          throw error;
+        }
       }
     }
     this.instance = undefined;
@@ -541,38 +557,57 @@ export class Model {
       return;
     }
     const reload = async (requested: LoadOptions) => {
-      const { input } = await this.resolveLoadSettings(requested, this.requestLifetime.signal);
+      const signal = this.requestLifetime.signal;
+      const { input } = await this.resolveLoadSettings(requested, signal);
+      signal.throwIfAborted();
       this.progress = undefined;
       this.state = 'loading';
-      const signal = this.requestLifetime.signal;
-      const spec = loadSpec(input, instanceId);
-      // Device visibility is fixed when the worker process starts.
-      if (
-        this.instance &&
-        !isDeepStrictEqual(
+      const spec = this.reserveSpec(input, instanceId);
+      if (this.instance) {
+        // Device visibility is fixed when the worker process starts.
+        const rebuild = !isDeepStrictEqual(
           this.instance.effectiveLoadSpec?.effective?.placement?.devices.map((d) => d.index) ?? [],
           spec.placement?.devices.map((d) => d.index) ?? [],
-        )
-      ) {
-        await this.models.rpc.unloadInstance({ instanceId }, signal);
-        this.instance = undefined;
-        this.finishWorker();
-        this.beginWorker();
+        );
+        try {
+          if (rebuild) {
+            await this.models.rpc.unloadInstance({ instanceId }, signal);
+            this.instance = undefined;
+            this.finishWorker();
+          } else {
+            const events = this.models.rpc.reloadInstance(
+              { instanceId, replacement: spec },
+              signal,
+            );
+            this.instance = await this.consumeLoad(events, signal);
+          }
+        } catch (error) {
+          if (!instanceMissing(error)) throw error;
+          this.instance = undefined;
+          this.finishWorker();
+          // A failed reload may have removed the worker before rollback.
+          if (requested !== previous) throw error;
+        }
       }
-      const events = this.instance
-        ? this.models.rpc.reloadInstance({ instanceId, replacement: spec }, signal)
-        : this.models.rpc.loadInstance(spec, signal);
-      this.instance = await this.consumeLoad(events, signal);
+      if (!this.instance) {
+        this.beginWorker();
+        this.instance = await this.consumeLoad(this.models.rpc.loadInstance(spec, signal), signal);
+      }
       this.videoCache.clear();
       this.updateInputs(this.instance);
-      await this.models.policy.applyWeightBudget(this.instanceId!, this.requestLifetime.signal);
+      await this.models.policy.applyWeightBudget(this.instanceId!, signal);
       if (requested !== previous) this.models.saveSettings(this.id, requested);
+      this.error = undefined;
       this.state = 'loaded';
       this.scheduleIdleUnload();
     };
     try {
       await reload(settings);
     } catch (error) {
+      if (!this.instance) {
+        this.models.release(this.id);
+        this.finishWorker();
+      }
       if (!this.unloading) {
         try {
           await reload(previous);
@@ -1337,6 +1372,8 @@ export class Model {
       ...(runtime.decisionCapabilities
         ? { decision_capabilities: capabilities(runtime.decisionCapabilities) }
         : {}),
+      vision_available: runtime.capabilities?.imageInput ?? false,
+      video_available: runtime.capabilities?.videoInput ?? false,
       chat_template_capabilities: {
         thinking: { supported: runtime.thinking },
         reasoning_effort: { values: runtime.reasoningEffortValues },
@@ -1511,6 +1548,11 @@ export class Model {
           `${kind} must be a different local model`,
         );
     }
+    const plannedReservation = this.models.plannedReservation(
+      this.id,
+      settings.residentMemoryBytes,
+    );
+    settings = { ...settings, residentMemoryBytes: plannedReservation ?? undefined };
     const diskAvailableBytes = await this.models.diskAvailable(signal);
     return {
       modelPath: record.path!,
@@ -1652,6 +1694,7 @@ function numberField(value: unknown, field: string, required = true): number | u
 
 export class ModelRealtime {
   readonly finished: Promise<void>;
+  private controller!: TransformStreamDefaultController<RealtimeClientEvent>;
   private readonly writer: WritableStreamDefaultWriter<RealtimeClientEvent>;
   private readonly stream: AsyncIterable<RealtimeServerEvent>;
   private signal: AbortSignal;
@@ -1675,7 +1718,11 @@ export class ModelRealtime {
     instanceId = '',
   ) {
     const { readable, writable } = new TransformStream<RealtimeClientEvent, RealtimeClientEvent>(
-      undefined,
+      {
+        start: (controller) => {
+          this.controller = controller;
+        },
+      },
       undefined,
       { highWaterMark: 1 },
     );
@@ -1786,6 +1833,10 @@ export class ModelRealtime {
       maxNewSpeakTokens: numberField(input.max_new_speak_tokens, 'max_new_speak_tokens'),
       forceListen: input.force_listen === true,
       forceSpeak: input.force_speak === true,
+      audioPrefixExtraFrames:
+        numberField(input.audio_prefix_extra_frames, 'audio_prefix_extra_frames', false) ?? 0,
+      audioSuffixExtraFrames:
+        numberField(input.audio_suffix_extra_frames, 'audio_suffix_extra_frames', false) ?? 0,
       text: typeof input.text === 'string' ? input.text : undefined,
     };
     return [{ event: { $case: 'step', value: step } }];
@@ -1800,13 +1851,39 @@ export class ModelRealtime {
       return value.value ? this.convert('output', { type: 'session.created' }) : [];
     if (value.$case !== 'step') return [];
     const step = value.value;
-    return this.convert('output', {
-      kind: 'audio_tokens',
-      audio_tokens: step.audioTokens.map((token) => Number(token)),
-      text_delta: step.textDelta,
-      end_of_turn: step.turnEos,
-      force_flush: step.chunkEos,
-    });
+    const result: Record<string, unknown>[] = [];
+    if (step.textDelta)
+      result.push(
+        ...(await this.convert('output', {
+          type: 'response.output.delta',
+          kind: 'text',
+          text: step.textDelta,
+        })),
+      );
+    if (step.audioTokens.length || (step.turnEos && step.mode !== 'listen'))
+      result.push(
+        ...(await this.convert('output', {
+          type: 'response.output.delta',
+          kind: 'audio_tokens',
+          audio_tokens: step.audioTokens.map((token) => Number(token)),
+          end_of_turn: step.turnEos,
+          force_flush: step.chunkEos,
+        })),
+      );
+    if (step.mode === 'listen')
+      result.push(
+        ...(await this.convert('output', {
+          type: 'response.output.delta',
+          kind: 'listen',
+        })),
+      );
+    result.push(
+      ...(await this.convert('output', {
+        type: 'response.step.done',
+        end_of_turn: step.turnEos,
+      })),
+    );
+    return result;
   }
 
   async send(data: Record<string, unknown>): Promise<void> {
@@ -1843,7 +1920,12 @@ export class ModelRealtime {
 
   private async finish(): Promise<void> {
     try {
-      if (this.signal.aborted) await this.writer.abort(this.signal.reason);
+      // abort() and close() queue behind a write waiting for an absent reader.
+      if (this.signal.aborted || this.writer.desiredSize === 0)
+        this.controller.error(
+          this.signal.reason ??
+            new ServerError(409, 'realtime_closed', 'Realtime channel is closed'),
+        );
       else if (this.writer.desiredSize !== null) await this.writer.close();
     } finally {
       try {

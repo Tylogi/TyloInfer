@@ -62,8 +62,10 @@ struct Control {
     Inspection (*inspect)(const InspectRequest&);
     std::string (*decode)(const DecodeRequest&);
     planning::Model (*metadata)(const InspectRequest&);
-    std::function<planning::Result(planning::Request, const std::string&)> plan;
+    std::function<planning::Result(planning::Request, const std::string&, const HardwareInfo&)> plan;
     std::function<void(const std::string&, const DeviceBytes&, std::uint64_t)> calibrate;
+    std::function<bool(const std::string&, const HardwareInfo&, std::uint64_t, std::uint64_t)> reserve_budget;
+    std::function<void(const std::string&)> rollback_budget;
     std::function<void(const std::string&)> release;
     std::function<std::unique_ptr<WorkerProcess>(const std::string& visible_devices)> spawn;
     std::function<void()> owner_lost;

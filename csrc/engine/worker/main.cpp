@@ -77,7 +77,7 @@ int run(int argc, char** argv) {
         throw std::system_error(error, std::generic_category(), "Block SIGTERM");
     if (prctl(PR_SET_PDEATHSIG, SIGTERM) != 0)
         throw std::system_error(errno, std::generic_category(), "Set parent death signal");
-    if (parent != getppid() || getppid() == 1)
+    if (parent != getppid())
         return 0;
 #endif
 
@@ -98,9 +98,7 @@ int run(int argc, char** argv) {
     int port = 0;
     builder.AddListeningPort(endpoint_lease.address(), grpc::InsecureServerCredentials(), &port);
     builder.RegisterService(&control);
-    auto inference = tyloi::worker::make_inference(
-        [&control] { return control.acquire(); },
-        [&control](const grpc::ServerContext& context) { return control.authorize(context); });
+    auto inference = tyloi::worker::make_inference(control);
     builder.RegisterService(inference.get());
     auto server = builder.BuildAndStart();
     if (!server)
@@ -121,6 +119,10 @@ int run(int argc, char** argv) {
     if (const int error = sigwait(&signals, &signal))
         throw std::system_error(error, std::generic_category(), "Wait for owner");
 #else
+#ifdef __APPLE__
+    if (!control.wait_for_lease(std::chrono::seconds(10)))
+        control.shutdown(0);
+#endif
     stopped.get_future().wait();
 #endif
     control.shutdown();

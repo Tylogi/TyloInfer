@@ -998,6 +998,8 @@ message DuplexStepInput {
   bool force_listen = 5;
   bool force_speak = 6;
   optional string text = 7;
+  uint32 audio_prefix_extra_frames = 8;
+  uint32 audio_suffix_extra_frames = 9;
 }
 
 message RealtimeClientEvent {

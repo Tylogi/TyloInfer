@@ -40,7 +40,8 @@ struct Residency::Resources {
     bool adaptive_routes = true;
     bool profile_route_admission = false;
     std::size_t host_bytes = 0;
-    std::size_t workspace_bytes = memory::managed_kv_bytes;
+    // Only an explicit override survives the transition to the smaller decode workspace.
+    std::optional<std::size_t> explicit_workspace_bytes;
     std::size_t host_limit = 0;
     std::shared_ptr<TqExec> exec;
     std::unique_ptr<weights::PrefillWorkspace> workspace;

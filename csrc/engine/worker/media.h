@@ -3,8 +3,6 @@
 #include "inference.h"
 #include "worker.grpc.pb.h"
 
-#include <functional>
-#include <memory>
 #include <mutex>
 
 namespace tyloi::engine {
@@ -18,7 +16,7 @@ class Runtime;
 
 class MediaService : public WorkerInferenceService::Service {
   public:
-    MediaService(std::function<std::shared_ptr<Runtime>()> acquire, Authorize authorize);
+    explicit MediaService(WorkerControl& control) : control_(control) {}
 
     grpc::Status Decide(grpc::ServerContext*, const DecideRequest*, DecideResponse*) override;
     grpc::Status Realtime(grpc::ServerContext*,
@@ -28,8 +26,7 @@ class MediaService : public WorkerInferenceService::Service {
     grpc::Status ComputeMel(grpc::ServerContext*, const ComputeMelRequest*, ComputeMelResponse*) override;
 
   protected:
-    std::function<std::shared_ptr<Runtime>()> acquire_;
-    Authorize authorize_;
+    WorkerControl& control_;
 
     // Decode the wire media envelope into the engine's native multimodal input.
     void attach_media(const google::protobuf::RepeatedPtrField<MediaAttachment>&, engine::EngineRequest&,

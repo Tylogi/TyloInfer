@@ -502,7 +502,8 @@ export async function prepareMedia(
     !isStringArray(placeholders) ||
     placeholders.length !== types.length ||
     !isStringArray(hashes) ||
-    (hashes.length !== 0 && hashes.length !== videos.length) ||
+    (hashes.length !== 0 &&
+      hashes.length !== types.filter((type) => type === 'video_url').length) ||
     hashes.some((hash) => !/^[a-f0-9]{64}$/.test(hash)) ||
     typeof prepared.mediaHandle !== 'string' ||
     !prepared.mediaHandle ||

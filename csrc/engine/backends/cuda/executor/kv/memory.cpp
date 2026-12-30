@@ -32,8 +32,9 @@ engine::KvOptions kv_memory_options(const state::KvPrecisionPolicy* precision) {
     return o;
 }
 
-void configure_qsa_kv_memory(engine::KvOptions& policy, const engine::KvLoadOptions& load, bool supported_layout,
-                             bool packed_kv) {
+void configure_qsa_kv_memory(engine::KvOptions& policy, const engine::KvLoadOptions& load, bool supported_layout) {
+    // Relative INT8 can use compact QSA even when a packed store would encode it with eight bits.
+    const bool packed_kv = load.precision.turboquant_bits.value_or(0) > 0;
     using Mode = engine::QsaCacheMode;
     if (load.allocation) {
         policy.preallocate_context = *load.allocation == engine::KvAllocationMode::safe;

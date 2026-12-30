@@ -55,7 +55,9 @@ async function fixture(options: Partial<ModelsOptions> = {}) {
             Promise.resolve(
               value.type === 'session.created'
                 ? [value]
-                : [{ text: value.text_delta, input: lastRealtimeInput }],
+                : value.type === 'response.step.done'
+                  ? []
+                  : [{ text: value.text ?? value.text_delta, input: lastRealtimeInput }],
             ),
           close: () => Promise.resolve(),
         };
@@ -562,6 +564,7 @@ void test('global model budgets become real native reservations and global chang
     assert.equal(model.describe().settings.contextSize, 2048);
     await model.load();
     assert.equal(f.models.resources().reservedMemoryBytes, 512);
+    assert.equal(f.rpc.loadRequests.at(-1)?.batching?.residentBudgetBytes, 512n);
     assert.throws(() => f.models.configure({ maxRequests: 1 }), { code: 'models_busy' });
     await model.unload();
     assert.equal(f.models.resources().reservedMemoryBytes, 0);
@@ -572,6 +575,19 @@ void test('global model budgets become real native reservations and global chang
   } finally {
     await f.close();
   }
+});
+
+void test('unloading an instance already removed by the host completes locally', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load();
+  t.mock.method(f.rpc, 'unloadInstance', () => {
+    throw new ServerError(404, 'instance_not_found', 'Instance is gone');
+  });
+  await model.unload();
+  assert.equal(model.describe().state, 'unloaded');
+  assert.equal(f.models.resources().loadedModels, 0);
 });
 
 void test('directory discovery persists roots without inventing directory identities', async () => {
@@ -1208,6 +1224,55 @@ void test('a live settings reload reapplies the weight budget to the replacement
   } finally {
     await stream.return(undefined);
   }
+});
+
+void test('a reload with a host-removed instance re-reserves and restores the worker', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load({ contextSize: 128 });
+  t.mock.method(f.rpc, 'reloadInstance', () => {
+    throw new ServerError(404, 'instance_not_found', 'Instance is gone');
+  });
+  await assert.rejects(model.configure({ contextSize: 256 }), { code: 'instance_not_found' });
+  assert.equal(model.describe().state, 'loaded');
+  assert.equal(model.describe().settings.contextSize, 128);
+  assert.equal(f.models.resources().loadedModels, 1);
+  assert.equal(f.rpc.loadRequests.length, 2);
+});
+
+void test('rollback rebuilds a worker removed after a failed initialization', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load({ contextSize: 128 });
+  let attempts = 0;
+  t.mock.method(f.rpc, 'reloadInstance', () => {
+    if (++attempts === 1) throw new ServerError(422, 'invalid_spec', 'Rejected replacement');
+    throw new ServerError(404, 'instance_not_found', 'Instance is gone');
+  });
+  await assert.rejects(model.configure({ contextSize: 256 }), { code: 'invalid_spec' });
+  assert.equal(attempts, 2);
+  assert.equal(model.describe().state, 'loaded');
+  assert.equal(f.rpc.loadRequests.at(-1)?.context?.maxTokens, 128);
+  assert.equal(f.models.resources().loadedModels, 1);
+});
+
+void test('a worker crash during reload restores the previous lifetime and reservation', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load({ contextSize: 128 });
+  t.mock.method(f.rpc, 'reloadInstance', () => {
+    f.models.workerFailed(model.id, 'worker exited');
+    throw new ServerError(503, 'worker_crashed', 'worker exited');
+  });
+  await assert.rejects(model.configure({ contextSize: 256 }), { code: 'worker_crashed' });
+  assert.equal(model.describe().state, 'loaded');
+  assert.equal(f.rpc.loadRequests.at(-1)?.context?.maxTokens, 128);
+  assert.equal(f.models.resources().loadedModels, 1);
+  await model.unload();
+  assert.equal(f.models.resources().loadedModels, 0);
 });
 
 void test('a settings write failure restores the previous worker without rewriting the database', async (t) => {

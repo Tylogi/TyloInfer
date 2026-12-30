@@ -126,10 +126,12 @@ static void check_contexts() {
 int main() try {
 #ifdef TYLOINFER_NATIVE_CUDA_RUNTIME
     int devices = 0;
-    if (cudaGetDeviceCount(&devices) == cudaSuccess && devices) {
-        check_contexts();
-        check_drain();
-    }
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
+        return 77;
+    check_contexts();
+    check_drain();
+#else
+    return 77;
 #endif
     return 0;
 } catch (const std::exception& error) {

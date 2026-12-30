@@ -7,20 +7,20 @@
 #include <grpcpp/client_context.h>
 #include <grpcpp/support/sync_stream.h>
 
-#include <atomic>
+#include <mutex>
 #include <string_view>
-#include <thread>
 #include <utility>
 
 namespace tyloi::rpc {
 namespace {
 using grpc::ClientContext;
 using grpc::ServerContext;
+using grpc::ServerContextBase;
 using grpc::Status;
 using grpc::StatusCode;
-using Authorize = std::function<Status(const ServerContext&)>;
+using Authorize = std::function<Status(const ServerContextBase&)>;
 
-Status invalid(ServerContext& context, std::string message, std::string field = {}) {
+Status invalid(ServerContextBase& context, std::string message, std::string field = {}) {
     ErrorDetail detail;
     detail.set_code(ERROR_CODE_INVALID_SPEC);
     detail.set_message(std::move(message));
@@ -29,7 +29,7 @@ Status invalid(ServerContext& context, std::string message, std::string field = 
     return failure(context, StatusCode::INVALID_ARGUMENT, detail);
 }
 
-Status missing_route(ServerContext& context, std::string_view instance_id) {
+Status missing_route(ServerContextBase& context, std::string_view instance_id) {
     ErrorDetail detail;
     detail.set_code(ERROR_CODE_INSTANCE_NOT_FOUND);
     detail.set_message("Instance not found");
@@ -38,7 +38,7 @@ Status missing_route(ServerContext& context, std::string_view instance_id) {
     return failure(context, StatusCode::NOT_FOUND, detail);
 }
 
-void copy_trailing_metadata(ServerContext& destination, const ClientContext& source) {
+void copy_trailing_metadata(ServerContextBase& destination, const ClientContext& source) {
     for (const auto& [key, value] : source.GetServerTrailingMetadata()) {
         const std::string name(key.data(), key.size());
         if (name == "grpc-status" || name == "grpc-message")
@@ -47,14 +47,14 @@ void copy_trailing_metadata(ServerContext& destination, const ClientContext& sou
     }
 }
 
-std::unique_ptr<ClientContext> child_context(const ServerContext& source, const Route& route) {
+std::unique_ptr<ClientContext> child_context(const ServerContextBase& source, const Route& route) {
     auto child = ClientContext::FromServerContext(source);
     if (!route.token.empty())
         child->AddMetadata("authorization", "Bearer " + route.token);
     return child;
 }
 
-class Forwarder final : public HostInferenceService::Service {
+class Forwarder final : public HostInferenceService::WithCallbackMethod_Realtime<HostInferenceService::Service> {
   public:
     Forwarder(Lookup lookup, Authorize authorize) : lookup_(std::move(lookup)), authorize_(std::move(authorize)) {}
 
@@ -85,56 +85,9 @@ class Forwarder final : public HostInferenceService::Service {
         return unary(context, request->instance_id(), *request, response, &WorkerInferenceService::Stub::Decide);
     }
 
-    Status Realtime(ServerContext* context,
-                    grpc::ServerReaderWriter<RealtimeServerEvent, RealtimeClientEvent>* stream) override {
-        if (auto status = authorize(*context); !status.ok())
-            return status;
-
-        RealtimeClientEvent first;
-        if (!stream->Read(&first))
-            return context->IsCancelled() ? Status::CANCELLED
-                                          : invalid(*context, "Realtime stream must start with init");
-        if (!first.has_init() || first.init().instance_id().empty())
-            return invalid(*context, "Realtime stream must start with init", "init.instance_id");
-        const auto route = route_for(*context, first.init().instance_id());
-        if (!route)
-            return route.error;
-
-        auto child = child_context(*context, route.value);
-        auto stub = WorkerInferenceService::NewStub(route.value.channel);
-        auto downstream = stub->Realtime(child.get());
-        if (!downstream->Write(first)) {
-            child->TryCancel();
-            const auto status = downstream->Finish();
-            copy_trailing_metadata(*context, *child);
-            return status;
-        }
-
-        std::atomic<bool> input_done = false;
-        std::thread input([&] {
-            RealtimeClientEvent event;
-            while (stream->Read(&event) && downstream->Write(event)) {
-            }
-            downstream->WritesDone();
-            input_done.store(true, std::memory_order_release);
-        });
-
-        RealtimeServerEvent event;
-        while (downstream->Read(&event)) {
-            if (!stream->Write(event)) {
-                child->TryCancel();
-                break;
-            }
-        }
-        if (!input_done.load(std::memory_order_acquire)) {
-            // The client may still be blocked in Read after the worker closes its output.
-            context->TryCancel();
-            child->TryCancel();
-        }
-        input.join();
-        const auto status = downstream->Finish();
-        copy_trailing_metadata(*context, *child);
-        return status;
+    grpc::ServerBidiReactor<RealtimeClientEvent, RealtimeServerEvent>*
+    Realtime(grpc::CallbackServerContext* context) override {
+        return new RealtimeRelay(*this, *context);
     }
 
     Status CountTokens(ServerContext* context, const CountTokensRequest* request,
@@ -163,13 +116,13 @@ class Forwarder final : public HostInferenceService::Service {
         auto child = child_context(*context, route.value);
         auto stub = WorkerInferenceService::NewStub(route.value.channel);
         auto downstream = stub->PrepareMedia(child.get(), response);
-        if (!downstream->Write(first)) {
-            child->TryCancel();
+        const auto finish = [&] {
             const auto status = downstream->Finish();
             copy_trailing_metadata(*context, *child);
             return status;
-        }
-
+        };
+        if (!downstream->Write(first))
+            return finish();
         PrepareMediaChunk chunk;
         while (reader->Read(&chunk)) {
             if (chunk.instance_id() != first.instance_id()) {
@@ -177,16 +130,12 @@ class Forwarder final : public HostInferenceService::Service {
                 downstream->Finish();
                 return invalid(*context, "PrepareMedia instance_id changed during stream", "instance_id");
             }
-            if (!downstream->Write(chunk)) {
-                child->TryCancel();
-                break;
-            }
+            if (!downstream->Write(chunk))
+                return finish();
         }
         if (!context->IsCancelled())
             downstream->WritesDone();
-        const auto status = downstream->Finish();
-        copy_trailing_metadata(*context, *child);
-        return status;
+        return finish();
     }
 
     Status ComputeMel(ServerContext* context, const ComputeMelRequest* request, ComputeMelResponse* response) override {
@@ -201,9 +150,9 @@ class Forwarder final : public HostInferenceService::Service {
         explicit operator bool() const { return value.channel != nullptr; }
     };
 
-    Status authorize(const ServerContext& context) const { return authorize_ ? authorize_(context) : Status::OK; }
+    Status authorize(const ServerContextBase& context) const { return authorize_ ? authorize_(context) : Status::OK; }
 
-    RouteResult route_for(ServerContext& context, std::string_view instance_id) const {
+    RouteResult route_for(ServerContextBase& context, std::string_view instance_id) const {
         if (instance_id.empty())
             return {{}, invalid(context, "Missing instance_id", "instance_id")};
         if (!lookup_)
@@ -228,6 +177,101 @@ class Forwarder final : public HostInferenceService::Service {
         copy_trailing_metadata(*context, *child);
         return status;
     }
+
+    // Worker EOF must be able to finish the RPC even while the caller is idle in a read.
+    class RealtimeRelay final : public grpc::ServerBidiReactor<RealtimeClientEvent, RealtimeServerEvent> {
+      public:
+        RealtimeRelay(Forwarder& host, grpc::CallbackServerContext& context) : host_(host), context_(context) {
+            if (auto status = host_.authorize(context); !status.ok())
+                Finish(status);
+            else
+                StartRead(&input_);
+        }
+
+        void OnReadDone(bool ok) override {
+            if (!child_) {
+                if (!ok || !input_.has_init() || input_.init().instance_id().empty()) {
+                    Finish(context_.IsCancelled() ? Status::CANCELLED
+                                                  : invalid(context_, "Realtime stream must start with init",
+                                                            "init.instance_id"));
+                    return;
+                }
+                const auto route = host_.route_for(context_, input_.init().instance_id());
+                if (!route) {
+                    Finish(route.error);
+                    return;
+                }
+                child_ = child_context(context_, route.value);
+                auto stub = WorkerInferenceService::NewStub(route.value.channel);
+                stub->async()->Realtime(child_.get(), &worker_);
+                // The caller's reads/writes can start child operations outside of child reactions.
+                worker_.AddHold();
+                worker_.StartWrite(&input_);
+                worker_.StartRead(&output_);
+                worker_.StartCall();
+                return;
+            }
+            const std::lock_guard lock(mutex_);
+            if (ended_)
+                return;
+            if (ok)
+                worker_.StartWrite(&input_);
+            else if (!context_.IsCancelled())
+                worker_.StartWritesDone();
+        }
+
+        void OnWriteDone(bool ok) override {
+            if (ok) {
+                worker_.StartRead(&output_);
+            } else {
+                child_->TryCancel();
+                end_output();
+            }
+        }
+
+        void OnDone() override { delete this; }
+
+      private:
+        struct Worker final : grpc::ClientBidiReactor<RealtimeClientEvent, RealtimeServerEvent> {
+            explicit Worker(RealtimeRelay& relay) : relay_(relay) {}
+
+            void OnReadDone(bool ok) override {
+                if (ok)
+                    relay_.StartWrite(&relay_.output_);
+                else
+                    relay_.end_output();
+            }
+
+            void OnWriteDone(bool ok) override {
+                if (ok)
+                    relay_.StartRead(&relay_.input_);
+            }
+
+            void OnDone(const Status& status) override {
+                copy_trailing_metadata(relay_.context_, *relay_.child_);
+                relay_.Finish(status);
+            }
+
+            RealtimeRelay& relay_;
+        };
+
+        void end_output() {
+            {
+                const std::lock_guard lock(mutex_);
+                ended_ = true;
+            }
+            worker_.RemoveHold();
+        }
+
+        Forwarder& host_;
+        grpc::CallbackServerContext& context_;
+        std::unique_ptr<ClientContext> child_;
+        Worker worker_{*this};
+        RealtimeClientEvent input_;
+        RealtimeServerEvent output_;
+        std::mutex mutex_;
+        bool ended_ = false;
+    };
 
     Lookup lookup_;
     Authorize authorize_;

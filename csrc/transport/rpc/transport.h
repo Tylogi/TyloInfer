@@ -19,7 +19,7 @@ struct Channels {
 
 Channels make_channels(const std::string& endpoint);
 void configure_server(grpc::ServerBuilder& builder);
-grpc::Status failure(grpc::ServerContext& context, grpc::StatusCode status, const ErrorDetail& detail);
+grpc::Status failure(grpc::ServerContextBase& context, grpc::StatusCode status, const ErrorDetail& detail);
 std::optional<ErrorDetail> read_error(const grpc::ClientContext& context, const grpc::Status& status);
 
 } // namespace tyloi::rpc

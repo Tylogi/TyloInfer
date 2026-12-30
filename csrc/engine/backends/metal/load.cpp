@@ -105,6 +105,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
             models::LoadOptions policy;
             policy.context = options.context_size;
             policy.dflash2_draft_path = options.dflash2_draft_path;
+            policy.native_predictor = options.dflash2_draft_path.empty() && options.native_mtp.value_or(true);
             policy.kv_quantization = quantization;
             policy.kv_precision = kv_precision;
             definition = models::configure_yarn(policy.yarn, options.yarn_context_extension, std::move(definition),

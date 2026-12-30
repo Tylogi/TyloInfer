@@ -18,6 +18,6 @@ struct Route {
 
 using Lookup = std::function<Route(const std::string&)>;
 std::unique_ptr<grpc::Service> make_forwarder(Lookup lookup,
-                                              std::function<grpc::Status(const grpc::ServerContext&)> authorize);
+                                              std::function<grpc::Status(const grpc::ServerContextBase&)> authorize);
 
 } // namespace tyloi::rpc

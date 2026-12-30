@@ -228,6 +228,8 @@ export interface DuplexStepInput {
   forceListen: boolean;
   forceSpeak: boolean;
   text?: string | undefined;
+  audioPrefixExtraFrames: number;
+  audioSuffixExtraFrames: number;
 }
 
 export interface RealtimeClientEvent {

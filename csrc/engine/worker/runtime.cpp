@@ -3,6 +3,7 @@
 #include "engine/io/path.h"
 #include "engine/load.h"
 #include "engine/scheduler/execution_group.h"
+#include "inputs.h"
 #include "spec.pb.h"
 
 #if TYLOINFER_WORKER_CUDA
@@ -34,7 +35,6 @@ namespace {
 
 using engine::Engine;
 using engine::EngineOptions;
-using engine::KvAllocationMode;
 using engine::QsaCacheMode;
 
 std::int64_t unix_ms() {
@@ -279,30 +279,7 @@ EngineOptions options_for(const LoadSpec& spec, const ModelSourceSpec& source, b
                 invalid("kv.qsa_ram_budget_bytes exceeds the worker address space");
             target.qsa_ram_budget_bytes = static_cast<std::size_t>(kv->qsa_ram_budget_bytes());
         }
-        auto raw = state::RawKvPrecision::unspecified;
-        switch (kv->precision()) {
-        case KV_PRECISION_MODE_FP16:
-            raw = state::RawKvPrecision::fp16;
-            break;
-        case KV_PRECISION_MODE_INT8:
-            raw = state::RawKvPrecision::int8;
-            break;
-        case KV_PRECISION_MODE_TURBOQUANT:
-            if (!kv->has_key_bits() && !kv->has_value_bits())
-                invalid("kv TURBOQUANT requires key_bits/value_bits");
-            break;
-        case KV_PRECISION_MODE_AUTO:
-        case KV_PRECISION_MODE_UNSPECIFIED:
-            break;
-        default:
-            invalid("unknown kv precision");
-        }
-        std::optional<double> key, value;
-        if (kv->has_key_bits())
-            key = kv->key_bits();
-        if (kv->has_value_bits())
-            value = kv->value_bits();
-        target.precision = state::kv_precision(raw, key, value);
+        apply_kv_input(*kv, target);
         if (kv->has_qsa_mode()) {
             switch (kv->qsa_mode()) {
             case QSA_MODE_ADAPTIVE:
@@ -327,30 +304,6 @@ EngineOptions options_for(const LoadSpec& spec, const ModelSourceSpec& source, b
                 invalid("unknown qsa mode");
             }
         }
-        if (kv->has_allocation()) {
-            switch (kv->allocation()) {
-            case KV_ALLOCATION_MODE_SAFE:
-                target.allocation = KvAllocationMode::safe;
-                break;
-            case KV_ALLOCATION_MODE_STREAMING:
-                target.allocation = KvAllocationMode::streaming;
-                break;
-            case KV_ALLOCATION_MODE_DYNAMIC:
-                target.dynamic = true;
-                break;
-            case KV_ALLOCATION_MODE_PREALLOCATED:
-                target.vram_preallocated = true;
-                break;
-            default:
-                invalid("unknown kv allocation");
-            }
-        }
-        if (kv->has_preallocate()) {
-            target.ram_preallocated = kv->preallocate();
-            target.vram_preallocated = kv->preallocate();
-        }
-        if (kv->has_vram_preallocated())
-            target.vram_preallocated = kv->vram_preallocated();
     }
     if (!paired && spec.has_prefix_cache()) {
         const auto& prefix = spec.prefix_cache();

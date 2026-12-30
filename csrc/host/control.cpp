@@ -79,7 +79,7 @@ int run(int argc, char** argv) {
     if (prctl(PR_SET_PDEATHSIG, SIGTERM) != 0)
         throw std::system_error(errno, std::generic_category(), "Set parent death signal");
     const auto current_parent = getppid();
-    if (parent != current_parent || current_parent == 1)
+    if (parent != current_parent)
         return 0;
     auto stop = [owner = pthread_self()] { pthread_kill(owner, SIGTERM); };
 #else
@@ -99,10 +99,16 @@ int run(int argc, char** argv) {
         options.listen, options.endpoint_file,
         {host::sample_hardware, host::refresh_hardware, host::model::inspect_model, host::model::decode_tokens,
          host::model::planning_metadata,
-         [&](planning::Request request, const std::string& id) { return ledger.plan(std::move(request), id); },
+         [&](planning::Request request, const std::string& id, const rpc::HardwareInfo& sample) {
+             return ledger.plan(std::move(request), id, sample);
+         },
          [&](const std::string& id, const rpc::DeviceBytes& bytes, std::uint64_t ram) {
              ledger.calibrate(id, bytes, ram);
          },
+         [&](const std::string& id, const rpc::HardwareInfo& sample, std::uint64_t gpu, std::uint64_t ram) {
+             return ledger.reserve_budget(id, sample, gpu, ram);
+         },
+         [&](const std::string& id) { ledger.rollback_budget(id); },
          [&](const std::string& id) { ledger.release(id); },
          [&](const std::string& devices) {
              return std::make_unique<host::Process>(options.worker_bin, devices, options.log_level);

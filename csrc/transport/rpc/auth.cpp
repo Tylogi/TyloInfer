@@ -515,7 +515,7 @@ BearerAuth::BearerAuth(std::string bearer_token) : token_(std::move(bearer_token
         throw std::invalid_argument("bearer token must not be empty");
 }
 
-grpc::Status BearerAuth::check(const grpc::ServerContext& context) const {
+grpc::Status BearerAuth::check(const grpc::ServerContextBase& context) const {
     if (authorized(context.client_metadata(), token_))
         return grpc::Status::OK;
     return {grpc::StatusCode::UNAUTHENTICATED, "invalid bearer token"};

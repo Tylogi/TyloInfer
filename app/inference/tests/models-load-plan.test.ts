@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { CacheProfile, Hardware, LoadOptions } from '../../contracts/api/native.ts';
 import type { ModelInspection } from '../../contracts/generated/plan.ts';
 import { HostRpcClient } from '../rpc/client.ts';
-import { planRequest, loadPlanFromResult } from '../rpc/plan.ts';
+import { loadPlanFromResult, loadSpec, planRequest } from '../rpc/plan.ts';
 
 type Metadata = {
   config: Record<string, unknown>;
@@ -93,6 +93,28 @@ function inspectionFixture(input: Metadata, cache?: CacheProfile): ModelInspecti
 }
 
 const executable = process.argv[2] ?? process.env.TYLOINFER_PLAN_HOST;
+
+void test('loadSpec preserves paired Jev priority', () => {
+  const input = {
+    modelPath: '/tmp/model.gguf',
+    companionPaths: [],
+    pairedPath: '/tmp/jev.gguf',
+    settings: { jevPriority: 'jev' as const },
+    pairedSettings: {},
+    hardware: {
+      backend: 'cpu' as const,
+      cpuName: 'test',
+      cpuCores: 1,
+      memoryArchitecture: 'unknown' as const,
+      host: { totalBytes: 1, availableBytes: 1 },
+      devices: [],
+    },
+    diskAvailableBytes: null,
+  };
+  assert.equal(loadSpec(input).pairedDecision?.priority, 1);
+  assert.equal(loadSpec({ ...input, settings: {} }).pairedDecision?.priority, 0);
+});
+
 void test(
   'PlanModel reproduces the load and KV budget reference cases',
   { timeout: 60_000 },

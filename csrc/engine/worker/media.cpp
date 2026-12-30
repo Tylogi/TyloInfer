@@ -1,5 +1,7 @@
 #include "media.h"
 
+#include "control.h"
+#include "inputs.h"
 #include "runtime.h"
 #include "engine/engine.h"
 #include "engine/requests/capabilities.h"
@@ -8,8 +10,6 @@
 #include "engine/requests/request.h"
 #include "engine/requests/result.h"
 #include "engine/state/session/prefix_blocks.h"
-
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -30,7 +30,6 @@
 namespace tyloi::worker {
 namespace {
 
-using json = nlohmann::ordered_json;
 using namespace std::chrono_literals;
 
 constexpr std::size_t maximum_media_bytes = 1ULL << 30;
@@ -75,44 +74,6 @@ void set_f32_bytes(std::string* output, const std::vector<float>& values) {
 
 std::vector<std::int64_t> ids(const google::protobuf::RepeatedField<std::int64_t>& values) {
     return {values.begin(), values.end()};
-}
-
-std::string decision_request_json(const DecideRequest& request) {
-    if (request.reads().empty() || request.reads_size() > 64)
-        throw std::invalid_argument("decisions require 1 to 64 reads");
-
-    const auto& first = request.reads(0);
-    json questions = json::object();
-    for (const auto& read : request.reads()) {
-        if (read.type().empty() || read.labels_size() == 0 || read.labels_size() != read.option_texts_size())
-            throw std::invalid_argument("decision reads require matching labels and options");
-        json question{{"type", read.type()}};
-        if (!read.instructions().empty())
-            question["instructions"] = read.instructions();
-        if (read.type() == "choice") {
-            json criteria = json::object();
-            for (int index = 0; index < read.labels_size(); ++index)
-                criteria[read.labels(index)] = read.option_texts(index);
-            question["criteria"] = std::move(criteria);
-        } else if (read.type() == "score") {
-            json criteria = json::array();
-            for (const auto& option : read.option_texts())
-                criteria.push_back(option);
-            question["criteria"] = std::move(criteria);
-        } else if (read.type() == "noul") {
-            if (read.option_texts_size() != 2)
-                throw std::invalid_argument("noul decisions require two options");
-            question["criteria"] = json{{"true", read.option_texts(0)}, {"false", read.option_texts(1)}};
-        } else {
-            throw std::invalid_argument("unsupported decision type");
-        }
-        questions["q" + std::to_string(questions.size())] = std::move(question);
-    }
-
-    json body{{"state", first.state()}, {"questions", std::move(questions)}};
-    if (!first.instructions().empty())
-        body["instructions"] = first.instructions();
-    return body.dump();
 }
 
 engine::DecisionText decision_text(const DecideRequest& request, bool d1) {
@@ -395,71 +356,6 @@ MfqMultimodalInput decode_media_payload(std::string_view encoded) {
     return result;
 }
 
-template <class Value>
-void append_tensor(std::vector<Value>& destination, std::vector<std::int64_t>& destination_shape,
-                   const std::vector<Value>& source, const std::vector<std::int64_t>& source_shape,
-                   std::string_view field) {
-    if (source_shape.empty())
-        return;
-    if (destination_shape.empty()) {
-        destination = source;
-        destination_shape = source_shape;
-        return;
-    }
-    if (destination_shape.size() != source_shape.size() ||
-        !std::equal(destination_shape.begin() + 1, destination_shape.end(), source_shape.begin() + 1))
-        throw std::invalid_argument(std::string("media ") + std::string(field) + " tensors have incompatible shapes");
-    if (destination_shape[0] > std::numeric_limits<std::int64_t>::max() - source_shape[0])
-        throw std::invalid_argument(std::string("media ") + std::string(field) + " shape overflows");
-    destination.insert(destination.end(), source.begin(), source.end());
-    destination_shape[0] += source_shape[0];
-}
-
-void merge_media(MfqMultimodalInput& destination, MfqMultimodalInput source) {
-    if (destination.processor_name.empty()) {
-        destination = std::move(source);
-        return;
-    }
-    if (destination.processor != source.processor || destination.processor_name != source.processor_name)
-        throw std::invalid_argument("media attachments must use one processor");
-    append_tensor(destination.pixel_values, destination.pixel_shape, source.pixel_values, source.pixel_shape,
-                  "pixel_values");
-    append_tensor(destination.patch_mask, destination.patch_mask_shape, source.patch_mask, source.patch_mask_shape,
-                  "patch_mask");
-    append_tensor(destination.target_sizes, destination.target_sizes_shape, source.target_sizes,
-                  source.target_sizes_shape, "target_sizes");
-    append_tensor(destination.vision_grid, destination.vision_grid_shape, source.vision_grid, source.vision_grid_shape,
-                  "vision_grid");
-    if (!destination.vision_types.empty() || !source.vision_types.empty()) {
-        if (destination.vision_grid_shape.empty() || source.vision_grid_shape.empty() ||
-            destination.vision_types.size() !=
-                static_cast<std::size_t>(destination.vision_grid_shape[0] - source.vision_grid_shape[0]) ||
-            source.vision_types.size() != static_cast<std::size_t>(source.vision_grid_shape[0]))
-            throw std::invalid_argument("media vision types do not match vision grids");
-        destination.vision_types.insert(destination.vision_types.end(), source.vision_types.begin(),
-                                        source.vision_types.end());
-    }
-    append_tensor(destination.image_grid, destination.image_grid_shape, source.image_grid, source.image_grid_shape,
-                  "image_grid");
-    append_tensor(destination.video_grid, destination.video_grid_shape, source.video_grid, source.video_grid_shape,
-                  "video_grid");
-    append_tensor(destination.audio_features, destination.audio_features_shape, source.audio_features,
-                  source.audio_features_shape, "audio_features");
-    if (!source.audio_lengths.empty()) {
-        if (source.audio_features_shape.empty() ||
-            source.audio_lengths.size() != static_cast<std::size_t>(source.audio_features_shape[0]))
-            throw std::invalid_argument("media audio lengths do not match audio features");
-        if (!destination.audio_features_shape.empty() &&
-            destination.audio_lengths.size() !=
-                static_cast<std::size_t>(destination.audio_features_shape[0] - source.audio_features_shape[0]))
-            throw std::invalid_argument("media audio lengths do not match audio features");
-        destination.audio_lengths.insert(destination.audio_lengths.end(), source.audio_lengths.begin(),
-                                         source.audio_lengths.end());
-    }
-    destination.cached_video_hashes.insert(destination.cached_video_hashes.end(), source.cached_video_hashes.begin(),
-                                           source.cached_video_hashes.end());
-}
-
 void fill_decision_result(const engine::DecisionReadResult& input, DecisionReadResult* output) {
     output->mutable_probabilities()->Assign(input.probabilities.begin(), input.probabilities.end());
     output->set_prompt_tokens(input.prompt_tokens);
@@ -511,6 +407,8 @@ MfqDuplexStepInput duplex_step(const DuplexStepInput& input) {
     MfqDuplexStepInput result;
     result.audio_frames = input.audio_frames();
     result.audio_features = audio_mel(input.audio_mel_f32(), result.audio_frames, "audio_mel_f32");
+    result.audio_prefix_extra_frames = input.audio_prefix_extra_frames();
+    result.audio_suffix_extra_frames = input.audio_suffix_extra_frames();
     result.text_tokens = ids(input.text_tokens());
     result.max_new_speak_tokens = input.max_new_speak_tokens() ? input.max_new_speak_tokens() : 20;
     result.force_listen = input.force_listen();
@@ -597,9 +495,6 @@ void prepare_input(const MediaInput& input, std::string& data, PrepareMediaRespo
 }
 
 } // namespace
-
-MediaService::MediaService(std::function<std::shared_ptr<Runtime>()> acquire, Authorize authorize)
-    : acquire_(std::move(acquire)), authorize_(std::move(authorize)) {}
 
 bool Runtime::store_media(PreparedMedia media) {
     std::lock_guard lock(media_mutex_);
@@ -706,9 +601,9 @@ void MediaService::attach_media(const google::protobuf::RepeatedPtrField<MediaAt
 
 grpc::Status MediaService::PrepareMedia(grpc::ServerContext* context, grpc::ServerReader<PrepareMediaChunk>* reader,
                                         PrepareMediaResponse* response) {
-    if (auto result = authorize_(*context); !result.ok())
+    if (auto result = control_.authorize(*context); !result.ok())
         return result;
-    auto runtime = acquire_();
+    auto runtime = control_.acquire(context);
     if (!runtime)
         return unavailable();
 
@@ -763,11 +658,11 @@ grpc::Status MediaService::PrepareMedia(grpc::ServerContext* context, grpc::Serv
 
 grpc::Status MediaService::ComputeMel(grpc::ServerContext* context, const ComputeMelRequest* request,
                                       ComputeMelResponse* response) {
-    if (auto result = authorize_(*context); !result.ok())
+    if (auto result = control_.authorize(*context); !result.ok())
         return result;
     if (context->IsCancelled())
         return status(grpc::StatusCode::CANCELLED, "Mel request was cancelled");
-    auto runtime = acquire_();
+    auto runtime = control_.acquire();
     if (!runtime)
         return unavailable();
     if (auto result = check_instance(*runtime, request->instance_id()); !result.ok())
@@ -793,9 +688,9 @@ grpc::Status MediaService::ComputeMel(grpc::ServerContext* context, const Comput
 
 grpc::Status MediaService::Decide(grpc::ServerContext* context, const DecideRequest* request,
                                   DecideResponse* response) {
-    if (auto result = authorize_(*context); !result.ok())
+    if (auto result = control_.authorize(*context); !result.ok())
         return result;
-    auto runtime = acquire_();
+    auto runtime = control_.acquire();
     if (!runtime)
         return unavailable();
     if (auto result = check_instance(*runtime, request->instance_id()); !result.ok())
@@ -842,6 +737,8 @@ grpc::Status MediaService::Decide(grpc::ServerContext* context, const DecideRequ
                     selected.cancel_async(request_id);
                 } catch (...) {
                 }
+                while (!output->done())
+                    (void)output->wait_for(50ms);
                 return status(grpc::StatusCode::CANCELLED, "decision request was cancelled");
             }
             for (auto& event : output->wait_for(50ms)) {
@@ -869,14 +766,14 @@ grpc::Status MediaService::Decide(grpc::ServerContext* context, const DecideRequ
 
 grpc::Status MediaService::Realtime(grpc::ServerContext* context,
                                     grpc::ServerReaderWriter<RealtimeServerEvent, RealtimeClientEvent>* stream) {
-    if (auto result = authorize_(*context); !result.ok())
+    if (auto result = control_.authorize(*context); !result.ok())
         return result;
     std::unique_lock<std::timed_mutex> realtime_lock(realtime_mutex_, std::defer_lock);
     while (!realtime_lock.try_lock_for(50ms)) {
         if (context->IsCancelled())
             return status(grpc::StatusCode::CANCELLED, "realtime request was cancelled");
     }
-    auto runtime = acquire_();
+    auto runtime = control_.acquire(context);
     if (!runtime)
         return unavailable();
     const auto& engine = runtime->engine();

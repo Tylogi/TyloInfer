@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises';
+import { copyFile, readFile, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { InferenceSession, Tensor } from 'onnxruntime-node';
 import { decodeMedia } from './media/prepare.ts';
@@ -88,14 +89,15 @@ export class Token2Wav {
   async #load(name: string, graph = false) {
     const path = join(this.#assets, 'token2wav', name + '.onnx');
     const options = { intraOpNumThreads: 4, enableCpuMemArena: false };
-    const session = graph
-      ? await InferenceSession.create(
-          Buffer.from(await readFile(new URL('./voice/' + name + '.onnx', import.meta.url))),
-          options,
-        )
-      : await InferenceSession.create(path, options);
-    this.#sessions.set(name, session);
-    return session;
+    const local = graph ? path + '.' + randomUUID() + '.onnx' : path;
+    try {
+      if (graph) await copyFile(new URL('./voice/' + name + '.onnx', import.meta.url), local);
+      const session = await InferenceSession.create(local, options);
+      this.#sessions.set(name, session);
+      return session;
+    } finally {
+      if (graph) await rm(local, { force: true });
+    }
   }
 
   async mel(samples: Float32Array, fixed: boolean) {

@@ -44,11 +44,14 @@ namespace {
 
 std::mutex allocation_budgets_mutex;
 std::unordered_map<int,std::shared_ptr<AllocationBudget>> allocation_budgets;
-std::shared_ptr<AllocationBudget> device_allocation_budget(int device) {
+std::shared_ptr<AllocationBudget> device_allocation_budget(int device, std::size_t limit) {
     std::lock_guard lock(allocation_budgets_mutex);
     auto& budget=allocation_budgets[device];
+    if(budget && limit && budget->limit != limit)
+        throw Error("Conflicting device memory limit");
     if(!budget) {
         auto candidate=std::make_shared<AllocationBudget>();
+        candidate->limit=limit;
 #ifdef _WIN32
         if(candidate->limit) {
             Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
@@ -539,10 +542,10 @@ void BlasHandle::set_stream(hipStream_t stream) {
     TYLOINFER_NATIVE_CUDA_CHECK(hipblasSetStream(handle_, stream));
 }
 
-Context::Context(int device)
+Context::Context(int device, std::size_t memory_limit)
     : device_(device), stream_(device), blas_(device) {
     DeviceGuard guard(device_);
-    allocation_budget_=device_allocation_budget(device_);
+    allocation_budget_=device_allocation_budget(device_, memory_limit);
     int pools_supported = 0;
     TYLOINFER_NATIVE_CUDA_CHECK(hipDeviceGetAttribute(
         &pools_supported, hipDeviceAttributeMemoryPoolsSupported, device_));

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { credentials } from '@grpc/grpc-js';
@@ -115,10 +115,13 @@ await test('CUDA Host and Worker serve a deterministic one-layer GGUF over two g
       },
     },
   };
-  await assert.rejects(
-    Array.fromAsync(rpc.realtime(Readable.from([init]))),
-    /realtime duplex is unavailable/,
-  );
+  const pending = new PassThrough({ objectMode: true });
+  pending.write(init);
+  await assert.rejects(Array.fromAsync(rpc.realtime(pending, AbortSignal.timeout(5000))), {
+    message: /realtime duplex is unavailable/,
+    status: 422,
+  });
+  assert.ok(pending.destroyed);
   const replacement = { ...spec, context: { maxTokens: 512 } };
   const reload = await Array.fromAsync(rpc.reloadInstance({ instanceId, replacement }));
   assert.equal(reload.at(-1)?.event?.$case, 'ready');

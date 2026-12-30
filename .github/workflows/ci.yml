@@ -40,11 +40,13 @@ jobs:
       - name: Setup vcpkg from the locked manifest baseline
         uses: lukka/run-vcpkg@v11
         with:
-          vcpkgConfigurationJsonGlob: '**/vcpkg-configuration.json'
+          vcpkgJsonGlob: 'vcpkg.json'
+          vcpkgConfigurationJsonGlob: 'vcpkg-configuration.json'
       - name: Configure CPU tests
         run: >-
           cmake -S csrc -B build/ci-cpu -G Ninja
           -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          -DVCPKG_TARGET_TRIPLET=x64-linux-release -DVCPKG_HOST_TRIPLET=x64-linux-release
           -DTYLOINFER_BUILD_TRANSPORT=ON -DTYLOINFER_BUILD_RPC=ON
           -DTYLOINFER_BUILD_CUDA_ENGINE=OFF
           -DTYLOINFER_BUILD_HIP_RUNTIME=OFF

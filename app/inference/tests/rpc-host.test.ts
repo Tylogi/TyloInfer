@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { credentials, Metadata, status, type ServiceError } from '@grpc/grpc-js';
 import { HostControlServiceClient, HostControlServiceService } from '../rpc/generated/host.ts';
 import { gguf } from './rpc-gguf.ts';
@@ -347,6 +348,24 @@ void test(
     });
     await assert.rejects(rpc.decodeTokens(model, [6]), { code: 'invalid_spec', status: 400 });
     await assert.rejects(rpc.decodeTokens(model, [1n << 64n]), RangeError);
+
+    const uploadClosed = Promise.withResolvers<void>();
+    async function* upload() {
+      const data = Buffer.alloc(64 * 1024);
+      try {
+        for (;;) {
+          yield { instanceId: 'missing', mimeType: 'audio/pcm', data };
+          await setImmediate();
+        }
+      } finally {
+        uploadClosed.resolve();
+      }
+    }
+    await assert.rejects(rpc.prepareMedia(upload(), AbortSignal.timeout(5000)), {
+      code: 'instance_not_found',
+      status: 404,
+    });
+    await uploadClosed.promise;
     const pid = rpc.pid;
     assert.ok(pid);
     await rpc.close();

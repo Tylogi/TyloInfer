@@ -34,10 +34,16 @@ rpc::Control supervisor_control(const std::filesystem::path& worker) {
                 result.tensors.push_back({"fixture", 2ull << 30, "F32", {1ll << 29}});
                 return result;
             },
-            [ledger](planning::Request request, const std::string& id) { return ledger->plan(std::move(request), id); },
+            [ledger](planning::Request request, const std::string& id, const rpc::HardwareInfo& sample) {
+                return ledger->plan(std::move(request), id, sample);
+            },
             [ledger](const std::string& id, const rpc::DeviceBytes& measured, std::uint64_t ram) {
                 ledger->calibrate(id, measured, ram);
             },
+            [ledger](const std::string& id, const rpc::HardwareInfo& sample, std::uint64_t gpu, std::uint64_t ram) {
+                return ledger->reserve_budget(id, sample, gpu, ram);
+            },
+            [ledger](const std::string& id) { ledger->rollback_budget(id); },
             [ledger](const std::string& id) { ledger->release(id); },
             [worker](const std::string& devices) { return std::make_unique<Process>(worker, devices, ""); },
             [] {}};

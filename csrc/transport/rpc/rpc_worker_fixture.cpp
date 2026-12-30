@@ -195,6 +195,15 @@ class ControlledWorker final : public WorkerControlService::Service, public Work
         return grpc::Status::OK;
     }
 
+    grpc::Status PrepareMedia(grpc::ServerContext* context, grpc::ServerReader<PrepareMediaChunk>* reader,
+                              PrepareMediaResponse*) override {
+        PrepareMediaChunk first;
+        if (!reader->Read(&first))
+            return grpc::Status::CANCELLED;
+        mark(".upload-rejected");
+        return reject(*context);
+    }
+
     grpc::Status Realtime(grpc::ServerContext* context,
                           grpc::ServerReaderWriter<RealtimeServerEvent, RealtimeClientEvent>* stream) override {
         RealtimeClientEvent first;
@@ -202,6 +211,8 @@ class ControlledWorker final : public WorkerControlService::Service, public Work
             return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "fixture realtime requires init");
         if (first.init().instance_id() != ready_snapshot().instance_id())
             return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "fixture realtime instance mismatch");
+        if (first.init().instance_id() == "reject")
+            return reject(*context);
         mark(".realtime-started");
         RealtimeServerEvent ready;
         ready.set_ready(true);
@@ -227,6 +238,14 @@ class ControlledWorker final : public WorkerControlService::Service, public Work
     }
 
   private:
+    static grpc::Status reject(grpc::ServerContext& context) {
+        ErrorDetail detail;
+        detail.set_code(ERROR_CODE_MODEL_UNSUPPORTED);
+        detail.set_message("controlled rejection");
+        (*detail.mutable_metadata())["stage"] = "worker";
+        return rpc::failure(context, grpc::StatusCode::FAILED_PRECONDITION, detail);
+    }
+
     void stop() {
         if (!stopping_.exchange(true))
             stop_();

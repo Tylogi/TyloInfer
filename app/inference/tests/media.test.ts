@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { text } from 'node:stream/consumers';
 import { mkdirSync, unlinkSync } from 'node:fs';
@@ -11,6 +12,7 @@ import { Database } from '../db/database.ts';
 import { validateMediaCapabilities, visionInputs } from '../../contracts/rules/capabilities.ts';
 import { Media } from '../media/media.ts';
 import { validateMediaInput } from '../media/validation.ts';
+import { prepareMedia } from '../media/prepare.ts';
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tyloinfer-media-'));
@@ -104,6 +106,79 @@ void test('history limits count repeated references and inline bytes together', 
   assert.throws(() => validateMediaInput([{ role: 'user', content: Array(65).fill(inline) }]), {
     code: 'too_many_media',
   });
+});
+
+async function tinyVideo(): Promise<Buffer> {
+  const child = spawn(
+    'ffmpeg',
+    [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=red:s=2x2:r=1',
+      '-frames:v',
+      '1',
+      '-f',
+      'mp4',
+      '-movflags',
+      'frag_keyframe+empty_moov',
+      'pipe:1',
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  const chunks: Buffer[] = [];
+  child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+  return await new Promise<Buffer>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code) =>
+      code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error()),
+    );
+  });
+}
+
+void test('video prepare without a session cache accepts returned hashes', async () => {
+  const video = await tinyVideo();
+  const calls: { planOnly?: boolean; bytes: number }[] = [];
+  const host = {
+    async prepareMedia(
+      chunks: AsyncIterable<{ data: Uint8Array; input?: { planOnly?: boolean } }>,
+    ) {
+      let first: { planOnly?: boolean } | undefined;
+      let bytes = 0;
+      for await (const chunk of chunks) {
+        first ??= chunk.input;
+        bytes += chunk.data.byteLength;
+      }
+      calls.push({ planOnly: first?.planOnly, bytes });
+      return {
+        separator: '\n',
+        placeholders: ['<video>'],
+        videoHashes: first?.planOnly ? [] : ['a'.repeat(64)],
+        mediaHandle: first?.planOnly ? 'plan' : 'prepared',
+        sha256: 'b'.repeat(64),
+        indices: first?.planOnly ? [0] : [],
+      };
+    },
+  };
+  const prepared = await prepareMedia(host, 'fixture', [
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'video_url',
+          video_url: { url: `data:video/mp4;base64,${video.toString('base64')}` },
+        },
+      ],
+    },
+  ]);
+  assert.equal(prepared.mediaHandle, 'prepared');
+  assert.equal(prepared.messages[0]?.content, '<video>');
+  assert.ok(calls.length >= 2);
+  assert.equal(calls[0]?.planOnly, true);
+  assert.equal(calls.at(-1)?.planOnly, false);
+  assert.ok((calls.at(-1)?.bytes ?? 0) > 0);
 });
 
 void test('failed temporary cleanup leaves the original error and cleans later files', async (t) => {

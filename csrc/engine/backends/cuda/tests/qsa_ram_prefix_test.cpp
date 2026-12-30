@@ -34,7 +34,7 @@ tyloi::engine::KvOptions adaptive_qsa_policy(const std::string& placement) {
     tyloi::engine::KvLoadOptions options;
     options.placement = placement;
     options.qsa_mode = tyloi::engine::QsaCacheMode::adaptive;
-    tyloi::cuda::configure_qsa_kv_memory(policy, options, true, false);
+    tyloi::cuda::configure_qsa_kv_memory(policy, options, true);
     require(policy.placement == placement && policy.qsa_ram_bits == 8 && !policy.qsa_fixed_precision,
             "Production adaptive QSA did not select adaptive Affine8 RAM images");
     return policy;
@@ -75,19 +75,19 @@ void check_adaptive_qsa_policy() {
     KvLoadOptions safe;
     safe.allocation = tyloi::engine::KvAllocationMode::safe;
     KvOptions reserved;
-    configure_qsa_kv_memory(reserved, safe, true, false);
+    configure_qsa_kv_memory(reserved, safe, true);
     require(reserved.preallocate_context && reserved.placement == "ram" && reserved.qsa_ram_bits == 8,
             "Safe sparse KV must reserve canonical RAM storage");
     KvOptions dense;
-    configure_qsa_kv_memory(dense, safe, false, false);
+    configure_qsa_kv_memory(dense, safe, false);
     require(dense.preallocate_context && dense.placement == "vram" && !dense.qsa_ram_bits,
             "Safe dense KV must remain in VRAM");
     safe.allocation = tyloi::engine::KvAllocationMode::streaming;
     reserved.placement = "auto_ssd";
-    configure_qsa_kv_memory(reserved, safe, true, false);
+    configure_qsa_kv_memory(reserved, safe, true);
     require(!reserved.preallocate_context && reserved.placement == "auto_ssd",
             "Streaming KV must retain its placement without a context reservation");
-    configure_qsa_kv_memory(fixed, {}, true, false);
+    configure_qsa_kv_memory(fixed, {}, true);
     require(fixed.qsa_ram_bits == 8 && fixed.qsa_fixed_precision &&
                 qsa_session_key(fixed) == ";qsa-ram-session=8-fixed",
             "Default fixed INT8 QSA changed");
@@ -97,24 +97,38 @@ void check_adaptive_qsa_policy() {
 
     KvOptions vram;
     vram.placement = "vram";
-    configure_qsa_kv_memory(vram, {}, true, false);
+    configure_qsa_kv_memory(vram, {}, true);
     auto inherited_ram = vram;
     inherited_ram.qsa_ram_bits = 8;
     inherited_ram.qsa_fixed_precision = true;
-    configure_qsa_kv_memory(inherited_ram, {}, true, false);
+    configure_qsa_kv_memory(inherited_ram, {}, true);
     require(inherited_ram.qsa_ram_bits == 0 && inherited_ram.qsa_fixed_precision,
             "explicit VRAM placement inherited the RAM-only quantized cache");
-    auto default_int8 = vram;
-    default_int8.relative_kv_int8 = true;
-    configure_qsa_kv_memory(default_int8, {}, true, false);
+    KvLoadOptions relative;
+    relative.precision.raw = tyloi::state::RawKvPrecision::int8;
+    auto default_int8 = tyloi::cuda::kv_memory_options(&relative.precision);
+    default_int8.placement = "vram";
+    configure_qsa_kv_memory(default_int8, relative, true);
     require(default_int8.qsa_ram_bits == 0 && default_int8.qsa_fixed_precision,
             "default INT8 precision did not reach the resident QSA cache");
+    auto relative_ram = tyloi::cuda::kv_memory_options(&relative.precision);
+    relative_ram.placement = "ram";
+    configure_qsa_kv_memory(relative_ram, relative, true);
+    require(relative_ram.qsa_ram_bits == 8 && relative_ram.qsa_fixed_precision,
+            "relative INT8 did not select compact QSA RAM storage");
+    KvLoadOptions packed;
+    packed.precision.turboquant_bits = 8;
+    auto turbo = tyloi::cuda::kv_memory_options(&packed.precision);
+    turbo.placement = "ram";
+    configure_qsa_kv_memory(turbo, packed, true);
+    require(!turbo.qsa_ram_bits && !turbo.qsa_fixed_precision,
+            "TurboQuant was incorrectly routed through compact QSA");
     require(vram.placement == "vram" && !vram.qsa_ram_bits, "Default VRAM KV was moved into RAM");
     KvLoadOptions adaptive;
     adaptive.qsa_mode = QsaCacheMode::adaptive;
     bool rejected = false;
     try {
-        configure_qsa_kv_memory(vram, adaptive, true, false);
+        configure_qsa_kv_memory(vram, adaptive, true);
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
@@ -125,14 +139,14 @@ void check_adaptive_qsa_policy() {
     automatic.qsa_mode = QsaCacheMode::automatic;
     auto automatic_policy = tyloi::cuda::kv_memory_options();
     automatic_policy.placement = "ram";
-    configure_qsa_kv_memory(automatic_policy, automatic, true, false);
+    configure_qsa_kv_memory(automatic_policy, automatic, true);
     require(automatic_policy.qsa_ram_bits == 8 && automatic_policy.qsa_fixed_precision,
             "Typed automatic mode did not select fixed Affine8 RAM images");
     KvLoadOptions adaptive_mode;
     adaptive_mode.qsa_mode = QsaCacheMode::adaptive;
     auto adaptive_policy = tyloi::cuda::kv_memory_options();
     adaptive_policy.placement = "ram";
-    configure_qsa_kv_memory(adaptive_policy, adaptive_mode, true, false);
+    configure_qsa_kv_memory(adaptive_policy, adaptive_mode, true);
     require(adaptive_policy.qsa_ram_bits == 8 && !adaptive_policy.qsa_fixed_precision,
             "Typed adaptive mode did not select adaptive Affine8 RAM images");
 }

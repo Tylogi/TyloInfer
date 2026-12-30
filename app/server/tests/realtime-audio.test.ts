@@ -182,6 +182,8 @@ void test('audio appends emit exact streaming Mel frames with bounded history', 
   assert.equal(first.max_new_speak_tokens, 20);
   assert.ok(first.audio_features instanceof Uint8Array);
   assert.equal(first.audio_features.byteLength / 4, 102 * CHANNELS);
+  assert.equal(first.audio_prefix_extra_frames, 0);
+  assert.equal(first.audio_suffix_extra_frames, 2);
 
   const second = itemAt(
     await channel.input({
@@ -193,6 +195,7 @@ void test('audio appends emit exact streaming Mel frames with bounded history', 
   assert.equal(calls.mel.at(-1), 17_280, 'only eight overlapping frames are retained');
   assert.equal(second.audio_frames, 104, 'two frames overlap the previous chunk');
   assert.equal(second.audio_prefix_extra_frames, 2);
+  assert.equal(second.audio_suffix_extra_frames, 2);
   assert.equal(second.force_listen, true, 'the caller explicitly requested listening');
   assert.equal(second.force_speak, false);
   assert.equal(second.max_new_speak_tokens, 8);
