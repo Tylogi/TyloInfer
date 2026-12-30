@@ -1,4 +1,5 @@
 #include "inspect.h"
+#include "engine/plan.h"
 
 #include "engine/models/source/decision.h"
 #include "engine/models/source/mfq_source.h"
@@ -130,9 +131,7 @@ void fill_capabilities(Inspection& result, const ModelGraph& graph, const ModelS
     }
 }
 
-} // namespace
-
-Inspection inspect_source(const ModelSource& source, const InspectRequest& request) {
+Inspection inspect_header(const ModelSource& source, const InspectRequest& request) {
     Inspection result;
     result.architecture = std::string(source.architecture());
     result.format = metadata_format(source);
@@ -185,10 +184,47 @@ Inspection inspect_source(const ModelSource& source, const InspectRequest& reque
     }
 #endif
 
+    return result;
+}
+
+planning::Model describe(const ModelSource& source, const Inspection& header) {
+    planning::Model model;
+    model.architecture = header.architecture;
+    model.config_json = header.config_json;
+    model.paths = header.paths;
+    model.default_context_size = static_cast<int>(header.default_context_size);
+    model.sparse_attention = header.sparse_attention;
+    model.structured_decisions = header.capabilities.decision;
+    model.decision_vocabulary_readout = header.decision_vocabulary_readout.value_or(false);
+    model.vision_resident = header.vision_resident.value_or(false);
+    model.qsa_cache_layout = header.qsa_cache_layout;
+    model.tensors.reserve(source.tensors().size());
+    for (const auto& tensor : source.tensors()) {
+        if (!tensor.name.starts_with("__mfq_asset__/"))
+            model.tensors.push_back(
+                {tensor.name, tensor.nbytes, tensor.dtype, tensor.shape.value_or(std::vector<std::int64_t>{})});
+    }
+    return model;
+}
+
+} // namespace
+
+planning::Model planning_metadata(const InspectRequest& request) {
+    auto source = open_model_source(request.model_path, request.companion_paths);
+    return describe(*source, inspect_header(*source, request));
+}
+
+Inspection inspect_source(const ModelSource& source, const InspectRequest& request) {
+    auto result = inspect_header(source, request);
+    if (request.limit && request.offset == 0) {
+        const auto model = describe(source, result);
+        result.cache_profile = planning::cache_profile(model, TYLOINFER_CUDA_LAYOUT);
+        result.yarn = planning::yarn_limits(model);
+    }
     try {
         const auto graph = models::graph(source);
         result.graph_json = graph_json(source, graph);
-        fill_capabilities(result, graph, source, config);
+        fill_capabilities(result, graph, source, json::parse(result.config_json));
     } catch (const std::exception& error) {
         result.warnings.push_back(std::string("Graph: ") + error.what());
     }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/requests/result.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -54,6 +56,8 @@ struct Inspection {
     std::map<std::string, std::uint64_t> qsa_cache_layout;
     std::optional<bool> decision_vocabulary_readout;
     std::optional<bool> vision_resident;
+    std::optional<planning::CacheProfile> cache_profile;
+    std::optional<planning::YarnLimits> yarn;
 };
 
 struct InspectRequest {

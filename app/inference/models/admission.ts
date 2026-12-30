@@ -61,7 +61,7 @@ export class PreparationQueue {
   private running = 0;
   private readonly waiting = new Set<() => void>();
 
-  private async enter(signal: AbortSignal, capacity: number) {
+  async enter(signal: AbortSignal, capacity: number) {
     signal.throwIfAborted();
     if (this.running >= capacity) {
       const ready = Promise.withResolvers<void>();

@@ -1,12 +1,12 @@
 add_library(mfq-host-inspection STATIC model/inspect.cpp)
-target_link_libraries(mfq-host-inspection PUBLIC mfq-model-source PRIVATE mfq::json)
+target_link_libraries(mfq-host-inspection PUBLIC mfq-model-source PRIVATE mfq::json mfq-plan)
 set_target_properties(mfq-host-inspection PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
     target_compile_options(mfq-host-inspection PRIVATE /utf-8 /EHsc)
 endif()
 
+target_compile_definitions(mfq-host-inspection PRIVATE TYLOINFER_CUDA_LAYOUT=$<BOOL:${TYLOINFER_BUILD_CUDA_ENGINE}>)
 if(TYLOINFER_BUILD_CUDA_ENGINE)
-    target_compile_definitions(mfq-host-inspection PRIVATE TYLOINFER_CUDA_LAYOUT=1)
     target_link_libraries(mfq-host-inspection PRIVATE mfq-model-layout)
 endif()
 
@@ -51,5 +51,7 @@ endif()
 if(BUILD_TESTING)
     tyloinfer_test(cpu tyloinfer-rpc-host "${TYLOINFER_NODE_EXECUTABLE}"
         "${TYLOINFER_REPOSITORY_ROOT}/app/inference/tests/rpc-host.test.ts" $<TARGET_FILE:tyloi-host>)
-    set_tests_properties(tyloinfer-rpc-host PROPERTIES TIMEOUT 60)
+    tyloinfer_test(cpu tyloinfer-rpc-plan "${TYLOINFER_NODE_EXECUTABLE}"
+        "${TYLOINFER_REPOSITORY_ROOT}/app/inference/tests/models-load-plan.test.ts" $<TARGET_FILE:tyloi-host>)
+    set_tests_properties(tyloinfer-rpc-host tyloinfer-rpc-plan PROPERTIES TIMEOUT 60)
 endif()

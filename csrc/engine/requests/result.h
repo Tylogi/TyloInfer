@@ -152,3 +152,43 @@ using ControlResult = std::variant<std::monostate, std::string, MfqDuplexSession
                                    MfqDuplexStepResult, Metrics, TokenCount, LikelihoodResult>;
 
 } // namespace tyloi::engine
+
+namespace tyloi::planning {
+struct YarnLimits {
+    bool supported = false;
+    int native = 0, maximum = 0;
+    double factor = 1;
+};
+struct Tier {
+    Bytes indexer_bytes = 0, raw_bytes = 0, gpu_budget_bytes = 0, ram_required_bytes = 0;
+    double fraction = 1;
+    std::string cache_mode = "legacy";
+    Bytes ram_working_set_bytes = 0, ssd_capacity_bytes = 0;
+};
+struct Breakdown {
+    std::string id;
+    Bytes weight_bytes = 0, kv_bytes = 0, qsa_bytes = 0, workspace_bytes = 0, overhead_bytes = 0;
+    Bytes total_required_bytes = 0, available_bytes = 0;
+};
+struct Adjustment {
+    std::string field_path, requested, effective, reason;
+};
+struct Result {
+    Settings settings;
+    std::optional<CacheProfile> profile;
+    YarnLimits yarn;
+    std::vector<Breakdown> devices;
+    std::vector<Adjustment> adjustments;
+    std::vector<std::string> blocking_reasons, warnings;
+    std::vector<std::pair<std::string, Bytes>> components;
+    std::optional<int> context_size, max_context, paired_context_size;
+    double precision = 16, bytes_per_kv_token = 0;
+    std::string cache_mode = "legacy";
+    bool relative = false;
+    std::optional<Bytes> weights_bytes, expert_ram_bytes, expert_ssd_bytes, kv_bytes;
+    std::optional<Bytes> ram_budget_bytes;
+    std::optional<Bytes> ssd_required_bytes, ssd_available_bytes, resident_bytes, available_bytes;
+    Bytes required_ram_bytes = 0;
+    std::optional<Tier> tier;
+};
+} // namespace tyloi::planning

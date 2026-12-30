@@ -2102,20 +2102,28 @@ void test(
     const entered = Promise.withResolvers<void>();
     const drained = Promise.withResolvers<void>();
     const requests = new Set<AbortSignal>();
+    const waitForAbort = async (signal?: AbortSignal): Promise<never> => {
+      assert.ok(signal);
+      requests.add(signal);
+      if (requests.size === 2) entered.resolve();
+      if (!signal.aborted) await once(signal, 'abort');
+      requests.delete(signal);
+      if (!requests.size) drained.resolve();
+      signal.throwIfAborted();
+      throw new Error('Inspection was not cancelled');
+    };
     const probe = t.mock.method(
       f.models,
       'inspect',
       async (_record: unknown, _analysis: unknown, _settings: unknown, signal?: AbortSignal) => {
-        assert.ok(signal);
-        requests.add(signal);
-        if (requests.size === 2) entered.resolve();
-        if (!signal.aborted) await once(signal, 'abort');
-        requests.delete(signal);
-        if (!requests.size) drained.resolve();
-        signal.throwIfAborted();
+        await waitForAbort(signal);
         return {};
       },
     );
+    const rpc = f.models.options.rpc!;
+    t.mock.method(rpc, 'planModel', (...args: Parameters<typeof rpc.planModel>) => {
+      return waitForAbort(args[1]);
+    });
     const controller = new AbortController();
     const base = f.url + '/api/models/' + model!.id;
     const pending = Promise.allSettled([

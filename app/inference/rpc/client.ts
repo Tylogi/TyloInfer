@@ -22,7 +22,7 @@ import type {
 } from '../../contracts/generated/plan.ts';
 import { ErrorCode, ErrorDetail, type LeasePing, type LeasePong } from './generated/common.ts';
 import { HostControlServiceClient, HostInferenceServiceClient } from './generated/host.ts';
-import type { DecodeTokensResponse } from './generated/plan.ts';
+import type { DecodeTokensResponse, PlanModelRequest, PlanResult } from './generated/plan.ts';
 import { ServerError } from '../errors.ts';
 
 const messageLimit = 64 * 1024 * 1024;
@@ -97,6 +97,13 @@ function mapGrpcError(error: ServiceError): ServerError {
   if (trailer) {
     try {
       const detail = ErrorDetail.decode(trailer);
+      const reason = detail.metadata.reason;
+      if (detail.code === ErrorCode.ERROR_CODE_INVALID_SPEC && reason)
+        return new ServerError(
+          error.code === status.UNAVAILABLE ? 503 : 422,
+          reason,
+          detail.message,
+        );
       if (detail.code !== ErrorCode.ERROR_CODE_UNSPECIFIED)
         return new ServerError(statusCode(error.code), errorCodeName(detail.code), detail.message);
       if (detail.message)
@@ -291,6 +298,14 @@ export class HostRpcClient {
     return this.unary<ModelInspection>(
       (metadata, settings, callback) =>
         this.requireControl().inspectModel(request, metadata, settings, callback),
+      signal,
+    );
+  }
+
+  async planModel(request: PlanModelRequest, signal?: AbortSignal): Promise<PlanResult> {
+    return this.unary<PlanResult>(
+      (metadata, settings, callback) =>
+        this.requireControl().planModel(request, metadata, settings, callback),
       signal,
     );
   }

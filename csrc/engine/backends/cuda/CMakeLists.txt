@@ -406,7 +406,7 @@ set_source_files_properties(
 function(tyloinfer_rescan_cuda_engine target)
     if(CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED)
         target_link_libraries(${target} PRIVATE
-            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,mfq-model-source,mfq-weight-source,tyloinfer-d1-serving,tyloinfer-d1-kernels>")
+            "$<LINK_GROUP:RESCAN,mfq-cuda-engine,mfq-engine,mfq-kv-layout,mfq-cuda-native-kernels,mfq-cuda-core,mfq-tensor,mfq-model-source,mfq-weight-source,tyloinfer-d1-serving,tyloinfer-d1-kernels>")
     endif()
 endfunction()
 

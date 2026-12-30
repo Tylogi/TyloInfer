@@ -7,10 +7,8 @@ import {
   MAX_CONTEXT,
   MAX_PREFILL_CHUNK,
   MIN_MANUAL_CONTEXT,
-  yarnLimits,
 } from '../rules/load-context.ts';
 import { nativeCacheOptions } from '../format/native.ts';
-import { validateKvSettings } from '../rules/kv.ts';
 
 it('bounds saved manual contexts separately from native load requests', () => {
   expect(defaultContextSize()).toBe(32768);
@@ -32,9 +30,6 @@ it('bounds saved manual contexts separately from native load requests', () => {
   }
   expect(isLoadOptions({ kvQuantizationBits: 5 })).toBe(false);
   expect(isLoadOptions({ draftModelId: 'm' }, 'm')).toBe(false);
-  expect(yarnLimits({ model_type: 'qwen4', max_position_embeddings: MAX_CONTEXT }).supported).toBe(
-    false,
-  );
 });
 
 it.each(['cuda', 'hip', 'metal'] as const)(
@@ -48,7 +43,6 @@ it.each(['cuda', 'hip', 'metal'] as const)(
     const options = nativeCacheOptions(saved, true, 'qwen4', false, backend);
     expect(options.qsaMode).toBe(backend === 'cuda' ? 'affine8' : undefined);
     expect(options.kvPlacement).toBe(backend === 'cuda' ? 'auto_ssd' : 'auto');
-    expect(() => validateKvSettings('qwen4', options, backend)).not.toThrow();
     expect(saved.kvPlacement).toBe('auto_ssd');
   },
 );

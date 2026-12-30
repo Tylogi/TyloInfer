@@ -1,7 +1,9 @@
 import { isRecord } from '../../contracts/api/protocol.ts';
 import type { ModelInspection } from '../../contracts/generated/plan.ts';
+import type { LoadPlan, ModelPlanInput } from '../../contracts/api/native.ts';
 import { ServerError } from '../errors.ts';
 import type { HostRpcClient, InspectModelOptions } from './client.ts';
+import { inspectCacheProfile, loadPlanFromResult, planRequest } from './plan.ts';
 
 export interface ModelReads {
   getHardware(
@@ -12,6 +14,7 @@ export interface ModelReads {
     path: string,
     options: Omit<InspectModelOptions, 'pageSize' | 'pageToken'>,
   ): Promise<Record<string, unknown>>;
+  planModel(input: ModelPlanInput, signal?: AbortSignal): Promise<LoadPlan>;
 }
 
 function safeNumber(value: number | bigint): number | null {
@@ -75,6 +78,17 @@ function inspectionFromRpc(value: ModelInspection): Record<string, unknown> {
     qsa_cache_layout: Object.fromEntries(
       Object.entries(value.qsaCacheLayout).map(([key, size]) => [key, safeNumber(size)]),
     ),
+    ...(value.cacheProfile ? { cache_profile: inspectCacheProfile(value.cacheProfile) } : {}),
+    ...(value.yarn
+      ? {
+          yarn: {
+            supported: value.yarn.supported,
+            native: value.yarn.native ?? null,
+            maximum: value.yarn.maximum ?? null,
+            factor: value.yarn.factor,
+          },
+        }
+      : {}),
     ...(value.decisionVocabularyReadout === undefined
       ? {}
       : { decision_vocabulary_readout: value.decisionVocabularyReadout }),
@@ -82,7 +96,9 @@ function inspectionFromRpc(value: ModelInspection): Record<string, unknown> {
   };
 }
 
-export function modelReads(client: Pick<HostRpcClient, keyof ModelReads>): ModelReads {
+type ReadClient = Pick<HostRpcClient, keyof ModelReads>;
+
+export function modelReads(client: ReadClient): ModelReads {
   return {
     getHardware: (signal) => client.getHardware(signal),
     decodeTokens: (path, tokens, signal) => client.decodeTokens(path, tokens, signal),
@@ -101,6 +117,10 @@ export function modelReads(client: Pick<HostRpcClient, keyof ModelReads>): Model
         token = page.nextPageToken;
       }
       return inspectionFromRpc(first);
+    },
+    async planModel(input: ModelPlanInput, signal?: AbortSignal) {
+      const result = await client.planModel(planRequest(input), signal);
+      return loadPlanFromResult(result, input);
     },
   };
 }

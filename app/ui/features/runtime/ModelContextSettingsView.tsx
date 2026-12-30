@@ -7,7 +7,7 @@ import {
 import { MAX_CONTEXT, MIN_MANUAL_CONTEXT, defaultContextSize } from '@contracts/rules/load-context';
 import { text } from '@contracts/format/native';
 import { useSharedDisplay } from '../../primitives/presentation';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { SharedRuntimeContext } from '@contracts/services';
 
 import { ApiError } from '@contracts/api/error';
@@ -16,6 +16,7 @@ import { errorMessage, formatNumber } from '@contracts/format/numbers';
 import type { SharedToast } from '@contracts/services';
 import type { JobResource } from '@contracts/api';
 import type { SharedRuntimeApi } from '@contracts/services';
+import type { LoadOptions, LoadPlan } from '@contracts/api/native';
 import type {
   RuntimeContextPolicy,
   YarnContextInfo,
@@ -28,7 +29,6 @@ import { QsaKvOffloadPanel } from '../connections/QsaKvOffloadPanel';
 import { KvQuantizationPanel } from '../connections/KvQuantizationPanel';
 import { ModelContextSummary } from './ModelContextSummary';
 import { hasSeparateVram } from './memoryArchitecture';
-import { contextCacheEstimate, quantizedCacheProfile } from '@contracts/rules/memory';
 import type { UseModelCacheProfiles } from '@contracts/services';
 
 export interface ContextSettingsServices {
@@ -43,6 +43,7 @@ export interface ContextSettingsServices {
   connectionScope: () => () => boolean;
   toast: Pick<SharedToast, 'success' | 'warning' | 'error'>;
   useModelCacheProfiles: UseModelCacheProfiles;
+  loadPlan: (modelId: string, options: LoadOptions, signal?: AbortSignal) => Promise<LoadPlan>;
 }
 export type ContextRuntimeState = SharedRuntimeContext;
 interface ModelContextSettingsViewProps {
@@ -76,7 +77,7 @@ function ContextSettings({
     reloadModelContext,
     addJob,
   } = runtimeState;
-  const { connectionScope, runtimeApi, toast, useModelCacheProfiles } = services;
+  const { connectionScope, runtimeApi, toast, useModelCacheProfiles, loadPlan } = services;
   const { tr } = useSharedDisplay();
 
   const [selected, setSelected] = useState('');
@@ -151,7 +152,7 @@ function ContextSettings({
   const readPolicy = useEffectEvent(() => runtimeApi.contextPolicy());
   const readJobs = useEffectEvent(() => contextJobs);
   const failure = useEffectEvent((cause: unknown) => setError(errorMessage(cause, tr)));
-  const { cacheProfiles, cacheErrors } = useModelCacheProfiles(
+  const { cacheErrors, modelIds } = useModelCacheProfiles(
     scope === 'global' ? [] : models.map((model) => model.model),
   );
   useEffect(() => {
@@ -266,10 +267,6 @@ function ContextSettings({
     item?.kv_memory ??
     ({ placement: 'auto', allocation: 'preallocated' } satisfies KvMemorySettings);
   const memory = memoryDrafts[name] ?? savedMemory;
-  const profile = cacheProfiles[name]
-    ? quantizedCacheProfile(cacheProfiles[name], quantization)
-    : cacheProfiles[name];
-  const estimate = profile ? contextCacheEstimate(profile, previewContext) : null;
   const storage = policy?.model_qsa_kv_offload?.[name] ?? item?.qsa_kv_offload;
   const streamEnabled =
     !item?.kv_memory_supported &&
@@ -299,6 +296,79 @@ function ContextSettings({
       Number.isSafeInteger(budgetBytes) &&
       budgetBytes > 0 &&
       budgetBytes <= 2 ** 50);
+  const nativePlanOptions = useMemo<LoadOptions>(
+    () => ({
+      ...(value === ''
+        ? { automaticContext: true }
+        : Number.isSafeInteger(finalContext)
+          ? { contextSize: finalContext, automaticContext: false }
+          : {}),
+      yarn: yarnEnabled,
+      ...(item?.kv_memory_supported
+        ? {
+            kvQuantizationBits: quantization.enabled ? quantization.bits : 0,
+            kvPlacement: memory.placement,
+            kvAllocation: memory.allocation,
+          }
+        : streamEnabled
+          ? {
+              qsaKvBudgetBytes: budgetBytes,
+              ...(separateVram && ramBudgetBytes !== null
+                ? { qsaKvRamBudgetBytes: ramBudgetBytes }
+                : {}),
+            }
+          : {}),
+    }),
+    [
+      finalContext,
+      value,
+      yarnEnabled,
+      item?.kv_memory_supported,
+      quantization.enabled,
+      quantization.bits,
+      memory.placement,
+      memory.allocation,
+      streamEnabled,
+      budgetBytes,
+      separateVram,
+      ramBudgetBytes,
+    ],
+  );
+  const [nativePlan, setNativePlan] = useState<LoadPlan | null>(null);
+  useEffect(() => {
+    const id = modelIds[name];
+    if (!ready || !id || !valid || !Number.isSafeInteger(finalContext)) {
+      setNativePlan(null);
+      return;
+    }
+    const controller = new AbortController();
+    setNativePlan(null);
+    void loadPlan(id, nativePlanOptions, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setNativePlan(value);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setNativePlan(null);
+      });
+    return () => controller.abort();
+  }, [
+    loadPlan,
+    modelIds,
+    nativePlanOptions,
+    name,
+    ready,
+    finalContext,
+    yarnEnabled,
+    quantization.enabled,
+    quantization.bits,
+    memory.placement,
+    memory.allocation,
+    streamEnabled,
+    budgetBytes,
+    ramBudgetBytes,
+    separateVram,
+    valid,
+  ]);
   const changed =
     value !== savedValue ||
     yarnEnabled !== savedYarn ||
@@ -309,6 +379,9 @@ function ContextSettings({
     quantization.bits !== savedQuantization.bits ||
     memory.placement !== savedMemory.placement ||
     memory.allocation !== savedMemory.allocation;
+  const nativeKvBytes = nativePlan?.kvBytes ?? null;
+  const nativeRawBytes = nativePlan?.tier?.rawBytes ?? null;
+  const nativeIndexerBytes = nativePlan?.tier?.indexerBytes ?? null;
   const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
   const phases: Record<string, string> = {
     experts: tr('??????', 'Loading expert cache'),
@@ -610,19 +683,17 @@ function ContextSettings({
                     }
                   >
                     <span>
-                      KV <strong>{estimate ? gib(estimate.total) : '—'}</strong>
+                      KV <strong>{nativeKvBytes == null ? '—' : gib(nativeKvBytes)}</strong>
                     </span>
                     <small>
-                      {estimate
+                      {nativePlan
                         ? tr(
-                            `（原始KV ${gib(estimate.raw)} · Indexer ${gib(estimate.indexer)}）`,
-                            `(Raw KV ${gib(estimate.raw)} · Indexer ${gib(estimate.indexer)})`,
+                            `（原始KV ${nativeRawBytes == null ? '—' : gib(nativeRawBytes)} · Indexer ${nativeIndexerBytes == null ? '—' : gib(nativeIndexerBytes)}）`,
+                            `(Raw KV ${nativeRawBytes == null ? '—' : gib(nativeRawBytes)} · Indexer ${nativeIndexerBytes == null ? '—' : gib(nativeIndexerBytes)})`,
                           )
-                        : cacheErrors[name] || profile === null
+                        : cacheErrors[name]
                           ? tr('无法估算', 'Unavailable')
-                          : profile
-                            ? tr('输入有效上下文', 'Enter a valid context')
-                            : tr('正在计算…', 'Calculating…')}
+                          : tr('正在读取原生计划…', 'Reading native plan…')}
                     </small>
                   </output>
                   <div className="server-input-unit">
@@ -780,7 +851,7 @@ function ContextSettings({
                 context={finalContext}
                 enabled={streamEnabled}
                 budget={budget}
-                profile={profile}
+                plan={nativePlan}
                 separateVram={separateVram}
                 ramBudget={ramBudget}
                 onRamBudgetChange={(value) => {
@@ -889,10 +960,10 @@ function ContextSettings({
             <div className="model-context-footer">
               <ModelContextSummary
                 model={name}
-                context={valid ? finalContext : NaN}
+                context={valid ? (nativePlan?.contextSize ?? finalContext) : NaN}
                 nativeContext={nativeCapacity}
                 yarnEnabled={yarnEnabled}
-                profile={profile}
+                plan={nativePlan}
                 streaming={streamEnabled}
                 budget={budgetBytes}
                 separateVram={separateVram}
@@ -901,6 +972,12 @@ function ContextSettings({
                 quantization={quantization}
                 memory={item.kv_memory_supported ? memory : undefined}
               />
+              {nativePlan && !nativePlan.usable && (
+                <p role="alert">
+                  {nativePlan.reason ??
+                    tr('原生计划无法满足当前设置。', 'Native plan cannot satisfy these settings.')}
+                </p>
+              )}
               <button
                 className="model-context-save"
                 aria-label={tr('保存到该模型', 'Save to this model')}

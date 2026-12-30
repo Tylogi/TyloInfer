@@ -1,3 +1,5 @@
+import type { CacheProfile } from './native.ts';
+
 export interface ModelArtifact {
   id: string;
   name: string;
@@ -173,7 +175,7 @@ export interface CheckpointAnalysis {
   tensors: AnalysisTensor[];
   graph: Record<string, unknown>;
   advanced?: AnalysisAdvanced;
-  cache_profile?: ModelCacheProfile | null;
+  cache_profile?: CacheProfile | null;
   warnings: string[];
 }
 

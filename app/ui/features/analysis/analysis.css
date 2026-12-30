@@ -185,6 +185,6 @@
   .analysis-panel th { padding-inline: 7px; }
   .analysis-method { font-size: 9.5px; }
 }
-.analysis-summary > .kv-cache-planner { margin: 0; border: 0; border-bottom: 1px solid var(--panel-line); border-radius: 0; background: transparent; }
-.analysis-summary > .kv-cache-planner summary { min-height: 46px; padding: 0; color: var(--muted); font-size: 11.5px; font-weight: 500; }
-.analysis-summary > .kv-cache-planner .kv-cache-planner-body { padding: 16px 0; gap: 16px; }
+.analysis-summary > .analysis-native-cache-profile { margin: 0; border: 0; border-bottom: 1px solid var(--panel-line); border-radius: 0; background: transparent; }
+.analysis-summary > .analysis-native-cache-profile summary { min-height: 46px; padding: 0; color: var(--muted); font-size: 11.5px; font-weight: 500; }
+.analysis-summary > .analysis-native-cache-profile ul { padding: 16px 0; gap: 16px; }

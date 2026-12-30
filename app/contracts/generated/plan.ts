@@ -5,14 +5,14 @@
 // source: plan.proto
 
 import type { DeviceId, DynamicMetrics, ErrorDetail } from './common.ts';
-import type { EffectiveLoadSpec, InstanceSnapshot, LoadSpec } from './spec.ts';
+import type { EffectiveLoadSpec, InstanceSnapshot, LoadSpec, QsaMode } from './spec.ts';
 
 export interface DeviceInfo {
   id?: DeviceId | undefined;
   name: string;
   architecture: string;
   totalVramBytes: bigint;
-  freeVramBytes: bigint;
+  freeVramBytes?: bigint | undefined;
   reservedByHostBytes: bigint;
   utilizationPercent: number;
   temperatureCelsius?: number | undefined;
@@ -25,7 +25,7 @@ export interface HardwareSnapshot {
   cpuPhysicalCores: number;
   cpuLogicalCores: number;
   totalRamBytes: bigint;
-  availableRamBytes: bigint;
+  availableRamBytes?: bigint | undefined;
   devices: DeviceInfo[];
   sampledAtUnixMs: bigint;
   backend: string;
@@ -40,6 +40,7 @@ export interface HardwareSnapshot {
   cudaManagedKvBytes?: bigint | undefined;
   cudaStagingBytes?: bigint | undefined;
   memoryArchitecture: string;
+  stale?: boolean | undefined;
 }
 
 export interface StaticSnapshot {
@@ -94,6 +95,63 @@ export interface ModelCapabilities {
   prefixCache: boolean;
 }
 
+export interface CacheFixedComponent {
+  group: string;
+  name: string;
+  layers: bigint;
+  bytes: bigint;
+  int8Bytes?: bigint | undefined;
+  maxRows?: bigint | undefined;
+}
+
+export interface CacheComponent {
+  group: string;
+  name: string;
+  layers: bigint;
+  bytesPerRow: bigint;
+  tokensPerRow: bigint;
+  allocation: string;
+  minimumRows: bigint;
+  rowRounding: string;
+  activeAfter: bigint;
+  subgroup: string;
+  headDimension?: bigint | undefined;
+  kvHeads?: bigint | undefined;
+  maxReadRowsPerToken?: bigint | undefined;
+  int8BytesPerRow?: bigint | undefined;
+}
+
+export interface WeightMemory {
+  streamVramBytes: bigint;
+  streamRamBytes: bigint;
+  residentVramBytes: bigint;
+}
+
+export interface TransientAttention {
+  projection: bigint;
+  score: bigint;
+  tile: bigint;
+  ffn: bigint;
+  output: bigint;
+}
+
+export interface CacheProfile {
+  maxContext: number;
+  fixedBytes: bigint;
+  fixedComponents: CacheFixedComponent[];
+  components: CacheComponent[];
+  packedKvGroup?: bigint | undefined;
+  transientAttention?: TransientAttention | undefined;
+  weightMemory?: WeightMemory | undefined;
+}
+
+export interface YarnLimits {
+  supported: boolean;
+  native?: number | undefined;
+  maximum?: number | undefined;
+  factor: number;
+}
+
 export interface ModelInspection {
   architecture: string;
   format: string;
@@ -116,6 +174,8 @@ export interface ModelInspection {
   decisionVocabularyReadout?: boolean | undefined;
   visionResident?: boolean | undefined;
   qsaCacheLayout: { [key: string]: bigint };
+  cacheProfile?: CacheProfile | undefined;
+  yarn?: YarnLimits | undefined;
 }
 
 export interface ModelInspection_MetadataEntry {
@@ -131,6 +191,14 @@ export interface ModelInspection_QsaCacheLayoutEntry {
 export interface PlanModelRequest {
   loadSpec?: LoadSpec | undefined;
   includeBreakdown?: boolean | undefined;
+  model?: ModelInspection | undefined;
+  draft?: ModelInspection | undefined;
+  paired?: ModelInspection | undefined;
+  hardware?: HardwareSnapshot | undefined;
+  ssdAvailableBytes?: bigint | undefined;
+  reservedRamBytes?: bigint | undefined;
+  reservedSsdBytes?: bigint | undefined;
+  rawInt8?: boolean | undefined;
 }
 
 export interface DecodeTokensRequest {
@@ -150,6 +218,22 @@ export interface DevicePlanBreakdown {
   overheadBytes: bigint;
   totalRequiredBytes: bigint;
   availableBytes: bigint;
+  qsaBytes: bigint;
+}
+
+export interface PlanComponent {
+  name: string;
+  bytes: bigint;
+}
+
+export interface KvTierBudget {
+  indexerBytes: bigint;
+  rawBytes: bigint;
+  gpuBudgetBytes: bigint;
+  ramRequiredBytes: bigint;
+  fraction: number;
+  ramWorkingSetBytes: bigint;
+  ssdCapacityBytes: bigint;
 }
 
 export interface PlanResult {
@@ -159,7 +243,23 @@ export interface PlanResult {
   projectedSpec?: EffectiveLoadSpec | undefined;
   perDevice: DevicePlanBreakdown[];
   requiredRamBytes: bigint;
-  requiredSsdBytes: bigint;
-  maxFeasibleContext: number;
+  requiredSsdBytes?: bigint | undefined;
+  maxFeasibleContext?: number | undefined;
   bytesPerKvToken: number;
+  cacheProfile?: CacheProfile | undefined;
+  yarn?: YarnLimits | undefined;
+  contextSize?: number | undefined;
+  precision: number;
+  cacheMode: QsaMode;
+  weightsBytes?: bigint | undefined;
+  expertRamBytes?: bigint | undefined;
+  expertSsdBytes?: bigint | undefined;
+  kvBytes?: bigint | undefined;
+  ramBudgetBytes?: bigint | undefined;
+  ssdAvailableBytes?: bigint | undefined;
+  residentBytes?: bigint | undefined;
+  availableBytes?: bigint | undefined;
+  components: PlanComponent[];
+  tier?: KvTierBudget | undefined;
+  relative: boolean;
 }

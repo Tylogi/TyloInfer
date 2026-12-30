@@ -126,6 +126,35 @@ class HostControl final : public HostControlService::Service {
         });
     }
 
+    Status PlanModel(ServerContext* context, const PlanModelRequest* request, PlanResult* out) override {
+        if (auto status = authorize(*context); !status.ok())
+            return status;
+        if (!request->has_load_spec())
+            return reject(*context, StatusCode::INVALID_ARGUMENT, ERROR_CODE_INVALID_SPEC, "Missing load specification",
+                          "load_spec");
+        if (context->IsCancelled())
+            return Status::CANCELLED;
+        try {
+            plan_model(control_, *request, *out);
+            return context->IsCancelled() ? Status::CANCELLED : Status::OK;
+        } catch (const planning::Error& e) {
+            if (e.code == "model_not_found")
+                return reject(*context, StatusCode::NOT_FOUND, ERROR_CODE_MODEL_NOT_FOUND, e.what(),
+                              "load_spec.source.model_path");
+            ErrorDetail detail;
+            detail.set_code(ERROR_CODE_INVALID_SPEC);
+            detail.set_message(e.what());
+            (*detail.mutable_metadata())["reason"] = e.code;
+            return failure(*context,
+                           e.code == "hardware_stale" ? StatusCode::UNAVAILABLE : StatusCode::FAILED_PRECONDITION,
+                           detail);
+        } catch (const std::invalid_argument& e) {
+            return reject(*context, StatusCode::INVALID_ARGUMENT, ERROR_CODE_INVALID_SPEC, e.what());
+        } catch (const std::exception& e) {
+            return reject(*context, StatusCode::FAILED_PRECONDITION, ERROR_CODE_MODEL_UNSUPPORTED, e.what());
+        }
+    }
+
     Status DecodeTokens(ServerContext* context, const DecodeTokensRequest* request,
                         DecodeTokensResponse* out) override {
         if (auto status = authorize(*context); !status.ok())

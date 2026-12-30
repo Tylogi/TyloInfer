@@ -1,4 +1,4 @@
-import type { ModelDescription } from './api/native.ts';
+import type { CacheProfile, LoadOptions, LoadPlan, ModelDescription } from './api/native.ts';
 import type { ListenerHost } from './rules/network.ts';
 import type { ToastOptions } from './api/toast.ts';
 import type {
@@ -10,7 +10,6 @@ import type {
   HubModelSummary,
   JobResource,
   ModelArtifact,
-  ModelCacheProfile,
   ModelDeletionPlan,
   ModelDirectoryList,
   OfficialModelList,
@@ -39,12 +38,7 @@ import type {
   RuntimeMemoryPolicy,
   YarnContextInfo,
 } from './api/runtime-settings.ts';
-import type {
-  DownloadDirectoryStatus,
-  ModelLoadContextSettings,
-  ModelLoadPlan,
-  ModelLoadPlanQuery,
-} from './api/load.ts';
+import type { DownloadDirectoryStatus, ModelLoadContextSettings } from './api/load.ts';
 import type { OptimizationCatalog, OptimizationJob } from './api/optimizations.ts';
 import type { RemoteNode, RemoteNodeInput } from './api/connections.ts';
 
@@ -62,8 +56,9 @@ export type UseModelCacheProfiles = (
   models: string[],
   enabled?: boolean,
 ) => {
-  cacheProfiles: Record<string, ModelCacheProfile | null>;
+  cacheProfiles: Record<string, CacheProfile | null>;
   cacheErrors: Record<string, string>;
+  modelIds: Record<string, string>;
 };
 
 export interface SharedRuntimeContext {
@@ -157,7 +152,8 @@ export interface SharedModelsApi<Signal>
     files: number;
     total_bytes: number;
   }>;
-  modelCacheProfile(modelId: string, signal?: Signal): Promise<ModelCacheProfile | null>;
+  modelCacheProfile(modelId: string, signal?: Signal): Promise<CacheProfile | null>;
+  loadPlan(modelId: string, options: LoadOptions, signal?: Signal): Promise<LoadPlan>;
   openModelDirectory(directoryId: string): Promise<{
     opened: boolean;
   }>;
@@ -176,7 +172,6 @@ export interface SharedModelsApi<Signal>
     contextSize: number | null,
     policy: ModelLoadPolicy,
   ): Promise<ModelDescription>;
-  modelLoadPlan(id: string, params: ModelLoadPlanQuery, signal?: Signal): Promise<ModelLoadPlan>;
   unloadModel(
     instanceId: string,
     force?: boolean,

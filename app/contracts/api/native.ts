@@ -24,6 +24,7 @@ export interface Hardware {
     totalBytes: number | null;
     availableBytes: number | null;
     unified: boolean;
+    reservedBytes?: number;
   }[];
 }
 export function isHardware(value: unknown): value is Hardware {
@@ -280,7 +281,46 @@ export interface LoadPlan {
   usable: boolean;
   reason?: string;
   components: { name: string; bytes: number }[];
+  tier?: {
+    indexerBytes: number;
+    rawBytes: number;
+    gpuBudgetBytes: number;
+    ramRequiredBytes: number;
+    fraction: number;
+    ramWorkingSetBytes: number;
+    ssdCapacityBytes: number;
+  };
   settings: LoadOptions;
+  relative?: boolean;
+  kvRamLimitBytes?: number;
+  requiredRamBytes?: number;
+  perDevice?: {
+    id: string;
+    totalRequiredBytes: number;
+    weightBytes: number;
+    kvBytes: number;
+    qsaBytes: number;
+    workspaceBytes: number;
+    overheadBytes: number;
+    availableBytes: number;
+  }[];
+  pairedSettings?: LoadOptions;
+}
+export interface ModelPlanInput {
+  modelPath: string;
+  companionPaths: string[];
+  configPath?: string;
+  draftPath?: string;
+  pairedPath?: string;
+  settings: LoadOptions;
+  pairedSettings?: LoadOptions;
+  hardware: Hardware;
+  diskAvailableBytes: number | null;
+  reservations: Record<
+    string,
+    Pick<LoadPlan, 'requiredRamBytes' | 'ssdRequiredBytes' | 'perDevice'>
+  >;
+  environment?: Record<string, string | undefined>;
 }
 export interface ModelResources {
   loadedModels: number;

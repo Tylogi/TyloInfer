@@ -22,14 +22,9 @@ import { errorMessage } from '@contracts/format/numbers';
 import { BackendBadge } from './BackendBadge';
 import { ModelVendorMark } from '../../primitives/ModelVendorMark';
 import { ModelPressureBars } from './ModelMemoryPressure';
-import {
-  estimateCacheBytes,
-  variantMemoryPressureRows,
-  type PressureRow,
-} from '@contracts/rules/memory';
+import { variantMemoryPressureRows, type PressureRow } from '@contracts/rules/memory';
 import { RepositoryFiles } from './RepositoryFiles';
 import { CommunityModelBrowserView } from './CommunityModelBrowserView';
-import { KvCachePlanner, plannedConfiguration, withCacheMemory } from './KvCachePlanner';
 import { useSharedJobStore as useJobStore } from '../../primitives/presentation';
 import type { DownloadReuse } from '@contracts/services';
 import { downloadPatterns, isSharedEngram } from './downloadPatterns';
@@ -410,12 +405,11 @@ function repositoryDownloadPath(source: Pick<HubModelSummary, 'provider' | 'repo
 
 interface ConfigurationDetailsProps {
   status: ModelConfigurationStatus;
-  planned?: boolean;
   rows?: PressureRow[];
   tr: Translate;
 }
 
-function ConfigurationDetails({ status, planned = false, rows, tr }: ConfigurationDetailsProps) {
+function ConfigurationDetails({ status, rows, tr }: ConfigurationDetailsProps) {
   if (status.reasons.includes('File-size estimate; tensor metadata is unavailable.')) {
     return (
       <p
@@ -473,11 +467,7 @@ function ConfigurationDetails({ status, planned = false, rows, tr }: Configurati
       className={`configuration-details ${status.status} ${status.recommendation.replaceAll('_', '-')}`}
     >
       <div>
-        <span>
-          {planned
-            ? tr('最低档权重 + KV/递推状态', 'Smallest tier weights + KV/recurrent state')
-            : tr('最低档权重', 'Smallest tier weights')}
-        </span>
+        <span>{tr('最低档权重', 'Smallest tier weights')}</span>
         <strong>{formatBytes(status.required_memory_bytes)}</strong>
       </div>
       <div>
@@ -494,7 +484,6 @@ interface VariantListProps {
   onDownload: (variant: HubModelVariant, origin: DownloadOrigin) => void;
   tr: Translate;
   variants: HubModelVariant[];
-  cacheBytes?: number;
   system?: HubSystemProfile;
   moe?: boolean;
   reuse?: DownloadReuse;
@@ -505,7 +494,6 @@ function VariantList({
   onDownload,
   tr,
   variants,
-  cacheBytes = 0,
   system,
   moe = false,
   reuse,
@@ -560,13 +548,6 @@ function VariantList({
                     )}
                   </div>
                 ))}
-              {cacheBytes > 0 && (
-                <small>
-                  {tr('规划 KV/递推状态', 'Planned KV/recurrent state')} {formatBytes(cacheBytes)} ·{' '}
-                  {tr('预计总常驻', 'Est. total residency')}{' '}
-                  {formatBytes(variant.configuration.required_memory_bytes)}
-                </small>
-              )}
             </div>
             <ModelPressureBars
               weights={
@@ -574,11 +555,10 @@ function VariantList({
                 variant.resident_weight_bytes ??
                 (variant.configuration.required_memory_bytes == null
                   ? null
-                  : variant.configuration.required_memory_bytes - cacheBytes)
+                  : variant.configuration.required_memory_bytes)
               }
               roles={variant.estimated_weight_bytes_by_role}
               system={system}
-              cacheBytes={cacheBytes}
               moe={moe}
               combineMoe
               useTotalCapacity
@@ -698,7 +678,6 @@ export function ModelBrowserView({
   const [catalogError, setCatalogError] = useState('');
   const [downloading, setDownloading] = useState<string | null>(null);
   const [maxWorkers, setMaxWorkers] = useState(8);
-  const [plannedContexts, setPlannedContexts] = useState<Record<string, number | undefined>>({});
   const officialRequest = useRef(0);
   const catalogRequest = useRef(0);
   const catalogTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -878,27 +857,7 @@ export function ModelBrowserView({
     selectedMetadata?.capabilities?.includes('MoE') === true ||
     selectedOfficial?.capabilities.includes('MoE') === true;
   const mtpSupported = selectedMetadata?.mtp_supported;
-  const officialPlanKey = `official:${selectedOfficial?.id}:${selectedSource?.provider}:${selectedSource?.repo_id}`;
-  const officialContext = plannedContexts[officialPlanKey];
-  const officialCacheBytes =
-    selectedMetadata?.cache_profile && officialContext != null
-      ? estimateCacheBytes(selectedMetadata.cache_profile, officialContext)
-      : 0;
-  const plannedOfficialVariants = withCacheMemory(officialVariants, officialCacheBytes);
   const sourceConfiguration = officialVariants[0]?.configuration ?? selectedOfficial?.configuration;
-  const officialConfiguration =
-    sourceConfiguration && officialCacheBytes > 0
-      ? plannedConfiguration(plannedOfficialVariants, sourceConfiguration, tr)
-      : sourceConfiguration;
-  const communityPlanKey = `community:${communityModel?.provider}:${communityModel?.repo_id}`;
-  const communityContext = plannedContexts[communityPlanKey];
-  const communityCacheBytes =
-    communityModel?.cache_profile && communityContext != null
-      ? estimateCacheBytes(communityModel.cache_profile, communityContext)
-      : 0;
-  const applyPlan = (key: string, context: number | undefined) => {
-    setPlannedContexts((current) => ({ ...current, [key]: context }));
-  };
   const canDownload = (targetProvider: HubModelSummary['provider']) =>
     (!downloadDirectoryControl || downloadDirectory !== undefined) &&
     DOWNLOAD_PROVIDERS.includes(targetProvider) &&
@@ -911,8 +870,8 @@ export function ModelBrowserView({
   );
   const localDownloadRevision = modelsApi.localOfficialHubModels ? downloadRevision : '';
   const directoryReady = !downloadDirectoryControl || downloadDirectory !== undefined;
-  const officialReuseKey = `${officialPlanKey}:${selectedSource?.revision}:${downloadDirectory}`;
-  const communityReuseKey = `${communityPlanKey}:${communityModel?.revision}:${downloadDirectory}`;
+  const officialReuseKey = `official:${selectedOfficial?.id}:${selectedSource?.provider}:${selectedSource?.repo_id}:${selectedSource?.revision}:${downloadDirectory}`;
+  const communityReuseKey = `community:${communityModel?.provider}:${communityModel?.repo_id}:${communityModel?.revision}:${downloadDirectory}`;
   const reuseRevision = manualMetadataActions ? String(reuseApproval.version) : downloadRevision;
   const officialReuse = useDownloadReuse(
     capabilities?.downloadReuse !== false &&
@@ -1298,15 +1257,6 @@ export function ModelBrowserView({
                     </div>
                   </dl>
                 </section>
-                <KvCachePlanner
-                  key={`kv:${officialPlanKey}`}
-                  profile={selectedMetadata?.cache_profile}
-                  appliedContext={officialContext}
-                  onApply={(context) => {
-                    applyPlan(officialPlanKey, context);
-                  }}
-                  tr={tr}
-                />
                 <div className="model-download-source-row">
                   <label className="model-source-picker">
                     <span>{tr('下载来源', 'Download source')}</span>
@@ -1424,27 +1374,24 @@ export function ModelBrowserView({
                       }
                       tr={tr}
                       reuse={officialReuse}
-                      variants={plannedOfficialVariants}
-                      cacheBytes={officialCacheBytes}
+                      variants={officialVariants}
                       system={official?.system}
                       moe={officialMoe}
                     />
                   )}
-                {officialConfiguration &&
-                  plannedOfficialVariants.some(
+                {sourceConfiguration &&
+                  officialVariants.some(
                     (variant) =>
                       variant.resident_weight_bytes != null ||
                       variant.estimated_resident_weight_bytes != null ||
                       variant.configuration.required_memory_bytes != null,
                   ) && (
                     <ConfigurationDetails
-                      status={officialConfiguration}
-                      planned={officialCacheBytes > 0}
+                      status={sourceConfiguration}
                       tr={tr}
                       rows={variantMemoryPressureRows(
-                        plannedOfficialVariants[0],
+                        officialVariants[0],
                         official?.system,
-                        officialCacheBytes,
                         officialMoe,
                       )}
                     />
@@ -1503,9 +1450,7 @@ export function ModelBrowserView({
             backend={system?.backend}
             searchAvailable={capabilities?.hubSearch}
             readmeAvailable={capabilities?.hubReadme}
-            variants={
-              communityModel ? withCacheMemory(communityModel.variants, communityCacheBytes) : []
-            }
+            variants={communityModel?.variants ?? []}
             details={
               communityModel && (
                 <>
@@ -1565,15 +1510,6 @@ export function ModelBrowserView({
                       </dd>
                     </div>
                   </dl>
-                  <KvCachePlanner
-                    key={`kv:${communityPlanKey}`}
-                    profile={communityModel.cache_profile}
-                    appliedContext={communityContext}
-                    onApply={(context) => {
-                      applyPlan(communityPlanKey, context);
-                    }}
-                    tr={tr}
-                  />
                 </>
               )
             }
@@ -1603,7 +1539,6 @@ export function ModelBrowserView({
                     tr={tr}
                     reuse={communityReuse}
                     variants={[variant]}
-                    cacheBytes={communityCacheBytes}
                     system={official?.system}
                     moe={(communityModel.parameter_breakdown?.routed_experts ?? 0) > 0}
                   />

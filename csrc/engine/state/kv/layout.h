@@ -33,6 +33,11 @@ inline bool kv_bits_valid(double bits) noexcept {
     return bits == 0 || bits == 2 || bits == 2.5 || bits == 3 || bits == 3.5 || bits == 4 || bits == 6 || bits == 8;
 }
 
+double kv_resident_fraction(std::int64_t context);
+
+// Each CUDA index record carries two additional 16-bit words besides the key.
+constexpr std::int64_t qsa_index_record_width(std::int64_t key_width) { return key_width + 2; }
+
 // QSA index rows are stored as FP16 independently of raw KV dtype.
 struct QsaLayout {
     std::int64_t maximum = 0, heads = 0, key_width = 0, value_width = 0, index_width = 0, pool = 0;

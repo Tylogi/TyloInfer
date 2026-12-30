@@ -15,10 +15,9 @@ it('compares dense plus applied KV to one GPU and experts plus embedding to RAM'
       weights: 83,
       roles: { dense: 2, experts: 80, embedding: 1 },
       system,
-      cacheBytes: 4,
     }),
   ).toEqual([
-    { kind: 'vram', required: 6, available: 24 },
+    { kind: 'vram', required: 2, available: 24 },
     { kind: 'ram', required: 81, available: 64 },
   ]);
   expect(
@@ -26,10 +25,9 @@ it('compares dense plus applied KV to one GPU and experts plus embedding to RAM'
       weights: 83,
       roles: { dense: 2, experts: 80, embedding: 1 },
       system,
-      cacheBytes: 4,
       combineMoe: true,
     }),
-  ).toEqual([{ kind: 'combined', required: 87, available: 88 }]);
+  ).toEqual([{ kind: 'combined', required: 83, available: 88 }]);
 });
 
 it('keeps dense weights and KV on VRAM, with streamed PLE already excluded from weights', () => {
@@ -38,10 +36,9 @@ it('keeps dense weights and KV on VRAM, with streamed PLE already excluded from 
       weights: 28,
       roles: { dense: 27, experts: 0, embedding: 1 },
       system,
-      cacheBytes: 4,
       combineMoe: true,
     }),
-  ).toEqual([{ kind: 'vram', required: 32, available: 24 }]);
+  ).toEqual([{ kind: 'vram', required: 28, available: 24 }]);
 });
 
 it('preserves unified CUDA memory without adding a second pressure bar', () => {
@@ -51,10 +48,9 @@ it('preserves unified CUDA memory without adding a second pressure bar', () => {
       roles: { dense: 2, experts: 80, embedding: 1 },
       system: { memory_pools: [{ kind: 'uma', capacity_bytes: 128 }] },
       available: 96,
-      cacheBytes: 4,
       combineMoe: true,
     }),
-  ).toEqual([{ kind: 'shared', required: 87, available: 96 }]);
+  ).toEqual([{ kind: 'shared', required: 83, available: 96 }]);
 });
 
 it('does not invent a MoE byte split when tensor metadata is unavailable', () => {

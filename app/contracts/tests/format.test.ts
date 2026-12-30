@@ -211,12 +211,8 @@ it('normalizes native load settings and projects analysis metadata', () => {
     ),
   ).toMatchObject({ context_management: { context_size: 2048 }, deterministic: true });
   expect(
-    nativeLoadSettings(
-      {},
-      { context_size: null, mtp_artifact_id: 'draft' },
-      { default_context_size: 4096, context_capacity: 8192 },
-    ),
-  ).toMatchObject({ contextSize: 4096, automaticContext: true, draftEnabled: true });
+    nativeLoadSettings({}, { context_size: null, mtp_artifact_id: 'draft' }, {}),
+  ).toMatchObject({ automaticContext: true, draftEnabled: true });
 
   const analysis = analysisView(
     {

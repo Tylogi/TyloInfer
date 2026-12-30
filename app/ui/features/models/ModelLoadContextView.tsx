@@ -283,11 +283,7 @@ export function ModelLoadContextView({
               )}
         </p>
       )}
-      {renderEstimate?.(
-        { ...value, context_size: value.context_size ?? automaticContext ?? null },
-        valid,
-        setDetectedSparse,
-      )}
+      {renderEstimate?.(value, valid, setDetectedSparse)}
     </section>
   );
 }

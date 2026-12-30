@@ -11,7 +11,6 @@ import { Models, type ModelsOptions } from './models/models.ts';
 import { Downloads } from './models/downloads/index.ts';
 import { Hub } from './models/hub.ts';
 import { Media } from './media/media.ts';
-import { profileFor } from './models/launch.ts';
 import { openAudio } from './realtime-audio.ts';
 import { Voice } from './voice.ts';
 
@@ -66,7 +65,7 @@ export class InferenceService {
             engines: this.host?.reservations.size ?? 0,
             sample_age_ms: Math.max(0, Date.now() - Number(snapshot.sampledAtUnixMs)),
             sequence: ++sequence,
-            stale: false,
+            stale: snapshot.stale ?? false,
           };
         });
       this.models = new Models(database, {
@@ -76,7 +75,6 @@ export class InferenceService {
           (process.platform === 'darwin' ? 8 : /hip/i.test(options.executable ?? '') ? 1 : 4),
         roots: options.roots?.length ? options.roots : [join(directory, 'models')],
         cacheDirectory: options.cacheDirectory ?? join(directory, 'cache'),
-        profile: options.profile ?? profileFor,
         realtime:
           options.realtime ?? ((status) => openAudio(this.host, () => this.voice.assets(), status)),
         host: this.host,

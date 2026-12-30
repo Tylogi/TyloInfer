@@ -191,7 +191,7 @@ it.each([3, 60])(
   },
 );
 
-it('uses one combined MoE pressure bar and includes applied KV in its total', async () => {
+it('uses one combined MoE pressure bar from native weight metadata', async () => {
   const data = catalog(false, true);
   const GiB = 2 ** 30;
   data.system = {
@@ -232,16 +232,8 @@ it('uses one combined MoE pressure bar and includes applied KV in its total', as
   ).toBeInTheDocument();
   expect(screen.getAllByRole('progressbar')).toHaveLength(1);
   expect(screen.getByText('83.0 GiB / 88.0 GiB')).toBeInTheDocument();
-  fireEvent.click(screen.getByText('KV Cache curve & calculator'));
-  fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
-  expect(
-    screen.getByRole('progressbar', { name: 'VRAM + RAM pressure: 98.9%' }),
-  ).toBeInTheDocument();
-  expect(screen.getByText('87.0 GiB / 88.0 GiB')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-  expect(
-    screen.getByRole('progressbar', { name: 'VRAM + RAM pressure: 94.3%' }),
-  ).toBeInTheDocument();
+  expect(screen.queryByText('KV Cache curve & calculator')).not.toBeInTheDocument();
+  expect(document.querySelector('.kv-cache-planner')).toBeNull();
 });
 
 type CatalogModel = OfficialModelList['data'][number];
@@ -603,7 +595,7 @@ it.each([true, false])(
   },
 );
 
-it('keeps exactly one MTP property and calculator after repeated model switches', async () => {
+it('keeps exactly one MTP property after repeated model switches', async () => {
   const data = catalog(false, true);
   data.data[0].mtp_supported = true;
   data.data[1].mtp_supported = false;
@@ -619,12 +611,10 @@ it('keeps exactly one MTP property and calculator after repeated model switches'
   );
   await screen.findByText('first-S4');
   for (let index = 0; index < 8; index += 1) {
-    fireEvent.click(screen.getByText('KV Cache curve & calculator'));
     selectRepository(index % 2 === 0 ? 'second' : 'first');
     expect(view.container.querySelectorAll('.model-mtp-support')).toHaveLength(1);
-    expect(view.container.querySelectorAll('.kv-cache-planner')).toHaveLength(1);
+    expect(view.container.querySelectorAll('.kv-cache-planner')).toHaveLength(0);
     expect(screen.getAllByText('MTP support')).toHaveLength(1);
-    expect(screen.getByText('KV Cache curve & calculator').closest('details')!.open).toBe(false);
     expect(view.container.querySelector('.model-mtp-support dd')).toHaveTextContent(
       index % 2 === 0 ? 'No' : 'Yes',
     );
@@ -679,7 +669,7 @@ it('keeps one MTP property with the selected source metadata after repeated sour
       return Promise.resolve();
     });
     expect(view.container.querySelectorAll('.model-mtp-support')).toHaveLength(1);
-    expect(view.container.querySelectorAll('.kv-cache-planner')).toHaveLength(1);
+    expect(view.container.querySelectorAll('.kv-cache-planner')).toHaveLength(0);
     expect(screen.getAllByText('MTP support')).toHaveLength(1);
     await waitFor(() => {
       expect(view.container.querySelector('.model-mtp-support dd')).toHaveTextContent(
@@ -794,7 +784,7 @@ it('uses the same nine-cell layout for third-party models', async () => {
   expect(view.container.querySelector('.model-mtp-support dd')).toHaveTextContent('否');
 });
 
-it('applies KV planning to every precision tier and recommendations without changing weight estimates', async () => {
+it('keeps native precision-tier pressure based on resident weight metadata', async () => {
   const data = catalog(false, true);
   data.system.physical_memory_bytes = 10 * 2 ** 30;
   const first = data.data[0];
@@ -833,36 +823,10 @@ it('applies KV planning to every precision tier and recommendations without chan
   expect(
     screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 80.0%' }),
   ).toBeInTheDocument();
-  fireEvent.click(screen.getByText('KV Cache curve & calculator'));
-  fireEvent.change(screen.getByRole('spinbutton', { name: 'Expected ctx' }), {
-    target: { value: '4096' },
-  });
-  expect(
-    screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 80.0%' }),
-  ).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
-  expect(
-    screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 120.0%' }),
-  ).toHaveAttribute('aria-valuenow', '100');
-  expect(
-    screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 130.0%' }),
-  ).toBeInTheDocument();
-  expect(screen.queryByText(/est\. resident weights/)).not.toBeInTheDocument();
-  expect(
-    screen.getByText('Planned KV/recurrent state 4.0 GiB · Est. total residency 12.0 GiB'),
-  ).toBeInTheDocument();
-  expect(
-    screen.getByText('Resident weights + planned KV/recurrent state: 0/2 tiers fit the budget.'),
-  ).toBeInTheDocument();
-  selectRepository('second');
+  expect(screen.queryByText('KV Cache curve & calculator')).not.toBeInTheDocument();
   expect(screen.queryByText(/Planned KV\/recurrent state/)).not.toBeInTheDocument();
-  expect(screen.getByText('KV Cache curve & calculator').closest('details')!.open).toBe(false);
+  selectRepository('second');
   selectRepository('first');
-  expect(
-    screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 120.0%' }),
-  ).toBeInTheDocument();
-  fireEvent.click(screen.getByText('KV Cache curve & calculator'));
-  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
   expect(
     screen.getByRole('progressbar', { name: 'Estimated share of hardware capacity: 80.0%' }),
   ).toBeInTheDocument();

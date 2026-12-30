@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { ModelCacheProfile, RuntimeInstance } from '@contracts/api';
+import type { RuntimeInstance } from '@contracts/api';
+import type { LoadPlan } from '@contracts/api/native';
 import { QsaKvOffloadPanel } from './QsaKvOffloadPanel';
 
 const state = vi.hoisted(() => ({ language: 'en' }));
@@ -16,40 +17,39 @@ const model = {
   state: 'ready',
   qsa_kv_offload_supported: true,
 } as RuntimeInstance;
-const profile: ModelCacheProfile = {
-  max_context: 262144,
-  fixed_bytes: 29978,
-  fixed_components: [{ group: 'QSA', name: 'indexer_tail', bytes: 29978 }],
-  components: [
-    {
-      group: 'QSA',
-      name: 'raw_kv',
-      layers: 13,
-      bytes_per_row: 26624,
-      tokens_per_row: 1,
-      allocation: 'power_of_two',
-      minimum_rows: 16,
-      max_read_rows_per_token: 2048,
-    },
-    {
-      group: 'QSA',
-      name: 'indexer_pooled',
-      subgroup: 'indexer',
-      bytes_per_row: 6656,
-      tokens_per_row: 4,
-      allocation: 'power_of_two',
-      minimum_rows: 16,
-      row_rounding: 'floor',
-    },
-  ],
+const plan: LoadPlan = {
+  contextSize: 678920,
+  maxContext: 678920,
+  precision: 4,
+  weightsBytes: 0,
+  expertRamBytes: 0,
+  expertSsdBytes: 0,
+  kvBytes: 2 ** 30,
+  gpuBudgetBytes: 2 ** 30,
+  ramRequiredBytes: 906.58 * 2 ** 20,
+  ramWorkingSetBytes: 0,
+  ramBudgetBytes: 2 ** 30,
+  ssdCapacityBytes: 52 * 2 ** 20,
+  ssdRequiredBytes: 52 * 2 ** 20,
+  ssdAvailableBytes: 2 ** 30,
+  cacheMode: 'auto',
+  residentBytes: 0,
+  availableBytes: 0,
+  usable: true,
+  components: [],
+  settings: {},
+  tier: {
+    indexerBytes: 1.05 * 2 ** 30,
+    rawBytes: 906.58 * 2 ** 20,
+    gpuBudgetBytes: 1 * 2 ** 30,
+    ramRequiredBytes: 906.58 * 2 ** 20,
+    fraction: 1,
+    ramWorkingSetBytes: 0,
+    ssdCapacityBytes: 52 * 2 ** 20,
+  },
 };
 
-function Controls({
-  context = 678920,
-  supported = true,
-  metadata = profile as ModelCacheProfile | null,
-  disabled = false,
-}) {
+function Controls({ context = 678920, supported = true, disabled = false }) {
   const [enabled, setEnabled] = useState(false);
   const [budget, setBudget] = useState('2');
   return (
@@ -58,7 +58,7 @@ function Controls({
       context={context}
       enabled={enabled}
       budget={budget}
-      profile={metadata}
+      plan={plan}
       disabled={disabled}
       onEnabledChange={setEnabled}
       onBudgetChange={setBudget}
@@ -106,7 +106,7 @@ it('disables streaming controls for unsupported models', () => {
   expect(screen.queryByText('Maximum raw KV reads/token')).not.toBeInTheDocument();
 });
 
-it('updates all-layer estimates from budget drafts without changing the fixed raw read maximum', () => {
+it('displays the native plan tier values without recalculating them', () => {
   render(<Controls />);
   fireEvent.click(screen.getByRole('button'));
   const values = () =>
@@ -115,11 +115,7 @@ it('updates all-layer estimates from budget drafts without changing the fixed ra
         .getByText('Indexer limit estimate')
         .parentElement!.parentElement!.querySelectorAll('b'),
     ].map((item) => item.textContent);
-  expect(values()).toEqual(['1.05 GiB', '906.58 MiB', '0 MiB', '52 MiB']);
-  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '1' } });
-  expect(values()).toEqual(['1 GiB', '0 MiB', '53.42 MiB', '52 MiB']);
-  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '' } });
-  expect(values()).toEqual(['—', '—', '—', '—']);
+  expect(values()).toEqual(['1.05 GiB', '906.58 MiB', '52 MiB', '52 MiB']);
 });
 
 it('follows the parent model context draft rather than a saved offload snapshot', () => {
@@ -127,11 +123,22 @@ it('follows the parent model context draft rather than a saved offload snapshot'
   fireEvent.click(screen.getByRole('button'));
   view.rerender(<Controls context={524288} />);
   expect(screen.getByRole('status')).toHaveTextContent('524,288');
-  expect(screen.getByText('Indexer limit estimate').parentElement).toHaveTextContent('832.03 MiB');
+  expect(screen.getByText('Indexer limit estimate').parentElement).toHaveTextContent('1.05 GiB');
 });
 
-it('does not fabricate read estimates when cache metadata is missing', () => {
-  render(<Controls metadata={null} />);
+it('does not fabricate read estimates when the native plan is missing', () => {
+  render(
+    <QsaKvOffloadPanel
+      model={model}
+      context={678920}
+      enabled={false}
+      budget="2"
+      plan={null}
+      disabled={false}
+      onEnabledChange={() => {}}
+      onBudgetChange={() => {}}
+    />,
+  );
   fireEvent.click(screen.getByRole('button'));
   const values = screen
     .getByText('Indexer limit estimate')

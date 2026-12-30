@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InferenceService } from '#plugin-inference/service';
+import type { LoadPlan, ModelPlanInput } from '#plugin-contracts/api/native';
 import { HttpListener } from '#plugin-server/listener';
 import { createRpcHandler } from '#plugin-host/rpc';
 import {
@@ -14,6 +15,29 @@ import {
   type RpcValues,
 } from '#plugin-contracts/rpc/schema';
 const owner = { principal: { kind: 'owner' } };
+const fixturePlan = (input: ModelPlanInput): Promise<LoadPlan> =>
+  Promise.resolve({
+    contextSize: input.settings.contextSize ?? input.settings.maxContextSize ?? 4096,
+    maxContext: input.settings.maxContextSize ?? input.settings.contextSize ?? 4096,
+    precision: input.settings.kvQuantizationBits || 16,
+    weightsBytes: null,
+    expertRamBytes: null,
+    expertSsdBytes: null,
+    kvBytes: null,
+    gpuBudgetBytes: null,
+    ramRequiredBytes: null,
+    ramWorkingSetBytes: null,
+    ramBudgetBytes: null,
+    ssdCapacityBytes: null,
+    ssdRequiredBytes: null,
+    ssdAvailableBytes: input.diskAvailableBytes,
+    cacheMode: 'legacy',
+    residentBytes: null,
+    availableBytes: null,
+    usable: true,
+    components: [],
+    settings: input.settings,
+  });
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-listener-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -28,6 +52,7 @@ async function fixture(t: TestContext) {
         }),
       getHardware: () => Promise.resolve({ backend: 'metal', pluginAbi: 1, cudaRuntimeMajor: 0 }),
       decodeTokens: () => Promise.reject(new Error('Unexpected fixture token decoding')),
+      planModel: fixturePlan,
     },
     runtimeArguments: [
       fileURLToPath(new URL('../../app/server/tests/fixtures/engine.mjs', import.meta.url)),

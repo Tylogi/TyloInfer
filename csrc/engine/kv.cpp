@@ -1,5 +1,6 @@
 #include "engine/budget.h"
 #include "engine/memory/host.h"
+#include "engine/state/kv/layout.h"
 #include "engine/generation/prefill/budget.h"
 
 #include <algorithm>
@@ -13,32 +14,6 @@ namespace tyloi::engine {
 namespace {
 constexpr const char* insufficient = "kv_memory_insufficient: available VRAM and RAM cannot hold the configured KV "
                                      "cache; choose automatic with SSD KV or reduce context length";
-
-double kv_resident_fraction(std::int64_t context) {
-    constexpr double x[]{0, 131072, 262144, 1048576}, y[]{1, .6, .3, .1};
-    if (context <= 0)
-        return 1;
-    if (context >= 1048576)
-        return .1;
-    double h[3], d[3], m[4];
-    for (int i = 0; i < 3; ++i) {
-        h[i] = x[i + 1] - x[i];
-        d[i] = (y[i + 1] - y[i]) / h[i];
-    }
-    m[0] = (3 * d[0] - d[1]) / 2;
-    m[3] = 0;
-    for (int i = 1; i < 3; ++i) {
-        const double w1 = 2 * h[i] + h[i - 1], w2 = h[i] + 2 * h[i - 1];
-        m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
-    }
-    int i = 0;
-    while (context > x[i + 1])
-        ++i;
-    const double t = (context - x[i]) / h[i], t2 = t * t, t3 = t2 * t;
-    return std::clamp((2 * t3 - 3 * t2 + 1) * y[i] + (t3 - 2 * t2 + t) * h[i] * m[i] + (-2 * t3 + 3 * t2) * y[i + 1] +
-                          (t3 - t2) * h[i] * m[i + 1],
-                      y[i + 1], y[i]);
-}
 
 std::size_t host_available() {
     return static_cast<std::size_t>(
@@ -99,7 +74,7 @@ KvPlacement Budget::place_kv(const KvOptions& options, const KvDemand& demand, s
                    : (options.placement == "vram" || options.dynamic ? std::max(raw, demand.initial_mapped)
                       : options.placement == "ram"
                           ? 0
-                          : std::size_t(std::ceil(raw * kv_resident_fraction(demand.maximum))));
+                          : std::size_t(std::ceil(raw * state::kv_resident_fraction(demand.maximum))));
     };
     const auto ensure_ram = [&](std::size_t required) {
         if (!options.ram_preallocated)

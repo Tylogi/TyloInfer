@@ -1,11 +1,11 @@
 import {
+  nativeCacheProfile,
   storedTensors,
   record as fields,
   type ObjectValue as Fields,
 } from '../../contracts/format/native.ts';
-import { defaultContextSize, yarnLimits } from '../../contracts/rules/load-context.ts';
+import { defaultContextSize } from '../../contracts/rules/load-context.ts';
 import type { ModelSummary } from '../../contracts/api/native.ts';
-import { decisionWeightMemory } from '../../contracts/rules/cache-profile.ts';
 import { modelComponents } from './components.ts';
 
 // The native inspector resolves canonical names and measures quantized rows.
@@ -63,6 +63,7 @@ export function summarizeInspection(inspection: Fields, format?: string): ModelS
   const config = fields(inspection.config);
   const text = fields(config.text_config ?? config);
   const architecture = text.model_type ?? inspection.architecture;
+  const yarn = fields(inspection.yarn);
   const target = inspection.dflash2_target ?? config.target_model_name ?? config.target_model;
   const tensors = storedTensors(inspection);
   const components = format === 'gguf' ? undefined : modelComponents(inspection);
@@ -100,7 +101,12 @@ export function summarizeInspection(inspection: Fields, format?: string): ModelS
     architecture: typeof architecture === 'string' ? architecture : '',
     contextCapacity:
       typeof text.max_position_embeddings === 'number' ? text.max_position_embeddings : null,
-    yarn: yarnLimits(config, architecture),
+    yarn: {
+      supported: yarn.supported === true,
+      native: typeof yarn.native === 'number' ? yarn.native : null,
+      maximum: typeof yarn.maximum === 'number' ? yarn.maximum : null,
+      factor: typeof yarn.factor === 'number' ? yarn.factor : 1,
+    },
     defaultContextSize:
       typeof inspection.default_context_size === 'number'
         ? inspection.default_context_size
@@ -109,9 +115,7 @@ export function summarizeInspection(inspection: Fields, format?: string): ModelS
     qsaCacheSupported: fields(inspection.qsa_cache_layout).tokens_per_block === 4,
     structuredDecisions: inspection.structured_decisions === true,
     ...(architecture === 'lfm3' ? { decisionInspected: true } : {}),
-    decisionMemory: inspection.structured_decisions
-      ? decisionWeightMemory(config, inspection)
-      : undefined,
+    decisionMemory: nativeCacheProfile(inspection)?.weight_memory,
     assetKind:
       components?.component ??
       (typeof inspection.asset_kind === 'string' ? inspection.asset_kind : undefined),

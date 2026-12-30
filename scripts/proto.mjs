@@ -18,6 +18,7 @@ function normalize(source, typesOnly) {
     .replace(/^export namespace \w+ \{\n(?: {2}export type .*\n)+\}\n/gm, '');
   if (typesOnly) return code;
   return code
+    .replace(/^(import \{ [^}\n]*, )QsaMode(?= \} from "\.\/spec\.ts";$)/m, '$1type QsaMode')
     .replace(/^( +type ChannelCredentials,\n) +Client,$/m, '$1  type Client,')
     .replace(
       /^( +for \(const v of message\.\w+\) \{\n +(?:writer\.uint32\(\d+\)\.string|\w+\.encode)\()v!(?=[,)])/gm,

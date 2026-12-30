@@ -42,11 +42,23 @@ export const QsaMode = {
 
 export type QsaMode = (typeof QsaMode)[keyof typeof QsaMode];
 
+export const KvAllocationMode = {
+  KV_ALLOCATION_MODE_UNSPECIFIED: 0,
+  KV_ALLOCATION_MODE_DYNAMIC: 1,
+  KV_ALLOCATION_MODE_PREALLOCATED: 2,
+  KV_ALLOCATION_MODE_SAFE: 3,
+  KV_ALLOCATION_MODE_STREAMING: 4,
+  UNRECOGNIZED: -1,
+} as const;
+
+export type KvAllocationMode = (typeof KvAllocationMode)[keyof typeof KvAllocationMode];
+
 export interface ModelSourceSpec {
   modelPath?: string | undefined;
   companionPaths: string[];
   tokenizerPath?: string | undefined;
   pluginPaths: string[];
+  configPath?: string | undefined;
 }
 
 export interface PlacementSpec {
@@ -60,6 +72,8 @@ export interface PlacementSpec {
   moeGpuCacheBytes?: bigint | undefined;
   moeCacheProfile?: string | undefined;
   ssdStreaming?: boolean | undefined;
+  streamLayerWeights?: boolean | undefined;
+  moeHostCacheBytes?: bigint | undefined;
 }
 
 export interface ContextSpec {
@@ -67,6 +81,8 @@ export interface ContextSpec {
   enableYarn?: boolean | undefined;
   yarnFactor?: number | undefined;
   yarnOriginalMaxTokens?: number | undefined;
+  automatic?: boolean | undefined;
+  maxContextSize?: number | undefined;
 }
 
 export interface KvCacheSpec {
@@ -79,6 +95,10 @@ export interface KvCacheSpec {
   ramBudgetBytes?: bigint | undefined;
   qsaMode?: QsaMode | undefined;
   qsaSsdDirectory?: string | undefined;
+  allocation?: KvAllocationMode | undefined;
+  vramPreallocated?: boolean | undefined;
+  qsaGpuBudgetBytes?: bigint | undefined;
+  qsaRamBudgetBytes?: bigint | undefined;
 }
 
 export interface PrefixCacheSpec {
@@ -97,6 +117,8 @@ export interface BatchingSpec {
   packedPrefill?: boolean | undefined;
   residentBudgetBytes?: bigint | undefined;
   onlineBudget?: boolean | undefined;
+  reservePercent?: number | undefined;
+  workspaceBytes?: bigint | undefined;
 }
 
 export interface SpeculativeSpec {
@@ -176,7 +198,13 @@ export interface UnloadInstanceResponse {
 }
 
 function createBaseModelSourceSpec(): ModelSourceSpec {
-  return { modelPath: undefined, companionPaths: [], tokenizerPath: undefined, pluginPaths: [] };
+  return {
+    modelPath: undefined,
+    companionPaths: [],
+    tokenizerPath: undefined,
+    pluginPaths: [],
+    configPath: undefined,
+  };
 }
 
 export const ModelSourceSpec: MessageFns<ModelSourceSpec> = {
@@ -192,6 +220,9 @@ export const ModelSourceSpec: MessageFns<ModelSourceSpec> = {
     }
     for (const v of message.pluginPaths) {
       writer.uint32(34).string(v);
+    }
+    if (message.configPath !== undefined) {
+      writer.uint32(42).string(message.configPath);
     }
     return writer;
   },
@@ -235,6 +266,14 @@ export const ModelSourceSpec: MessageFns<ModelSourceSpec> = {
           message.pluginPaths.push(reader.string());
           continue;
         }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.configPath = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -257,6 +296,8 @@ function createBasePlacementSpec(): PlacementSpec {
     moeGpuCacheBytes: undefined,
     moeCacheProfile: undefined,
     ssdStreaming: undefined,
+    streamLayerWeights: undefined,
+    moeHostCacheBytes: undefined,
   };
 }
 
@@ -298,6 +339,17 @@ export const PlacementSpec: MessageFns<PlacementSpec> = {
     }
     if (message.ssdStreaming !== undefined) {
       writer.uint32(80).bool(message.ssdStreaming);
+    }
+    if (message.streamLayerWeights !== undefined) {
+      writer.uint32(88).bool(message.streamLayerWeights);
+    }
+    if (message.moeHostCacheBytes !== undefined) {
+      if (BigInt.asUintN(64, message.moeHostCacheBytes) !== message.moeHostCacheBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.moeHostCacheBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(96).uint64(message.moeHostCacheBytes);
     }
     return writer;
   },
@@ -399,6 +451,22 @@ export const PlacementSpec: MessageFns<PlacementSpec> = {
           message.ssdStreaming = reader.bool();
           continue;
         }
+        case 11: {
+          if (tag !== 88) {
+            break;
+          }
+
+          message.streamLayerWeights = reader.bool();
+          continue;
+        }
+        case 12: {
+          if (tag !== 96) {
+            break;
+          }
+
+          message.moeHostCacheBytes = reader.uint64() as bigint;
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -415,6 +483,8 @@ function createBaseContextSpec(): ContextSpec {
     enableYarn: undefined,
     yarnFactor: undefined,
     yarnOriginalMaxTokens: undefined,
+    automatic: undefined,
+    maxContextSize: undefined,
   };
 }
 
@@ -431,6 +501,12 @@ export const ContextSpec: MessageFns<ContextSpec> = {
     }
     if (message.yarnOriginalMaxTokens !== undefined) {
       writer.uint32(32).int32(message.yarnOriginalMaxTokens);
+    }
+    if (message.automatic !== undefined) {
+      writer.uint32(40).bool(message.automatic);
+    }
+    if (message.maxContextSize !== undefined) {
+      writer.uint32(48).int32(message.maxContextSize);
     }
     return writer;
   },
@@ -474,6 +550,22 @@ export const ContextSpec: MessageFns<ContextSpec> = {
           message.yarnOriginalMaxTokens = reader.int32();
           continue;
         }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.automatic = reader.bool();
+          continue;
+        }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.maxContextSize = reader.int32();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -495,6 +587,10 @@ function createBaseKvCacheSpec(): KvCacheSpec {
     ramBudgetBytes: undefined,
     qsaMode: undefined,
     qsaSsdDirectory: undefined,
+    allocation: undefined,
+    vramPreallocated: undefined,
+    qsaGpuBudgetBytes: undefined,
+    qsaRamBudgetBytes: undefined,
   };
 }
 
@@ -536,6 +632,28 @@ export const KvCacheSpec: MessageFns<KvCacheSpec> = {
     }
     if (message.qsaSsdDirectory !== undefined) {
       writer.uint32(74).string(message.qsaSsdDirectory);
+    }
+    if (message.allocation !== undefined) {
+      writer.uint32(80).int32(message.allocation);
+    }
+    if (message.vramPreallocated !== undefined) {
+      writer.uint32(88).bool(message.vramPreallocated);
+    }
+    if (message.qsaGpuBudgetBytes !== undefined) {
+      if (BigInt.asUintN(64, message.qsaGpuBudgetBytes) !== message.qsaGpuBudgetBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.qsaGpuBudgetBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(96).uint64(message.qsaGpuBudgetBytes);
+    }
+    if (message.qsaRamBudgetBytes !== undefined) {
+      if (BigInt.asUintN(64, message.qsaRamBudgetBytes) !== message.qsaRamBudgetBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.qsaRamBudgetBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(104).uint64(message.qsaRamBudgetBytes);
     }
     return writer;
   },
@@ -617,6 +735,38 @@ export const KvCacheSpec: MessageFns<KvCacheSpec> = {
           }
 
           message.qsaSsdDirectory = reader.string();
+          continue;
+        }
+        case 10: {
+          if (tag !== 80) {
+            break;
+          }
+
+          message.allocation = reader.int32() as typeof message.allocation;
+          continue;
+        }
+        case 11: {
+          if (tag !== 88) {
+            break;
+          }
+
+          message.vramPreallocated = reader.bool();
+          continue;
+        }
+        case 12: {
+          if (tag !== 96) {
+            break;
+          }
+
+          message.qsaGpuBudgetBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 13: {
+          if (tag !== 104) {
+            break;
+          }
+
+          message.qsaRamBudgetBytes = reader.uint64() as bigint;
           continue;
         }
       }
@@ -756,6 +906,8 @@ function createBaseBatchingSpec(): BatchingSpec {
     packedPrefill: undefined,
     residentBudgetBytes: undefined,
     onlineBudget: undefined,
+    reservePercent: undefined,
+    workspaceBytes: undefined,
   };
 }
 
@@ -788,6 +940,17 @@ export const BatchingSpec: MessageFns<BatchingSpec> = {
     }
     if (message.onlineBudget !== undefined) {
       writer.uint32(48).bool(message.onlineBudget);
+    }
+    if (message.reservePercent !== undefined) {
+      writer.uint32(56).uint32(message.reservePercent);
+    }
+    if (message.workspaceBytes !== undefined) {
+      if (BigInt.asUintN(64, message.workspaceBytes) !== message.workspaceBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.workspaceBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(64).uint64(message.workspaceBytes);
     }
     return writer;
   },
@@ -845,6 +1008,22 @@ export const BatchingSpec: MessageFns<BatchingSpec> = {
           }
 
           message.onlineBudget = reader.bool();
+          continue;
+        }
+        case 7: {
+          if (tag !== 56) {
+            break;
+          }
+
+          message.reservePercent = reader.uint32();
+          continue;
+        }
+        case 8: {
+          if (tag !== 64) {
+            break;
+          }
+
+          message.workspaceBytes = reader.uint64() as bigint;
           continue;
         }
       }

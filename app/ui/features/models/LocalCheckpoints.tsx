@@ -10,7 +10,7 @@ import { formatNumber } from '@contracts/format/numbers';
 import { ModelPressureBars } from './ModelMemoryPressure';
 import { availableResidentMemory, hasSeparateVram } from '../runtime/memoryArchitecture';
 import { ModelDeleteDialog } from './ModelDeleteDialog';
-import { availableLoadPools, estimateModelWeights } from '@contracts/rules/memory';
+import { availableLoadPools } from '@contracts/rules/memory';
 import { serverCapabilities } from '@contracts/api/capabilities';
 import { groupCheckpoints } from './checkpointGroups';
 import { ggufShard } from '@contracts/catalog/checkpoint';
@@ -314,7 +314,31 @@ export function LocalCheckpoints({
                             : 'vram'
                           : ((catalog.loadContextForModel?.(item) ?? readLoadContext(item.name))
                               .jev_weights ?? 'stream');
-                      const memory = estimateModelWeights(item, placement);
+                      const memory = item.structured_decisions
+                        ? item.jev_weight_memory
+                          ? {
+                              total:
+                                placement === 'stream'
+                                  ? item.jev_weight_memory.stream_vram_bytes +
+                                    item.jev_weight_memory.stream_ram_bytes
+                                  : item.jev_weight_memory.resident_vram_bytes,
+                              vram:
+                                placement === 'stream'
+                                  ? item.jev_weight_memory.stream_vram_bytes
+                                  : item.jev_weight_memory.resident_vram_bytes,
+                              ram:
+                                placement === 'stream'
+                                  ? item.jev_weight_memory.stream_ram_bytes
+                                  : 0,
+                            }
+                          : null
+                        : item.estimated_resident_weight_bytes == null
+                          ? null
+                          : {
+                              total: item.estimated_resident_weight_bytes,
+                              vram: null,
+                              ram: null,
+                            };
                       const streamsExperts =
                         showMemory &&
                         item.loadable &&

@@ -314,6 +314,34 @@ void test(
 
     const first = await rpc.inspectModel(model, { pageSize: 1, companionPaths: [companion] });
     assert.equal(first.format, 'gguf');
+    assert.equal(first.cacheProfile?.components[0]?.bytesPerRow, 16n);
+    assert.equal(first.yarn?.native, 16);
+    const loadSpec = {
+      source: { modelPath: model, companionPaths: [companion], pluginPaths: [] },
+      context: { automatic: true },
+      labels: {},
+    };
+    const plan = await rpc.planModel({ loadSpec });
+    assert.equal(plan.feasible, true);
+    assert.equal(plan.weightsBytes, first.totalWeightBytes);
+    assert.equal(plan.contextSize, 16);
+    assert.equal(plan.maxFeasibleContext, 16);
+    assert.equal(plan.projectedSpec?.requested?.context?.maxTokens, undefined);
+    assert.equal(plan.projectedSpec?.effective?.context?.maxTokens, 16);
+    assert.deepEqual(plan.cacheProfile, first.cacheProfile);
+    assert.deepEqual(plan.yarn, first.yarn);
+    assert.equal(plan.tier?.rawBytes, 256n);
+    const blocked = await rpc.planModel({
+      loadSpec: { ...loadSpec, context: { maxTokens: 17 } },
+    });
+    assert.equal(blocked.feasible, false);
+    assert.deepEqual(blocked.blockingReasons, ['model_context_limit']);
+    await assert.rejects(rpc.planModel({}), { code: 'invalid_spec', status: 400 });
+    await assert.rejects(rpc.planModel({ loadSpec, model: first }), {
+      code: 'invalid_spec',
+      status: 400,
+    });
+    await assert.rejects(rpc.planModel({ loadSpec }, AbortSignal.abort()), { name: 'AbortError' });
     const configPath = join(directory, 'config.json');
     await writeFile(configPath, JSON.stringify({ model_type: 7 }));
     const unknown = await rpc.inspectModel(model, { configPath });

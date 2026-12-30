@@ -2,15 +2,15 @@ import { isRecord } from '../../contracts/api/protocol.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Abortable } from 'node:events';
-import { stat, statfs } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Engine, type Realtime } from '../engine.ts';
 import { validateMediaCapabilities, visionInputs } from '../../contracts/rules/capabilities.ts';
 import { validateMediaInput } from '../media/validation.ts';
 import { guardObserver, ServerError } from '../errors.ts';
 import { maxInFlightRequests, PreparationQueue } from './admission.ts';
 import { RequestLifetime, waitWithSignal } from '../wait.ts';
-import type { Hardware } from '../hardware.ts';
+import { standaloneHardware } from '../hardware.ts';
 import type { LoadProgress } from '../load-progress.ts';
 import type { GenerationEvent, GenerationOptions, Message, MessagePart, Usage } from '../types.ts';
 import type { ModelRecord, Models, RemoteNode, RealtimeAdapter } from './models.ts';
@@ -19,13 +19,12 @@ import { analyzeInspection } from './analysis.ts';
 import { type MediaCache, prepareMedia, type VideoCache } from '../media/prepare.ts';
 import { modelOutput, outputDialect } from '../model-output.ts';
 import { ModelCache } from './cache.ts';
-import { validateKvSettings, kvBackend, requestedQsaMode } from '../../contracts/rules/kv.ts';
 import { validateLoadOptions, withoutManualKv } from '../../contracts/rules/load-context.ts';
-import { LoadPlanner } from './load-plan.ts';
 import { storageUnavailable } from './model-files.ts';
 
 import type {
   LoadOptions,
+  ModelPlanInput,
   ModelDescription,
   ModelStatus,
   CacheQuery,
@@ -246,77 +245,34 @@ export class Model {
   private async prepareLoad(settings: LoadOptions, signal?: AbortSignal) {
     const checkpoint = await this.prepareCheckpoint(settings, signal);
     const { hardware: probe } = this.models.options;
-    const hardware = probe ? await waitWithSignal(probe(), signal) : undefined;
-    return { ...checkpoint, hardware, cuda: this.resolveCuda(hardware) };
+    const hardware = probe
+      ? await waitWithSignal(probe(), signal)
+      : await waitWithSignal(standaloneHardware(), signal);
+    return { ...checkpoint, hardware };
   }
 
-  private resolveCuda(hardware?: Hardware) {
-    return hardware?.backend
-      ? hardware.backend === 'cuda'
-      : /cuda|hip/i.test(this.models.options.executable ?? '') || process.platform !== 'darwin';
-  }
-
-  private nativeKvDefaults(settings: LoadOptions, cuda: boolean): NodeJS.ProcessEnv {
-    // Raw INT8 is resolved by the native store's capabilities. Do not force
-    // TurboQuant on stores without a persistent, GPU-resident attention KV.
-    const { host, runtimeEnvironment } = this.models.options;
-    if (
-      !host ||
-      !cuda ||
-      this.record.summary?.sparseAttention ||
-      settings.kvQuantizationBits !== undefined ||
-      (settings.qsaMode && settings.qsaMode !== 'legacy')
-    )
-      return {};
-    for (const key of ['TYLOINFER_KV_DTYPE', 'TYLOINFER_KV_TURBOQUANT_BITS'])
-      if (runtimeEnvironment?.[key] || process.env[key]) return {};
-    return { TYLOINFER_KV_DTYPE: 'q8' };
-  }
-
-  private async resolveLoadSettings(
-    settings: LoadOptions,
-    signal: AbortSignal,
-    streamLayerWeights?: boolean,
-  ) {
+  private async resolveLoadSettings(settings: LoadOptions, signal: AbortSignal) {
     this.models.policy.assertIdle();
     settings = this.models.effectiveSettings(this.id, settings);
     this.validateSettings(settings);
     const prepared = await this.prepareLoad(settings, signal);
-    let qsaWorkingSet = 0;
-    let estimate: number | undefined;
-    if (
-      settings.automaticContext ||
-      settings.kvPlacement === 'auto_ssd' ||
-      (settings.qsaMode !== undefined && settings.qsaMode !== 'legacy')
-    ) {
-      this.assertStandalone();
-      const plan = await this.planSettings(settings, prepared, streamLayerWeights, signal);
-      if (!plan.usable || !plan.contextSize) {
-        const capacity = (bytes: number | null) =>
-          bytes === null ? 'unknown' : `${(bytes / 2 ** 30).toFixed(2)} GiB`;
-        throw new ServerError(
-          422,
-          'load_plan_unavailable',
-          plan.reason === 'kv_ssd_insufficient'
-            ? `SSD KV needs ${capacity(plan.ssdRequiredBytes)} of free disk space; only ${capacity(plan.ssdAvailableBytes)} is available. Free disk space, change the cache directory, or disable SSD KV if RAM is sufficient.`
-            : `Model load planning failed: ${plan.reason ?? 'unknown'}`,
-        );
-      }
-      settings = {
-        ...plan.settings,
-        contextSize: plan.contextSize,
-      };
-      estimate = plan.residentBytes ?? undefined;
-      if (plan.cacheMode !== 'legacy') qsaWorkingSet = plan.ramWorkingSetBytes ?? 0;
-    } else if (settings.mtpModelId) {
-      await this.models.inspect(prepared.record, false, settings, signal, prepared.companions);
+    this.assertStandalone();
+    const plan = await this.planSettings(settings, prepared, signal);
+    if (!plan.usable || !plan.contextSize) {
+      const capacity = (bytes: number | null) =>
+        bytes === null ? 'unknown' : `${(bytes / 2 ** 30).toFixed(2)} GiB`;
+      throw new ServerError(
+        422,
+        'load_plan_unavailable',
+        plan.reason === 'kv_ssd_insufficient'
+          ? `SSD KV needs ${capacity(plan.ssdRequiredBytes)} of free disk space; only ${capacity(plan.ssdAvailableBytes)} is available. Free disk space, change the cache directory, or disable SSD KV if RAM is sufficient.`
+          : `Model load planning failed: ${plan.reason ?? 'unknown'}`,
+      );
     }
-    if (settings.maxContextSize !== undefined) {
-      if (settings.contextSize !== undefined && settings.contextSize > settings.maxContextSize)
-        throw new ServerError(400, 'context_limit', 'Context size exceeds the configured maximum');
-      settings = { ...settings, contextSize: settings.contextSize ?? settings.maxContextSize };
-    }
-    return { settings, qsaWorkingSet, estimate, ...prepared };
+    settings = { ...plan.settings, contextSize: plan.contextSize };
+    this.models.pendingLoads.set(this.id, plan);
+    const loadEstimate = plan.residentBytes ?? undefined;
+    return { settings, estimate: loadEstimate, plan, ...prepared };
   }
 
   private async loadEngine(savedSettings: LoadOptions): Promise<void> {
@@ -331,6 +287,7 @@ export class Model {
       // Planning can reject before the worker and its reservation exist.
       if (this.state === 'loading') this.state = previous;
       this.loadController = undefined;
+      this.models.pendingLoads.delete(this.id);
       if (!this.engine?.alive) this.adoptReplacement();
     }
   }
@@ -354,8 +311,12 @@ export class Model {
     }
     signal.throwIfAborted();
     this.assertCurrentCheckpoint(original);
-    const { settings, qsaWorkingSet, estimate, record, companions, hardware, cuda } =
-      await this.resolveLoadSettings(savedSettings, signal);
+    // Serialize admission until the native footprint is visible to the next load.
+    const release = await this.models.planning.enter(signal, 1);
+    const { settings, estimate, plan, record, companions } = await this.resolveLoadSettings(
+      savedSettings,
+      signal,
+    ).finally(release);
     signal.throwIfAborted();
     if (!this.models.options.executable)
       throw new ServerError(503, 'engine_unconfigured', 'Configure a native engine executable');
@@ -364,35 +325,29 @@ export class Model {
       this.engine = undefined;
       this.models.release(this.id);
     }
-    // Plan both contexts before reserving the single shared worker.
+    // The host plan includes any paired decision context before reservation.
     const jevArgs: string[] = [];
     if (settings.jevModelId) {
       const auxiliary = await this.models.get(settings.jevModelId);
       if (!auxiliary.record.path || auxiliary.id === this.id || auxiliary.deleting)
         throw new ServerError(400, 'invalid_jev_model', 'Jev must be a different local model');
-      const { settings: jev } = await auxiliary.resolveLoadSettings(
-        this.models.settings(auxiliary.id),
-        signal,
-        true,
-      );
+      const jev = plan.pairedSettings;
+      if (!jev) throw new ServerError(502, 'runtime_protocol', 'Missing paired model plan');
       jevArgs.push(
         '--jev-model',
         auxiliary.record.path,
         '--jev-priority',
         settings.jevPriority ?? 'primary',
       );
-      if (jev.contextSize !== undefined) jevArgs.push('--jev-ctx-size', String(jev.contextSize));
+      const jevContext = jev.contextSize;
+      if (jevContext !== undefined && jevContext !== null)
+        jevArgs.push('--jev-ctx-size', String(jevContext));
       if (jev.yarn) jevArgs.push('--jev-yarn-context-extension');
     }
     signal.throwIfAborted();
     this.assertCurrentCheckpoint(record);
     const command = this.models.options.executable;
-    const relative = validateKvSettings(
-      record.summary?.architecture ?? record.architecture,
-      settings,
-      kvBackend(hardware?.backend, cuda),
-      record.summary?.structuredDecisions,
-    );
+    const relative = plan.relative === true;
     const reservation = this.models.reserve(this.id, settings.residentMemoryBytes);
     const args = [
       ...(this.models.options.runtimeArguments ?? []),
@@ -430,7 +385,6 @@ export class Model {
       if (prepared?.arguments) args.push(...prepared.arguments);
       const environment: NodeJS.ProcessEnv = {
         ...this.models.policy.environment(),
-        ...this.nativeKvDefaults(settings, cuda),
         ...prepared?.environment,
         ...this.models.options.runtimeEnvironment,
       };
@@ -445,10 +399,7 @@ export class Model {
         TYLOINFER_KV_DTYPE: relative ? (settings.kvQuantizationBits ? 'q8' : 'fp16') : undefined,
         TYLOINFER_KV_PLACEMENT: settings.kvPlacement,
         TYLOINFER_KV_GPU_BUDGET_BYTES: settings.kvGpuBudgetBytes,
-        TYLOINFER_KV_RAM_LIMIT_BYTES:
-          settings.kvRamBudgetBytes === undefined
-            ? undefined
-            : Math.max(0, settings.kvRamBudgetBytes - qsaWorkingSet),
+        TYLOINFER_KV_RAM_LIMIT_BYTES: plan.kvRamLimitBytes,
         TYLOINFER_REPORT_LOAD_PROGRESS: 1,
         TYLOINFER_LAYER_WEIGHT_STREAMING:
           settings.streamLayerWeights === undefined
@@ -466,7 +417,7 @@ export class Model {
             : settings.kvVramPreallocated
               ? 1
               : 0,
-        TYLOINFER_QSA_CACHE_MODE: cuda ? requestedQsaMode(settings) : undefined,
+        TYLOINFER_QSA_CACHE_MODE: plan.cacheMode,
         TYLOINFER_SERVER_RESIDENT_BUDGET_BYTES: reservation ?? undefined,
         TYLOINFER_RUNTIME_DISABLE_PREFIX_CACHE: settings.prefixCache === false ? 1 : undefined,
         TYLOINFER_RUNTIME_PREFIX_CACHE_RAM_BYTES: settings.prefixCacheRamBytes,
@@ -1475,69 +1426,80 @@ export class Model {
     return analyzeInspection(inspection);
   }
 
-  async loadPlan(options: LoadOptions = {}, streamLayerWeights?: boolean, signal?: AbortSignal) {
+  async loadPlan(options: LoadOptions = {}, signal?: AbortSignal) {
     this.assertStandalone();
     this.validateSettings(options);
     const saved = mergeLoadSettings(this.models.settings(this.id), options);
     const settings = this.models.effectiveSettings(this.id, saved);
     this.validateSettings(settings);
-    return this.planSettings(
-      settings,
-      await this.prepareLoad(settings, signal),
-      streamLayerWeights,
-      signal,
-    );
+    return this.planSettings(settings, await this.prepareLoad(settings, signal), signal);
   }
 
   // Configure replaces the saved settings. Planning must not merge the old row a second time.
   private async planSettings(
     settings: LoadOptions,
     prepared: Awaited<ReturnType<Model['prepareLoad']>>,
-    streamLayerWeights?: boolean,
     signal?: AbortSignal,
   ) {
-    const { record, companions, hardware, cuda } = prepared;
+    const { record, companions, hardware } = prepared;
     this.assertCurrentCheckpoint(record);
     if (settings.kvAllocation === 'safe')
       settings.maxConcurrentRequests ??= this.models.configuration().maxRequests;
     const reservation = this.models.plannedReservation(this.id, settings.residentMemoryBytes);
     if (reservation !== null) settings.residentMemoryBytes = reservation;
-    const inspection = await this.models.inspect(record, false, settings, signal, companions);
-    const probes = this.models.options;
+    const rpc = this.models.options.rpc;
+    if (!rpc)
+      throw new ServerError(
+        503,
+        'engine_unconfigured',
+        'Configure a native host for model load planning',
+      );
     signal?.throwIfAborted();
-    const profile = probes.profile
-      ? await waitWithSignal(probes.profile(record, inspection, cuda), signal)
-      : null;
-    let ssdAvailable: number | null = null;
-    if (settings.kvPlacement === 'auto_ssd' && this.models.options.cacheDirectory) {
-      let directory = resolve(this.models.options.cacheDirectory);
-      while (true) {
-        try {
-          const volume = await waitWithSignal(statfs(directory), signal);
-          ssdAvailable = volume.bavail * volume.bsize;
-          break;
-        } catch (error) {
-          signal?.throwIfAborted();
-          if (
-            (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
-            dirname(directory) === directory
-          )
-            break;
-          directory = dirname(directory);
-        }
-      }
+    const [draft, paired] = await Promise.all([
+      settings.draftModelId ? this.models.get(settings.draftModelId, signal) : undefined,
+      settings.jevModelId ? this.models.get(settings.jevModelId, signal) : undefined,
+    ]);
+    for (const [kind, model] of [
+      ['draft', draft],
+      ['paired', paired],
+    ] as const) {
+      if (model && (!model.record.path || model.id === this.id || model.deleting))
+        throw new ServerError(
+          400,
+          `invalid_${kind}_model`,
+          `${kind} must be a different local model`,
+        );
     }
-    this.assertCurrentCheckpoint(record);
-    const environment = {
-      ...process.env,
-      ...this.nativeKvDefaults(settings, cuda),
-      ...this.models.options.runtimeEnvironment,
-    };
-    const stream = streamLayerWeights ?? settings.streamLayerWeights;
-    if (stream !== undefined) environment.TYLOINFER_LAYER_WEIGHT_STREAMING = stream ? '1' : '0';
-    return new LoadPlanner(inspection, profile, hardware, cuda, ssdAvailable, environment).plan(
-      settings,
+    const config = this.models.options.runtimeArguments?.indexOf('--config') ?? -1;
+    const configPath = config >= 0 ? this.models.options.runtimeArguments?.[config + 1] : undefined;
+    const diskAvailableBytes = await this.models.diskAvailable(signal);
+    const result = await rpc.planModel(
+      {
+        modelPath: record.path!,
+        companionPaths: companions.paths,
+        ...(configPath ? { configPath } : {}),
+        ...(draft?.record.path ? { draftPath: draft.record.path } : {}),
+        ...(paired?.record.path ? { pairedPath: paired.record.path } : {}),
+        settings,
+        ...(paired
+          ? {
+              pairedSettings: {
+                ...this.models.effectiveSettings(paired.id),
+                streamLayerWeights: true,
+              },
+            }
+          : {}),
+        hardware,
+        diskAvailableBytes,
+        reservations: Object.fromEntries(
+          [...this.models.pendingLoads].filter(([id]) => id !== this.id),
+        ),
+        environment: this.models.options.runtimeEnvironment,
+      } satisfies ModelPlanInput,
+      signal,
     );
+    this.assertCurrentCheckpoint(record);
+    return result;
   }
 
   private diskCache(): ModelCache {

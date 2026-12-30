@@ -18,7 +18,7 @@ import { EngineAdapter, PROVIDER } from '#plugin-host/engine';
 import { createRpcHandler } from '#plugin-host/rpc';
 import { installLoopNotice } from '#plugin-host/loop-notice';
 import type { Message } from '#plugin-inference/types';
-import type { Hardware } from '#plugin-contracts/api/native';
+import type { Hardware, LoadPlan, ModelPlanInput } from '#plugin-contracts/api/native';
 import {
   rpcSchema,
   studioResources,
@@ -41,6 +41,30 @@ type ProgressData = {
   completed_layers?: number;
 };
 type ToolCallBlock = Extract<ContentBlock, { type: 'tool-call' }>;
+
+const fixturePlan = (input: ModelPlanInput): Promise<LoadPlan> =>
+  Promise.resolve({
+    contextSize: input.settings.contextSize ?? input.settings.maxContextSize ?? 4096,
+    maxContext: input.settings.maxContextSize ?? input.settings.contextSize ?? 4096,
+    precision: input.settings.kvQuantizationBits || 16,
+    weightsBytes: null,
+    expertRamBytes: null,
+    expertSsdBytes: null,
+    kvBytes: null,
+    gpuBudgetBytes: null,
+    ramRequiredBytes: null,
+    ramWorkingSetBytes: null,
+    ramBudgetBytes: null,
+    ssdCapacityBytes: null,
+    ssdRequiredBytes: null,
+    ssdAvailableBytes: input.diskAvailableBytes,
+    cacheMode: 'legacy',
+    residentBytes: null,
+    availableBytes: null,
+    usable: true,
+    components: [],
+    settings: input.settings,
+  });
 
 function hookStore() {
   const hooks = new Map<string, Hook>();
@@ -261,6 +285,7 @@ async function fixture(t: TestContext, ...args: string[]) {
         }),
       getHardware: () => Promise.resolve({ backend: 'metal', pluginAbi: 1, cudaRuntimeMajor: 0 }),
       decodeTokens: () => Promise.reject(new Error('Unexpected fixture token decoding')),
+      planModel: fixturePlan,
     },
     executable: process.execPath,
     runtimeArguments: [
@@ -442,6 +467,12 @@ void test('Studio reads provide complete page data through the owner RPC', async
           projection: 'q',
           layer: 0,
         },
+      },
+      cache_profile: {
+        max_context: 32768,
+        fixed_bytes: 0,
+        fixed_components: [],
+        components: [],
       },
     });
   });
@@ -1156,25 +1187,23 @@ void test('image input reads the DSH attachment and cancellation releases the mo
 });
 
 void test(
-  'cancelling a plugin load preview stops the pending inspection',
+  'cancelling a plugin load preview stops the pending planner',
   { timeout: 5000 },
   async (t) => {
     const f = await fixture(t);
     const entered = Promise.withResolvers<void>();
     const drained = Promise.withResolvers<void>();
-    t.mock.method(
-      f.runtime.models,
-      'inspect',
-      async (_record: unknown, _analysis: unknown, _settings: unknown, signal?: AbortSignal) => {
-        assert.ok(signal);
-        entered.resolve();
-        if (!signal.aborted)
-          await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
-        drained.resolve();
-        signal.throwIfAborted();
-        return {};
-      },
-    );
+    const rpc = f.runtime.models.options.rpc!;
+    t.mock.method(rpc, 'planModel', async (...args: Parameters<typeof rpc.planModel>) => {
+      const [input, signal] = args;
+      assert.ok(signal);
+      entered.resolve();
+      if (!signal.aborted)
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+      drained.resolve();
+      signal.throwIfAborted();
+      return fixturePlan(input);
+    });
     const ctrl = new AbortController();
     const preview = f.call('models/load-plan', { id: f.model.id, options: {} }, ctrl.signal);
     await entered.promise;

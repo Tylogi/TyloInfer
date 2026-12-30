@@ -9,6 +9,7 @@ message ModelSourceSpec {
   repeated string companion_paths = 2;
   optional string tokenizer_path = 3;
   repeated string plugin_paths = 4;
+  optional string config_path = 5;
 }
 
 message PlacementSpec {
@@ -22,6 +23,8 @@ message PlacementSpec {
   optional uint64 moe_gpu_cache_bytes = 8;
   optional string moe_cache_profile = 9;
   optional bool ssd_streaming = 10;
+  optional bool stream_layer_weights = 11;
+  optional uint64 moe_host_cache_bytes = 12;
 }
 
 message ContextSpec {
@@ -29,6 +32,8 @@ message ContextSpec {
   optional bool enable_yarn = 2;
   optional double yarn_factor = 3;
   optional int32 yarn_original_max_tokens = 4;
+  optional bool automatic = 5;
+  optional int32 max_context_size = 6;
 }
 
 enum KvPrecisionMode {
@@ -57,6 +62,14 @@ enum QsaMode {
   QSA_MODE_ADAPTIVE = 6;
 }
 
+enum KvAllocationMode {
+  KV_ALLOCATION_MODE_UNSPECIFIED = 0;
+  KV_ALLOCATION_MODE_DYNAMIC = 1;
+  KV_ALLOCATION_MODE_PREALLOCATED = 2;
+  KV_ALLOCATION_MODE_SAFE = 3;
+  KV_ALLOCATION_MODE_STREAMING = 4;
+}
+
 message KvCacheSpec {
   optional KvPrecisionMode precision = 1;
   optional double key_bits = 2;
@@ -67,6 +80,10 @@ message KvCacheSpec {
   optional uint64 ram_budget_bytes = 7;
   optional QsaMode qsa_mode = 8;
   optional string qsa_ssd_directory = 9;
+  optional KvAllocationMode allocation = 10;
+  optional bool vram_preallocated = 11;
+  optional uint64 qsa_gpu_budget_bytes = 12;
+  optional uint64 qsa_ram_budget_bytes = 13;
 }
 
 message PrefixCacheSpec {
@@ -85,6 +102,8 @@ message BatchingSpec {
   optional bool packed_prefill = 4;
   optional uint64 resident_budget_bytes = 5;
   optional bool online_budget = 6;
+  optional uint32 reserve_percent = 7;
+  optional uint64 workspace_bytes = 8;
 }
 
 message SpeculativeSpec {

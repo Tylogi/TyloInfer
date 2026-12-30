@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
-import type { ModelArtifact, ModelCacheProfile, RuntimeStatus } from '@contracts/api';
+import type { ModelArtifact } from '@contracts/api';
+import type { CacheProfile } from '@contracts/api/native';
+import type { LoadOptions, LoadPlan } from '@contracts/api/native';
 import { formatNumber } from '@contracts/format/numbers';
 import { useSharedDisplay } from '../../primitives/presentation';
-import { availableLoadMemory, estimateLoadMemory } from '@contracts/rules/memory';
 import type { LoadContextDefaults } from '@contracts/rules/load-context';
+import { nativeCacheOptions } from '@contracts/format/native';
+import type { KvBackend } from '@contracts/rules/kv';
 
 function gib(bytes: number | null) {
   return bytes == null ? '—' : `${formatNumber(bytes / 2 ** 30, 1)} GiB`;
@@ -12,28 +15,63 @@ function gib(bytes: number | null) {
 /** Estimate memory only when the service supplies a cache profile and memory budget. */
 interface ModelLoadMemoryEstimateViewProps {
   models: ModelArtifact[];
-  runtime?: RuntimeStatus | null;
   deviceIds: string[];
   value: LoadContextDefaults;
   valid: boolean;
   disabled: boolean;
+  backend: KvBackend;
   onSparseChange?: (sparse: boolean | null) => void;
-  readProfile: (id: string, signal: AbortSignal) => Promise<ModelCacheProfile | null>;
+  readProfile: (id: string, signal: AbortSignal) => Promise<CacheProfile | null>;
+  readPlan: (id: string, options: LoadOptions, signal: AbortSignal) => Promise<LoadPlan>;
+}
+
+function planOptions(
+  value: LoadContextDefaults,
+  model: ModelArtifact,
+  deviceIds: string[],
+  backend: KvBackend,
+): LoadOptions {
+  const options: LoadOptions = {
+    automaticContext: value.context_size == null,
+    ...(value.context_size == null ? {} : { contextSize: value.context_size }),
+    deviceIds,
+    kvPlacement: value.ssd_kv ? 'auto_ssd' : 'auto',
+    kvQuantizationBits: value.kv_quantization.enabled ? value.kv_quantization.bits : 0,
+    kvRamPreallocated: value.ram_preallocated,
+    kvVramPreallocated: value.vram_preallocated,
+    qsaMode:
+      value.qsa_mode === 'adaptive'
+        ? 'auto'
+        : value.qsa_mode === 'automatic'
+          ? 'affine8'
+          : value.qsa_mode,
+    reservePercent: value.reserve_percent,
+    streamLayerWeights: value.jev_weights === 'stream',
+    yarn: value.yarn_enabled,
+  };
+  return nativeCacheOptions(
+    options,
+    !!model.qsa_cache_supported,
+    model.architecture,
+    model.structured_decisions,
+    backend,
+  );
 }
 
 export function ModelLoadMemoryEstimateView({
   models,
-  runtime,
   deviceIds,
   value,
   valid,
   disabled,
+  backend,
   onSparseChange,
   readProfile,
+  readPlan,
 }: ModelLoadMemoryEstimateViewProps) {
   const { tr } = useSharedDisplay();
   const [selectedId, setSelectedId] = useState('');
-  const [data, setData] = useState<{ key: string; profile: ModelCacheProfile | null } | null>(null);
+  const [planData, setPlanData] = useState<{ key: string; plan: LoadPlan | null } | null>(null);
   const choices = models.filter((model) => model.complete && model.loadable);
   const selected =
     choices.length === 1 ? choices[0] : choices.find((model) => model.id === selectedId);
@@ -46,27 +84,50 @@ export function ModelLoadMemoryEstimateView({
     void readProfile(selected.id, controller.signal)
       .then((profile) => {
         if (active) {
-          setData({ key, profile });
           onSparseChange?.(
             profile ? profile.components.some((component) => component.group === 'QSA') : null,
           );
         }
       })
       .catch(() => {
-        if (active) setData({ key, profile: null });
+        if (active) onSparseChange?.(null);
       });
     return () => {
       active = false;
       controller.abort();
     };
   }, [key, onSparseChange, readProfile, selected]);
-  const available = availableLoadMemory(runtime, deviceIds);
-  const loading = !!selected && data?.key !== key;
+  const planKey = `${key}:${JSON.stringify([value, deviceIds])}`;
+  useEffect(() => {
+    if (!selected || !valid) return;
+    const controller = new AbortController();
+    let active = true;
+    void readPlan(selected.id, planOptions(value, selected, deviceIds, backend), controller.signal)
+      .then((plan) => {
+        if (active) setPlanData({ key: planKey, plan });
+      })
+      .catch(() => {
+        if (active) setPlanData({ key: planKey, plan: null });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [backend, deviceIds, planKey, readPlan, selected, valid, value]);
+  const available = planData?.key === planKey ? (planData.plan?.availableBytes ?? null) : null;
+  const loading = !!selected && planData?.key !== planKey;
+  const native = planData?.key === planKey ? planData.plan : null;
   const estimate =
-    selected && data?.key === key && data.profile && valid
-      ? estimateLoadMemory(selected, data.profile, value)
-      : null;
+    native?.residentBytes == null
+      ? null
+      : {
+          total: native.residentBytes,
+          weights: native.weightsBytes,
+          caches: native.kvBytes,
+          context: native.contextSize ?? value.context_size ?? 0,
+        };
   const exceeded = estimate != null && available != null && estimate.total > available;
+  const blocked = native != null && !native.usable;
   return (
     <div className="model-load-memory-estimate">
       {models.length !== 1 && (
@@ -106,6 +167,12 @@ export function ModelLoadMemoryEstimateView({
                     ? gib(estimate.total)
                     : tr('暂无法估算', 'Estimate unavailable')}
           </output>
+          {blocked && (
+            <small role="alert">
+              {native.reason ??
+                tr('原生计划无法满足当前设置。', 'Native plan cannot satisfy these settings.')}
+            </small>
+          )}
           {models.length !== 1 && (
             <select
               aria-label={tr('估算模型', 'Model to estimate')}

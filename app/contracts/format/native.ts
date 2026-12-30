@@ -1,5 +1,4 @@
-import type { ModelDescription, LoadOptions } from '../api/native.ts';
-import { cacheProfile } from '../rules/cache-profile.ts';
+import type { CacheProfile, ModelDescription, LoadOptions } from '../api/native.ts';
 import {
   isKvBits,
   KV_ALLOCATIONS,
@@ -11,13 +10,9 @@ import {
   supportsQsa,
   type KvBackend,
 } from '../rules/kv.ts';
-import {
-  defaultContextSize,
-  withoutManualKv,
-  type LoadContextDefaults,
-} from '../rules/load-context.ts';
+import { withoutManualKv, type LoadContextDefaults } from '../rules/load-context.ts';
 import type { CheckpointAnalysis, ModelArtifact } from '../api/models.ts';
-import { record } from '../api/protocol.ts';
+import { isRecord, record } from '../api/protocol.ts';
 
 export type ObjectValue = Record<string, unknown>;
 export { record };
@@ -165,11 +160,7 @@ export function nativeLoadPolicy(context: LoadContextDefaults, decision = false)
 export function nativeLoadSettings(
   saved: LoadOptions,
   body: ObjectValue,
-  model: {
-    default_context_size?: number | null;
-    context_capacity?: number | null;
-    sparse_attention?: boolean;
-  },
+  model: { sparse_attention?: boolean },
 ): LoadOptions {
   const quick = body.context_size === undefined && !body.context_management;
   const resetKv = !quick && !body.context_management;
@@ -186,26 +177,33 @@ export function nativeLoadSettings(
   )
     options.draftEnabled = true;
   if (body.context_size === null) delete options.contextSize;
-  if (body.context_size == null && saved.contextSize === undefined && !saved.automaticContext) {
-    options.contextSize = Math.min(
-      model.default_context_size ?? defaultContextSize(model.sparse_attention),
-      model.context_capacity || Infinity,
-    );
-    options.automaticContext = true;
-  }
   if (model.sparse_attention && !body.context_management) options.kvPlacement ??= 'auto_ssd';
   return options;
 }
 
-export function nativeCacheProfile(value: ObjectValue, cuda: boolean) {
-  return cacheProfile(value.config, Object.keys(record(value.tensors)), cuda);
+export function nativeCacheProfile(value: ObjectValue): CacheProfile | null {
+  const profile = value.cache_profile;
+  return isCacheProfile(profile) ? profile : null;
 }
 
-export function analysisView(
-  model: ModelDescription,
-  value: ObjectValue,
-  cuda = false,
-): CheckpointAnalysis {
+function isCacheProfile(value: unknown): value is CacheProfile {
+  return (
+    isRecord(value) &&
+    isFiniteNumber(value.max_context) &&
+    isFiniteNumber(value.fixed_bytes) &&
+    Array.isArray(value.components) &&
+    value.components.every(
+      (row: unknown) =>
+        isRecord(row) && isFiniteNumber(row.bytes_per_row) && isFiniteNumber(row.tokens_per_row),
+    ) &&
+    Array.isArray(value.fixed_components) &&
+    value.fixed_components.every(
+      (row: unknown) => isRecord(row) && typeof row.name === 'string' && isFiniteNumber(row.bytes),
+    )
+  );
+}
+
+export function analysisView(model: ModelDescription, value: ObjectValue): CheckpointAnalysis {
   const optionalNumber = (v: unknown) => (isFiniteNumber(v) ? v : undefined);
   const config = record(value.config),
     c = record(config.text_config ?? config);
@@ -307,7 +305,7 @@ export function analysisView(
     };
   });
   return {
-    cache_profile: nativeCacheProfile(value, cuda),
+    cache_profile: nativeCacheProfile(value),
     model_id: model.id,
     name: model.name,
     architecture: text(c.model_type ?? value.architecture),

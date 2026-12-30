@@ -17,6 +17,7 @@
 #include "engine/backends/cuda/kernels/attention/qsa/resident_append.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/executor/qsa_indexer.h"
+#include "engine/state/kv/layout.h"
 #include "engine/state/kv/qsa/session.h"
 #include "engine/models/session/state.h"
 #include "engine/backends/cuda/native/env.h"
@@ -1437,7 +1438,7 @@ class QsaCore {
             return mfq_qwen4_exp::sparse_gqa_attention(query, keys, values, selected);
         return mfq_qwen4_exp::dense_gqa_attention(query, keys, values, offset);
     }
-    int64_t index_record_width() const { return c_.index_width + 2; }
+    int64_t index_record_width() const { return tyloi::state::qsa_index_record_width(c_.index_width); }
     int64_t key_width() const {
         return quantization_.enabled() ? cuda_kv_packed_width(int(c_.width), quantization_.key_bits()) : c_.width;
     }

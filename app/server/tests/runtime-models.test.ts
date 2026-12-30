@@ -1,18 +1,8 @@
-import { fixtureReads } from './fixtures/model-reads.ts';
+import { fixturePlan, fixtureReads } from './fixtures/model-reads.ts';
 import { itemAt } from './itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  writeFile,
-  rm,
-  stat,
-  symlink,
-  realpath,
-  rename,
-} from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat, realpath, rename } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,11 +13,7 @@ import { Models, type ModelRecord, type ModelsOptions } from '../../inference/mo
 import { Engine } from '../../inference/engine.ts';
 import { Media } from '../../inference/media/media.ts';
 import { ServerError } from '../../inference/errors.ts';
-import { cacheProfile } from '../../contracts/rules/cache-profile.ts';
 import { mergeLoadSettings } from '../../inference/models/model.ts';
-import { nativeCacheOptions } from '../../contracts/format/native.ts';
-import { profileFor } from '../../inference/models/launch.ts';
-import { KvBudget } from '../../contracts/rules/kv.ts';
 import type { GenerationEvent } from '../../contracts/api/protocol.ts';
 import { RequestLifetime } from '../../inference/wait.ts';
 
@@ -418,6 +404,7 @@ void test('refresh upgrades a cached Qwen summary without inspecting it again on
           },
         },
       },
+      yarn: { supported: true, native: 8192, maximum: 16384, factor: 2 },
       tensors: {},
     }),
   );
@@ -450,13 +437,6 @@ void test('inspector overload does not mark a checkpoint unreadable and the next
   await assert.rejects(model.analysis(), { status: 504, code: 'runtime_timeout' });
   assert.ok(model.describe().summary);
 });
-
-async function useCudaPlanner(f: Awaited<ReturnType<typeof fixture>>) {
-  if (process.platform !== 'darwin') return;
-  const cudaExecutable = join(f.directory, 'cuda-node');
-  await symlink(process.execPath, cudaExecutable);
-  f.models.options.executable = cudaExecutable;
-}
 
 const params = (content: string) => ({
   input: { messages: [{ role: 'user', content }] },
@@ -1367,7 +1347,7 @@ void test('queued requests can be cancelled and forced unload cancels all outsta
 
 for (const action of ['unload', 'close'] as const) {
   void test(
-    action + ' cancels a pending model inspection before it starts a worker',
+    action + ' cancels pending model planning before it starts a worker',
     { timeout: 5000 },
     async (t) => {
       const rpc = fixtureReads();
@@ -1375,16 +1355,9 @@ for (const action of ['unload', 'close'] as const) {
       t.after(() => f.close());
       const entered = Promise.withResolvers<AbortSignal | undefined>();
       const release = Promise.withResolvers<void>();
-      const inspect = t.mock.method(rpc, 'inspectModel', () =>
-        Promise.resolve({
-          config: { model_type: 'fixture' },
-          tensors: { weight: { shape: [2, 2], nbytes: 4 } },
-        }),
-      );
       const model = await f.models.register(f.path);
       const reserve = t.mock.method(f.models, 'reserve');
-      inspect.mock.mockImplementationOnce(async (...args: Parameters<typeof rpc.inspectModel>) => {
-        const signal = args[1].signal;
+      const block = async (signal: AbortSignal | undefined) => {
         entered.resolve(signal);
         await new Promise<void>((resolve) => {
           signal?.addEventListener(
@@ -1397,8 +1370,21 @@ for (const action of ['unload', 'close'] as const) {
           void release.promise.then(resolve);
         });
         signal?.throwIfAborted();
-        throw new Error('Inspection was not cancelled');
-      });
+      };
+      if (action === 'close') {
+        t.mock.method(rpc, 'inspectModel', async (...args: Parameters<typeof rpc.inspectModel>) => {
+          const options = args[1];
+          await block(options.signal);
+          return { config: { model_type: 'fixture' }, tensors: { weight: { nbytes: 4 } } };
+        });
+      } else {
+        t.mock.method(rpc, 'planModel', async (...args: Parameters<typeof rpc.planModel>) => {
+          const [input, signal] = args;
+          await block(signal);
+          signal?.throwIfAborted();
+          return fixturePlan(input);
+        });
+      }
       if (action === 'close') await writeFile(f.path, 'changed weight');
       const started =
         action === 'close' ? f.models.refresh() : model.load({ automaticContext: true });
@@ -1415,7 +1401,7 @@ for (const action of ['unload', 'close'] as const) {
   );
 }
 
-for (const step of ['profile', 'hardware'] as const) {
+for (const step of ['hardware'] as const) {
   void test(
     'unload does not wait for a stalled ' + step + ' probe',
     { timeout: 5000 },
@@ -1662,6 +1648,26 @@ void test(
     assert.equal(f.models.resources().loadedModels, 0);
   },
 );
+
+void test('an unusable native plan prevents worker reservation', async (t) => {
+  const base = fixtureReads();
+  const rpc = {
+    ...base,
+    planModel: async (...args: Parameters<typeof base.planModel>) => ({
+      ...(await fixturePlan(args[0])),
+      contextSize: null,
+      usable: false,
+      reason: 'memory_limit',
+    }),
+  };
+  const f = await fixture({ rpc });
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const reserve = t.mock.method(f.models, 'reserve');
+  await assert.rejects(model.load({ automaticContext: true }), { code: 'load_plan_unavailable' });
+  assert.equal(reserve.mock.callCount(), 0);
+  assert.equal(model.describe().state, 'unloaded');
+});
 
 void test('a long idle timeout keeps a model loaded past the first timer tick', async (t) => {
   const f = await fixture();
@@ -2341,309 +2347,6 @@ void test(
   },
 );
 
-for (const backend of ['cpu', 'hip'] as const) {
-  void test(
-    backend + ' rejects a direct relative INT8 load before reserving a worker',
-    async (t) => {
-      const f = await fixture({
-        rpc: fixtureReads('inkling2_loop'),
-        hardware: () =>
-          Promise.resolve({
-            backend,
-            cpuName: null,
-            cpuCores: 1,
-            memoryArchitecture: 'discrete',
-            host: { totalBytes: null, availableBytes: null },
-            devices: [],
-          }),
-      });
-      t.after(() => f.close());
-      await writeFile(
-        f.executable,
-        fakeEngine.replaceAll("model_type:'fixture'", "model_type:'inkling2_loop'"),
-      );
-      const model = await f.models.get('fixture');
-      const reserve = t.mock.method(f.models, 'reserve');
-      await assert.rejects(model.load({ kvQuantizationBits: 8 }), {
-        status: 422,
-        code: 'kv_quantization_unavailable',
-      });
-      assert.equal(reserve.mock.callCount(), 0);
-    },
-  );
-}
-
-void test('Metal relative attention plans unquantized KV with automatic context', async (t) => {
-  const bytes = 4 * 2 ** 30;
-  const f = await fixture({
-    profile: profileFor,
-    hardware: () =>
-      Promise.resolve({
-        backend: 'metal',
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'unified',
-        host: { totalBytes: bytes, availableBytes: bytes },
-        devices: [],
-      }),
-  });
-  t.after(() => f.close());
-  const config = {
-    model_type: 'inkling2_loop',
-    max_position_embeddings: 1024,
-    num_hidden_layers: 1,
-    num_key_value_heads: 2,
-    head_dim: 64,
-    layer_types: ['full_attention'],
-  };
-  t.mock.method(f.models, 'inspect', () =>
-    Promise.resolve({ config, tensors: { weight: { nbytes: 4 } } }),
-  );
-  const model = await f.models.get('fixture');
-  const settings = nativeCacheOptions(
-    { automaticContext: true, kvQuantizationBits: 8 },
-    false,
-    config.model_type,
-    false,
-    'metal',
-  );
-  for (const options of [settings, { automaticContext: true }]) {
-    const plan = await model.loadPlan(options);
-    assert.equal(plan.usable, true);
-    assert.equal(plan.precision, 16);
-  }
-  await assert.rejects(model.loadPlan({ kvQuantizationBits: 8 }), {
-    code: 'kv_quantization_unavailable',
-  });
-});
-
-void test('relative INT8 uses the native store for manual and automatic context and checks activation', async (t) => {
-  const config = {
-    model_type: 'inkling2_loop',
-    max_position_embeddings: 1024,
-    num_hidden_layers: 2,
-    num_key_value_heads: 2,
-    head_dim: 64,
-    sliding_window: 128,
-    layer_types: ['sliding_attention', 'full_attention'],
-  };
-  const f = await fixture({
-    rpc: fixtureReads('inkling2_loop'),
-    profile: () => Promise.resolve(cacheProfile(config, [], true)),
-    hardware: () => {
-      const bytes = 4 * 2 ** 30;
-      return Promise.resolve({
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'discrete',
-        host: { totalBytes: bytes, availableBytes: bytes },
-        devices: [
-          { id: '0', name: 'fixture', totalBytes: bytes, availableBytes: bytes, unified: false },
-        ],
-      });
-    },
-    runtimeEnvironment: { TYLOINFER_KV_DTYPE: 'fp16', TYLOINFER_KV_TURBOQUANT_BITS: '4' },
-  });
-  t.after(() => f.close());
-  await useCudaPlanner(f);
-  const script = fakeEngine.replace("model_type:'fixture'", "model_type:'inkling2_loop'").replace(
-    'active:active.size,args:',
-    `relative_kv_int8:Number(process.env.TYLOINFER_KV_DTYPE==='q8'&&
-      process.env.TYLOINFER_KV_TURBOQUANT_BITS==='0'),args:`,
-  );
-  await writeFile(f.executable, script);
-  const model = await f.models.get('fixture');
-  const options = { automaticContext: true, kvPlacement: 'vram' as const };
-  const plan = await model.loadPlan(options);
-  const rows = 1024 + 128 + 7;
-  assert.equal(plan.kvBytes, rows * 2 * (64 + 16) * 2);
-  assert.equal(
-    plan.kvBytes,
-    plan.components.reduce((sum, entry) => sum + entry.bytes, 0),
-  );
-  assert.equal(
-    (await model.loadPlan({ ...options, kvQuantizationBits: 0 })).kvBytes,
-    rows * 2 * 64 * 4,
-  );
-  await assert.rejects(model.loadPlan({ ...options, kvQuantizationBits: 4 }), {
-    code: 'kv_quantization_unavailable',
-  });
-  await assert.rejects(model.load({ kvQuantizationBits: 4 }), {
-    code: 'kv_quantization_unavailable',
-  });
-  for (const settings of [
-    options,
-    { automaticContext: false, contextSize: 512, kvQuantizationBits: 8 as const },
-  ]) {
-    await model.load(settings);
-    assert.equal((await model.status()).runtime?.relative_kv_int8, 1);
-    await model.unload();
-  }
-  await writeFile(f.executable, fakeEngine);
-  await assert.rejects(model.load({ kvQuantizationBits: 8 }), {
-    code: 'kv_quantization_unavailable',
-  });
-});
-
-void test('automatic context uses the global fair memory share before native loading', async () => {
-  const f = await fixture({
-    hardware: () =>
-      Promise.resolve({
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'unified',
-        host: { totalBytes: 200000, availableBytes: 200000 },
-        devices: [],
-      }),
-    profile: () =>
-      Promise.resolve({
-        max_context: 10000,
-        fixed_bytes: 0,
-        fixed_components: [],
-        components: [
-          {
-            name: 'raw_kv',
-            bytes_per_row: 1,
-            tokens_per_row: 1,
-            allocation: 'exact',
-            minimum_rows: 0,
-            row_rounding: 'ceil',
-            active_after: 0,
-          },
-        ],
-      }),
-  });
-  try {
-    f.models.configure({ maxModels: 2, memoryBudgetBytes: 10000 });
-    const model = await f.models.get('fixture'),
-      plan = await model.loadPlan({ automaticContext: true, reservePercent: 0 });
-    assert.equal(plan.availableBytes, 5000);
-    assert.equal(plan.settings.residentMemoryBytes, 5000);
-    if (process.platform === 'darwin') {
-      assert.equal(plan.contextSize, 4996);
-      await model.load({ automaticContext: true, reservePercent: 0 });
-      assert.equal(f.models.resources().reservedMemoryBytes, 5000);
-      assert.equal(f.models.settings(model.id).residentMemoryBytes, undefined);
-    } else assert.equal(plan.reason, 'memory_limit');
-  } finally {
-    await f.close();
-  }
-});
-
-void test('Model loads QSA with payload RAM minus mandatory working memory without persisting derived budgets', async () => {
-  const inspection = {
-    config: {
-      model_type: 'qwen4',
-      num_hidden_layers: 4,
-      full_attention_interval: 4,
-      num_key_value_heads: 2,
-      head_dim: 256,
-      indexer_head_dim: 128,
-      indexer_compress_ratio: 4,
-    },
-    tensors: { weight: { nbytes: 4 } },
-    qsa_cache_layout: {
-      tokens_per_block: 4,
-      quantize_tokens: 2048,
-      gpu_view_bytes: 72,
-      host_block_metadata_bytes: 512,
-      graph_query_capacity: 8,
-      dense_shared_vram_cache_bytes: 0,
-    },
-  };
-  const profile = {
-    max_context: 65536,
-    fixed_bytes: 0,
-    fixed_components: [],
-    components: [
-      {
-        group: 'QSA',
-        name: 'raw_kv',
-        layers: 1,
-        kv_heads: 2,
-        head_dimension: 256,
-        bytes_per_row: 2048,
-        tokens_per_row: 1,
-        allocation: 'exact' as const,
-        minimum_rows: 0,
-        row_rounding: 'ceil' as const,
-        active_after: 0,
-      },
-    ],
-  };
-  const tier = new KvBudget(inspection, profile).qsa(8192, { kvPlacement: 'auto_ssd' }, 'affine8');
-  const f = await fixture({
-    rpc: { ...fixtureReads(), inspectModel: () => Promise.resolve(inspection) },
-    hardware: () =>
-      Promise.resolve({
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'discrete',
-        host: { totalBytes: 8 * 2 ** 30, availableBytes: 8 * 2 ** 30 },
-        devices: [
-          {
-            id: '0',
-            name: 'fixture',
-            totalBytes: 8 * 2 ** 30,
-            availableBytes: 8 * 2 ** 30,
-            unified: false,
-          },
-        ],
-      }),
-    profile: () => Promise.resolve(profile),
-  });
-  try {
-    await useCudaPlanner(f);
-    f.models.options.cacheDirectory = join(f.directory, 'not-created', 'cache');
-    await writeFile(
-      f.executable,
-      fakeEngine.replace(
-        'data:{active:active.size,args:process.env.TEST_PAIR?process.argv.slice(2):undefined}',
-        'data:{active:active.size,gpu:process.env.TYLOINFER_KV_GPU_BUDGET_BYTES,ram:process.env.TYLOINFER_KV_RAM_LIMIT_BYTES,qsa:process.env.TYLOINFER_QSA_CACHE_MODE,directory:process.env.TYLOINFER_QSA_TQ_DIRECTORY}',
-      ),
-    );
-    const model = await f.models.get('fixture');
-    await model.configure({ contextSize: 4096 });
-    const automaticPlan = await model.loadPlan({ automaticContext: true });
-    assert.equal(automaticPlan.contextSize, profile.max_context);
-    assert.equal(automaticPlan.settings.contextSize, undefined);
-    await model.load({ automaticContext: true });
-    assert.equal(model.describe().state, 'loaded');
-    assert.equal(f.models.settings(model.id).contextSize, undefined);
-    assert.equal((await model.status()).runtime?.qsa, undefined);
-    await model.unload();
-    const disabled = { automaticContext: false, contextSize: 4096, kvQuantizationBits: 0 } as const;
-    assert.equal((await model.loadPlan(disabled)).cacheMode, 'legacy');
-    await model.load(disabled);
-    assert.equal((await model.status()).runtime?.qsa, 'legacy');
-    await model.unload();
-    await assert.rejects(model.load({ automaticContext: false, kvQuantizationBits: 8 }), {
-      code: 'kv_quantization_unavailable',
-    });
-    const options = {
-      automaticContext: false,
-      contextSize: 8192,
-      qsaMode: 'affine8' as const,
-      kvPlacement: 'auto_ssd' as const,
-      kvRamBudgetBytes: tier.ramRequiredBytes + 1234,
-      reservePercent: 0,
-    };
-    const plan = await model.loadPlan(options);
-    assert.ok(plan.ssdAvailableBytes! > plan.ssdRequiredBytes!);
-    await model.load(options);
-    const status = await model.status();
-    assert.equal(status.runtime?.ram, '1234');
-    assert.equal(status.runtime?.gpu, undefined);
-    assert.equal(status.runtime?.qsa, 'affine8');
-    assert.equal(status.runtime?.directory, join(f.models.options.cacheDirectory, 'qsa-kv'));
-    assert.equal(f.models.settings(model.id).kvRamBudgetBytes, tier.ramRequiredBytes + 1234);
-    assert.equal(f.models.settings(model.id).kvGpuBudgetBytes, undefined);
-    assert.equal(f.models.settings(model.id).residentMemoryBytes, undefined);
-  } finally {
-    await f.close();
-  }
-});
-
 void test('old LFM decision summaries are refreshed once without changing the checkpoint', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
@@ -2664,35 +2367,6 @@ void test('old LFM decision summaries are refreshed once without changing the ch
   assert.equal(m.describe().summary?.decisionInspected, true);
   await f.models.refresh();
   assert.equal(inspect.mock.callCount(), 2);
-});
-
-void test('invalid manual KV settings fail before a worker reserves memory', async (t) => {
-  for (const [kind, decision, options, code] of [
-    [
-      'hy_v4_flash',
-      false,
-      { kvQuantizationBits: 8, kvAllocation: 'dynamic' },
-      'kv_dynamic_unavailable',
-    ],
-    ['lfm3', true, { kvQuantizationBits: 8 }, 'kv_quantization_unavailable'],
-    ['fixture', false, { kvPlacement: 'ram', kvAllocation: 'dynamic' }, 'kv_dynamic_unavailable'],
-  ] as const) {
-    const f = await fixture({ executable: 'fixture-cuda-engine' });
-    t.after(() => f.close());
-    t.mock.method(f.models, 'inspect', () =>
-      Promise.resolve({
-        config: { model_type: kind },
-        tensors: {},
-        structured_decisions: decision,
-      }),
-    );
-    const model = await f.models.register(f.path);
-    const reserve = t.mock.method(f.models, 'reserve', () => {
-      throw new Error('unexpected reservation');
-    });
-    await assert.rejects(model.load({ contextSize: 256, ...options }), { code });
-    assert.equal(reserve.mock.callCount(), 0);
-  }
 });
 
 void test('registration persists only the header summary and refreshes it after file changes', async (t) => {
@@ -2977,15 +2651,38 @@ void test('native MTP companions are validated, forwarded and can replace an ext
 });
 
 void test('a paired worker reports loading, forwards concurrency settings and survives a cancelled Jev decision', async (t) => {
-  const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
+  const base = fixtureReads();
+  const rpc = {
+    ...base,
+    planModel: async (...args: Parameters<typeof base.planModel>) => {
+      const plan = await fixturePlan(args[0]);
+      return {
+        ...plan,
+        relative: true,
+        kvRamLimitBytes: 1234,
+        ...(args[0].pairedSettings
+          ? { pairedSettings: { ...args[0].pairedSettings, contextSize: 8192 } }
+          : {}),
+      };
+    },
+  };
+  const f = await fixture({ rpc, runtimeEnvironment: { TEST_PAIR: '1' } });
   t.after(() => f.close());
+  await writeFile(
+    f.executable,
+    fakeEngine.replace(
+      'active:active.size,args:process.env.TEST_PAIR?process.argv.slice(2):undefined',
+      "active:active.size,ram:process.env.TYLOINFER_KV_RAM_LIMIT_BYTES,relative_kv_int8:Number(process.env.TYLOINFER_KV_DTYPE==='q8'&&process.env.TYLOINFER_KV_TURBOQUANT_BITS==='0'),args:process.env.TEST_PAIR?process.argv.slice(2):undefined",
+    ),
+  );
   await writeFile(join(f.directory, 'jev.tq'), 'decision weights');
   const model = await f.models.get('fixture');
   await assert.rejects(model.load({ maxConcurrentRequests: 33 }), /1–32/);
-  await assert.rejects(model.load({ jevModelId: 'fixture' }), /Jev/);
+  await assert.rejects(model.load({ jevModelId: 'fixture' }), /Jev|different local model/);
   const loading = model.load({
     maxConcurrentRequests: 3,
     kvAllocation: 'streaming',
+    kvQuantizationBits: 8,
     jevModelId: 'jev',
     jevPriority: 'jev',
   });
@@ -2993,13 +2690,21 @@ void test('a paired worker reports loading, forwards concurrency settings and su
   assert.deepEqual((await model.status()).loadProgress, { completed: 1, total: 2 });
   await loading;
   assert.equal(model.describe().loadProgress, undefined);
-  const status = async () => (await model.status()).runtime as { args: string[]; active: number };
+  const status = async () =>
+    (await model.status()).runtime as {
+      args: string[];
+      active: number;
+      ram: string;
+      relative_kv_int8: number;
+    };
   const { args } = await status();
   assert.equal(args[args.indexOf('--continuous-batching') + 1], '3');
   assert.equal(args[args.indexOf('--kv-allocation') + 1], 'streaming');
   assert.equal(args[args.indexOf('--jev-model') + 1], await realpath(join(f.directory, 'jev.tq')));
   assert.equal(args[args.indexOf('--jev-priority') + 1], 'jev');
-  assert.equal(args.includes('--jev-ctx-size'), false);
+  assert.equal(args[args.indexOf('--jev-ctx-size') + 1], '8192');
+  assert.equal((await status()).ram, '1234');
+  assert.equal((await status()).relative_kv_int8, 1);
   const controller = new AbortController();
   const media = [
     { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } },
@@ -3026,99 +2731,6 @@ void test('a paired worker reports loading, forwards concurrency settings and su
   assert.equal(cleaned, true);
   assert.equal((await status()).active, 0);
   assert.equal((await model.decide({ state: 'ready' })).decision, 'yes');
-});
-
-void test('a paired Jev worker keeps its own context independent of the primary model', async (t) => {
-  const f = await fixture({
-    runtimeEnvironment: { TEST_PAIR: '1' },
-    hardware: () =>
-      Promise.resolve({
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'unified',
-        devices: [],
-        host: { totalBytes: 8 * 2 ** 30, availableBytes: 8 * 2 ** 30 },
-      }),
-    profile: (record) => {
-      assert.match(record.path ?? '', /jev\.tq$/);
-      return Promise.resolve({
-        max_context: 262144,
-        fixed_bytes: 0,
-        fixed_components: [],
-        components: [],
-      });
-    },
-  });
-  t.after(() => f.close());
-  await writeFile(join(f.directory, 'jev.tq'), 'decision weights');
-  const model = await f.models.get('fixture');
-  const jev = await f.models.get('jev');
-  for (const size of [65536, 262144]) {
-    await jev.configure({ contextSize: size, yarn: size === 262144 });
-    await model.load({ contextSize: 4096, jevModelId: jev.id });
-    const { args } = (await model.status()).runtime as { args: string[] };
-    assert.equal(args[args.indexOf('--ctx-size') + 1], '4096');
-    assert.equal(args[args.indexOf('--jev-ctx-size') + 1], String(size));
-    assert.equal(args.includes('--jev-yarn-context-extension'), size === 262144);
-    assert.equal(args.includes('--yarn-context-extension'), false);
-    await model.unload();
-  }
-  await jev.configure({ contextSize: 65536, maxContextSize: 32768 });
-  await assert.rejects(model.load({ jevModelId: jev.id }), { code: 'context_limit' });
-  await jev.configure({ automaticContext: true, maxContextSize: 131072 });
-  await model.load({ jevModelId: jev.id });
-  const { args } = (await model.status()).runtime as { args: string[] };
-  assert.equal(args[args.indexOf('--jev-ctx-size') + 1], '131072');
-});
-
-void test('automatic context loads standalone and paired streamed weights larger than VRAM', async (t) => {
-  const GiB = 2 ** 30;
-  const f = await fixture({
-    runtimeEnvironment: { TEST_PAIR: '1', TYLOINFER_LAYER_WEIGHT_STREAMING: '0' },
-    hardware: () =>
-      Promise.resolve({
-        cpuName: null,
-        cpuCores: 1,
-        memoryArchitecture: 'discrete',
-        host: { totalBytes: 16 * GiB, availableBytes: 16 * GiB },
-        devices: [
-          {
-            id: '0',
-            name: 'fixture',
-            totalBytes: 8 * GiB,
-            availableBytes: 8 * GiB,
-            unified: false,
-          },
-        ],
-      }),
-    profile: () =>
-      Promise.resolve({
-        max_context: 262144,
-        fixed_bytes: 0,
-        fixed_components: [],
-        components: [],
-        weight_memory: {
-          stream_vram_bytes: 2 * GiB,
-          stream_ram_bytes: 40 * GiB,
-          resident_vram_bytes: 40 * GiB,
-        },
-      }),
-  });
-  t.after(() => f.close());
-  await useCudaPlanner(f);
-  await writeFile(join(f.directory, 'jev.tq'), 'decision weights');
-  const model = await f.models.get('fixture');
-  const jev = await f.models.get('jev');
-  await jev.configure({ automaticContext: true, maxContextSize: 262144 });
-  await assert.rejects(jev.load(), { code: 'load_plan_unavailable' });
-  // Paired workers explicitly stream even when standalone loading is configured as resident.
-  await model.load({ contextSize: 4096, jevModelId: jev.id });
-  const { args } = (await model.status()).runtime as { args: string[] };
-  assert.equal(args[args.indexOf('--jev-ctx-size') + 1], '262144');
-  await model.unload();
-  f.models.options.runtimeEnvironment!.TYLOINFER_LAYER_WEIGHT_STREAMING = '1';
-  await jev.load();
-  assert.equal(jev.describe().state, 'loaded');
 });
 
 void test('DeepSeek separates reasoning and final text during generation', async (t) => {

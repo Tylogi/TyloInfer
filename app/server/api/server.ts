@@ -680,7 +680,7 @@ export class Api {
       write,
       async ({ params: { id }, body: input, http }) => {
         const model = await models.get(id, http.signal);
-        return this.track(model.loadPlan(object(input), undefined, http.signal));
+        return this.track(model.loadPlan(object(input), http.signal));
       },
     );
     app.get<Id>('/api/models/:id/files', read, async ({ params: { id } }) => {

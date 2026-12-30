@@ -1,4 +1,5 @@
 #include "executable.h"
+#include "engine/plan.h"
 #include "hardware.h"
 #include "model/inspect.h"
 #include "transport/rpc/server.h"
@@ -101,9 +102,9 @@ int run(int argc, char** argv) {
     auto stop = [&] { stopped.set_value(); };
 #endif
     const auto options = parse(argc, argv);
-    rpc::Server server(
-        options.listen, options.endpoint_file,
-        {host::sample_hardware, host::refresh_hardware, host::model::inspect_model, host::model::decode_tokens, stop});
+    rpc::Server server(options.listen, options.endpoint_file,
+                       {host::sample_hardware, host::refresh_hardware, host::model::inspect_model,
+                        host::model::decode_tokens, host::model::planning_metadata, planning::plan, stop});
     if (options.log_level == "debug")
         std::clog << "Host control service listening on " << options.listen << '\n';
 #ifdef __linux__

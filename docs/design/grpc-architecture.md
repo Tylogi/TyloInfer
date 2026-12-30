@@ -10,7 +10,7 @@
 
 1. **三轨配置割裂**：模型加载参数被拆散在 CLI flag、TS 侧注入的 ~25 个环境变量与加载后的状态探针之间，无法单点校验与复现；
 2. **`stdio` 劫持脆弱**：通过 `dup2` 劫持 `fd 0/1` 跑手搓 NDJSON 帧，与三方库 stdout 日志冲突、取消语义靠 `stdin` 轮询、`std::_Exit(0)` 强退导致显存/句柄状态不可控；
-3. **规划逻辑双写**：TS 侧维护了大量显存、KV 精度、QSA 与上下文规则推算（[load-plan.ts](../../app/inference/models/load-plan.ts)、[app/contracts/rules/](../../app/contracts/rules/)），必须持续与 C++ 引擎手工同步；
+3. **规划逻辑双写**：重构前，TS 和 C++ 分别计算显存、KV 精度、QSA 与上下文预算，两套规则容易产生偏差；
 4. **大载荷与流控缺失**：图像/音频通过 JSON Base64 膨胀传输或落盘中转临时文件，大帧易造成单管道队头阻塞。
 
 新架构确立六条原则。
@@ -328,6 +328,7 @@ message ModelSourceSpec {
   repeated string companion_paths = 2;
   optional string tokenizer_path = 3;
   repeated string plugin_paths = 4;
+  optional string config_path = 5;
 }
 
 message PlacementSpec {
@@ -341,6 +342,8 @@ message PlacementSpec {
   optional uint64 moe_gpu_cache_bytes = 8;
   optional string moe_cache_profile = 9;
   optional bool ssd_streaming = 10;
+  optional bool stream_layer_weights = 11;
+  optional uint64 moe_host_cache_bytes = 12;
 }
 
 message ContextSpec {
@@ -348,6 +351,8 @@ message ContextSpec {
   optional bool enable_yarn = 2;
   optional double yarn_factor = 3;
   optional int32 yarn_original_max_tokens = 4;
+  optional bool automatic = 5;
+  optional int32 max_context_size = 6;
 }
 
 enum KvPrecisionMode {
@@ -376,6 +381,14 @@ enum QsaMode {
   QSA_MODE_ADAPTIVE = 6;
 }
 
+enum KvAllocationMode {
+  KV_ALLOCATION_MODE_UNSPECIFIED = 0;
+  KV_ALLOCATION_MODE_DYNAMIC = 1;
+  KV_ALLOCATION_MODE_PREALLOCATED = 2;
+  KV_ALLOCATION_MODE_SAFE = 3;
+  KV_ALLOCATION_MODE_STREAMING = 4;
+}
+
 message KvCacheSpec {
   optional KvPrecisionMode precision = 1;
   optional double key_bits = 2;
@@ -386,6 +399,10 @@ message KvCacheSpec {
   optional uint64 ram_budget_bytes = 7;
   optional QsaMode qsa_mode = 8;
   optional string qsa_ssd_directory = 9;
+  optional KvAllocationMode allocation = 10;
+  optional bool vram_preallocated = 11;
+  optional uint64 qsa_gpu_budget_bytes = 12;
+  optional uint64 qsa_ram_budget_bytes = 13;
 }
 
 message PrefixCacheSpec {
@@ -404,6 +421,8 @@ message BatchingSpec {
   optional bool packed_prefill = 4;
   optional uint64 resident_budget_bytes = 5;
   optional bool online_budget = 6;
+  optional uint32 reserve_percent = 7;
+  optional uint64 workspace_bytes = 8;
 }
 
 message SpeculativeSpec {
@@ -495,7 +514,7 @@ message DeviceInfo {
   string name = 2;
   string architecture = 3;
   uint64 total_vram_bytes = 4;
-  uint64 free_vram_bytes = 5;
+  optional uint64 free_vram_bytes = 5;
   uint64 reserved_by_host_bytes = 6;
   double utilization_percent = 7;
   optional double temperature_celsius = 8;
@@ -508,7 +527,7 @@ message HardwareSnapshot {
   int32 cpu_physical_cores = 3;
   int32 cpu_logical_cores = 4;
   uint64 total_ram_bytes = 5;
-  uint64 available_ram_bytes = 6;
+  optional uint64 available_ram_bytes = 6;
   repeated DeviceInfo devices = 7;
   int64 sampled_at_unix_ms = 8;
   string backend = 9;
@@ -523,6 +542,7 @@ message HardwareSnapshot {
   optional uint64 cuda_managed_kv_bytes = 18;
   optional uint64 cuda_staging_bytes = 19;
   string memory_architecture = 20;
+  optional bool stale = 21;
 }
 
 message StaticSnapshot {
@@ -574,6 +594,63 @@ message ModelCapabilities {
   bool prefix_cache = 10;
 }
 
+message CacheFixedComponent {
+  string group = 1;
+  string name = 2;
+  uint64 layers = 3;
+  uint64 bytes = 4;
+  optional uint64 int8_bytes = 5;
+  optional uint64 max_rows = 6;
+}
+
+message CacheComponent {
+  string group = 1;
+  string name = 2;
+  uint64 layers = 3;
+  uint64 bytes_per_row = 4;
+  uint64 tokens_per_row = 5;
+  string allocation = 6;
+  uint64 minimum_rows = 7;
+  string row_rounding = 8;
+  uint64 active_after = 9;
+  string subgroup = 10;
+  optional uint64 head_dimension = 11;
+  optional uint64 kv_heads = 12;
+  optional uint64 max_read_rows_per_token = 13;
+  optional uint64 int8_bytes_per_row = 14;
+}
+
+message WeightMemory {
+  uint64 stream_vram_bytes = 1;
+  uint64 stream_ram_bytes = 2;
+  uint64 resident_vram_bytes = 3;
+}
+
+message TransientAttention {
+  uint64 projection = 1;
+  uint64 score = 2;
+  uint64 tile = 3;
+  uint64 ffn = 4;
+  uint64 output = 5;
+}
+
+message CacheProfile {
+  int32 max_context = 1;
+  uint64 fixed_bytes = 2;
+  repeated CacheFixedComponent fixed_components = 3;
+  repeated CacheComponent components = 4;
+  optional uint64 packed_kv_group = 5;
+  TransientAttention transient_attention = 6;
+  WeightMemory weight_memory = 7;
+}
+
+message YarnLimits {
+  bool supported = 1;
+  optional int32 native = 2;
+  optional int32 maximum = 3;
+  double factor = 4;
+}
+
 message ModelInspection {
   string architecture = 1;
   string format = 2;
@@ -596,11 +673,21 @@ message ModelInspection {
   optional bool decision_vocabulary_readout = 19;
   optional bool vision_resident = 20;
   map<string, uint64> qsa_cache_layout = 21;
+  CacheProfile cache_profile = 22;
+  YarnLimits yarn = 23;
 }
 
 message PlanModelRequest {
   LoadSpec load_spec = 1;
   optional bool include_breakdown = 2;
+  ModelInspection model = 3;
+  ModelInspection draft = 4;
+  ModelInspection paired = 5;
+  HardwareSnapshot hardware = 6;
+  optional uint64 ssd_available_bytes = 7;
+  optional uint64 reserved_ram_bytes = 8;
+  optional uint64 reserved_ssd_bytes = 9;
+  optional bool raw_int8 = 10;
 }
 
 message DecodeTokensRequest {
@@ -620,6 +707,22 @@ message DevicePlanBreakdown {
   uint64 overhead_bytes = 5;
   uint64 total_required_bytes = 6;
   uint64 available_bytes = 7;
+  uint64 qsa_bytes = 8;
+}
+
+message PlanComponent {
+  string name = 1;
+  uint64 bytes = 2;
+}
+
+message KvTierBudget {
+  uint64 indexer_bytes = 1;
+  uint64 raw_bytes = 2;
+  uint64 gpu_budget_bytes = 3;
+  uint64 ram_required_bytes = 4;
+  double fraction = 5;
+  uint64 ram_working_set_bytes = 6;
+  uint64 ssd_capacity_bytes = 7;
 }
 
 message PlanResult {
@@ -629,9 +732,25 @@ message PlanResult {
   EffectiveLoadSpec projected_spec = 4;
   repeated DevicePlanBreakdown per_device = 5;
   uint64 required_ram_bytes = 6;
-  uint64 required_ssd_bytes = 7;
-  int32 max_feasible_context = 8;
+  optional uint64 required_ssd_bytes = 7;
+  optional int32 max_feasible_context = 8;
   double bytes_per_kv_token = 9;
+  CacheProfile cache_profile = 10;
+  YarnLimits yarn = 11;
+  optional int32 context_size = 12;
+  double precision = 13;
+  QsaMode cache_mode = 14;
+  optional uint64 weights_bytes = 15;
+  optional uint64 expert_ram_bytes = 16;
+  optional uint64 expert_ssd_bytes = 17;
+  optional uint64 kv_bytes = 18;
+  optional uint64 ram_budget_bytes = 19;
+  optional uint64 ssd_available_bytes = 20;
+  optional uint64 resident_bytes = 21;
+  optional uint64 available_bytes = 22;
+  repeated PlanComponent components = 23;
+  KvTierBudget tier = 24;
+  bool relative = 25;
 }
 ```
 
@@ -1108,7 +1227,7 @@ TyloInfer/
 
 **可整块删除的旧通信、CLI 与双写代码**：
 - C++ 侧：整目录删除 [csrc/commands/](../../csrc/commands/)、原 `csrc/transport/src/stdio.cpp`、`csrc/transport/src/http.cpp`、旧 `csrc/transport/protocol/` 手写 JSON 编解码与帧协议，以及 `csrc/engine/` 中全部无用的 `TYLOINFER_*` 环境变量与 `environment_*` 读取入口；
-- TS 侧：[native-host.ts](../../app/inference/native-host.ts)、[engine.ts](../../app/inference/engine.ts)、旧 stdio 帧解析、进程命令行拼接与环境变量注入逻辑（[launch.ts](../../app/inference/models/launch.ts)）、以及重复的显存/KV/QSA 规则引擎（[load-plan.ts](../../app/inference/models/load-plan.ts)、`app/contracts/rules/{cache-profile,kv,memory,load-context}.ts`）。
+- TS 侧：[native-host.ts](../../app/inference/native-host.ts)、[engine.ts](../../app/inference/engine.ts)、旧 stdio 帧解析、进程命令行拼接与环境变量注入逻辑（[launch.ts](../../app/inference/models/launch.ts)）。
 
 ### 8.2 依赖选型与三端打包约束
 
@@ -1140,6 +1259,22 @@ ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure --no-test
 
 ---
 
+### 8.4 Phase 1 控制面与过渡期
+
+启用 RPC 时，`tyloi-host --listen` 只链接 CPU 模型读取、分词器、硬件采样与 RPC 所需的静态库。CUDA 构建通过 NVML 按需读取设备指标，QSA 布局只使用描述符大小与进程配置。设备布局由原生规划器读取，TS 只消费能力和预算结果。
+
+`InferenceService` 启动时建立所有者租约，硬件查询、模型检查、解码及插件 ABI 查询均使用该连接。HTTP 与插件共用一条 `WatchTelemetry` 流。没有配置二进制时保留 OS 采样。加载或媒体处理首次需要旧传输时才启动 `--serve`，进程退出时先清理旧工作进程，再关闭遥测与租约。过渡期兼容入口在 Unix 转交同目录的 `tyloi-engine`，Windows 仅在调用旧入口时加载 `tyloi-runtime.dll`。
+
+构建上述 RPC 配置后，可运行 `ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure` 验证权限、鉴权、模型分页、流取消与断租退出。单独运行 TS 集成测试时可用 `TYLOINFER_TEST_HOST` 指定可执行文件。
+
+### 8.5 Phase 2 加载规划
+
+`HostControlService.PlanModel` 调用纯 CPU 静态库 `mfq-plan`。加载时，TS 发送 `LoadSpec`、硬件快照、在途预留和目标卷可用字节。Host 直接读取主模型、草稿和配对模型的元数据，跳过分词器和计算后端。未传硬件快照时由 Host 采样。离线对拍可以传入完整的 `ModelInspection`，带有下一页标记或张量数不匹配的分页结果会被拒绝。
+
+`PlanResult` 返回各设备权重、KV、QSA、工作区和额外开销，统一内存只计一次。总 RAM 需求包含常驻开销，`tier` 单独列出 KV 的 RAM 工作集与 SSD 容量。`ram_budget_bytes` 是 KV 总预算，编码 QSA 的生效 `kv.ram_budget_bytes` 扣除工作集后交给运行时。请求配置和生效配置分别保存在 `projected_spec.requested` 和 `projected_spec.effective`，每项调整记录字段路径和原因。模型或资源不满足要求时返回 `feasible = false` 和 `blocking_reasons`，参数格式和读取错误使用 gRPC 状态及二进制错误详情。模型检查首帧也返回缓存结构和 YaRN 上限，客户端据此展示可用选项。
+
+`tyloinfer-kv-plan-test` 逐条核对 KV 参考数据，`tyloinfer-rpc-plan` 通过真实 Host 复验加载边界和可直接作为请求的预算样本。也可运行 `node app/inference/tests/models-load-plan.test.ts <tyloi-host>` 独立对拍。
+
 ## 9. 验证面与分阶段落地路线图
 
 ### 9.1 核心验证面
@@ -1155,19 +1290,11 @@ ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure --no-test
 
 Phase 0 使用独立的 C++ 测试进程监听随机本机回环端口。TS 用生成的客户端调用 `PlanModel`，核对 `projected_spec.requested` 的字段存在性和整数边界，再用缺少 `load_spec` 的请求验证状态码和二进制错误详情。该测试不加载模型。
 
-### 8.4 Phase 1 控制面与过渡期
-
-启用 RPC 时，`tyloi-host --listen` 只链接 CPU 模型读取、分词器、硬件采样与 RPC 所需的静态库。CUDA 构建通过 NVML 按需读取设备指标，QSA 布局只使用描述符大小与进程配置。模型检查中的 `qsa_cache_layout` 供现有 TS 加载规划使用，等 `PlanModel` 接管后再清理。
-
-`InferenceService` 启动时建立所有者租约，硬件查询、模型检查、解码及插件 ABI 查询均使用该连接。HTTP 与插件共用一条 `WatchTelemetry` 流。没有配置二进制时保留 OS 采样。加载或媒体处理首次需要旧传输时才启动 `--serve`，进程退出时先清理旧工作进程，再关闭遥测与租约。过渡期兼容入口在 Unix 转交同目录的 `tyloi-engine`，Windows 仅在调用旧入口时加载 `tyloi-runtime.dll`。
-
-构建上述 RPC 配置后，可运行 `ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure` 验证权限、鉴权、模型分页、流取消与断租退出。单独运行 TS 集成测试时可用 `TYLOINFER_TEST_HOST` 指定可执行文件。
-
 ### 9.2 分阶段渐进落地顺序
 
 0. **阶段 0 — 定稿契约并验证构建链**：建立静态依赖缓存、两端生成、往返测试和 lint 门禁。
 1. **阶段 1 — 最小通路冒烟**：跑通 TS ↔ C++ 最小 `GetHardware` + `WatchTelemetry` 端到端 gRPC 调用（覆盖 Linux UDS、macOS UDS、Windows Loopback + Bearer Token）。
 2. **阶段 2 — 纯 CPU `plan.*` 收口**：将 TS 侧显存/KV/QSA/上下文规划逻辑迁入 `csrc/engine/plan.*` 并通过 `HostControlService.PlanModel` 暴露，用现有测试套件做新旧规划结果对照验证。
 3. **阶段 3 — 新 `tyloi-engine` Worker 与 `tyloi-host` 重建**：基于 `csrc/transport/rpc/` 落地 `WorkerControlService` / `WorkerInferenceService`、`AttachLease` 生命周期绑定、逐卡显存原子预留账本及两跳取消转发。
-4. **阶段 4 — TS 侧切流与旧通信/CLI 退场**：`app/inference/` 切换至 `app/inference/rpc/` 客户端，全量通过现有端到端与桌面端测试后，整块删除 `csrc/commands/`、旧 `stdio`/`http` 传输、断链的旧 HIP `commands/`、TS 显存规则与命令行/环境变量拼接代码；`tyloinfer-d1-native` 在后续阶段并入 Decide。`packaging` 中的 `--self-test-metal` 暂放不动。
+4. **阶段 4 — TS 侧切流与旧通信/CLI 退场**：`app/inference/` 切换至 `app/inference/rpc/` 客户端，全量通过现有端到端与桌面端测试后，整块删除 `csrc/commands/`、旧 `stdio`/`http` 传输、断链的旧 HIP `commands/`、命令行与环境变量拼接代码；`tyloinfer-d1-native` 在后续阶段并入 Decide。`packaging` 中的 `--self-test-metal` 暂放不动。
 5. **阶段 5 — 清空 `TYLOINFER_*` 环境变量与门禁锁死**：删除 `csrc/engine/` 中全部测试/临时 verify 类 `TYLOINFER_*` 环境变量与 `environment_*` 入口，将确有产品价值的项全部纳入 `LoadSpec` → `EngineOptions`，开启 [lint/cpp](../../lint/cpp) 静态禁令彻底防回流。

@@ -10,7 +10,7 @@ message DeviceInfo {
   string name = 2;
   string architecture = 3;
   uint64 total_vram_bytes = 4;
-  uint64 free_vram_bytes = 5;
+  optional uint64 free_vram_bytes = 5;
   uint64 reserved_by_host_bytes = 6;
   double utilization_percent = 7;
   optional double temperature_celsius = 8;
@@ -23,7 +23,7 @@ message HardwareSnapshot {
   int32 cpu_physical_cores = 3;
   int32 cpu_logical_cores = 4;
   uint64 total_ram_bytes = 5;
-  uint64 available_ram_bytes = 6;
+  optional uint64 available_ram_bytes = 6;
   repeated DeviceInfo devices = 7;
   int64 sampled_at_unix_ms = 8;
   string backend = 9;
@@ -38,6 +38,7 @@ message HardwareSnapshot {
   optional uint64 cuda_managed_kv_bytes = 18;
   optional uint64 cuda_staging_bytes = 19;
   string memory_architecture = 20;
+  optional bool stale = 21;
 }
 
 message StaticSnapshot {
@@ -89,6 +90,63 @@ message ModelCapabilities {
   bool prefix_cache = 10;
 }
 
+message CacheFixedComponent {
+  string group = 1;
+  string name = 2;
+  uint64 layers = 3;
+  uint64 bytes = 4;
+  optional uint64 int8_bytes = 5;
+  optional uint64 max_rows = 6;
+}
+
+message CacheComponent {
+  string group = 1;
+  string name = 2;
+  uint64 layers = 3;
+  uint64 bytes_per_row = 4;
+  uint64 tokens_per_row = 5;
+  string allocation = 6;
+  uint64 minimum_rows = 7;
+  string row_rounding = 8;
+  uint64 active_after = 9;
+  string subgroup = 10;
+  optional uint64 head_dimension = 11;
+  optional uint64 kv_heads = 12;
+  optional uint64 max_read_rows_per_token = 13;
+  optional uint64 int8_bytes_per_row = 14;
+}
+
+message WeightMemory {
+  uint64 stream_vram_bytes = 1;
+  uint64 stream_ram_bytes = 2;
+  uint64 resident_vram_bytes = 3;
+}
+
+message TransientAttention {
+  uint64 projection = 1;
+  uint64 score = 2;
+  uint64 tile = 3;
+  uint64 ffn = 4;
+  uint64 output = 5;
+}
+
+message CacheProfile {
+  int32 max_context = 1;
+  uint64 fixed_bytes = 2;
+  repeated CacheFixedComponent fixed_components = 3;
+  repeated CacheComponent components = 4;
+  optional uint64 packed_kv_group = 5;
+  TransientAttention transient_attention = 6;
+  WeightMemory weight_memory = 7;
+}
+
+message YarnLimits {
+  bool supported = 1;
+  optional int32 native = 2;
+  optional int32 maximum = 3;
+  double factor = 4;
+}
+
 message ModelInspection {
   string architecture = 1;
   string format = 2;
@@ -111,11 +169,21 @@ message ModelInspection {
   optional bool decision_vocabulary_readout = 19;
   optional bool vision_resident = 20;
   map<string, uint64> qsa_cache_layout = 21;
+  CacheProfile cache_profile = 22;
+  YarnLimits yarn = 23;
 }
 
 message PlanModelRequest {
   LoadSpec load_spec = 1;
   optional bool include_breakdown = 2;
+  ModelInspection model = 3;
+  ModelInspection draft = 4;
+  ModelInspection paired = 5;
+  HardwareSnapshot hardware = 6;
+  optional uint64 ssd_available_bytes = 7;
+  optional uint64 reserved_ram_bytes = 8;
+  optional uint64 reserved_ssd_bytes = 9;
+  optional bool raw_int8 = 10;
 }
 
 message DecodeTokensRequest {
@@ -135,6 +203,22 @@ message DevicePlanBreakdown {
   uint64 overhead_bytes = 5;
   uint64 total_required_bytes = 6;
   uint64 available_bytes = 7;
+  uint64 qsa_bytes = 8;
+}
+
+message PlanComponent {
+  string name = 1;
+  uint64 bytes = 2;
+}
+
+message KvTierBudget {
+  uint64 indexer_bytes = 1;
+  uint64 raw_bytes = 2;
+  uint64 gpu_budget_bytes = 3;
+  uint64 ram_required_bytes = 4;
+  double fraction = 5;
+  uint64 ram_working_set_bytes = 6;
+  uint64 ssd_capacity_bytes = 7;
 }
 
 message PlanResult {
@@ -144,7 +228,23 @@ message PlanResult {
   EffectiveLoadSpec projected_spec = 4;
   repeated DevicePlanBreakdown per_device = 5;
   uint64 required_ram_bytes = 6;
-  uint64 required_ssd_bytes = 7;
-  int32 max_feasible_context = 8;
+  optional uint64 required_ssd_bytes = 7;
+  optional int32 max_feasible_context = 8;
   double bytes_per_kv_token = 9;
+  CacheProfile cache_profile = 10;
+  YarnLimits yarn = 11;
+  optional int32 context_size = 12;
+  double precision = 13;
+  QsaMode cache_mode = 14;
+  optional uint64 weights_bytes = 15;
+  optional uint64 expert_ram_bytes = 16;
+  optional uint64 expert_ssd_bytes = 17;
+  optional uint64 kv_bytes = 18;
+  optional uint64 ram_budget_bytes = 19;
+  optional uint64 ssd_available_bytes = 20;
+  optional uint64 resident_bytes = 21;
+  optional uint64 available_bytes = 22;
+  repeated PlanComponent components = 23;
+  KvTierBudget tier = 24;
+  bool relative = 25;
 }

@@ -1400,7 +1400,14 @@ void test(
     try {
       const model = await runtime.models.register(path);
       for (const bits of [8, 3.5] as const) {
-        await model.load({ contextSize: 2048, kvPlacement: 'ram', kvQuantizationBits: bits });
+        const options = {
+          contextSize: 2048,
+          kvPlacement: 'ram' as const,
+          kvQuantizationBits: bits,
+        };
+        const plan = await model.loadPlan(options);
+        assert.equal(plan.tier?.indexerBytes, (2048 + 512) * (64 + 2) * 2);
+        await model.load(options);
         const status = (await model.status()).runtime;
         assert.equal(status?.kv_quantization_supported, 1);
         assert.equal(status?.kv_quantization_bits, bits);

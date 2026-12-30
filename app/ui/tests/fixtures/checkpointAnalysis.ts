@@ -133,6 +133,8 @@ export function analysisFixture(dense = false): CheckpointAnalysis {
           tokens_per_row: 1,
           allocation: 'power_of_two',
           minimum_rows: 16,
+          row_rounding: 'ceil' as const,
+          active_after: 0,
         },
         ...(dense
           ? []
@@ -146,6 +148,8 @@ export function analysisFixture(dense = false): CheckpointAnalysis {
                 tokens_per_row: 1,
                 allocation: 'power_of_two' as const,
                 minimum_rows: 16,
+                row_rounding: 'ceil' as const,
+                active_after: 0,
               },
               {
                 group: 'QSA',

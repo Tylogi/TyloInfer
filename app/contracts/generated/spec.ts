@@ -41,11 +41,23 @@ export const QsaMode = {
 
 export type QsaMode = (typeof QsaMode)[keyof typeof QsaMode];
 
+export const KvAllocationMode = {
+  KV_ALLOCATION_MODE_UNSPECIFIED: 0,
+  KV_ALLOCATION_MODE_DYNAMIC: 1,
+  KV_ALLOCATION_MODE_PREALLOCATED: 2,
+  KV_ALLOCATION_MODE_SAFE: 3,
+  KV_ALLOCATION_MODE_STREAMING: 4,
+  UNRECOGNIZED: -1,
+} as const;
+
+export type KvAllocationMode = (typeof KvAllocationMode)[keyof typeof KvAllocationMode];
+
 export interface ModelSourceSpec {
   modelPath?: string | undefined;
   companionPaths: string[];
   tokenizerPath?: string | undefined;
   pluginPaths: string[];
+  configPath?: string | undefined;
 }
 
 export interface PlacementSpec {
@@ -59,6 +71,8 @@ export interface PlacementSpec {
   moeGpuCacheBytes?: bigint | undefined;
   moeCacheProfile?: string | undefined;
   ssdStreaming?: boolean | undefined;
+  streamLayerWeights?: boolean | undefined;
+  moeHostCacheBytes?: bigint | undefined;
 }
 
 export interface ContextSpec {
@@ -66,6 +80,8 @@ export interface ContextSpec {
   enableYarn?: boolean | undefined;
   yarnFactor?: number | undefined;
   yarnOriginalMaxTokens?: number | undefined;
+  automatic?: boolean | undefined;
+  maxContextSize?: number | undefined;
 }
 
 export interface KvCacheSpec {
@@ -78,6 +94,10 @@ export interface KvCacheSpec {
   ramBudgetBytes?: bigint | undefined;
   qsaMode?: QsaMode | undefined;
   qsaSsdDirectory?: string | undefined;
+  allocation?: KvAllocationMode | undefined;
+  vramPreallocated?: boolean | undefined;
+  qsaGpuBudgetBytes?: bigint | undefined;
+  qsaRamBudgetBytes?: bigint | undefined;
 }
 
 export interface PrefixCacheSpec {
@@ -96,6 +116,8 @@ export interface BatchingSpec {
   packedPrefill?: boolean | undefined;
   residentBudgetBytes?: bigint | undefined;
   onlineBudget?: boolean | undefined;
+  reservePercent?: number | undefined;
+  workspaceBytes?: bigint | undefined;
 }
 
 export interface SpeculativeSpec {

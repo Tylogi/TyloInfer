@@ -2,9 +2,9 @@ import { useSharedDisplay } from '../../primitives/presentation';
 import { useId, useState } from 'react';
 import { CaretRightIcon } from '@phosphor-icons/react';
 import { formatNumber } from '@contracts/format/numbers';
-import type { ModelCacheProfile, RuntimeInstance } from '@contracts/api';
+import type { RuntimeInstance } from '@contracts/api';
+import type { LoadPlan } from '@contracts/api/native';
 import { MIN_MANUAL_CONTEXT } from '@contracts/rules/load-context';
-import { streamingCacheEstimate } from '@contracts/rules/memory';
 
 interface Props {
   model: RuntimeInstance;
@@ -13,7 +13,7 @@ interface Props {
   budget: string;
   separateVram?: boolean;
   ramBudget?: string;
-  profile?: ModelCacheProfile | null;
+  plan?: LoadPlan | null;
   metadataError?: string;
   disabled: boolean;
   onEnabledChange: (value: boolean) => void;
@@ -30,7 +30,7 @@ export function QsaKvOffloadPanel({
   budget,
   separateVram = false,
   ramBudget = '',
-  profile,
+  plan,
   metadataError,
   disabled,
   onEnabledChange,
@@ -43,16 +43,17 @@ export function QsaKvOffloadPanel({
   const contentId = useId();
   const [expanded, setExpanded] = useState(false);
   const supported = model.qsa_kv_offload_supported === true;
-  const budgetBytes = budget.trim() === '' ? 0 : Math.round(Number(budget) * 2 ** 30);
-  const estimate = profile ? streamingCacheEstimate(profile, context, budgetBytes) : null;
+  const indexer = plan?.tier?.indexerBytes ?? null;
+  const raw = plan?.tier?.rawBytes ?? null;
+  const ssd = plan?.tier?.ssdCapacityBytes ?? plan?.ssdRequiredBytes ?? null;
   const capacity = (bytes: number) =>
     bytes >= 2 ** 30
       ? `${formatNumber(bytes / 2 ** 30, 2)} GiB`
       : `${formatNumber(bytes / 2 ** 20, 2)} MiB`;
-  const estimateHint = estimate
+  const estimateHint = plan
     ? tr(
-        `完整 Indexer 需求 ${capacity(estimate.requiredIndexer)}，按 KV 常驻预算限制上限；原始 KV 下界另扣除 I/O 缓冲。`,
-        `Full Indexer requirement ${capacity(estimate.requiredIndexer)}, capped by the resident KV budget; the raw KV floor also subtracts I/O buffers.`,
+        `原生计划：Indexer ${capacity(indexer ?? 0)}，原始 KV ${capacity(raw ?? 0)}，SSD ${capacity(ssd ?? 0)}。`,
+        `Native plan: Indexer ${capacity(indexer ?? 0)}, raw KV ${capacity(raw ?? 0)}, SSD ${capacity(ssd ?? 0)}.`,
       )
     : metadataError ||
       tr('模型缓存结构信息不可用或正在读取。', 'Model cache metadata is unavailable or loading.');
@@ -193,11 +194,11 @@ export function QsaKvOffloadPanel({
             <div className="qsa-kv-estimate" title={estimateHint}>
               <div>
                 <span>{tr('Indexer 上限估算', 'Indexer limit estimate')}</span>
-                <b>{estimate ? capacity(estimate.indexerLimit) : '—'}</b>
+                <b>{indexer == null ? '—' : capacity(indexer)}</b>
               </div>
               <div>
                 <span>{tr('原始 KV 常驻下界', 'Raw KV residency floor')}</span>
-                <b>{estimate ? capacity(estimate.rawFloor) : '—'}</b>
+                <b>{raw == null ? '—' : capacity(raw)}</b>
               </div>
               <div
                 title={tr(
@@ -206,7 +207,7 @@ export function QsaKvOffloadPanel({
                 )}
               >
                 <span>{tr('最大 Indexer 缓存读取量/token', 'Maximum Indexer reads/token')}</span>
-                <b>{estimate ? capacity(estimate.indexerReadPerToken) : '—'}</b>
+                <b>{ssd == null ? '—' : capacity(ssd)}</b>
               </div>
               <div
                 title={tr(
@@ -215,9 +216,7 @@ export function QsaKvOffloadPanel({
                 )}
               >
                 <span>{tr('最大原始 KV 读取量/token', 'Maximum raw KV reads/token')}</span>
-                <b>
-                  {estimate?.rawReadPerToken != null ? capacity(estimate.rawReadPerToken) : '—'}
-                </b>
+                <b>{ssd == null ? '—' : capacity(ssd)}</b>
               </div>
             </div>
             <p className="qsa-kv-description qsa-kv-note">

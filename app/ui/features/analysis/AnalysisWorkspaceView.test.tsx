@@ -190,35 +190,31 @@ it('keeps Shared charts collapsed, excludes FFN from All and places both routers
   expect(screen.getByRole('img', { name: 'All per-layer bpw bar heatmap' })).toBeInTheDocument();
 });
 
-it('adds a collapsed KV calculator with projection breakdown and resets it per model', async () => {
+it('shows the native cache profile and resets it per model', async () => {
   const { container } = render(<Workspace />);
   await screen.findByText('Model structure');
-  expect((container.querySelector('.kv-cache-planner') as HTMLDetailsElement).open).toBe(false);
-  fireEvent.click(screen.getByText('KV Cache curve & calculator'));
-  expect(screen.getByRole('row', { name: /QSA total cache/ })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'ctx 8192' }));
-  expect(screen.getByRole('spinbutton', { name: 'Expected ctx' })).toHaveValue(8192);
+  expect(
+    (container.querySelector('.analysis-native-cache-profile') as HTMLDetailsElement).open,
+  ).toBe(false);
+  fireEvent.click(screen.getByText('Native cache profile'));
+  expect(screen.getByText(/QSA raw_kv/)).toBeInTheDocument();
   fireEvent.change(screen.getByRole('combobox', { name: 'Select model' }), {
     target: { value: analysisArtifacts[1].id },
   });
   await screen.findByText('qwen3_5');
-  expect((container.querySelector('.kv-cache-planner') as HTMLDetailsElement).open).toBe(false);
-  fireEvent.click(screen.getByText('KV Cache curve & calculator'));
-  expect(screen.getByRole('spinbutton', { name: 'Expected ctx' })).toHaveValue(4096);
-  expect(screen.getByRole('row', { name: /GQA total cache/ })).toBeInTheDocument();
   expect(
-    within(container.querySelector('.kv-cache-planner')!).queryByRole('row', {
-      name: /QSA|GDN|PLE|Indexer/,
-    }),
-  ).not.toBeInTheDocument();
+    (container.querySelector('.analysis-native-cache-profile') as HTMLDetailsElement).open,
+  ).toBe(false);
+  fireEvent.click(screen.getByText('Native cache profile'));
+  expect(screen.getByText(/GQA raw_kv/)).toBeInTheDocument();
 });
 
-it('does not show a KV calculator for an architecture with only GDN layers', async () => {
+it('shows the native cache profile for an architecture with only GDN layers', async () => {
   const analysis = analysisFixture(true);
   analysis.attention_distribution = { GDN: Array.from({ length: 12 }, (_, index) => index) };
   render(<Workspace initial={analysis} />);
   await screen.findByText('Model structure');
-  expect(screen.queryByText('KV Cache curve & calculator')).not.toBeInTheDocument();
+  expect(screen.getByText('Native cache profile')).toBeInTheDocument();
 });
 
 it('expands model configuration details and resets them when switching models', async () => {

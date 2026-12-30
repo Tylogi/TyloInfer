@@ -120,12 +120,12 @@ export function studioReads(inference: InferenceService) {
     analysis: async (p, signal) => {
       const model = await inference.models.get(p.model!, signal);
       const details = await inspection(model, signal, true);
-      return analysisView(model.describe(), details, (await hardware()).backend === 'cuda');
+      return analysisView(model.describe(), details);
     },
     cache_profile: async (p, signal) => {
       const model = await inference.models.get(p.model!, signal);
       const details = await inspection(model, signal);
-      return { profile: nativeCacheProfile(details, (await hardware()).backend === 'cuda') };
+      return { profile: nativeCacheProfile(details) };
     },
     directory: async (p, signal) => {
       const file = p.model

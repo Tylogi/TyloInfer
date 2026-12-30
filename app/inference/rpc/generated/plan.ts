@@ -6,14 +6,14 @@
 
 import { BinaryReader, BinaryWriter } from '@bufbuild/protobuf/wire';
 import { DeviceId, DynamicMetrics, ErrorDetail } from './common.ts';
-import { EffectiveLoadSpec, InstanceSnapshot, LoadSpec } from './spec.ts';
+import { EffectiveLoadSpec, InstanceSnapshot, LoadSpec, type QsaMode } from './spec.ts';
 
 export interface DeviceInfo {
   id?: DeviceId | undefined;
   name: string;
   architecture: string;
   totalVramBytes: bigint;
-  freeVramBytes: bigint;
+  freeVramBytes?: bigint | undefined;
   reservedByHostBytes: bigint;
   utilizationPercent: number;
   temperatureCelsius?: number | undefined;
@@ -26,7 +26,7 @@ export interface HardwareSnapshot {
   cpuPhysicalCores: number;
   cpuLogicalCores: number;
   totalRamBytes: bigint;
-  availableRamBytes: bigint;
+  availableRamBytes?: bigint | undefined;
   devices: DeviceInfo[];
   sampledAtUnixMs: bigint;
   backend: string;
@@ -41,6 +41,7 @@ export interface HardwareSnapshot {
   cudaManagedKvBytes?: bigint | undefined;
   cudaStagingBytes?: bigint | undefined;
   memoryArchitecture: string;
+  stale?: boolean | undefined;
 }
 
 export interface StaticSnapshot {
@@ -95,6 +96,63 @@ export interface ModelCapabilities {
   prefixCache: boolean;
 }
 
+export interface CacheFixedComponent {
+  group: string;
+  name: string;
+  layers: bigint;
+  bytes: bigint;
+  int8Bytes?: bigint | undefined;
+  maxRows?: bigint | undefined;
+}
+
+export interface CacheComponent {
+  group: string;
+  name: string;
+  layers: bigint;
+  bytesPerRow: bigint;
+  tokensPerRow: bigint;
+  allocation: string;
+  minimumRows: bigint;
+  rowRounding: string;
+  activeAfter: bigint;
+  subgroup: string;
+  headDimension?: bigint | undefined;
+  kvHeads?: bigint | undefined;
+  maxReadRowsPerToken?: bigint | undefined;
+  int8BytesPerRow?: bigint | undefined;
+}
+
+export interface WeightMemory {
+  streamVramBytes: bigint;
+  streamRamBytes: bigint;
+  residentVramBytes: bigint;
+}
+
+export interface TransientAttention {
+  projection: bigint;
+  score: bigint;
+  tile: bigint;
+  ffn: bigint;
+  output: bigint;
+}
+
+export interface CacheProfile {
+  maxContext: number;
+  fixedBytes: bigint;
+  fixedComponents: CacheFixedComponent[];
+  components: CacheComponent[];
+  packedKvGroup?: bigint | undefined;
+  transientAttention?: TransientAttention | undefined;
+  weightMemory?: WeightMemory | undefined;
+}
+
+export interface YarnLimits {
+  supported: boolean;
+  native?: number | undefined;
+  maximum?: number | undefined;
+  factor: number;
+}
+
 export interface ModelInspection {
   architecture: string;
   format: string;
@@ -117,6 +175,8 @@ export interface ModelInspection {
   decisionVocabularyReadout?: boolean | undefined;
   visionResident?: boolean | undefined;
   qsaCacheLayout: { [key: string]: bigint };
+  cacheProfile?: CacheProfile | undefined;
+  yarn?: YarnLimits | undefined;
 }
 
 export interface ModelInspection_MetadataEntry {
@@ -132,6 +192,14 @@ export interface ModelInspection_QsaCacheLayoutEntry {
 export interface PlanModelRequest {
   loadSpec?: LoadSpec | undefined;
   includeBreakdown?: boolean | undefined;
+  model?: ModelInspection | undefined;
+  draft?: ModelInspection | undefined;
+  paired?: ModelInspection | undefined;
+  hardware?: HardwareSnapshot | undefined;
+  ssdAvailableBytes?: bigint | undefined;
+  reservedRamBytes?: bigint | undefined;
+  reservedSsdBytes?: bigint | undefined;
+  rawInt8?: boolean | undefined;
 }
 
 export interface DecodeTokensRequest {
@@ -151,6 +219,22 @@ export interface DevicePlanBreakdown {
   overheadBytes: bigint;
   totalRequiredBytes: bigint;
   availableBytes: bigint;
+  qsaBytes: bigint;
+}
+
+export interface PlanComponent {
+  name: string;
+  bytes: bigint;
+}
+
+export interface KvTierBudget {
+  indexerBytes: bigint;
+  rawBytes: bigint;
+  gpuBudgetBytes: bigint;
+  ramRequiredBytes: bigint;
+  fraction: number;
+  ramWorkingSetBytes: bigint;
+  ssdCapacityBytes: bigint;
 }
 
 export interface PlanResult {
@@ -160,9 +244,25 @@ export interface PlanResult {
   projectedSpec?: EffectiveLoadSpec | undefined;
   perDevice: DevicePlanBreakdown[];
   requiredRamBytes: bigint;
-  requiredSsdBytes: bigint;
-  maxFeasibleContext: number;
+  requiredSsdBytes?: bigint | undefined;
+  maxFeasibleContext?: number | undefined;
   bytesPerKvToken: number;
+  cacheProfile?: CacheProfile | undefined;
+  yarn?: YarnLimits | undefined;
+  contextSize?: number | undefined;
+  precision: number;
+  cacheMode: QsaMode;
+  weightsBytes?: bigint | undefined;
+  expertRamBytes?: bigint | undefined;
+  expertSsdBytes?: bigint | undefined;
+  kvBytes?: bigint | undefined;
+  ramBudgetBytes?: bigint | undefined;
+  ssdAvailableBytes?: bigint | undefined;
+  residentBytes?: bigint | undefined;
+  availableBytes?: bigint | undefined;
+  components: PlanComponent[];
+  tier?: KvTierBudget | undefined;
+  relative: boolean;
 }
 
 function createBaseDeviceInfo(): DeviceInfo {
@@ -171,7 +271,7 @@ function createBaseDeviceInfo(): DeviceInfo {
     name: '',
     architecture: '',
     totalVramBytes: 0n,
-    freeVramBytes: 0n,
+    freeVramBytes: undefined,
     reservedByHostBytes: 0n,
     utilizationPercent: 0,
     temperatureCelsius: undefined,
@@ -198,7 +298,7 @@ export const DeviceInfo: MessageFns<DeviceInfo> = {
       }
       writer.uint32(32).uint64(message.totalVramBytes);
     }
-    if (message.freeVramBytes !== 0n) {
+    if (message.freeVramBytes !== undefined) {
       if (BigInt.asUintN(64, message.freeVramBytes) !== message.freeVramBytes) {
         throw new globalThis.Error(
           'value provided for field message.freeVramBytes of type uint64 too large',
@@ -322,7 +422,7 @@ function createBaseHardwareSnapshot(): HardwareSnapshot {
     cpuPhysicalCores: 0,
     cpuLogicalCores: 0,
     totalRamBytes: 0n,
-    availableRamBytes: 0n,
+    availableRamBytes: undefined,
     devices: [],
     sampledAtUnixMs: 0n,
     backend: '',
@@ -337,6 +437,7 @@ function createBaseHardwareSnapshot(): HardwareSnapshot {
     cudaManagedKvBytes: undefined,
     cudaStagingBytes: undefined,
     memoryArchitecture: '',
+    stale: undefined,
   };
 }
 
@@ -362,7 +463,7 @@ export const HardwareSnapshot: MessageFns<HardwareSnapshot> = {
       }
       writer.uint32(40).uint64(message.totalRamBytes);
     }
-    if (message.availableRamBytes !== 0n) {
+    if (message.availableRamBytes !== undefined) {
       if (BigInt.asUintN(64, message.availableRamBytes) !== message.availableRamBytes) {
         throw new globalThis.Error(
           'value provided for field message.availableRamBytes of type uint64 too large',
@@ -436,6 +537,9 @@ export const HardwareSnapshot: MessageFns<HardwareSnapshot> = {
     }
     if (message.memoryArchitecture !== '') {
       writer.uint32(162).string(message.memoryArchitecture);
+    }
+    if (message.stale !== undefined) {
+      writer.uint32(168).bool(message.stale);
     }
     return writer;
   },
@@ -605,6 +709,14 @@ export const HardwareSnapshot: MessageFns<HardwareSnapshot> = {
           }
 
           message.memoryArchitecture = reader.string();
+          continue;
+        }
+        case 21: {
+          if (tag !== 168) {
+            break;
+          }
+
+          message.stale = reader.bool();
           continue;
         }
       }
@@ -1152,6 +1264,727 @@ export const ModelCapabilities: MessageFns<ModelCapabilities> = {
   },
 };
 
+function createBaseCacheFixedComponent(): CacheFixedComponent {
+  return { group: '', name: '', layers: 0n, bytes: 0n, int8Bytes: undefined, maxRows: undefined };
+}
+
+export const CacheFixedComponent: MessageFns<CacheFixedComponent> = {
+  encode(message: CacheFixedComponent, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.group !== '') {
+      writer.uint32(10).string(message.group);
+    }
+    if (message.name !== '') {
+      writer.uint32(18).string(message.name);
+    }
+    if (message.layers !== 0n) {
+      if (BigInt.asUintN(64, message.layers) !== message.layers) {
+        throw new globalThis.Error(
+          'value provided for field message.layers of type uint64 too large',
+        );
+      }
+      writer.uint32(24).uint64(message.layers);
+    }
+    if (message.bytes !== 0n) {
+      if (BigInt.asUintN(64, message.bytes) !== message.bytes) {
+        throw new globalThis.Error(
+          'value provided for field message.bytes of type uint64 too large',
+        );
+      }
+      writer.uint32(32).uint64(message.bytes);
+    }
+    if (message.int8Bytes !== undefined) {
+      if (BigInt.asUintN(64, message.int8Bytes) !== message.int8Bytes) {
+        throw new globalThis.Error(
+          'value provided for field message.int8Bytes of type uint64 too large',
+        );
+      }
+      writer.uint32(40).uint64(message.int8Bytes);
+    }
+    if (message.maxRows !== undefined) {
+      if (BigInt.asUintN(64, message.maxRows) !== message.maxRows) {
+        throw new globalThis.Error(
+          'value provided for field message.maxRows of type uint64 too large',
+        );
+      }
+      writer.uint32(48).uint64(message.maxRows);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CacheFixedComponent {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseCacheFixedComponent();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.group = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.name = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.layers = reader.uint64() as bigint;
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.bytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.int8Bytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.maxRows = reader.uint64() as bigint;
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseCacheComponent(): CacheComponent {
+  return {
+    group: '',
+    name: '',
+    layers: 0n,
+    bytesPerRow: 0n,
+    tokensPerRow: 0n,
+    allocation: '',
+    minimumRows: 0n,
+    rowRounding: '',
+    activeAfter: 0n,
+    subgroup: '',
+    headDimension: undefined,
+    kvHeads: undefined,
+    maxReadRowsPerToken: undefined,
+    int8BytesPerRow: undefined,
+  };
+}
+
+export const CacheComponent: MessageFns<CacheComponent> = {
+  encode(message: CacheComponent, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.group !== '') {
+      writer.uint32(10).string(message.group);
+    }
+    if (message.name !== '') {
+      writer.uint32(18).string(message.name);
+    }
+    if (message.layers !== 0n) {
+      if (BigInt.asUintN(64, message.layers) !== message.layers) {
+        throw new globalThis.Error(
+          'value provided for field message.layers of type uint64 too large',
+        );
+      }
+      writer.uint32(24).uint64(message.layers);
+    }
+    if (message.bytesPerRow !== 0n) {
+      if (BigInt.asUintN(64, message.bytesPerRow) !== message.bytesPerRow) {
+        throw new globalThis.Error(
+          'value provided for field message.bytesPerRow of type uint64 too large',
+        );
+      }
+      writer.uint32(32).uint64(message.bytesPerRow);
+    }
+    if (message.tokensPerRow !== 0n) {
+      if (BigInt.asUintN(64, message.tokensPerRow) !== message.tokensPerRow) {
+        throw new globalThis.Error(
+          'value provided for field message.tokensPerRow of type uint64 too large',
+        );
+      }
+      writer.uint32(40).uint64(message.tokensPerRow);
+    }
+    if (message.allocation !== '') {
+      writer.uint32(50).string(message.allocation);
+    }
+    if (message.minimumRows !== 0n) {
+      if (BigInt.asUintN(64, message.minimumRows) !== message.minimumRows) {
+        throw new globalThis.Error(
+          'value provided for field message.minimumRows of type uint64 too large',
+        );
+      }
+      writer.uint32(56).uint64(message.minimumRows);
+    }
+    if (message.rowRounding !== '') {
+      writer.uint32(66).string(message.rowRounding);
+    }
+    if (message.activeAfter !== 0n) {
+      if (BigInt.asUintN(64, message.activeAfter) !== message.activeAfter) {
+        throw new globalThis.Error(
+          'value provided for field message.activeAfter of type uint64 too large',
+        );
+      }
+      writer.uint32(72).uint64(message.activeAfter);
+    }
+    if (message.subgroup !== '') {
+      writer.uint32(82).string(message.subgroup);
+    }
+    if (message.headDimension !== undefined) {
+      if (BigInt.asUintN(64, message.headDimension) !== message.headDimension) {
+        throw new globalThis.Error(
+          'value provided for field message.headDimension of type uint64 too large',
+        );
+      }
+      writer.uint32(88).uint64(message.headDimension);
+    }
+    if (message.kvHeads !== undefined) {
+      if (BigInt.asUintN(64, message.kvHeads) !== message.kvHeads) {
+        throw new globalThis.Error(
+          'value provided for field message.kvHeads of type uint64 too large',
+        );
+      }
+      writer.uint32(96).uint64(message.kvHeads);
+    }
+    if (message.maxReadRowsPerToken !== undefined) {
+      if (BigInt.asUintN(64, message.maxReadRowsPerToken) !== message.maxReadRowsPerToken) {
+        throw new globalThis.Error(
+          'value provided for field message.maxReadRowsPerToken of type uint64 too large',
+        );
+      }
+      writer.uint32(104).uint64(message.maxReadRowsPerToken);
+    }
+    if (message.int8BytesPerRow !== undefined) {
+      if (BigInt.asUintN(64, message.int8BytesPerRow) !== message.int8BytesPerRow) {
+        throw new globalThis.Error(
+          'value provided for field message.int8BytesPerRow of type uint64 too large',
+        );
+      }
+      writer.uint32(112).uint64(message.int8BytesPerRow);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CacheComponent {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseCacheComponent();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.group = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.name = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.layers = reader.uint64() as bigint;
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.bytesPerRow = reader.uint64() as bigint;
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.tokensPerRow = reader.uint64() as bigint;
+          continue;
+        }
+        case 6: {
+          if (tag !== 50) {
+            break;
+          }
+
+          message.allocation = reader.string();
+          continue;
+        }
+        case 7: {
+          if (tag !== 56) {
+            break;
+          }
+
+          message.minimumRows = reader.uint64() as bigint;
+          continue;
+        }
+        case 8: {
+          if (tag !== 66) {
+            break;
+          }
+
+          message.rowRounding = reader.string();
+          continue;
+        }
+        case 9: {
+          if (tag !== 72) {
+            break;
+          }
+
+          message.activeAfter = reader.uint64() as bigint;
+          continue;
+        }
+        case 10: {
+          if (tag !== 82) {
+            break;
+          }
+
+          message.subgroup = reader.string();
+          continue;
+        }
+        case 11: {
+          if (tag !== 88) {
+            break;
+          }
+
+          message.headDimension = reader.uint64() as bigint;
+          continue;
+        }
+        case 12: {
+          if (tag !== 96) {
+            break;
+          }
+
+          message.kvHeads = reader.uint64() as bigint;
+          continue;
+        }
+        case 13: {
+          if (tag !== 104) {
+            break;
+          }
+
+          message.maxReadRowsPerToken = reader.uint64() as bigint;
+          continue;
+        }
+        case 14: {
+          if (tag !== 112) {
+            break;
+          }
+
+          message.int8BytesPerRow = reader.uint64() as bigint;
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseWeightMemory(): WeightMemory {
+  return { streamVramBytes: 0n, streamRamBytes: 0n, residentVramBytes: 0n };
+}
+
+export const WeightMemory: MessageFns<WeightMemory> = {
+  encode(message: WeightMemory, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.streamVramBytes !== 0n) {
+      if (BigInt.asUintN(64, message.streamVramBytes) !== message.streamVramBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.streamVramBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(8).uint64(message.streamVramBytes);
+    }
+    if (message.streamRamBytes !== 0n) {
+      if (BigInt.asUintN(64, message.streamRamBytes) !== message.streamRamBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.streamRamBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(16).uint64(message.streamRamBytes);
+    }
+    if (message.residentVramBytes !== 0n) {
+      if (BigInt.asUintN(64, message.residentVramBytes) !== message.residentVramBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.residentVramBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(24).uint64(message.residentVramBytes);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): WeightMemory {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseWeightMemory();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.streamVramBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.streamRamBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.residentVramBytes = reader.uint64() as bigint;
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseTransientAttention(): TransientAttention {
+  return { projection: 0n, score: 0n, tile: 0n, ffn: 0n, output: 0n };
+}
+
+export const TransientAttention: MessageFns<TransientAttention> = {
+  encode(message: TransientAttention, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.projection !== 0n) {
+      if (BigInt.asUintN(64, message.projection) !== message.projection) {
+        throw new globalThis.Error(
+          'value provided for field message.projection of type uint64 too large',
+        );
+      }
+      writer.uint32(8).uint64(message.projection);
+    }
+    if (message.score !== 0n) {
+      if (BigInt.asUintN(64, message.score) !== message.score) {
+        throw new globalThis.Error(
+          'value provided for field message.score of type uint64 too large',
+        );
+      }
+      writer.uint32(16).uint64(message.score);
+    }
+    if (message.tile !== 0n) {
+      if (BigInt.asUintN(64, message.tile) !== message.tile) {
+        throw new globalThis.Error(
+          'value provided for field message.tile of type uint64 too large',
+        );
+      }
+      writer.uint32(24).uint64(message.tile);
+    }
+    if (message.ffn !== 0n) {
+      if (BigInt.asUintN(64, message.ffn) !== message.ffn) {
+        throw new globalThis.Error('value provided for field message.ffn of type uint64 too large');
+      }
+      writer.uint32(32).uint64(message.ffn);
+    }
+    if (message.output !== 0n) {
+      if (BigInt.asUintN(64, message.output) !== message.output) {
+        throw new globalThis.Error(
+          'value provided for field message.output of type uint64 too large',
+        );
+      }
+      writer.uint32(40).uint64(message.output);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): TransientAttention {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseTransientAttention();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.projection = reader.uint64() as bigint;
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.score = reader.uint64() as bigint;
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.tile = reader.uint64() as bigint;
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.ffn = reader.uint64() as bigint;
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.output = reader.uint64() as bigint;
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseCacheProfile(): CacheProfile {
+  return {
+    maxContext: 0,
+    fixedBytes: 0n,
+    fixedComponents: [],
+    components: [],
+    packedKvGroup: undefined,
+    transientAttention: undefined,
+    weightMemory: undefined,
+  };
+}
+
+export const CacheProfile: MessageFns<CacheProfile> = {
+  encode(message: CacheProfile, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.maxContext !== 0) {
+      writer.uint32(8).int32(message.maxContext);
+    }
+    if (message.fixedBytes !== 0n) {
+      if (BigInt.asUintN(64, message.fixedBytes) !== message.fixedBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.fixedBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(16).uint64(message.fixedBytes);
+    }
+    for (const v of message.fixedComponents) {
+      CacheFixedComponent.encode(v, writer.uint32(26).fork()).join();
+    }
+    for (const v of message.components) {
+      CacheComponent.encode(v, writer.uint32(34).fork()).join();
+    }
+    if (message.packedKvGroup !== undefined) {
+      if (BigInt.asUintN(64, message.packedKvGroup) !== message.packedKvGroup) {
+        throw new globalThis.Error(
+          'value provided for field message.packedKvGroup of type uint64 too large',
+        );
+      }
+      writer.uint32(40).uint64(message.packedKvGroup);
+    }
+    if (message.transientAttention !== undefined) {
+      TransientAttention.encode(message.transientAttention, writer.uint32(50).fork()).join();
+    }
+    if (message.weightMemory !== undefined) {
+      WeightMemory.encode(message.weightMemory, writer.uint32(58).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CacheProfile {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseCacheProfile();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.maxContext = reader.int32();
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.fixedBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.fixedComponents.push(CacheFixedComponent.decode(reader, reader.uint32()));
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.components.push(CacheComponent.decode(reader, reader.uint32()));
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.packedKvGroup = reader.uint64() as bigint;
+          continue;
+        }
+        case 6: {
+          if (tag !== 50) {
+            break;
+          }
+
+          message.transientAttention = TransientAttention.decode(reader, reader.uint32());
+          continue;
+        }
+        case 7: {
+          if (tag !== 58) {
+            break;
+          }
+
+          message.weightMemory = WeightMemory.decode(reader, reader.uint32());
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseYarnLimits(): YarnLimits {
+  return { supported: false, native: undefined, maximum: undefined, factor: 0 };
+}
+
+export const YarnLimits: MessageFns<YarnLimits> = {
+  encode(message: YarnLimits, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.supported !== false) {
+      writer.uint32(8).bool(message.supported);
+    }
+    if (message.native !== undefined) {
+      writer.uint32(16).int32(message.native);
+    }
+    if (message.maximum !== undefined) {
+      writer.uint32(24).int32(message.maximum);
+    }
+    if (message.factor !== 0) {
+      writer.uint32(33).double(message.factor);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): YarnLimits {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseYarnLimits();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.supported = reader.bool();
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.native = reader.int32();
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.maximum = reader.int32();
+          continue;
+        }
+        case 4: {
+          if (tag !== 33) {
+            break;
+          }
+
+          message.factor = reader.double();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
 function createBaseModelInspection(): ModelInspection {
   return {
     architecture: '',
@@ -1175,6 +2008,8 @@ function createBaseModelInspection(): ModelInspection {
     decisionVocabularyReadout: undefined,
     visionResident: undefined,
     qsaCacheLayout: {},
+    cacheProfile: undefined,
+    yarn: undefined,
   };
 }
 
@@ -1253,6 +2088,12 @@ export const ModelInspection: MessageFns<ModelInspection> = {
     Object.entries(message.qsaCacheLayout).forEach(([key, value]) => {
       ModelInspection_QsaCacheLayoutEntry.encode({ key, value }, writer.uint32(170).fork()).join();
     });
+    if (message.cacheProfile !== undefined) {
+      CacheProfile.encode(message.cacheProfile, writer.uint32(178).fork()).join();
+    }
+    if (message.yarn !== undefined) {
+      YarnLimits.encode(message.yarn, writer.uint32(186).fork()).join();
+    }
     return writer;
   },
 
@@ -1437,6 +2278,22 @@ export const ModelInspection: MessageFns<ModelInspection> = {
           }
           continue;
         }
+        case 22: {
+          if (tag !== 178) {
+            break;
+          }
+
+          message.cacheProfile = CacheProfile.decode(reader, reader.uint32());
+          continue;
+        }
+        case 23: {
+          if (tag !== 186) {
+            break;
+          }
+
+          message.yarn = YarnLimits.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1556,7 +2413,18 @@ export const ModelInspection_QsaCacheLayoutEntry: MessageFns<ModelInspection_Qsa
   };
 
 function createBasePlanModelRequest(): PlanModelRequest {
-  return { loadSpec: undefined, includeBreakdown: undefined };
+  return {
+    loadSpec: undefined,
+    includeBreakdown: undefined,
+    model: undefined,
+    draft: undefined,
+    paired: undefined,
+    hardware: undefined,
+    ssdAvailableBytes: undefined,
+    reservedRamBytes: undefined,
+    reservedSsdBytes: undefined,
+    rawInt8: undefined,
+  };
 }
 
 export const PlanModelRequest: MessageFns<PlanModelRequest> = {
@@ -1566,6 +2434,45 @@ export const PlanModelRequest: MessageFns<PlanModelRequest> = {
     }
     if (message.includeBreakdown !== undefined) {
       writer.uint32(16).bool(message.includeBreakdown);
+    }
+    if (message.model !== undefined) {
+      ModelInspection.encode(message.model, writer.uint32(26).fork()).join();
+    }
+    if (message.draft !== undefined) {
+      ModelInspection.encode(message.draft, writer.uint32(34).fork()).join();
+    }
+    if (message.paired !== undefined) {
+      ModelInspection.encode(message.paired, writer.uint32(42).fork()).join();
+    }
+    if (message.hardware !== undefined) {
+      HardwareSnapshot.encode(message.hardware, writer.uint32(50).fork()).join();
+    }
+    if (message.ssdAvailableBytes !== undefined) {
+      if (BigInt.asUintN(64, message.ssdAvailableBytes) !== message.ssdAvailableBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.ssdAvailableBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(56).uint64(message.ssdAvailableBytes);
+    }
+    if (message.reservedRamBytes !== undefined) {
+      if (BigInt.asUintN(64, message.reservedRamBytes) !== message.reservedRamBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.reservedRamBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(64).uint64(message.reservedRamBytes);
+    }
+    if (message.reservedSsdBytes !== undefined) {
+      if (BigInt.asUintN(64, message.reservedSsdBytes) !== message.reservedSsdBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.reservedSsdBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(72).uint64(message.reservedSsdBytes);
+    }
+    if (message.rawInt8 !== undefined) {
+      writer.uint32(80).bool(message.rawInt8);
     }
     return writer;
   },
@@ -1591,6 +2498,70 @@ export const PlanModelRequest: MessageFns<PlanModelRequest> = {
           }
 
           message.includeBreakdown = reader.bool();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.model = ModelInspection.decode(reader, reader.uint32());
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.draft = ModelInspection.decode(reader, reader.uint32());
+          continue;
+        }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.paired = ModelInspection.decode(reader, reader.uint32());
+          continue;
+        }
+        case 6: {
+          if (tag !== 50) {
+            break;
+          }
+
+          message.hardware = HardwareSnapshot.decode(reader, reader.uint32());
+          continue;
+        }
+        case 7: {
+          if (tag !== 56) {
+            break;
+          }
+
+          message.ssdAvailableBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 8: {
+          if (tag !== 64) {
+            break;
+          }
+
+          message.reservedRamBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 9: {
+          if (tag !== 72) {
+            break;
+          }
+
+          message.reservedSsdBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 10: {
+          if (tag !== 80) {
+            break;
+          }
+
+          message.rawInt8 = reader.bool();
           continue;
         }
       }
@@ -1714,6 +2685,7 @@ function createBaseDevicePlanBreakdown(): DevicePlanBreakdown {
     overheadBytes: 0n,
     totalRequiredBytes: 0n,
     availableBytes: 0n,
+    qsaBytes: 0n,
   };
 }
 
@@ -1769,6 +2741,14 @@ export const DevicePlanBreakdown: MessageFns<DevicePlanBreakdown> = {
         );
       }
       writer.uint32(56).uint64(message.availableBytes);
+    }
+    if (message.qsaBytes !== 0n) {
+      if (BigInt.asUintN(64, message.qsaBytes) !== message.qsaBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.qsaBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(64).uint64(message.qsaBytes);
     }
     return writer;
   },
@@ -1836,6 +2816,208 @@ export const DevicePlanBreakdown: MessageFns<DevicePlanBreakdown> = {
           message.availableBytes = reader.uint64() as bigint;
           continue;
         }
+        case 8: {
+          if (tag !== 64) {
+            break;
+          }
+
+          message.qsaBytes = reader.uint64() as bigint;
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBasePlanComponent(): PlanComponent {
+  return { name: '', bytes: 0n };
+}
+
+export const PlanComponent: MessageFns<PlanComponent> = {
+  encode(message: PlanComponent, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.name !== '') {
+      writer.uint32(10).string(message.name);
+    }
+    if (message.bytes !== 0n) {
+      if (BigInt.asUintN(64, message.bytes) !== message.bytes) {
+        throw new globalThis.Error(
+          'value provided for field message.bytes of type uint64 too large',
+        );
+      }
+      writer.uint32(16).uint64(message.bytes);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): PlanComponent {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBasePlanComponent();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.name = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.bytes = reader.uint64() as bigint;
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+};
+
+function createBaseKvTierBudget(): KvTierBudget {
+  return {
+    indexerBytes: 0n,
+    rawBytes: 0n,
+    gpuBudgetBytes: 0n,
+    ramRequiredBytes: 0n,
+    fraction: 0,
+    ramWorkingSetBytes: 0n,
+    ssdCapacityBytes: 0n,
+  };
+}
+
+export const KvTierBudget: MessageFns<KvTierBudget> = {
+  encode(message: KvTierBudget, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.indexerBytes !== 0n) {
+      if (BigInt.asUintN(64, message.indexerBytes) !== message.indexerBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.indexerBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(8).uint64(message.indexerBytes);
+    }
+    if (message.rawBytes !== 0n) {
+      if (BigInt.asUintN(64, message.rawBytes) !== message.rawBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.rawBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(16).uint64(message.rawBytes);
+    }
+    if (message.gpuBudgetBytes !== 0n) {
+      if (BigInt.asUintN(64, message.gpuBudgetBytes) !== message.gpuBudgetBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.gpuBudgetBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(24).uint64(message.gpuBudgetBytes);
+    }
+    if (message.ramRequiredBytes !== 0n) {
+      if (BigInt.asUintN(64, message.ramRequiredBytes) !== message.ramRequiredBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.ramRequiredBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(32).uint64(message.ramRequiredBytes);
+    }
+    if (message.fraction !== 0) {
+      writer.uint32(41).double(message.fraction);
+    }
+    if (message.ramWorkingSetBytes !== 0n) {
+      if (BigInt.asUintN(64, message.ramWorkingSetBytes) !== message.ramWorkingSetBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.ramWorkingSetBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(48).uint64(message.ramWorkingSetBytes);
+    }
+    if (message.ssdCapacityBytes !== 0n) {
+      if (BigInt.asUintN(64, message.ssdCapacityBytes) !== message.ssdCapacityBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.ssdCapacityBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(56).uint64(message.ssdCapacityBytes);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): KvTierBudget {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseKvTierBudget();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.indexerBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 2: {
+          if (tag !== 16) {
+            break;
+          }
+
+          message.rawBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.gpuBudgetBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.ramRequiredBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 5: {
+          if (tag !== 41) {
+            break;
+          }
+
+          message.fraction = reader.double();
+          continue;
+        }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.ramWorkingSetBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 7: {
+          if (tag !== 56) {
+            break;
+          }
+
+          message.ssdCapacityBytes = reader.uint64() as bigint;
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1854,9 +3036,25 @@ function createBasePlanResult(): PlanResult {
     projectedSpec: undefined,
     perDevice: [],
     requiredRamBytes: 0n,
-    requiredSsdBytes: 0n,
-    maxFeasibleContext: 0,
+    requiredSsdBytes: undefined,
+    maxFeasibleContext: undefined,
     bytesPerKvToken: 0,
+    cacheProfile: undefined,
+    yarn: undefined,
+    contextSize: undefined,
+    precision: 0,
+    cacheMode: 0,
+    weightsBytes: undefined,
+    expertRamBytes: undefined,
+    expertSsdBytes: undefined,
+    kvBytes: undefined,
+    ramBudgetBytes: undefined,
+    ssdAvailableBytes: undefined,
+    residentBytes: undefined,
+    availableBytes: undefined,
+    components: [],
+    tier: undefined,
+    relative: false,
   };
 }
 
@@ -1885,7 +3083,7 @@ export const PlanResult: MessageFns<PlanResult> = {
       }
       writer.uint32(48).uint64(message.requiredRamBytes);
     }
-    if (message.requiredSsdBytes !== 0n) {
+    if (message.requiredSsdBytes !== undefined) {
       if (BigInt.asUintN(64, message.requiredSsdBytes) !== message.requiredSsdBytes) {
         throw new globalThis.Error(
           'value provided for field message.requiredSsdBytes of type uint64 too large',
@@ -1893,11 +3091,99 @@ export const PlanResult: MessageFns<PlanResult> = {
       }
       writer.uint32(56).uint64(message.requiredSsdBytes);
     }
-    if (message.maxFeasibleContext !== 0) {
+    if (message.maxFeasibleContext !== undefined) {
       writer.uint32(64).int32(message.maxFeasibleContext);
     }
     if (message.bytesPerKvToken !== 0) {
       writer.uint32(73).double(message.bytesPerKvToken);
+    }
+    if (message.cacheProfile !== undefined) {
+      CacheProfile.encode(message.cacheProfile, writer.uint32(82).fork()).join();
+    }
+    if (message.yarn !== undefined) {
+      YarnLimits.encode(message.yarn, writer.uint32(90).fork()).join();
+    }
+    if (message.contextSize !== undefined) {
+      writer.uint32(96).int32(message.contextSize);
+    }
+    if (message.precision !== 0) {
+      writer.uint32(105).double(message.precision);
+    }
+    if (message.cacheMode !== 0) {
+      writer.uint32(112).int32(message.cacheMode);
+    }
+    if (message.weightsBytes !== undefined) {
+      if (BigInt.asUintN(64, message.weightsBytes) !== message.weightsBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.weightsBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(120).uint64(message.weightsBytes);
+    }
+    if (message.expertRamBytes !== undefined) {
+      if (BigInt.asUintN(64, message.expertRamBytes) !== message.expertRamBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.expertRamBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(128).uint64(message.expertRamBytes);
+    }
+    if (message.expertSsdBytes !== undefined) {
+      if (BigInt.asUintN(64, message.expertSsdBytes) !== message.expertSsdBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.expertSsdBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(136).uint64(message.expertSsdBytes);
+    }
+    if (message.kvBytes !== undefined) {
+      if (BigInt.asUintN(64, message.kvBytes) !== message.kvBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.kvBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(144).uint64(message.kvBytes);
+    }
+    if (message.ramBudgetBytes !== undefined) {
+      if (BigInt.asUintN(64, message.ramBudgetBytes) !== message.ramBudgetBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.ramBudgetBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(152).uint64(message.ramBudgetBytes);
+    }
+    if (message.ssdAvailableBytes !== undefined) {
+      if (BigInt.asUintN(64, message.ssdAvailableBytes) !== message.ssdAvailableBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.ssdAvailableBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(160).uint64(message.ssdAvailableBytes);
+    }
+    if (message.residentBytes !== undefined) {
+      if (BigInt.asUintN(64, message.residentBytes) !== message.residentBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.residentBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(168).uint64(message.residentBytes);
+    }
+    if (message.availableBytes !== undefined) {
+      if (BigInt.asUintN(64, message.availableBytes) !== message.availableBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.availableBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(176).uint64(message.availableBytes);
+    }
+    for (const v of message.components) {
+      PlanComponent.encode(v, writer.uint32(186).fork()).join();
+    }
+    if (message.tier !== undefined) {
+      KvTierBudget.encode(message.tier, writer.uint32(194).fork()).join();
+    }
+    if (message.relative !== false) {
+      writer.uint32(200).bool(message.relative);
     }
     return writer;
   },
@@ -1979,6 +3265,134 @@ export const PlanResult: MessageFns<PlanResult> = {
           }
 
           message.bytesPerKvToken = reader.double();
+          continue;
+        }
+        case 10: {
+          if (tag !== 82) {
+            break;
+          }
+
+          message.cacheProfile = CacheProfile.decode(reader, reader.uint32());
+          continue;
+        }
+        case 11: {
+          if (tag !== 90) {
+            break;
+          }
+
+          message.yarn = YarnLimits.decode(reader, reader.uint32());
+          continue;
+        }
+        case 12: {
+          if (tag !== 96) {
+            break;
+          }
+
+          message.contextSize = reader.int32();
+          continue;
+        }
+        case 13: {
+          if (tag !== 105) {
+            break;
+          }
+
+          message.precision = reader.double();
+          continue;
+        }
+        case 14: {
+          if (tag !== 112) {
+            break;
+          }
+
+          message.cacheMode = reader.int32() as typeof message.cacheMode;
+          continue;
+        }
+        case 15: {
+          if (tag !== 120) {
+            break;
+          }
+
+          message.weightsBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 16: {
+          if (tag !== 128) {
+            break;
+          }
+
+          message.expertRamBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 17: {
+          if (tag !== 136) {
+            break;
+          }
+
+          message.expertSsdBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 18: {
+          if (tag !== 144) {
+            break;
+          }
+
+          message.kvBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 19: {
+          if (tag !== 152) {
+            break;
+          }
+
+          message.ramBudgetBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 20: {
+          if (tag !== 160) {
+            break;
+          }
+
+          message.ssdAvailableBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 21: {
+          if (tag !== 168) {
+            break;
+          }
+
+          message.residentBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 22: {
+          if (tag !== 176) {
+            break;
+          }
+
+          message.availableBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 23: {
+          if (tag !== 186) {
+            break;
+          }
+
+          message.components.push(PlanComponent.decode(reader, reader.uint32()));
+          continue;
+        }
+        case 24: {
+          if (tag !== 194) {
+            break;
+          }
+
+          message.tier = KvTierBudget.decode(reader, reader.uint32());
+          continue;
+        }
+        case 25: {
+          if (tag !== 200) {
+            break;
+          }
+
+          message.relative = reader.bool();
           continue;
         }
       }

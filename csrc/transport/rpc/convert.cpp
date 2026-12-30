@@ -38,7 +38,8 @@ void snapshot(const HardwareInfo& sample, HardwareSnapshot& out) {
     out.set_cpu_physical_cores(sample.cpu_physical_cores);
     out.set_cpu_logical_cores(sample.cpu_logical_cores);
     out.set_total_ram_bytes(sample.total_ram_bytes.value_or(0));
-    out.set_available_ram_bytes(sample.available_ram_bytes.value_or(0));
+    if (sample.available_ram_bytes)
+        out.set_available_ram_bytes(*sample.available_ram_bytes);
     out.set_memory_architecture(sample.memory_architecture);
     if (sample.commit_limit_bytes)
         out.set_commit_limit_bytes(*sample.commit_limit_bytes);
@@ -62,7 +63,8 @@ void snapshot(const HardwareInfo& sample, HardwareSnapshot& out) {
         info->set_name(device.name);
         info->set_architecture(device.architecture);
         info->set_total_vram_bytes(device.total_bytes.value_or(0));
-        info->set_free_vram_bytes(device.available_bytes.value_or(0));
+        if (device.available_bytes)
+            info->set_free_vram_bytes(*device.available_bytes);
         info->set_reserved_by_host_bytes(device.reserved_bytes.value_or(0));
         info->set_utilization_percent(device.utilization_percent.value_or(0));
         if (device.temperature_celsius)
@@ -98,6 +100,10 @@ void inspection(Inspection sample, ModelInspection& out) {
     if (sample.vision_resident)
         out.set_vision_resident(*sample.vision_resident);
     out.mutable_qsa_cache_layout()->insert(sample.qsa_cache_layout.begin(), sample.qsa_cache_layout.end());
+    if (sample.cache_profile)
+        profile(*sample.cache_profile, *out.mutable_cache_profile());
+    if (sample.yarn)
+        yarn_limits(*sample.yarn, *out.mutable_yarn());
     auto* caps = out.mutable_capabilities();
     caps->set_chat(sample.capabilities.chat);
     caps->set_tools(sample.capabilities.tools);

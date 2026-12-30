@@ -6,7 +6,6 @@ import { formatBytes } from '@contracts/format/numbers';
 import type { ModelArtifact } from '@contracts/api';
 import { ArchitectureDiagram } from './ArchitectureDiagram';
 import { AdvancedDetails } from './AdvancedDetails';
-import { KvCachePlanner } from '../models/KvCachePlanner';
 import {
   ExpertHeatmap,
   FfnBars,
@@ -16,7 +15,9 @@ import {
 } from './PrecisionCharts';
 import { analysisCategoryLabel, parameterLabel } from './analysisData';
 
-type AnalysisPanelsProps = AnalysisProps & { selectedArtifact?: ModelArtifact };
+type AnalysisPanelsProps = AnalysisProps & {
+  selectedArtifact?: ModelArtifact;
+};
 
 export function AnalysisPanels({ analysis, selectedArtifact, tr }: AnalysisPanelsProps) {
   const [visualization, setVisualization] = useState<'ffn' | 'projections'>('ffn');
@@ -100,8 +101,24 @@ export function AnalysisPanels({ analysis, selectedArtifact, tr }: AnalysisPanel
             </div>
           </dl>
           <AdvancedDetails analysis={analysis} tr={tr} />
-          {Object.keys(analysis.attention_distribution).some((kind) => kind !== 'GDN') && (
-            <KvCachePlanner key={analysis.model_id} profile={analysis.cache_profile} tr={tr} />
+          {analysis.cache_profile && (
+            <details className="analysis-native-cache-profile">
+              <summary>{tr('原生缓存配置', 'Native cache profile')}</summary>
+              <p>
+                {tr('最大上下文', 'Maximum context')}:{' '}
+                {analysis.cache_profile.max_context.toLocaleString()} ·{' '}
+                {tr('固定状态', 'Fixed state')}: {formatBytes(analysis.cache_profile.fixed_bytes)}
+              </p>
+              <ul>
+                {analysis.cache_profile.components.map((component, index) => (
+                  <li key={`${component.group ?? 'cache'}:${component.name}:${index}`}>
+                    {component.group ? `${component.group} ` : ''}
+                    {component.name} · {formatBytes(component.bytes_per_row)} /{' '}
+                    {component.tokens_per_row} {tr('tokens/row', 'tokens/row')}
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
           <div className="analysis-attention-distribution">
             <div className="analysis-section-heading">

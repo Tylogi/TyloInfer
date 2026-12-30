@@ -189,6 +189,11 @@ export function ModelsContent({
     (id: string, signal?: AbortSignal) => api.cacheProfile(id, signal),
     [api],
   );
+  const readPlan = useCallback(
+    (id: string, options: Parameters<typeof api.loadPlan>[1], signal?: AbortSignal) =>
+      api.loadPlan(id, options, signal),
+    [api],
+  );
   const catalog: ModelCatalog = {
     openStudioPage: () => {
       go('models');
@@ -296,13 +301,14 @@ export function ModelsContent({
         renderEstimate={(value, valid, onSparseChange) => (
           <ModelLoadMemoryEstimateView
             models={artifact ? [artifact] : []}
-            runtime={runtime}
             deviceIds={devices}
             value={value}
             valid={valid}
             disabled={blocked}
+            backend={kvBackend(runtime?.backend, true)}
             readProfile={readProfile}
             onSparseChange={onSparseChange}
+            readPlan={readPlan}
           />
         )}
       />

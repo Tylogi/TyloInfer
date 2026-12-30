@@ -4,6 +4,19 @@ target_include_directories(mfq-tensor PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(mfq-tensor PUBLIC cxx_std_20)
 set_target_properties(mfq-tensor PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+add_library(mfq-kv-layout STATIC state/kv/layout.cpp)
+target_include_directories(mfq-kv-layout PUBLIC ${PROJECT_SOURCE_DIR})
+target_compile_features(mfq-kv-layout PUBLIC cxx_std_20)
+set_target_properties(mfq-kv-layout PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(mfq-plan STATIC plan.cpp state/kv/plan.cpp models/source/cache_profile.cpp)
+target_link_libraries(mfq-plan PUBLIC mfq-kv-layout PRIVATE mfq-model-source mfq-weight-source mfq-host-memory)
+set_target_properties(mfq-plan PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(mfq-plan PRIVATE /utf-8 /EHsc)
+    target_compile_options(mfq-kv-layout PRIVATE /utf-8 /EHsc)
+endif()
+
 add_library(mfq-plugin-loader OBJECT plugins/loader.cpp)
 target_include_directories(mfq-plugin-loader PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(mfq-plugin-loader PUBLIC cxx_std_20)
@@ -100,7 +113,6 @@ add_library(mfq-engine STATIC
     state/recurrent/state.cpp
     state/recurrent/layout.cpp
     state/kv/view.cpp
-    state/kv/layout.cpp
     state/kv/paged.cpp
     state/kv/sequence.cpp
     state/kv/offload.cpp
@@ -131,6 +143,7 @@ target_compile_features(mfq-engine PUBLIC cxx_std_20)
 target_link_libraries(mfq-engine PRIVATE mfq-host-memory Threads::Threads mfq-plugin-loader mfq::json)
 target_link_libraries(mfq-engine PUBLIC
     mfq-tensor
+    mfq-kv-layout
     mfq-model-source
     mfq-model-graph
     mfq-formats

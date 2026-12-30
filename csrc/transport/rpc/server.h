@@ -50,6 +50,8 @@ struct Control {
     void (*refresh)(HardwareInfo&);
     Inspection (*inspect)(const InspectRequest&);
     std::string (*decode)(const DecodeRequest&);
+    planning::Model (*metadata)(const InspectRequest&);
+    planning::Result (*plan)(planning::Request);
     std::function<void()> owner_lost;
 };
 

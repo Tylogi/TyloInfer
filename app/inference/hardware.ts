@@ -22,6 +22,7 @@ export function hardwareFromSnapshot(snapshot: HardwareSnapshot): Hardware {
       : snapshot.backend === 'cpu'
         ? { backend: 'cpu' as const }
         : {}),
+    ...(snapshot.stale === undefined ? {} : { stale: snapshot.stale }),
     cpuName: snapshot.cpuModel || null,
     cpuCores: snapshot.cpuPhysicalCores || null,
     memoryArchitecture: architecture(snapshot.memoryArchitecture),
@@ -40,6 +41,9 @@ export function hardwareFromSnapshot(snapshot: HardwareSnapshot): Hardware {
       totalBytes: bytes(device.totalVramBytes),
       availableBytes: bytes(device.freeVramBytes),
       unified: device.unifiedMemory,
+      ...(device.reservedByHostBytes
+        ? { reservedBytes: bytes(device.reservedByHostBytes) ?? undefined }
+        : {}),
     })),
   };
 }

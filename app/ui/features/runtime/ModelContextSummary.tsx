@@ -1,15 +1,14 @@
 import { useSharedDisplay } from '../../primitives/presentation';
 import { formatNumber } from '@contracts/format/numbers';
-import type { ModelCacheProfile } from '@contracts/api';
+import type { LoadPlan } from '@contracts/api/native';
 import type { KvQuantizationSettings, KvMemorySettings } from '@contracts/api/runtime-settings';
-import { contextCacheEstimate, streamingCacheEstimate } from '@contracts/rules/memory';
 
 interface Props {
   model: string;
   context: number;
   nativeContext?: number | null;
   yarnEnabled: boolean;
-  profile?: ModelCacheProfile | null;
+  plan?: LoadPlan | null;
   streaming: boolean;
   budget: number;
   separateVram?: boolean;
@@ -24,7 +23,7 @@ export function ModelContextSummary({
   context,
   nativeContext,
   yarnEnabled,
-  profile,
+  plan,
   streaming,
   budget,
   separateVram = false,
@@ -34,8 +33,13 @@ export function ModelContextSummary({
   memory,
 }: Props) {
   const { tr } = useSharedDisplay();
-  const full = profile ? contextCacheEstimate(profile, context) : null;
-  const stream = profile && streaming ? streamingCacheEstimate(profile, context, budget) : null;
+  const componentBytes = (name: string) =>
+    plan?.components
+      .filter((item) => item.name.toLowerCase().includes(name))
+      .reduce((total, item) => total + item.bytes, 0) ?? null;
+  const indexer = plan?.tier?.indexerBytes ?? componentBytes('indexer');
+  const raw = plan?.tier?.rawBytes ?? componentBytes('raw');
+  const ssd = plan?.tier?.ssdCapacityBytes ?? plan?.ssdRequiredBytes ?? null;
   const capacity = (bytes: number | null | undefined) =>
     bytes == null
       ? '—'
@@ -70,33 +74,32 @@ export function ModelContextSummary({
         </div>
         <div>
           <span>Indexer</span>
-          <b>{capacity(full?.indexer)}</b>
+          <b>{capacity(indexer)}</b>
           {streaming && (
             <small>
               <span>
                 {separateVram ? tr('显存上限', 'VRAM limit') : tr('常驻', 'Resident')}{' '}
-                {capacity(stream?.indexerLimit)}
+                {capacity(plan?.gpuBudgetBytes ?? indexer)}
               </span>
               {' · '}
               <span>
-                {separateVram ? 'RAM / SSD' : 'SSD'} {capacity(stream?.indexerReadPerToken)}
+                {separateVram ? 'RAM / SSD' : 'SSD'} {capacity(ssd)}
               </span>
             </small>
           )}
         </div>
         <div>
           <span>{tr('原始 KV', 'Raw KV')}</span>
-          <b>{capacity(full?.raw)}</b>
+          <b>{capacity(raw)}</b>
           {streaming && (
             <small>
               <span>
                 {separateVram ? tr('显存预算', 'VRAM budget') : tr('常驻', 'Resident')}{' '}
-                {capacity(stream?.rawFloor)}
+                {capacity(plan?.gpuBudgetBytes ?? raw)}
               </span>
               {' · '}
               <span>
-                {separateVram ? 'RAM / SSD' : 'SSD'}{' '}
-                {capacity(full && stream ? Math.max(0, full.raw - stream.rawFloor) : null)}
+                {separateVram ? 'RAM / SSD' : 'SSD'} {capacity(ssd)}
               </span>
             </small>
           )}
@@ -147,10 +150,10 @@ export function ModelContextSummary({
         >
           <span>{tr('最大读取量/token', 'Maximum reads/token')}</span>
           <span>
-            Indexer <b>{capacity(stream?.indexerReadPerToken)}</b>
+            Indexer <b>{capacity(indexer)}</b>
           </span>
           <span>
-            {tr('原始 KV', 'Raw KV')} <b>{capacity(stream?.rawReadPerToken)}</b>
+            {tr('原始 KV', 'Raw KV')} <b>{capacity(raw)}</b>
           </span>
         </div>
       )}

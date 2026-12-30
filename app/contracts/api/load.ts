@@ -14,26 +14,6 @@ export interface ModelLoadContextSettings {
   kv_quantization?: KvQuantizationSettings;
 }
 
-export interface ModelLoadPlan {
-  max_context: number;
-  context_size: number | null;
-  precision: number;
-  precisions: number[];
-  usable: boolean;
-  reason: 'model_limit' | 'memory_limit' | 'memory_unavailable' | 'precision_unsupported' | null;
-}
-
-export interface ModelLoadPlanQuery {
-  reserve: 5 | 10 | 20;
-  context_size?: number;
-  precision?: number;
-  preallocate: boolean;
-  device?: string;
-  streamed_jev: boolean;
-  ssd_kv?: boolean;
-  ram_preallocated?: boolean;
-}
-
 export interface DownloadDirectoryStatus {
   directory: string | null;
   actual_directory: string;

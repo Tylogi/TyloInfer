@@ -158,7 +158,7 @@ export function createRpcHandler(
     }),
     'models/configure': withModel((model, payload) => model.configure(payload.options)),
     'models/load-plan': withModel((model, payload, signal) =>
-      model.loadPlan(payload.options, undefined, signal),
+      model.loadPlan(payload.options, signal),
     ),
     'models/analysis': withModel(async (model, p, signal) =>
       checked('models/analysis', p, await model.analysis(signal)),

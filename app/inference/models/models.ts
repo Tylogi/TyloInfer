@@ -4,8 +4,8 @@ import type { EngineLogEntry } from '../engine.ts';
 import type { GenerationEvent } from '../types.ts';
 import type { NativeHost } from '../native-host.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readdir, realpath, stat } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { readdir, realpath, stat, statfs } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Optimizations } from './optimizations.ts';
 import { RequestLifetime, waitWithSignal } from '../wait.ts';
 import type { Database } from '../db/database.ts';
@@ -14,14 +14,13 @@ import type { ModelReads } from '../rpc/reads.ts';
 import { Model, mergeLoadSettings, type LoadOptions, type ModelDescription } from './model.ts';
 import {
   MAX_CONCURRENT_REQUESTS,
-  supportsYarnArchitecture,
   validateLoadOptions,
 } from '../../contracts/rules/load-context.ts';
-import { InputBudget } from './admission.ts';
+import { InputBudget, PreparationQueue } from './admission.ts';
 import { ModelPolicy } from './policy.ts';
 import type {
-  CacheProfile,
   DeletionPlan,
+  LoadPlan,
   ModelAlias,
   GgufDetails,
   ModelsConfiguration,
@@ -57,11 +56,6 @@ export interface RealtimeAdapter {
 
 export interface ModelsOptions {
   roots: string[];
-  profile?(
-    record: ModelRecord,
-    inspection: Record<string, unknown>,
-    cuda: boolean,
-  ): Promise<CacheProfile | null>;
   realtime?(status: NativeRuntimeStatus): Promise<RealtimeAdapter>;
   media?: {
     get(id: string): { mimeType: string; size: number };
@@ -191,6 +185,8 @@ export class Models {
   private readonly configuredRoots: Set<string>;
   private instances = new Map<string, Model>();
   private localReservations = new Map<string, number | null>();
+  readonly planning = new PreparationQueue();
+  readonly pendingLoads = new Map<string, LoadPlan>();
   private get reservations() {
     return this.options.host?.reservations ?? this.localReservations;
   }
@@ -520,11 +516,7 @@ export class Models {
   }
 
   private needsYarnInspection(summary: ModelSummary): boolean {
-    return (
-      !!this.options.rpc &&
-      !Object.hasOwn(summary, 'yarn') &&
-      supportsYarnArchitecture(summary.architecture)
-    );
+    return !!this.options.rpc && !Object.hasOwn(summary, 'yarn');
   }
 
   private async registerFile(
@@ -905,6 +897,24 @@ export class Models {
         'Model memory reservation exceeds the configured budget',
       );
     return bytes;
+  }
+
+  async diskAvailable(signal?: AbortSignal): Promise<number | null> {
+    const root = this.options.cacheDirectory;
+    if (!root) return null;
+    let directory = resolve(root);
+    while (true) {
+      signal?.throwIfAborted();
+      try {
+        const volume = await statfs(directory);
+        return volume.bavail * volume.bsize;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || dirname(directory) === directory)
+          return null;
+        directory = dirname(directory);
+      }
+    }
   }
 
   reserve(id: string, requested?: number): number | null {
