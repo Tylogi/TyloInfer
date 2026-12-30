@@ -75,28 +75,6 @@ void batched_tensor_reads(const tyloi::ModelSource& source) {
     require(missing, "batch reader accepted a missing GGUF tensor");
 }
 
-struct MirrorSetting {
-    std::string previous;
-    bool present = false;
-    explicit MirrorSetting(const std::filesystem::path& directory) {
-        if (const auto* value = std::getenv("TYLOINFER_MODEL_MIRROR_DIRS")) {
-            present = true;
-            previous = value;
-        }
-        set(directory.string().c_str());
-    }
-    static void set(const char* value) {
-#if defined(_WIN32)
-        _putenv_s("TYLOINFER_MODEL_MIRROR_DIRS", value ? value : "");
-#else
-        if (value)
-            setenv("TYLOINFER_MODEL_MIRROR_DIRS", value, 1);
-        else
-            unsetenv("TYLOINFER_MODEL_MIRROR_DIRS");
-#endif
-    }
-    ~MirrorSetting() { set(present ? previous.c_str() : nullptr); }
-};
 
 void raw_part_source(const std::filesystem::path& path, const std::vector<std::filesystem::path>& companions = {},
                      std::size_t first_cut = 37, int count = 4, int width = 2) {
@@ -1409,19 +1387,14 @@ int main(int argc, char** argv) {
         const auto data = read_tensor(*source, table->name);
         require(data.size() == 3 * 144 && data.front() == std::byte{17}, "packed GGUF data changed");
         {
-            const auto mirror = directory / "mirror";
-            std::filesystem::create_directory(mirror);
-            std::filesystem::copy_file(path, mirror / path.filename());
-            MirrorSetting setting(mirror);
-            tyloi::models::GgufSource mirrored(path);
-            const auto read = mirrored.tensor_reader(table->name);
-            const auto batch = mirrored.tensor_batch_reader(table->name);
+            const auto read = source->tensor_reader(table->name);
+            const auto batch = source->tensor_batch_reader(table->name);
             std::array<std::byte, 19> first{}, last{};
             read(0, first.data(), first.size());
             batch({{13, last.data(), last.size()}});
             require(std::equal(first.begin(), first.end(), data.begin()) &&
                         std::equal(last.begin(), last.end(), data.begin() + 13),
-                    "GGUF mirror integration changed original quantized bytes");
+                    "GGUF partial and batch reads changed original quantized bytes");
         }
         const auto dense = source->read("model.output_norm.weight");
         require(dense.size() == 12 + 256 * 4 && dense[0] == std::byte{1}, "dense prefix missing");

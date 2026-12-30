@@ -8,7 +8,6 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/device.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 
@@ -36,17 +35,8 @@ std::size_t metric(const weights::RoutedExpertCache& cache, const char* name) {
             return std::size_t(value);
     throw std::runtime_error("missing routed evacuation metric");
 }
-Setting::Setting(const char* name, const char* value) : key(name), previous(env_value(name)) { env_set(key, value); }
-
-Setting::~Setting() {
-    if (previous)
-        env_set(key, previous->c_str());
-    else
-        env_clear(key);
-}
-
-Fixture::Fixture(Device target, int roles, int experts)
-    : device(target), cache(std::make_shared<weights::RoutedExpertCache>(0, 4u << 20, 0)) {
+Fixture::Fixture(Device target, int roles, int experts, bool mapped)
+    : device(target), cache(std::make_shared<weights::RoutedExpertCache>(0, 4u << 20, 0, mapped ? SIZE_MAX : 0)) {
     constexpr std::array names{"gate", "up", "down"};
     for (int role = 0; role < roles; ++role) {
         auto bank = std::make_shared<weights::RoutedExpertBank>();
@@ -120,8 +110,7 @@ ProducerGate::~ProducerGate() { release(); }
 OpenBeforeJoin::~OpenBeforeJoin() { gate.release(); }
 
 void empty_capacity(Device device, bool mapped, int roles) {
-    Setting direct("TYLOINFER_MOE_DIRECT_RAM", mapped ? "1" : "0");
-    Fixture f(device, roles);
+    Fixture f(device, roles, 3, mapped);
     const auto read_count = f.reads->load();
     const auto physical = metric(*f.cache, "ram_expert_physical_bytes");
     const auto limit = f.cache->budget();
@@ -149,7 +138,6 @@ void empty_capacity(Device device, bool mapped, int roles) {
 }
 
 void duplicates_and_no_room(Device device) {
-    Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
     for (const bool full : {false, true}) {
         Fixture f(device, 1);
         if (full)
@@ -188,7 +176,6 @@ void duplicates_and_no_room(Device device) {
 }
 
 void pending_and_replaced(Device device, int mutation) {
-    Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
     Fixture f(device, 1, 1);
     auto& executor = Executor::current();
     const auto producer = stream_from_pool(false, device.index);
@@ -306,7 +293,6 @@ void opportunistic_scope(Device device) {
         }
     }
     require(RoutedWeightAllocationScope::retry_enabled(), "opportunistic scope did not restore retry policy");
-    Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
     Fixture f(device, 1, 1);
     const auto address = f.verify(0, 0, true);
     const auto context = default_context(device.index);
@@ -343,7 +329,6 @@ void opportunistic_scope(Device device) {
 }
 
 void deferred_publication_retry(Device device) {
-    Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
     Fixture f(device, 1, 1);
     const std::array<const weights::RoutedExpertBank*, 2> roles{f.banks[0].get(), f.banks[0].get()};
     std::size_t pageable = 0;

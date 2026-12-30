@@ -349,7 +349,7 @@ struct QsaTqCache::Impl {
     std::shared_ptr<TqCodecArena> encoder;
 
     Impl(int64_t max, int h, int kh, int w, int ih, int iw, int b, const ::tyloi::TensorOptions& opts, bool ssd,
-         std::optional<int> fixed_bits, std::string path, bool fixed)
+         std::optional<int> fixed_bits, std::string path, bool fixed, const QsaCacheLayout& layout)
         : maximum(max), heads(h), kv_heads(kh), width(w), padded(w <= 256   ? 256
                                                                  : w <= 512 ? 512
                                                                             : 1024),
@@ -401,7 +401,7 @@ struct QsaTqCache::Impl {
         pending_modes_v = ::tyloi::cuda::empty_like(pending_modes_k);
         pending_k = ::tyloi::cuda::empty({rows, 256}, options.dtype(::tyloi::kFloat16));
         pending_v = ::tyloi::cuda::empty_like(pending_k);
-        initialize_cache();
+        initialize_cache(layout);
     }
     void place_indexer(bool host) {
         if (host) {
@@ -467,12 +467,12 @@ struct QsaTqCache::Impl {
                     (void)cudaEventDestroy(upload.done);
         });
     }
-    void initialize_cache() {
+    void initialize_cache(const QsaCacheLayout& layout) {
         if (ram_bits) {
             ram = std::make_unique<QsaRamCache>(
                 capacity, rows, (budget + 6) / 4, ram_bits, options, views, ssd_cache, directory + "/ram-kv",
                 [this](const auto& images, const auto& precision) { return reencode(images, precision); },
-                !fixed_precision);
+                !fixed_precision, layout);
             if (host_indexer)
                 ram->charge_host_storage(std::array{index_codes, index_scales, index_zero});
             tyloi::cache::QsaKvStoreConfig index;
@@ -2783,9 +2783,9 @@ struct QsaTqCache::Impl {
 };
 QsaTqCache::QsaTqCache(int64_t max, int heads, int kv_heads, int width, int index_heads, int index_width, int budget,
                        const ::tyloi::TensorOptions& options, bool ssd, std::optional<int> ram_bits,
-                       std::string directory, bool fixed_precision)
+                       std::string directory, bool fixed_precision, const QsaCacheLayout& layout)
     : impl_(std::make_unique<Impl>(max, heads, kv_heads, width, index_heads, index_width, budget, options, ssd,
-                                   ram_bits, std::move(directory), fixed_precision)) {}
+                                   ram_bits, std::move(directory), fixed_precision, layout)) {}
 QsaTqCache::~QsaTqCache() = default;
 void QsaTqCache::preallocate_context() {
     if (!impl_->ram)

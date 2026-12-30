@@ -3,7 +3,6 @@
 
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/residency/tq/cache.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 
@@ -35,17 +34,6 @@ void require(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
 }
-
-struct HostBudget {
-    std::optional<std::string> previous = env_value("TYLOINFER_MOE_HOST_CACHE_BYTES");
-    HostBudget() { env_set("TYLOINFER_MOE_HOST_CACHE_BYTES", "65536"); }
-    ~HostBudget() {
-        if (previous)
-            env_set("TYLOINFER_MOE_HOST_CACHE_BYTES", previous->c_str());
-        else
-            env_clear("TYLOINFER_MOE_HOST_CACHE_BYTES");
-    }
-};
 
 struct Bank {
     static constexpr std::int64_t experts = 3, output = 7, width = 256, routes = 3;
@@ -111,12 +99,13 @@ void check(const DenseTensor& result, const DenseTensor& input, const DenseTenso
 
 void verify_gguf_routed_projection_contract(Executor& executor) {
     using namespace gguf_routed_projection_contract_detail;
-    const HostBudget host_budget;
     const Device device(kCUDA, mfq_current_cuda_device());
     const Bank fixture;
     Residency owner;
     owner.begin_load();
-    owner.configure(8192, {}, false, {});
+    weights::CachePolicy policy;
+    policy.host_cache_bytes = 65536;
+    owner.configure(8192, policy, false, {});
     const auto loaded = tyloi::weights::Loader(fixture.source, owner, {}, {.target = device})
                             .routed("bank", 0, Bank::experts, Bank::output, Bank::width, "gate");
     const auto* images = weights::expert_images(loaded, device);

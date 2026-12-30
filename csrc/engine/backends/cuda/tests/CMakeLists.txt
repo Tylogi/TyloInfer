@@ -186,19 +186,20 @@ mfq_add_cuda_test(gpu-fast tyloinfer-model-optimization-test
 mfq_add_cuda_test(gpu-fast tyloinfer-hc-gdn-projection-test
     hc_gdn_projection_test.cpp mfq-cuda-engine mfq-engine)
 add_subdirectory("${PROJECT_SOURCE_DIR}/plugins/tests" plugins/tests)
-set_tests_properties(tyloinfer-model-optimization-test PROPERTIES
-    ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins")
+# The loader discovers plugins relative to the executable. Keep the original test binary isolated.
+function(mfq_stage_plugin_test target plugin)
+    add_dependencies(${target} ${plugin})
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${target}>" "${CMAKE_BINARY_DIR}/"
+        VERBATIM)
+endfunction()
 tyloinfer_test(gpu-fast tyloinfer-model-optimization-absent-test tyloinfer-model-optimization-test --absent)
-set_tests_properties(tyloinfer-model-optimization-absent-test PROPERTIES ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/no-plugins")
 if(TARGET tyloinfer-opt-qwen4)
-    tyloinfer_test(gpu-fast tyloinfer-model-optimization-present-test tyloinfer-model-optimization-test --present)
-    set_tests_properties(tyloinfer-model-optimization-present-test PROPERTIES ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins")
-    tyloinfer_test(gpu-fast tyloinfer-model-moe-hc-test tyloinfer-model-optimization-test --present)
-    set_tests_properties(tyloinfer-model-moe-hc-test PROPERTIES
-        ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;TYLOINFER_TEST_MOE_HC_ONLY=1")
-    tyloinfer_test(gpu-fast tyloinfer-model-router-test tyloinfer-model-optimization-test --present)
-    set_tests_properties(tyloinfer-model-router-test PROPERTIES
-        ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;TYLOINFER_TEST_ROUTER_ONLY=1")
+    mfq_stage_plugin_test(tyloinfer-model-optimization-test tyloinfer-opt-qwen4)
+    set(installed_test "${CMAKE_BINARY_DIR}/$<TARGET_FILE_NAME:tyloinfer-model-optimization-test>")
+    tyloinfer_test(gpu-fast tyloinfer-model-optimization-present-test "${installed_test}" --present)
+    tyloinfer_test(gpu-fast tyloinfer-model-moe-hc-test "${installed_test}" --present --moe-hc)
+    tyloinfer_test(gpu-fast tyloinfer-model-router-test "${installed_test}" --present --router)
 endif()
 
 
@@ -215,11 +216,6 @@ mfq_add_cuda_test(gpu-fast mfq-cuda-context-test
     mfq_cuda_context_test.cu)
 tyloinfer_test(cpu tyloinfer-cuda-pinned-recovery-test mfq-cuda-context-test --pinned-recovery-contract)
 set_tests_properties(tyloinfer-cuda-pinned-recovery-test PROPERTIES SKIP_RETURN_CODE 77)
-add_executable(mfq-cuda-env-test native/env_test.cpp)
-target_include_directories(mfq-cuda-env-test PRIVATE ${TYLOINFER_CUDA_ROOT})
-target_link_libraries(mfq-cuda-env-test PRIVATE mfq-cuda-core)
-target_compile_features(mfq-cuda-env-test PRIVATE cxx_std_20)
-tyloinfer_test(cpu mfq-cuda-env-test)
 mfq_add_cuda_test(gpu-fast tyloinfer-cuda-hadamard-test
     hadamard_test.cu
     mfq-cuda-native-kernels)
@@ -380,15 +376,11 @@ mfq_configure_cuda_engine_target(tyloinfer-cuda-quantized-kv-graph-test)
 target_compile_definitions(tyloinfer-cuda-quantized-kv-graph-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
 target_link_libraries(tyloinfer-cuda-quantized-kv-graph-test PRIVATE mfq-cuda-test-cases mfq-cuda-engine)
 tyloinfer_test(gpu-heavy tyloinfer-cuda-quantized-kv-graph-test)
-set_tests_properties(tyloinfer-cuda-quantized-kv-graph-test PROPERTIES
-    ENVIRONMENT "TYLOINFER_MINICPM_FUSED_ROPE_KV=1")
 add_executable(tyloinfer-cuda-gdn-recorded-replay-batch-test gdn_recorded_replay_batch_test.cpp)
 mfq_configure_cuda_engine_target(tyloinfer-cuda-gdn-recorded-replay-batch-test)
 target_compile_definitions(tyloinfer-cuda-gdn-recorded-replay-batch-test PRIVATE TYLOINFER_NATIVE_CUDA_RUNTIME=1 NOMINMAX)
 target_link_libraries(tyloinfer-cuda-gdn-recorded-replay-batch-test PRIVATE mfq-cuda-engine)
 tyloinfer_test(gpu-fast tyloinfer-cuda-gdn-recorded-replay-batch-test)
-tyloinfer_test(gpu-fast tyloinfer-cuda-gdn-recorded-replay-copy-override-test tyloinfer-cuda-gdn-recorded-replay-batch-test --copy-batch-override-check)
-set_tests_properties(tyloinfer-cuda-gdn-recorded-replay-copy-override-test PROPERTIES ENVIRONMENT "TYLOINFER_RECURRENT_COPY_BATCH=0")
 mfq_add_cuda_test(gpu-fast tyloinfer-cuda-integrated-batch-readout-test
     integrated_batch_readout_test.cpp mfq-cuda-test-cases mfq-cuda-engine)
 mfq_configure_cuda_engine_target(tyloinfer-cuda-integrated-batch-readout-test)
@@ -447,8 +439,7 @@ foreach(case ple-prefix-context ple-hash-lifecycle gdn-prefix-checkpoint qsa-req
     tyloinfer_test(gpu-fast tyloinfer-cuda-${case}-test tyloinfer-cuda-attention-window-test --${case}-check)
 endforeach()
 foreach(bits 0 2.5 4)
-    tyloinfer_test(gpu-fast tyloinfer-cuda-qsa-stream-graph-${bits}-test tyloinfer-cuda-attention-window-test --qsa-stream-graph-check)
-    set_tests_properties(tyloinfer-cuda-qsa-stream-graph-${bits}-test PROPERTIES ENVIRONMENT "TYLOINFER_KV_TURBOQUANT_BITS=${bits};TYLOINFER_KV_STREAM_GRAPHS=1;TYLOINFER_MEMORY_ARCHITECTURE=discrete")
+    tyloinfer_test(gpu-fast tyloinfer-cuda-qsa-stream-graph-${bits}-test tyloinfer-cuda-attention-window-test --qsa-stream-graph-check ${bits})
 endforeach()
 
 mfq_add_cuda_test(gpu-heavy tyloinfer-cuda-tq-cache-test
@@ -542,17 +533,11 @@ tyloinfer_test(gpu-fast tyloinfer-cuda-dflash2-test tyloinfer-cuda-dflash2-test 
 tyloinfer_test(cpu tyloinfer-dflash2-weight-pack-test tyloinfer-cuda-dflash2-test --weight-quant-check)
 set_tests_properties(tyloinfer-dflash2-weight-pack-test PROPERTIES SKIP_RETURN_CODE 77)
 tyloinfer_test(gpu-fast tyloinfer-dflash2-dense-target-hidden-test tyloinfer-cuda-dflash2-test --dense-target-hidden-check)
-set_tests_properties(tyloinfer-cuda-dflash2-test PROPERTIES
-    ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/no-plugins")
 if(TARGET tyloinfer-opt-dflash2)
-    add_dependencies(tyloinfer-cuda-dflash2-test tyloinfer-opt-dflash2)
-    foreach(mode IN ITEMS present off)
-        set(test_name tyloinfer-dflash2-package-${mode}-test)
-        tyloinfer_test(gpu-fast ${test_name} tyloinfer-cuda-dflash2-test
-            --package-${mode} ${CMAKE_CURRENT_BINARY_DIR}/dflash2-${mode}-fixture)
-        set_tests_properties(${test_name} PROPERTIES
-            ENVIRONMENT "TYLOINFER_PLUGIN_DIR=${CMAKE_BINARY_DIR}/plugins;TYLOINFER_MODEL_OPTIMIZATIONS=$<IF:$<STREQUAL:${mode},off>,off,auto>")
-    endforeach()
+    mfq_stage_plugin_test(tyloinfer-cuda-dflash2-test tyloinfer-opt-dflash2)
+    tyloinfer_test(gpu-fast tyloinfer-dflash2-package-present-test
+        "${CMAKE_BINARY_DIR}/$<TARGET_FILE_NAME:tyloinfer-cuda-dflash2-test>"
+        --package-present ${CMAKE_CURRENT_BINARY_DIR}/dflash2-present-fixture)
 endif()
 add_executable(tyloinfer-cuda-dflash2-q4-test dflash2_q4_test.cpp)
 mfq_configure_cuda_engine_target(tyloinfer-cuda-dflash2-q4-test)
@@ -581,9 +566,7 @@ set_tests_properties(tyloinfer-shared-f32-stream-test PROPERTIES TIMEOUT 180)
 tyloinfer_test(gpu-fast tyloinfer-cuda-gguf-gr-prepare-test tyloinfer-cuda-gguf-small-window-fusion-test --residual-pre-check)
 tyloinfer_test(gpu-fast tyloinfer-cuda-gguf-mmq-swiglu-test tyloinfer-cuda-gguf-prefill-fusion-test --mmq-swiglu-check)
 tyloinfer_test(gpu-heavy tyloinfer-cuda-gguf-prefill-stream-test tyloinfer-cuda-gguf-small-window-fusion-test --prefill-stream-check)
-set_tests_properties(tyloinfer-cuda-gguf-prefill-stream-test PROPERTIES ENVIRONMENT "TYLOINFER_PREFILL_TENSORCORE=auto")
 tyloinfer_test(gpu-heavy tyloinfer-cuda-gguf-prefill-precision-test tyloinfer-cuda-gguf-small-window-fusion-test --prefill-precision-check)
-set_tests_properties(tyloinfer-cuda-gguf-prefill-precision-test PROPERTIES ENVIRONMENT "TYLOINFER_GGUF_PREFILL_TENSORCORE=1")
 tyloinfer_test(gpu-fast tyloinfer-gguf-speculative-journal-test tyloinfer-cuda-gguf-prefill-fusion-test --speculative-journal-check)
 tyloinfer_test(gpu-fast tyloinfer-tq-cpu-expert-graph-test tyloinfer-cuda-tq-cache-test --tq-host-graph-check)
 tyloinfer_test(gpu-fast tyloinfer-gguf-expert-image-test tyloinfer-cuda-gguf-runtime-test --expert-image-check)

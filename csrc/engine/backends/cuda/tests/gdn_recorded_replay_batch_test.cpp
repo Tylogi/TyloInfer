@@ -546,7 +546,7 @@ static void check_gdn_weight_preparation() {
     std::cout << "GDN prepared BF16 constants: M1, independent B2 and verification replays PASS\n";
 }
 
-int main(int argc, char** argv) try {
+int main() try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
         return 77;
@@ -555,48 +555,6 @@ int main(int argc, char** argv) try {
     const auto stream = mfq_current_cuda_stream();
     auto pool = tyloi::cuda::GraphPoolLease::acquire(tyloi::cuda::default_context(mfq_current_cuda_device()), stream);
     ::tyloi::cuda::NoGradGuard guard;
-    if (argc == 2 && std::string(argv[1]) == "--copy-batch-override-check") {
-        const auto* option = tyloi::cuda::env_lookup("TYLOINFER_RECURRENT_COPY_BATCH");
-        if (!option || option[0] != '0')
-            throw std::runtime_error("Copy batch override test requires disabled batching");
-        Fixture f(3, 4);
-        std::vector<::tyloi::DenseTensor> scratch;
-        auto batch = Batch::create(f.layers, scratch);
-        if (!batch)
-            throw std::runtime_error("Valid override batch rejected");
-        f.reset();
-        f.reference(3);
-        batch->run(3);
-        f.verify();
-        cudaGraph_t captured = nullptr;
-        check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
-        batch->run(2);
-        check(cudaStreamEndCapture(stream, &captured));
-        size_t count = 0;
-        check(cudaGraphGetNodes(captured, nullptr, &count));
-        std::vector<cudaGraphNode_t> nodes(count);
-        check(cudaGraphGetNodes(captured, nodes.data(), &count));
-        int copies = 0, kernels = 0;
-        for (auto node : nodes) {
-            cudaGraphNodeType type;
-            check(cudaGraphNodeGetType(node, &type));
-            copies += type == cudaGraphNodeTypeMemcpy;
-            kernels += type == cudaGraphNodeTypeKernel;
-        }
-        check(cudaGraphDestroy(captured));
-        if (copies != 0 || kernels != int(f.layers.size()) + 2)
-            throw std::runtime_error("Copy batch override did not select individual device copy kernels");
-        tyloi::cuda::DecodeWindow graph(stream);
-        capture(graph, [&] { batch->run(2); }, [&] { f.reset(); });
-        for (auto& layer : f.layers)
-            layer.qkv.copy_(layer.qkv * -.25f);
-        f.reset();
-        f.reference(2);
-        graph.run();
-        f.verify();
-        std::cout << "Recorded GDN copy batch override PASS exact_states=12 changed_graphs=1\n";
-        return 0;
-    }
     check_prefill_state_backing();
     check_independent_snapshots();
     check_projected_verification();

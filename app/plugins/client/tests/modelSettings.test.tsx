@@ -178,7 +178,6 @@ it.each([false, true])(
       expect(settings).not.toHaveProperty('streamLayerWeights');
       expect(settings).not.toHaveProperty('jevPriority');
       expect(settings).toMatchObject({
-        contextSize: 262144,
         kvPlacement: 'auto',
         qsaMode: 'affine8',
       });

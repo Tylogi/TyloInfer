@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -30,52 +29,6 @@ using namespace tyloi;
 void require(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
-}
-
-class Environment {
-    const char* name_;
-    std::string saved_;
-    bool existed_ = false;
-
-  public:
-    explicit Environment(const char* name) : name_(name) {
-        if (const auto* value = cuda::env_lookup(name_)) {
-            saved_ = value;
-            existed_ = true;
-        }
-        set(nullptr);
-    }
-    ~Environment() { set(existed_ ? saved_.c_str() : nullptr); }
-    void set(const char* value) const {
-#ifdef _WIN32
-        _putenv_s(name_, value ? value : "");
-#else
-        if (value)
-            setenv(name_, value, 1);
-        else
-            unsetenv(name_);
-#endif
-    }
-};
-
-void check_tensorcore_setting() {
-    Environment shared("TYLOINFER_PREFILL_TENSORCORE");
-    Environment legacy("TYLOINFER_GGUF_PREFILL_TENSORCORE");
-    const auto check = [](const char* expected) {
-        const auto* actual = cuda::prefill_tensorcore_setting();
-        require(expected ? actual && std::strcmp(actual, expected) == 0 : !actual,
-                "unexpected prefill Tensor Core setting");
-    };
-    check(nullptr);
-    legacy.set("0");
-    check("0");
-    shared.set("1");
-    check("1");
-    legacy.set("1");
-    shared.set("0");
-    check("0");
-    shared.set("auto");
-    check("auto");
 }
 
 TensorOptions host_options() { return TensorOptions{}.device(kCPU).dtype(kFloat32); }
@@ -291,7 +244,6 @@ void run_all_format_prefill() {
 }
 
 void check_prefill_precision() {
-    check_tensorcore_setting();
     run_scaled_dense_prefill();
     run_streamed_dense_prefill();
     run_all_format_prefill();

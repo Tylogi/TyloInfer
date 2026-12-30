@@ -1,14 +1,6 @@
 #include "tq_projection_cases.h"
 
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
-
-#include <cmath>
-#include <cstring>
-#include <limits>
-#include <optional>
-#include <stdexcept>
-#include <string>
 
 #include "tests/packed_tq_fixture.h"
 
@@ -24,20 +16,6 @@
 namespace tyloi::cuda::test {
 
 void verify_tq_projection_scratch() {
-    constexpr auto knob = "TYLOINFER_PREFILL_TENSORCORE";
-    struct Setting {
-        const char* name;
-        std::optional<std::string> previous;
-        ~Setting() {
-            if (previous)
-                env_set(name, previous->c_str());
-            else
-                env_clear(name);
-        }
-    } setting{knob, env_value(knob)};
-    const Setting parallel_setting{"TYLOINFER_TQ_PARALLEL_PREFILL", env_value("TYLOINFER_TQ_PARALLEL_PREFILL")};
-    env_set(parallel_setting.name, "0");
-
     const auto check = [](std::size_t actual, std::size_t expected, const char* error) {
         if (actual != expected)
             throw std::runtime_error(error);
@@ -45,13 +23,13 @@ void verify_tq_projection_scratch() {
     using tq::projection_scratch_bytes;
     constexpr std::size_t mib = 1ull << 20;
     constexpr std::size_t width = 4096, outputs = 4096, rows = 512;
-    constexpr std::size_t scaled = outputs * (2 * width + 2 * rows + 4) + rows * (2 * width + 4);
 
-    env_set(knob, "a");
-    check(projection_scratch_bytes(outputs, width, rows, kFloat32), scaled,
-          "scaled TQ scratch omitted packed input, exponent or product storage");
-    check(projection_scratch_bytes(outputs, width, rows - 1, kFloat32), 8 * mib,
-          "TQ Auto estimated scaled scratch below the activation threshold");
+    // FP32 prefill uses the production 64 MiB preferred GEMM wave whenever
+    // the scaled tile is smaller; the scaled path must not lower that reserve.
+    check(projection_scratch_bytes(outputs, width, rows, kFloat32), 64 * mib,
+          "FP32 TQ scratch dropped the preferred GEMM reserve below scaled storage");
+    check(projection_scratch_bytes(outputs, width, rows - 1, kFloat32), 64 * mib,
+          "FP32 TQ scratch dropped the preferred GEMM reserve below the token threshold");
     check(projection_scratch_bytes(outputs, width, rows, kFloat32, 2), 8 * mib,
           "groupwise TQ estimated an unavailable scaled path");
 
@@ -62,15 +40,8 @@ void verify_tq_projection_scratch() {
           capped_tile * tile_row_bytes + rows * (2 * capped_width + 4),
           "scaled TQ scratch and decoded tile limit diverged");
 
-    env_set(knob, "1");
     check(projection_scratch_bytes(outputs, width, 32, kFloat32), 0,
           "short TQ projection was charged for a GEMM workspace");
-    constexpr std::size_t long_row = 32 * mib;
-    check(projection_scratch_bytes(64, long_row, 33, kFloat32), 2 * long_row + 2 * 33 + 4 + 33 * (2 * long_row + 4),
-          "scaled TQ scratch clipped the mandatory one-row tile");
-
-    env_set(knob, "0");
-    check(projection_scratch_bytes(outputs, width, rows, kFloat32), 8 * mib, "TQ Exact estimated scaled scratch");
     check(projection_scratch_bytes(outputs, width, 31, kFloat16), 0,
           "short FP16 TQ projection was charged for a GEMM workspace");
     check(projection_scratch_bytes(outputs, width, 256, kFloat16), 2 * outputs * width + 15,
@@ -100,18 +71,16 @@ void verify_tq_projection_scratch() {
 
     constexpr auto max_dimension = std::numeric_limits<std::int64_t>::max();
     constexpr auto saturated = std::numeric_limits<std::size_t>::max();
+    constexpr std::size_t long_row = 32 * mib;
     check(projection_scratch_bytes(64, max_dimension, 4, kFloat16, 2), saturated,
           "TQ Q8 scratch wrapped at an oversized geometry");
     check(projection_scratch_bytes(64, max_dimension, 256, kFloat16), saturated,
           "TQ GEMM scratch wrapped at an oversized geometry");
-    env_set(knob, "1");
-    check(projection_scratch_bytes(64, max_dimension, 33, kFloat32), saturated,
-          "scaled TQ scratch wrapped at an oversized geometry");
+    check(projection_scratch_bytes(64, max_dimension, 33, kFloat32), 0,
+          "short FP32 TQ projection unexpectedly allocated scratch");
 
-    // Parallel FP32 prefill reserves a larger decoded wave, while the
+    // Production defaults select a larger decoded FP32 wave, while the
     // minimum, mandatory row, other dtypes and grouped dispatch stay intact.
-    env_set(knob, "0");
-    env_set(parallel_setting.name, "1");
     check(projection_scratch_bytes(8192, 8192, 128, kFloat32), 64 * mib,
           "parallel TQ prefill did not select the 64 MiB preferred cap");
     check(projection_scratch_bytes(64, 256, 128, kFloat32), 8 * mib, "parallel TQ prefill lost the minimum allocation");
@@ -126,12 +95,6 @@ void verify_tq_projection_scratch() {
           "parallel TQ prefill changed grouped scratch");
     check(projection_scratch_bytes(64, max_dimension, 128, kFloat32), saturated,
           "parallel TQ prefill scratch overflowed");
-    env_clear(parallel_setting.name);
-    check(projection_scratch_bytes(8192, 8192, 128, kFloat32), 64 * mib,
-          "parallel TQ prefill was not enabled by default");
-    env_set(parallel_setting.name, "0");
-    check(projection_scratch_bytes(8192, 8192, 128, kFloat32), 8 * mib,
-          "disabled parallel TQ prefill changed the original minimum");
 }
 
 } // namespace tyloi::cuda::test

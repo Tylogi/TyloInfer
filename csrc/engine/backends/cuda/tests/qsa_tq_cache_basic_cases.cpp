@@ -2,12 +2,10 @@
 #include "qsa_capture_fixture.h"
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -16,19 +14,18 @@
 
 namespace qsa_tq_cache_runtime {
 
+namespace {
+std::string cache_directory;
+}
+
 void set_directory(const std::string& path) {
-#ifdef _WIN32
-    _putenv_s("TYLOINFER_QSA_TQ_DIRECTORY", path.c_str());
-    _putenv_s("TYLOINFER_QSA_TQ_BUDGET_BYTES", "0");
-#else
-    setenv("TYLOINFER_QSA_TQ_DIRECTORY", path.c_str(), 1);
-    setenv("TYLOINFER_QSA_TQ_BUDGET_BYTES", "0", 1);
-#endif
+    cache_directory = path;
 }
 void check(int heads, int width, bool gated, bool half, bool ssd) {
     constexpr int kv_heads = 2, index_width = 13;
     const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    tyloi::cuda::QsaTqCache cache(64, heads, kv_heads, width, 3, index_width, 32, options, ssd);
+    tyloi::cuda::QsaTqCache cache(64, heads, kv_heads, width, 3, index_width, 32, options, ssd, {},
+                                 ssd ? cache_directory : std::string{});
     std::vector<float> source(20 * kv_heads * width);
     for (std::size_t i = 0; i < source.size(); ++i)
         source[i] = std::sin(float(i) * .13f) * .04f;
@@ -116,7 +113,8 @@ void check_pending_graph(int heads, int width, bool ssd, bool wrap, bool nonzero
     const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
     const auto half = options.dtype(::tyloi::kFloat16);
     const int length = wrap ? 160 : 20;
-    tyloi::cuda::QsaTqCache cache(wrap ? 256 : 64, heads, kh, width, 3, iw, wrap ? 256 : 32, options, ssd);
+    tyloi::cuda::QsaTqCache cache(wrap ? 256 : 64, heads, kh, width, 3, iw, wrap ? 256 : 32, options, ssd, {},
+                                 ssd ? cache_directory : std::string{});
     std::vector<float> source(length * kh * width);
     for (std::size_t i = 0; i < source.size(); ++i)
         source[i] = std::sin(float(i) * .13f) * .04f;
@@ -223,24 +221,11 @@ void check_pending_graph(int heads, int width, bool ssd, bool wrap, bool nonzero
               << " width=" << width << " replays=" << replays << '\n';
 }
 void check_batch_graph(int heads, int width, int bits) {
-    const auto* saved = tyloi::cuda::env_lookup("TYLOINFER_QSA_RAM_KV_BITS");
-    const std::string previous = saved ? saved : "";
-    const auto setting = [](const std::string& value) {
-#ifdef _WIN32
-        _putenv_s("TYLOINFER_QSA_RAM_KV_BITS", value.c_str());
-#else
-        if (value.empty())
-            unsetenv("TYLOINFER_QSA_RAM_KV_BITS");
-        else
-            setenv("TYLOINFER_QSA_RAM_KV_BITS", value.c_str(), 1);
-#endif
-    };
-    setting(std::to_string(bits));
     constexpr int maximum = 512, kh = 2, iw = 13;
     const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),
                h = f.dtype(::tyloi::kFloat16);
-    tyloi::cuda::QsaTqCache cache(maximum, heads, kh, width, 3, iw, 64, f, false),
-        reference(maximum, heads, kh, width, 3, iw, 64, f, false);
+    tyloi::cuda::QsaTqCache cache(maximum, heads, kh, width, 3, iw, 64, f, false, bits),
+        reference(maximum, heads, kh, width, 3, iw, 64, f, false, bits);
     struct Inputs {
         ::tyloi::DenseTensor q, k, v, iq, raw, positions, absolute, gate, out;
     };
@@ -350,7 +335,6 @@ void check_batch_graph(int heads, int width, int bits) {
         throw std::runtime_error("RAM graph exceeded its final context position");
     cache.wait();
     reference.wait();
-    setting(previous);
     std::cerr << "adaptive QSA M1..8 single-segment graph parity/phase/warmup/rollback/reset PASS heads=" << heads
               << " width=" << width << " bits=" << bits << " replays=" << replays << '\n';
 }

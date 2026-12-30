@@ -28,21 +28,6 @@ struct PackageSource final : ModelSource {
     std::vector<std::byte> read_asset(std::string_view) const override;
 };
 
-struct PackageEnvironment {
-    std::string name;
-    std::optional<std::string> saved;
-    explicit PackageEnvironment(const char* key);
-    void set(const char* value) const;
-    ~PackageEnvironment();
-};
-
-struct SelectionEnvironment {
-    std::optional<std::string> saved;
-    SelectionEnvironment();
-    static void set(const char* value);
-    ~SelectionEnvironment();
-};
-
 void require(bool condition, const char* message);
 Tensor values(std::vector<int64_t> shape, ScalarType dtype);
 void same(const Tensor& actual, const Tensor& expected);

@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/models/source/runtime_layout.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 #include "engine/state/kv/qsa/adaptive_cache.h"
 #include "engine/state/kv/qsa/ram_store.h"
@@ -35,7 +36,7 @@ class QsaRamCache {
         const std::vector<tyloinfer::qsa::MicroblockImage>&, const std::vector<tyloinfer::qsa::Precision>&)>;
     QsaRamCache(int capacity, int rows, int selected, int bits, const ::tyloi::TensorOptions& options,
                 const Tensor& live, bool ssd, const std::string& directory, Encode encode,
-                bool adaptive_precision = true);
+                bool adaptive_precision = true, const QsaCacheLayout& layout = qsa_cache_layout());
     ~QsaRamCache();
     // Reserve canonical storage in the same pool used by subsequent appends.
     void preallocate_context();

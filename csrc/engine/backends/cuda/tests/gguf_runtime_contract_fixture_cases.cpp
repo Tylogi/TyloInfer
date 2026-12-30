@@ -14,7 +14,6 @@
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/ops/ffn.h"
 #include "engine/weights/loader.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/weights/source/meta.h"
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include <iostream>

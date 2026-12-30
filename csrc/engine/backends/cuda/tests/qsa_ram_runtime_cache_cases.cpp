@@ -13,7 +13,6 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -22,9 +21,6 @@ namespace qsa_ram_runtime {
 
 void shared_cache_late_session() {
     namespace tq = tyloinfer::qsa;
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "");
-    setting("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES", std::to_string(1 << 20));
-    setting("TYLOINFER_QSA_FIXED_CACHE", "1");
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
     executor.init_kv({}, true);
@@ -74,16 +70,12 @@ void shared_cache_late_session() {
     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream));
     if (a == b || stage(first).key != a || values[0] != 11 || values[1] != 29)
         throw std::runtime_error("Shared QSA owners aliased the same block");
-    setting("TYLOINFER_QSA_RAM_SHARED_VRAM_CACHE_BYTES", "");
-    setting("TYLOINFER_QSA_FIXED_CACHE", "");
     std::cout << "Shared QSA cache accepts later sessions with independent block identities PASS\n";
 }
 void prefill_recall_arena() {
     namespace tq = tyloinfer::qsa;
     constexpr int query_rows = 8, count = 4, capacity = 16, blocks = 6, block_rows = 4;
     constexpr std::size_t plane_bytes = block_rows * 256 * sizeof(std::uint16_t);
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
     const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
     const auto live = ::tyloi::cuda::zeros({capacity, int64_t(sizeof(tq::TqBlockView))}, options);
     tyloi::cuda::QsaRamCache cache(capacity, block_rows, count, 16, options, live, false, {}, {}, false);
@@ -238,16 +230,21 @@ void prefill_recall_arena() {
 }
 void packed_spill_cache(const std::string& directory) {
     namespace tq = tyloinfer::qsa;
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", std::to_string(2 * 65536));
-    constexpr std::size_t cache_budget = tq::ram_cache_ways * 65552;
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", std::to_string(cache_budget));
     const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
     constexpr int capacity = 128, count = 16;
+    constexpr std::size_t cache_budget = tq::ram_cache_ways * 65552;
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope = executor.enter();
+    tyloi::engine::KvOptions policy;
+    policy.placement = "auto_ssd";
+    policy.ram_limit_set = true;
+    policy.ram_limit = (1 << 20) + 8192;
+    executor.init_kv(policy, true);
     auto live = ::tyloi::cuda::zeros({capacity, int64_t(sizeof(tq::TqBlockView))}, options);
     tyloi::cuda::QsaRamCache cache(capacity, 64, count, 16, options, live, true, directory,
                                    [](const auto&, const auto&) -> std::vector<tq::MicroblockImage> {
                                        throw std::runtime_error("Unexpected spill-cache codec");
-                                   });
+                                   }, true, {.private_vram_cache_bytes_per_layer = cache_budget});
     std::size_t reads = 0;
     tq::RamKvSnapshot state;
     state.blocks.resize(capacity);
@@ -394,7 +391,6 @@ void packed_spill_cache(const std::string& directory) {
     verify(cache.stage(selected, 1, count, live, {}, 8, 0, collected), 23);
     if (reads != 3 * (count - 2))
         throw std::runtime_error("Stale captured miss set escaped publication revision validation");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
     std::cout << "Same-budget packed SSD cache, live-layout Graph collector, stale-publication retry and exact "
                  "SSD-read counts PASS\n";
 }

@@ -230,6 +230,9 @@ template <typename Value> __device__ double numeric_value(Value value) {
 }
 
 template <typename Destination, typename Source> __device__ Destination convert_value(Source value) {
+    // A strided copy must preserve NaN payloads and all 64 integer bits.
+    if constexpr (std::is_same_v<Destination, Source>)
+        return value;
     const auto promoted = numeric_value(value);
     if constexpr (std::is_same_v<Destination, __half>) {
         return __float2half_rn(static_cast<float>(promoted));

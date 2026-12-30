@@ -113,8 +113,7 @@ target_link_libraries(tyloinfer-qsa-adaptive-cache-test PRIVATE mfq-core)
 target_compile_features(tyloinfer-qsa-adaptive-cache-test PRIVATE cxx_std_17)
 tyloinfer_test(cpu tyloinfer-qsa-adaptive-cache-test tyloinfer-qsa-adaptive-cache-test
     "${CMAKE_CURRENT_BINARY_DIR}/qsa-adaptive-cache-test")
-set_tests_properties(tyloinfer-qsa-adaptive-cache-test PROPERTIES TIMEOUT 30
-    ENVIRONMENT "TYLOINFER_DISK_BUDGET_DIR=${CMAKE_CURRENT_BINARY_DIR}/qsa-adaptive-disk-budget-test")
+set_tests_properties(tyloinfer-qsa-adaptive-cache-test PROPERTIES TIMEOUT 30)
 tyloinfer_add_core_test(tyloinfer-row-residual-source-test row_residual_test.cpp)
 target_link_libraries(tyloinfer-row-residual-source-test PRIVATE mfq-ggml mfq::json)
 tyloinfer_add_core_test(tyloinfer-format-features-test format_features_test.cpp)
@@ -210,10 +209,6 @@ target_compile_features(tyloinfer-moe-cache-policy-test PRIVATE cxx_std_17)
 tyloinfer_test(cpu tyloinfer-moe-cache-policy-test)
 tyloinfer_add_core_test(tyloinfer-tensor-parallel-test tensor_parallel_test.cpp)
 
-add_executable(tyloinfer-cuda-startup-test ../engine/backends/cuda/tests/cuda_startup_test.cpp)
-target_include_directories(tyloinfer-cuda-startup-test PRIVATE ${PROJECT_SOURCE_DIR})
-target_compile_features(tyloinfer-cuda-startup-test PRIVATE cxx_std_17)
-tyloinfer_test(cpu tyloinfer-cuda-startup-test)
 
 add_executable(tyloinfer-cuda-model-plan-test
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/tests/cuda_model_plan_test.cpp

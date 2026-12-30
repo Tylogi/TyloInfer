@@ -6,7 +6,6 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/ops/ops.h"
@@ -48,22 +47,6 @@
 namespace tyloi::cuda::test {
 namespace routed_image_integration_detail {
 using resident_overlap_detail::require;
-
-struct Settings {
-    std::map<std::string, std::optional<std::string>> previous;
-    void set(const char* key, const char* value) {
-        if (!previous.contains(key))
-            previous.emplace(key, env_value(key));
-        env_set(key, value);
-    }
-    ~Settings() {
-        for (const auto& [key, value] : previous)
-            if (value)
-                env_set(key.c_str(), value->c_str());
-            else
-                env_clear(key.c_str());
-    }
-};
 
 struct Image {
     std::int64_t experts, output, input;
@@ -297,12 +280,7 @@ void once_per_expert(const Layer& layer, int experts, bool one_batch) {
 }
 
 void prefill_and_startup(Executor& executor, Device device) {
-    Settings settings;
-    settings.set("TYLOINFER_MOE_HOST_CACHE_BYTES", "16777216");
-    settings.set("TYLOINFER_MOE_DIRECT_RAM", "0");
-    settings.set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
     // Keep the same gathered MMQ math for preloaded and streamed images.
-    settings.set("TYLOINFER_GGUF_PREFILL_DIRECT", "0");
     for (const auto shape : {std::array{64, 7, 256, 640}, std::array{129, 17, 4096, 128}}) {
         const auto [tokens, experts, width, hidden] = shape;
         Layer reference(device, experts, width, hidden, true);
@@ -326,28 +304,23 @@ void prefill_and_startup(Executor& executor, Device device) {
                 // the FFN starts. Only storage readiness differs here.
                 const auto expected = reference.run(input, ids, scores, true).clone();
                 executor.drain();
-                DenseTensor scalar_copy;
-                for (const auto* native : {"0", "2"}) {
-                    settings.set("TYLOINFER_MOE_NATIVE_DMA_BATCH", native);
-                    const auto transferred = streamed.cache->streamed_bytes();
-                    const auto actual = streamed.run(input, ids, scores, true);
-                    const auto label = "pageable FFN M" + std::to_string(tokens) +
-                                       " startup=" + std::to_string(startup) + " rotation=" + std::to_string(rotation) +
-                                       " dma=" + native;
-                    exact(actual, expected, (label + " changed preloaded full-layer output bits").c_str());
-                    if (*native == '0')
-                        scalar_copy = actual.clone();
-                    else
-                        exact(actual, scalar_copy, (label + " changed scalar-copy output bits").c_str());
-                    require(streamed.cache->streamed_bytes() - transferred == streamed.payload(),
-                            "phased FFN did not upload precisely one image per selected expert and role");
-                    require(streamed.cache->resident_bytes() == 0,
-                            "pageable FFN admitted its temporary expert images to VRAM");
-                    once_per_expert(streamed, experts, startup);
-                }
+                if (startup || rotation)
+                    streamed.cache->reclaim_pinned(std::numeric_limits<std::size_t>::max());
+                const auto transferred = streamed.cache->streamed_bytes();
+                const auto actual = streamed.run(input, ids, scores, true);
+                executor.drain();
+                const auto label = "streamed FFN M" + std::to_string(tokens) + " startup=" +
+                                   std::to_string(startup) + " rotation=" + std::to_string(rotation);
+                exact(actual, expected, (label + " changed preloaded full-layer output bits").c_str());
+                require(streamed.cache->streamed_bytes() - transferred == streamed.payload(),
+                        "phased FFN did not upload precisely one image per selected expert and role");
+                require(streamed.cache->resident_bytes() == 0,
+                        "streamed FFN admitted its temporary expert images to VRAM");
+                once_per_expert(streamed, experts, startup);
+                if (rotation)
+                    require(metric(*streamed.cache, "ram_expert_pinned_reserved_bytes") == 0,
+                            "pageable FFN reused pinned source images after reclamation");
             }
-            require(metric(*streamed.cache, "ram_expert_pinned_reserved_bytes") == 0,
-                    "pageable FFN fixture unexpectedly used retained pinned source images");
         }
     }
 }
@@ -388,14 +361,6 @@ void compact_then_replay(Executor& executor, Device device) {
         std::cout << "SKIP compacted source Graph replay: mapped host allocations unavailable\n";
         return;
     }
-    Settings settings;
-    settings.set("TYLOINFER_MOE_HOST_CACHE_BYTES", "134217728");
-    settings.set("TYLOINFER_MOE_DIRECT_RAM", "1");
-    settings.set("TYLOINFER_MOE_RAM_PIN_GIB", "0.125");
-    settings.set("TYLOINFER_MOE_RAM_PIN_RESERVE_GIB", "0");
-    settings.set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
-    settings.set("TYLOINFER_ROUTED_RESIDENT_OVERLAP", "0");
-    settings.set("TYLOINFER_ROUTED_GRAPH_DMA", "0");
     // Real Q4_0 matrices are 9 MiB each: seven fill the first 64 MiB
     // arena, while the two last-role images occupy the second arena.
     constexpr int experts = 3, width = 4096;
@@ -429,6 +394,9 @@ void compact_then_replay(Executor& executor, Device device) {
     // Capture with the already resident expert. Warmup then retains no idle
     // upload lease for either unique Down image that must move below.
     capture(window, [&] { output.copy_(layer.run(input, ids, scores, false)); });
+    // Isolate source relocation from adaptive CPU/GPU arithmetic changes between replays.
+    for (auto& [_, stage] : RoutedGraphRegistry::of(window).layers)
+        stage->pcie_fraction = 1.0;
     ids.fill_(1);
     window.run();
     const auto expected = output.clone();

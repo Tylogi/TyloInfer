@@ -1,4 +1,4 @@
-import { fixturePlan, fixtureReads } from './fixtures/model-reads.ts';
+import { fixtureHardware, fixturePlan, fixtureReads, FixtureRpc } from './fixtures/model-reads.ts';
 import { itemAt } from './itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +10,6 @@ import { createServer } from 'node:http';
 import { getEventListeners, once } from 'node:events';
 import { Database } from '../../inference/db/database.ts';
 import { Models, type ModelRecord, type ModelsOptions } from '../../inference/models/models.ts';
-import { HostRpcClient } from '../../inference/rpc/client.ts';
 import { Media } from '../../inference/media/media.ts';
 import { ServerError } from '../../inference/errors.ts';
 import { mergeLoadSettings } from '../../inference/models/model.ts';
@@ -32,17 +31,47 @@ async function fixture(options: Partial<ModelsOptions> = {}) {
   const path = join(directory, 'fixture.tq');
   await writeFile(path, 'weight');
   const database = new Database(':memory:');
-  const models = new Models(database, {
-    roots: [directory],
-    rpc: fixtureReads(),
-    maxRequests: 2,
-    ...options,
-  });
+  const rpc = new FixtureRpc();
+  let lastRealtimeInput: Record<string, unknown> | undefined;
+  const models = new Models(
+    database,
+    {
+      roots: [directory],
+      rpc: fixtureReads(),
+      hardware: () => Promise.resolve(fixtureHardware()),
+      realtime: async () => {
+        await Promise.resolve();
+        return {
+          input: (value: Record<string, unknown>) => {
+            lastRealtimeInput = value;
+            return Promise.resolve([
+              {
+                type: 'input.append',
+                input: { text: value.text, audio_frames: 0, max_new_speak_tokens: 0 },
+              },
+            ]);
+          },
+          output: (value: Record<string, unknown>) =>
+            Promise.resolve(
+              value.type === 'session.created'
+                ? [value]
+                : [{ text: value.text_delta, input: lastRealtimeInput }],
+            ),
+          close: () => Promise.resolve(),
+        };
+      },
+      maxRequests: 2,
+      ...options,
+    },
+    rpc,
+  );
+  rpc.setFailureHandler((message) => models.hostFailed(message));
   return {
     directory,
     path,
     database,
     models,
+    rpc,
     async close() {
       await models.close();
       database.close();
@@ -388,7 +417,7 @@ void test('completed, rejected and cancelled scopes release parent listeners and
 });
 
 void test(
-  'a stalled consumer releases its model slot on queue overflow without aborting siblings',
+  'returning a stalled gRPC stream releases its model slot without aborting siblings',
   { timeout: 5000 },
   async (t) => {
     const f = await fixture();
@@ -400,13 +429,10 @@ void test(
     const ask = (content: string) => Array.fromAsync(model.generate([{ role: 'user', content }]));
     const sibling = await ask('sibling');
     assert.equal(sibling[0]?.delta?.content, 'sibling');
-    for (let i = 0; i < 100 && model.describe().activeRequests; ++i) await delay(10);
+    assert.equal(model.describe().activeRequests, 1);
+    await parked.return(undefined);
     assert.equal(model.describe().activeRequests, 0);
-    assert.equal(
-      (scope.signal.reason as { code?: string } | undefined)?.code,
-      'runtime_backpressure',
-    );
-    await assert.rejects(parked.next(), { code: 'runtime_backpressure' });
+    assert.equal(scope.signal.aborted, false);
     assert.equal((await ask('retry'))[0]?.delta?.content, 'retry');
     assert.equal(model.describe().state, 'loaded');
   },
@@ -426,10 +452,27 @@ void test('polls racing unload see the lifecycle change without runtime errors o
   assert.deepEqual(capabilities, { loaded: false });
   await model.load();
   assert.equal((await model.status()).state, 'loaded');
-  assert.equal((await model.capabilities()).status, 'ok');
+  assert.equal((await model.capabilities()).model_type, 'qwen3_5');
   const cancelled = AbortSignal.abort();
   await assert.rejects(model.status(cancelled), { name: 'AbortError' });
   await assert.rejects(model.capabilities(cancelled), { name: 'AbortError' });
+});
+
+void test('rebuilds a loaded model when its single-GPU placement changes', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  assert.equal(fixtureHardware().devices.length, 1);
+  const model = await f.models.get('fixture');
+  await model.load();
+  assert.deepEqual(f.rpc.loadRequests.at(-1)?.placement?.devices, []);
+
+  await model.configure({ deviceIds: ['0'] });
+
+  assert.equal(f.rpc.reloadRequests.length, 0);
+  assert.equal(f.rpc.unloadRequests.length, 1);
+  assert.equal(f.rpc.loadRequests.length, 2);
+  assert.deepEqual(f.rpc.loadRequests.at(-1)?.placement?.devices, [{ index: 0 }]);
+  assert.equal(model.describe().state, 'loaded');
 });
 
 void test(
@@ -459,7 +502,7 @@ void test('model defaults govern generation until explicitly overridden', async 
   t.after(() => f.close());
   f.models.configure({ defaults: { draftEnabled: false } });
   const model = await f.models.get('fixture');
-  const stream = t.mock.method(HostRpcClient.prototype, 'generate');
+  const stream = t.mock.method(f.rpc, 'generate');
   const request = () =>
     Array.fromAsync(model.generate([{ role: 'user', content: 'test' }], { enableMtp: true }));
   await request();
@@ -476,7 +519,7 @@ void test('invalid worker sizing cannot evict an active model or become a saved 
   t.after(() => f.close());
   const model = await f.models.get('fixture');
   await model.load({ prefillChunkSize: 8192 });
-  const close = t.mock.method(HostRpcClient.prototype, 'unloadInstance');
+  const close = t.mock.method(f.rpc, 'unloadInstance');
   for (const options of [{ prefillChunkSize: 8193 }, { deviceIds: ['0', '0'] }]) {
     const error = { status: 400, code: 'invalid_model_setting' };
     await assert.rejects(model.configure(options), error);
@@ -658,7 +701,7 @@ void test('a temporarily unavailable volume retains the model root, aliases and 
   await f.models.setAlias('favorite', local.id);
   await f.models.saveProfile({ name: 'test', modelId: local.id, options: {} });
   await rename(drive, detached);
-  const reopened = new Models(f.database, { ...f.models.options, roots: [] });
+  const reopened = new Models(f.database, { ...f.models.options, roots: [] }, f.rpc);
   try {
     await reopened.refresh();
     assert.equal((await reopened.get('favorite')).id, local.id);
@@ -811,6 +854,7 @@ void test(
     assert.ok((await generate()).some((item) => item.event === 'complete'));
     assert.equal(model.describe().state, 'loaded');
     f.database.connection.exec('DROP TRIGGER busy');
+    await model.unload();
     await generate();
     assert.ok(f.models.logs(model.id).some((log) => log.message.includes('worker message')));
   },
@@ -865,7 +909,7 @@ void test('forced unload while awaiting input acknowledgement cancels the old ge
   assert.equal(next[0]?.delta?.content, 'next');
 });
 
-void test('aborted model requests remain tracked until engine cleanup without rejecting new work', async () => {
+void test('aborted gRPC requests release before the next request reaches the worker', async () => {
   const f = await fixture({ maxRequests: 1 });
   try {
     const model = await f.models.get('fixture');
@@ -881,7 +925,7 @@ void test('aborted model requests remain tracked until engine cleanup without re
       ((await next.next()).value as GenerationEvent | undefined)?.delta?.content,
       'next',
     );
-    assert.equal(model.describe().activeRequests, 2);
+    assert.equal(model.describe().activeRequests, 1);
     for await (const _ of next) {
       /* Drain the independent request. */
     }
@@ -1132,7 +1176,7 @@ void test('abandoning one request during cold load keeps the other load waiter a
     signal: controller.signal,
   });
   const stopped = Promise.all([
-    assert.rejects(output.next(), { name: 'AbortError' }),
+    assert.rejects(output.next(), { code: 'cancelled', status: 499 }),
     assert.rejects(model.decide({}, { signal: controller.signal }), { name: 'AbortError' }),
   ]);
   await delay(0);
@@ -1190,6 +1234,24 @@ void test('a settings write failure restores the previous worker without rewriti
   assert.equal(model.describe().settings.contextSize, 256);
 });
 
+void test('a rejected reload and rollback release the native instance', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  await model.load({ contextSize: 128 });
+  const budget = t.mock.method(f.models.policy, 'applyWeightBudget', () =>
+    Promise.reject(new Error('budget rejected')),
+  );
+  await assert.rejects(model.configure({ contextSize: 256 }), /budget rejected/);
+  assert.equal(budget.mock.callCount(), 2);
+  assert.equal(model.describe().state, 'failed');
+  assert.deepEqual((await f.rpc.listInstances()).instances, []);
+  assert.equal(f.models.resources().loadedModels, 0);
+  budget.mock.restore();
+  await model.load();
+  assert.equal(model.describe().settings.contextSize, 128);
+});
+
 void test('a load can reset saved manual KV without storing the reset flag', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
@@ -1238,9 +1300,10 @@ void test('a global cache change cannot strand another model during reconfigurat
     return status();
   });
   const policy = f.models.policy.configure({ prefixRamBytes: 8192 });
+  const decision = { state: 'example', questions: { answer: { type: 'noul' } } };
   try {
     await assert.rejects(second.configure({ contextSize: 256 }), { code: 'configuration_busy' });
-    await assert.rejects(second.decide({ state: 'example' }), { code: 'configuration_busy' });
+    await assert.rejects(second.decide(decision), { code: 'configuration_busy' });
     await assert.rejects(second.realtime(), { code: 'configuration_busy' });
     assert.equal(second.describe().activeRequests, 0);
     assert.equal(second.describe().state, 'loaded');
@@ -1250,7 +1313,7 @@ void test('a global cache change cannot strand another model during reconfigurat
     await policy;
   }
   assert.equal(second.describe().settings.prefixCacheRamBytes, 4096);
-  assert.equal((await second.decide({ state: 'example' })).decision, 'yes');
+  assert.partialDeepStrictEqual((await second.decide(decision)).answers, { answer: { noul: 1 } });
   const channel = await second.realtime();
   await channel.close();
   await channel.finished;
@@ -1261,7 +1324,7 @@ void test('a global cache change cannot strand another model during reconfigurat
   await change;
   assert.equal(second.describe().state, 'loaded');
   assert.equal(second.describe().settings.contextSize, 256);
-  assert.equal((await second.capabilities()).status, 'ok');
+  assert.equal((await second.capabilities()).model_type, 'qwen3_5');
 });
 
 void test(
@@ -1331,11 +1394,27 @@ void test(
     const f = await fixture();
     t.after(() => f.close());
     const model = await f.models.get('fixture');
-    const load = assert.rejects(model.load(), (error: Error) => {
-      assert.doesNotMatch(error.message, /did not become ready/);
-      return true;
-    });
-    for (let n = 0; n < 100 && !model.describe().loadProgress; ++n) await delay(10);
+    const loadStream = f.rpc.loadInstance.bind(f.rpc);
+    const started = Promise.withResolvers<void>();
+    t.mock.method(
+      f.rpc,
+      'loadInstance',
+      async function* (...args: Parameters<typeof loadStream>) {
+        for await (const frame of loadStream(...args)) {
+          yield frame;
+          if (frame.event?.$case === 'progress') {
+            started.resolve();
+            const signal = args[1];
+            assert.ok(signal);
+            await once(signal, 'abort');
+            signal.throwIfAborted();
+          }
+        }
+      },
+      { times: 1 },
+    );
+    const load = assert.rejects(model.load(), { code: 'model_busy' });
+    await started.promise;
     assert.equal(model.describe().state, 'loading');
     await model.unload({ force: true });
     await load;
@@ -1366,25 +1445,21 @@ void test('a missing complete frame is not recorded as a successful generation',
   }
 });
 
-void test('native input preparation and output transformation are request scoped', async () => {
+void test('request-scoped input preparation leaves the caller history untouched', async (t) => {
   const f = await fixture();
-  try {
-    const model = await f.models.get('fixture');
-    model['prepareInput'] = (messages) =>
-      Promise.resolve({
-        messages,
-        transform: (event) =>
-          Promise.resolve(
-            event.event === 'delta' ? [{ ...event, delta: { content: 'adapted' } }] : [event],
-          ),
-      });
-    const events: GenerationEvent[] = [];
-    for await (const event of model.generate([{ role: 'user', content: 'input' }]))
-      events.push(event);
-    assert.equal(itemAt(events, 0).delta!.content, 'adapted');
-  } finally {
-    await f.close();
-  }
+  t.after(() => f.close());
+  const model = await f.models.get('fixture');
+  const original = model['prepareInput'].bind(model);
+  model['prepareInput'] = () => {
+    model['prepareInput'] = original;
+    return Promise.resolve({ messages: [{ role: 'user', content: 'adapted' }] });
+  };
+  const messages = [{ role: 'user' as const, content: 'input' }];
+  const first = await Array.fromAsync(model.generate(messages));
+  const second = await Array.fromAsync(model.generate(messages));
+  assert.equal(first[0]?.delta?.content, 'adapted');
+  assert.equal(second[0]?.delta?.content, 'input');
+  assert.equal(messages[0]?.content, 'input');
 });
 
 void test('directory deletion protects shared files and rejects a changed manifest', async (t) => {
@@ -1435,6 +1510,7 @@ void test('analysis runs native inspector and realtime owns its model request sl
     await channel.send({ type: 'input', text: 'hi' });
     const stream = channel.events();
     assert.deepEqual((await stream.next()).value, { type: 'session.queue_done' });
+    assert.deepEqual((await stream.next()).value, { type: 'session.created' });
     assert.deepEqual((await stream.next()).value, {
       text: 'heard',
       input: { type: 'input', text: 'hi' },
@@ -1448,19 +1524,46 @@ void test('analysis runs native inspector and realtime owns its model request sl
 });
 
 void test(
-  'an unread realtime burst releases the channel without unloading the worker',
+  'a realtime EOF releases the channel without unloading the worker',
   { timeout: 5000 },
   async (t) => {
     const f = await fixture();
     t.after(() => f.close());
+    const received = Promise.withResolvers<unknown>();
+    t.mock.method(
+      f.rpc,
+      'realtime',
+      function (...[events, signal]: Parameters<FixtureRpc['realtime']>) {
+        return (async function* () {
+          signal?.throwIfAborted();
+          yield { event: { $case: 'ready', value: true } };
+          for await (const event of events) {
+            signal?.throwIfAborted();
+            if (event.event?.$case === 'step') {
+              received.resolve(event);
+              return;
+            }
+          }
+        })();
+      },
+    );
     const model = await f.models.get('fixture');
     const channel = await model.realtime();
-    await channel.send({ type: 'burst' });
+    const stream = channel.events();
+    assert.deepEqual((await stream.next()).value, { type: 'session.queue_done' });
+    assert.deepEqual((await stream.next()).value, { type: 'session.created' });
+    const ended = stream.next();
+    await channel.send({ type: 'input', text: 'burst' });
+    const event = (await received.promise) as {
+      event?: { $case?: string; value?: { text?: string } };
+    };
+    assert.equal(event.event?.$case, 'step');
+    assert.equal(event.event?.value?.text, 'burst');
+    assert.equal((await ended).done, true);
     await channel.finished;
     assert.equal(model.describe().activeRequests, 0);
     assert.equal(model.describe().state, 'loaded');
     const next = await model.realtime();
-    await next.send({ type: 'input' });
     await next.close();
     assert.equal(model.describe().activeRequests, 0);
   },
@@ -1472,18 +1575,35 @@ void test(
   async (t) => {
     const f = await fixture();
     t.after(() => f.close());
+    const entered = Promise.withResolvers<void>();
+    t.mock.method(
+      f.rpc,
+      'realtime',
+      function (...[_events, signal]: Parameters<FixtureRpc['realtime']>) {
+        return (async function* () {
+          entered.resolve();
+          if (!signal) throw new Error('Fixture realtime signal is required');
+          await new Promise<void>((resolve) => {
+            signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          signal.throwIfAborted();
+          yield { event: { $case: 'ready', value: true } };
+        })();
+      },
+    );
     const model = await f.models.get('fixture');
     const abort = new AbortController();
-    const opening = model.realtime(abort.signal);
-    const pending = () => model.logs().some((entry) => entry.message.includes('pending-realtime'));
-    for (let i = 0; i < 200 && !pending(); ++i) await delay(10);
-    assert.ok(pending());
+    const channel = await model.realtime(abort.signal);
+    const stream = channel.events();
+    assert.deepEqual((await stream.next()).value, { type: 'session.queue_done' });
+    const pending = stream.next();
+    await entered.promise;
     abort.abort();
-    await assert.rejects(opening, { name: 'AbortError' });
+    await assert.rejects(pending, { name: 'AbortError' });
+    await channel.finished;
     assert.equal(model.describe().activeRequests, 0);
     assert.equal(model.describe().state, 'loaded');
     const next = await model.realtime();
-    await next.send({ type: 'input' });
     await next.close();
     assert.equal(model.describe().activeRequests, 0);
   },
@@ -1537,7 +1657,7 @@ void test(
 
 for (const phase of ['input', 'output'] as const) {
   void test(
-    'realtime close waits for pending ' + phase + ' preparation and prevents reuse after release',
+    'realtime drains pending ' + phase + ' preparation and prevents reuse after release',
     { timeout: 5000 },
     async (t) => {
       const entered = Promise.withResolvers<void>();
@@ -1552,7 +1672,14 @@ for (const phase of ['input', 'output'] as const) {
               await resume.promise;
               order.push('finish');
             }
-            return [data];
+            if (kind !== 'input') return [data];
+            if (phase === 'input') return [];
+            return [
+              {
+                type: 'input.append',
+                input: { ...data, audio_frames: 0, max_new_speak_tokens: 0 },
+              },
+            ];
           };
           return Promise.resolve({
             input: (data) => convert('input', data),
@@ -1567,16 +1694,18 @@ for (const phase of ['input', 'output'] as const) {
       t.after(() => f.close());
       const model = await f.models.get('fixture');
       const channel = await model.realtime();
-      const events = channel.events();
-      await events.next();
       const operation =
         phase === 'input'
-          ? assert.rejects(channel.send({ type: 'input' }), { code: 'realtime_closed' })
-          : events.next().then((item) => assert.equal(item.done, true));
-      if (phase === 'output') await channel.send({ type: 'input' });
+          ? channel.send({ type: 'input' })
+          : (async () => {
+              const events = channel.events();
+              assert.deepEqual((await events.next()).value, { type: 'session.queue_done' });
+              assert.equal((await events.next()).done, true);
+            })();
       await entered.promise;
       const closing = channel.close();
-      await delay(50);
+      await delay(0);
+      assert.deepEqual(order, ['start']);
       resume.resolve();
       await Promise.all([operation, closing]);
       await assert.rejects(channel.send({ type: 'input' }), { code: 'realtime_closed' });
@@ -1587,18 +1716,34 @@ for (const phase of ['input', 'output'] as const) {
 }
 
 void test(
-  'worker exit frees a realtime channel even if its consumer is not reading',
+  'worker exit closes a realtime channel and releases its model slot',
   { timeout: 5000 },
   async (t) => {
     const f = await fixture();
     t.after(() => f.close());
+    t.mock.method(
+      f.rpc,
+      'realtime',
+      function (...[events, signal]: Parameters<FixtureRpc['realtime']>) {
+        return (async function* () {
+          signal?.throwIfAborted();
+          yield { event: { $case: 'ready', value: true } };
+          for await (const event of events) {
+            signal?.throwIfAborted();
+            if (event.event?.$case === 'step') throw new Error('worker exited');
+          }
+        })();
+      },
+    );
     const model = await f.models.get('fixture');
     const channel = await model.realtime();
-    await assert.rejects(channel.send({ type: 'worker-exit' }), /exited|closed/);
-    await Promise.race([
-      channel.finished,
-      delay(1000, undefined, { ref: false }).then(() => assert.fail('stale realtime reservation')),
-    ]);
+    const events = channel.events();
+    assert.deepEqual((await events.next()).value, { type: 'session.queue_done' });
+    assert.deepEqual((await events.next()).value, { type: 'session.created' });
+    const failed = events.next();
+    await channel.send({ type: 'input', text: 'worker-exit' });
+    await assert.rejects(failed, /worker exited/);
+    await channel.finished;
     assert.equal(model.describe().activeRequests, 0);
     const next = await model.realtime();
     await next.close();
@@ -1608,15 +1753,29 @@ void test(
 
 void test('realtime adapter preserves input ordering, transforms output and closes before releasing its slot', async () => {
   let cleaned = false;
+  const inputs: Record<string, unknown>[] = [];
   const f = await fixture({
     realtime() {
       return Promise.resolve({
-        input: (frame) =>
-          Promise.resolve([
+        input: (frame) => {
+          const values = [
             { sequence: 1, ...frame },
             { sequence: 2, ...frame },
-          ]),
-        output: (event) => Promise.resolve([{ type: 'response.audio.delta', audio: event.input }]),
+          ];
+          inputs.push(...values);
+          return Promise.resolve(
+            values.map((value) => ({
+              type: 'input.append',
+              input: { ...value, audio_frames: 0, max_new_speak_tokens: 0 },
+            })),
+          );
+        },
+        output: (event) =>
+          Promise.resolve(
+            event.type === 'session.created'
+              ? [event]
+              : [{ type: 'response.audio.delta', audio: inputs.shift() }],
+          ),
         async close() {
           await new Promise((resolve) => setTimeout(resolve, 20));
           cleaned = true;
@@ -1629,7 +1788,8 @@ void test('realtime adapter preserves input ordering, transforms output and clos
       channel = await model.realtime(),
       events = channel.events();
     assert.deepEqual((await events.next()).value, { type: 'session.queue_done' });
-    await channel.send({ type: 'input' });
+    assert.deepEqual((await events.next()).value, { type: 'session.created' });
+    const sending = channel.send({ type: 'input' });
     assert.deepEqual((await events.next()).value, {
       type: 'response.audio.delta',
       audio: { sequence: 1, type: 'input' },
@@ -1638,6 +1798,7 @@ void test('realtime adapter preserves input ordering, transforms output and clos
       type: 'response.audio.delta',
       audio: { sequence: 2, type: 'input' },
     });
+    await sending;
     await events.return(undefined);
     await channel.finished;
     assert.equal(cleaned, true);
@@ -1680,7 +1841,9 @@ void test('disabling local fallback still tries the next peer and never starts a
   assert.equal(model.describe().activeRequests, 0);
   assert.equal(f.models.resources().loadedModels, 0);
   f.models.configure({ localFallback: true });
-  assert.equal((await generate()).at(-1)?.event, 'usage');
+  const local = (await generate()).at(-1);
+  assert.equal(local?.event, 'complete');
+  assert.ok(local?.usage);
   assert.equal(f.models.resources().loadedModels, 1);
 });
 
@@ -2263,17 +2426,16 @@ void test('a paired worker reports loading, forwards concurrency settings and su
   assert.equal(model.describe().loadProgress, undefined);
   const status = async () => ({ active: (await model.status()).activeRequests });
   const controller = new AbortController();
-  const media = [
-    { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } },
-    { type: 'video_url', video_url: { url: 'data:video/mp4;base64,YQ==' } },
-  ];
-  const decision = model.decide({ state: 'hang', media }, { signal: controller.signal });
+  const decision = model.decide(
+    { state: 'hang', questions: { answer: { type: 'noul' } } },
+    { signal: controller.signal },
+  );
   for (let i = 0; i < 100 && !(await status()).active; i++) await delay(10);
   assert.equal((await status()).active, 1);
   controller.abort();
   await assert.rejects(decision, { name: 'AbortError' });
   assert.equal((await status()).active, 0);
-  assert.equal((await model.decide({ state: 'ready' })).decision, 'yes');
+  assert.ok(await model.decide({ state: 'ready', questions: { answer: { type: 'noul' } } }));
 });
 
 void test('DeepSeek separates reasoning and final text during generation', async (t) => {
@@ -2418,7 +2580,7 @@ void test(
       await reading;
       await first.return(undefined);
     }
-    assert.equal((await model.decide({ state: 'after' })).decision, 'yes');
+    assert.ok(await model.decide({ state: 'after', questions: { answer: { type: 'noul' } } }));
     assert.equal(model.describe().activeRequests, 0);
   },
 );
@@ -2475,7 +2637,7 @@ void test('a failed cache rollback isolates the worker and retries even for unch
   assert.deepEqual(policy.snapshot().outOfSyncModels, [first.id]);
   assert.equal(policy.snapshot().prefixRamBytes, 8192);
   await assert.rejects(first.decide({}), { code: 'cache_out_of_sync' });
-  assert.equal((await second.decide({})).decision, 'yes');
+  assert.ok(await second.decide({ questions: { answer: { type: 'noul' } }, state: '' }));
   await assert.rejects(policy.configure({ prefixRamBytes: 8192 }), {
     code: 'cache_rollback_failed',
   });
@@ -2483,7 +2645,7 @@ void test('a failed cache rollback isolates the worker and retries even for unch
   await policy.configure({ prefixRamBytes: 8192 });
   assert.deepEqual(changes, [8192, 4096, 4096, 4096]);
   assert.equal(policy.snapshot().outOfSyncModels, undefined);
-  assert.equal((await first.decide({})).decision, 'yes');
+  assert.ok(await first.decide({ questions: { answer: { type: 'noul' } }, state: '' }));
 
   cannotRestore = true;
   await assert.rejects(policy.configure({ prefixRamBytes: 16384 }), {
@@ -2540,8 +2702,7 @@ void test('concurrent direct writes exclude policy changes and release the reser
   await model.load();
   const policy = f.models.policy;
   const resume = Promise.withResolvers<void>();
-  const engine = (model as unknown as { engine: { request: () => Promise<unknown> } }).engine;
-  t.mock.method(engine, 'request', () => resume.promise, { times: 1 });
+  t.mock.method(f.rpc, 'manageCache', () => resume.promise, { times: 1 });
   const writing = assert.rejects(model.cache('budget', { ram_target_bytes: 6144 }), /write failed/);
   try {
     await assert.rejects(policy.configure({ prefixRamBytes: 8192 }), {

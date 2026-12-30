@@ -1,6 +1,5 @@
 #include "mfq_native_tensor_cases.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/graph.h"
 #include <cstring>
 #include <iostream>
@@ -18,10 +17,6 @@ void check_contiguous_convert() {
         require(a.scalar_type() == b.scalar_type() && a.sizes() == b.sizes() &&
                     (!a.numel() || std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()) == 0),
                 "contiguous conversion changed reference bytes");
-    };
-    const auto run = [](const DenseTensor& input, ScalarType destination, bool old) {
-        env_set("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_CONVERT", old ? "1" : "0");
-        return input.to(destination);
     };
     const std::vector<ScalarType> types = {kBool,  kUInt8,   kInt8,     kInt16,   kInt32,
                                            kInt64, kFloat16, kBFloat16, kFloat32, kFloat64};
@@ -42,21 +37,24 @@ void check_contiguous_convert() {
             for (std::size_t i = 0; i < host.nbytes(); ++i)
                 bytes[i] &= 1;
         auto base = host.to(kCUDA);
+        const auto square = base.narrow(0, 0, 65536).reshape({256, 256});
+        const auto transposed = square.transpose(0, 1).contiguous();
+        exact(transposed.transpose(0, 1), square);
         for (const auto destination : types)
             if (source != destination) {
                 for (int count : {0, 1, 257, 65536}) {
                     const auto input = base.narrow(0, 1, count);
-                    auto expected = run(input, destination, true), actual = run(input, destination, false);
-                    exact(actual, expected);
+                    // Broadcasting forces the general strided conversion kernel.
+                    auto expected = input.unsqueeze(0).expand({2, count}).to(destination).select(0, 0);
+                    exact(input.to(destination), expected);
                     ++checks;
                 }
                 auto input = base.narrow(0, 0, 65536).reshape({256, 256}).transpose(0, 1);
-                exact(run(input, destination, false), run(input, destination, true));
+                exact(input.to(destination), input.contiguous().to(destination));
                 ++checks;
                 auto strided_destination = empty({256, 257}, base.options().dtype(destination)).narrow(1, 0, 256);
-                env_set("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_CONVERT", "0");
                 strided_destination.copy_(input);
-                exact(strided_destination, run(input, destination, true));
+                exact(strided_destination, input.to(destination));
                 ++checks;
             }
     }
@@ -64,7 +62,6 @@ void check_contiguous_convert() {
              {kFloat16, kFloat32}, {kFloat32, kFloat16}, {kBFloat16, kFloat32}, {kFloat32, kBFloat16}}) {
         auto input = empty({65536}, TensorOptions{}.device(kCUDA).dtype(pair.first));
         auto output = empty({65536}, input.options().dtype(pair.second));
-        env_set("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_CONVERT", "0");
         Graph graph;
         graph.prepare_memory();
         output.copy_(input);
@@ -75,7 +72,7 @@ void check_contiguous_convert() {
         for (int step = 0; step < 3; ++step) {
             input.copy_(arange(65536, TensorOptions{}.device(kCUDA).dtype(kFloat32)).remainder(4093) / (step + 1));
             graph.replay();
-            exact(output, run(input, pair.second, true));
+            exact(output, input.reshape({256, 256}).transpose(0, 1).to(pair.second).transpose(0, 1).reshape({65536}));
             ++graphs;
         }
     }
@@ -83,13 +80,10 @@ void check_contiguous_convert() {
     for (const auto pair : std::vector<std::pair<ScalarType, ScalarType>>{{kFloat16, kFloat32}, {kFloat32, kFloat16}}) {
         auto input = full({4048, 10240}, .37, TensorOptions{}.device(kCUDA).dtype(pair.first));
         auto output = empty(input.sizes(), input.options().dtype(pair.second));
-        for (const char* disabled : {"1", "0"}) {
-            env_set("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_CONVERT", disabled);
-            output.copy_(input);
-            TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(current_stream().stream()));
-        }
+        output.copy_(input);
+        TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(current_stream().stream()));
+        exact(output, input.to(pair.second));
     }
-    env_set("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_CONVERT", "0");
     std::cout << "contiguous_convert exact=" << checks << " changing_graph=" << graphs
               << " exhaustive_half_bf16=1 PASS\n";
 }

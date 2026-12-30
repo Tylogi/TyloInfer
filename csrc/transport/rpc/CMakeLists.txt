@@ -48,6 +48,24 @@ if(NOT TYLOINFER_BUILD_HIP_RUNTIME)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(tyloinfer-rpc-worker-fixture rpc_worker_fixture.cpp)
+    target_include_directories(tyloinfer-rpc-worker-fixture PRIVATE "${generated}" "${PROJECT_SOURCE_DIR}")
+    target_compile_features(tyloinfer-rpc-worker-fixture PRIVATE cxx_std_20)
+    target_link_libraries(tyloinfer-rpc-worker-fixture PRIVATE mfq-transport-rpc gRPC::grpc++ protobuf::libprotobuf
+        absl::absl_check)
+
+    add_executable(tyloinfer-rpc-supervisor-test rpc_supervisor_test.cpp
+        "${PROJECT_SOURCE_DIR}/host/supervisor_fixture.cpp" "${PROJECT_SOURCE_DIR}/host/process.cpp"
+        "${PROJECT_SOURCE_DIR}/host/ledger.cpp")
+    target_include_directories(tyloinfer-rpc-supervisor-test PRIVATE "${generated}" "${PROJECT_SOURCE_DIR}")
+    target_compile_features(tyloinfer-rpc-supervisor-test PRIVATE cxx_std_20)
+    target_link_libraries(tyloinfer-rpc-supervisor-test PRIVATE mfq-transport-rpc mfq-plan
+        gRPC::grpc++ protobuf::libprotobuf absl::absl_check)
+    add_dependencies(tyloinfer-rpc-supervisor-test tyloinfer-rpc-worker-fixture)
+    tyloinfer_test(cpu tyloinfer-rpc-supervisor-test tyloinfer-rpc-supervisor-test
+        $<TARGET_FILE:tyloinfer-rpc-worker-fixture>)
+    set_tests_properties(tyloinfer-rpc-supervisor-test PROPERTIES TIMEOUT 60)
+
     add_executable(tyloinfer-rpc-test rpc_test.cpp)
     target_include_directories(tyloinfer-rpc-test PRIVATE "${generated}" "${PROJECT_SOURCE_DIR}")
     target_link_libraries(tyloinfer-rpc-test PRIVATE mfq-transport-rpc gRPC::grpc++ protobuf::libprotobuf absl::absl_check)

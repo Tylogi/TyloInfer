@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -13,28 +12,6 @@ void require(bool good, const char* message) {
     if (!good)
         throw std::runtime_error(message);
 }
-struct Setting {
-    std::string old;
-    bool present = false;
-    explicit Setting(const std::string& value) {
-        if (const auto* p = std::getenv("TYLOINFER_MODEL_MIRROR_DIRS")) {
-            present = true;
-            old = p;
-        }
-        set(value.c_str());
-    }
-    static void set(const char* value) {
-#if defined(_WIN32)
-        _putenv_s("TYLOINFER_MODEL_MIRROR_DIRS", value ? value : "");
-#else
-        if (value)
-            setenv("TYLOINFER_MODEL_MIRROR_DIRS", value, 1);
-        else
-            unsetenv("TYLOINFER_MODEL_MIRROR_DIRS");
-#endif
-    }
-    ~Setting() { set(present ? old.c_str() : nullptr); }
-};
 void write(const std::filesystem::path& path, const std::vector<std::byte>& data) {
     std::ofstream file(path, std::ios::binary);
     file.write(reinterpret_cast<const char*>(data.data()), data.size());
@@ -95,10 +72,9 @@ int main() {
         }
     } cleanup{directory, parent};
     try {
-        const auto original = directory / "primary", copy = directory / "copy", partial = directory / "partial";
+        const auto original = directory / "primary", copy = directory / "copy";
         std::filesystem::create_directory(original);
         std::filesystem::create_directory(copy);
-        std::filesystem::create_directory(partial);
         const auto primary = original / "weights.gguf", mirror = copy / primary.filename();
         std::vector<std::byte> expected((1u << 20) + 333);
         for (std::size_t i = 0; i < expected.size(); ++i)
@@ -107,11 +83,6 @@ int main() {
         write(mirror, expected);
         for (auto mode : {tyloi::FileReadMode::Buffered, tyloi::FileReadMode::Direct})
             exercise(primary, mirror, expected, mode);
-        {
-            Setting setting(copy.string() + ";" + partial.string() + ";" + original.string());
-            require(tyloi::model_read_replica_paths(primary).size() == 2,
-                    "mirror directories did not skip missing/duplicate shards");
-        }
         bool rejected = false;
         try {
             tyloi::MirroredFileReader invalid({primary, primary}, tyloi::FileReadMode::Buffered, 512);

@@ -182,28 +182,6 @@ inline void row_math() {
     }
 }
 
-Environment::Environment() {
-    for (std::size_t index = 0; index < names.size(); ++index)
-        saved[index] = env_value(names[index]);
-    env_set(names[0], "1");
-    env_set(names[2], "0");
-}
-Environment::~Environment() {
-    for (std::size_t index = 0; index < names.size(); ++index) {
-        if (saved[index])
-            env_set(names[index], saved[index]->c_str());
-        else
-            env_clear(names[index]);
-    }
-}
-void Environment::fraction(const char* value) const {
-    if (value)
-        env_set(names[1], value);
-    else
-        env_clear(names[1]);
-}
-void Environment::native_dma(bool enable) const { env_set(names[3], enable ? "1" : "0"); }
-
 ProfileScope::ProfileScope(RoutedReplayProfile& profile) : previous(std::exchange(routed_replay_profile, &profile)) {}
 ProfileScope::~ProfileScope() { routed_replay_profile = previous; }
 
@@ -364,16 +342,18 @@ Values cpu_pairs(const Fixture& fixture, const DenseTensor& input, const std::ve
     return pairs;
 }
 
-inline std::array<Values, 3> gpu_pairs(Fixture& fixture, const Environment& environment, const DenseTensor& input,
+inline std::array<Values, 3> gpu_pairs(Fixture& fixture, const DenseTensor& input,
                                        DenseTensor& ids, DenseTensor& scores,
                                        const std::array<std::vector<std::int32_t>, 3>& patterns) {
-    environment.fraction("1");
     auto output = cuda::empty_like(input);
     DecodeWindow window(mfq_current_cuda_stream());
     write_ids(ids, patterns[0]);
     fixture.cache->begin_routes(ids.size(0));
     gguf_storage_test::capture_window(window, [&] { output.copy_(fixture.forward(input, ids, scores)); });
     fixture.cache->discard_routes();
+    // The GPU oracle must never train or consume the adaptive CPU split.
+    for (auto& [_, stage] : RoutedGraphRegistry::of(window).layers)
+        stage->pcie_fraction = 1.0;
     std::array<Values, 3> references;
     for (std::size_t pattern = 0; pattern < patterns.size(); ++pattern) {
         auto& pairs = references[pattern];
@@ -469,7 +449,6 @@ void verify_gguf_cpu_expert_contract() {
     mode.batch_serial = false;
     auto ffn_scope = Executor::current().enter(mode);
     row_math();
-    const Environment environment;
     const Device device(kCUDA, mfq_current_cuda_device());
     const auto options = TensorOptions{}.device(device);
     for (std::size_t index = 0; index < cpu_formats.size(); ++index) {
@@ -485,16 +464,13 @@ void verify_gguf_cpu_expert_contract() {
             cpu_batch_matches_serial(fixture, input, ids, cpu_pairs(fixture, input, ids));
         }
     }
-    for (const auto [type, native_dma] :
-         {std::pair{GGML_TYPE_IQ4_NL, false}, std::pair{GGML_TYPE_Q2_0, false}, std::pair{GGML_TYPE_IQ4_NL, true},
-          std::pair{GGML_TYPE_Q5_K, false}, std::pair{GGML_TYPE_Q5_K, true}, std::pair{GGML_TYPE_Q6_K, false},
-          std::pair{GGML_TYPE_Q8_0, true}, std::pair{GGML_TYPE_IQ3_S, false}, std::pair{GGML_TYPE_TQK6, true}}) {
-        environment.native_dma(native_dma);
+    for (const auto type : {GGML_TYPE_IQ4_NL, GGML_TYPE_Q2_0, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0,
+                            GGML_TYPE_IQ3_S, GGML_TYPE_TQK6}) {
         Fixture fixture(device, type, type == GGML_TYPE_Q5_K ? GGML_TYPE_Q4_K : GGML_TYPE_IQ2_XS,
                         type == GGML_TYPE_Q5_K ? GGML_TYPE_Q4_K : GGML_TYPE_IQ3_XXS);
         const auto expert_bytes =
             fixture.banks[0]->expert_bytes + fixture.banks[1]->expert_bytes + fixture.banks[2]->expert_bytes;
-        for (int rows = 1; rows <= (native_dma ? 2 : 4); ++rows) {
+        for (int rows = 1; rows <= 4; ++rows) {
             const auto input = input_for(rows, device);
             auto ids = cuda::zeros({rows, routes}, options.dtype(kInt32));
             auto scores = cuda::full({rows, routes}, .3, options.dtype(kFloat32));
@@ -504,7 +480,7 @@ void verify_gguf_cpu_expert_contract() {
                 for (auto& expert : patterns[pattern])
                     expert = (expert + pattern) % routes;
             }
-            const auto gpu = gpu_pairs(fixture, environment, input, ids, scores, patterns);
+            const auto gpu = gpu_pairs(fixture, input, ids, scores, patterns);
             std::array<Values, 3> cpu;
             for (int pattern = 0; pattern < routes; ++pattern)
                 cpu[pattern] = cpu_pairs(fixture, input, patterns[pattern]);
@@ -516,15 +492,14 @@ void verify_gguf_cpu_expert_contract() {
                 cpu_batch_matches_serial(fixture, input, duplicate, cpu_pairs(fixture, input, duplicate));
             }
             for (const int quota : {1, routes}) {
-                environment.fraction(quota == routes ? "0" : "0.6666666666666666");
                 write_ids(ids, patterns[0]);
                 auto output = cuda::empty_like(input);
                 DecodeWindow window(mfq_current_cuda_stream());
                 gguf_storage_test::capture_window(window, [&] { output.copy_(fixture.forward(input, ids, scores)); });
                 const auto& stages = RoutedGraphRegistry::of(window).layers;
-                require(stages.size() == 1 && stages.begin()->second->workspace->copy->use_dma == native_dma &&
-                            stages.begin()->second->host_placement().device,
+                require(stages.size() == 1 && stages.begin()->second->host_placement().device,
                         "GGUF Graph did not install its selected transport and device mask");
+                stages.begin()->second->pcie_fraction = 1.0 - double(quota) / routes;
                 for (int replay = 0; replay < routes; ++replay) {
                     write_ids(ids, patterns[replay]);
                     const auto before = fixture.cache->streamed_bytes();
@@ -596,7 +571,6 @@ void verify_gguf_cpu_auto_balance_contract() {
     auto mode = Executor::current_ffn();
     mode.batch_serial = false;
     auto ffn_scope = Executor::current().enter(mode);
-    const Environment environment;
     const Device device(kCUDA, mfq_current_cuda_device());
     const auto options = TensorOptions{}.device(device);
     for (int rows : {1, 2, 4}) {
@@ -606,11 +580,10 @@ void verify_gguf_cpu_auto_balance_contract() {
         auto ids = cuda::zeros({rows, routes}, options.dtype(kInt32));
         auto scores = cuda::full({rows, routes}, .3, options.dtype(kFloat32));
         const std::array patterns{pattern_ids(rows, 0), pattern_ids(rows, 1), pattern_ids(rows, 2)};
-        const auto gpu = gpu_pairs(fixture, environment, input, ids, scores, patterns);
+        const auto gpu = gpu_pairs(fixture, input, ids, scores, patterns);
         std::array<Values, 3> cpu;
         for (int pattern = 0; pattern < 3; ++pattern)
             cpu[pattern] = cpu_pairs(fixture, input, patterns[pattern]);
-        environment.fraction(nullptr);
         require(fixture.cache->learning_enabled() && !fixture.cache->admission_due(),
                 "CPU split fixture started with pending adaptive admission");
         write_ids(ids, patterns[0]);

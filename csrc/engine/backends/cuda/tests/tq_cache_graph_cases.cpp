@@ -409,8 +409,6 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
         std::cout << "TQ routed host Graph skipped: factored CPU projection unavailable\n";
         return false;
     }
-    const fixture::Environment environment;
-    const cuda::test::routed_graph_route_dtype_detail::Setting host_budget("TYLOINFER_MOE_HOST_CACHE_BYTES", "1048576");
     constexpr int width = 256, experts = 8, routes = 3;
     const Device device(kCUDA, mfq_current_cuda_device());
     const auto budget = 3 * weights::routed_upload_stride(table->expert_image_bytes(0, width));
@@ -422,7 +420,9 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
         source.add(name, "TQ", {experts, width, width}, wire);
     Residency owner;
     owner.begin_load();
-    owner.configure(budget, {}, false, {});
+    weights::CachePolicy policy;
+    policy.host_cache_bytes = 1 << 20;
+    owner.configure(budget, policy, false, {});
     const auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
     const auto bank = [&](int role) { return loader.routed(names[role], 0, experts, width, width); };
     const std::array gate_up{bank(0), bank(1)};
@@ -433,10 +433,7 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
     check(cache->resident_bytes() == budget, "TQ host Graph fixture needs one resident group");
     const auto options = TensorOptions{}.device(device);
     const auto half = [](float value) { return ggml_fp16_to_fp32(ggml_fp32_to_fp16(value)); };
-    for (const auto [rows, native_dma] :
-         {std::pair{1, false}, std::pair{3, false}, std::pair{1, true}, std::pair{3, true}}) {
-        const cuda::test::routed_graph_route_dtype_detail::Setting transfer("TYLOINFER_ROUTED_GRAPH_DMA",
-                                                                            native_dma ? "1" : "0");
+    for (const int rows : {1, 3}) {
         const ops::ExpertSpec spec{.swiglu_limit = rows == 1 ? 0. : .25};
         const auto input = fixture::input_for(rows, device);
         auto ids = cuda::zeros({rows, routes}, options.dtype(kInt32));
@@ -461,10 +458,11 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
         fixture::write_ids(ids, replay_ids[0]);
         scores.fill_(.5);
         std::array<std::array<DenseTensor, routes>, 3> reference;
-        environment.fraction("1");
         {
             cuda::DecodeWindow gpu(mfq_current_cuda_stream());
             gguf_storage_test::capture_window(gpu, forward);
+            for (auto& [_, stage] : cuda::RoutedGraphRegistry::of(gpu).layers)
+                stage->pcie_fraction = 1.0;
             for (int replay = 0; replay < int(reference.size()); ++replay) {
                 fixture::write_ids(ids, replay_ids[replay]);
                 for (int slot = 0; slot < routes; ++slot) {
@@ -475,7 +473,6 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
                 }
             }
         }
-        environment.fraction("0.5");
         constexpr std::array<float, routes> coefficients{.25f, .5f, .75f};
         for (int slot = 0; slot < routes; ++slot)
             scores.select(1, slot).fill_(coefficients[slot]);
@@ -484,10 +481,10 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
         const auto& layers = cuda::RoutedGraphRegistry::of(hybrid).layers;
         check(layers.size() == 1 && layers.begin()->second->cpu_experts,
               "TQ Graph did not install the common host expert lane");
+        layers.begin()->second->pcie_fraction = 0.5;
         const auto& stage = *layers.begin()->second;
         const auto& host = stage.cpu_experts->buffers;
-        check(stage.workspace->copy->use_dma == native_dma && host.placement().device,
-              "TQ host Graph did not use the requested transport and device mask");
+        check(host.placement().device, "TQ host Graph did not publish its device mask");
         const std::array request_rows{rows};
         for (const int replay : {1, 0, 1, 2, 0}) {
             fixture::write_ids(ids, replay_ids[replay]);
@@ -611,7 +608,6 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
                 throw std::runtime_error("GPU did not reach the routed host wait in the warmup fixture");
             }
         };
-        environment.fraction(nullptr);
         fixture::write_ids(ids, replay_ids[0]);
         struct Interrupted {};
         try {
@@ -706,8 +702,6 @@ bool routed_host_tq(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::E
 void routed_graph(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Executor& executor, bool mixed,
                   unsigned permanent_roles, bool public_phases) {
     using namespace tyloi;
-    const cuda::test::gguf_cpu_expert_contract_detail::Environment environment;
-    environment.fraction("1");
     constexpr std::int64_t width = 256, experts = 8, routes = 2;
     const auto resident_group_bytes = 3 * weights::routed_upload_stride(table->expert_image_bytes(0, width));
     auto cache = std::make_shared<TqCache>(mixed ? resident_group_bytes : 0, 1 << 20, 0, false, executor.tq());
@@ -728,7 +722,6 @@ void routed_graph(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Exe
         check(cache->resident_bytes() == resident_group_bytes, "TQ graph fixture needs one GPU expert group");
     const std::array<Tensor, 2> gate_up{Tensor(banks.gate), Tensor(banks.up)};
     const Tensor down(banks.down);
-    const bool fixed_upload = cuda::options::moe_direct_ram() && metric(*cache, "ram_expert_pinned_reserved_bytes") > 0;
     const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
     std::int64_t resident_expert = 0;
     for (const auto rows : {1, 2, 4, 9, 17}) {
@@ -845,9 +838,7 @@ void routed_graph(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Exe
                 const tyloi::weights::PrefillExpertResidency preserve(mixed);
                 return forward().to(kFloat32);
             }();
-            const auto direct = metric(*cache, "gguf_graph_pinned_source_bytes");
             const auto transferred = metric(*cache, "ram_expert_pcie_read_bytes");
-            const auto hits = metric(*cache, "expert_cache_hits");
             window.run();
             if (permanent_roles) {
                 std::size_t streamed_bytes = 0;
@@ -866,34 +857,6 @@ void routed_graph(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Exe
                 }
                 check(metric(*cache, "ram_expert_pcie_read_bytes") - transferred <= double(streamed_bytes),
                       "mixed TQ graph uploaded a permanently resident projection");
-            }
-            if (fixed_upload && mixed) {
-                std::size_t cold_bytes = 0;
-                bool routed_to_resident = false;
-                std::array<bool, experts> seen{};
-                for (int route = 0; route < (shift < 0 ? 1 : rows * routes); ++route) {
-                    const auto expert = shift < 0 ? 0 : (shift + route) % experts;
-                    if (std::exchange(seen[expert], true))
-                        continue;
-                    if (expert == resident_expert)
-                        routed_to_resident = true;
-                    else
-                        cold_bytes += 3 * table->expert_image_bytes(expert, width);
-                }
-                // Replayed scratch slots may already contain selected cold images.
-                // The numerical comparison below also checks those reused views.
-                check(metric(*cache, "ram_expert_pcie_read_bytes") - transferred <= double(cold_bytes),
-                      ("TQ mixed graph transfer mismatch: rows=" + std::to_string(rows) +
-                       " shift=" + std::to_string(shift) +
-                       " actual=" + std::to_string(metric(*cache, "ram_expert_pcie_read_bytes") - transferred) +
-                       " maximum=" + std::to_string(cold_bytes))
-                          .c_str());
-                if (rows != 9)
-                    check(metric(*cache, "expert_cache_hits") - hits == (routed_to_resident ? 3. : 0.),
-                          "TQ mixed graph did not account for its resident expert group");
-            } else if (fixed_upload && !mixed) {
-                check(metric(*cache, "gguf_graph_pinned_source_bytes") > direct,
-                      "TQ fixed graph copied a pinned RAM expert through staging");
             }
             const auto error = (output.to(kFloat32) - expected).abs().max().item<float>();
             const auto magnitude = expected.abs().max().item<float>();

@@ -4,7 +4,6 @@
 #include "engine/tensor/encoding/ggml/src/ggml-quants.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/ops/ops.h"
@@ -48,26 +47,6 @@
 namespace tyloi::cuda::test {
 namespace routed_failure_detail {
 using resident_overlap_detail::require;
-
-struct Environment {
-    const std::array<const char*, 3> names{"TYLOINFER_MOE_HOST_CACHE_BYTES", "TYLOINFER_MOE_DIRECT_RAM",
-                                           "TYLOINFER_MOE_RAM_PCIE_FRACTION"};
-    std::array<std::optional<std::string>, 3> prior;
-    Environment() {
-        for (std::size_t i = 0; i < names.size(); ++i)
-            prior[i] = env_value(names[i]);
-        env_set(names[0], "1048576");
-        env_set(names[1], "0");
-        env_set(names[2], "1");
-    }
-    ~Environment() {
-        for (std::size_t i = 0; i < names.size(); ++i)
-            if (prior[i])
-                env_set(names[i], prior[i]->c_str());
-            else
-                env_clear(names[i]);
-    }
-};
 
 struct SourceState {
     static constexpr int width = 256, experts = 4;
@@ -365,7 +344,6 @@ void admission_callback_failure(Device device) {
 } // namespace routed_failure_detail
 
 void verify_routed_failure_lifetimes(Executor& executor) {
-    routed_failure_detail::Environment restore;
     const Device device(kCUDA, mfq_current_cuda_device());
     routed_failure_detail::graph_source_retry(executor, device);
     routed_failure_detail::outstanding_cache(executor, device);

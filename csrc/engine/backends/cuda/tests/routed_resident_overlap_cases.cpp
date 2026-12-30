@@ -4,8 +4,6 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/executor/options.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
@@ -178,60 +176,28 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
     using namespace resident_overlap_detail;
     const Device device(kCUDA, mfq_current_cuda_device());
     const auto options = TensorOptions{}.device(device).dtype(kFloat16);
-    struct OverlapOptionScope {
-        std::optional<std::string> current = env_value("TYLOINFER_ROUTED_RESIDENT_OVERLAP");
-        std::optional<std::string> legacy = env_value("TYLOINFER_GGUF_RESIDENT_OVERLAP");
-        std::optional<std::string> pcie = env_value("TYLOINFER_MOE_RAM_PCIE_FRACTION");
-        ~OverlapOptionScope() {
-            if (current)
-                env_set("TYLOINFER_ROUTED_RESIDENT_OVERLAP", current->c_str());
-            else
-                env_clear("TYLOINFER_ROUTED_RESIDENT_OVERLAP");
-            if (legacy)
-                env_set("TYLOINFER_GGUF_RESIDENT_OVERLAP", legacy->c_str());
-            else
-                env_clear("TYLOINFER_GGUF_RESIDENT_OVERLAP");
-            if (pcie)
-                env_set("TYLOINFER_MOE_RAM_PCIE_FRACTION", pcie->c_str());
-            else
-                env_clear("TYLOINFER_MOE_RAM_PCIE_FRACTION");
-        }
-    } option_scope;
     // This fixture checks the two GPU partitions. Host expert execution and
     // its third partition have independent numerical and ownership tests.
-    env_set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
-    env_clear("TYLOINFER_ROUTED_RESIDENT_OVERLAP");
-    env_clear("TYLOINFER_GGUF_RESIDENT_OVERLAP");
-    require(cuda::options::routed_resident_overlap(), "routed overlap default is disabled");
-    env_set("TYLOINFER_GGUF_RESIDENT_OVERLAP", "0");
-    require(!cuda::options::routed_resident_overlap(), "routed overlap ignored its legacy alias");
-    env_set("TYLOINFER_ROUTED_RESIDENT_OVERLAP", "1");
-    require(cuda::options::routed_resident_overlap(), "routed overlap primary enable did not override legacy disable");
-    env_set("TYLOINFER_GGUF_RESIDENT_OVERLAP", "1");
-    env_set("TYLOINFER_ROUTED_RESIDENT_OVERLAP", "0");
-    require(!cuda::options::routed_resident_overlap(), "routed overlap primary disable did not override legacy enable");
-    env_clear("TYLOINFER_ROUTED_RESIDENT_OVERLAP");
-    require(cuda::options::routed_resident_overlap(), "routed overlap did not restore legacy fallback");
     struct Case {
         std::vector<int> gate_up;
         int down;
         bool shared = false;
         int rows = 3;
-        bool overlap = true, trace = false;
+        bool trace = false;
         std::vector<unsigned> permanence;
         ::tyloi::ops::MlpActivation activation = ::tyloi::ops::MlpActivation::silu_gated;
     };
     std::vector<Case> cases{{{0, 1}, 0}, {{1, 0}, 1}, {{0}, 1}, {{1}, 0}, {{0}, 0, true}};
     // Single-stream decode, including the joined GGUF shared-FFN branch and
     // a permanent Gate/Up projection with streamed Down.
-    cases.push_back({{0}, 0, true, 1, true, false, {0u}});
-    cases.push_back({{1}, 0, false, 1, true, false, {1u}});
-    // Explicitly disabled generic and fused math paths use the common stage
-    // without resident tables. Trace also requires a single full activation.
-    cases.push_back({{0, 1}, 0, false, 3, false, false, {1u}});
-    cases.push_back({{1, 1}, 1, false, 3, false, false, {1u}});
-    cases.push_back({{1}, 0, false, 3, true, true, {1u}});
-    cases.push_back({{1, 1}, 1, false, 3, true, false, {1u}, ::tyloi::ops::MlpActivation::gelu_gated});
+    cases.push_back({{0}, 0, true, 1, false, {0u}});
+    cases.push_back({{1}, 0, false, 1, false, {1u}});
+    // Generic and fused math paths use the common stage with resident tables;
+    // trace still requires a single full activation without partitioning.
+    cases.push_back({{0, 1}, 0, true, 3, false, {1u}});
+    cases.push_back({{1, 1}, 1, true, 3, false, {1u}});
+    cases.push_back({{1}, 0, false, 3, true, {1u}});
+    cases.push_back({{1, 1}, 1, false, 3, false, {1u}, ::tyloi::ops::MlpActivation::gelu_gated});
     std::array<std::array<bool, 2>, 3> tested_masks{};
     auto mode = Executor::current_ffn();
     mode.batch_serial = false;
@@ -240,8 +206,9 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
         for (const unsigned permanent_roles :
              test.permanence.empty() ? std::vector<unsigned>{0u, 1u, 1u << test.gate_up.size()} : test.permanence) {
             const auto tokens = test.rows;
-            const bool partitioned = test.overlap && !test.trace;
-            env_set("TYLOINFER_ROUTED_RESIDENT_OVERLAP", test.overlap ? "1" : "0");
+            const bool partitioned = !test.trace;
+            const bool fused_tq = test.gate_up == std::vector<int>{1, 1} && test.down == 1 &&
+                                  test.activation == ::tyloi::ops::MlpActivation::silu_gated;
             auto storage = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
             auto tq = std::make_shared<TqCache>(storage, executor.tq());
             std::vector<Tensor> gate_up;
@@ -387,8 +354,9 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
             const auto& layers = RoutedGraphRegistry::of(window).layers;
             require(layers.size() == 1, "one expert layer created multiple Graph stage owners");
             const auto stage = layers.begin()->second;
+            stage->pcie_fraction = 1.0;
             require(stage->count == banks.size() && stage->resident_table.has_value() == partitioned,
-                    "Graph resident overlap disagrees with its option/trace contract");
+                    "Graph resident overlap disagrees with its trace contract");
             if (!partitioned)
                 require(std::none_of(stage->resident_addresses.begin(), stage->resident_addresses.end(),
                                      [](const DenseTensor& value) { return value.defined(); }),
@@ -465,6 +433,15 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
                 require(stage->resident_routes.size() + stage->selected.size() == unique.size(),
                         "Graph route partitions include unselected experts");
                 for (std::size_t role = 0; partitioned && role < banks.size(); ++role) {
+                    if (fused_tq) {
+                        const auto views = stage->resident_table->views<TrellisProjectionView>();
+                        for (const auto expert : unique) {
+                            const auto resident = std::ranges::find(replay.resident, expert) != replay.resident.end();
+                            require(bool(views[role * experts + expert].words) == resident,
+                                    "Fused Graph descriptors retained a stale resident projection");
+                        }
+                        continue;
+                    }
                     require(stage->resident_addresses[role].defined(), "Graph omitted a resident address role");
                     const auto resident_table = stage->resident_addresses[role].cpu();
                     const auto streamed_table = stage->addresses[role].cpu();
@@ -480,7 +457,7 @@ void verify_routed_resident_overlap(const std::shared_ptr<TqTable>& table, Execu
             }
         }
     std::cout << "Mixed resident overlap: M1/M3, masked outputs, split/joined, permanent roles, all/partial/miss, "
-                 "relocation, GEGLU trace, option/alias and one heat sample PASS\n";
+                 "relocation, GEGLU trace and one heat sample PASS\n";
 }
 
 } // namespace tyloi::cuda::test

@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 
 namespace tyloi::cuda::test::qsa_offload {
 namespace tb = ::tyloi::cuda;
@@ -24,7 +25,9 @@ using attention_window::Cell;
 using attention_window::data;
 using attention_window::equal;
 
-void qsa_streamed_graph_case() {
+void qsa_streamed_graph_case(double quantization_bits) {
+    if (!tyloi::state::kv_bits_valid(quantization_bits))
+        throw std::invalid_argument("invalid QSA stream graph quantization bits");
     for (int width : {32, 256}) {
         tyloi::cuda::test::qsa_placement::Directory directory("qsa-stream-graph-test");
         TestExecution execution;
@@ -44,7 +47,7 @@ void qsa_streamed_graph_case() {
                                   false,
                                   {},
                                   execution.device,
-                                  cuda_kv_quantization()};
+                                  {quantization_bits}};
         auto weights = qsa_offload::make_weights(hidden, cfg);
         tyloi::engine::KvOptions policy;
         policy.placement = "auto_ssd";
@@ -134,7 +137,7 @@ void qsa_tail_graph_case() {
         TestExecution execution, reference_execution;
         constexpr int hidden = 32, heads = 4, kv = 2, width = 256, iw = 8, ih = 2, pool = 4, maximum = 128, budget = 16;
         const tyloi::ops::QsaConfig cfg{heads, kv, width,  ih, iw,    pool, budget,           maximum,
-                                        1e-6,  8,  10000., {}, false, {},   execution.device, cuda_kv_quantization()};
+                                        1e-6,  8,  10000., {}, false, {},   execution.device, {}};
         auto weights = qsa_offload::make_weights(hidden, cfg);
         tyloi::engine::KvOptions policy;
         const bool resident_fp16 = placement == "vram_fp16";

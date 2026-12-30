@@ -8,7 +8,6 @@
 #include "engine/backends/cuda/executor/residency/bank.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
-#include "engine/backends/cuda/native/env.h"
 
 #include <atomic>
 #include <bit>
@@ -139,19 +138,9 @@ void readable_before_gpu_retirement(Device device, bool staged) {
 }
 
 void cpu_lease_after_backup(Device device) {
-    struct PageableSources {
-        decltype(env_value("TYLOINFER_MOE_DIRECT_RAM")) saved = env_value("TYLOINFER_MOE_DIRECT_RAM");
-        PageableSources() { env_set("TYLOINFER_MOE_DIRECT_RAM", "0"); }
-        ~PageableSources() {
-            if (saved)
-                env_set("TYLOINFER_MOE_DIRECT_RAM", saved->c_str());
-            else
-                env_clear("TYLOINFER_MOE_DIRECT_RAM");
-        }
-    } pageable_sources;
     constexpr std::size_t bytes = 4096;
     const std::array<std::int64_t, 1> outgoing{0}, incoming{1};
-    auto cache = std::make_shared<weights::RoutedExpertCache>(2 * bytes, 4u << 20, 0);
+    auto cache = std::make_shared<weights::RoutedExpertCache>(2 * bytes, 4u << 20, 0, 0);
     std::array<std::shared_ptr<weights::RoutedExpertBank>, 2> banks;
     const std::array names{"gate", "down"};
     std::atomic_int reads{0};

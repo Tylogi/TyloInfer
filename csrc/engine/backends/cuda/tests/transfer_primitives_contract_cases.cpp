@@ -266,24 +266,10 @@ void run_timed_mapped_flag_wait() {
     std::cout << "Public Signal packet/final cancellation, completed publication and replay reset PASS\n";
 }
 
-struct EnvironmentValue {
-    const char* name;
-    std::optional<std::string> value;
-    EnvironmentValue(const char* name, const char* next) : name(name), value(env_value(name)) { env_set(name, next); }
-    ~EnvironmentValue() {
-        if (value)
-            env_set(name, value->c_str());
-        else
-            env_clear(name);
-    }
-};
-
 void run_split_expert_copy() {
     using namespace tyloi::cuda;
     const auto options = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kUInt8);
-    for (const char* range : {"0", "1"}) {
-        EnvironmentValue variant("TYLOINFER_MOE_COPY_RANGES", range);
-        for (int boundary : {0, 13, 32, 96, 113, 128})
+    for (int boundary : {0, 13, 32, 96, 113, 128})
             for (int cancelled : {0, 1})
                 for (bool empty : {false, true}) {
                     std::vector<uint64_t> packet(16);
@@ -335,8 +321,7 @@ void run_split_expert_copy() {
                         const auto actual = destination[field].cpu();
                         require(!std::memcmp(actual.data_ptr(), expected[field].data_ptr(), actual.nbytes()),
                                 "Down copy missed bytes or copied an empty/cancelled packet");
-                    }
-                }
+    }
     }
     std::cout << "Split Gate/Up+Down copy range variants/partial tails/guards/empty/cancel PASS\n";
 }

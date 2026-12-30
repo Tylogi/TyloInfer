@@ -112,12 +112,6 @@ int main(int argc, char** argv) try {
         g::ProjectionInput packet;
         auto output = run(packet);
         ck(cudaStreamSynchronize(stream));
-        const auto dot = (directory / ("dispatch-" + std::to_string(c) + ".dot")).string();
-#ifdef _WIN32
-        _putenv_s("TYLOINFER_NATIVE_CUDA_GRAPH_DOT", dot.c_str());
-#else
-        setenv("TYLOINFER_NATIVE_CUDA_GRAPH_DOT", dot.c_str(), 1);
-#endif
         output.clear();
         packet = {};
         graph.capture_begin();

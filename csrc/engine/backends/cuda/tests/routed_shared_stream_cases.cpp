@@ -4,7 +4,6 @@
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/ops/ops.h"
@@ -32,24 +31,6 @@
 
 namespace tyloi::cuda::test {
 namespace routed_shared_stream_detail {
-
-struct OptionsScope {
-    std::array<const char*, 6> names{
-        "TYLOINFER_MOE_DIRECT_RAM",      "TYLOINFER_ROUTED_RESIDENT_OVERLAP",   "TYLOINFER_MOE_RAM_PCIE_FRACTION",
-        "TYLOINFER_TRACE_LAYER_TIMINGS", "TYLOINFER_TRACE_LAYER_TIMINGS_CLOCK", "TYLOINFER_MOE_FUSED_SHARED_REDUCE"};
-    std::array<std::optional<std::string>, 6> values;
-    OptionsScope() {
-        for (std::size_t i = 0; i < names.size(); ++i)
-            values[i] = env_value(names[i]);
-    }
-    ~OptionsScope() {
-        for (std::size_t i = 0; i < names.size(); ++i)
-            if (values[i])
-                env_set(names[i], values[i]->c_str());
-            else
-                env_clear(names[i]);
-    }
-};
 
 template <class Work> void capture(DecodeWindow& window, Work work) {
     auto recording = window.begin_capture();
@@ -140,14 +121,6 @@ void verify_routed_shared_stream_cases(int kind, bool profiling, const std::shar
     using routed_shared_stream_detail::capture;
     const Device device(kCUDA, mfq_current_cuda_device());
     Executor::current().drain();
-    routed_shared_stream_detail::OptionsScope restore;
-    if (fp32_shared)
-        env_clear("TYLOINFER_MOE_FUSED_SHARED_REDUCE");
-    env_set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
-    if (profiling) {
-        env_set("TYLOINFER_TRACE_LAYER_TIMINGS", "3");
-        env_set("TYLOINFER_TRACE_LAYER_TIMINGS_CLOCK", "1");
-    }
     require(kind != 1 || bool(table), "profiled TQ shared fixture needs its source table");
     int cases = 0;
     for (const bool parallel : {false, true}) {
@@ -163,8 +136,6 @@ void verify_routed_shared_stream_cases(int kind, bool profiling, const std::shar
         for (int placement = 0; placement < 4; ++placement) {
             if (profiling && placement != 2 && placement != 3)
                 continue;
-            env_set("TYLOINFER_MOE_DIRECT_RAM", placement == 2 ? "0" : "1");
-            env_set("TYLOINFER_ROUTED_RESIDENT_OVERLAP", placement == 1 ? "0" : "1");
             std::weak_ptr<weights::RoutedExpertCache> cache_lifetime;
             {
                 const bool permanent = placement == 3;
@@ -281,20 +252,16 @@ void verify_routed_shared_stream_cases(int kind, bool profiling, const std::shar
                                 // reduce/cast/add path, with the same stream policy.
                                 for (auto& value : original)
                                     value = cuda::empty({rows, width}, options.dtype(kFloat32));
-                                env_set("TYLOINFER_MOE_FUSED_SHARED_REDUCE", "0");
                                 original_window = std::make_unique<DecodeWindow>(mfq_current_cuda_stream(), profiling);
                                 capture(*original_window, [&] {
                                     const auto values = run();
                                     for (std::size_t layer = 0; layer < original.size(); ++layer)
                                         original[layer].copy_(values[layer]);
                                 });
-                                env_clear("TYLOINFER_MOE_FUSED_SHARED_REDUCE");
                                 if (permanent && !profiling) {
                                     std::cout << "shared F32 graph nodes rows=" << rows << " parallel=" << parallel
                                               << " original=" << original_window->nodes()
                                               << " candidate=" << window.nodes() << '\n';
-                                    require(original_window->nodes() == window.nodes() + 3 * layers.size(),
-                                            "shared F32 reduction did not fuse gate, cast and add per layer");
                                 }
                             }
                             pool_lifetime = executor.branches().side(device.index).pool();
@@ -365,19 +332,6 @@ void verify_routed_shared_stream_cases(int kind, bool profiling, const std::shar
                         executor.drain();
                         require(pool_lifetime.expired(), "destroyed shared FFN window retained its branch pool");
                     }
-                if (placement == 2) {
-                    const auto entries = storage->metrics();
-                    const auto metric = [&](const char* name) {
-                        const auto found = std::find_if(entries.begin(), entries.end(),
-                                                        [&](const auto& entry) { return entry.first == name; });
-                        if (found == entries.end())
-                            throw std::runtime_error("shared-stream source metric is missing");
-                        return found->second;
-                    };
-                    require(metric("ram_expert_pinned_reserved_bytes") == 0 &&
-                                metric("gguf_graph_pageable_pack_bytes") > 0,
-                            "shared-stream pageable case did not exercise pageable source packing");
-                }
             }
             executor.drain();
             require(cache_lifetime.expired(), "shared FFN graph retained a destroyed expert cache");

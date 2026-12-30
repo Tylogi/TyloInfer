@@ -2,7 +2,6 @@
 
 #include "engine/backends/cuda/executor/residency/ggml_bank.h"
 #include <array>
-#include <optional>
 #include <vector>
 
 namespace tyloi::cuda {
@@ -14,17 +13,6 @@ void verify_gguf_cpu_auto_balance_contract();
 
 namespace gguf_cpu_expert_contract_detail {
 constexpr int width = 256, routes = 3;
-struct Environment {
-    static constexpr std::array names{"TYLOINFER_ROUTED_RESIDENT_OVERLAP", "TYLOINFER_MOE_RAM_PCIE_FRACTION",
-                                      "TYLOINFER_TRACE_MOE_SERVE", "TYLOINFER_ROUTED_GRAPH_DMA"};
-    std::array<std::optional<std::string>, names.size()> saved;
-
-    Environment();
-    ~Environment();
-    void fraction(const char* value) const;
-    void native_dma(bool enable) const;
-};
-
 struct ProfileScope {
     RoutedReplayProfile* previous;
     explicit ProfileScope(RoutedReplayProfile& profile);

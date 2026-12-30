@@ -9,6 +9,7 @@
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/state/kv/offload.h"
 #include "engine/backends/cuda/executor/graph/window.h"
+#include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/state/kv/qsa/ram_policy.h"
 #include "engine/budget.h"
@@ -107,14 +108,26 @@ void graph_source_transaction() {
     std::cout
         << "SSD Graph publication, exact rollback after cancellation, generation/count rejection and safe masks PASS\n";
 }
+// Reserving a second layer halves the first layer's share without changing its live graph.
+static auto reserve_layer(const tyloi::TensorOptions& options) {
+    auto layer = std::make_unique<tyloi::cuda::QsaTqCache>(64, 6, 2, 63, 1, 4, 64, options, false, 16);
+    layer->preallocate_context();
+    return layer;
+}
+
 void ram_pressure_retained_graph() {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", "16");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", std::to_string(1 << 20));
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope = executor.enter();
+    tyloi::engine::KvOptions policy;
+    policy.placement = "ram";
+    policy.budget_policy = true;
+    policy.ram_limit_set = true;
+    policy.ram_limit = 18 << 20;
+    executor.init_kv(policy, true);
     constexpr int prompt = 8192, heads = 6, kh = 2, width = 63, iw = 4, n = 4;
     const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),
                h = f.dtype(::tyloi::kFloat16);
-    tyloi::cuda::QsaTqCache cache(prompt + 64, heads, kh, width, 1, iw, 64, f, false);
+    tyloi::cuda::QsaTqCache cache(prompt + 64, heads, kh, width, 1, iw, 64, f, false, 16, {}, false);
     const auto pool = [](const auto& x, const auto&) { return x.slice(1, 0, x.size(1), 4).contiguous(); };
     const auto prefill = [&] {
         auto values = ::tyloi::cuda::full({1, prompt, kh, width}, .03125, f);
@@ -131,8 +144,10 @@ void ram_pressure_retained_graph() {
     auto position = ::tyloi::cuda::zeros({1, n}, f.dtype(::tyloi::kInt64)),
          gate = ::tyloi::cuda::zeros({1, n, heads, width}, h), out = ::tyloi::cuda::empty({n, heads, width}, h);
     tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
+    std::unique_ptr<tyloi::cuda::QsaTqCache> pressure;
     for (int iteration = 0; iteration < 4; ++iteration) {
         if (iteration == 3) {
+            pressure.reset();
             cache.reset();
             cache.release_idle();
             prefill();
@@ -140,7 +155,7 @@ void ram_pressure_retained_graph() {
         const auto start = cache.position();
         position.copy_(::tyloi::cuda::arange(start, start + n, position.options()).reshape({1, n}));
         if (iteration == 1) {
-            setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", std::to_string(9 << 20));
+            pressure = reserve_layer(f);
             cache.wait();
             const auto usage = cache.stats();
             const auto state = cache.capture_session(start);
@@ -161,16 +176,12 @@ void ram_pressure_retained_graph() {
             if (std::abs(actual.data_ptr<float>()[i] - .015625f) > .001f)
                 throw std::runtime_error("Retained RAM Graph lost its dynamic compact layout after quantization");
     }
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
     std::cout
         << "RAM-only16/8/4 pressure, no SSD, retained M4 Graph across slot shrink and idle metadata release PASS\n";
 }
 
 void restore_reservation_and_idle_release() {
     namespace tq = tyloinfer::qsa;
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", "");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
     constexpr int count = 1024;
     const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
     const auto make_state = [](int rows) {
@@ -204,7 +215,6 @@ void restore_reservation_and_idle_release() {
     tyloi::cuda::QsaRamCache unused(count, 32, 16, 4, options, idle_live, false, "", unexpected_codec);
     // Enough for the two active layers. Dividing by an unused third cache
     // would incorrectly quantize/spill the larger layer during restore.
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", std::to_string(2 * bytes(second_state) + (1 << 20)));
     const auto device = mfq_current_cuda_device();
     BoundBudget bound;
     auto& reservations = bound.sessions.reservations;
@@ -252,19 +262,23 @@ void restore_reservation_and_idle_release() {
     } catch (const std::runtime_error&) {
     }
     check_released();
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", "");
     std::cout << "All-layer prefix reservation with different geometry, unused cache excluded, interrupted restore and "
                  "cross-thread idle KV release PASS\n";
 }
 
 void fragmented_ram_capacity(const std::string& directory, bool foreground) {
     namespace tq = tyloinfer::qsa;
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope = executor.enter();
+    tyloi::engine::KvOptions policy;
+    policy.placement = "ram";
+    policy.budget_policy = true;
+    policy.ram_limit_set = true;
+    policy.ram_limit = 27 << 20;
+    executor.init_kv(policy, true);
     const auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
     const auto stream = mfq_get_stream_from_pool();
     const MfqCudaStreamGuard guard(stream);
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", std::to_string(64u << 20));
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
     constexpr int rows = 32, blocks = 2048, count = 16;
     const std::size_t part =
         ((2 * rows + (rows + 1) / 2 + (3 * rows + 7) / 8 + 3) & ~std::size_t(3)) + std::size_t(rows) * 128;
@@ -296,6 +310,8 @@ void fragmented_ram_capacity(const std::string& directory, bool foreground) {
     {
         const auto snapshot = cache.snapshot(blocks);
         for (int id = 0; id < blocks; ++id) {
+            if (!snapshot->blocks[id].image)
+                throw std::runtime_error("Fragmentation fixture could not admit all images before pressure");
             old_keys[id] = snapshot->blocks[id].image->key;
             generations[id] = snapshot->blocks[id].generation;
         }
@@ -307,7 +323,7 @@ void fragmented_ram_capacity(const std::string& directory, bool foreground) {
     // eviction itself, without depending on a background worker winning the race.
     if (foreground)
         cache.observe(hits, 10000);
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", std::to_string(before.allocated * 3 / 4 + (1u << 20)));
+    auto pressure = reserve_layer(options.dtype(tyloi::kFloat32));
     if (!foreground)
         cache.observe(hits, 10000);
     cache.wait();
@@ -350,7 +366,6 @@ void fragmented_ram_capacity(const std::string& directory, bool foreground) {
     }
     cache.truncate(0);
     cache.release_idle();
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", "");
     std::cout << "Fragmented pinned KV: physical slab release, hot LRU/version preservation and GPU address "
                  "publication PASS\n";
 }
@@ -358,9 +373,6 @@ void ssd_kv_preserves_expert_ram(const std::string& directory) {
     namespace tq = tyloinfer::qsa;
     const auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
     constexpr std::size_t shared_ram_cap = 4 << 20;
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", std::to_string(shared_ram_cap));
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
     constexpr int rows = 32, blocks = 2048;
     const auto part =
         ((2 * rows + (rows + 1) / 2 + (3 * rows + 7) / 8 + 3) & ~std::size_t(3)) + std::size_t(rows) * 128;
@@ -378,7 +390,10 @@ void ssd_kv_preserves_expert_ram(const std::string& directory) {
         block.backing = std::move(backing);
         block.bytes = {2 * part, 2 * part, 2 * part};
         block.access = id + 1;
-        block.tier = tq::RamKvTier::Tq4;
+        // The prefix is already an SSD-backed checkpoint. Make that placement
+        // explicit instead of relying on host-pressure heuristics to evict a
+        // 16 MiB fixture on machines with different free RAM.
+        block.tier = tq::RamKvTier::Ssd;
     }
     BoundBudget bound;
     auto& reservations = bound.sessions.reservations;
@@ -431,7 +446,6 @@ void ssd_kv_preserves_expert_ram(const std::string& directory) {
     }
     cache.truncate(0);
     cache.release_idle();
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", "");
     std::cout << "SSD KV restore/growth retains RAM experts, exact cold read and mixed RAM-only reservation PASS\n";
 }
 

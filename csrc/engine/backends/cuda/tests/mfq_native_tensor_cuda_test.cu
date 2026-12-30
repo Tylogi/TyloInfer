@@ -1,5 +1,4 @@
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/weights/memory.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
@@ -14,7 +13,6 @@
 #include <array>
 #include <cmath>
 #include <chrono>
-#include <cstdlib>
 #include <iostream>
 #include <cstdint>
 #include <stdexcept>
@@ -76,7 +74,6 @@ void check_strided_reshape() {
     using namespace tyloi::cuda;
     using namespace tyloi;
     int checks = 0;
-    tyloi::cuda::env_set("TYLOINFER_TENSOR_VIEW_RESHAPE", "1");
     for (const auto device : {Device{kCPU, 0}, Device{kCUDA, 0}}) {
         std::vector<float> input(24);
         for (size_t i = 0; i < input.size(); ++i)
@@ -329,14 +326,20 @@ int main(int argc, char** argv) try {
     auto attention_left = tensor<float>(attention_left_values).reshape({1, 4, 32, 128}).to(cuda_device).to(kBFloat16);
     auto attention_right =
         tensor<float>(attention_right_values).reshape({1, 4, 64, 128}).to(cuda_device).to(kBFloat16).transpose(-2, -1);
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_PARALLEL_BATCH_MATMUL", "1");
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_STRIDED_BATCH_MATMUL", "1");
-    const auto loop_batched_product = host_values(matmul(attention_left, attention_right));
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_PARALLEL_BATCH_MATMUL", "0");
-    const auto parallel_batched_product = host_values(matmul(attention_left, attention_right));
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_PARALLEL_BATCH_MATMUL", "1");
-    require(parallel_batched_product == loop_batched_product, "parallel batched matmul exactness");
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_STRIDED_BATCH_MATMUL", "0");
+    std::vector<float> loop_batched_product;
+    for (int head = 0; head < 4; ++head) {
+        const auto actual = host_values(matmul(attention_left.select(0, 0).select(0, head),
+                                                attention_right.select(0, 0).select(0, head)));
+        for (int row = 0; row < 32; ++row)
+            for (int column = 0; column < 64; ++column) {
+                float dot = 0;
+                for (int k = 0; k < 128; ++k)
+                    dot += attention_left_values[(head * 32 + row) * 128 + k] *
+                           attention_right_values[(head * 64 + column) * 128 + k];
+                require_close(actual[row * 64 + column], dot, 0.02f + 0.02f * std::abs(dot), "batched matmul CPU parity");
+            }
+        loop_batched_product.insert(loop_batched_product.end(), actual.begin(), actual.end());
+    }
     const auto strided_batched_product = host_values(matmul(attention_left, attention_right));
     for (std::size_t index = 0; index < strided_batched_product.size(); ++index) {
         const auto reference = loop_batched_product[index];
@@ -402,10 +405,8 @@ int main(int argc, char** argv) try {
                 mask = arange(259 * 263, input.options()).remainder(7).reshape({259, 263}).ne(0);
             if (mask_mode == 3)
                 mask = (arange(263, input.options()).remainder(7) / -4.0).reshape({1, 263}).to(dtype);
-            tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_TILED_SDPA", "1");
             auto reference = host_values(scaled_dot_product_attention(
                 q, k.repeat_interleave(2, 1), v.repeat_interleave(2, 1), mask, 0.0, causal, std::nullopt, false));
-            tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_TILED_SDPA", "0");
             auto actual = host_values(scaled_dot_product_attention(q, k, v, mask, 0.0, causal, std::nullopt, true));
             const float tolerance = dtype == kFloat32 ? 2e-5f : dtype == kFloat16 ? 0.001f : 0.004f;
             for (std::size_t i = 0; i < actual.size(); ++i) {
@@ -417,34 +418,23 @@ int main(int argc, char** argv) try {
     require_close(attended[0], high * 10.0f + (1.0f - high) * 30.0f, 2.0e-5f, "attention query zero");
     require_close(attended[3], (1.0f - high) * 20.0f + high * 40.0f, 2.0e-5f, "attention query one");
 
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_FUSED_CAUSAL_SCALE", "1");
-    const auto causal_scale_reference = host_values(scaled_dot_product_attention(
-        attention_left, attention_left, attention_left, std::nullopt, 0.0, true, 0.08838834764831845, false));
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_FUSED_CAUSAL_SCALE", "0");
-    const auto causal_scale_candidate = host_values(scaled_dot_product_attention(
-        attention_left, attention_left, attention_left, std::nullopt, 0.0, true, 0.08838834764831845, false));
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_FUSED_CAUSAL_SCALE", "1");
-    require(causal_scale_candidate == causal_scale_reference, "fused BF16 causal scale exactness");
+    const auto causal = host_values(scaled_dot_product_attention(
+        query.to(kBFloat16), key.to(kBFloat16), value.to(kBFloat16), std::nullopt, 0.0, true, 0.5, false));
+    const auto weight = 1.0f / (1.0f + std::exp(-0.5f));
+    require(causal[0] == 10 && causal[1] == 20, "BF16 causal mask included a future token");
+    require_close(causal[2], 10 + 20 * weight, .125f, "BF16 scaled causal softmax");
+    require_close(causal[3], 20 + 20 * weight, .25f, "BF16 scaled causal softmax");
 
     const auto conversion_input =
-        tensor<float>({-65504.0f, -3.1415927f, -0.0f, 0.0f, 0.00006103515625f, 0.33333334f, 1.0f, 65504.0f})
+        tensor<float>({-65280.0f, -3.1415927f, -0.0f, 0.0f, 0.00006103515625f, 0.33333334f, 1.0f, 65280.0f})
             .to(cuda_device)
             .to(kBFloat16)
             .contiguous();
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_BF16_TO_F16", "1");
-    const auto conversion_reference = host_values(conversion_input.to(kFloat16));
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_CONTIGUOUS_BF16_TO_F16", "0");
-    const auto conversion_candidate = host_values(conversion_input.to(kFloat16));
-    require(conversion_candidate == conversion_reference, "contiguous BF16 to F16 conversion exactness");
-
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_EXACT_BF16_SOFTMAX", "1");
-    const auto softmax_reference = host_values(scaled_dot_product_attention(
-        attention_left, attention_left, attention_left, std::nullopt, 0.0, true, 0.08838834764831845, false));
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_EXACT_BF16_SOFTMAX", "0");
-    const auto softmax_candidate = host_values(scaled_dot_product_attention(
-        attention_left, attention_left, attention_left, std::nullopt, 0.0, true, 0.08838834764831845, false));
-    tyloi::cuda::env_set("TYLOINFER_DISABLE_NATIVE_EXACT_BF16_SOFTMAX", "1");
-    require(softmax_candidate == softmax_reference, "exact BF16 softmax specialization");
+    const auto conversion = host_values(conversion_input.to(kFloat16));
+    const std::array expected_conversion{-65280.f, -3.140625f, -0.f, 0.f, 0.00006103515625f, .333984375f, 1.f,
+                                         65280.f};
+    for (std::size_t index = 0; index < expected_conversion.size(); ++index)
+        require(conversion[index] == expected_conversion[index], "contiguous BF16 to F16 conversion");
     auto signal = tensor<float>({1, 2, 3, 4}).reshape({1, 1, 4}).to(cuda_device);
     auto filter = tensor<float>({1, 1}).reshape({1, 1, 2}).to(cuda_device);
     constexpr std::array<std::int64_t, 1> stride1{1};

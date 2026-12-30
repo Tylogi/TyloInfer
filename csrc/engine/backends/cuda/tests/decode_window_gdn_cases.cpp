@@ -4,7 +4,6 @@
 #include "capture_fixture.h"
 #include "attention_window_fixture.h"
 #include "execution_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/models/source/model.h"
@@ -17,7 +16,6 @@
 #include <iostream>
 #include <map>
 #include <stdexcept>
-#include <cstdlib>
 
 namespace tyloi::cuda::test::decode_window_gdn {
 namespace tb = ::tyloi::cuda;
@@ -150,7 +148,6 @@ void gdn_prefix_checkpoint_case() {
         if (!same_host_tensor(x, y))
             throw std::runtime_error(std::string(label) + " changed bytes");
     };
-    const auto option = [](const char* value) { tyloi::cuda::env_set("TYLOINFER_MTP_GDN_FUSED_CHECKPOINT", value); };
     int checked = 0;
     for (int width : {32, 128})
         for (int tokens : {2, 3, 4, 6})
@@ -175,9 +172,7 @@ void gdn_prefix_checkpoint_case() {
                     expected_conv.push_back(tb::empty_like(initial_conv));
                     expected_state.push_back(tb::empty_like(initial_state));
                 }
-                option("0");
                 auto expected = reference.forward_graph(input, confirmed, expected_conv, expected_state).clone();
-                option("1");
                 DenseTensor output;
                 DecodeWindow window(mfq_current_cuda_stream());
                 tyloi::cuda::test::capture_test_window(
@@ -201,7 +196,6 @@ void gdn_prefix_checkpoint_case() {
                     ++checked;
                 }
             }
-    option("");
     std::cout << "GDN fused prefix checkpoint bytes/graph/rejection checks=" << checked << " PASS\n";
 }
 

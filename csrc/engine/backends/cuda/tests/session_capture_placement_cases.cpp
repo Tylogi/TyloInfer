@@ -3,7 +3,6 @@
 #include "execution_fixture.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/native/graph.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/attention/kv/hot_cache.h"
 #include "engine/generation/decode.h"
 #include "engine/generation/session.h"
@@ -325,18 +324,6 @@ void host_capture() {
     }
 }
 
-struct Environment {
-    const char* name;
-    std::optional<std::string> previous;
-    Environment(const char* name, const char* value) : name(name), previous(env_value(name)) { env_set(name, value); }
-    ~Environment() {
-        if (previous)
-            env_set(name, previous->c_str());
-        else
-            env_clear(name);
-    }
-};
-
 std::unique_ptr<models::qwen4_exp::Layer> qsa_layer(Device device) {
     auto layer = std::make_unique<models::qwen4_exp::Layer>();
     layer->device = device;
@@ -384,10 +371,13 @@ Tensor qsa_append(const models::qwen4_exp::Layer& layer, models::qwen4_exp::Laye
 }
 
 void quantized_qsa_capture() {
-    Environment mode("TYLOINFER_QSA_CACHE_MODE", "affine8");
-    Environment ram("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    Environment hot("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "1048576");
     TestExecution test;
+    tyloi::engine::KvOptions policy;
+    policy.placement = "ram";
+    policy.qsa_ram_bits = 8;
+    policy.qsa_fixed_precision = false;
+    test.executor.init_kv(policy, true);
+    test.executor.bind_budget(&test.budget);
     const auto options = TensorOptions{}.device(test.device).dtype(kFloat32);
     constexpr std::int64_t prefix = 9;
     models::qwen4_exp::Model model;

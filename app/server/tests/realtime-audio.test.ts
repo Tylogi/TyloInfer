@@ -90,8 +90,8 @@ void test('session.init reports the merged duplex config and the reference Mel f
     force_listen_count: 0,
   });
   assert.equal(payload.reference_audio_frames, 10);
-  assert.ok(typeof payload.reference_audio_features === 'string');
-  assert.equal(Buffer.from(payload.reference_audio_features, 'base64').length / 4, 10 * CHANNELS);
+  assert.ok(payload.reference_audio_features instanceof Uint8Array);
+  assert.equal(payload.reference_audio_features.byteLength / 4, 10 * CHANNELS);
 });
 
 void test('session.init rejects unknown fields, malformed config and a second session', async () => {
@@ -180,8 +180,8 @@ void test('audio appends emit exact streaming Mel frames with bounded history', 
   assert.equal(first.force_listen, true);
   assert.equal(first.force_speak, false);
   assert.equal(first.max_new_speak_tokens, 20);
-  assert.ok(typeof first.audio_features === 'string');
-  assert.equal(Buffer.from(first.audio_features, 'base64').length / 4, 102 * CHANNELS);
+  assert.ok(first.audio_features instanceof Uint8Array);
+  assert.equal(first.audio_features.byteLength / 4, 102 * CHANNELS);
 
   const second = itemAt(
     await channel.input({
@@ -197,9 +197,13 @@ void test('audio appends emit exact streaming Mel frames with bounded history', 
   assert.equal(second.force_speak, false);
   assert.equal(second.max_new_speak_tokens, 8);
 
-  assert.ok(typeof second.audio_features === 'string');
-  const value = Buffer.from(second.audio_features, 'base64').readFloatLE(0);
-  assert.ok(Math.abs(value - 3) < 1e-6, `unexpected frame value ${value}`);
+  assert.ok(second.audio_features instanceof Uint8Array);
+  const value = new Float32Array(
+    second.audio_features.buffer,
+    second.audio_features.byteOffset,
+    second.audio_features.byteLength / Float32Array.BYTES_PER_ELEMENT,
+  )[0];
+  assert.ok(value !== undefined && Math.abs(value - 3) < 1e-6, `unexpected frame value ${value}`);
 
   assert.deepEqual(
     await channel.input({ type: 'input.append', input: { audio: audio(160) } }),

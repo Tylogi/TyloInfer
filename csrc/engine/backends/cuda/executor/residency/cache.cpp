@@ -300,9 +300,10 @@ void RoutedExpertCache::Upload::wait() const {
         exchange->wait_recorded().synchronize();
 }
 
-RoutedExpertCache::RoutedExpertCache(std::size_t device_bytes, std::size_t host_bytes, std::size_t host_limit)
+RoutedExpertCache::RoutedExpertCache(std::size_t device_bytes, std::size_t host_bytes, std::size_t host_limit,
+                                    std::size_t pinned_limit)
     : prefill_packets_(std::make_unique<PrefillHostPackets>()),
-      pinned_(std::make_unique<RoutedPinnedHost>()),
+      pinned_(std::make_unique<RoutedPinnedHost>(pinned_limit)),
       displaced_(std::make_unique<RoutedDisplacements>()), host_(routed_host_cache_budget(host_bytes, host_limit)),
       device_(device_bytes), host_limit_(host_limit), ordinary_host_budget_(*host_.limit()) {}
 

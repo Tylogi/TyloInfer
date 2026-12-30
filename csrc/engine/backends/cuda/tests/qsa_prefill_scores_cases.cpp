@@ -4,7 +4,6 @@
 #include "execution_fixture.h"
 #include "attention_runtime_fixture.h"
 #include "attention_window_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
@@ -179,20 +178,6 @@ void qsa_live_pool_case() {
 }
 
 void qsa_live_topk_tile_case() {
-    struct Setting {
-        std::string old;
-        Setting() {
-            if (const auto* p = tyloi::cuda::env_lookup("TYLOINFER_QSA_TOPK_LIVE_TILE"))
-                old = p;
-        }
-        static void set(const char* value) {
-            if (*value)
-                tyloi::cuda::env_set("TYLOINFER_QSA_TOPK_LIVE_TILE", value);
-            else
-                tyloi::cuda::env_clear("TYLOINFER_QSA_TOPK_LIVE_TILE");
-        }
-        ~Setting() { set(old.c_str()); }
-    } setting;
     const auto stream = mfq_current_cuda_stream();
     int cases = 0;
     for (int pools : {2048, 32768})
@@ -204,7 +189,6 @@ void qsa_live_topk_tile_case() {
                 DenseTensor outputs[2];
                 Graph graphs[2];
                 for (int mode = 0; mode < 2; ++mode) {
-                    Setting::set(mode ? "1" : "0");
                     const auto compute = [&] {
                         outputs[mode] = mfq_qwen4_exp::live_topk_blocks(scores, positions, 4, count);
                     };
@@ -248,20 +232,6 @@ void qsa_live_scores_case() {
     ::qsa_compact_pool_test::check();
     qsa_live_pool_case();
     qsa_live_topk_tile_case();
-    struct Setting {
-        std::string old;
-        Setting() {
-            if (const auto* p = tyloi::cuda::env_lookup("TYLOINFER_QSA_LIVE_SCORES"))
-                old = p;
-        }
-        static void set(const char* value) {
-            if (*value)
-                tyloi::cuda::env_set("TYLOINFER_QSA_LIVE_SCORES", value);
-            else
-                tyloi::cuda::env_clear("TYLOINFER_QSA_LIVE_SCORES");
-        }
-        ~Setting() { set(old.c_str()); }
-    } setting;
     int cases = 0;
     for (int rows : {1, 4, 8})
         for (int pools : {2048, 32768})
@@ -286,9 +256,7 @@ void qsa_live_scores_case() {
                     auto pooled = make(pools * width, 31).reshape({1, pools, width}).to(tyloi::kFloat16);
                     for (int64_t start : {int64_t(0), int64_t(4093), int64_t(pools * pool - rows)}) {
                         auto positions = tb::arange(start, start + rows, pooled.options().dtype(tyloi::kInt64));
-                        Setting::set("0");
                         auto expected = mfq_qwen4_exp::live_block_scores(query, pooled, positions, pool);
-                        Setting::set("1");
                         auto actual = mfq_qwen4_exp::live_block_scores(query, pooled, positions, pool);
                         equal(actual, expected, "live QSA scores and visibility", 2e-6f, 2e-5f);
                         auto old_indices = std::get<1>(tb::topk(expected, 128, -1, true, true)).cpu().contiguous();

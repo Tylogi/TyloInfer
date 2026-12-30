@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/kernels/attention/qsa/ram.h"
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -1173,17 +1172,13 @@ int main() try {
         fixed_cache_graph(4 * 513, 65, cases, append, true);
     // Aligned planes span multiple warp iterations and end in a byte tail.
     fixed_cache_graph(33, 1, cases, false, false, 2072);
-    if (tyloi::cuda::env_value("TYLOINFER_TEST_RAM_FIXED_ONLY") == "1") {
-        // Include exact thread boundaries and a partial final clock-scan tile.
-        for (int count : {32, 33, 512, 513, 1024})
-            for (int sets : {1, 65, 128})
-                fixed_cache_graph(count, sets, cases);
-        for (int count : {33, 513})
-            for (int sets : {1, 65})
-                fixed_cache_graph(count, sets, cases, true);
-        std::printf("Fixed QSA RAM graph byte parity PASS cases=%d\n", cases);
-        return 0;
-    }
+    // Include exact thread boundaries and a partial final clock-scan tile.
+    for (int count : {32, 33, 512, 513, 1024})
+        for (int sets : {1, 65, 128})
+            fixed_cache_graph(count, sets, cases);
+    for (int count : {33, 513})
+        for (int sets : {1, 65})
+            fixed_cache_graph(count, sets, cases, true);
     for (int capacity : {64, 65536})
         for (int count : {1, 33, 513})
             for (int queries : {1, 2, 3, 4, 5, 6, 7, 8})

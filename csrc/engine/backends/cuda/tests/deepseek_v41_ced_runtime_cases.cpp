@@ -2,7 +2,6 @@
 #include "deepseek_v41_ced_cases.h"
 #include "deepseek_v41_ced_fixture.h"
 #include "routed_loader_integration_cases.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/generation/prefill/prefill.h"
 #include "engine/models/deepseek_v41/session_codec.h"
 #include "engine/models/session/cache.h"
@@ -18,7 +17,6 @@
 #include <array>
 #include <cmath>
 #include <iostream>
-#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <variant>
@@ -66,20 +64,23 @@ void check_ordinary_prefill_workspace_loan() {
         image.retire();
     }
 
-    struct ForceBorrow {
-        const char* name = "TYLOINFER_PREFILL_BORROW";
-        std::optional<std::string> previous = tb::env_value(name);
-        ForceBorrow() { tb::env_set(name, "force"); }
-        ~ForceBorrow() {
-            if (previous)
-                tb::env_set(name, previous->c_str());
-            else
-                tb::env_clear(name);
-        }
-    } force;
-    tyloi::weights::Loan loan(weights);
-    require(loan.begin(1) > 0, "DeepSeek ordinary prefill fixture did not borrow routed storage");
     const auto context = tb::default_context(execution.device.index);
+    const auto previous_limit = context->memory_stats().limit;
+    context->reclaim_idle_memory();
+    const auto live = std::max(context->resident_memory_usage(), context->memory_stats().allocated);
+    constexpr std::size_t pressure = 256;
+    tyloi::weights::Loan loan(weights);
+    std::size_t borrowed = 0;
+    try {
+        context->set_memory_limit(live + pressure);
+        const auto available = context->available_memory();
+        borrowed = loan.begin(available + pressure);
+        context->set_memory_limit(previous_limit);
+    } catch (...) {
+        context->set_memory_limit(previous_limit);
+        throw;
+    }
+    require(borrowed >= pressure, "DeepSeek ordinary prefill fixture did not borrow routed storage");
 
     engine::InferenceRequest request;
     request.sampling.max_tokens = 1;

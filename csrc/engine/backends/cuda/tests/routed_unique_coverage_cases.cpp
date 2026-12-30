@@ -2,7 +2,6 @@
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
 #include "engine/weights/moe/policy.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 
 #include <algorithm>
@@ -86,16 +85,6 @@ void Fixture::covered(std::source_location location) {
 
 void verify_routed_unique_coverage(Device device) {
     using namespace routed_coverage_fixture;
-    struct Pageable {
-        std::optional<std::string> old = cuda::env_value("TYLOINFER_MOE_DIRECT_RAM");
-        Pageable() { cuda::env_set("TYLOINFER_MOE_DIRECT_RAM", "0"); }
-        ~Pageable() {
-            if (old)
-                cuda::env_set("TYLOINFER_MOE_DIRECT_RAM", old->c_str());
-            else
-                cuda::env_clear("TYLOINFER_MOE_DIRECT_RAM");
-        }
-    } pageable;
     for (const int projections : {1, 2, 3}) {
         Fixture f(device, projections, 2 * projections, projections);
         f.verify(0, true);

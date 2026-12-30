@@ -10,7 +10,6 @@
 
 #include <cmath>
 #include <algorithm>
-#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -36,40 +35,6 @@ void PackageSource::read_range_into(std::string_view, std::uint64_t, std::byte*,
 const std::vector<std::string>& PackageSource::assets() const noexcept { return blobs; }
 bool PackageSource::has_asset(std::string_view) const noexcept { return false; }
 std::vector<std::byte> PackageSource::read_asset(std::string_view) const { return {}; }
-
-PackageEnvironment::PackageEnvironment(const char* key) : name(key) {
-    if (const auto* value = std::getenv(key))
-        saved = value;
-    set("1");
-}
-void PackageEnvironment::set(const char* value) const {
-#ifdef _WIN32
-    _putenv_s(name.c_str(), value ? value : "");
-#else
-    if (value)
-        setenv(name.c_str(), value, 1);
-    else
-        unsetenv(name.c_str());
-#endif
-}
-PackageEnvironment::~PackageEnvironment() { set(saved ? saved->c_str() : nullptr); }
-
-SelectionEnvironment::SelectionEnvironment() {
-    if (const auto* value = std::getenv("TYLOINFER_MODEL_OPTIMIZATIONS"))
-        saved = value;
-    set("auto");
-}
-void SelectionEnvironment::set(const char* value) {
-#ifdef _WIN32
-    _putenv_s("TYLOINFER_MODEL_OPTIMIZATIONS", value ? value : "");
-#else
-    if (value)
-        setenv("TYLOINFER_MODEL_OPTIMIZATIONS", value, 1);
-    else
-        unsetenv("TYLOINFER_MODEL_OPTIMIZATIONS");
-#endif
-}
-SelectionEnvironment::~SelectionEnvironment() { set(saved ? saved->c_str() : nullptr); }
 
 Tensor values(std::vector<int64_t> shape, ScalarType dtype) {
     auto host = cuda::empty(shape, TensorOptions{}.device(kCPU).dtype(kFloat32));

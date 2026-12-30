@@ -1,7 +1,6 @@
 #include "routed_expert_cases.h"
 #include "engine/weights/moe/profile.h"
 
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
 #include "engine/backends/cuda/executor/residency/ggml_bank.h"
@@ -47,7 +46,7 @@ struct Fixture {
     std::shared_ptr<std::atomic_int> reads = std::make_shared<std::atomic_int>(0);
 
     Fixture(Device device, bool host_only) {
-        cache = std::make_shared<weights::RoutedExpertCache>(0, total_bytes, 0);
+        cache = std::make_shared<weights::RoutedExpertCache>(0, total_bytes, 0, 0);
         bank = std::make_shared<weights::RoutedExpertBank>();
         bank->cache = cache;
         bank->target = device;
@@ -124,16 +123,6 @@ namespace tyloi::cuda::test {
 
 void verify_routed_host_leases(Device device) {
     using namespace routed_host_lease_detail;
-    struct Settings {
-        decltype(env_value("TYLOINFER_MOE_DIRECT_RAM")) direct = env_value("TYLOINFER_MOE_DIRECT_RAM");
-        Settings() { env_set("TYLOINFER_MOE_DIRECT_RAM", "0"); }
-        ~Settings() {
-            if (direct)
-                env_set("TYLOINFER_MOE_DIRECT_RAM", direct->c_str());
-            else
-                env_clear("TYLOINFER_MOE_DIRECT_RAM");
-        }
-    } settings;
     {
         Fixture fixture(device, false);
         auto held = fixture.lease(0);

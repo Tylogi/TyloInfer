@@ -7,7 +7,6 @@
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/gguf/prefill_fusion.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/ffn/mlp.h"
@@ -343,12 +342,8 @@ bool test_routed_mmq_prefill() {
         prepared.retire();
         return output;
     };
-    constexpr auto* direct = "TYLOINFER_GGUF_PREFILL_DIRECT";
-    const auto previous = cuda::env_value(direct);
     const auto input_f32 = x.to(device);
-    cuda::env_set(direct, "0");
     const auto reference_f32 = project(*gate, input_f32).to(kCPU);
-    cuda::env_set(direct, "1");
     const auto actual_f32 = project(*gate, input_f32).to(kCPU);
     double error_f32 = 0, energy_f32 = 0;
     for (std::int64_t i = 0; i < reference_f32.numel(); ++i) {
@@ -394,22 +389,18 @@ bool test_routed_mmq_prefill() {
             const auto hidden = limit ? cuda::expert_activation(ops::MlpActivation::silu_gated, g, u, *limit)
                                       : (g * cuda::sigmoid(g)) * u;
             const auto expected = project(*down, hidden.reshape({tokens, routes, width})).to(kCPU, kFloat32);
-            for (const auto* mode : {"1", "0"}) {
-                cuda::env_set(direct, mode);
-                const auto output = gguf::project_prefill_moe(*gate, *up, *down, rows, input, limit);
-                require(output.defined(), "routed MMQ prefill did not accept eligible expert matrices");
-                const auto actual = output.to(kCPU, kFloat32);
-                double error = 0, energy = 0;
-                for (std::int64_t i = 0; i < expected.numel(); ++i) {
-                    const double reference = expected.data_ptr<float>()[i];
-                    const double difference = actual.data_ptr<float>()[i] - reference;
-                    error += difference * difference;
-                    energy += reference * reference;
-                }
-                require(energy > 1e-6 && error < energy * 2e-4,
-                        "routed MMQ prefill diverged from three separate projections");
+            const auto output = gguf::project_prefill_moe(*gate, *up, *down, rows, input, limit);
+            require(output.defined(), "routed MMQ prefill did not accept eligible expert matrices");
+            const auto actual = output.to(kCPU, kFloat32);
+            double error = 0, energy = 0;
+            for (std::int64_t i = 0; i < expected.numel(); ++i) {
+                const double reference = expected.data_ptr<float>()[i];
+                const double difference = actual.data_ptr<float>()[i] - reference;
+                error += difference * difference;
+                energy += reference * reference;
             }
-            cuda::env_set(direct, "1");
+            require(energy > 1e-6 && error < energy * 2e-4,
+                    "routed MMQ prefill diverged from three separate projections");
         }
     }
     auto joined = bank(GGML_TYPE_Q4_K, .73, 2 * width);
@@ -420,26 +411,19 @@ bool test_routed_mmq_prefill() {
     };
     const auto hidden = activate(project(*joined, input_f32));
     const auto reference_joined = project(*down, hidden.reshape({tokens, routes, width})).to(kCPU);
-    for (const auto* mode : {"1", "0"}) {
-        cuda::env_set(direct, mode);
-        const auto output = gguf::project_prefill_moe(*joined, *down, rows, input_f32, activate);
-        require(output.defined() && output.scalar_type() == kFloat32,
-                "joined routed MMQ prefill did not produce FP32 output");
-        const auto actual = output.to(kCPU);
-        double error = 0, energy = 0;
-        for (std::int64_t i = 0; i < reference_joined.numel(); ++i) {
-            const double ref = reference_joined.data_ptr<float>()[i];
-            const double diff = ref - actual.data_ptr<float>()[i];
-            error += diff * diff;
-            energy += ref * ref;
-        }
-        require(energy > 1e-6 && error < energy * 2e-4,
-                "joined routed MMQ prefill differs from separate FP32 projections");
+    const auto output = gguf::project_prefill_moe(*joined, *down, rows, input_f32, activate);
+    require(output.defined() && output.scalar_type() == kFloat32,
+            "joined routed MMQ prefill did not produce FP32 output");
+    const auto actual = output.to(kCPU);
+    double error = 0, energy = 0;
+    for (std::int64_t i = 0; i < reference_joined.numel(); ++i) {
+        const double ref = reference_joined.data_ptr<float>()[i];
+        const double diff = ref - actual.data_ptr<float>()[i];
+        error += diff * diff;
+        energy += ref * ref;
     }
-    if (previous)
-        cuda::env_set(direct, previous->c_str());
-    else
-        cuda::env_clear(direct);
+    require(energy > 1e-6 && error < energy * 2e-4,
+            "joined routed MMQ prefill differs from separate FP32 projections");
     return true;
 }
 

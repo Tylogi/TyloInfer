@@ -108,7 +108,11 @@ void test(
       hardware: Hardware,
       cuda: boolean,
       diskAvailableBytes: number | null = null,
-      environment: NodeJS.ProcessEnv = {},
+      overrides: {
+        workspaceBytes?: bigint;
+        moeHostCacheBytes?: bigint;
+        ssdStreaming?: boolean;
+      } = {},
     ) {
       return async (settings: LoadOptions) => {
         const input = {
@@ -118,10 +122,15 @@ void test(
           hardware: { ...hardware, backend: cuda ? ('cuda' as const) : ('metal' as const) },
           diskAvailableBytes,
           reservations: {},
-          environment,
         };
+        const request = planRequest(input);
+        const { workspaceBytes, ...placement } = overrides;
+        assert.ok(request.loadSpec?.placement);
+        Object.assign(request.loadSpec.placement, placement);
+        if (workspaceBytes !== undefined)
+          request.loadSpec.batching = { ...request.loadSpec.batching, workspaceBytes };
         const response = await rpc.planModel({
-          ...planRequest(input),
+          ...request,
           model: inspectionFixture(metadata, cache),
         });
         return loadPlanFromResult(response, input);
@@ -215,24 +224,17 @@ void test(
           },
         };
         const settings = { automaticContext: true, reservePercent: 0 };
-        const planner = scenario(model, cache, hardware, true, null, {});
+        const planner = scenario(model, cache, hardware, true);
         const stream = await planner(settings);
         assert.equal(stream.usable, true);
         assert.equal(stream.contextSize, profile.max_context);
         assert.equal(stream.weightsBytes, 40 * GiB);
         assert.equal(stream.residentBytes, 3 * GiB + stream.gpuBudgetBytes!);
-        assert.equal(
-          (
-            await scenario(model, cache, hardware, true, null, {
-              TYLOINFER_LAYER_WEIGHT_STREAMING: '0',
-            })(settings)
-          ).usable,
-          false,
-        );
+        assert.equal((await planner({ ...settings, streamLayerWeights: false })).usable, false);
         assert.equal((await scenario(model, profile, hardware, true)(settings)).usable, false);
         const shortHost = { ...hardware, host: { totalBytes: GiB, availableBytes: GiB } };
         assert.equal(
-          (await scenario(model, cache, shortHost, true, null, {})(settings)).reason,
+          (await scenario(model, cache, shortHost, true)(settings)).reason,
           'kv_memory_insufficient',
         );
         assert.equal((await scenario(model, cache, hardware, false)(settings)).usable, false);
@@ -680,18 +682,18 @@ void test(
 
         const checkpoint = { ...model, paths: ['model.tq'] };
         const options = { ...settings, reservePercent: 0, prefixCacheRamBytes: 10 * GiB };
-        const streamed = await scenario(checkpoint, profile, memory, true, null, {})(options);
+        const streamed = await scenario(checkpoint, profile, memory, true)(options);
         assert.equal(streamed.usable, true);
         assert.equal(streamed.expertRamBytes, 22 * GiB - profile.max_context);
         assert.equal(streamed.expertSsdBytes, 2 * GiB + profile.max_context);
         assert.equal(streamed.ssdRequiredBytes, 0);
         const capped = await scenario(checkpoint, profile, memory, true, null, {
-          TYLOINFER_MOE_HOST_CACHE_BYTES: String(8 * GiB),
+          moeHostCacheBytes: BigInt(8 * GiB),
         })(options);
         assert.equal(capped.expertRamBytes, 8 * GiB);
         assert.equal(capped.expertSsdBytes, 16 * GiB);
         const resident = scenario(checkpoint, profile, memory, true, null, {
-          TYLOINFER_MOE_SSD_EXPERTS: '0',
+          ssdStreaming: false,
         });
         assert.equal((await resident(options)).usable, false);
         assert.equal((await resident(settings)).usable, true);
@@ -765,15 +767,14 @@ void test(
       'explicit CUDA workspace reserves are respected without changing planner defaults',
       async () => {
         const small = { ...hardware, devices: [{ ...gpu, availableBytes: 512 * 1024 ** 2 }] };
-        const plan = async (reserve?: string) =>
-          await scenario(inspection, profile, small, true, null, {
-            TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB: reserve,
-          })({ contextSize: 128, kvPlacement: 'vram' });
+        const plan = async (workspaceBytes?: bigint) =>
+          await scenario(inspection, profile, small, true, null, { workspaceBytes })({
+            contextSize: 128,
+            kvPlacement: 'vram',
+          });
         assert.equal((await plan()).reason, 'memory_limit');
-        assert.equal((await plan('0.125')).usable, true);
-        assert.equal((await plan('2')).reason, 'memory_limit');
-        for (const invalid of ['', '-1', 'NaN', 'Infinity'])
-          await assert.rejects(async () => await plan(invalid), { code: 'invalid_configuration' });
+        assert.equal((await plan(128n << 20n)).usable, true);
+        assert.equal((await plan(2n << 30n)).reason, 'memory_limit');
       },
     );
 
@@ -790,15 +791,12 @@ void test(
           components: profile.components.map((item) => ({ ...item, group: 'QSA' })),
         };
         const legacy = { contextSize: 128, qsaMode: 'legacy' as const };
-        const estimate = async (cache: CacheProfile, env = {}) =>
-          await scenario(qsaInspection, cache, machine, true, null, env)(legacy);
+        const estimate = async (cache: CacheProfile, workspaceBytes?: bigint) =>
+          await scenario(qsaInspection, cache, machine, true, null, { workspaceBytes })(legacy);
         const managed = await estimate(raw);
         const ordinary = await estimate(profile);
         assert.equal(managed.residentBytes! - ordinary.residentBytes!, 3.5 * GiB);
-        assert.equal(
-          (await estimate(raw, { TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB: '0.5' })).residentBytes,
-          ordinary.residentBytes,
-        );
+        assert.equal((await estimate(raw, 512n << 20n)).residentBytes, ordinary.residentBytes);
         const encoded = await scenario(
           qsaInspection,
           raw,
@@ -814,12 +812,9 @@ void test(
           encoded.weightsBytes! + encoded.gpuBudgetBytes! + GiB / 2,
         );
         const bad = { ...machine, cudaWorkspace: { ...machine.cudaWorkspace, managedKvBytes: -1 } };
-        await assert.rejects(
-          async () => await scenario(qsaInspection, raw, bad, true, null, {})(legacy),
-          {
-            code: 'kv_memory_unsupported',
-          },
-        );
+        await assert.rejects(async () => await scenario(qsaInspection, raw, bad, true)(legacy), {
+          code: 'kv_memory_unsupported',
+        });
       },
     );
 
@@ -831,9 +826,13 @@ void test(
       diskAvailableBytes: null,
     });
     const primary = inspectionFixture(inspection, profile);
-    const loadSpec = request.loadSpec;
+    assert.ok(request.loadSpec);
+    const loadSpec = {
+      ...request.loadSpec,
+      batching: { ...request.loadSpec.batching, workspaceBytes: 0n },
+    };
     const snapshot = request.hardware;
-    assert.ok(loadSpec && snapshot);
+    assert.ok(snapshot);
 
     await t.test('device splits honor in-flight reservations on every rank', async () => {
       const placement = {

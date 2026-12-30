@@ -2,7 +2,6 @@
 #include "execution_fixture.h"
 #include "memory_tensor_source.h"
 #include "engine/backends/cuda/executor/graph/routed_stage.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
 #include "engine/ops/ffn.h"
@@ -18,7 +17,6 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
-#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -28,16 +26,6 @@
 void check_floating_expert_graph_type(tyloi::ScalarType route_type) {
     using namespace tyloi;
     namespace gpu = tyloi::cuda;
-    struct OverlapOption {
-        std::optional<std::string> previous = gpu::env_value("TYLOINFER_ROUTED_RESIDENT_OVERLAP");
-        OverlapOption() { gpu::env_set("TYLOINFER_ROUTED_RESIDENT_OVERLAP", "1"); }
-        ~OverlapOption() {
-            if (previous)
-                gpu::env_set("TYLOINFER_ROUTED_RESIDENT_OVERLAP", previous->c_str());
-            else
-                gpu::env_clear("TYLOINFER_ROUTED_RESIDENT_OVERLAP");
-        }
-    } overlap;
     const auto require = [](bool condition, const char* error) {
         if (!condition)
             throw std::runtime_error(error);

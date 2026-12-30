@@ -1,6 +1,5 @@
 #include "routed_contract_cases.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
 #include "engine/backends/cuda/executor/residency/storage.h"
@@ -23,22 +22,6 @@ void require(bool value, const char* message) {
     if (!value)
         throw std::runtime_error(message);
 }
-
-struct Environment {
-    std::array<const char*, 2> names{"TYLOINFER_MOE_DIRECT_RAM", "TYLOINFER_MOE_NATIVE_DMA_BATCH"};
-    std::array<std::optional<std::string>, 2> values;
-    Environment() {
-        for (std::size_t i = 0; i < names.size(); ++i)
-            values[i] = env_value(names[i]);
-    }
-    ~Environment() {
-        for (std::size_t i = 0; i < names.size(); ++i)
-            if (values[i])
-                env_set(names[i], values[i]->c_str());
-            else
-                env_clear(names[i]);
-    }
-};
 
 std::byte value(int role, std::int64_t expert, std::size_t offset) {
     return std::byte((role * 31 + expert * 13 + offset * 7) & 255);
@@ -90,8 +73,6 @@ void check_image(const DenseTensor& image, int role, std::int64_t expert) {
 
 void phases(Executor& executor, int roles, bool pinned, int native, bool cached_down = false) {
     const Device device(kCUDA, mfq_current_cuda_device());
-    env_set("TYLOINFER_MOE_DIRECT_RAM", pinned ? "1" : "0");
-    env_set("TYLOINFER_MOE_NATIVE_DMA_BATCH", native ? "2" : "0");
     auto cache = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
     auto state = std::make_shared<ReaderState>();
     std::vector<std::shared_ptr<weights::RoutedExpertBank>> owners(roles);
@@ -316,7 +297,6 @@ void shared_completion(Executor& executor) {
 } // namespace routed_transfer_phase_detail
 
 void verify_routed_transfer_phases(Executor& executor) {
-    routed_transfer_phase_detail::Environment restore;
     for (const int roles : {2, 3})
         for (const bool pinned : {false, true})
             for (const int native : {0, 2})

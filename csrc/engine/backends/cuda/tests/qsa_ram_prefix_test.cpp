@@ -9,12 +9,10 @@
 #include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/state/kv/qsa/session.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/state/session/prefix_cache.h"
 #include "engine/io/reader.h"
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -25,13 +23,6 @@ using tyloi::state::qsa::IndexArchive;
 using tyloi::state::qsa::Session;
 namespace qwen = tyloi::models::qwen4_exp;
 
-void setting(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
-    setenv(name, value.c_str(), 1);
-#endif
-}
 void require(bool b, const char* message) {
     if (!b)
         throw std::runtime_error(message);
@@ -80,9 +71,6 @@ void check_adaptive_qsa_policy() {
     using tyloi::engine::KvOptions;
     using tyloi::engine::QsaCacheMode;
 
-    tyloi::cuda::env_clear("TYLOINFER_QSA_CACHE_MODE");
-    tyloi::cuda::env_clear("TYLOINFER_QSA_RAM_KV_BITS");
-    tyloi::cuda::env_clear("TYLOINFER_QSA_ADAPTIVE_TQ");
     KvOptions fixed;
     KvLoadOptions safe;
     safe.allocation = tyloi::engine::KvAllocationMode::safe;
@@ -133,26 +121,20 @@ void check_adaptive_qsa_policy() {
     require(rejected && vram.placement == "vram" && !vram.qsa_ram_bits,
             "Explicit adaptive mode must not change VRAM placement");
 
-    for (const auto* mode : {"auto", "adaptive"}) {
-        tyloi::cuda::env_set("TYLOINFER_QSA_CACHE_MODE", mode);
-        auto env_policy = tyloi::cuda::kv_memory_options();
-        env_policy.placement = "ram";
-        configure_qsa_kv_memory(env_policy, {}, true, false);
-        require(qsa_session_key(env_policy) == qsa_session_key(adaptive_qsa_policy("ram")),
-                "Legacy environment adaptive mode did not reach the production RAM policy");
-        env_policy = tyloi::cuda::kv_memory_options();
-        env_policy.placement = "vram";
-        configure_qsa_kv_memory(env_policy, {}, true, false);
-        require(env_policy.placement == "vram" && env_policy.qsa_ram_bits == 0,
-                "Legacy VRAM adaptive mode no longer selects experimental TQ");
-    }
-    tyloi::cuda::env_clear("TYLOINFER_QSA_CACHE_MODE");
-    tyloi::cuda::env_set("TYLOINFER_QSA_ADAPTIVE_TQ", "1");
-    auto experimental = tyloi::cuda::kv_memory_options();
-    configure_qsa_kv_memory(experimental, {}, true, false);
-    require(experimental.qsa_ram_bits == 0 && qsa_session_key(experimental) == ";qsa-ram-session=0",
-            "Experimental adaptive TQ override was changed");
-    tyloi::cuda::env_clear("TYLOINFER_QSA_ADAPTIVE_TQ");
+    KvLoadOptions automatic;
+    automatic.qsa_mode = QsaCacheMode::automatic;
+    auto automatic_policy = tyloi::cuda::kv_memory_options();
+    automatic_policy.placement = "ram";
+    configure_qsa_kv_memory(automatic_policy, automatic, true, false);
+    require(automatic_policy.qsa_ram_bits == 8 && automatic_policy.qsa_fixed_precision,
+            "Typed automatic mode did not select fixed Affine8 RAM images");
+    KvLoadOptions adaptive_mode;
+    adaptive_mode.qsa_mode = QsaCacheMode::adaptive;
+    auto adaptive_policy = tyloi::cuda::kv_memory_options();
+    adaptive_policy.placement = "ram";
+    configure_qsa_kv_memory(adaptive_policy, adaptive_mode, true, false);
+    require(adaptive_policy.qsa_ram_bits == 8 && !adaptive_policy.qsa_fixed_precision,
+            "Typed adaptive mode did not select adaptive Affine8 RAM images");
 }
 
 void failed_restore(tyloi::cuda::QsaTqCache& runtime, const Session& state, bool borrow) {
@@ -163,7 +145,7 @@ void failed_restore(tyloi::cuda::QsaTqCache& runtime, const Session& state, bool
     bool rejected = false;
     try {
         runtime.restore_session(broken, borrow);
-    } catch (const std::runtime_error&) {
+    } catch (const std::exception&) {
         rejected = true;
     }
     require(rejected && runtime.stats().resident_bytes == 0, "Failed prefix restore retained partial RAM KV");
@@ -256,16 +238,12 @@ void index_archive_slices(const std::filesystem::path& directory) {
 }
 void run(int bits, size_t page, const std::filesystem::path& directory,
          const tyloi::engine::KvOptions* adaptive = nullptr) {
-    if (!adaptive)
-        setting("TYLOINFER_QSA_RAM_KV_BITS", std::to_string(bits));
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", std::to_string(1 << 20));
     const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
     constexpr int heads = 6, kh = 2, width = 63, iw = 7, length = 160, prefix = 129;
     tyloi::cuda::QsaTqCache runtime(
         length, heads, kh, width, 1, iw, 32, f, adaptive && adaptive->placement == "auto_ssd",
-        adaptive ? adaptive->qsa_ram_bits : std::nullopt,
-        adaptive ? (directory / "session-kv").string() : std::string{}, adaptive && adaptive->qsa_fixed_precision);
+        adaptive ? adaptive->qsa_ram_bits : std::optional<int>{bits},
+        adaptive ? (directory / "session-kv").string() : std::string{}, adaptive ? adaptive->qsa_fixed_precision : true);
     require(runtime.supports_session(), "RAM QSA policy did not support sessions");
     std::vector<float> kv(length * kh * width), raw_data(length * iw), query_data(length * heads * width),
         iq_data(length * iw);
@@ -352,6 +330,7 @@ void run(int bits, size_t page, const std::filesystem::path& directory,
             "Standalone codec lost its resident payload");
     runtime.reset();
     failed_restore(runtime, *packed, false);
+    runtime.reset();
     runtime.restore_session(*packed, false);
     same(expected, append(prefix, 3));
     require(decoded.mtp && std::get<qwen::MtpSnapshot>(decoded.mtp->payload).layers.size() == 1 &&
@@ -517,8 +496,8 @@ void run(int bits, size_t page, const std::filesystem::path& directory,
     {
         tyloi::cuda::QsaTqCache peer(
             length, heads, kh, width, 1, iw, 32, f, adaptive && adaptive->placement == "auto_ssd",
-            adaptive ? adaptive->qsa_ram_bits : std::nullopt,
-            adaptive ? (directory / "peer-kv").string() : std::string{}, adaptive && adaptive->qsa_fixed_precision);
+            adaptive ? adaptive->qsa_ram_bits : std::optional<int>{bits},
+            adaptive ? (directory / "peer-kv").string() : std::string{}, adaptive ? adaptive->qsa_fixed_precision : true);
         peer.restore_session(*restored, true);
         const auto original = runtime.ram()->snapshot(prefix / 4), shared = peer.ram()->snapshot(prefix / 4);
         std::size_t shared_bytes = 0;
@@ -573,12 +552,19 @@ void run(int bits, size_t page, const std::filesystem::path& directory,
               << bits << " page=" << page << "\n";
 }
 void pressure(const std::filesystem::path& directory) {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", "16");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", std::to_string(7 << 20));
-    setting("TYLOINFER_QSA_TQ_DIRECTORY", (directory / "session").string());
+    // The physical cap includes pinned slabs and staging, alongside the encoded KV.
+    constexpr std::size_t cap = 8 << 20;
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope = executor.enter();
+    tyloi::engine::KvOptions policy;
+    policy.placement = "auto_ssd";
+    policy.ram_limit_set = true;
+    policy.ram_limit = cap;
+    executor.init_kv(policy, true);
     const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
     constexpr int n = 8192, heads = 6, kh = 2, width = 63, iw = 4;
-    tyloi::cuda::QsaTqCache runtime(n + 16, heads, kh, width, 1, iw, 64, f, true);
+    tyloi::cuda::QsaTqCache runtime(n + 16, heads, kh, width, 1, iw, 64, f, true, 16,
+                                    (directory / "session").string());
     const auto append = [&](int start, int count) {
         auto values = ::tyloi::cuda::full({1, count, kh, width}, .03125, f),
              query = ::tyloi::cuda::zeros({1, heads, count, width}, f.dtype(::tyloi::kFloat16));
@@ -631,20 +617,19 @@ void pressure(const std::filesystem::path& directory) {
     auto snapshot = std::get<qwen::Snapshot>(restored.payload).layers[0].ram;
     runtime.reset();
     failed_restore(runtime, *snapshot, true);
+    runtime.reset();
     runtime.restore_session(*snapshot, true);
     same(expected, append(n, 3));
     runtime.wait();
     same(expected_continuation, append(n + 3, 12));
     runtime.wait();
-    require(runtime.stats().resident_bytes <= size_t(7 << 20), "Prefix restore exceeded the RAM pressure budget");
+    require(runtime.stats().resident_bytes <= cap, "Prefix restore exceeded the RAM pressure budget");
     std::cout << "Real mixed FP16/A8/TQ4/session-SSD prefix restore under RAM budget PASS\n";
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
 }
 void shared_codec(bool fingerprints = false) {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", "4");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
     const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    tyloi::cuda::QsaTqCache first(160, 6, 2, 63, 1, 4, 64, f, false), second(160, 12, 4, 257, 1, 4, 64, f, false);
+    tyloi::cuda::QsaTqCache first(160, 6, 2, 63, 1, 4, 64, f, false, 4, {}, true),
+        second(160, 12, 4, 257, 1, 4, 64, f, false, 4, {}, true);
     const auto append = [&](auto& cache, int begin, int count, int heads, int kh, int width, float value) {
         auto kv = ::tyloi::cuda::full({1, count, kh, width}, value, f),
              query = ::tyloi::cuda::zeros({1, heads, count, width}, f.dtype(::tyloi::kFloat16));
@@ -681,11 +666,9 @@ void shared_codec(bool fingerprints = false) {
     std::cout << "Shared codec across live caches with different geometry and M4/M8 continuation PASS\n";
 }
 void large_tq4_prefill(int heads = 6, int kh = 2, int width = 63) {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", "4");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
     const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
     constexpr int n = 8192, iw = 4;
-    tyloi::cuda::QsaTqCache runtime(n + 16, heads, kh, width, 1, iw, 64, f, false);
+    tyloi::cuda::QsaTqCache runtime(n + 16, heads, kh, width, 1, iw, 64, f, false, 4, {}, true);
     const auto append = [&](int start, int count) {
         auto values = ::tyloi::cuda::full({1, count, kh, width}, .03125, f),
              query = ::tyloi::cuda::zeros({1, heads, count, width}, f.dtype(::tyloi::kFloat16));

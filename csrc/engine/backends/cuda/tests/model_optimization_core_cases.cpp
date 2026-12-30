@@ -123,8 +123,6 @@ static Tensor residual_reuse_probe(const Tensor& input, const Tensor& weight) {
 void test_gguf_dense_direct() {
     if (!optimizations::qwen4::mmq_scaled_available())
         return;
-    PackageEnvironment tensorcore("TYLOINFER_PREFILL_TENSORCORE");
-    tensorcore.set("0");
     int cases = 0;
     for (auto type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K})
         for (auto shape : {std::array{256, 8192}, std::array{8192, 256}, std::array{2048, 2048}, std::array{4, 8192},

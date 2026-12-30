@@ -13,7 +13,6 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -22,9 +21,6 @@ namespace qsa_ram_runtime {
 
 void shared_stage_admission_lifetime(const std::string& directory) {
     namespace tq = tyloinfer::qsa;
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", "");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
     constexpr int rows = 19, blocks = 4;
     const auto part =
         ((2 * rows + (rows + 1) / 2 + (3 * rows + 7) / 8 + 3) & ~std::size_t(3)) + std::size_t(rows) * 128;
@@ -147,15 +143,8 @@ void shared_stage_admission_lifetime(const std::string& directory) {
                  "Graph replay PASS\n";
 }
 
-void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, std::optional<bool> host_metadata,
-                        bool cpu_indexer, bool scalar_indexer) {
+void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, bool cpu_indexer, bool scalar_indexer) {
     namespace tq = tyloinfer::qsa;
-    setting("TYLOINFER_QSA_RAM_KV_BITS", "16");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", "");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
-    setting("TYLOINFER_QSA_HOST_METADATA", host_metadata ? (*host_metadata ? "1" : "0") : "");
-    setting("TYLOINFER_QSA_CPU_INDEXER", "");
     constexpr int prompt = 128, heads = 6, kh = 2, width = 63;
     const int iw = cpu_indexer && !scalar_indexer ? 16 : 7;
     const int index_heads = cpu_indexer && !scalar_indexer ? 4 : 1;
@@ -168,8 +157,8 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, mfq_current_cuda_device()));
     if (cpu_indexer && (!mapped || !unified))
         throw std::runtime_error("CPU Indexer test requires mapped host memory");
-    const auto verify_metadata = [&](const tyloi::cuda::QsaTqCache& cache, bool ssd) {
-        const bool host = mapped && unified && host_metadata.value_or(false);
+    const auto verify_metadata = [&](const tyloi::cuda::QsaTqCache& cache) {
+        const bool host = false;
         constexpr auto bytes = 64 * (sizeof(tq::TqBlockView) + sizeof(tq::RamBlockView));
         const auto usage = cache.ram_memory();
         if (!usage || usage->metadata_ram != (host ? bytes : 0) || usage->metadata_device != (host ? 0 : bytes) ||
@@ -189,7 +178,7 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
         if (tables != (host ? 2 : 0))
             throw std::runtime_error("QSA Graph did not retain both descriptor tables");
     };
-    tyloi::cuda::QsaTqCache source(256, heads, kh, width, index_heads, iw, budget, f, false, fixed, {},
+    tyloi::cuda::QsaTqCache source(256, heads, kh, width, index_heads, iw, budget, f, false, fixed.value_or(16), {},
                                    fixed.has_value());
     std::vector<float> values(prompt * kh * width), queries(prompt * heads * width), raw(prompt * iw);
     for (std::size_t i = 0; i < values.size(); ++i)
@@ -262,19 +251,18 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
         disk.tier = tq::RamKvTier::Ssd;
     }
     for (std::size_t cache_bytes : {std::size_t(0), std::size_t(1) << 20}) {
-        setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", std::to_string(cache_bytes));
-        setting("TYLOINFER_QSA_TQ_DIRECTORY", directory + "/" + std::to_string(cache_bytes));
-        setting("TYLOINFER_QSA_CPU_INDEXER", cpu_indexer ? "1" : "");
-        tyloi::cuda::QsaTqCache actual(256, heads, kh, width, index_heads, iw, budget, f, true, fixed, {},
-                                       fixed.has_value());
-        setting("TYLOINFER_QSA_CPU_INDEXER", "");
-        tyloi::cuda::QsaTqCache reference(256, heads, kh, width, index_heads, iw, budget, f, false, fixed, {},
+        tyloi::cuda::QsaTqCache actual(256, heads, kh, width, index_heads, iw, budget, f, true, fixed.value_or(16),
+                                       directory + "/" + std::to_string(cache_bytes),
+                                       fixed.has_value(), {.private_vram_cache_bytes_per_layer = cache_bytes});
+        if (cpu_indexer)
+            actual.relocate_indexer(true);
+        tyloi::cuda::QsaTqCache reference(256, heads, kh, width, index_heads, iw, budget, f, false, fixed.value_or(16), {},
                                           fixed.has_value());
         const auto index_bytes = std::size_t(64) * (iw + 2) * sizeof(std::int16_t);
         if (actual.host_indexer_bytes() != (cpu_indexer ? index_bytes : 0) || reference.host_indexer_bytes())
             throw std::runtime_error("QSA CPU Indexer opt-in used the wrong physical tier");
-        verify_metadata(actual, true);
-        verify_metadata(reference, false);
+        verify_metadata(actual);
+        verify_metadata(reference);
         for (int n = 1; n <= 8; ++n) {
             actual.reset();
             actual.restore_session(ssd_state, true);
@@ -386,18 +374,14 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
     for (auto n : reads)
         if (!n)
             throw std::runtime_error("Mixed prefix test did not recall every encoding");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
     std::cout << "Original FP16/Affine8/TQ4 prefix M1..8, single SSD Graph submission, exact RAM reference and VRAM "
-                 "LRU on/off PASS\n";
+                 "LRU budgets PASS\n";
 }
 
 void graph_capability_is_read_only(const std::string& directory) {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", "16");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
-    setting("TYLOINFER_QSA_TQ_DIRECTORY", directory);
     const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    tyloi::cuda::QsaTqCache cache(64, 2, 1, 64, 1, 8, 8, f, true);
+    tyloi::cuda::QsaTqCache cache(64, 2, 1, 64, 1, 8, 8, f, true, 16, directory, true);
+    cache.set_budget(0);
     auto q = ::tyloi::cuda::zeros({1, 2, 8, 64}, f), kv = ::tyloi::cuda::full({1, 8, 1, 64}, .03125, f);
     auto iq = ::tyloi::cuda::zeros({1, 8, 1, 8}, f), raw = ::tyloi::cuda::zeros({1, 8, 8}, f),
          gate = ::tyloi::cuda::zeros({1, 8, 2, 64}, f);
@@ -407,10 +391,7 @@ void graph_capability_is_read_only(const std::string& directory) {
     cache.wait();
     cache.prepare_decode_tokens(1, true, 8);
     const auto before = cache.stats();
-    struct RestoreBudget {
-        ~RestoreBudget() { setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0"); }
-    } restore;
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "1");
+    cache.set_budget(1);
     ::tyloi::DenseTensor result;
     tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
     qsa_test::capture(window, [&] {
@@ -418,7 +399,7 @@ void graph_capability_is_read_only(const std::string& directory) {
             throw std::runtime_error("Graph capability changed with the RAM budget");
         result = ::tyloi::cuda::ones({1}, f) + 1;
     });
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
+    cache.set_budget(0);
     window.run();
     const auto after = cache.stats();
     if (before.resident_bytes != after.resident_bytes || before.demotions != after.demotions ||

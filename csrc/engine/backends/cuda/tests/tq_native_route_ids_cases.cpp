@@ -51,9 +51,6 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
                                                            1, model_width, model_width, model_width, 1, stream) == -1,
                 "Native TQ snapshot accepted an unsupported two-byte ID");
     }
-    const Setting fraction("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
-    const Setting overlap("TYLOINFER_ROUTED_RESIDENT_OVERLAP", "1");
-    const Setting host_budget("TYLOINFER_MOE_HOST_CACHE_BYTES", "1048576");
     const auto budget = 3 * weights::routed_upload_stride(table->expert_image_bytes(0, model_width));
     RoutedLoaderSource source;
     const std::array names{"model.block.0.mlp.experts.gate.weight", "model.block.0.mlp.experts.up.weight",
@@ -72,8 +69,7 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
     executor.drain();
     require(cache->resident_bytes() == budget, "Native TQ routes fixture needs one resident group");
 
-    const auto verify = [&](bool fixed, int rows, bool native, bool strided) {
-        const Setting transfer("TYLOINFER_ROUTED_GRAPH_DMA", native ? "1" : "0");
+    const auto verify = [&](bool fixed, int rows, bool strided) {
         auto input = cuda::full({rows, model_width}, .0125, options.dtype(kFloat16));
         const auto scores = cuda::full({rows, route_count}, .5, options.dtype(kFloat32));
         std::array<DenseTensor, 3> narrow_outputs;
@@ -108,9 +104,8 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
             require(stage.uses_staging() == !fixed && window.can_enqueue_device_only() == fixed,
                     "Native TQ route graph selected the wrong residency path");
             if (!fixed)
-                require(stage.workspace->copy->use_dma == native && stage.resident_table &&
-                            stage.host_ids.scalar_type() == dtype,
-                        "Expected native-width mixed TQ route stage and transport");
+                require(stage.resident_table && stage.host_ids.scalar_type() == dtype,
+                        "Expected native-width mixed TQ route stage");
             for (int step = 0; step < 3; ++step) {
                 const auto selected = pattern(step);
                 publish(selected);
@@ -144,8 +139,7 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
 
     for (const int rows : {1, 3})
         for (const bool strided : {false, true})
-            for (const bool native : {false, true})
-                verify(false, rows, native, strided);
+            verify(false, rows, strided);
 
     const auto fully_resident_bytes = cache->cache_demand();
     cache->resize(fully_resident_bytes);
@@ -155,7 +149,7 @@ void verify_tq_native_route_ids(const std::shared_ptr<TqTable>& table, Executor&
             "Native TQ routes fixture could not keep all experts on CUDA");
     for (const int rows : {1, 3})
         for (const bool strided : {false, true}) {
-            verify(true, rows, false, strided);
+            verify(true, rows, strided);
         }
     std::cout << "Native TQ IDs M1/M3, INT32/INT64, contiguous/strided, fixed/mapped/DMA, eager/replay/cancel PASS\n";
 }

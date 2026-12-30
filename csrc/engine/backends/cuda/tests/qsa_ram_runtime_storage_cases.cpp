@@ -13,7 +13,6 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -21,11 +20,6 @@
 namespace qsa_ram_runtime {
 
 void cpu_indexer_prefill() {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", "8");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
-    setting("TYLOINFER_QSA_PREFILL_SCORE_BYTES", "16384");
-    setting("TYLOINFER_QSA_CPU_INDEXER", "");
     constexpr int history = 2049, rows = 48, heads = 4, kv_heads = 1;
     constexpr int width = 64, index_width = 16, budget = 32, index_heads = 1;
     constexpr int capacity = history + rows;
@@ -64,10 +58,6 @@ void cpu_indexer_prefill() {
     tyloi::cuda::KvMemoryManager placement;
     const auto slot = placement.register_compact_index(device, index_bytes);
     slot->cache = cache;
-    setting("TYLOINFER_QSA_CPU_INDEXER", "0");
-    if (placement.spill_compact_indexes(device, index_bytes))
-        throw std::runtime_error("Automatic Indexer spill ignored an explicit GPU placement");
-    setting("TYLOINFER_QSA_CPU_INDEXER", "");
     if (placement.spill_compact_indexes(device, index_bytes) != index_bytes)
         throw std::runtime_error("KV manager did not release the registered Indexer capacity");
     for (const auto& [name, bytes] : placement.metrics()) {

@@ -6,7 +6,6 @@
 #include "engine/backends/cuda/executor/graph/routed.h"
 #include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
@@ -51,18 +50,6 @@ namespace projection_input_scope_detail {
 using resident_overlap_detail::close;
 using resident_overlap_detail::require;
 constexpr int width = 256, experts = 4, routes = 3;
-
-struct Setting {
-    const char* name;
-    std::optional<std::string> previous;
-    Setting(const char* key, const char* value) : name(key), previous(env_value(key)) { env_set(name, value); }
-    ~Setting() {
-        if (previous)
-            env_set(name, previous->c_str());
-        else
-            env_clear(name);
-    }
-};
 
 DenseTensor input(Device device, int rows, int step = 0, ScalarType type = kFloat16) {
     std::vector<float> values(rows * width);
@@ -205,12 +192,7 @@ void cross_stream_graph(Device device, const GgmlQuantizedTensor& image) {
 }
 
 void routed_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Device device,
-                  const std::array<Tensor, 2>& shared_gate_up, std::optional<bool> split = {}) {
-    std::optional<Setting> fraction;
-    if (split)
-        fraction.emplace("TYLOINFER_MOE_RAM_PCIE_FRACTION", *split ? "0.5" : "1");
-    const Setting overlap("TYLOINFER_ROUTED_RESIDENT_OVERLAP", "1");
-    const Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
+                  const std::array<Tensor, 2>& shared_gate_up) {
     const auto options = TensorOptions{}.device(device).dtype(kFloat16);
     const Tensor shared_down(cuda::full({width, width}, .005, options));
     const Tensor shared_gate(cuda::full({1, width}, .01, options));
@@ -298,8 +280,6 @@ void routed_graph(const std::shared_ptr<TqTable>& table, Executor& executor, Dev
             const auto on_host = stage.cpu_experts && stage.cpu_experts->buffers.masks.data_ptr<std::int32_t>()[0] != 0;
             require(stage.resident_routes == std::vector<std::int64_t>{1} && (on_host || !stage.selected.empty()),
                     "shared-input replay lost a routed expert");
-            if (split && stage.cpu_experts)
-                require(on_host == *split, "shared-input replay did not honor CPU placement");
         }
     }
 }
@@ -392,7 +372,6 @@ void mixed_tq_projection(const TqTable& table, Executor& executor, Device device
 void tq_group(const std::shared_ptr<TqTable>& table, Executor& executor, Device device) {
     if (!gguf::grouped_f16_available(device.index))
         return;
-    const Setting scaled("TYLOINFER_PREFILL_TENSORCORE", "1");
     auto cache = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
     auto tq = std::make_shared<TqCache>(cache, executor.tq());
     const auto weight = resident_overlap_detail::bank(cache, tq, table, device, 1, width, false, "gate");
@@ -449,8 +428,6 @@ void verify_projection_input_scope(const std::shared_ptr<TqTable>& table, Execut
     const std::array shared_gate_up{Tensor(std::make_shared<GgmlQuantizedTensor>(image)),
                                     Tensor(std::make_shared<GgmlQuantizedTensor>(second))};
     routed_graph(table, executor, device, shared_gate_up);
-    routed_graph(table, executor, device, shared_gate_up, false);
-    routed_graph(table, executor, device, shared_gate_up, true);
     tq_group(table, executor, device);
     executor.drain();
     std::cout

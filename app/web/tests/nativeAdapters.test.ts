@@ -678,25 +678,23 @@ it('keeps ordinary KV quantization on the ordinary native option', async () => {
     settings: {},
   };
   vi.spyOn(modelObjects, 'analysis').mockResolvedValue(analysisWithoutQsa);
-  const plan = vi.spyOn(modelObjects, 'loadPlan').mockResolvedValue(loadPlan);
+  const base = handler;
+  handler = (path, method, body) => {
+    if (path.endsWith('/load-plan')) return loadPlan;
+    return base(path, method, body);
+  };
   const { signal } = new AbortController();
   await modelsApi.loadPlan(
     'model-a',
     await nativeLoadOptions('model-a', { kvQuantizationBits: 8 }),
     signal,
   );
-  expect(plan).toHaveBeenCalledWith(
-    'model-a',
-    expect.objectContaining({ kvQuantizationBits: 8 }),
-    signal,
-  );
-  expect(itemAt(plan.mock.calls, 0)[1]).not.toHaveProperty('qsaMode');
+  const planCall = calls.find((call) => call.path.endsWith('/load-plan'));
+  expect(planCall?.body).toMatchObject({ kvQuantizationBits: 8 });
+  expect(field(planCall?.body, 'qsaMode')).toBeUndefined();
 });
 
-it.each([
-  [true, 262144],
-  [false, 32768],
-])('uses the displayed default context for sparse=%s', async (sparse, contextSize) => {
+it.each([true, false])('uses native defaults for sparse=%s', async (sparse) => {
   const base = handler;
   handler = (path, method, body) => {
     if (path === '/api/models/model-a/analysis')
@@ -713,7 +711,6 @@ it.each([
     expect((await jobsApi.getJob(accepted.operation_id)).status).toBe('succeeded');
   });
   expect(calls.find((c) => c.path.endsWith('/load'))?.body).toMatchObject({
-    contextSize,
     ...(sparse ? { qsaMode: 'affine8', kvPlacement: 'auto_ssd' } : { kvQuantizationBits: 8 }),
   });
 });

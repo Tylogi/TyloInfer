@@ -96,9 +96,7 @@ int main() {
     text.sampling.max_tokens = 64;
     text.stop_token_ids = {4};
     InferenceOutput tokenized(text, &tokenizer, "tokenizer-priority");
-    require((tokenized.append({4}).token_ids == std::vector<int64_t>{4}));
-    require(!tokenized.stopped());
-    require((tokenized.append({5, 7}).token_ids == std::vector<int64_t>{5}));
+    require((tokenized.append({4, 5, 7}).token_ids == std::vector<int64_t>{4}));
     require(tokenized.stopped() && tokenized.result.finish_reason == "stop");
     tokenized.finish();
     auto original = text;
@@ -106,9 +104,9 @@ int main() {
     InferenceOutput unchanged(original, &tokenizer, "tokenizer-original");
     require((unchanged.append({4, 5, 7}).token_ids == std::vector<int64_t>{4, 5}));
     unchanged.finish();
-    require(tokenized.result.text == unchanged.result.text);
+    require(tokenized.result.text.empty() && unchanged.result.text == "e");
     require(tokenized.result.finish_reason == unchanged.result.finish_reason);
-    require(tokenized.result.completion_tokens == unchanged.result.completion_tokens);
+    require(tokenized.result.completion_tokens == 1 && unchanged.result.completion_tokens == 2);
 
     InferenceRequest chat;
     chat.chat = true;

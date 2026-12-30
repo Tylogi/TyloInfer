@@ -94,8 +94,9 @@ std::filesystem::path DiskWriteGuard::prepare(const std::filesystem::path& root)
     return root;
 }
 
-DiskWriteGuard::DiskWriteGuard(const std::filesystem::path& directory, std::uint64_t bytes, std::uint64_t margin)
-    : root_(disk_budget_directory()), lock_(prepare(root_) / "lock") {
+DiskWriteGuard::DiskWriteGuard(const std::filesystem::path& directory, std::uint64_t bytes, std::uint64_t margin,
+                               const std::filesystem::path& budget_directory)
+    : root_(budget_directory), lock_(prepare(root_) / "lock") {
     if (!lock_.locked())
         throw std::runtime_error("cannot lock SSD budget");
     const auto free = std::filesystem::space(tyloi::native_path(directory)).available;

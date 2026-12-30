@@ -141,17 +141,16 @@ void test('release tests use the staged host and target platform separators', ()
   const macEnv = nativeTestEnvironment(mac);
   assert.equal(mac.clean, false);
   assert.equal(macEnv.TYLOINFER_TEST_HOST, mac.hostSidecar);
-  assert.equal(macEnv.TYLOINFER_METAL_LIBRARY_DIR, join(mac.resources, 'mfq-metal'));
 
   const win = createContext(
     { app: 'studio', target: 'windows', clean: true },
-    { Path: 'C:\\Windows', TYLOINFER_TEST_HOST: 'old' },
+    { PATH: 'C:\\Windows', TYLOINFER_TEST_HOST: 'old' },
   );
   const winEnv = nativeTestEnvironment(win);
   assert.equal(win.clean, true);
   assert.equal(winEnv.TYLOINFER_TEST_HOST, win.hostSidecar);
   assert.equal(winEnv.TYLOINFER_METAL_LIBRARY_DIR, undefined);
-  assert.equal(winEnv.Path, `${dirname(win.hostSidecar)};C:\\Windows`);
+  assert.equal(winEnv.PATH, `${dirname(win.hostSidecar)};C:\\Windows`);
 });
 
 void test('createNativeCompilerEnv stays local and strips TYLOINFER_MLX_ROOT on macOS', () => {

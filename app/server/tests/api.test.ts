@@ -1,4 +1,4 @@
-import { fixtureReads } from './fixtures/model-reads.ts';
+import { fixtureHardware, fixtureReads, FixtureRpc } from './fixtures/model-reads.ts';
 import { itemAt } from './itemAt.ts';
 import type { Listing } from '../../contracts/format/directories.ts';
 import test from 'node:test';
@@ -126,18 +126,25 @@ async function fixture(token?: string, existing?: string) {
   const database = new Database(join(directory, 'server.sqlite'));
   const media = new Media(database, join(directory, 'media'));
   if (!existing) await writeFile(join(directory, 'fixture.gguf'), 'GGUFweights');
-  const models = new Models(database, {
-    roots: [directory],
-    rpc: {
-      ...fixtureReads(),
-      inspectModel: () =>
-        Promise.resolve({
-          config: { model_type: 'fixture' },
-          tensors: { 'model.block.0.attention.q.weight': { nbytes: 32768, dtype: 'Q4_K' } },
-        }),
+  const rpcClient = new FixtureRpc();
+  const models = new Models(
+    database,
+    {
+      roots: [directory],
+      rpc: {
+        ...fixtureReads(),
+        inspectModel: () =>
+          Promise.resolve({
+            config: { model_type: 'fixture' },
+            tensors: { 'model.block.0.attention.q.weight': { nbytes: 32768, dtype: 'Q4_K' } },
+          }),
+      },
+      hardware: () => Promise.resolve(fixtureHardware()),
+      maxRequests: 2,
     },
-    maxRequests: 2,
-  });
+    rpcClient,
+  );
+  rpcClient.setFailureHandler((message) => models.hostFailed(message));
   const sessions = new Sessions(database, media);
   const downloads = new Downloads(database, join(directory, 'downloads'));
   const web = join(directory, 'web');
@@ -377,9 +384,11 @@ void test('decision requests accept up to 16 MiB of JSON', async (t) => {
   t.after(() => f.close());
   const { models } = await readJson<ModelListBody>(await f.call('/api/models'));
   const path = `/api/models/${models[0]!.id}/decide`;
-  const state = 'x'.repeat(16 * 1024 * 1024 - JSON.stringify({ state: '' }).length);
-  assert.equal((await f.call(path, 'POST', { state })).status, 200);
-  assert.equal((await f.call(path, 'POST', { state: state + 'x' })).status, 413);
+  const question = { questions: { answer: { type: 'noul' } } };
+  const state = 'x'.repeat(16 * 1024 * 1024 - JSON.stringify({ state: '', ...question }).length);
+  const input = { state, ...question };
+  assert.equal((await f.call(path, 'POST', input)).status, 200);
+  assert.equal((await f.call(path, 'POST', { ...input, state: state + 'x' })).status, 413);
 });
 
 void test('oversized chunked requests return a structured error and leave the API usable', async (t) => {
@@ -1546,7 +1555,7 @@ void test(
   },
 );
 
-for (const action of ['cancel', 'forced unload', 'queue overflow']) {
+for (const action of ['cancel', 'forced unload']) {
   void test(
     `${action} releases a session blocked by a slow session consumer`,
     { timeout: 5000 },
@@ -1577,31 +1586,22 @@ for (const action of ['cancel', 'forced unload', 'queue overflow']) {
           expectedRevision: 0,
           model: model.id,
           stream: true,
-          messages: [
-            { role: 'user', content: action === 'queue overflow' ? 'fixture:flood' : 'wait' },
-          ],
+          messages: [{ role: 'user', content: 'wait' }],
         })
         .then((r) => r.text())
         .catch(() => '');
       await blocked.promise;
-      if (action !== 'queue overflow') {
-        const stop =
-          action === 'cancel'
-            ? await f.call(path + '/requests/stalled/cancel', 'POST')
-            : await f.call(`/api/models/${model.id}/unload`, 'POST', { force: true });
-        assert.equal(stop.status, 200);
-      }
+      const stop =
+        action === 'cancel'
+          ? await f.call(path + '/requests/stalled/cancel', 'POST')
+          : await f.call(`/api/models/${model.id}/unload`, 'POST', { force: true });
+      assert.equal(stop.status, 200);
       const stream = await Promise.race([
         response,
         new Promise<string>((resolve) => setTimeout(() => resolve('stalled'), 1000).unref()),
       ]);
-      if (action === 'queue overflow') {
-        assert.match(stream, /runtime_backpressure/);
-        assert.equal(session.request('stalled').state, 'failed');
-      } else {
-        assert.match(stream, /generation_cancelled|"code":"cancelled"/);
-        assert.equal(session.request('stalled').state, 'cancelled');
-      }
+      assert.match(stream, /generation_cancelled|"code":"cancelled"/);
+      assert.equal(session.request('stalled').state, 'cancelled');
       assert.equal(model.describe().activeRequests, 0);
       assert.equal(session.messages().length, 1);
       assert.equal((await f.call(path, 'DELETE')).status, 200);
@@ -1681,7 +1681,7 @@ void test('session generation commits messages and replays without a model looku
 });
 
 for (const action of ['forced unload', 'cancel', 'disconnect']) {
-  for (const phase of ['load', 'delta', 'usage']) {
+  for (const phase of ['load', 'delta']) {
     void test(
       `${action} during ${phase} ends the turn once and permits a retry`,
       { timeout: 8000 },

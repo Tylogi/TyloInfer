@@ -24,9 +24,6 @@
 
 namespace model_optimization {
 void test_tq_prefill(models::qwen4::Model& model) {
-    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_PREFILL");
-    PackageEnvironment tensorcore("TYLOINFER_PREFILL_TENSORCORE");
-    tensorcore.set("0");
     int blas_major = 0, blas_minor = 0, blas_patch = 0;
     const bool available = optimizations::qwen4::tq_prefill_f32_available() &&
                            cublasGetProperty(MAJOR_VERSION, &blas_major) == CUBLAS_STATUS_SUCCESS &&
@@ -70,9 +67,6 @@ void test_tq_prefill(models::qwen4::Model& model) {
                         "TQ prefill changed unsupported token count");
             for (auto dtype : {kFloat16, kBFloat16})
                 require(!gdn.projection.function(ops::cast(input, dtype), weight), "TQ prefill narrowed input");
-            setting.set("0");
-            require(!gdn.projection.function(input, weight), "TQ prefill opt-out ignored");
-            setting.set("1");
             if (shape.outputs == 8192 && shape.columns == 2048 && !columns) {
                 cuda::DecodeWindow graph(mfq_current_cuda_stream());
                 cuda::test::capture_test_window(
@@ -121,22 +115,13 @@ void test_tq_prefill(models::qwen4::Model& model) {
         require(before.size() == after.size(), "GGUF preparation changed joined prefix");
         for (std::size_t i = 0; i < before.size(); ++i)
             same(after[i], before[i]);
-        PackageEnvironment preparation("TYLOINFER_QWEN4_GGUF_PREPARE");
-        preparation.set("0");
-        ops::GdnWeights disabled_gdn;
-        ops::QsaWeights disabled_qsa;
-        gguf_layer->configure_gdn(disabled_gdn);
-        gguf_layer->configure_qsa(disabled_qsa);
-        require(!disabled_gdn.projection.function && !disabled_qsa.projection.function,
-                "GGUF preparation opt-out ignored");
-        std::cout << "GGUF preparation: format separation, mixed BF16 group, joined prefix and opt-out PASS\n";
+        std::cout << "GGUF preparation: format separation, mixed BF16 group and joined prefix PASS\n";
     }
     std::cout << (available ? "TQ exact prefill: packed scales, mixed group, fallback and changed graph PASS\n"
                             : "TQ exact prefill: unsupported backend fallback PASS\n");
 }
 
 void test_tq_decode() {
-    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_DECODE");
     using optimizations::qwen4::project_tq_decode;
     const bool available = optimizations::qwen4::tq_decode_f32_available();
     for (bool columns : {false, true})
@@ -155,9 +140,6 @@ void test_tq_decode() {
                     if (!supported)
                         continue;
                     same(actual, ops::project(input, weight));
-                    setting.set("0");
-                    require(!project_tq_decode(input, weight), "TQ decode opt-out ignored");
-                    setting.set("1");
                     cuda::DecodeWindow graph(mfq_current_cuda_stream());
                     cuda::test::capture_test_window(
                         graph, [&] { actual = project_tq_decode(input, weight); }, [] {}, [&] { actual = {}; });
@@ -180,7 +162,6 @@ void test_tq_decode() {
 }
 
 void test_tq_wide() {
-    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_WIDE");
     std::vector<Tensor> packed;
     for (int rows : {12288, 6144, 1024}) {
         ::tyloi::test::packed_tq::Fixture f(rows, 2048, true, 6, rows + 7);
@@ -210,9 +191,6 @@ void test_tq_wide() {
                 same(captured[i], expected[i]);
         }
     }
-    setting.set("0");
-    require(optimizations::qwen4::project_tq_group(input, weights, 1).empty(), "wide TQ opt-out ignored");
-    setting.set("1");
     for (auto bad : {random_values({1, 2, 2048}, kFloat32, 3), random_values({1, 1, 2048}, kFloat16, 7)})
         require(optimizations::qwen4::project_tq_group(bad, weights, 1).empty(),
                 "wide TQ shape/dtype admission too broad");
@@ -235,7 +213,6 @@ void test_tq_wide() {
 
 void test_tq_fixed(ops::ExpertFixed override) {
     require(override != nullptr, "TQ fixed numeric override missing");
-    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_FIXED");
     const bool available = optimizations::qwen4::supports_fixed_experts(2048, 512, 2048, 8);
     require(available && !optimizations::qwen4::supports_fixed_experts(2048, 512, 2048, 7),
             "fixed expert shape negotiation failed");
@@ -312,9 +289,6 @@ void test_tq_fixed(ops::ExpertFixed override) {
                         require(run(), "supported fixed TQ declined");
                         same(b, a);
                         same(hb, ha);
-                        setting.set("0");
-                        require(!run(), "TQ fixed opt-out ignored");
-                        setting.set("1");
                         require(!override(tables[0], tables[1], tables[2], ids, input.data_ptr(),
                                           coefficients.data_ptr<float>(), hb, b, 2047, 512, 2048, experts, limit,
                                           reinterpret_cast<std::uintptr_t>(stream)),
@@ -357,7 +331,6 @@ void test_tq_fixed(ops::ExpertFixed override) {
 
 void test_tq_shared_scale(ops::SharedExpertScale function) {
     require(function != nullptr, "shared gate numeric callback missing");
-    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_SHARED_GATE");
     const auto stream = mfq_current_cuda_stream();
     auto input = random_values({1, 2048}, kFloat16, 19).dense(),
          weight = random_values({1, 2048}, kBFloat16, 7).dense();
@@ -367,9 +340,6 @@ void test_tq_shared_scale(ops::SharedExpertScale function) {
     auto candidate = function(input, weight, expert);
     require(candidate.defined(), "shared gate candidate declined");
     same(candidate, *baseline);
-    setting.set("0");
-    require(!function(input, weight, expert).defined(), "shared gate opt-out ignored");
-    setting.set("1");
     require(!function(input.to(kFloat32), weight, expert).defined(), "shared gate dtype fallback ignored");
     auto short_input = random_values({1, 1024}, kFloat16, 7).dense();
     require(!function(short_input, weight, expert).defined(), "shared gate shape fallback ignored");
@@ -384,6 +354,6 @@ void test_tq_shared_scale(ops::SharedExpertScale function) {
         auto expected = try_shared_gate_multiply_cuda(input, weight, expert);
         same(candidate, *expected);
     }
-    std::cout << "TQ shared gate: rounding, NaN/Inf, changed graph and shape/dtype/opt-out fallback PASS\n";
+    std::cout << "TQ shared gate: rounding, NaN/Inf, changed graph and shape/dtype fallback PASS\n";
 }
 } // namespace model_optimization

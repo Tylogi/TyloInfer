@@ -4,13 +4,11 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/kv/memory.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -18,13 +16,11 @@
 namespace qsa_ram_runtime {
 
 void prefill_loan_lifetime() {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", "16");
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
     const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),
                h = f.dtype(::tyloi::kFloat16);
     const auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
     const auto stream = mfq_current_cuda_stream();
-    auto cache = std::make_unique<tyloi::cuda::QsaTqCache>(128, 6, 2, 64, 3, 13, 128, f, false);
+    auto cache = std::make_unique<tyloi::cuda::QsaTqCache>(128, 6, 2, 64, 3, 13, 128, f, false, 16, "", true);
     tyloi::cuda::RotaryEmbedding rotary(8, 128, 10000., {}, false, true);
     const auto index_weight = ::tyloi::cuda::full({13}, 1, f);
     const auto append = [&](int start, int count) {
@@ -80,27 +76,6 @@ bool prefill_allocation_plan_regression() {
     context->reclaim_idle_memory();
     if (context->available_memory() < 512 * MiB)
         return false;
-    struct Environment {
-        std::vector<std::pair<const char*, std::optional<std::string>>> saved;
-        void set(const char* key, const char* value) {
-            saved.emplace_back(key, cuda::env_value(key));
-            cuda::env_set(key, value);
-        }
-        ~Environment() {
-            for (auto it = saved.rbegin(); it != saved.rend(); ++it)
-                if (it->second)
-                    cuda::env_set(it->first, it->second->c_str());
-                else
-                    cuda::env_clear(it->first);
-        }
-    } environment;
-    environment.set("TYLOINFER_QSA_CACHE_MODE", "fp16");
-    environment.set("TYLOINFER_QSA_RAM_KV_BITS", "16");
-    environment.set("TYLOINFER_QSA_RAM_BUDGET_BYTES", "134217728");
-    environment.set("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
-    environment.set("TYLOINFER_QSA_PREFILL_SCORE_BYTES", "67108864");
-    environment.set("TYLOINFER_QSA_CPU_INDEXER", "0");
-    environment.set("TYLOINFER_QSA_PREFILL_STAGING", "1");
     const auto f = TensorOptions{}.device(Device(kCUDA, mfq_current_cuda_device())).dtype(kFloat32);
     const auto h = f.dtype(kFloat16);
     constexpr int heads = 16, index_width = 8;
@@ -123,8 +98,10 @@ bool prefill_allocation_plan_regression() {
             // Match QsaCore::State: persistent metadata must not pin ordinary
             // workspace pages that this fixture is trying to constrain.
             cuda::ResidentAllocationScope resident;
-            return std::make_unique<cuda::QsaTqCache>(test.requested + 16, heads, test.kv_heads, test.width, 1,
-                                                      index_width, attention_budget, f, false);
+            auto cache = std::make_unique<cuda::QsaTqCache>(test.requested + 16, heads, test.kv_heads, test.width, 1,
+                                                            index_width, attention_budget, f, false, 16, "", true);
+            cache->set_budget(128ULL << 20);
+            return cache;
         };
         auto cache = make_cache();
         const auto fresh_growth = cache->prefill_resident_growth_bytes(test.requested);
@@ -367,14 +344,11 @@ bool prefill_allocation_plan_regression() {
 }
 
 void long_prefill_operand_reuse() {
-    setting("TYLOINFER_QSA_RAM_KV_BITS", "16");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", std::to_string(128ULL << 20));
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
-    setting("TYLOINFER_QSA_PREFILL_SCORE_BYTES", std::to_string(512ULL << 10));
     const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),
                h = f.dtype(::tyloi::kFloat16);
     constexpr int history = 17000, queries = 128, heads = 8, kh = 2, width = 256, iw = 13;
-    tyloi::cuda::QsaTqCache cache(history + 8192, heads, kh, width, 3, iw, 2048, f, false);
+    tyloi::cuda::QsaTqCache cache(history + 8192, heads, kh, width, 3, iw, 2048, f, false, 16, "", true);
+    cache.set_budget(128ULL << 20);
     auto host = ::tyloi::cuda::empty({1, history + queries, kh, width}, f.device(::tyloi::kCPU));
     for (int i = 0; i < host.numel(); ++i)
         host.data_ptr<float>()[i] = i % width < 2 ? .03125f : .04f * std::sin(float(i) * .013f);
@@ -413,7 +387,6 @@ void long_prefill_operand_reuse() {
     auto gate = ::tyloi::cuda::zeros({1, queries, heads, width}, h);
     std::array<::tyloi::DenseTensor, 2> results;
     for (int staged = 0; staged < 2; ++staged) {
-        setting("TYLOINFER_QSA_PREFILL_STAGING", std::to_string(staged));
         results[staged] = cache.forward(q, k, v, iq, raw, positions, pool, false, gate)
                               .to(::tyloi::kCPU, ::tyloi::kFloat32)
                               .contiguous();
@@ -458,9 +431,6 @@ void long_prefill_operand_reuse() {
         throw std::runtime_error("Long staged QSA differs from direct mixed-precision attention");
     if (layer_difference > 2e-4 || cache.position() != history + queries)
         throw std::runtime_error("Scoped QSA staging changed attention or the final position");
-    setting("TYLOINFER_QSA_PREFILL_STAGING", "1");
-    setting("TYLOINFER_QSA_PREFILL_SCORE_BYTES", std::to_string(64ULL << 20));
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
     std::cout << "Long QSA prefill beyond32MiB, multiple score tiles and direct-reference parity PASS max=" << maximum
               << '\n';
 }

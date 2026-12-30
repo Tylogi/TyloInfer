@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
@@ -237,8 +236,6 @@ int main() try {
     tyloi::cuda::StreamGuard guard(stream);
     ::tyloi::cuda::NoGradGuard nograd;
     check_q8_output();
-    if (tyloi::cuda::env_value("TYLOINFER_TEST_QSA_Q8_ONLY") == "1")
-        return 0;
     int cases = 0;
     for (int w : {17, 257, 1024})
         for (int ratio : {4, 5, 8, 12})

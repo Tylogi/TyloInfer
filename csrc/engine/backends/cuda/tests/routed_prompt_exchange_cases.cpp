@@ -3,7 +3,6 @@
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/options.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/weights/moe/metrics.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
@@ -23,17 +22,6 @@ namespace tyloi::cuda::test {
 
 void verify_accepted_prompt_exchange(Device device) {
     using namespace routed_coverage_fixture;
-    struct TestInterval {
-        const char* name = "TYLOINFER_MOE_RESIDENCY_INTERVAL";
-        std::optional<std::string> previous = cuda::env_value(name);
-        TestInterval() { cuda::env_set(name, "4"); }
-        ~TestInterval() {
-            if (previous)
-                cuda::env_set(name, previous->c_str());
-            else
-                cuda::env_clear(name);
-        }
-    } test_interval;
     // A complete expert fits on the GPU. Both experts have retained sources.
     Fixture fixture(device, 2, 2, 4);
     auto& cache = *fixture.cache;
@@ -78,7 +66,7 @@ void verify_accepted_prompt_exchange(Device device) {
     const auto initial_reads = metric(cache, "ssd_expert_read_count");
     check(cache.resident_bytes() == slot && resident(0) && !resident(1),
           "prompt exchange fixture did not begin with a full device slot");
-    const auto interval = options::residency_interval();
+    constexpr int interval = 4;
     for (int i = 0; i < interval; ++i)
         observe(0);
     const auto initial_transfer = cache.streamed_bytes();

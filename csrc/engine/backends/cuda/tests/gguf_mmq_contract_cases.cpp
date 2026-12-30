@@ -3,7 +3,6 @@
 #include "engine/backends/cuda/executor/residency/prepare/gguf_weight.h"
 #include <iostream>
 #include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/projection/mmq.h"
 #include "engine/ops/ffn.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
@@ -12,29 +11,12 @@
 #include "engine/backends/cuda/executor/residency/ggml_bank.h"
 #include "engine/backends/cuda/executor/residency/prepare/projection.h"
 
-#include <optional>
 #include <tuple>
 
 namespace tyloi::cuda::test {
 namespace gguf_mmq_contract_detail {
 using gguf_storage_test::require;
 using Source = gguf_storage_test::Source;
-
-struct Settings {
-    std::map<std::string, std::optional<std::string>> previous;
-    void set(const char* name, const char* value) {
-        if (!previous.contains(name))
-            previous.emplace(name, cuda::env_value(name));
-        cuda::env_set(name, value);
-    }
-    ~Settings() {
-        for (const auto& [name, value] : previous)
-            if (value)
-                cuda::env_set(name.c_str(), value->c_str());
-            else
-                cuda::env_clear(name.c_str());
-    }
-};
 
 void exact(const DenseTensor& actual, const DenseTensor& expected, const char* message) {
     const auto left = actual.cpu().contiguous(), right = expected.cpu().contiguous();
@@ -355,9 +337,6 @@ void inplace_prefill(Executor& executor) {
         std::cout << "MMQ resident direct contract unavailable for these kernel capabilities SKIP\n";
         return;
     }
-    Settings settings;
-    settings.set("TYLOINFER_GGUF_PREFILL_MMQ", "1");
-    settings.set("TYLOINFER_GGUF_PREFILL_DIRECT", "0");
     KlMmqScope arithmetic(KlMmqMode::Default, executor.mmq());
     auto cache = std::make_shared<weights::RoutedExpertCache>(8ULL << 20, 8ULL << 20, 0);
     Source source;
@@ -474,7 +453,6 @@ void inplace_prefill(Executor& executor) {
     const auto gathered_pairs = gguf::project_prefill_moe(*banks[0], *banks[1], *banks[2], rows, input, std::nullopt);
     require(gathered_pairs.defined(), "resident GGUF MMQ prefill rejected the legacy contract geometry");
     const auto expected = run().cpu();
-    settings.set("TYLOINFER_GGUF_PREFILL_DIRECT", "1");
     const auto direct_pairs = gguf::project_prefill_moe(*banks[0], *banks[1], *banks[2], rows, input, std::nullopt);
     require(direct_pairs.defined(), "resident direct GGUF MMQ prefill was not dispatched");
     exact(direct_pairs, gathered_pairs, "resident direct MMQ changed routed pair bits");
@@ -499,7 +477,7 @@ void inplace_prefill(Executor& executor) {
         nonzero |= value != 0;
     }
     require(nonzero, "resident direct MMQ fixture produced only zero outputs");
-    std::cout << "public resident MMQ: address-table product, direct0/1 pairs+FFN bitwise, stable leases, zero "
+    std::cout << "public resident MMQ: address-table product, routed pairs+FFN bitwise, stable leases, zero "
                  "reupload PASS\n";
 }
 } // namespace gguf_mmq_contract_detail

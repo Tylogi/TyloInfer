@@ -1,5 +1,4 @@
 #include "qsa_tq_cache_cases.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq.h"
 #include "engine/backends/cuda/kernels/attention/qsa/tq_capability.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
@@ -7,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -371,16 +369,6 @@ void check_selected_blocks() {
             test(pools, 4, 2048, {int64_t(pools) * 4 - 2}, pattern);
     for (int pattern : {0, 1, 2, 3})
         test(8193, 4, 4096, {32770}, pattern);
-    struct SelectionMode {
-        static const char* name() { return "TYLOINFER_QSA_LIVE_TOPK"; }
-        std::optional<std::string> saved = tyloi::cuda::env_value(name());
-        ~SelectionMode() {
-            if (saved)
-                tyloi::cuda::env_set(name(), saved->c_str());
-            else
-                tyloi::cuda::env_clear(name());
-        }
-    } selection_mode;
     const auto test_workspace = [&](int rows, int pools, std::array<std::size_t, 4> expected, bool known) {
         constexpr int pool = 4, count = 512, budget = count * pool;
         const auto workspace = mfq_qwen4_exp::live_topk_selected_blocks_workspace(rows, pools, count);
@@ -408,13 +396,10 @@ void check_selected_blocks() {
                 throw std::runtime_error("TopK wrote outside its borrowed output view");
         ++cases;
     };
-    tyloi::cuda::env_set(SelectionMode::name(), "1");
     test_workspace(1, 4096, {}, true);
     test_workspace(97, 4097, {397312, 794624, 0, 0}, true);
     test_workspace(96, 65536, {3145728, 6291456, 393216, 786432}, true);
     test_workspace(192, 65611, {6684672, 13369344, 1179648, 2359296}, true);
-    tyloi::cuda::env_set(SelectionMode::name(), "0");
-    test_workspace(2, 4097, {}, false);
     std::cout << "threshold top-k independent CPU/reference sets,stable ties,signed zero,Inf,causal "
                  "tail,multi-stage,1M context PASS cases="
               << cases << std::endl;

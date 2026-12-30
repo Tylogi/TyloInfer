@@ -2,7 +2,6 @@
 #include "capture_fixture.h"
 #include "attention_window_fixture.h"
 #include "execution_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/native/context.h"
@@ -17,7 +16,7 @@
 #include <iostream>
 #include <map>
 #include <stdexcept>
-#include <cstdlib>
+#include <string>
 namespace tb = tyloi::cuda;
 using tyloi::DenseTensor;
 using namespace tyloi::cuda;
@@ -31,29 +30,6 @@ using tyloi::cuda::test::attention_window::Cell;
 using tyloi::cuda::test::attention_window::data;
 using tyloi::cuda::test::attention_window::equal;
 namespace {
-class GdnTileScope {
-    std::string previous_;
-    bool present_;
-    static void set(const char* value) {
-        if (*value)
-            tyloi::cuda::env_set("TYLOINFER_GDN_DECODE_TILES", value);
-        else
-            tyloi::cuda::env_clear("TYLOINFER_GDN_DECODE_TILES");
-    }
-
-  public:
-    explicit GdnTileScope(int tiles) : present_(tyloi::cuda::env_lookup("TYLOINFER_GDN_DECODE_TILES") != nullptr) {
-        if (present_)
-            previous_ = tyloi::cuda::env_lookup("TYLOINFER_GDN_DECODE_TILES");
-        set(std::to_string(tiles).c_str());
-    }
-    ~GdnTileScope() {
-        try {
-            set(present_ ? previous_.c_str() : "");
-        } catch (...) {
-        }
-    }
-};
 void segmented_sort_graph_case() {
     int ordinary = 0, changing = 0;
     for (const auto shape : std::vector<std::vector<int64_t>>{{1, 1024}, {3, 2051}, {256, 1}})
@@ -134,7 +110,7 @@ void qsa_case(int width, int heads, int maximum, int budget = 8) {
                               false,
                               {},
                               execution.device,
-                              cuda_kv_quantization()};
+                              state::KvQuantization{}};
     auto weights = tyloi::cuda::test::qsa_offload::make_weights(hidden, cfg);
     QsaFixture actual(execution.executor, weights, cfg), oracle(execution.executor, weights, cfg);
     // The maximum is a capacity limit. The replay sequence consumes at most 40 rows.
@@ -291,10 +267,7 @@ int main(int argc, char** argv) try {
         tyloi::cuda::test::decode_window_gdn::gdn_case();
         tyloi::cuda::test::decode_window_gdn::gdn_case(true);
     } else if (argc == 2 && std::string(argv[1]) == "--gdn-independent-check") {
-        for (int tiles : {4, 2, 1}) {
-            GdnTileScope setting(tiles);
-            tyloi::cuda::test::decode_window_gdn::gdn_independent_state_case();
-        }
+        tyloi::cuda::test::decode_window_gdn::gdn_independent_state_case();
     } else if (argc == 2 && std::string(argv[1]) == "--gdn-prefix-checkpoint-check")
         tyloi::cuda::test::decode_window_gdn::gdn_prefix_checkpoint_case();
     else if (argc == 2 && std::string(argv[1]) == "--ple-prefix-context-check")
@@ -313,8 +286,13 @@ int main(int argc, char** argv) try {
         tyloi::cuda::test::decode_qsa_scores::qsa_live_scores_case();
     else if (argc == 2 && std::string(argv[1]) == "--qsa-pool-write-check")
         tyloi::cuda::test::decode_qsa_scores::qsa_live_pool_write_case();
-    else if (argc == 2 && std::string(argv[1]) == "--qsa-stream-graph-check")
-        tyloi::cuda::test::qsa_offload::qsa_streamed_graph_case();
+    else if (argc == 3 && std::string(argv[1]) == "--qsa-stream-graph-check") {
+        std::size_t consumed = 0;
+        const auto bits = std::stod(argv[2], &consumed);
+        if (consumed != std::string(argv[2]).size() || !state::kv_bits_valid(bits))
+            throw std::runtime_error("invalid QSA stream graph quantization bits");
+        tyloi::cuda::test::qsa_offload::qsa_streamed_graph_case(bits);
+    }
     else if (argc == 2 && std::string(argv[1]) == "--qsa-tail-graph-check")
         tyloi::cuda::test::qsa_offload::qsa_tail_graph_case();
     else if (argc == 2 && std::string(argv[1]) == "--turboquant-kv-check")

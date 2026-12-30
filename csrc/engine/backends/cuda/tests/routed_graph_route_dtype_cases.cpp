@@ -5,7 +5,6 @@
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/ffn/tq/banks.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
@@ -43,14 +42,6 @@ using resident_overlap_detail::experts;
 using resident_overlap_detail::require;
 using resident_overlap_detail::routes;
 using resident_overlap_detail::width;
-
-Setting::Setting(const char* key, const char* value) : name(key), previous(env_value(key)) { env_set(name, value); }
-Setting::~Setting() {
-    if (previous)
-        env_set(name, previous->c_str());
-    else
-        env_clear(name);
-}
 
 Tensor gate_bank(const std::shared_ptr<weights::RoutedExpertCache>& cache, Device device, bool host_only) {
     auto bank = std::make_shared<GgmlExpertBank>();
@@ -178,16 +169,14 @@ void verify_routed_graph_route_dtypes(const std::shared_ptr<TqTable>& table, Exe
     constexpr int tokens = 3, slots = tokens * routes;
     const Device device(kCUDA, mfq_current_cuda_device());
     const auto options = TensorOptions{}.device(device).dtype(kFloat16);
-    const Setting direct("TYLOINFER_MOE_DIRECT_RAM", "0");
     auto mode = Executor::current_ffn();
     mode.batch_serial = false;
     auto execution = executor.enter(mode);
     verify_pinned_growth(device);
-    // Ordinary callback graphs have no indexed-publication fusion. Disabling
-    // overlap also removes its resident snapshot, forcing the common publisher.
-    for (const bool host_only : {false, true})
-        for (const bool overlap : {false, true}) {
-            const Setting enable_overlap("TYLOINFER_ROUTED_RESIDENT_OVERLAP", overlap ? "1" : "0");
+    // Ordinary callback graphs have no indexed-publication fusion. The typed
+    // residency path always retains its resident snapshot for publication.
+    for (const bool host_only : {false, true}) {
+            constexpr bool overlap = true;
             auto cache = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
             auto tq = std::make_shared<TqCache>(cache, executor.tq());
             constexpr int up_kind = 1;
@@ -327,7 +316,7 @@ void verify_routed_graph_route_dtypes(const std::shared_ptr<TqTable>& table, Exe
                     }
                 }
             }
-        }
+    }
     std::cout << "Routed Graph INT32/INT64 M3 publication, mailbox budget, mixed host/permanent placement, addresses "
                  "and one heat sample PASS\n";
 }

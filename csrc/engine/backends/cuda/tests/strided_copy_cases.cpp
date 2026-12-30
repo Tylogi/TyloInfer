@@ -1,6 +1,5 @@
 #include "mfq_native_tensor_cases.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
-#include "engine/backends/cuda/native/env.h"
 #include <cstring>
 #include <iostream>
 #include <stdexcept>

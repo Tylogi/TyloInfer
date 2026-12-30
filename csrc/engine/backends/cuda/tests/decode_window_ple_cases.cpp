@@ -3,7 +3,6 @@
 #include "capture_fixture.h"
 #include "attention_window_fixture.h"
 #include "execution_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/models/qwen4_exp/model.h"
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/models/source/model.h"
@@ -18,7 +17,6 @@
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
-#include <cstdlib>
 
 namespace tyloi::cuda::test::decode_window_ple {
 namespace tb = ::tyloi::cuda;
@@ -106,8 +104,6 @@ void ple_graph_batch_case() {
                        data({width}, 5),
                        data({width, 3}, 6)};
     Ple block(std::move(embedding), std::move(weights), hidden, streams, 2, 1e-6);
-    constexpr auto fusion = "TYLOINFER_PLE_NATIVE_FUSION";
-    const auto previous = tb::env_value(fusion);
     for (auto dtype : {kFloat16, kFloat32})
         for (int tokens : {33, 257, 513}) {
             Ple::State reference, candidate;
@@ -116,14 +112,8 @@ void ple_graph_batch_case() {
             for (int length : {tokens, 1}) {
                 auto x = data({1, length, width}, 17).to(dtype);
                 auto rows = data({1, length, hidden}, 18);
-                tb::env_set(fusion, "0");
                 const auto expected = block.forward_chunk(reference, x, {}, true, {}, rows);
-                tb::env_set(fusion, "1");
                 const auto actual = block.forward_chunk(candidate, x, {}, true, {}, rows);
-                if (previous)
-                    tb::env_set(fusion, previous->c_str());
-                else
-                    tb::env_clear(fusion);
                 const auto tolerance = dtype == kFloat16 ? 1e-3 : 1e-5;
                 equal(actual.dense(), expected.dense(), "PLE prefill and append", tolerance, tolerance);
                 equal(candidate.conv.dense(), reference.conv.dense(), "PLE retained state", 1e-5, 1e-5);

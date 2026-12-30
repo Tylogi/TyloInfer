@@ -2,7 +2,6 @@
 #include "engine/weights/moe/profile.h"
 
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/weights/moe/metrics.h"
 #include "engine/backends/cuda/executor/residency/admission_support.h"
@@ -221,16 +220,6 @@ void verify_routed_prefill_admission(Device device) {
         std::cout << "Shared prefill startup roles PASS; mapped-source exchange unavailable on this device\n";
         return;
     }
-    struct DirectRam {
-        std::optional<std::string> previous = cuda::env_value("TYLOINFER_MOE_DIRECT_RAM");
-        DirectRam() { cuda::env_set("TYLOINFER_MOE_DIRECT_RAM", "1"); }
-        ~DirectRam() {
-            if (previous)
-                cuda::env_set("TYLOINFER_MOE_DIRECT_RAM", previous->c_str());
-            else
-                cuda::env_clear("TYLOINFER_MOE_DIRECT_RAM");
-        }
-    } direct;
     for (const auto schema : cases) {
         Fixture f(device, schema, true);
         if (!f.charge)

@@ -27,7 +27,8 @@ class QsaTqCache {
     using CompletePool = std::function<Tensor(const Tensor&, const Tensor&, const Tensor&, const Tensor&)>;
     QsaTqCache(int64_t maximum, int heads, int kv_heads, int width, int index_heads, int index_width, int budget,
                const ::tyloi::TensorOptions& options, bool ssd_cache = false, std::optional<int> ram_bits = {},
-               std::string directory = {}, bool fixed_precision = false);
+               std::string directory = {}, bool fixed_precision = false,
+               const QsaCacheLayout& layout = qsa_cache_layout());
     ~QsaTqCache();
     void preallocate_context();
     int64_t position() const;

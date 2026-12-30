@@ -16,13 +16,11 @@
 #include "engine/memory/policy.h"
 #include "engine/state/session/sessions.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/resident_allocations.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <cstdlib>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -226,51 +224,6 @@ void prefill_pinning() {
             output.value_state_bits != 14)
             throw std::runtime_error("QSA prepared codec slots changed the output bytes or precision");
     }
-    {
-        namespace timing = tyloi::engine::memory_timing;
-        constexpr int rows = 12, batch = tq::RamPressureConfig{}.quantize_tokens / 4, blocks = 2 * batch;
-        constexpr std::size_t affine = ((3 * rows + 3) & ~3) + rows * 256;
-        constexpr std::size_t resident = 2 * affine * blocks;
-        constexpr std::size_t lower = resident - 2 * batch * (affine - rows * 128);
-        constexpr char name[] = "TYLOINFER_QSA_RAM_BUDGET_BYTES";
-        struct RestoreCap {
-            const char* name;
-            std::string saved;
-            ~RestoreCap() { setting(name, saved); }
-        };
-        const auto* saved = tyloi::cuda::env_lookup(name);
-        const RestoreCap restore{name, saved ? saved : ""};
-        setting(name, "0");
-        // Workers and their pinned pools are keyed by the actual CUDA stream.
-        // Use a new stream so a previous fixture cannot supply TQ4 slots.
-        const auto isolated = std::make_shared<tyloi::cuda::Stream>(device);
-        const tyloi::cuda::StreamGuard isolated_scope({device, isolated->get(), isolated});
-        const auto live = tyloi::cuda::zeros({blocks, static_cast<std::int64_t>(sizeof(tq::TqBlockView))}, options);
-        tq::MicroblockImage input;
-        input.key.assign(affine, 0x35);
-        input.value.assign(affine, 0x94);
-        tyloi::cuda::QsaRamCache cache(blocks, rows, 4, 8, options, live, false, {},
-                                       [](const auto&, const auto&) -> std::vector<tq::MicroblockImage> {
-                                           throw std::runtime_error(
-                                               "QSA codec used a maintenance budget that had already changed");
-                                       });
-        cache.append(std::vector<tq::MicroblockImage>(blocks, input), 0);
-        TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(isolated->get()));
-        cache.wait();
-        const auto& calls = timing::counters[static_cast<std::size_t>(timing::Operation::pin_admission)].calls;
-        const auto before = calls.load();
-        // The worker begins from the low budget queued by observe. The request
-        // thread must recheck the current budget before allocating its slots.
-        setting(name, std::to_string(lower));
-        cache.observe({}, 4 * blocks);
-        setting(name, "0");
-        cache.wait();
-        const auto stats = cache.stats();
-        const auto output = cache.reconstruction_image(blocks - 1);
-        if (calls.load() != before || stats.resident_bytes != resident || stats.demotions || output.key != input.key ||
-            output.value != input.value || output.key_bits != tq::affine8_tag)
-            throw std::runtime_error("QSA stale maintenance demand changed pinned slots or source KV");
-    }
     std::cout << "QSA prefill archive, slab, ring, maintenance and prefix restore pinning and reader lifetime PASS\n";
 }
 
@@ -294,41 +247,40 @@ void reclaimer_lifetime() {
         throw std::runtime_error("QSA fork retained a retired execution budget");
     std::cout << "QSA RAM budget follows executor forks and unbinds when its owner retires PASS\n";
 }
-void combined_ram_caps(const std::string& directory) {
+void explicit_ram_cap(const std::string& directory) {
     namespace tq = tyloinfer::qsa;
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", std::to_string(4 << 20));
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", std::to_string(1 << 20));
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
-    auto live = ::tyloi::cuda::zeros({4096, int64_t(sizeof(tq::TqBlockView))}, options);
-    tyloi::cuda::QsaRamCache cache(4096, 2, 1, 4, options, live, true, directory,
-                                   [](const auto& images, const auto&) { return images; });
-    tq::MicroblockImage image;
-    image.key.resize(264);
-    image.value = image.key;
-    image.key_bits = image.value_bits = 4;
-    const auto run = [&] {
-        cache.append(std::vector<tq::MicroblockImage>(4096, image), 16384, false);
+    constexpr int blocks = 4096;
+    const auto run = [&](bool limited) {
+        tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+        auto scope = executor.enter();
+        tyloi::engine::KvOptions policy;
+        policy.placement = "auto_ssd";
+        policy.ram_limit_set = limited;
+        policy.ram_limit = 1 << 20;
+        executor.init_kv(policy, true);
+        const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
+        auto live = ::tyloi::cuda::zeros({blocks, int64_t(sizeof(tq::TqBlockView))}, options);
+        tyloi::cuda::QsaRamCache cache(blocks, 2, 1, 4, options, live, true, directory,
+                                       [](const auto& images, const auto&) { return images; });
+        tq::MicroblockImage image;
+        image.key.resize(264);
+        image.value = image.key;
+        image.key_bits = image.value_bits = 4;
+        cache.append(std::vector<tq::MicroblockImage>(blocks, image), blocks * 4, false);
         cache.wait();
-        auto memory = cache.memory();
-        cache.truncate(0);
-        return memory;
+        return cache.memory();
     };
-    const auto limited = run();
+    const auto limited = run(true);
     if (limited.payload > (1 << 20) || !limited.tokens[3])
-        throw std::runtime_error("Per-layer RAM cap bypassed the smaller shared RAM cap");
-    // Clearing the standalone override restores automatic capacity.
-    setting("TYLOINFER_KV_RAM_LIMIT_BYTES", "");
-    const auto automatic = run();
-    if (automatic.tokens[3] || automatic.payload != 4096 * 528)
-        throw std::runtime_error("Cleared shared RAM override retained a zero-byte cap");
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    std::cout << "Combined shared/per-layer RAM caps and cleared override PASS\n";
+        throw std::runtime_error("QSA bypassed its shared RAM cap");
+    const auto automatic = run(false);
+    if (automatic.tokens[3] || automatic.payload != blocks * 528)
+        throw std::runtime_error("Automatic RAM capacity inherited another executor's cap");
+    std::cout << "Explicit and automatic QSA RAM capacity PASS\n";
 }
 void failed_ssd_copy(const std::string& directory) {
     namespace tq = tyloinfer::qsa;
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", "0");
-    for (std::size_t cache_bytes : {std::size_t(0), std::size_t(8) << 20}) {
-        setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", std::to_string(cache_bytes));
+    {
         const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
         auto live = ::tyloi::cuda::zeros({16, int64_t(sizeof(tq::TqBlockView))}, options);
         tyloi::cuda::QsaRamCache cache(16, 64, 2, 16, options, live, true, directory,
@@ -413,8 +365,6 @@ void failed_ssd_copy(const std::string& directory) {
 }
 void prefill_layer_bytes(const std::string& directory) {
     namespace tq = tyloinfer::qsa;
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", std::to_string(2 * 65536));
-    setting("TYLOINFER_QSA_RAM_VRAM_CACHE_BYTES", "0");
     const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
     constexpr int blocks = 768;
     auto live_cpu = ::tyloi::cuda::zeros({blocks + 1, int64_t(sizeof(tq::TqBlockView))}, options.device(::tyloi::kCPU));
@@ -607,10 +557,16 @@ void prefill_layer_bytes(const std::string& directory) {
     cache.wait();
     std::cout << "Prefill layer staging: mixed precision, selected union, append-only reuse and pending tail PASS\n";
 }
-void prefill_pressure_recheck(const std::string& directory) {
+void prefill_ssd_recall(const std::string& directory) {
     namespace tq = tyloinfer::qsa;
     constexpr std::size_t key_bytes = 8376, image_bytes = 2 * key_bytes;
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", std::to_string(4 * image_bytes));
+    tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
+    auto scope = executor.enter();
+    tyloi::engine::KvOptions policy;
+    policy.placement = "auto_ssd";
+    policy.ram_limit_set = true;
+    policy.ram_limit = image_bytes;
+    executor.init_kv(policy, true);
     const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
     auto live = ::tyloi::cuda::zeros({4, int64_t(sizeof(tq::TqBlockView))}, options);
     tyloi::cuda::QsaRamCache cache(4, 64, 4, 4, options, live, true, directory,
@@ -625,10 +581,10 @@ void prefill_pressure_recheck(const std::string& directory) {
     }
     cache.append(std::move(images), 1);
     cache.wait();
-    setting("TYLOINFER_QSA_RAM_BUDGET_BYTES", std::to_string(image_bytes));
     auto stage = cache.stage_prefill(4);
-    if (!stage || cache.stats().resident_bytes > image_bytes || cache.stats().canonical_read_bytes < 3 * image_bytes)
-        throw std::runtime_error("Prefill did not apply the current RAM budget before retaining its snapshot");
+    if (!stage || stage->blocks != 4 || cache.stats().resident_bytes > image_bytes ||
+        cache.stats().canonical_read_bytes < 3 * image_bytes)
+        throw std::runtime_error("Prefill did not recover cold KV from SSD under the configured RAM limit");
     auto views = stage->views.to(::tyloi::kCPU);
     for (unsigned id = 0; id < 4; ++id) {
         const auto& view = views.data_ptr<tq::TqBlockView>()[id];
@@ -642,6 +598,6 @@ void prefill_pressure_recheck(const std::string& directory) {
     }
     cache.truncate(0);
     cache.wait();
-    std::cout << "Prefill rechecks reduced RAM budget, spills cold KV and retains exact original bytes PASS\n";
+    std::cout << "Prefill spills cold KV and retains exact original bytes PASS\n";
 }
 } // namespace qsa_ram_runtime

@@ -107,7 +107,6 @@ void verify_routed_pinned_publication() {
 void verify_routed_pinned_reuse(Device device) {
     using routed_evacuation_detail::metric;
     using routed_evacuation_detail::require;
-    using routed_evacuation_detail::Setting;
     verify_routed_pinned_publication();
     int mapped = 0;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, device.index));
@@ -115,8 +114,6 @@ void verify_routed_pinned_reuse(Device device) {
         std::cout << "Routed pinned reuse unavailable on a device without host mapping\n";
         return;
     }
-    const Setting direct("TYLOINFER_MOE_DIRECT_RAM", "1");
-    const Setting reserve("TYLOINFER_MOE_RAM_PIN_RESERVE_GIB", "0");
     constexpr std::size_t bytes = 4096;
     {
         MoePinnedExpertArena arena(bytes);
@@ -154,11 +151,9 @@ void verify_routed_pinned_reuse(Device device) {
         const auto blocker_bytes = has_blocker ? (scenario == Case::older_size ? bytes / 2 : bytes) : 0;
         const auto target_bytes = trims_donor ? bytes / 2 - 7 : bytes;
         const auto pin_bytes = scenario == Case::older_size || scenario == Case::older_lease ? 2 * bytes : bytes;
-        const Setting pin_limit("TYLOINFER_MOE_RAM_PIN_GIB",
-                                pin_bytes == bytes ? "0.000003814697265625" : "0.00000762939453125");
         const auto target = has_blocker ? std::int64_t(2) : std::int64_t(1);
         const auto tail = target + 1;
-        auto cache = std::make_shared<weights::RoutedExpertCache>(bytes + blocker_bytes, 16 * bytes, 0);
+        auto cache = std::make_shared<weights::RoutedExpertCache>(bytes + blocker_bytes, 16 * bytes, 0, pin_bytes);
         auto bank = std::make_shared<weights::RoutedExpertBank>();
         bank->cache = cache;
         bank->target = device;
@@ -327,9 +322,8 @@ void verify_routed_pinned_reuse(Device device) {
                 "pinned duplicate reuse invalidated its device image");
     }
     {
-        constexpr std::size_t small = 1024, large = bytes - small;
-        const Setting pin_limit("TYLOINFER_MOE_RAM_PIN_GIB", "0.000003814697265625");
-        auto cache = std::make_shared<weights::RoutedExpertCache>(bytes, 16 * bytes, 0);
+        constexpr std::size_t small = 1024;
+        auto cache = std::make_shared<weights::RoutedExpertCache>(bytes, 16 * bytes, 0, bytes);
         auto bank = std::make_shared<weights::RoutedExpertBank>();
         bank->cache = cache;
         bank->target = device;

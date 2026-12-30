@@ -3,7 +3,6 @@
 #include "gguf_storage_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/tensor/encoding/ggml/decode.h"
 #include "engine/backends/cuda/executor/residency/ggml_bank.h"
@@ -43,10 +42,6 @@ bool verify_mmq_schedule(int device_index) {
 
     const Device device(kCUDA, device_index);
     const auto host = TensorOptions{}.device(kCPU);
-    constexpr auto* mmq = "TYLOINFER_GGUF_PREFILL_MMQ";
-    constexpr auto* direct = "TYLOINFER_GGUF_PREFILL_DIRECT";
-    const auto old_mmq = cuda::env_value(mmq), old_direct = cuda::env_value(direct);
-    cuda::env_set(mmq, "1");
     for (const auto [tokens, experts] : {std::pair{67, 3}, std::pair{257, 33}}) {
         auto host_ids = cuda::empty({tokens, routes}, host.dtype(kInt32));
         auto input_host = cuda::empty({tokens, width}, host.dtype(kFloat32));
@@ -112,31 +107,19 @@ bool verify_mmq_schedule(int device_index) {
                 auto routing = (ids == expert).to(kFloat32) * scores;
                 expected = expected + down * routing.sum(1, true);
             }
-            for (const auto* addressing : {"0", "1"}) {
-                cuda::env_set(direct, addressing);
-                const auto pairs = gguf::project_prefill_moe(*banks[0], *banks[1], *banks[2], rows, input, .2);
-                require(pairs.defined(), "MMQ scheduler did not accept a supported streamed expert group");
-                const auto result = (pairs.to(kFloat32) * scores.unsqueeze(-1)).sum(1);
-                const auto error = (result - expected).abs().max().item<float>();
-                const auto maximum = expected.abs().max().item<float>();
-                if (!std::isfinite(error) || error > maximum * .001f + 2e-5f)
-                    std::cerr << "MMQ schedule tokens=" << tokens << " experts=" << experts
-                              << " joined=" << (types == joined) << " direct=" << addressing << " error=" << error
-                              << " reference=" << maximum << '\n';
-                require(std::isfinite(error) && error <= maximum * .001f + 2e-5f,
-                        "MMQ schedule changed clamping, quantized activation or route reduction");
-            }
+            const auto pairs = gguf::project_prefill_moe(*banks[0], *banks[1], *banks[2], rows, input, .2);
+            require(pairs.defined(), "MMQ scheduler did not accept a supported streamed expert group");
+            const auto result = (pairs.to(kFloat32) * scores.unsqueeze(-1)).sum(1);
+            const auto error = (result - expected).abs().max().item<float>();
+            const auto maximum = expected.abs().max().item<float>();
+            if (!std::isfinite(error) || error > maximum * .001f + 2e-5f)
+                std::cerr << "MMQ schedule tokens=" << tokens << " experts=" << experts
+                          << " joined=" << (types == joined) << " error=" << error << " reference=" << maximum << '\n';
+            require(std::isfinite(error) && error <= maximum * .001f + 2e-5f,
+                    "MMQ schedule changed clamping, quantized activation or route reduction");
             require(cache->resident_bytes() == 0, "MMQ upload promoted temporary images");
         }
     }
-    if (old_mmq)
-        cuda::env_set(mmq, old_mmq->c_str());
-    else
-        cuda::env_clear(mmq);
-    if (old_direct)
-        cuda::env_set(direct, old_direct->c_str());
-    else
-        cuda::env_clear(direct);
     return true;
 }
 } // namespace tyloi::cuda::test::gguf_mmq_schedule_contract

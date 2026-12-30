@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { credentials, Metadata, status, type ServiceError } from '@grpc/grpc-js';
 import { HostControlServiceClient, HostControlServiceService } from '../rpc/generated/host.ts';
+import { gguf } from './rpc-gguf.ts';
 import { HostRpcClient } from '../rpc/client.ts';
 import type { ModelInspection, TensorEntry, TelemetryEvent } from '../rpc/generated/plan.ts';
 
@@ -116,43 +117,6 @@ async function startHost(
   }
 }
 
-function u64(value: bigint): Buffer {
-  const result = Buffer.alloc(8);
-  result.writeBigUInt64LE(value);
-  return result;
-}
-
-function u32(value: number): Buffer {
-  const result = Buffer.alloc(4);
-  result.writeUInt32LE(value);
-  return result;
-}
-
-function ggufString(value: string): Buffer {
-  const data = Buffer.from(value);
-  return Buffer.concat([u64(BigInt(data.length)), data]);
-}
-
-function ggufValue(type: number, value: string | number | boolean | string[] | number[]): Buffer {
-  if (Array.isArray(value)) {
-    const itemType = typeof value[0] === 'string' ? 8 : type;
-    return Buffer.concat([
-      u32(9),
-      u32(itemType),
-      u64(BigInt(value.length)),
-      ...value.map((item) => (itemType === 8 ? ggufString(String(item)) : u32(Number(item)))),
-    ]);
-  }
-  if (type === 8) return Buffer.concat([u32(type), ggufString(String(value))]);
-  if (type === 7) return Buffer.concat([u32(type), Buffer.from([value ? 1 : 0])]);
-  if (type === 6) {
-    const result = Buffer.alloc(4);
-    result.writeFloatLE(Number(value));
-    return Buffer.concat([u32(type), result]);
-  }
-  return Buffer.concat([u32(type), u32(Number(value))]);
-}
-
 function makeGguf(options: { fixture: string; companion?: boolean }): Buffer {
   const metadata: [string, number, string | number | boolean | string[] | number[]][] = [
     ['general.architecture', 8, 'llama'],
@@ -183,32 +147,7 @@ function makeGguf(options: { fixture: string; companion?: boolean }): Buffer {
         { name: 'token_embd.weight', shape: [4, 6], bytes: 96 },
         { name: 'blk.0.attn_norm.weight', shape: [4], bytes: 16 },
       ];
-  const header = Buffer.concat([
-    Buffer.from('GGUF'),
-    u32(3),
-    u64(BigInt(tensors.length)),
-    u64(BigInt(metadata.length)),
-  ]);
-  const metadataBytes = Buffer.concat(
-    metadata.map(([key, type, value]) => Buffer.concat([ggufString(key), ggufValue(type, value)])),
-  );
-  let offset = 0;
-  const tensorInfo = Buffer.concat(
-    tensors.map((tensor) => {
-      const current = Buffer.concat([
-        ggufString(tensor.name),
-        u32(tensor.shape.length),
-        ...tensor.shape.map((dimension) => u64(BigInt(dimension))),
-        u32(0),
-        u64(BigInt(offset)),
-      ]);
-      offset += tensor.bytes;
-      return current;
-    }),
-  );
-  const preamble = Buffer.concat([header, metadataBytes, tensorInfo]);
-  const padding = Buffer.alloc((32 - (preamble.length % 32)) % 32);
-  return Buffer.concat([preamble, padding, ...tensors.map((tensor) => Buffer.alloc(tensor.bytes))]);
+  return gguf(metadata, tensors);
 }
 
 async function makeFixtures(directory: string): Promise<{ model: string; companion: string }> {

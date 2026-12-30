@@ -18,16 +18,11 @@
 #include <iostream>
 
 namespace model_optimization {
-static void test_tq_gdn(const models::qwen4::Layer& layer, const char* option = "TYLOINFER_QWEN4_TQ_GDN") {
+static void test_tq_gdn(const models::qwen4::Layer& layer) {
     ops::GdnWeights weights;
     layer.configure_gdn(weights);
     auto function = weights.decode;
     require(function != nullptr, "TQ GDN numeric callback missing");
-    PackageEnvironment setting(option), fixed("TYLOINFER_GDN_FIXED_GEOMETRY"),
-        normalization("TYLOINFER_GDN_BROADCAST_NORMALIZATION");
-    fixed.set("1");
-    normalization.set("2");
-    setting.set("1");
     const auto stream = mfq_current_cuda_stream();
     const auto address = reinterpret_cast<std::uintptr_t>(stream);
     auto input = random_values({1, 1, 8192}, kFloat32, 11).dense(),
@@ -116,15 +111,6 @@ static void test_tq_gdn(const models::qwen4::Layer& layer, const char* option = 
                 same(sa, sb);
                 same(wa, wb);
             }
-            setting.set("0");
-            require(!function(&b, address), "GDN package opt-out ignored");
-            setting.set("1");
-            fixed.set("0");
-            require(!function(&b, address), "GDN fixed geometry opt-out ignored");
-            fixed.set("1");
-            normalization.set("0");
-            require(!function(&b, address), "GDN normalization override ignored");
-            normalization.set("2");
             auto bad = b;
             bad.batch = 2;
             require(!function(&bad, address), "GDN batch fallback ignored");
@@ -196,7 +182,6 @@ static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
                 "missing short ABI changed fallback");
         return;
     }
-    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_INDEXED_SHORT");
     const bool available = optimizations::qwen4::tq_indexed_short_available();
     const auto stream = mfq_current_cuda_stream();
     const auto address = reinterpret_cast<std::uintptr_t>(stream);
@@ -298,11 +283,6 @@ static void test_tq_indexed_short(ops::ExpertIndexedShort function) {
                             "unsupported short job admitted");
                 }
                 jobs = saved;
-                setting.set("0");
-                require(!function(jobs.data(), metadata.data_ptr(), sizeof(jobs[0]), input, actual, jobs.size(), rows,
-                                  tile, pair, limit, address),
-                        "indexed short opt-out ignored");
-                setting.set("1");
                 auto odd = cuda::empty({64 * width + 1}, input.options()).narrow(0, 1, 64 * width);
                 require(!function(jobs.data(), metadata.data_ptr(), sizeof(jobs[0]), odd, actual, jobs.size(), rows,
                                   tile, pair, limit, address),
@@ -333,7 +313,6 @@ static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
         require(!function(nullptr, nullptr, 0, input, output, 0, 0, 0), "missing indexed ABI changed fallback");
         return;
     }
-    PackageEnvironment setting("TYLOINFER_QWEN4_TQ_INDEXED_DOWN");
     int major = 0;
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, mfq_current_cuda_device()));
     const bool available = major >= 8;
@@ -426,10 +405,6 @@ static void test_tq_indexed_down(ops::ExpertIndexedDown function) {
                 "unsupported indexed job admitted");
         }
         jobs = saved;
-        setting.set("0");
-        require(!function(jobs.data(), metadata.data_ptr(), sizeof(jobs[0]), input, actual, jobs.size(), 2048, address),
-                "indexed Down opt-out ignored");
-        setting.set("1");
         auto odd = cuda::empty({128 * 512 + 1}, input.options()).narrow(0, 1, 128 * 512);
         require(!function(jobs.data(), metadata.data_ptr(), sizeof(jobs[0]), odd, actual, jobs.size(), 2048, address),
                 "odd indexed input admitted");
@@ -449,13 +424,6 @@ void test_tq_residual(models::qwen4::Model& model) {
     ops::ExpertSpec experts;
     layer->configure_experts(experts);
     require(!experts.gate_up && !experts.down, "GGUF expert callbacks leaked into TQ");
-    {
-        PackageEnvironment stage("TYLOINFER_QWEN4_TQ_INDEXED_STAGE");
-        stage.set("0");
-        ops::ExpertSpec disabled;
-        layer->configure_experts(disabled);
-        require(!disabled.stage_indexed_jobs, "indexed staging opt-out ignored");
-    }
     test_tq_indexed_stage(experts);
     test_tq_indexed_short(experts.indexed_short);
     test_tq_indexed_down(experts.indexed_down);

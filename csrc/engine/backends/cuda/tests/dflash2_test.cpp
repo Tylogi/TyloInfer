@@ -34,30 +34,27 @@ int main(int argc, char** argv) {
             check_dense_target_hidden();
             return 0;
         }
-        if (argc == 3 && (std::string(argv[1]) == "--package-present" || std::string(argv[1]) == "--package-off")) {
-            const bool present = std::string(argv[1]) == "--package-present";
-            require(bool(tyloi::optimizations::dflash2::resolve()) == present, "DFlash2 plugin selection differs");
-            require(tyloi::plugins::loaded("dflash2") == present, "disabled DFlash2 plugin was mapped");
-            if (present) {
-                check_greedy_selector_walk();
-                auto* api = tyloi::optimizations::dflash2::resolve();
-                require(api->struct_size >= sizeof(*api) && api->verification_width, "missing DFlash2 planner");
-                const auto certain = std::int64_t(std::uint64_t(std::bit_cast<std::uint32_t>(1.f)) << 32);
-                const std::array walk{certain, certain, certain, certain, certain, certain, certain};
-                require(api->initial_width && api->initial_width(7, 1) == 7 && api->initial_width(7, 2) == 3 &&
-                            api->initial_width(7, 3) == 1 && api->initial_width(3, 8) == 1,
-                        "DFlash2 initial draft budget differs");
-                require(api->verification_width(walk.data(), 7, 7, 12., 15.) == 7 &&
-                            api->verification_width(walk.data(), 7, 3, 12., 15.) == 3 &&
-                            api->verification_width(walk.data(), 7, 7, 6., 15.) == 3 &&
-                            api->verification_width(nullptr, 7, 7, 12., 15.) == 0,
-                        "DFlash2 planner width differs");
-                require(api->plan_with_history && api->plan_with_history(walk.data(), 7, 7, 12., 15., 0, 0) == 7 &&
-                            api->plan_with_history(walk.data(), 7, 7, 12., 15., 0, 7) == 3 &&
-                            api->plan_with_history(walk.data(), 7, 7, 12., 15., 8, 15) == 7 &&
-                            api->plan_with_history(walk.data(), 7, 7, 12., 15., 2, 1) == 0,
-                        "DFlash2 verification history differs");
-            }
+        if (argc == 3 && std::string(argv[1]) == "--package-present") {
+            require(tyloi::optimizations::dflash2::resolve(), "DFlash2 plugin selection differs");
+            require(tyloi::plugins::loaded("dflash2"), "DFlash2 plugin was not mapped");
+            check_greedy_selector_walk();
+            auto* api = tyloi::optimizations::dflash2::resolve();
+            require(api->struct_size >= sizeof(*api) && api->verification_width, "missing DFlash2 planner");
+            const auto certain = std::int64_t(std::uint64_t(std::bit_cast<std::uint32_t>(1.f)) << 32);
+            const std::array walk{certain, certain, certain, certain, certain, certain, certain};
+            require(api->initial_width && api->initial_width(7, 1) == 7 && api->initial_width(7, 2) == 3 &&
+                        api->initial_width(7, 3) == 1 && api->initial_width(3, 8) == 1,
+                    "DFlash2 initial draft budget differs");
+            require(api->verification_width(walk.data(), 7, 7, 12., 15.) == 7 &&
+                        api->verification_width(walk.data(), 7, 3, 12., 15.) == 3 &&
+                        api->verification_width(walk.data(), 7, 7, 6., 15.) == 3 &&
+                        api->verification_width(nullptr, 7, 7, 12., 15.) == 0,
+                    "DFlash2 planner width differs");
+            require(api->plan_with_history && api->plan_with_history(walk.data(), 7, 7, 12., 15., 0, 0) == 7 &&
+                        api->plan_with_history(walk.data(), 7, 7, 12., 15., 0, 7) == 3 &&
+                        api->plan_with_history(walk.data(), 7, 7, 12., 15., 8, 15) == 7 &&
+                        api->plan_with_history(walk.data(), 7, 7, 12., 15., 2, 1) == 0,
+                    "DFlash2 verification history differs");
             run(argv[2]);
             batch_draft_reference(std::filesystem::path(argv[2]) / "batch");
             return 0;

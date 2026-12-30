@@ -225,7 +225,11 @@ export class Model {
 
   workerFailed(message: string): void {
     if (!this.instance && this.state !== 'loading') return;
-    this.loadController?.abort(new ServerError(503, 'runtime_closed', message));
+    const failure = new ServerError(503, 'runtime_closed', message);
+    this.loadController?.abort(failure);
+    const lifetime = this.requestLifetime;
+    this.requestLifetime = new AbortController();
+    lifetime.abort(failure);
     this.instance = undefined;
     this.models.release(this.id);
     this.finishWorker();
@@ -552,6 +556,8 @@ export class Model {
       ) {
         await this.models.rpc.unloadInstance({ instanceId }, signal);
         this.instance = undefined;
+        this.finishWorker();
+        this.beginWorker();
       }
       const events = this.instance
         ? this.models.rpc.reloadInstance({ instanceId, replacement: spec }, signal)
@@ -560,7 +566,7 @@ export class Model {
       this.videoCache.clear();
       this.updateInputs(this.instance);
       await this.models.policy.applyWeightBudget(this.instanceId!, this.requestLifetime.signal);
-      this.models.saveSettings(this.id, requested);
+      if (requested !== previous) this.models.saveSettings(this.id, requested);
       this.state = 'loaded';
       this.scheduleIdleUnload();
     };
@@ -571,8 +577,8 @@ export class Model {
         try {
           await reload(previous);
         } catch {
-          this.instance = undefined;
-          this.models.release(this.id);
+          await this.models.rpc.unloadInstance({ instanceId }).catch(() => {});
+          this.workerFailed('Could not restore the previous model settings');
         }
       }
       throw error;
@@ -617,7 +623,11 @@ export class Model {
     };
     signal.addEventListener('abort', stop, { once: true });
     try {
-      yield* events;
+      try {
+        yield* events;
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      }
       if (signal.reason instanceof ServerError) throw signal.reason;
       if (signal.aborted) throw new ServerError(499, 'cancelled', 'Generation was cancelled');
     } finally {
@@ -712,10 +722,13 @@ export class Model {
       const candidates = this.record.nodeId
         ? [{ node: this.models.node(this.record.nodeId), modelId: this.record.remoteId! }]
         : this.models.candidates(this.id);
-      // Remote forwarding uses inline data, but local preparation must retain the original media parts.
-      const remoteSnapshot = structuredClone(snapshot);
-      await this.resolveMedia(remoteSnapshot, candidates.length > 0, signal);
-      if (candidates.length) preparation.ready();
+      // Resolve documents once. Only remote forwarding needs inline image, video and audio bytes.
+      await this.resolveMedia(snapshot, false, signal);
+      const remoteSnapshot = candidates.length ? structuredClone(snapshot) : snapshot;
+      if (candidates.length) {
+        await this.resolveMedia(remoteSnapshot, true, signal);
+        preparation.ready();
+      }
       for (const candidate of candidates) {
         let emitted = false;
         try {
@@ -1247,7 +1260,7 @@ export class Model {
       signal.throwIfAborted();
       const instanceId = this.instanceId;
       if (!instanceId) throw new ServerError(503, 'runtime_closed', 'Native model is not loaded');
-      const runtime = this.runtimeView();
+      const runtime = this.runtimeView(this.instance);
       if (runtime?.duplex_available === false)
         throw new ServerError(
           501,
@@ -1282,9 +1295,11 @@ export class Model {
   private async readRuntime(signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (this.state !== 'loaded' || !this.instanceId) return;
+    const worker = this.workerLifetime;
     try {
       const result = await this.models.rpc.listInstances({}, signal);
       signal?.throwIfAborted();
+      if (this.state !== 'loaded' || worker !== this.workerLifetime) return;
       const snapshot = result.instances.find((item) => item.instanceId === this.instanceId);
       if (!snapshot) return;
       this.instance = snapshot;
@@ -1295,7 +1310,7 @@ export class Model {
     }
   }
 
-  private runtimeView(snapshot = this.instance): NativeRuntimeStatus | undefined {
+  private runtimeView(snapshot?: InstanceSnapshot): NativeRuntimeStatus | undefined {
     const runtime = snapshot?.runtime;
     if (!runtime) return;
     const capabilities = (value: NonNullable<typeof runtime.capabilities>) => ({
@@ -1347,7 +1362,7 @@ export class Model {
   }
 
   get cacheWorker(): Promise<void> | undefined {
-    return this.instanceId ? Promise.resolve() : undefined;
+    return this.instanceId ? this.workerLifetime?.promise : undefined;
   }
 
   async cache(
@@ -1680,15 +1695,15 @@ export class ModelRealtime {
   }
 
   private async convert(
-    direction: 'input',
+    direction: 'input' | 'output',
     data: Record<string, unknown>,
-  ): Promise<RealtimeClientEvent[]> {
+  ): Promise<Record<string, unknown>[]> {
+    if (!this.adapter && direction === 'output') return [data];
     if (!this.adapter)
       throw new ServerError(501, 'unsupported_operation', 'Realtime audio is unavailable');
     this.processing++;
     try {
-      const frames = await this.adapter[direction](data);
-      return frames.flatMap((frame) => this.inputEvent(frame));
+      return await this.adapter[direction](data);
     } finally {
       if (--this.processing === 0) this.drained?.();
     }
@@ -1781,31 +1796,17 @@ export class ModelRealtime {
     if (!value)
       throw new ServerError(502, 'runtime_protocol', 'Realtime event is missing its type');
     if (value.$case === 'error') throw detailError(value.value);
-    if (value.$case === 'ready') {
-      if (!value.value) return [];
-      return (
-        (await this.adapter?.output({ type: 'session.created' })) ?? [{ type: 'session.created' }]
-      );
-    }
+    if (value.$case === 'ready')
+      return value.value ? this.convert('output', { type: 'session.created' }) : [];
     if (value.$case !== 'step') return [];
     const step = value.value;
-    return (
-      (await this.adapter?.output({
-        kind: 'audio_tokens',
-        audio_tokens: step.audioTokens.map((token) => Number(token)),
-        text_delta: step.textDelta,
-        end_of_turn: step.turnEos,
-        force_flush: step.chunkEos,
-      })) ?? [
-        {
-          kind: 'audio_tokens',
-          audio_tokens: step.audioTokens.map((token) => Number(token)),
-          text_delta: step.textDelta,
-          end_of_turn: step.turnEos,
-          force_flush: step.chunkEos,
-        },
-      ]
-    );
+    return this.convert('output', {
+      kind: 'audio_tokens',
+      audio_tokens: step.audioTokens.map((token) => Number(token)),
+      text_delta: step.textDelta,
+      end_of_turn: step.turnEos,
+      force_flush: step.chunkEos,
+    });
   }
 
   async send(data: Record<string, unknown>): Promise<void> {
@@ -1814,9 +1815,9 @@ export class ModelRealtime {
       await this.close();
       return;
     }
-    for (const event of await this.convert('input', data)) {
-      await this.writer.write(event);
-    }
+    const frames = await this.convert('input', data);
+    for (const frame of frames)
+      for (const event of this.inputEvent(frame)) await this.writer.write(event);
   }
 
   async *events(): AsyncGenerator<Record<string, unknown>> {

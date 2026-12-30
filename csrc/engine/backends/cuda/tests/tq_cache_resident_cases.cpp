@@ -233,9 +233,6 @@ void compact_pinned_sources() {
 
 void role_slot_graph(tyloi::cuda::Executor& executor) {
     using namespace tyloi;
-    namespace settings = cuda::test::routed_graph_route_dtype_detail;
-    const settings::Setting gpu_only("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
-    const settings::Setting overlap("TYLOINFER_ROUTED_RESIDENT_OVERLAP", "1");
     constexpr int inputs = 512, hidden = 256, experts = 2;
     const Device device(kCUDA, mfq_current_cuda_device());
     const auto options = TensorOptions{}.device(device).dtype(kFloat16);
@@ -291,6 +288,7 @@ void role_slot_graph(tyloi::cuda::Executor& executor) {
     const auto& layers = cuda::RoutedGraphRegistry::of(window).layers;
     check(layers.size() == 1, "role permutation Graph did not create one shared stage");
     const auto stage = layers.begin()->second;
+    stage->pcie_fraction = 1.0;
     check(stage->resident_table.has_value(), "role permutation Graph pinned a fixed resident table");
     const auto nodes = window.nodes();
     const auto fields = [](const TrellisProjectionView& view) {

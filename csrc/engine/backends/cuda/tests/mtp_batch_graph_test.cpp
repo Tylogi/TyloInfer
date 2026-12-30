@@ -1,6 +1,5 @@
 #include "engine/weights/loader.h"
 #include "execution_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 
 #include "engine/generation/mtp/generation.h"
 #include "engine/io/path.h"
@@ -65,13 +64,6 @@ int main(int argc, char** argv) try {
     std::vector<std::filesystem::path> paths;
     for (int i = 1; i < argc; ++i)
         paths.push_back(tyloi::path_from_utf8(argv[i]));
-    if (paths.empty()) {
-        if (const auto path = tyloi::cuda::env_value("TYLOINFER_TEST_QSA_MTP_MODEL")) {
-            paths.push_back(tyloi::path_from_utf8(*path));
-            if (const auto head = tyloi::cuda::env_value("TYLOINFER_TEST_QSA_MTP_HEAD"))
-                paths.push_back(tyloi::path_from_utf8(*head));
-        }
-    }
     if (paths.empty() || paths.size() > 2) {
         std::cout << "Supply a model with a native batched predictor [MTP companion] [--int8-kv]\n";
         return 77;
@@ -79,8 +71,6 @@ int main(int argc, char** argv) try {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
         return 77;
-    // Keep expert placement fixed across both sides of the numerical comparison.
-    tyloi::cuda::env_set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
     TestExecution execution;
     if (!mfq_cuda_graph_capture_supported())
         return 77;

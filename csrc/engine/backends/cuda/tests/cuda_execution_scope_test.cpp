@@ -1,25 +1,13 @@
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/executor/options.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 
 #include <barrier>
 #include <chrono>
-#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
-
-namespace {
-void set_option(const char* name, const char* value) {
-    if (value)
-        tyloi::cuda::env_set(name, value);
-    else
-        tyloi::cuda::env_clear(name);
-}
-} // namespace
 
 #ifdef TYLOINFER_NATIVE_CUDA_RUNTIME
 // A reset/drain must wait for work issued on pool streams, not only the
@@ -136,50 +124,6 @@ static void check_contexts() {
 #endif
 
 int main() try {
-    using namespace tyloi::cuda::options;
-    // Presence, first-character and exact-value controls have distinct meanings.
-    set_option("TYLOINFER_NINT_ROUTE_ROW_WORKSPACE", nullptr);
-    if (nint_route_row_workspace())
-        return 1;
-    set_option("TYLOINFER_NINT_ROUTE_ROW_WORKSPACE", "0");
-    if (nint_route_row_workspace().value_or(true))
-        return 1;
-    set_option("TYLOINFER_NINT_ROUTE_ROW_WORKSPACE", "10");
-    if (!nint_route_row_workspace().value_or(false))
-        return 1;
-    set_option("TYLOINFER_NINT_ROUTE_ROW_WORKSPACE", nullptr);
-    set_option("TYLOINFER_MFE_NINT_LATE_SCALE", "10");
-    if (mfe_nint_late_scale().value_or(true))
-        return 1;
-    set_option("TYLOINFER_MFE_NINT_LATE_SCALE", "1");
-    if (!mfe_nint_late_scale().value_or(false))
-        return 1;
-    set_option("TYLOINFER_MFE_NINT_LATE_SCALE", nullptr);
-    set_option("TYLOINFER_MOE_PREFILL_EXPERT_BATCH_TOKENS", "8192");
-    if (moe_prefill_expert_batch_tokens().value_or(0) != 8192)
-        return 1;
-    set_option("TYLOINFER_MOE_PREFILL_EXPERT_BATCH_TOKENS", nullptr);
-    set_option("TYLOINFER_NVQ_DENSE_REFERENCE", "0");
-    if (!nvq_dense_reference())
-        return 1;
-    set_option("TYLOINFER_NVQ_DENSE_REFERENCE", nullptr);
-    if (nvq_dense_reference())
-        return 1;
-    // Ablation switches must remain live between calls.
-    set_option("TYLOINFER_MFE_RESIDENT_PLAN_OVERLAP", "1");
-    if (!resident_plan_overlap())
-        return 1;
-    set_option("TYLOINFER_MFE_RESIDENT_PLAN_OVERLAP", "0");
-    if (resident_plan_overlap())
-        return 1;
-    set_option("TYLOINFER_MFE_RESIDENT_PLAN_OVERLAP", nullptr);
-    set_option("TYLOINFER_MFE_EARLY_GU", "0");
-    if (early_gate_up())
-        return 1;
-    set_option("TYLOINFER_MFE_EARLY_GU", nullptr);
-    if (!early_gate_up())
-        return 1;
-
 #ifdef TYLOINFER_NATIVE_CUDA_RUNTIME
     int devices = 0;
     if (cudaGetDeviceCount(&devices) == cudaSuccess && devices) {

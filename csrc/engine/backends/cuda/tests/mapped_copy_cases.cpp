@@ -1,6 +1,5 @@
 #include "runtime_state_cases.h"
 #include "execution_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
 #include <iostream>
 #include <stdexcept>
@@ -47,10 +46,7 @@ void check_mapped_copy() {
                     descriptors[7 + i * 4] = width;
                 }
                 auto table = tb::tensor(descriptors).to(tyloi::kCUDA);
-                for (int arm : {0, 1, 0}) {
-                    const auto option = std::to_string(arm);
-                    tyloi::cuda::env_set("TYLOINFER_MOE_COPY_RANGES", option.c_str());
-                    for (bool aborted : {true, false}) {
+                for (bool aborted : {true, false}) {
                         destination.fill_(255);
                         cancel.fill_(aborted ? 1 : 0);
                         moe_copy_mapped(table.data_ptr(), reinterpret_cast<uint32_t*>(cancel.data_ptr()), blocks,
@@ -64,7 +60,6 @@ void check_mapped_copy() {
                             check(actual[i] == (copied ? values[row * pitch + within - misalign] : 255),
                                   "mapped field copy changed data or padding");
                         }
-                    }
                 }
             }
     context->end_graph_pool(stream);

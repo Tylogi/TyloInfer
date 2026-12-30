@@ -1,4 +1,3 @@
-#include "engine/backends/cuda/native/env.h"
 #include "model_optimization_cases.h"
 #include "engine/models/qwen4/factory.h"
 #include "engine/models/qwen4_exp/factory.h"
@@ -9,7 +8,6 @@
 #include "tests/packed_tq_fixture.h"
 
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -19,7 +17,6 @@ namespace model_optimization {
 static std::shared_ptr<PackageSource> test_format_selection(models::qwen4::Model& model) {
     using optimizations::qwen4::Format;
     using optimizations::qwen4::select_format;
-    PackageEnvironment tq("TYLOINFER_QWEN4_TQ"), gguf("TYLOINFER_QWEN4_GGUF");
     auto source = std::make_shared<PackageSource>();
     require(select_format(nullptr) == Format::unsupported, "unknown source enabled package");
     require(select_format(source.get()) == Format::unsupported, "dense source enabled package");
@@ -30,35 +27,17 @@ static std::shared_ptr<PackageSource> test_format_selection(models::qwen4::Model
         model.graph.backbone = backbone;
         require(!model.layer_factory(), "foreign backbone enabled package");
     }
-    gguf.set("0");
-    require(select_format(source.get()) == Format::tq, "GGUF switch changed TQ");
-    tq.set("0");
-    require(select_format(source.get()) == Format::unsupported, "TQ opt-out ignored");
-    tq.set("invalid");
-    bool rejected = false;
-    try {
-        (void)select_format(source.get());
-    } catch (const std::invalid_argument&) {
-        rejected = true;
-    }
-    require(rejected, "invalid format option ignored");
-    tq.set("0");
-    gguf.set("1");
     source->records.clear();
     source->properties["gguf_metadata"] = "{}";
-    require(select_format(source.get()) == Format::gguf, "TQ switch changed GGUF");
+    require(select_format(source.get()) == Format::gguf, "GGUF source not selected");
     source->records.push_back({"projection.weight", "TQ", "TQ"});
     require(select_format(source.get()) == Format::unsupported, "mixed source enabled package");
     source->records.clear();
     model.source = source;
     model.graph.backbone = "qwen4";
-    gguf.set("0");
-    require(!model.layer_factory() && model.optimization_package().empty(),
-            "disabled format installed specialized layers");
     auto hidden = values({1, 1, 32}, kFloat32);
     models::qwen4::Model reference;
     same(model.repeat_hidden(hidden, 2), reference.repeat_hidden(hidden, 2));
-    gguf.set("1");
     auto layer = model.layer_factory()();
     layer->device = Device(kCUDA, 0);
     ops::ExpertSpec experts;
@@ -69,7 +48,6 @@ static std::shared_ptr<PackageSource> test_format_selection(models::qwen4::Model
 }
 
 static void test_selected_experts(const auto& layer) {
-    PackageEnvironment setting("TYLOINFER_QWEN4_TOPK");
     const auto stream = mfq_current_cuda_stream();
     models::Moe weights;
     weights.top_k = 8;
@@ -98,11 +76,6 @@ static void test_selected_experts(const auto& layer) {
                          actual = layer.select_experts(logits, weights);
                     equal(actual, expected);
                 }
-                setting.set("0");
-                auto disabled = layer.select_experts(logits, weights);
-                setting.set("1");
-                auto expected = ops::topk(logits, 8, weights.routing);
-                equal(disabled, expected);
                 if (dtype == kBFloat16 || experts != 256)
                     continue;
                 ops::SelectedExperts captured;
@@ -125,11 +98,10 @@ static void test_selected_experts(const auto& layer) {
                 }
                 weights.routing = {ops::RouterActivation::softmax, true, false, 1.0};
             }
-    std::cout << "Qwen4 top-8: exact ties/nonfinite, shape/dtype/activation/opt-out fallback and changed graph PASS\n";
+    std::cout << "Qwen4 top-8: exact ties/nonfinite, shape/dtype/activation and changed graph PASS\n";
 }
 
 static void test_shared_routing(models::qwen4_exp::Model& model, bool installed) {
-    PackageEnvironment tq("TYLOINFER_QWEN4_TQ"), gguf("TYLOINFER_QWEN4_GGUF");
     auto source = std::make_shared<PackageSource>();
     model.source = source;
     model.graph.backbone = "qwen4_exp";
@@ -144,9 +116,6 @@ static void test_shared_routing(models::qwen4_exp::Model& model, bool installed)
     model.graph.backbone = "qwen4";
     require(!model.layer_factory(), "routed adapter accepted the wrong model");
     model.graph.backbone = "qwen4_exp";
-    tq.set("0");
-    require(!model.layer_factory(), "disabled TQ enabled routed package");
-    tq.set("1");
     auto factory = model.layer_factory();
     require(bool(factory) == installed && model.optimization_package().empty() != installed,
             "routed adapter disagrees with package availability");
@@ -192,7 +161,22 @@ int main(int argc, char** argv) try {
     if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices)
         return 77;
     const MfqCudaGuard guard(0);
-    SelectionEnvironment selection;
+    bool router_only = false, moe_hc_only = false, expect_present = false, expect_absent = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string option(argv[i]);
+        if (option == "--router")
+            router_only = true;
+        else if (option == "--moe-hc")
+            moe_hc_only = true;
+        else if (option == "--present")
+            expect_present = true;
+        else if (option == "--absent")
+            expect_absent = true;
+        else
+            throw std::invalid_argument("unknown package test option: " + option);
+    }
+    require(!(router_only && moe_hc_only) && !(expect_present && expect_absent),
+            "package test selectors are mutually exclusive");
     static_assert(!std::is_base_of_v<models::qwen4_exp::Model, models::qwen4::Model>);
     auto flash = models::qwen4_exp::make_model(Device(kCUDA, 0));
     require(flash->optimization_package().empty() && !flash->layer_factory(),
@@ -200,12 +184,9 @@ int main(int argc, char** argv) try {
     auto cpu = make_model(Device(kCPU));
     auto generic = make_model(Device(kCUDA, 0), false);
     auto selected = make_model(Device(kCUDA, 0));
-    if (argc > 1) {
-        const std::string expected(argv[1]);
-        require(expected == "--present" || expected == "--absent", "unknown package expectation");
-        require(selected->optimization_package().empty() == (expected == "--absent"),
+    if (expect_present || expect_absent)
+        require(selected->optimization_package().empty() == expect_absent,
                 "runtime plugin selection did not match the expected installation");
-    }
     require(cpu->optimization_package().empty(), "CUDA package selected for CPU");
     require(generic->optimization_package().empty(), "explicit generic selection ignored");
     require(!generic->layer_factory() && !cpu->layer_factory(), "generic layer selection changed");
@@ -216,28 +197,9 @@ int main(int argc, char** argv) try {
     require(!generic_experts.gate_up && !generic_experts.down, "generic expert implementation changed");
     require(selected->optimization_package().empty() != optimization_package_available(),
             "package factory disagrees with the loaded plugin");
-    selection.set("off");
-    require(make_model(Device(kCUDA, 0))->optimization_package().empty(), "runtime opt-out ignored");
-    selection.set("invalid");
-    bool rejected = false;
-    try {
-        make_model(Device(kCUDA, 0));
-    } catch (const std::invalid_argument&) {
-        rejected = true;
-    }
-    require(rejected, "invalid Qwen4 optimization selection ignored");
-    rejected = false;
-    try {
-        models::qwen4_exp::make_model(Device(kCUDA, 0));
-    } catch (const std::invalid_argument&) {
-        rejected = true;
-    }
-    require(rejected, "invalid Flash-Next selection ignored before format detection");
-    selection.set("auto");
-
     cuda::Executor executor({}, 0);
     auto execution = executor.enter();
-    if (tyloi::cuda::env_value("TYLOINFER_TEST_ROUTER_ONLY") == "1") {
+    if (router_only) {
         require(!selected->optimization_package().empty(), "router check requires the package");
         test_format_selection(*selected);
         auto layer = selected->layer_factory()();
@@ -245,7 +207,7 @@ int main(int argc, char** argv) try {
         test_router_projection(*layer);
         return 0;
     }
-    if (tyloi::cuda::env_value("TYLOINFER_TEST_MOE_HC_ONLY") == "1") {
+    if (moe_hc_only) {
         test_format_selection(*selected);
         require(selected->layer_factory() != nullptr, "MoE/HC check requires the package");
         auto layer = selected->layer_factory()();

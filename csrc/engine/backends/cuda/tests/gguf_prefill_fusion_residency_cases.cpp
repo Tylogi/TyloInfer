@@ -12,7 +12,6 @@
 #include "engine/backends/cuda/executor/working_set.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/generation/sequence.h"
 #include "engine/weights/tables/rows.h"
@@ -103,9 +102,6 @@ void test_admitted_decode_residency() {
     using namespace tyloi;
     using Stage = Residency::Stage;
     const Device device(kCUDA, 0);
-    constexpr auto* workspace = "TYLOINFER_CUDA_WORKSPACE_RESERVE_GIB";
-    const auto previous = cuda::env_value(workspace);
-    cuda::env_set(workspace, "0");
     RowTableSource source;
     Residency cache;
     cache.begin_load();
@@ -124,10 +120,6 @@ void test_admitted_decode_residency() {
     cache.resize(0);
     cache.prepare(Stage::decode, device, nullptr, 0);
     require(cache.budget() == 0, "decode admission overrode the explicit expert budget");
-    if (previous)
-        cuda::env_set(workspace, previous->c_str());
-    else
-        cuda::env_clear(workspace);
 }
 
 void test_resident_compact_expert_bank() {
@@ -184,12 +176,24 @@ void test_workspace_loan_lifetime() {
         prepared.retire();
     }
     const auto context = cuda::default_context(device.index);
-    const auto previous = cuda::env_value("TYLOINFER_PREFILL_BORROW");
-    cuda::env_set("TYLOINFER_PREFILL_BORROW", "force");
     DenseTensor live;
     {
+        const auto previous_limit = context->memory_stats().limit;
+        context->reclaim_idle_memory();
+        const auto resident = std::max(context->resident_memory_usage(), context->memory_stats().allocated);
+        constexpr std::size_t pressure = 256;
         weights::Loan loan(cache);
-        require(loan.begin(1) >= 256, "common workspace loan did not borrow a resident image");
+        std::size_t borrowed = 0;
+        try {
+            context->set_memory_limit(resident + pressure);
+            const auto available = context->available_memory();
+            borrowed = loan.begin(available + pressure);
+            context->set_memory_limit(previous_limit);
+        } catch (...) {
+            context->set_memory_limit(previous_limit);
+            throw;
+        }
+        require(borrowed >= pressure, "common workspace loan did not borrow a resident image");
         loan.suspend();
         require(!context->workspace_available() && loan.resume() && context->workspace_available() >= 256,
                 "common workspace loan did not reuse its backing after suspension");
@@ -198,10 +202,6 @@ void test_workspace_loan_lifetime() {
         loan.suspend();
         require(!loan.resume(), "common workspace loan resumed while a workspace tensor was live");
     }
-    if (previous)
-        cuda::env_set("TYLOINFER_PREFILL_BORROW", previous->c_str());
-    else
-        cuda::env_clear("TYLOINFER_PREFILL_BORROW");
     require(context->workspace_loan_active() && bank.cache->lendable_bytes(device) == 0,
             "the retiring loan released its capacity while a workspace tensor was live");
     live = {};

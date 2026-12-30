@@ -70,7 +70,7 @@ void test('LoadSpec preserves absent fields, explicit defaults and 64-bit limits
 });
 
 void test('C++ PlanModel echoes LoadSpec and returns a binary ErrorDetail trailer', async (t) => {
-  const fixture = process.argv[2];
+  const fixture = process.argv[2] ?? process.env.TYLOINFER_TEST_RPC;
   if (!fixture || !existsSync(fixture))
     return t.skip('Run tyloinfer-rpc-roundtrip via CTest with the native fixture');
   const server = spawn(fixture, ['serve'], { stdio: ['ignore', 'pipe', 'inherit'] });

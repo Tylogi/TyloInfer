@@ -8,7 +8,6 @@
 #include "gguf_dense_pairs_cases.h"
 #include "routed_unique_coverage_cases.h"
 #include "engine/backends/cuda/executor/executor.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/residency/image_provider.h"
 #include "engine/backends/cuda/executor/residency/prepare/projection.h"
 #include "engine/ops/ffn.h"
@@ -222,8 +221,6 @@ void verify_uneven_prefill() {
 }
 
 void verify_three_image_coverage() {
-    Settings settings;
-    settings.set("TYLOINFER_MOE_DIRECT_RAM", "0");
     routed_coverage_fixture::Fixture fixture(Device(kCUDA, mfq_current_cuda_device()), 1, 1, 2, 3);
     for (const int expert : {0, 1, 2, 0, 1, 2, 0}) {
         fixture.verify(expert, true);

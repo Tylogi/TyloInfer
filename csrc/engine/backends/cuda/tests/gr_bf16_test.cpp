@@ -2,7 +2,6 @@
 #include "engine/backends/cuda/ops/projection/quant_linear.h"
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/ffn/experts/shared_gate.h"
 #include "engine/backends/cuda/ops/qwen4_exp.h"
 #include "engine/ops/residual.h"
@@ -73,10 +72,9 @@ void check_prefill(int width, int outputs, int rows, bool strided) {
     auto actual = try_gr_bf16_prefill_projection_cuda(x, w);
     int major = 0;
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, x.get_device()));
-    const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_GR_PREFILL_BF16");
-    if (major < 8 || (setting && setting[0] == '0')) {
+    if (major < 8) {
         if (actual.defined())
-            throw std::runtime_error("BF16 GR prefill ignored the capability/explicit override");
+            throw std::runtime_error("BF16 GR prefill ignored the device capability");
         return;
     }
     if (!actual.defined() || actual.scalar_type() != ::tyloi::kFloat32)
@@ -171,10 +169,9 @@ void check_prefill_mix(int hidden, int rank, int streams, int rows, bool strided
         auto output = compute();
         int major = 0;
         TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, input.get_device()));
-        const auto* setting = tyloi::cuda::env_lookup("TYLOINFER_GR_PREFILL_BF16");
-        if (major < 8 || (setting && setting[0] == '0')) {
+        if (major < 8) {
             if (output.defined())
-                throw std::runtime_error("BF16 GR prefill mix ignored capability/explicit disable");
+                throw std::runtime_error("BF16 GR prefill mix ignored the device capability");
             continue;
         }
         const auto compare = [&](const ::tyloi::DenseTensor& actual) {

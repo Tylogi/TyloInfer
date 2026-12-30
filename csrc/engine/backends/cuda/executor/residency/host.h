@@ -107,6 +107,8 @@ class RoutedPinnedHost {
     }
 
   public:
+    explicit RoutedPinnedHost(std::size_t limit = SIZE_MAX) : limit_(limit) {}
+
     std::size_t startup_room(int device, std::size_t budget, std::size_t process_limit,
                              std::size_t host_reserve = routed_host_reserve) const {
         const auto free = free_bytes();
@@ -284,6 +286,7 @@ class RoutedPinnedHost {
 
   private:
     std::size_t growth_room(int device, std::size_t budget, std::size_t process_limit, std::size_t host_reserve) const {
+        budget = std::min(budget, limit_);
         if (budget <= reserved_)
             return 0;
         const auto spare = cuda::routed_host_pinning_room(device, routed_host_headroom(process_limit), host_reserve);
@@ -332,6 +335,7 @@ class RoutedPinnedHost {
     std::vector<std::unique_ptr<MoePinnedExpertArena>> arenas_;
     std::shared_ptr<std::atomic_size_t> releases_ = std::make_shared<std::atomic_size_t>(0);
     std::size_t failed_at_ = 0, smallest_miss_ = SIZE_MAX;
+    const std::size_t limit_;
     std::size_t reserved_ = 0;
     bool growth_failed_ = false;
 };

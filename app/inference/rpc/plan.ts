@@ -212,7 +212,8 @@ function options(result: PlanResult, original: LoadOptions): LoadOptions {
   if (kv.gpuBudgetBytes !== undefined)
     settings.kvGpuBudgetBytes = number(kv.gpuBudgetBytes) ?? undefined;
   if (kv.ramBudgetBytes !== undefined)
-    settings.kvRamBudgetBytes = number(kv.ramBudgetBytes) ?? undefined;
+    // The worker limit excludes QSA scratch. Replanning must start with the total budget.
+    settings.kvRamBudgetBytes = number(result.ramBudgetBytes ?? kv.ramBudgetBytes) ?? undefined;
   return settings;
 }
 

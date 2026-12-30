@@ -1,6 +1,5 @@
 #include "engine/backends/cuda/executor/qsa/ram_cache.h"
 #include "engine/error.h"
-#include "engine/models/source/runtime_layout.h"
 #include "engine/backends/cuda/kernels/attention/qsa/ram.h"
 #include "engine/backends/cuda/native/context.h"
 #include "engine/backends/cuda/native/branches.h"
@@ -1181,7 +1180,7 @@ struct QsaRamCache::Impl {
     }
     using Pending = RamRetirement;
     Impl(int c, int r, int n, int b, const ::tyloi::TensorOptions& o, const ::tyloi::DenseTensor& logical, bool ssd,
-         const std::string& directory, Encode e, bool adaptive)
+         const std::string& directory, Encode e, bool adaptive, const QsaCacheLayout& layout)
         : capacity(c), rows(r), count(n), bits(b), fp16_bytes(std::size_t(rows) * 512),
           affine_bytes(((3 * rows + 3) & ~3) + std::size_t(rows) * 256), options(o), encode(std::move(e)),
           live(logical) {
@@ -1236,7 +1235,6 @@ struct QsaRamCache::Impl {
         // TQ4 slot here fragments each FP16 block across four cache ways and
         // defeats associativity even when the complete working set fits.
         spill_stride = adaptive_precision ? ((2 * tq4 + 31) & ~std::size_t(15)) : cache_stride;
-        const auto layout = qsa_cache_layout();
         const auto cache_bytes = layout.private_vram_cache_bytes_per_layer;
         if (!ssd && !cache_bytes)
             shared_cache_bytes = layout.shared_vram_cache_bytes;
@@ -1935,8 +1933,9 @@ struct QsaRamCache::Impl {
     }
 };
 QsaRamCache::QsaRamCache(int c, int r, int n, int bits, const ::tyloi::TensorOptions& options, const Tensor& live,
-                         bool ssd, const std::string& directory, Encode encode, bool adaptive)
-    : impl_(std::make_unique<Impl>(c, r, n, bits, options, live, ssd, directory, std::move(encode), adaptive)) {
+                         bool ssd, const std::string& directory, Encode encode, bool adaptive,
+                         const QsaCacheLayout& layout)
+    : impl_(std::make_unique<Impl>(c, r, n, bits, options, live, ssd, directory, std::move(encode), adaptive, layout)) {
     std::lock_guard lock(impl_->account->owner_mutex);
     impl_->account->owner = this;
 }

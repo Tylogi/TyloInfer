@@ -42,7 +42,7 @@ void qsa_reserved_staging_case() {
     execution.executor.init_kv(policy, true);
     constexpr int hidden = 32, heads = 4, kv = 2, width = 256, iw = 8, ih = 2, pool = 4, maximum = 64, budget = 16;
     const tyloi::ops::QsaConfig cfg{heads, kv, width,  ih, iw,    pool, budget,           maximum,
-                                    1e-6,  8,  10000., {}, false, {},   execution.device, cuda_kv_quantization()};
+                                    1e-6,  8,  10000., {}, false, {},   execution.device, {}};
     auto weights = qsa_offload::make_weights(hidden, cfg);
     QsaFixture refused(execution.executor, weights, cfg), actual(execution.executor, weights, cfg);
     auto unplanned = std::make_unique<QsaFixture>(execution.executor, weights, cfg);
@@ -282,7 +282,7 @@ void qsa_kv_offload_case() {
                                       false,
                                       {},
                                       execution.device,
-                                      cuda_kv_quantization()};
+                                      {}};
             auto weights = qsa_offload::make_weights(hidden, cfg);
             tyloi::engine::KvOptions policy;
             policy.placement = "auto_ssd";
@@ -373,7 +373,7 @@ void selection_pipeline_case(const std::vector<std::int64_t>& widths) {
                                        false,
                                        {},
                                        execution.device,
-                                       cuda_kv_quantization()};
+                                       {}};
     using Qsa = tyloi::ops::Qsa;
     struct Batch {
         std::vector<std::unique_ptr<QsaFixture>> lanes;

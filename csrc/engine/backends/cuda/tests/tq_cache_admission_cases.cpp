@@ -6,7 +6,6 @@
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/backends/cuda/executor/graph/window.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/ffn/tq/routed.h"
 #include "engine/backends/cuda/ops/projection/tq/tensor.h"
 #include "engine/tensor/encoding/readers/tq_table.h"
@@ -131,16 +130,6 @@ void indexed_job_descriptors(const std::shared_ptr<tyloi::TqTable>& table, tyloi
 void workspace_budget(const std::shared_ptr<tyloi::TqTable>& table, const std::vector<Bytes>& expected,
                       tyloi::cuda::Executor& executor) {
     using namespace tyloi;
-    struct BorrowOption {
-        std::optional<std::string> previous = cuda::env_value("TYLOINFER_PREFILL_BORROW");
-        BorrowOption() { cuda::env_set("TYLOINFER_PREFILL_BORROW", "1"); }
-        ~BorrowOption() {
-            if (previous)
-                cuda::env_set("TYLOINFER_PREFILL_BORROW", previous->c_str());
-            else
-                cuda::env_clear("TYLOINFER_PREFILL_BORROW");
-        }
-    } borrow_option;
     constexpr std::size_t KiB = 1024;
     for (const std::size_t requested : {192 * KiB, 32 * KiB, std::size_t{0}}) {
         // One byte cannot retain an encoded expert. Recovery must therefore
@@ -317,7 +306,6 @@ void restore_displaced_routes(const std::shared_ptr<tyloi::TqTable>& table, tylo
 
 void restore_displaced_from_checkpoint(const std::shared_ptr<tyloi::TqTable>& table, tyloi::cuda::Executor& executor) {
     const auto group_bytes = 3 * tyloi::weights::routed_upload_stride(table->expert_image_bytes(0, 256));
-    const auto two_groups = group_bytes + 3 * tyloi::weights::routed_upload_stride(table->expert_image_bytes(1, 256));
     const auto device = tyloi::Device(tyloi::kCUDA, 0);
     TqCache cache(group_bytes, 1, 0, false, executor.tq());
     const std::array banks{cache.add(table, 256, false, "model.block.0.mlp.experts.gate.weight"),

@@ -117,16 +117,6 @@ void check_nonfinite_logits(tyloi::Device device) {
     throw std::runtime_error("invalid MTP row produced a token distribution");
 }
 
-void setting(const char* key, const char* value) {
-#ifdef _WIN32
-    if (_putenv_s(key, value) != 0)
-        throw std::runtime_error("cannot set sampling test option");
-#else
-    if (setenv(key, value, 1) != 0)
-        throw std::runtime_error("cannot set sampling test option");
-#endif
-}
-
 void check_compact_rankings(tyloi::Device device) {
     namespace ops = tyloi::ops;
     constexpr int vocabulary = 4099;
@@ -137,7 +127,6 @@ void check_compact_rankings(tyloi::Device device) {
                 values[i] = float((i * 37) % 257 - 128) / 32.f;
             const auto logits = ops::cast(ops::reshape(ops::tensor(values, device), {rows, vocabulary}), dtype);
             for (const int count : {40, 64, 65, 100, 128}) {
-                setting("TYLOINFER_MTP_RADIX_TOPK", "0");
                 const auto expected = ops::read_topk(logits, count);
                 const auto actual = ops::read_topk(logits, count);
                 if (actual != expected)
@@ -150,7 +139,6 @@ void check_compact_rankings(tyloi::Device device) {
             }
         }
     }
-    setting("TYLOINFER_MTP_RADIX_TOPK", "1");
 }
 
 } // namespace
@@ -167,8 +155,6 @@ int main() try {
     check_compact_rankings(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
     check_verification_rows(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
     const auto cpu = tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);
-    setting("TYLOINFER_SAMPLE_RADIX_ITEMS", "8");
-    setting("TYLOINFER_SAMPLE_KEY_BITONIC", "1");
     for (const int vocabulary : {257, 2049, 65539, 151939}) {
         std::vector<float> values(vocabulary);
         for (int i = 0; i < vocabulary; ++i)
@@ -178,20 +164,23 @@ int main() try {
         for (const int top_k : {40, 64, 65, 100, 127, 128, 129}) {
             for (const float draw : {0.07f, 0.51f, 0.92f}) {
                 auto random = tyloi::cuda::tensor(std::vector<float>{draw}, cpu).to(tyloi::kCUDA);
-                setting("TYLOINFER_SAMPLE_RADIX_TOPK", "0");
                 const auto expected = sample_top_k_top_p_cuda(logits, random, 0.6, top_k, 0.95).item<std::int64_t>();
-                setting("TYLOINFER_SAMPLE_RADIX_TOPK", "1");
-                for (const char* keys : {"0", "1"}) {
-                    setting("TYLOINFER_SAMPLE_RADIX_KEYS", keys);
-                    const auto actual = sample_top_k_top_p_cuda(logits, random, 0.6, top_k, 0.95).item<std::int64_t>();
-                    if (actual != expected)
-                        throw std::runtime_error("radix sampler differs from reference at top_k=" +
-                                                 std::to_string(top_k) + " and vocab=" + std::to_string(vocabulary));
-                }
+                auto host_draw = tyloi::cuda::empty(
+                    {1}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32).pinned_memory(true));
+                host_draw.copy_(random.cpu());
+                auto host_id = tyloi::cuda::empty(
+                    {1}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kInt64).pinned_memory(true));
+                if (!sample_top_k_top_p_host_cuda(logits, host_draw, host_id, 0.6, top_k, 0.95))
+                    throw std::runtime_error("host sampler declined supported top-k");
+                if (host_id.item<std::int64_t>() != expected)
+                    throw std::runtime_error("CUDA sampler differs from host ranking reference");
+                const auto actual = sample_top_k_top_p_cuda(logits, random, 0.6, top_k, 0.95).item<std::int64_t>();
+                if (actual != expected)
+                    throw std::runtime_error("sampler differs from reference at top_k=" +
+                                             std::to_string(top_k) + " and vocab=" + std::to_string(vocabulary));
             }
         }
     }
-    setting("TYLOINFER_SAMPLE_RADIX_KEYS", "1");
     for (const int rows : {1, 2, 3}) {
         constexpr int vocabulary = 65539;
         std::vector<float> logits(rows * vocabulary), draws(rows);
@@ -205,20 +194,17 @@ int main() try {
         auto host_draws = tyloi::cuda::empty({rows}, cpu.pinned_memory(true));
         std::copy(draws.begin(), draws.end(), host_draws.data_ptr<float>());
         auto host_ids = tyloi::cuda::empty({rows}, cpu.dtype(tyloi::kInt64).pinned_memory(true));
-        for (const char* bitonic : {"0", "1"}) {
-            setting("TYLOINFER_SAMPLE_KEY_BITONIC", bitonic);
-            const auto sampled = sample_top_k_top_p_cuda(input, random, 0.6, 60, 0.95).to(tyloi::kCPU);
-            if (sample_top_k_top_p_host_cuda(input, host_draws, host_ids, 0.6, 60, 0.95) &&
-                !std::equal(host_ids.data_ptr<std::int64_t>(), host_ids.data_ptr<std::int64_t>() + rows,
-                            sampled.data_ptr<std::int64_t>()))
-                throw std::runtime_error("mapped sampling changed a token for the same draw");
-            for (int row = 0; row < rows; ++row) {
-                const auto single =
-                    sample_top_k_top_p_cuda(input.narrow(0, row, 1), random.narrow(0, row, 1), 0.6, 60, 0.95)
-                        .item<std::int64_t>();
-                if (sampled.data_ptr<std::int64_t>()[row] != single)
-                    throw std::runtime_error("batched radix sampling changed a token for the same draw");
-            }
+        const auto sampled = sample_top_k_top_p_cuda(input, random, 0.6, 60, 0.95).to(tyloi::kCPU);
+        if (sample_top_k_top_p_host_cuda(input, host_draws, host_ids, 0.6, 60, 0.95) &&
+            !std::equal(host_ids.data_ptr<std::int64_t>(), host_ids.data_ptr<std::int64_t>() + rows,
+                        sampled.data_ptr<std::int64_t>()))
+            throw std::runtime_error("mapped sampling changed a token for the same draw");
+        for (int row = 0; row < rows; ++row) {
+            const auto single =
+                sample_top_k_top_p_cuda(input.narrow(0, row, 1), random.narrow(0, row, 1), 0.6, 60, 0.95)
+                    .item<std::int64_t>();
+            if (sampled.data_ptr<std::int64_t>()[row] != single)
+                throw std::runtime_error("batched sampling changed a token for the same draw");
         }
     }
     return 0;

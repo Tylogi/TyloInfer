@@ -3,7 +3,6 @@
 #include "engine/backends/cuda/executor/graph/window.h"
 #include "engine/backends/cuda/executor/graph/verification_readout.h"
 #include "engine/backends/cuda/native/memory.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/executor/graph_pool_lease.h"
 #include "engine/backends/cuda/ops/sampling/launch.h"
 #include "engine/backends/cuda/kernels/moe/pipeline.h"
@@ -304,18 +303,6 @@ void check_conditional_compact_sampling() {
     std::cout << "Conditional compact sampling graph checks=" << checks << " PASS" << std::endl;
 }
 
-void sampling_key_variant(int variant) {
-    const auto set = [](const char* name, const char* value) { tyloi::cuda::env_set(name, value); };
-    set("TYLOINFER_SAMPLE_RADIX_TOPK", "1");
-    set("TYLOINFER_SAMPLE_RADIX_KEYS", variant ? "1" : "0");
-    set("TYLOINFER_SAMPLE_RADIX_ITEMS", variant == 17   ? "1"
-                                        : variant == 18 ? "4"
-                                        : variant >= 8  ? "8"
-                                        : variant == 4  ? "4"
-                                                        : "1");
-    set("TYLOINFER_SAMPLE_KEY_BITONIC", variant >= 16 ? "1" : "0");
-}
-
 void check_sampling_keys() {
     namespace tb = tyloi::cuda;
     auto context = default_context();
@@ -330,9 +317,7 @@ void check_sampling_keys() {
                         tb::empty({1, vocab}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32));
                     auto logits = tb::zeros({1, vocab}, tyloi::TensorOptions().device(tyloi::kCUDA).dtype(dtype));
                     auto random = tb::zeros({1}, logits.options().dtype(tyloi::kFloat32));
-                    for (double p : {0.0, 0.8, 1.0})
-                        for (int variant : {1, 4, 8, 16, 17, 18}) {
-                            sampling_key_variant(variant);
+                    for (double p : {0.0, 0.8, 1.0}) {
                             tyloi::DenseTensor actual;
                             const auto body = [&] {
                                 actual = {};
@@ -362,14 +347,13 @@ void check_sampling_keys() {
                                     host.data_ptr<float>()[vocab - 1] = std::numeric_limits<float>::infinity();
                                 logits.copy_(host.to(tyloi::kCUDA).to(dtype));
                                 random.fill_(step == 0 ? 0.f : step == 1 ? .137f : step == 2 ? .731f : 1.f);
-                                sampling_key_variant(0);
                                 auto expected = sample_top_k_top_p_cuda(logits, random, 0.7, top_k, p).item<int64_t>();
                                 graph.replay();
                                 check(actual.item<int64_t>() == expected,
                                       "packed-key sampling changed the sampled token");
                                 ++checks;
                             }
-                        }
+                    }
                 }
     {
         auto logits = tb::empty({4, 4096}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32));
@@ -377,14 +361,14 @@ void check_sampling_keys() {
             logits.data_ptr<float>()[i] = float((i * 37) % 317 - 158) / 53;
         logits = logits.to(tyloi::kCUDA);
         const auto random = tb::tensor({0.031f, 0.217f, 0.561f, 0.921f}, logits.options());
+        auto host_random = tb::empty({4}, random.options().device(tyloi::kCPU).pinned_memory(true));
+        host_random.copy_(random);
         for (int k : {100, 256, 1024}) {
-#ifdef _WIN32
-            _putenv_s("TYLOINFER_SAMPLE_RADIX_TOPK", "0");
-#else
-            setenv("TYLOINFER_SAMPLE_RADIX_TOPK", "0", 1);
-#endif
-            auto expected = sample_top_k_top_p_cuda(logits, random, 0.7, k, 0.95).cpu().contiguous();
-            sampling_key_variant(16);
+            auto expected_ids = tb::empty(
+                {4}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kInt64).pinned_memory(true));
+            if (!sample_top_k_top_p_host_cuda(logits, host_random, expected_ids, 0.7, k, 0.95))
+                check(false, "host sampling reference declined supported top-k");
+            auto expected = expected_ids.contiguous();
             auto actual = sample_top_k_top_p_cuda(logits, random, 0.7, k, 0.95).cpu().contiguous();
             check(std::memcmp(actual.data_ptr(), expected.data_ptr(), expected.nbytes()) == 0,
                   "parallel large top-k changed batched nucleus sampling");

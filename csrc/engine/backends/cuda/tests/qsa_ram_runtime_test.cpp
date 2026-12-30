@@ -161,8 +161,8 @@ int main(int argc, char** argv) try {
         if (!mapped || !unified)
             return 77;
         const auto directory = std::filesystem::path(argv[1]);
-        mixed_prefix_graph((directory / "simd").string(), 8, {}, true);
-        mixed_prefix_graph((directory / "scalar").string(), 8, {}, true, true);
+        mixed_prefix_graph((directory / "simd").string(), 8, true);
+        mixed_prefix_graph((directory / "scalar").string(), 8, true, true);
         cpu_indexer_prefill();
         return 0;
     }
@@ -171,8 +171,7 @@ int main(int argc, char** argv) try {
         const std::filesystem::path directory = argv[1];
         for (int bits : {8, 4})
             mixed_prefix_graph((directory / "fixed" / std::to_string(bits)).string(), bits);
-        for (const bool mapped : {false, true})
-            mixed_prefix_graph((directory / (mapped ? "host-metadata" : "device-metadata")).string(), 8, mapped);
+        mixed_prefix_graph((directory / "device-metadata").string(), 8);
         return 0;
     }
     prefill_pinning();
@@ -195,7 +194,7 @@ int main(int argc, char** argv) try {
     long_prefill_operand_reuse();
     prefill_layer_bytes(
         (std::filesystem::path(argc > 1 ? argv[1] : "qsa-ram-runtime-ssd-test-data") / "prefill-layer").string());
-    prefill_pressure_recheck(
+    prefill_ssd_recall(
         (std::filesystem::path(argc > 1 ? argv[1] : "qsa-ram-runtime-ssd-test-data") / "prefill-pressure").string());
     prefill_recall_arena();
     shared_cache_late_session();
@@ -221,7 +220,7 @@ int main(int argc, char** argv) try {
         snapshot_roundtrip(bits);
     ram_pressure_retained_graph();
     pressure(argc > 1 ? argv[1] : (std::filesystem::current_path() / "qsa-ram-runtime-ssd-test-data").string());
-    combined_ram_caps(
+    explicit_ram_cap(
         (std::filesystem::path(argc > 1 ? argv[1] : "qsa-ram-runtime-ssd-test-data") / "combined-caps").string());
     failed_ssd_copy((std::filesystem::path(argc > 1 ? argv[1] : "qsa-ram-runtime-ssd-test-data") / "failure").string());
     packed_spill_cache(

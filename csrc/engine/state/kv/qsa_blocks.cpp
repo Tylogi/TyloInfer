@@ -43,6 +43,8 @@ struct QsaKvStore::Impl {
         directory =
             config.directory.empty() ? std::filesystem::temp_directory_path() : std::filesystem::path(config.directory);
         std::filesystem::create_directories(directory);
+        if (config.budget_directory.empty())
+            config.budget_directory = disk_budget_directory();
         file = std::make_unique<TemporaryFile>(directory, "mfq-qsa-kv-");
         worker = std::thread([this] { run(); });
     }
@@ -173,7 +175,7 @@ struct QsaKvStore::Impl {
             }
             std::exception_ptr failure;
             try {
-                DiskWriteGuard space_guard(directory, batch_bytes);
+                DiskWriteGuard space_guard(directory, batch_bytes, 0, config.budget_directory);
                 if (!space_guard.allowed())
                     throw std::runtime_error("SSD space is reserved for downloads; QSA KV cannot grow");
                 std::sort(batch.begin(), batch.end(),

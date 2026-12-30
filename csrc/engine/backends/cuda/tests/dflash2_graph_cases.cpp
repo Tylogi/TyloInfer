@@ -88,48 +88,6 @@ void fixture(const std::filesystem::path& directory, int layers = 1, bool attent
     output.write(encoded.data(), encoded.size());
     output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size() * 2);
 }
-struct GraphMode {
-    bool present;
-    std::string old;
-    explicit GraphMode(const char* value) : present(tyloi::cuda::env_lookup("TYLOINFER_DFLASH2_GRAPH") != nullptr) {
-        if (present)
-            old = tyloi::cuda::env_lookup("TYLOINFER_DFLASH2_GRAPH");
-        set(value);
-    }
-    static void set(const char* value) {
-#ifdef _WIN32
-        _putenv_s("TYLOINFER_DFLASH2_GRAPH", value ? value : "");
-#else
-        if (value)
-            setenv("TYLOINFER_DFLASH2_GRAPH", value, 1);
-        else
-            unsetenv("TYLOINFER_DFLASH2_GRAPH");
-#endif
-    }
-    ~GraphMode() { set(present ? old.c_str() : nullptr); }
-};
-struct ContextOverlapMode {
-    bool present;
-    std::string old;
-    explicit ContextOverlapMode(const char* value)
-        : present(tyloi::cuda::env_lookup("TYLOINFER_DFLASH2_CONTEXT_OVERLAP") != nullptr) {
-        if (present)
-            old = tyloi::cuda::env_lookup("TYLOINFER_DFLASH2_CONTEXT_OVERLAP");
-        set(value);
-    }
-    static void set(const char* value) {
-#ifdef _WIN32
-        _putenv_s("TYLOINFER_DFLASH2_CONTEXT_OVERLAP", value ? value : "");
-#else
-        if (value)
-            setenv("TYLOINFER_DFLASH2_CONTEXT_OVERLAP", value, 1);
-        else
-            unsetenv("TYLOINFER_DFLASH2_CONTEXT_OVERLAP");
-#endif
-    }
-    ~ContextOverlapMode() { set(present ? old.c_str() : nullptr); }
-};
-
 using tyloi::DenseTensor;
 using tyloi::Device;
 using tyloi::Tensor;
@@ -276,7 +234,6 @@ void batch_draft_reference(const std::filesystem::path& directory) {
                                         ::tyloi::TensorOptions().device(execution.device).dtype(::tyloi::kFloat16));
     target.table.dense().narrow(0, 0, 32).copy_(pattern({32, hidden}, .3f).to(execution.device).to(::tyloi::kFloat16));
     target.head = pattern({vocabulary, hidden}, .7f).to(execution.device);
-    GraphMode mode("1");
     auto model = draft_model::load(target, directory, execution.device, hidden, vocabulary, target_layers);
     const auto compare = [](const DenseTensor& actual, const DenseTensor& expected) {
         const auto a = actual.cpu().contiguous(), b = expected.cpu().contiguous();
@@ -400,17 +357,11 @@ void context_overlap_reference(const std::filesystem::path& directory) {
     DraftTarget target;
     target.table = pattern({1024, 64}, .3f).to(execution.device);
     target.head = pattern({1024, 64}, .7f).to(execution.device);
-    GraphMode graphs("0");
-    ContextOverlapMode overlap("0");
     auto eager = std::make_unique<DraftCase>(execution, target, directory);
-    GraphMode::set("1");
     auto serial = std::make_unique<DraftCase>(execution, target, directory);
-    ContextOverlapMode::set("1");
     auto parallel = std::make_unique<DraftCase>(execution, target, directory);
     const auto history = pattern({1, 35, 64}, .1f).to(::tyloi::kCUDA);
-    GraphMode::set("0");
     eager->seed(history, 35);
-    GraphMode::set("1");
     serial->seed(history, 35);
     parallel->seed(history, 35);
     const auto anchor = ::tyloi::cuda::full({1, 1}, 3, history.options().dtype(::tyloi::kInt64));
@@ -439,14 +390,10 @@ void context_overlap_reference(const std::filesystem::path& directory) {
     int step = 0;
     for (int rows : {1, 4, 2, 3, 8, 1, 7, 4, 2, 3, 1, 8, 5, 6, 2, 4}) {
         const auto features = pattern({1, rows, 64}, .31f * (++step)).to(::tyloi::kCUDA);
-        GraphMode::set("0");
         eager->append(features, position);
         const auto expected = eager->block(anchor, 3).clone();
-        GraphMode::set("1");
-        ContextOverlapMode::set("0");
         serial->append(features, position);
         const auto baseline = serial->block(anchor, 3).clone();
-        ContextOverlapMode::set("1");
         const auto actual = parallel->block(anchor, 3, features).clone();
         const bool graph = tyloi::cuda::default_context()->supports_async_allocations();
         require(parallel->captures == int(graph && (step == 1 || step == 5 || step == 10)),
@@ -495,9 +442,7 @@ void context_overlap_reference(const std::filesystem::path& directory) {
         if (step == 7) {
             const auto next = pattern({1, 2, 64}, 1.7f).to(::tyloi::kCUDA);
             for (int row = 0; row < 2; ++row) {
-                GraphMode::set("0");
                 eager->append(next.narrow(1, row, 1), position + row);
-                GraphMode::set("1");
                 serial->append(next.narrow(1, row, 1), position + row);
             }
             (void)parallel->block(anchor, 3, next);
@@ -512,7 +457,6 @@ void context_overlap_reference(const std::filesystem::path& directory) {
 }
 void context_graph_reference(DraftExecution& execution, const DraftTarget& target,
                              const std::filesystem::path& directory) {
-    GraphMode mode("0");
     auto eager = std::make_unique<DraftCase>(execution, target, directory);
     auto graphed = std::make_unique<DraftCase>(execution, target, directory);
     const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
@@ -524,9 +468,7 @@ void context_graph_reference(DraftExecution& execution, const DraftTarget& targe
     int step = 0;
     for (int rows : {1, 4, 2, 1, 4}) {
         auto features = ::tyloi::cuda::full({1, rows, 64}, (++step % 2) ? .3 : -.4, options);
-        GraphMode::set("0");
         eager->append(features, position);
-        GraphMode::set("1");
         (void)graphed->block(anchor, 1, features);
         position += rows;
         auto last = features.narrow(1, rows - 1, 1);
@@ -625,9 +567,7 @@ void run(const std::filesystem::path& directory, bool shared_pool) {
     require(draft->position() == 34 && saved.bytes > 64 * sizeof(float), "DFlash2 prefix snapshot lost its KV rings");
     auto previous = ::tyloi::cuda::full({1, 1}, 3, options.dtype(::tyloi::kInt64));
     auto logits = draft->block(previous, 3);
-    const auto* graph_setting = tyloi::cuda::env_lookup("TYLOINFER_DFLASH2_GRAPH");
-    const bool graph_enabled =
-        graph_context->supports_async_allocations() && (!graph_setting || graph_setting[0] != '0');
+    const bool graph_enabled = graph_context->supports_async_allocations();
     require(draft->captures == int(graph_enabled) && (draft->workspace > 0) == graph_enabled,
             "DFlash2 capture did not publish its temporary allocation requirement");
     require(logits.sizes().vec() == std::vector<int64_t>({1, 3, 1024}), "DFlash2 draft shape differs");

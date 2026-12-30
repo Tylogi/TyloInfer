@@ -440,14 +440,16 @@ it('keeps the native plan display independent from unsaved context drafts', asyn
   });
   expect(output).toHaveTextContent('(Raw KV 0.00 GiB · Indexer 0.00 GiB)');
   fireEvent.change(input, { target: { value: '524288' } });
-  expect(output).toHaveTextContent('KV 0.00 GiB');
-  expect(output).toHaveTextContent('(Raw KV 0.00 GiB · Indexer 0.00 GiB)');
+  await waitFor(() => {
+    expect(output).toHaveTextContent('KV 0.00 GiB');
+    expect(output).toHaveTextContent('(Raw KV 0.00 GiB · Indexer 0.00 GiB)');
+  });
   expect(mocks.reload).not.toHaveBeenCalled();
   expect(mocks.profile).toHaveBeenCalledTimes(1);
   fireEvent.change(input, { target: { value: '678920' } });
-  expect(output).toHaveTextContent('KV 0.00 GiB');
+  await waitFor(() => expect(output).toHaveTextContent('KV 0.00 GiB'));
   fireEvent.change(input, { target: { value: '0' } });
-  expect(output).toHaveTextContent('Reading native plan');
+  await waitFor(() => expect(output).toHaveTextContent('Reading native plan'));
 });
 
 it('uses the saved global cap for automatic context and displays Chinese breakdown labels', async () => {
@@ -495,7 +497,7 @@ it('keeps native plan displays and unsaved context drafts independent for multip
   });
   expect(screen.queryByLabelText('Model B KV estimate')).not.toBeInTheDocument();
   fireEvent.change(input, { target: { value: '524288' } });
-  expect(first).toHaveTextContent('KV 0.00 GiB');
+  await waitFor(() => expect(first).toHaveTextContent('KV 0.00 GiB'));
   fireEvent.change(screen.getByRole('combobox', { name: 'Per-model context model' }), {
     target: { value: 'Model B' },
   });

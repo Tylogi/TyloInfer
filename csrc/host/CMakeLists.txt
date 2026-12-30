@@ -51,4 +51,9 @@ if(BUILD_TESTING)
     tyloinfer_test(cpu tyloinfer-rpc-plan "${TYLOINFER_NODE_EXECUTABLE}"
         "${TYLOINFER_REPOSITORY_ROOT}/app/inference/tests/models-load-plan.test.ts" $<TARGET_FILE:tyloi-host>)
     set_tests_properties(tyloinfer-rpc-host tyloinfer-rpc-plan PROPERTIES TIMEOUT 60)
+    if(TYLOINFER_BUILD_CUDA_ENGINE)
+        tyloinfer_test(gpu-fast tyloinfer-rpc-engine "${TYLOINFER_NODE_EXECUTABLE}"
+            "${TYLOINFER_REPOSITORY_ROOT}/app/inference/tests/rpc-engine.test.ts" $<TARGET_FILE:tyloi-host>)
+        set_tests_properties(tyloinfer-rpc-engine PROPERTIES TIMEOUT 90)
+    endif()
 endif()

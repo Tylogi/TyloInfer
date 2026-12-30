@@ -367,6 +367,8 @@ await test('httplib is forbidden in every module, including transitive includes'
     [
       ['C1', 'csrc/engine/engine.cpp'],
       ['C1', 'csrc/transport/rpc/detail.h'],
+      ['C3', 'csrc/engine/engine.cpp'],
+      ['C3', 'csrc/transport/rpc/detail.h'],
       ['C3', 'csrc/transport/rpc/transport.cpp'],
     ],
   );

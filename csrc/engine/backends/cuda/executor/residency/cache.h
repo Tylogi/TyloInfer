@@ -46,7 +46,8 @@ enum class RoutedPhase;
 
 class RoutedExpertCache final : public RoutedWeightPool {
   public:
-    RoutedExpertCache(std::size_t device_bytes, std::size_t host_bytes, std::size_t host_limit);
+    RoutedExpertCache(std::size_t device_bytes, std::size_t host_bytes, std::size_t host_limit,
+                      std::size_t pinned_limit = SIZE_MAX);
     ~RoutedExpertCache() override;
     std::uint32_t register_source(const std::shared_ptr<RoutedExpertBank>& bank, source::Source::TensorReader read,
                                   source::Source::TensorBatchReader read_batch, bool permanent = false,

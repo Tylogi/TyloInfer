@@ -74,11 +74,6 @@ void verify_host_placement() {
 int main() {
     verify_host_placement();
     // Alternate tiny and large batches to catch stale callback publication.
-#ifdef _WIN32
-    _putenv_s("TYLOINFER_EXPERT_POOL_SPIN_US", "0");
-#else
-    setenv("TYLOINFER_EXPERT_POOL_SPIN_US", "0", 1);
-#endif
     tyloi::cpu::ExpertPool pool(5, false);
     std::vector<std::atomic<int>> seen(8192);
     for (int epoch = 0; epoch < 2000; ++epoch) {

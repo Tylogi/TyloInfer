@@ -4,7 +4,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { InferenceService } from '#plugin-inference/service';
-import type { LoadPlan, ModelPlanInput } from '#plugin-contracts/api/native';
+import { HostRpcClient } from '#plugin-inference/rpc/client';
+import type { ModelInspection, PlanResult } from '#plugin-contracts/generated/plan';
+import type { InstanceSnapshot, LoadEvent, LoadSpec } from '#plugin-contracts/generated/spec';
+import type { ReloadInstanceRequest } from '#plugin-contracts/generated/host';
 import { HttpListener } from '#plugin-server/listener';
 import { createRpcHandler } from '#plugin-host/rpc';
 import {
@@ -14,44 +17,116 @@ import {
   type RpcValues,
 } from '#plugin-contracts/rpc/schema';
 const owner = { principal: { kind: 'owner' } };
-const fixturePlan = (input: ModelPlanInput): Promise<LoadPlan> =>
-  Promise.resolve({
-    contextSize: input.settings.contextSize ?? input.settings.maxContextSize ?? 4096,
-    maxContext: input.settings.maxContextSize ?? input.settings.contextSize ?? 4096,
-    precision: input.settings.kvQuantizationBits || 16,
-    weightsBytes: null,
-    expertRamBytes: null,
-    expertSsdBytes: null,
-    kvBytes: null,
-    gpuBudgetBytes: null,
-    ramRequiredBytes: null,
-    ramWorkingSetBytes: null,
-    ramBudgetBytes: null,
-    ssdCapacityBytes: null,
-    ssdRequiredBytes: null,
-    ssdAvailableBytes: input.diskAvailableBytes,
-    cacheMode: 'legacy',
-    residentBytes: null,
-    availableBytes: null,
-    usable: true,
+const fixtureInspection = (modelPath: string): ModelInspection => ({
+  architecture: 'fixture',
+  format: 'tq',
+  totalWeightBytes: 32768n,
+  numLayers: 1,
+  hiddenSize: 256,
+  vocabSize: 32000,
+  nativeContextLength: 4096,
+  graphJson: '{}',
+  tensors: [
+    {
+      name: 'model.block.0.attention.q.weight',
+      dtype: 'Q4_K',
+      shape: [],
+      nbytes: 32768n,
+      expertBytes: [],
+      granularity: '',
+    },
+  ],
+  nextPageToken: '',
+  metadata: {},
+  paths: [modelPath],
+  warnings: [],
+  tensorCount: 1n,
+  configJson: JSON.stringify({ model_type: 'fixture' }),
+  defaultContextSize: 4096,
+  sparseAttention: false,
+  qsaCacheLayout: {},
+});
+
+const fixturePlan = (request: Parameters<HostRpcClient['planModel']>[0]): PlanResult => {
+  const contextSize = Number(request.loadSpec?.context?.maxTokens) || 4096;
+  return {
+    feasible: true,
+    blockingReasons: [],
+    warnings: [],
+    perDevice: [],
+    requiredRamBytes: 0n,
+    bytesPerKvToken: 0,
+    contextSize,
+    maxFeasibleContext: contextSize,
+    precision: 16,
+    cacheMode: 2,
+    weightsBytes: 32768n,
     components: [],
-    settings: input.settings,
-  });
+    relative: false,
+  };
+};
+
+const fixtureInstance = (spec: LoadSpec): InstanceSnapshot => ({
+  instanceId: spec.instanceId ?? 'fixture',
+  state: 'ready',
+  modelPath: spec.source?.modelPath ?? 'fixture.tq',
+  loadedAtUnixMs: BigInt(Date.now()),
+  reservedVramBytes: 0n,
+  reservedRamBytes: 0n,
+  runtime: {
+    modelType: 'fixture',
+    maxContext: BigInt(Number(spec.context?.maxTokens) || 4096),
+    maxRequests: 1,
+    vocabSize: 32000,
+    capabilities: {
+      family: 'fixture',
+      text: true,
+      imageInput: false,
+      videoInput: false,
+      audioInput: false,
+      audioOutput: false,
+      fullDuplex: false,
+      mtp: false,
+      source: 'fixture',
+      interleavedVision: false,
+      mediaProcessor: '',
+    },
+    thinking: false,
+    reasoningEffortValues: [],
+    mtpAvailable: false,
+    duplex: false,
+    probability: false,
+    metrics: {},
+  },
+});
+
+const fixtureLoad = (spec: LoadSpec) =>
+  (async function* (): AsyncGenerator<LoadEvent> {
+    await new Promise((resolve) => setImmediate(resolve));
+    yield {
+      event: {
+        $case: 'ready',
+        value: fixtureInstance(spec),
+      },
+    };
+  })();
+
+HostRpcClient.prototype.start = () => Promise.resolve();
+HostRpcClient.prototype.close = () => Promise.resolve();
+HostRpcClient.prototype.inspectModel = (modelPath) => Promise.resolve(fixtureInspection(modelPath));
+HostRpcClient.prototype.planModel = (request) => Promise.resolve(fixturePlan(request));
+HostRpcClient.prototype.loadInstance = fixtureLoad;
+HostRpcClient.prototype.reloadInstance = (request: ReloadInstanceRequest) =>
+  fixtureLoad({ ...(request.replacement ?? { labels: {} }), instanceId: request.instanceId });
+HostRpcClient.prototype.unloadInstance = () => Promise.resolve({});
+HostRpcClient.prototype.listInstances = () => Promise.resolve({ instances: [], nextPageToken: '' });
+
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-listener-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const runtime = await InferenceService.open({
     directory,
-    rpc: {
-      inspectModel: () =>
-        Promise.resolve({
-          config: { model_type: 'fixture' },
-          tensors: { 'model.block.0.attention.q.weight': { nbytes: 32768, dtype: 'Q4_K' } },
-        }),
-      getHardware: () => Promise.resolve({ backend: 'metal', pluginAbi: 1, cudaRuntimeMajor: 0 }),
-      decodeTokens: () => Promise.reject(new Error('Unexpected fixture token decoding')),
-      planModel: fixturePlan,
-    },
+    executable: process.execPath,
     hardware: () =>
       Promise.resolve({
         backend: 'cuda',

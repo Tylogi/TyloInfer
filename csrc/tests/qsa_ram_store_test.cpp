@@ -1671,34 +1671,19 @@ void check_batched_ssd(const std::filesystem::path& root) {
     }
     tyloi::cache::DiskBudgetLock lease(lease_path);
     require(lease.locked());
-    const auto* previous = std::getenv("TYLOINFER_DISK_BUDGET_DIR");
-    const auto saved = previous ? std::string(previous) : std::string{};
-    const auto set_budget = [](const std::string& value) {
-#ifdef _WIN32
-        _putenv_s("TYLOINFER_DISK_BUDGET_DIR", value.c_str());
-#else
-        if (value.empty())
-            unsetenv("TYLOINFER_DISK_BUDGET_DIR");
-        else
-            setenv("TYLOINFER_DISK_BUDGET_DIR", value.c_str(), 1);
-#endif
-    };
-    set_budget(budget.string());
+    tyloi::cache::QsaKvStoreConfig config;
+    config.directory = (root / "blocked").string();
+    config.budget_directory = budget;
+    config.buffer_bytes = config.budget_bytes = 64 << 10;
+    tyloi::cache::QsaKvStore blocked(config);
+    bool failed = false;
     try {
-        auto blocked = disk(root / "blocked");
-        bool failed = false;
-        try {
-            (void)blocked->write(std::vector<std::uint8_t>(256, 7));
-            blocked->flush();
-        } catch (const std::runtime_error&) {
-            failed = true;
-        }
-        require(failed && !blocked->stats().written_bytes);
-    } catch (...) {
-        set_budget(saved);
-        throw;
+        (void)blocked.write(std::vector<std::uint8_t>(256, 7));
+        blocked.flush();
+    } catch (const std::runtime_error&) {
+        failed = true;
     }
-    set_budget(saved);
+    require(failed && !blocked.stats().written_bytes);
     std::cout
         << "Batched SSD mixed sizes, reused holes, concurrent stores/readers, restart and disk-budget failure PASS\n";
 }

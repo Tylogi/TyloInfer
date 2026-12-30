@@ -3,7 +3,6 @@
 #include <cuda_fp16.h>
 #include "engine/backends/cuda/kernels/attention/qsa/tq_fa.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
-#include "engine/backends/cuda/native/env.h"
 #include <vector>
 #include <algorithm>
 #include <cstring>
@@ -531,8 +530,6 @@ int main() try {
                             throw std::runtime_error("Full adapter GQA/codec-space mismatch");
                         }
                         ++cases;
-                        if (tyloi::cuda::env_lookup("TYLO_TEST_PROGRESS"))
-                            std::cerr << "completed_case=" << cases << '\n';
                     }
     }
     check_prefill_graph();

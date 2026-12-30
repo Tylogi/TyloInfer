@@ -2,6 +2,7 @@
 #include "gguf_runtime_contract_fixture.h"
 #include "gguf_storage_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/mmq/mmq.h"
+#include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/weights/moe/spec.h"
 #include "engine/ops/ffn.h"
 #include "engine/weights/tables/rows.h"
@@ -13,8 +14,6 @@ namespace gg = tyloi::cuda::gguf;
 void verify_compact_moe() {
     // This oracle compares the historical GPU reduction. Host experts use a
     // separate FP32 oracle in gguf_cpu_expert_contract_cases.cpp.
-    Settings settings;
-    settings.set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
     int cases = 0;
     for (int format = GGML_TYPE_PTQ1_0; format <= GGML_TYPE_TQK4 + 1; ++format) {
         Source source;
@@ -43,6 +42,8 @@ void verify_compact_moe() {
             tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
             gguf_storage_test::capture_window(
                 graph, [&] { actual = banks.forward(x, ids, weights, .2f); }, [&] { actual = {}; });
+            for (auto& [_, stage] : RoutedGraphRegistry::of(graph).layers)
+                stage->pcie_fraction = 1.0;
             for (int rotation : {1, 2}) {
                 ids.copy_(routes(4, rotation));
                 weights.fill_(.1 * rotation);
@@ -67,6 +68,8 @@ void verify_compact_moe() {
                              .dense();
             };
             gguf_storage_test::capture_window(graph, forward, [&] { actual = {}; });
+            for (auto& [_, stage] : RoutedGraphRegistry::of(graph).layers)
+                stage->pcie_fraction = 1.0;
             for (int rotation : {1, 2}) {
                 ids.copy_(routes(4, rotation));
                 scores.fill_(.1 * rotation);
@@ -81,8 +84,6 @@ void verify_compact_moe() {
 }
 
 void verify_hadamard_moe() {
-    Settings settings;
-    settings.set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
     int cases = 0;
     for (int kind = 0; kind < 3; ++kind)
         for (int basis = 0; basis < 4; ++basis)
@@ -129,6 +130,8 @@ void verify_hadamard_moe() {
                 tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
                 gguf_storage_test::capture_window(
                     graph, [&] { actual = banks.forward(x, ids, weights, .2f); }, [&] { actual = {}; });
+                for (auto& [_, stage] : RoutedGraphRegistry::of(graph).layers)
+                    stage->pcie_fraction = 1.0;
                 for (int next : {1, 2}) {
                     x.copy_(x * -.5f);
                     ids.copy_(routes(4, next));

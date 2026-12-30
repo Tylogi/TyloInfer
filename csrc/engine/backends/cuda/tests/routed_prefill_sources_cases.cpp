@@ -2,7 +2,6 @@
 #include "engine/backends/cuda/executor/residency/cache.h"
 #include "engine/backends/cuda/executor/residency/images.h"
 #include "engine/memory/policy.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/native/stream.h"
 #include "engine/backends/cuda/native/tensor/backend.h"
 
@@ -35,7 +34,7 @@ struct Fixture {
 
     Fixture(Device device, std::size_t host_images, bool resident = false, bool permanent = false)
         : cache(std::make_shared<weights::RoutedExpertCache>(resident ? weights::routed_upload_stride(image_bytes) : 0,
-                                                             host_images * image_bytes, 0)),
+                                                             host_images * image_bytes, 0, 0)),
           bank(std::make_shared<weights::RoutedExpertBank>()),
           source(std::make_shared<std::array<std::byte, 4 * image_bytes>>()),
           stream(cuda::stream_from_pool(false, device.index)),
@@ -78,16 +77,6 @@ struct Fixture {
 
 void verify_routed_prefill_sources(Device device) {
     using namespace routed_sources_fixture;
-    struct Pageable {
-        std::optional<std::string> previous = cuda::env_value("TYLOINFER_MOE_DIRECT_RAM");
-        Pageable() { cuda::env_set("TYLOINFER_MOE_DIRECT_RAM", "0"); }
-        ~Pageable() {
-            if (previous)
-                cuda::env_set("TYLOINFER_MOE_DIRECT_RAM", previous->c_str());
-            else
-                cuda::env_clear("TYLOINFER_MOE_DIRECT_RAM");
-        }
-    } pageable;
     constexpr std::array<std::int64_t, 3> repeated{0, 1, 0};
     constexpr std::array<std::int64_t, 1> first{0}, second{1}, third{2};
     {
@@ -163,9 +152,9 @@ void verify_routed_prefill_sources(Device device) {
               "prefill failed to replace a RAM mirror while preserving every unique source");
     }
     {
+        const std::array<std::int64_t, 3> streamed{1, 2, 3};
         Fixture f(device, 4, true);
         f.verify(first, false, true);
-        const std::array<std::int64_t, 3> streamed{1, 2, 3};
         f.verify(streamed, true);
         const auto reads = *f.reads;
         const auto& allocations =

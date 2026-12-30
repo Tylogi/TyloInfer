@@ -2,6 +2,7 @@
 #include "gguf_storage_fixture.h"
 #include "engine/backends/cuda/ops/ffn/graph.h"
 #include "engine/backends/cuda/ops/ffn/experts/launch.h"
+#include "engine/backends/cuda/executor/graph/routed_stage.h"
 #include "engine/backends/cuda/ops/projection/mmq.h"
 #include "engine/ops/ffn.h"
 #include "engine/residency.h"
@@ -19,19 +20,6 @@ namespace tyloi::cuda::test {
 namespace gguf_combined_contract_detail {
 using gguf_storage_test::require;
 constexpr int experts = 3, routes = 3, width = 256;
-
-void Settings::set(const char* name, const char* value) {
-    if (!previous.contains(name))
-        previous.emplace(name, env_value(name));
-    env_set(name, value);
-}
-Settings::~Settings() {
-    for (const auto& [name, value] : previous)
-        if (value)
-            env_set(name.c_str(), value->c_str());
-        else
-            env_clear(name.c_str());
-}
 
 class Source final : public source::Source {
   public:
@@ -104,7 +92,7 @@ struct Layer {
     Tensor down;
     std::shared_ptr<weights::RoutedExpertCache> cache;
 
-    Layer(Device device, bool batched) {
+    Layer(Device device, bool batched, const weights::CachePolicy& policy = {}) {
         source.batched = batched;
         const std::array<std::string, 3> names{"model.block.0.mlp.experts.gate.weight",
                                                "model.block.0.mlp.experts.up.weight",
@@ -113,7 +101,7 @@ struct Layer {
         source.add(names[1], GGML_TYPE_Q5_0);
         source.add(names[2], GGML_TYPE_Q8_0);
         owner.begin_load();
-        owner.configure(8192, {}, false, {});
+        owner.configure(8192, policy, false, {});
         const auto loader = tyloi::weights::Loader(source, owner, {}, {.target = device});
         gate_up[0] = loader.routed(names[0], 0, experts, width, width, "gate");
         gate_up[1] = loader.routed(names[1], 0, experts, width, width, "up");
@@ -240,9 +228,6 @@ DenseTensor gguf_combined_contract_detail::activate(DenseTensor gate, DenseTenso
 void verify_gguf_combined_contract(Executor& executor) {
     using namespace gguf_combined_contract_detail;
     const Device device(kCUDA, mfq_current_cuda_device());
-    Settings settings;
-    settings.set("TYLOINFER_MOE_RAM_PCIE_FRACTION", "1");
-    settings.set("TYLOINFER_GGUF_PREFILL_MMQ", "1");
     KlMmqScope arithmetic(KlMmqMode::Default, executor.mmq());
     auto mode = Executor::current_ffn();
     mode.batch_serial = false;
@@ -250,10 +235,11 @@ void verify_gguf_combined_contract(Executor& executor) {
     int cases = 0;
     for (int storage = 0; storage < 3; ++storage) {
         const bool pageable = storage == 1, batched = storage == 2;
-        const auto budget = std::to_string(batched ? 3 * 256 * 8 * 34 : pageable ? 1 : 2 * 1024 * 1024);
-        settings.set("TYLOINFER_MOE_HOST_CACHE_BYTES", budget.c_str());
-        settings.set("TYLOINFER_MOE_DIRECT_RAM", pageable ? "0" : "1");
-        Layer layer(device, batched);
+        weights::CachePolicy policy;
+        policy.host_cache_bytes = batched ? 3 * 256 * 8 * 34 : pageable ? 1 : 2 * 1024 * 1024;
+        policy.ram_pcie = pageable;
+        policy.direct_ram = !pageable;
+        Layer layer(device, batched, policy);
         for (int tokens : {1, 2, 4, 5, 8, 64})
             for (auto dtype : {kFloat16, kFloat32}) {
                 const auto x = input(tokens, dtype, device), selected = ids(tokens, 0, device);
@@ -274,6 +260,8 @@ void verify_gguf_combined_contract(Executor& executor) {
                 gguf_storage_test::capture_window(
                     window, [&] { output = layer.run(x, selected, scores, limit); }, [&] { output = {}; });
                 require(window.valid() && window.nodes(), "combined FFN contract did not capture a public graph");
+                for (auto& [_, stage] : RoutedGraphRegistry::of(window).layers)
+                    stage->pcie_fraction = 1.0;
                 for (int rotation : {1, 2}) {
                     selected.copy_(ids(2, rotation, device));
                     scores.fill_(.1 * rotation);

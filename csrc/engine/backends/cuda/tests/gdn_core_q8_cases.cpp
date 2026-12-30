@@ -4,12 +4,9 @@
 #include "attention_window_fixture.h"
 #include "engine/backends/cuda/kernels/projection/gguf/linear.h"
 #include "engine/backends/cuda/ops/attention/gdn/launch.h"
-#include "engine/backends/cuda/native/env.h"
 
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -21,23 +18,6 @@ namespace tb = ::tyloi::cuda;
 using attention_window::data;
 
 void gdn_core_q8_case() {
-    const auto set_tiles = [](const char* value) {
-#ifdef _WIN32
-        _putenv_s("TYLOINFER_GDN_DECODE_TILES", value ? value : "");
-#else
-        if (value)
-            setenv("TYLOINFER_GDN_DECODE_TILES", value, 1);
-        else
-            unsetenv("TYLOINFER_GDN_DECODE_TILES");
-#endif
-    };
-    const auto* old_tiles = tyloi::cuda::env_lookup("TYLOINFER_GDN_DECODE_TILES");
-    const std::optional<std::string> saved_tiles = old_tiles ? std::optional<std::string>(old_tiles) : std::nullopt;
-    struct RestoreTiles {
-        const decltype(set_tiles)& set;
-        const std::optional<std::string>& saved;
-        ~RestoreTiles() { set(saved ? saved->c_str() : nullptr); }
-    } restore_tiles{set_tiles, saved_tiles};
     const auto bits = [](const tyloi::DenseTensor& a, const tyloi::DenseTensor& b, const char* label) {
         const auto x = a.cpu().contiguous(), y = b.cpu().contiguous();
         if (x.sizes() != y.sizes() || x.scalar_type() != y.scalar_type() ||
@@ -45,15 +25,14 @@ void gdn_core_q8_case() {
             throw std::runtime_error(label);
     };
     int checked = 0;
-    for (const char* tiles : {"1", "2", "4"})
+    for (const bool inplace : {false, true})
         for (int width : {32, 64, 128})
             for (bool half : {false, true})
                 for (bool output_half : {false, true})
                     for (bool transpose : {false, true}) {
                         const bool snapshot = (half != output_half) != transpose;
-                        set_tiles(tiles);
                         const int batch = width == 64 ? 2 : 1, nk = 2, nv = 6, channels = (2 * nk + nv) * width;
-                        const bool tiled = half, silu = output_half, inplace = *tiles != '1';
+                        const bool tiled = half, silu = output_half;
                         const auto dtype = half ? tyloi::kFloat16 : tyloi::kFloat32;
                         auto qkv = data({batch, 1, channels + 17}, 491, .4f).to(dtype).narrow(2, 0, channels);
                         auto gate = data({batch, 1, nv * width + 13}, 492, 2.f)
@@ -98,7 +77,7 @@ void gdn_core_q8_case() {
                         DecodeWindow graph(mfq_current_cuda_stream());
                         tyloi::cuda::test::capture_test_window(
                             graph, [&] { actual = decode(true); }, reset, [&] { actual.clear(); });
-                        const int repeats = width == 128 && *tiles == '4' ? 3 : 1;
+                        const int repeats = width == 128 && inplace ? 3 : 1;
                         for (int replay = 0; replay < repeats; ++replay) {
                             reset();
                             qkv.copy_(data(qkv.sizes().vec(), 501 + replay, .3f).to(dtype));

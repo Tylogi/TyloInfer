@@ -5,7 +5,6 @@
 #include "qsa_placement_fixture.h"
 #include "attention_runtime_fixture.h"
 #include "attention_window_fixture.h"
-#include "engine/backends/cuda/native/env.h"
 
 #include <filesystem>
 #include <iostream>
@@ -39,7 +38,7 @@ void qsa_history_prime_case() {
                                   false,
                                   {},
                                   execution.device,
-                                  cuda_kv_quantization()};
+                                  {}};
         auto weights = qsa_offload::make_weights(hidden, cfg);
         std::shared_ptr<KvMemoryManager> memory;
         if (mode) {

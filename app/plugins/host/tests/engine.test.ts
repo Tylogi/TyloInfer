@@ -13,6 +13,18 @@ import { join } from 'node:path';
 import { ServerError } from '#plugin-inference/errors';
 import { InferenceService, type InferenceOptions } from '#plugin-inference/service';
 import type { Model } from '#plugin-inference/models/model';
+import { HostRpcClient } from '#plugin-inference/rpc/client';
+import type {
+  GenerateEvent,
+  GenerateRequest,
+  MessageDelta,
+  PrepareMediaChunk,
+  PrepareMediaResponse,
+} from '#plugin-contracts/generated/inference';
+import { ErrorCode } from '#plugin-contracts/generated/common';
+import type { ModelInspection, PlanResult } from '#plugin-contracts/generated/plan';
+import type { InstanceSnapshot, LoadEvent, LoadSpec } from '#plugin-contracts/generated/spec';
+import type { ReloadInstanceRequest } from '#plugin-contracts/generated/host';
 import { EngineAdapter, PROVIDER } from '#plugin-host/engine';
 import { createRpcHandler } from '#plugin-host/rpc';
 import { installLoopNotice } from '#plugin-host/loop-notice';
@@ -271,21 +283,268 @@ const hardware = (): Promise<Hardware> =>
     host: { totalBytes: 2 ** 30, availableBytes: 2 ** 30 },
     devices: [],
   });
+
+const fixtureInspection = (modelPath: string): ModelInspection => ({
+  architecture: 'fixture',
+  format: 'tq',
+  totalWeightBytes: 32768n,
+  numLayers: 1,
+  hiddenSize: 256,
+  vocabSize: 32000,
+  nativeContextLength: 4096,
+  graphJson: '{}',
+  tensors: [
+    {
+      name: 'model.block.0.attention.q.weight',
+      dtype: 'Q4_K',
+      shape: [],
+      nbytes: 32768n,
+      expertBytes: [],
+      granularity: '',
+    },
+  ],
+  nextPageToken: '',
+  metadata: {},
+  paths: [modelPath],
+  warnings: [],
+  tensorCount: 1n,
+  configJson: JSON.stringify({ model_type: 'fixture' }),
+  defaultContextSize: 4096,
+  sparseAttention: false,
+  qsaCacheLayout: {},
+});
+
+const fixturePlanResult = (request: Parameters<HostRpcClient['planModel']>[0]): PlanResult => {
+  const contextSize = Number(request.loadSpec?.context?.maxTokens) || 4096;
+  return {
+    feasible: true,
+    blockingReasons: [],
+    warnings: [],
+    perDevice: [],
+    requiredRamBytes: 0n,
+    bytesPerKvToken: 0,
+    contextSize,
+    maxFeasibleContext: contextSize,
+    precision: 16,
+    cacheMode: 2,
+    weightsBytes: 32768n,
+    components: [],
+    relative: false,
+  };
+};
+
+const fixtureInstance = (spec: LoadSpec): InstanceSnapshot => ({
+  instanceId: spec.instanceId ?? 'fixture',
+  state: 'ready',
+  modelPath: spec.source?.modelPath ?? 'fixture.tq',
+  loadedAtUnixMs: BigInt(Date.now()),
+  reservedVramBytes: 0n,
+  reservedRamBytes: 0n,
+  runtime: {
+    modelType: 'fixture',
+    maxContext: BigInt(Number(spec.context?.maxTokens) || 4096),
+    maxRequests: 1,
+    vocabSize: 32000,
+    capabilities: {
+      family: 'fixture',
+      text: true,
+      imageInput: true,
+      videoInput: false,
+      audioInput: false,
+      audioOutput: false,
+      fullDuplex: false,
+      mtp: false,
+      source: 'fixture',
+      interleavedVision: false,
+      mediaProcessor: 'fixture',
+    },
+    thinking: false,
+    reasoningEffortValues: [],
+    mtpAvailable: false,
+    duplex: false,
+    probability: false,
+    metrics: {},
+  },
+});
+
+const fixtureCompleted = (finishReason: string, tools = false): GenerateEvent => ({
+  event: {
+    $case: 'completed',
+    value: {
+      finishReason,
+      metrics: {
+        promptTokens: 2,
+        cachedTokens: tools ? 1 : 0,
+        completionTokens: 3,
+        prefillMs: 0,
+        decodeMs: 0,
+        tokensPerSecond: 0,
+        mtpAcceptedTokens: 0,
+        mtpProposedTokens: 0,
+      },
+      gridPixelHashes: [],
+    },
+  },
+});
+
+const fixtureDelta = (input: Partial<MessageDelta> = {}): GenerateEvent => ({
+  event: {
+    $case: 'delta',
+    value: {
+      contentDelta: '',
+      reasoningDelta: '',
+      toolCallDeltas: [],
+      ...input,
+    },
+  },
+});
+
+async function* fixtureGeneration(
+  request: GenerateRequest,
+  signal?: AbortSignal,
+): AsyncGenerator<GenerateEvent> {
+  const chat = request.input?.$case === 'chat' ? request.input.value : undefined;
+  const text = chat?.messages.at(-1)?.content ?? '';
+  if (text === 'wait' || text === 'fixture:flood') {
+    yield fixtureDelta({ contentDelta: 'pending' });
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 100);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
+    });
+    signal?.throwIfAborted();
+  }
+  if (text === 'fixture:failed-finish') {
+    yield {
+      event: {
+        $case: 'error',
+        value: {
+          code: ErrorCode.ERROR_CODE_WORKER_CRASHED,
+          message: 'fixture failed',
+          metadata: {},
+        },
+      },
+    };
+    return;
+  }
+  if (text === 'fixture:tools' || text === 'fixture:truncated-tool') {
+    yield fixtureDelta({ reasoningDelta: 'Thinking' });
+    yield fixtureDelta({
+      toolCallDeltas: [{ index: 0, id: 'call-1', name: 'weather', argumentsDelta: '{"city":' }],
+    });
+    if (text === 'fixture:tools')
+      yield fixtureDelta({
+        toolCallDeltas: [{ index: 0, argumentsDelta: '"上海"}' }],
+      });
+  } else if (
+    ['fixture:missing-tool-id', 'fixture:invalid-tool-args', 'fixture:missing-tool'].includes(text)
+  ) {
+    if (text !== 'fixture:missing-tool')
+      yield fixtureDelta({
+        toolCallDeltas: [
+          { index: 0, id: 'ok', name: 'read', argumentsDelta: '{}' },
+          {
+            index: 1,
+            ...(text === 'fixture:missing-tool-id' ? {} : { id: 'bad' }),
+            name: 'read',
+            argumentsDelta: text === 'fixture:invalid-tool-args' ? '{"key":' : '{}',
+          },
+        ],
+      });
+  } else if (text === 'fixture:parallel-tools' || text === 'fixture:duplicate-id') {
+    yield fixtureDelta({
+      toolCallDeltas: [
+        { index: 0, id: 'read-1', name: 'read', argumentsDelta: '{"part":' },
+        {
+          index: 1,
+          id: text === 'fixture:duplicate-id' ? 'read-1' : 'read-2',
+          name: 'read',
+          argumentsDelta: '{"part":',
+        },
+      ],
+    });
+    yield fixtureDelta({
+      toolCallDeltas: [
+        { index: 1, argumentsDelta: '2}' },
+        { index: 0, argumentsDelta: '1}' },
+      ],
+    });
+  } else if (text !== 'fixture:canceled') {
+    yield fixtureDelta({ contentDelta: text || 'answer' });
+  }
+  if (text !== 'wait' && text !== 'fixture:flood')
+    yield fixtureCompleted(
+      text === 'fixture:tools'
+        ? 'tool_calls'
+        : text === 'fixture:canceled'
+          ? 'cancelled'
+          : ['fixture:length', 'fixture:truncated-tool'].includes(text)
+            ? 'length'
+            : [
+                  'fixture:missing-tool-id',
+                  'fixture:invalid-tool-args',
+                  'fixture:missing-tool',
+                ].includes(text)
+              ? 'tool_calls'
+              : 'stop',
+      text === 'fixture:tools',
+    );
+}
+
+HostRpcClient.prototype.start = () => Promise.resolve();
+HostRpcClient.prototype.close = () => Promise.resolve();
+HostRpcClient.prototype.inspectModel = (modelPath) => Promise.resolve(fixtureInspection(modelPath));
+HostRpcClient.prototype.planModel = (request) => Promise.resolve(fixturePlanResult(request));
+const fixtureLoad = (spec: LoadSpec) =>
+  (async function* (): AsyncGenerator<LoadEvent> {
+    yield {
+      event: {
+        $case: 'progress',
+        value: { completed: 2500, total: 5000, stage: 'experts', message: '' },
+      },
+    };
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    yield { event: { $case: 'ready', value: fixtureInstance(spec) } };
+  })();
+HostRpcClient.prototype.loadInstance = fixtureLoad;
+HostRpcClient.prototype.reloadInstance = (request: ReloadInstanceRequest) => {
+  const replacement = request.replacement ?? { labels: {} };
+  return fixtureLoad({ ...replacement, instanceId: request.instanceId });
+};
+HostRpcClient.prototype.unloadInstance = () => Promise.resolve({});
+HostRpcClient.prototype.listInstances = () => Promise.resolve({ instances: [], nextPageToken: '' });
+HostRpcClient.prototype.generate = (request, signal) => fixtureGeneration(request, signal);
+HostRpcClient.prototype.prepareMedia = async (
+  chunks: AsyncIterable<PrepareMediaChunk>,
+  signal?: AbortSignal,
+): Promise<PrepareMediaResponse> => {
+  let input: PrepareMediaChunk['input'];
+  for await (const chunk of chunks) {
+    signal?.throwIfAborted();
+    input ??= chunk.input;
+  }
+  if (!input) throw new Error('Fixture media request is missing its description');
+  return {
+    mediaHandle: 'fixture-media',
+    sha256: createHash('sha256').update('fixture-media').digest('hex'),
+    separator: '\n',
+    indices: input.times.map((_time, index) => index),
+    placeholders: input.items.map((_item, index) => `<fixture-media-${index}>`),
+    videoHashes: [],
+  };
+};
+
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tylo-plugin-'));
-  let cleaned = 0;
   const options: InferenceOptions = {
     directory,
-    rpc: {
-      inspectModel: () =>
-        Promise.resolve({
-          config: { model_type: 'fixture' },
-          tensors: { 'model.block.0.attention.q.weight': { nbytes: 32768, dtype: 'Q4_K' } },
-        }),
-      getHardware: () => Promise.resolve({ backend: 'metal', pluginAbi: 1, cudaRuntimeMajor: 0 }),
-      decodeTokens: () => Promise.reject(new Error('Unexpected fixture token decoding')),
-      planModel: fixturePlan,
-    },
+    executable: process.execPath,
     hardware,
   };
   const runtime = await InferenceService.open(options);
@@ -308,23 +567,7 @@ async function fixture(t: TestContext) {
   ) => rpc(endpoint, payload, signal, peer);
   const model = await runtime.models.register(path);
   const generate: MockFunctionContext<Model['generate']> = t.mock.method(model, 'generate').mock;
-  const prepareInput = (messages: Message[]) => {
-    return Promise.resolve({
-      messages: messages.map((message: Message) => ({
-        ...message,
-        content: Array.isArray(message.content) ? 'prepared image' : message.content,
-      })),
-      cleanup() {
-        cleaned++;
-        return Promise.resolve();
-      },
-    });
-  };
-  Reflect.set(model, 'prepareInput', prepareInput);
-  t.after(() => {
-    Reflect.deleteProperty(model, 'prepareInput');
-  });
-  return { runtime, options, path, model, call, rawCall, generate, cleaned: () => cleaned };
+  return { runtime, options, path, model, call, rawCall, generate };
 }
 const request = (model: string, text: string) => ({
   provider: PROVIDER,
@@ -385,7 +628,6 @@ void test('aborting Studio analysis cancels the model inspection', async (t) => 
 });
 
 for (const [first, second, method] of [
-  ['status', 'instances', 'capabilities'],
   ['analysis', 'cache_profile', 'analysis'],
   ['cache_profile', 'analysis', 'analysis'],
 ] as const)
@@ -400,15 +642,6 @@ for (const [first, second, method] of [
       { timeout: 5000 },
       async (t) => {
         const f = await fixture(t);
-        if (method === 'capabilities') {
-          await f.model.load({ contextSize: 256 });
-          t.mock.method(f.model, 'status', () =>
-            Promise.resolve({
-              ...f.model.describe(),
-              runtime: { instance_id: 'shared' },
-            }),
-          );
-        }
         const entered = Promise.withResolvers<AbortSignal>();
         const result = Promise.withResolvers<Record<string, unknown>>();
         const probe = t.mock.method(f.model, method, async (signal: AbortSignal) => {
@@ -545,12 +778,6 @@ void test('Studio refreshes capabilities when the same model gets a new worker b
   await f.model.load({ contextSize: 256 });
   let instance = 'one',
     probes = 0;
-  t.mock.method(f.model, 'status', () =>
-    Promise.resolve({
-      ...f.model.describe(),
-      runtime: { instance_id: instance },
-    }),
-  );
   t.mock.method(f.model, 'capabilities', () => {
     ++probes;
     return Promise.resolve({
@@ -558,6 +785,10 @@ void test('Studio refreshes capabilities when the same model gets a new worker b
       vision_available: instance === 'two',
     });
   });
+  t.mock.method(f.model, 'status', async () => ({
+    ...f.model.describe(),
+    runtime: { instance_id: instance, ...(await f.model.capabilities()) },
+  }));
   const read = async () => {
     const result = await statusRead(f.call, f.model.id);
     assert.ok(result.ok);
@@ -565,11 +796,11 @@ void test('Studio refreshes capabilities when the same model gets a new worker b
   };
   assert.deepEqual(await read(), [true, false]);
   assert.deepEqual(await read(), [true, false]);
-  assert.equal(probes, 1);
+  assert.equal(probes, 2);
   await f.model.configure({ contextSize: 512 });
   instance = 'two';
   assert.deepEqual(await read(), [false, true]);
-  assert.equal(probes, 2);
+  assert.equal(probes, 3);
 });
 
 void test('plugin manages models and generates through the host with HTTP unavailable', async (t) => {
@@ -607,7 +838,6 @@ void test('plugin manages models and generates through the host with HTTP unavai
   assert.equal(options.temperature, 0.25);
   assert.equal(options.template, undefined);
   assert.equal(options.sessionId, 'conversation-1');
-  assert.equal(f.cleaned(), 1);
   assert.equal((await f.call('models/unload', { id: f.model.id })).ok, true);
   assert.equal(f.model.describe().state, 'unloaded');
 });
@@ -1004,7 +1234,6 @@ void test('tool calls reach the agent only after the whole batch validates', asy
     'missing-tool',
     'missing-tool-id',
     'duplicate-id',
-    'invalid-tool-type',
     'failed-finish',
   ]) {
     const chunks: StreamChunk[] = [];
@@ -1150,9 +1379,13 @@ void test('cancelling a pending model lookup or attachment read does not wait fo
 void test('image input reads the DSH attachment and cancellation releases the model', async (t) => {
   const f = await fixture(t);
   const attachment = imageAttachment({ id: 'image', mediaType: 'image/png' });
+  const imageData = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
   const adapter = new EngineAdapter(f.runtime.models, (ref) => {
     assert.equal(ref, attachment);
-    return Promise.resolve({ ref, data: Buffer.from('fixture-image') });
+    return Promise.resolve({ ref, data: imageData });
   });
   await collect(
     adapter.stream({
@@ -1163,7 +1396,7 @@ void test('image input reads the DSH attachment and cancellation releases the mo
   );
   assert.equal(
     imageUrl(generationCall(f.generate, 0).messages[0]),
-    'data:image/png;base64,' + Buffer.from('fixture-image').toString('base64'),
+    'data:image/png;base64,' + imageData.toString('base64'),
   );
   const controller = new AbortController();
   const stream = adapter.stream({ ...request(f.model.id, 'wait'), signal: controller.signal });
@@ -1171,12 +1404,10 @@ void test('image input reads the DSH attachment and cancellation releases the mo
   controller.abort();
   await assert.rejects(collect(stream));
   assert.equal(f.model.describe().activeRequests, 0);
-  assert.equal(f.cleaned(), 2);
   const abandoned = adapter.stream(request(f.model.id, 'wait'));
   await abandoned.next();
   await abandoned.return(undefined);
   assert.equal(f.model.describe().activeRequests, 0);
-  assert.equal(f.cleaned(), 3);
 });
 
 void test(

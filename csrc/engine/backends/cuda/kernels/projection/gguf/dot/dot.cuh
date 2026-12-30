@@ -1,4 +1,5 @@
 #pragma once
+#include "engine/tensor/encoding/ggml/quant.h"
 #include "engine/backends/cuda/kernels/ggml/vecdotq.cuh"
 #include <type_traits>
 

@@ -6,7 +6,6 @@
 #include "engine/backends/cuda/executor/working_set.h"
 #include "engine/backends/cuda/native/tensor/tensor.h"
 #include "engine/backends/cuda/native/context.h"
-#include "engine/backends/cuda/native/env.h"
 #include "engine/backends/cuda/ops/gguf/projection.h"
 #include "engine/backends/cuda/ops/ffn/experts/moe.h"
 #include "engine/backends/cuda/ops/projection/projection.h"
@@ -224,14 +223,9 @@ void test_pinned_startup_priority() {
 
 void test_expert_staging_reclaim(int device_index) {
     using namespace tyloi;
-    constexpr auto direct = "TYLOINFER_MOE_DIRECT_RAM";
-    const auto saved = cuda::env_value(direct);
-    cuda::env_set(direct, "0");
-    auto cache = std::make_shared<weights::RoutedExpertCache>(0, 1u << 20, 0);
-    if (saved)
-        cuda::env_set(direct, saved->c_str());
-    else
-        cuda::env_clear(direct);
+    // Keep the source image pageable so the pinned accounting below isolates
+    // the rounded upload packet rather than a host-cache arena.
+    auto cache = std::make_shared<weights::RoutedExpertCache>(0, 1, 0);
 
     auto bank = std::make_shared<GgmlExpertBank>();
     bank->cache = cache;
@@ -247,7 +241,7 @@ void test_expert_staging_reclaim(int device_index) {
     const auto before = cuda::tensor_host_bytes.load();
     const auto pinned_before = cuda::pinned_memory_budget_stats().live_bytes;
     const std::array<std::int64_t, 1> expert{0};
-    auto prepared = cache->prepare(*bank, expert);
+    auto prepared = cache->prepare(*bank, expert, nullptr, false);
     prepared.wait();
     TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(cuda::current_stream(device_index).stream()));
     const auto staged = cuda::tensor_host_bytes.load();
