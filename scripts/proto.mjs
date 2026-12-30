@@ -30,10 +30,17 @@ function normalize(source, typesOnly) {
 
 try {
   const buf = fileURLToPath(import.meta.resolve('@bufbuild/buf/bin/buf'));
-  execFileSync(process.execPath, [buf, 'generate', 'protocol', '--output', output], {
-    env: { ...process.env, PATH: [resolve('node_modules/.bin'), process.env.PATH].join(delimiter) },
-    stdio: 'inherit',
-  });
+  execFileSync(
+    process.execPath,
+    [buf, 'generate', 'protocol', '--template', 'protocol/buf.gen.yaml', '--output', output],
+    {
+      env: {
+        ...process.env,
+        PATH: [resolve('node_modules/.bin'), process.env.PATH].join(delimiter),
+      },
+      stdio: 'inherit',
+    },
+  );
   for (const root of [contracts, 'app/shared/inference/rpc/generated']) {
     const generated = join(output, root);
     const files = readdirSync(generated).sort();

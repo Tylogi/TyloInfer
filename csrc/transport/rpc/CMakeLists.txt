@@ -77,6 +77,6 @@ if(BUILD_TESTING)
     tyloinfer_test(cpu tyloinfer-rpc-auth-test)
 
     tyloinfer_test(cpu tyloinfer-rpc-roundtrip "${TYLOINFER_NODE_EXECUTABLE}"
-        "${TYLOINFER_REPOSITORY_ROOT}/app/inference/tests/rpc.test.ts" $<TARGET_FILE:tyloinfer-rpc-test>)
+        "${TYLOINFER_REPOSITORY_ROOT}/app/shared/inference/tests/rpc.test.ts" $<TARGET_FILE:tyloinfer-rpc-test>)
     set_tests_properties(tyloinfer-rpc-roundtrip PROPERTIES TIMEOUT 30)
 endif()
