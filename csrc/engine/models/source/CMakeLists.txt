@@ -17,6 +17,9 @@ target_compile_features(mfq-model-graph PUBLIC cxx_std_17)
 set_target_properties(mfq-model-graph PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(mfq-model-source STATIC
+    ../../requests/tokenizer.cpp
+    ../../requests/text/hf_tokenizer.cpp
+    tokenizer_inspect.cpp
     ../lfm3/assets.cpp
     model.cpp
     model.h

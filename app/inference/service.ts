@@ -1,5 +1,8 @@
 import { basename, join, resolve } from 'node:path';
-import { standaloneHardware } from './hardware.ts';
+import { ResourceMonitor } from './monitor.ts';
+import { modelReads } from './rpc/reads.ts';
+import { HostRpcClient } from './rpc/client.ts';
+import { hardwareFromSnapshot, standaloneHardware } from './hardware.ts';
 import { NativeHost } from './native-host.ts';
 import { CATALOG_FILE } from './data-dir.ts';
 import { Database } from './db/database.ts';
@@ -25,6 +28,8 @@ export class InferenceService {
   readonly media;
   readonly voice;
   readonly hardware;
+  readonly monitor = new ResourceMonitor();
+  readonly #rpc?: HostRpcClient;
   private readonly lock;
   private readonly host?: NativeHost;
   private closing?: Promise<void>;
@@ -44,13 +49,26 @@ export class InferenceService {
           this.models.reclaimPrefixSpace(path, required),
       });
       this.voice = new Voice(database, this.downloads);
-      if (options.executable && /^tyloi-host(?:\.exe)?$/i.test(basename(options.executable)))
-        this.host = new NativeHost();
+      if (options.executable && /^tyloi-host(?:\.exe)?$/i.test(basename(options.executable))) {
+        this.#rpc = new HostRpcClient();
+        // The legacy worker manager starts only when a model or media operation needs it.
+        this.host = new NativeHost(options.executable, options.runtimeEnvironment);
+      }
+      const rpc = this.#rpc;
+      let sequence = 0;
       this.hardware =
         options.hardware ??
-        (() =>
-          this.host?.hardware() ??
-          standaloneHardware(options.executable, options.runtimeEnvironment));
+        (async (signal?: AbortSignal) => {
+          if (!rpc) return standaloneHardware();
+          const snapshot = await rpc.getHardware(signal);
+          return {
+            ...hardwareFromSnapshot(snapshot),
+            engines: this.host?.reservations.size ?? 0,
+            sample_age_ms: Math.max(0, Date.now() - Number(snapshot.sampledAtUnixMs)),
+            sequence: ++sequence,
+            stale: false,
+          };
+        });
       this.models = new Models(database, {
         ...options,
         maxRequests:
@@ -62,6 +80,7 @@ export class InferenceService {
         realtime:
           options.realtime ?? ((status) => openAudio(this.host, () => this.voice.assets(), status)),
         host: this.host,
+        rpc: rpc ? modelReads(rpc) : options.rpc,
         hardware: this.hardware,
         media: this.media,
       });
@@ -80,7 +99,10 @@ export class InferenceService {
     signal?.throwIfAborted();
     const inference = new InferenceService(options);
     try {
-      await inference.host?.start(options.executable!, options.runtimeEnvironment, signal);
+      if (inference.#rpc && options.executable) {
+        await inference.#rpc.start(options.executable, options.runtimeEnvironment, signal);
+        inference.monitor.start(inference.#rpc);
+      }
       await inference.models.refresh(signal);
       signal?.throwIfAborted();
       inference.downloads.start();
@@ -94,7 +116,8 @@ export class InferenceService {
   close() {
     return (this.closing ??= (async () => {
       const results = await Promise.allSettled([this.models.close(), this.downloads.close()]);
-      if (this.host) results.push(...(await Promise.allSettled([this.host.close()])));
+      await this.monitor.close();
+      results.push(...(await Promise.allSettled([this.host?.close(), this.#rpc?.close()])));
       try {
         this.database.close();
       } finally {

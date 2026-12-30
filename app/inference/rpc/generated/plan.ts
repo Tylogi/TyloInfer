@@ -36,6 +36,11 @@ export interface HardwareSnapshot {
   driverVersion: string;
   metalFeatureSet: string;
   hipRuntimeVersion: string;
+  commitLimitBytes?: bigint | undefined;
+  commitAvailableBytes?: bigint | undefined;
+  cudaManagedKvBytes?: bigint | undefined;
+  cudaStagingBytes?: bigint | undefined;
+  memoryArchitecture: string;
 }
 
 export interface StaticSnapshot {
@@ -64,12 +69,17 @@ export interface TensorEntry {
   dtype: string;
   shape: bigint[];
   nbytes: bigint;
+  expertBytes: number[];
+  granularity: string;
 }
 
 export interface InspectModelRequest {
   modelPath: string;
   pageSize?: number | undefined;
   pageToken?: string | undefined;
+  companionPaths: string[];
+  configPath?: string | undefined;
+  analysis?: boolean | undefined;
 }
 
 export interface ModelCapabilities {
@@ -98,11 +108,25 @@ export interface ModelInspection {
   tensors: TensorEntry[];
   nextPageToken: string;
   metadata: { [key: string]: string };
+  paths: string[];
+  warnings: string[];
+  tensorCount: bigint;
+  configJson: string;
+  defaultContextSize: number;
+  sparseAttention: boolean;
+  decisionVocabularyReadout?: boolean | undefined;
+  visionResident?: boolean | undefined;
+  qsaCacheLayout: { [key: string]: bigint };
 }
 
 export interface ModelInspection_MetadataEntry {
   key: string;
   value: string;
+}
+
+export interface ModelInspection_QsaCacheLayoutEntry {
+  key: string;
+  value: bigint;
 }
 
 export interface PlanModelRequest {
@@ -308,6 +332,11 @@ function createBaseHardwareSnapshot(): HardwareSnapshot {
     driverVersion: '',
     metalFeatureSet: '',
     hipRuntimeVersion: '',
+    commitLimitBytes: undefined,
+    commitAvailableBytes: undefined,
+    cudaManagedKvBytes: undefined,
+    cudaStagingBytes: undefined,
+    memoryArchitecture: '',
   };
 }
 
@@ -372,6 +401,41 @@ export const HardwareSnapshot: MessageFns<HardwareSnapshot> = {
     }
     if (message.hipRuntimeVersion !== '') {
       writer.uint32(122).string(message.hipRuntimeVersion);
+    }
+    if (message.commitLimitBytes !== undefined) {
+      if (BigInt.asUintN(64, message.commitLimitBytes) !== message.commitLimitBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.commitLimitBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(128).uint64(message.commitLimitBytes);
+    }
+    if (message.commitAvailableBytes !== undefined) {
+      if (BigInt.asUintN(64, message.commitAvailableBytes) !== message.commitAvailableBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.commitAvailableBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(136).uint64(message.commitAvailableBytes);
+    }
+    if (message.cudaManagedKvBytes !== undefined) {
+      if (BigInt.asUintN(64, message.cudaManagedKvBytes) !== message.cudaManagedKvBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.cudaManagedKvBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(144).uint64(message.cudaManagedKvBytes);
+    }
+    if (message.cudaStagingBytes !== undefined) {
+      if (BigInt.asUintN(64, message.cudaStagingBytes) !== message.cudaStagingBytes) {
+        throw new globalThis.Error(
+          'value provided for field message.cudaStagingBytes of type uint64 too large',
+        );
+      }
+      writer.uint32(152).uint64(message.cudaStagingBytes);
+    }
+    if (message.memoryArchitecture !== '') {
+      writer.uint32(162).string(message.memoryArchitecture);
     }
     return writer;
   },
@@ -501,6 +565,46 @@ export const HardwareSnapshot: MessageFns<HardwareSnapshot> = {
           }
 
           message.hipRuntimeVersion = reader.string();
+          continue;
+        }
+        case 16: {
+          if (tag !== 128) {
+            break;
+          }
+
+          message.commitLimitBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 17: {
+          if (tag !== 136) {
+            break;
+          }
+
+          message.commitAvailableBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 18: {
+          if (tag !== 144) {
+            break;
+          }
+
+          message.cudaManagedKvBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 19: {
+          if (tag !== 152) {
+            break;
+          }
+
+          message.cudaStagingBytes = reader.uint64() as bigint;
+          continue;
+        }
+        case 20: {
+          if (tag !== 162) {
+            break;
+          }
+
+          message.memoryArchitecture = reader.string();
           continue;
         }
       }
@@ -677,7 +781,7 @@ export const GetHardwareRequest: MessageFns<GetHardwareRequest> = {
 };
 
 function createBaseTensorEntry(): TensorEntry {
-  return { name: '', dtype: '', shape: [], nbytes: 0n };
+  return { name: '', dtype: '', shape: [], nbytes: 0n, expertBytes: [], granularity: '' };
 }
 
 export const TensorEntry: MessageFns<TensorEntry> = {
@@ -705,6 +809,14 @@ export const TensorEntry: MessageFns<TensorEntry> = {
         );
       }
       writer.uint32(32).uint64(message.nbytes);
+    }
+    writer.uint32(42).fork();
+    for (const v of message.expertBytes) {
+      writer.double(v);
+    }
+    writer.join();
+    if (message.granularity !== '') {
+      writer.uint32(50).string(message.granularity);
     }
     return writer;
   },
@@ -758,6 +870,32 @@ export const TensorEntry: MessageFns<TensorEntry> = {
           message.nbytes = reader.uint64() as bigint;
           continue;
         }
+        case 5: {
+          if (tag === 41) {
+            message.expertBytes.push(reader.double());
+
+            continue;
+          }
+
+          if (tag === 42) {
+            const end2 = reader.uint32() + reader.pos;
+            while (reader.pos < end2) {
+              message.expertBytes.push(reader.double());
+            }
+
+            continue;
+          }
+
+          break;
+        }
+        case 6: {
+          if (tag !== 50) {
+            break;
+          }
+
+          message.granularity = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -769,7 +907,14 @@ export const TensorEntry: MessageFns<TensorEntry> = {
 };
 
 function createBaseInspectModelRequest(): InspectModelRequest {
-  return { modelPath: '', pageSize: undefined, pageToken: undefined };
+  return {
+    modelPath: '',
+    pageSize: undefined,
+    pageToken: undefined,
+    companionPaths: [],
+    configPath: undefined,
+    analysis: undefined,
+  };
 }
 
 export const InspectModelRequest: MessageFns<InspectModelRequest> = {
@@ -782,6 +927,15 @@ export const InspectModelRequest: MessageFns<InspectModelRequest> = {
     }
     if (message.pageToken !== undefined) {
       writer.uint32(26).string(message.pageToken);
+    }
+    for (const v of message.companionPaths) {
+      writer.uint32(34).string(v);
+    }
+    if (message.configPath !== undefined) {
+      writer.uint32(42).string(message.configPath);
+    }
+    if (message.analysis !== undefined) {
+      writer.uint32(48).bool(message.analysis);
     }
     return writer;
   },
@@ -815,6 +969,30 @@ export const InspectModelRequest: MessageFns<InspectModelRequest> = {
           }
 
           message.pageToken = reader.string();
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.companionPaths.push(reader.string());
+          continue;
+        }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.configPath = reader.string();
+          continue;
+        }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.analysis = reader.bool();
           continue;
         }
       }
@@ -988,6 +1166,15 @@ function createBaseModelInspection(): ModelInspection {
     tensors: [],
     nextPageToken: '',
     metadata: {},
+    paths: [],
+    warnings: [],
+    tensorCount: 0n,
+    configJson: '',
+    defaultContextSize: 0,
+    sparseAttention: false,
+    decisionVocabularyReadout: undefined,
+    visionResident: undefined,
+    qsaCacheLayout: {},
   };
 }
 
@@ -1033,6 +1220,38 @@ export const ModelInspection: MessageFns<ModelInspection> = {
     }
     Object.entries(message.metadata).forEach(([key, value]) => {
       ModelInspection_MetadataEntry.encode({ key, value }, writer.uint32(98).fork()).join();
+    });
+    for (const v of message.paths) {
+      writer.uint32(106).string(v);
+    }
+    for (const v of message.warnings) {
+      writer.uint32(114).string(v);
+    }
+    if (message.tensorCount !== 0n) {
+      if (BigInt.asUintN(64, message.tensorCount) !== message.tensorCount) {
+        throw new globalThis.Error(
+          'value provided for field message.tensorCount of type uint64 too large',
+        );
+      }
+      writer.uint32(120).uint64(message.tensorCount);
+    }
+    if (message.configJson !== '') {
+      writer.uint32(130).string(message.configJson);
+    }
+    if (message.defaultContextSize !== 0) {
+      writer.uint32(136).int32(message.defaultContextSize);
+    }
+    if (message.sparseAttention !== false) {
+      writer.uint32(144).bool(message.sparseAttention);
+    }
+    if (message.decisionVocabularyReadout !== undefined) {
+      writer.uint32(152).bool(message.decisionVocabularyReadout);
+    }
+    if (message.visionResident !== undefined) {
+      writer.uint32(160).bool(message.visionResident);
+    }
+    Object.entries(message.qsaCacheLayout).forEach(([key, value]) => {
+      ModelInspection_QsaCacheLayoutEntry.encode({ key, value }, writer.uint32(170).fork()).join();
     });
     return writer;
   },
@@ -1143,6 +1362,81 @@ export const ModelInspection: MessageFns<ModelInspection> = {
           }
           continue;
         }
+        case 13: {
+          if (tag !== 106) {
+            break;
+          }
+
+          message.paths.push(reader.string());
+          continue;
+        }
+        case 14: {
+          if (tag !== 114) {
+            break;
+          }
+
+          message.warnings.push(reader.string());
+          continue;
+        }
+        case 15: {
+          if (tag !== 120) {
+            break;
+          }
+
+          message.tensorCount = reader.uint64() as bigint;
+          continue;
+        }
+        case 16: {
+          if (tag !== 130) {
+            break;
+          }
+
+          message.configJson = reader.string();
+          continue;
+        }
+        case 17: {
+          if (tag !== 136) {
+            break;
+          }
+
+          message.defaultContextSize = reader.int32();
+          continue;
+        }
+        case 18: {
+          if (tag !== 144) {
+            break;
+          }
+
+          message.sparseAttention = reader.bool();
+          continue;
+        }
+        case 19: {
+          if (tag !== 152) {
+            break;
+          }
+
+          message.decisionVocabularyReadout = reader.bool();
+          continue;
+        }
+        case 20: {
+          if (tag !== 160) {
+            break;
+          }
+
+          message.visionResident = reader.bool();
+          continue;
+        }
+        case 21: {
+          if (tag !== 170) {
+            break;
+          }
+
+          const entry21 = ModelInspection_QsaCacheLayoutEntry.decode(reader, reader.uint32());
+          if (entry21.value !== undefined) {
+            message.qsaCacheLayout[entry21.key] = entry21.value;
+          }
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1203,6 +1497,63 @@ export const ModelInspection_MetadataEntry: MessageFns<ModelInspection_MetadataE
     return message;
   },
 };
+
+function createBaseModelInspection_QsaCacheLayoutEntry(): ModelInspection_QsaCacheLayoutEntry {
+  return { key: '', value: 0n };
+}
+
+export const ModelInspection_QsaCacheLayoutEntry: MessageFns<ModelInspection_QsaCacheLayoutEntry> =
+  {
+    encode(
+      message: ModelInspection_QsaCacheLayoutEntry,
+      writer: BinaryWriter = new BinaryWriter(),
+    ): BinaryWriter {
+      if (message.key !== '') {
+        writer.uint32(10).string(message.key);
+      }
+      if (message.value !== 0n) {
+        if (BigInt.asUintN(64, message.value) !== message.value) {
+          throw new globalThis.Error(
+            'value provided for field message.value of type uint64 too large',
+          );
+        }
+        writer.uint32(16).uint64(message.value);
+      }
+      return writer;
+    },
+
+    decode(input: BinaryReader | Uint8Array, length?: number): ModelInspection_QsaCacheLayoutEntry {
+      const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseModelInspection_QsaCacheLayoutEntry();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.key = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.value = reader.uint64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    },
+  };
 
 function createBasePlanModelRequest(): PlanModelRequest {
   return { loadSpec: undefined, includeBreakdown: undefined };

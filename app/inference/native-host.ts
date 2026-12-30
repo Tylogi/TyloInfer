@@ -41,15 +41,27 @@ export class NativeHost {
   private session = new HostSession();
   private command = '';
   private environment?: NodeJS.ProcessEnv;
+  private starting?: Promise<void>;
   private restarting?: Promise<void>;
   private closing = false;
+
+  constructor(command = '', environment?: NodeJS.ProcessEnv) {
+    this.command = command;
+    this.environment = environment;
+  }
 
   async start(command: string, environment?: NodeJS.ProcessEnv, signal?: AbortSignal) {
     if (this.closing) throw failure('Host closed');
     if (this.command) throw failure('Host already started');
     this.command = command;
     this.environment = environment;
-    return this.session.start(command, environment, signal);
+    const starting = this.session.start(command, environment, signal);
+    this.starting = starting;
+    try {
+      await starting;
+    } finally {
+      if (this.starting === starting) this.starting = undefined;
+    }
   }
 
   get pid() {
@@ -81,13 +93,16 @@ export class NativeHost {
   ) {
     if (this.closing) throw failure('Host closed');
     signal?.throwIfAborted();
+    if (this.starting) await waitWithSignal(this.starting, signal);
+    if (this.closing) throw failure('Host closed');
     if (modelReads.has(op) || ['hardware.status', 'model.prepare', 'engine.load'].includes(op)) {
-      if (this.session.failed && !this.restarting) {
+      if (this.command && (this.session.failed || !this.session.pid) && !this.restarting) {
         this.restarting = this.restart().finally(() => {
           this.restarting = undefined;
         });
       }
       if (this.restarting) await waitWithSignal(this.restarting, signal);
+      if (this.closing) throw failure('Host closed');
     }
     return this.session.request(op, params, timeout, listener, signal);
   }
@@ -115,7 +130,11 @@ export class NativeHost {
 
   async close() {
     this.closing = true;
-    await this.session.close();
+    const starting = this.starting;
+    const restarting = this.restarting;
+    const closing = this.session.close();
+    await Promise.allSettled([starting, restarting]);
+    await closing;
   }
 }
 

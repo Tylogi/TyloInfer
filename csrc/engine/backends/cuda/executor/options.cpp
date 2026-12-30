@@ -33,10 +33,6 @@ bool kv_vram_preallocated() {
     const auto* value = tyloi::cuda::env_lookup("TYLOINFER_KV_VRAM_PREALLOCATED");
     return value && value[0] == '1';
 }
-bool vision_resident() {
-    const auto* value = tyloi::cuda::env_lookup("TYLOINFER_CUDA_VISION_RESIDENT");
-    return value && value[0] == '1';
-}
 namespace {
 bool exact_one(const char* name, bool fallback = false) {
     const auto* value = tyloi::cuda::env_lookup(name);

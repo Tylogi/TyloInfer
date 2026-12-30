@@ -1,3 +1,4 @@
+import { fixtureReads } from './fixtures/model-reads.ts';
 import { itemAt } from './itemAt.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -15,11 +16,10 @@ void test('optimization updates verify release assets and preserve disabled pack
     {
       roots: [],
       executable: process.execPath,
-      runtimeArguments: [
-        '-e',
-        'console.log(JSON.stringify({backend:"cuda",abi:1,cuda_runtime_major:12}))',
-        '--',
-      ],
+      rpc: {
+        ...fixtureReads(),
+        getHardware: () => Promise.resolve({ backend: 'cuda', pluginAbi: 1, cudaRuntimeMajor: 12 }),
+      },
       runtimeEnvironment: { TYLOINFER_PLUGIN_DIR: root },
     },
     () => busy,

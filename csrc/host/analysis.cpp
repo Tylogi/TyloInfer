@@ -1,116 +1,73 @@
 #include "host.h"
-#include "engine/models/source/model.h"
-#include "engine/models/source/mfq_source.h"
+
+#include "model/inspect.h"
 
 #include <nlohmann/json.hpp>
-#include <array>
-#include <cstring>
-#include <stdexcept>
+
+#include <string>
 
 namespace tyloi::host {
 namespace {
 using nlohmann::json;
 
-json graph_json(const ModelSource& source) {
-    if (source.has_asset(kModelGraphAsset)) {
-        const auto asset = source.read_asset(kModelGraphAsset);
-        return json::parse(reinterpret_cast<const char*>(asset.data()), reinterpret_cast<const char*>(asset.data()) + asset.size());
-    }
-    const auto g = models::graph(source);
-    auto components = json::array();
-    for (const auto& c : g.components) {
-        json item{{"kind", c.kind},
-                  {"tensor_root", c.tensor_root},
-                  {"implementation", c.implementation},
-                  {"policy", c.policy}};
-        if (!c.input_contract.empty())
-            item["input_contract"] = c.input_contract;
-        if (!c.position_policy.empty())
-            item["position_policy"] = c.position_policy;
-        if (!c.options.empty())
-            item["options"] = c.options;
-        components.push_back(std::move(item));
-    }
-    auto optional = json::object();
-    for (const auto* kind : {"vision", "predictor", "audio_input", "audio_output", "duplex"})
-        optional[kind] = g.has_component(kind);
-    return {{"architecture", g.architecture},
-            {"graph", {{"kind", g.graph_kind}, {"backbone", g.backbone}}},
-            {"topology",
-             {{"text_layers", g.topology.text_layers},
-              {"vision_layers", g.topology.vision_layers},
-              {"predictor_layers", g.topology.predictor_layers}}},
-            {"components", std::move(components)},
-            {"capabilities", g.capabilities},
-            {"optional_components", std::move(optional)},
-            {"canonical_naming", {{"namespace", g.tensor_namespace}, {"component_roots", g.component_roots}}}};
+json tensor_json(const model::TensorEntry& tensor) {
+    json result{{"dtype", tensor.dtype}, {"nbytes", tensor.nbytes}};
+    if (!tensor.shape.empty())
+        result["shape"] = tensor.shape;
+    if (!tensor.expert_bytes.empty())
+        result["expertBytes"] = tensor.expert_bytes;
+    if (!tensor.granularity.empty())
+        result["granularity"] = tensor.granularity;
+    return result;
 }
 
-void analyze(const ModelSource& source, json& inspection) {
-    auto& warnings = inspection["warnings"] = json::array();
-    try {
-        inspection["graph"] = graph_json(source);
-    } catch (const std::exception& e) {
-        warnings.push_back(std::string("Graph: ") + e.what());
+json inspection_json(const model::Inspection& value, bool analysis = false) {
+    json result{{"architecture", value.architecture},
+                {"config", json::parse(value.config_json)},
+                {"paths", value.paths},
+                {"tensors", json::object()},
+                {"default_context_size", value.default_context_size},
+                {"sparse_attention", value.sparse_attention},
+                {"structured_decisions", value.capabilities.decision}};
+    if (value.decision_vocabulary_readout)
+        result["decision_vocabulary_readout"] = *value.decision_vocabulary_readout;
+    if (value.vision_resident)
+        result["vision_resident"] = *value.vision_resident;
+    if (!value.qsa_cache_layout.empty())
+        result["qsa_cache_layout"] = value.qsa_cache_layout;
+    if (analysis) {
+        if (!value.graph_json.empty())
+            result["graph"] = json::parse(value.graph_json);
+        result["warnings"] = value.warnings;
     }
-    if (!dynamic_cast<const models::MfqSource*>(&source))
-        return;
-    auto& tensors = inspection.at("tensors");
-    for (const auto& tensor : source.tensors()) {
-        if (tensor.dtype == "I32" || tensor.dtype == "I64" || tensor.dtype == "BLOB") {
-            tensors.erase(tensor.name);
-            continue;
-        }
-        try {
-            auto& record = tensors.at(tensor.name);
-            auto [shape, sizes] = models::stored_shape(source, tensor);
-            if (!shape.empty())
-                record["shape"] = std::move(shape);
-            if (!sizes.empty()) {
-                record["expertBytes"] = std::move(sizes);
-                record["granularity"] = "row";
-            }
-        } catch (const std::exception& e) {
-            tensors.at(tensor.name).erase("shape");
-            warnings.push_back(tensor.name + ": " + e.what());
-        }
-    }
+    for (const auto& tensor : value.tensors)
+        result["tensors"][tensor.name] = tensor_json(tensor);
+    return result;
 }
 } // namespace
 
+std::string inspect_config(const ModelSource& source, const std::string& config) {
+    model::InspectRequest request;
+    request.config_path = config;
+    request.include_tensors = false;
+    return inspection_json(model::inspect_source(source, request)).dump();
+}
+
 std::string inspect(const ModelSource& source, const std::string& config, std::optional<InspectionOptions> options) {
-    auto result = json::parse(inspect_config(source, config));
-    for (const auto& tensor : source.tensors()) {
-        if (tensor.name.starts_with("__mfq_asset__/"))
-            continue;
-        auto& record = result["tensors"][tensor.name];
-        record = {{"dtype", tensor.dtype}, {"nbytes", tensor.nbytes}};
-        if (tensor.shape)
-            record["shape"] = *tensor.shape;
-    }
+    model::InspectRequest request;
+    request.config_path = config;
+    request.analysis = options && options->analysis;
+    request.include_tensors = !options || options->include_tensors;
     if (options) {
-        if (options->analysis)
-            analyze(source, result);
-        auto& records = result.at("tensors");
-        result["tensor_count"] = records.size();
-        if (!options->include_tensors) {
-            if (options->limit) {
-                auto page = json::object();
-                for (auto& [name, record] : records.items()) {
-                    if (options->offset) {
-                        --options->offset;
-                        continue;
-                    }
-                    if (page.size() == *options->limit)
-                        break;
-                    page[name] = std::move(record);
-                }
-                records = std::move(page);
-            } else {
-                result.erase("tensors");
-            }
-        }
+        request.offset = options->offset;
+        request.limit = options->limit;
     }
+    const auto inspection = model::inspect_source(source, request);
+    auto result = inspection_json(inspection, request.analysis);
+    if (options)
+        result["tensor_count"] = inspection.tensor_count;
+    if (options && !options->include_tensors && !options->limit)
+        result.erase("tensors");
     return result.dump();
 }
 } // namespace tyloi::host

@@ -1,10 +1,8 @@
 import { isRecord } from '../../contracts/api/protocol.ts';
-import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { promisify } from 'node:util';
 import { ServerError } from '../errors.ts';
 import type { OptimizationJob } from '../../contracts/api/optimizations.ts';
 import type { ModelsOptions } from './models.ts';
@@ -146,27 +144,15 @@ export class Optimizations {
   }
 
   async list(refresh: boolean) {
-    const { executable, runtimeEnvironment, runtimeArguments } = this.options;
-    if (!executable) return { data: [], backend: 'unconfigured' };
+    const { runtimeEnvironment } = this.options;
+    if (!this.options.rpc) return { data: [], backend: 'unconfigured' };
     if (!this.info) {
       try {
-        const { stdout } = await promisify(execFile)(
-          executable,
-          [...(runtimeArguments ?? []), '--runtime-info-json'],
-          {
-            windowsHide: true,
-            timeout: 5000,
-            maxBuffer: 4096,
-            env: { ...process.env, ...runtimeEnvironment },
-          },
-        );
-        const info: unknown = JSON.parse(stdout);
-        if (!isRecord(info) || typeof info.backend !== 'string') throw new Error('Invalid backend');
+        const info = await this.options.rpc.getHardware(this.lifetime.signal);
         this.info = {
           backend: info.backend,
-          abi: typeof info.abi === 'number' ? info.abi : undefined,
-          cuda_runtime_major:
-            typeof info.cuda_runtime_major === 'number' ? info.cuda_runtime_major : undefined,
+          abi: info.pluginAbi,
+          cuda_runtime_major: info.cudaRuntimeMajor,
         };
       } catch {
         throw new ServerError(

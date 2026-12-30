@@ -1,8 +1,12 @@
 import { cpus } from 'node:os';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { HostRpcClient } from './rpc/client.ts';
+import type { ResourceSample } from '../contracts/api/native.ts';
+export type { ResourceSample } from '../contracts/api/native.ts';
 
-const execute = promisify(execFile);
+const reconnectDelayMs = 100;
+const maxReconnectDelayMs = 5_000;
+
 function cpuTime() {
   return cpus().reduce(
     (sum, cpu) => ({
@@ -13,25 +17,66 @@ function cpuTime() {
   );
 }
 
-import type { ResourceSample } from '../contracts/api/native.ts';
-export type { ResourceSample } from '../contracts/api/native.ts';
-
 export class ResourceMonitor {
   private previous = cpuTime();
   private lastAt = Date.now();
-  private pending?: Promise<ResourceSample>;
-  private expires = 0;
+  private latest?: ResourceSample;
+  private readonly lifetime = new AbortController();
+  private watching?: Promise<void>;
 
-  sample() {
-    if (this.pending && Date.now() < this.expires) return this.pending;
-    this.expires = Date.now() + 1500;
-    this.pending = this.read();
-    return this.pending;
+  start(client: Pick<HostRpcClient, 'watchTelemetry'>) {
+    if (this.watching || this.lifetime.signal.aborted) return;
+    this.watching = this.watch(client);
   }
 
-  private async read() {
-    const now = Date.now(),
-      current = cpuTime(),
+  private async watch(client: Pick<HostRpcClient, 'watchTelemetry'>) {
+    let delayMs = reconnectDelayMs;
+    while (!this.lifetime.signal.aborted) {
+      try {
+        await client.watchTelemetry(({ event }) => {
+          const gpu: Record<string, number> = {};
+          if (event?.$case === 'staticSnapshot' && event.value.hardware) {
+            for (const [index, device] of event.value.hardware.devices.entries())
+              gpu[device.id?.uuid || String(device.id?.index ?? index)] = device.utilizationPercent;
+            this.latest = this.read(Number(event.value.hardware.sampledAtUnixMs), gpu);
+            delayMs = reconnectDelayMs;
+          } else if (event?.$case === 'dynamicMetrics') {
+            for (const [index, metric] of event.value.devices.entries())
+              gpu[metric.device?.uuid || String(metric.device?.index ?? index)] =
+                metric.utilizationPercent;
+            this.latest = this.read(Number(event.value.sampledAtUnixMs), gpu);
+            delayMs = reconnectDelayMs;
+          }
+        }, this.lifetime.signal);
+      } catch {
+        if (this.lifetime.signal.aborted) break;
+        // CPU sampling remains available if the native monitor disappears.
+        this.latest = undefined;
+      }
+      if (this.lifetime.signal.aborted) break;
+      try {
+        await delay(delayMs, undefined, { signal: this.lifetime.signal });
+      } catch {
+        if (this.lifetime.signal.aborted) break;
+        throw new Error('Telemetry reconnect delay failed');
+      }
+      delayMs = Math.min(delayMs * 2, maxReconnectDelayMs);
+    }
+  }
+
+  close() {
+    this.lifetime.abort();
+    return this.watching;
+  }
+
+  sample(): ResourceSample {
+    const now = Date.now();
+    if (!this.latest || now - this.latest.sampledAt > 1500) this.latest = this.read(now, {});
+    return this.latest;
+  }
+
+  private read(now: number, gpuPercent: Record<string, number>) {
+    const current = cpuTime(),
       total = current.total - this.previous.total;
     const cpuPercent =
       total > 0
@@ -40,22 +85,6 @@ export class ResourceMonitor {
     const intervalMs = now - this.lastAt;
     this.previous = current;
     this.lastAt = now;
-    const gpuPercent: Record<string, number> = {};
-    try {
-      const { stdout } = await execute(
-        'nvidia-smi',
-        ['--query-gpu=index,utilization.gpu', '--format=csv,noheader,nounits'],
-        { windowsHide: true, timeout: 1000, maxBuffer: 16384 },
-      );
-      for (const line of stdout.trim().split(/\r?\n/)) {
-        const [id, value] = line.split(',').map((s) => s.trim());
-        const percent = Number(value);
-        if (id && value && Number.isFinite(percent) && percent >= 0 && percent <= 100)
-          gpuPercent[id] = percent;
-      }
-    } catch {
-      /* Utilization is optional when the device monitor is unavailable. */
-    }
     return { sampledAt: now, intervalMs, cpuPercent, gpuPercent };
   }
 }

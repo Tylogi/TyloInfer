@@ -1549,11 +1549,11 @@ export class Model {
         'cache_unconfigured',
         'The model cache directory is not configured',
       );
-    const { host } = this.models.options;
+    const rpc = this.models.options.rpc;
     return new ModelCache(
       this.models.options.cacheDirectory,
       this.record.path,
-      host ? (tokens, signal) => host.decodeTokens(this.record.path!, tokens, signal) : undefined,
+      rpc ? (tokens, signal) => rpc.decodeTokens(this.record.path!, tokens, signal) : undefined,
     );
   }
 

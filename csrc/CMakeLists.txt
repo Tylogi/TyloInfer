@@ -185,6 +185,7 @@ add_subdirectory(engine/models)
 
 if(TYLOINFER_BUILD_TRANSPORT)
     add_subdirectory(transport)
+    add_subdirectory(host)
 endif()
 
 if(TYLOINFER_BUILD_METAL_RUNTIME)

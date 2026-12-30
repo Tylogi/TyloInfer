@@ -253,6 +253,15 @@ async function fixture(t: TestContext, ...args: string[]) {
   let cleaned = 0;
   const options: InferenceOptions = {
     directory,
+    rpc: {
+      inspectModel: () =>
+        Promise.resolve({
+          config: { model_type: 'fixture' },
+          tensors: { 'model.block.0.attention.q.weight': { nbytes: 32768, dtype: 'Q4_K' } },
+        }),
+      getHardware: () => Promise.resolve({ backend: 'metal', pluginAbi: 1, cudaRuntimeMajor: 0 }),
+      decodeTokens: () => Promise.reject(new Error('Unexpected fixture token decoding')),
+    },
     executable: process.execPath,
     runtimeArguments: [
       fileURLToPath(new URL('../../../server/tests/fixtures/engine.mjs', import.meta.url)),

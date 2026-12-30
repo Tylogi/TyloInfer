@@ -518,6 +518,11 @@ message HardwareSnapshot {
   string driver_version = 13;
   string metal_feature_set = 14;
   string hip_runtime_version = 15;
+  optional uint64 commit_limit_bytes = 16;
+  optional uint64 commit_available_bytes = 17;
+  optional uint64 cuda_managed_kv_bytes = 18;
+  optional uint64 cuda_staging_bytes = 19;
+  string memory_architecture = 20;
 }
 
 message StaticSnapshot {
@@ -543,12 +548,17 @@ message TensorEntry {
   string dtype = 2;
   repeated int64 shape = 3;
   uint64 nbytes = 4;
+  repeated double expert_bytes = 5;
+  string granularity = 6;
 }
 
 message InspectModelRequest {
   string model_path = 1;
   optional int32 page_size = 2;
   optional string page_token = 3;
+  repeated string companion_paths = 4;
+  optional string config_path = 5;
+  optional bool analysis = 6;
 }
 
 message ModelCapabilities {
@@ -577,6 +587,15 @@ message ModelInspection {
   repeated TensorEntry tensors = 10;
   string next_page_token = 11;
   map<string, string> metadata = 12;
+  repeated string paths = 13;
+  repeated string warnings = 14;
+  uint64 tensor_count = 15;
+  string config_json = 16;
+  int32 default_context_size = 17;
+  bool sparse_attention = 18;
+  optional bool decision_vocabulary_readout = 19;
+  optional bool vision_resident = 20;
+  map<string, uint64> qsa_cache_layout = 21;
 }
 
 message PlanModelRequest {
@@ -1135,6 +1154,14 @@ ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure --no-test
 | **三端打包冒烟** | Linux / macOS arm64 / Windows x64 构建出可运行包，验证 Studio 与 DSH Agent 启动、加载、流式生成、取消、卸载全闭环 |
 
 Phase 0 使用独立的 C++ 测试进程监听随机本机回环端口。TS 用生成的客户端调用 `PlanModel`，核对 `projected_spec.requested` 的字段存在性和整数边界，再用缺少 `load_spec` 的请求验证状态码和二进制错误详情。该测试不加载模型。
+
+### 8.4 Phase 1 控制面与过渡期
+
+启用 RPC 时，`tyloi-host --listen` 只链接 CPU 模型读取、分词器、硬件采样与 RPC 所需的静态库。CUDA 构建通过 NVML 按需读取设备指标，QSA 布局只使用描述符大小与进程配置。模型检查中的 `qsa_cache_layout` 供现有 TS 加载规划使用，等 `PlanModel` 接管后再清理。
+
+`InferenceService` 启动时建立所有者租约，硬件查询、模型检查、解码及插件 ABI 查询均使用该连接。HTTP 与插件共用一条 `WatchTelemetry` 流。没有配置二进制时保留 OS 采样。加载或媒体处理首次需要旧传输时才启动 `--serve`，进程退出时先清理旧工作进程，再关闭遥测与租约。过渡期兼容入口在 Unix 转交同目录的 `tyloi-engine`，Windows 仅在调用旧入口时加载 `tyloi-runtime.dll`。
+
+构建上述 RPC 配置后，可运行 `ctest --test-dir build/phase0 -R '^tyloinfer-rpc-' --output-on-failure` 验证权限、鉴权、模型分页、流取消与断租退出。单独运行 TS 集成测试时可用 `TYLOINFER_TEST_HOST` 指定可执行文件。
 
 ### 9.2 分阶段渐进落地顺序
 

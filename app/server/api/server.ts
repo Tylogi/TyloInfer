@@ -68,7 +68,8 @@ export interface ApiOptions {
   origins?: string[];
   webDirectory?: string;
   voice?: Voice;
-  hardware?: () => Promise<Hardware>;
+  hardware?: (signal?: AbortSignal) => Promise<Hardware>;
+  monitor?: Pick<ResourceMonitor, 'sample'>;
 }
 
 export class Api {
@@ -77,7 +78,7 @@ export class Api {
   readonly #options: ApiOptions;
   readonly #generation: GenerationController;
   readonly #directories: Directories;
-  readonly #monitor = new ResourceMonitor();
+  readonly #monitor: Pick<ResourceMonitor, 'sample'>;
   readonly #startedAt = new Date().toISOString();
   readonly #connections = new Set<Socket>();
   readonly #inflight = new Set<Promise<unknown>>();
@@ -96,6 +97,7 @@ export class Api {
       throw new ServerError(400, 'invalid_server_id', 'Server ID must be a UUID');
     this.id = options.id ?? randomUUID();
     this.#options = options;
+    this.#monitor = options.monitor ?? new ResourceMonitor();
     this.#directories = new Directories(() => options.models.options.roots);
     this.auth = new Auth(options.database, options.token);
     this.#generation = new GenerationController(options.models, options.sessions);
@@ -842,10 +844,10 @@ export class Api {
         throw new ServerError(400, 'invalid_setting', 'enabled must be boolean');
       return models.optimizations.configure(id, body.enabled);
     });
-    app.get('/api/hardware', read, () => {
+    app.get('/api/hardware', read, ({ http }) => {
       if (!this.#options.hardware)
         throw new ServerError(503, 'hardware_unavailable', 'Hardware probing is unavailable');
-      return this.#options.hardware();
+      return this.#options.hardware(http.signal);
     });
     app.get('/api/voice', read, () => this.voice.status());
     app.post('/api/voice/download', downloadAccess, async ({ body: input }, reply) => {

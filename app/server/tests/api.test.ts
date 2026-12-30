@@ -1,3 +1,4 @@
+import { fixtureReads } from './fixtures/model-reads.ts';
 import { itemAt } from './itemAt.ts';
 import type { Listing } from '../../contracts/format/directories.ts';
 import test from 'node:test';
@@ -128,6 +129,14 @@ async function fixture(token?: string, existing?: string) {
   if (!existing) await writeFile(join(directory, 'fixture.gguf'), 'GGUFweights');
   const models = new Models(database, {
     roots: [directory],
+    rpc: {
+      ...fixtureReads(),
+      inspectModel: () =>
+        Promise.resolve({
+          config: { model_type: 'fixture' },
+          tensors: { 'model.block.0.attention.q.weight': { nbytes: 32768, dtype: 'Q4_K' } },
+        }),
+    },
     executable: process.execPath,
     runtimeArguments: [fileURLToPath(new URL('./fixtures/engine.mjs', import.meta.url))],
     maxRequests: 2,

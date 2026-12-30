@@ -54,7 +54,7 @@ help:
 
 $(BUILD_DIR)/CMakeCache.txt: Makefile
 	cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
-		-DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)"
+		-DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)" -DTYLOINFER_BUILD_RPC=ON
 
 configure: $(BUILD_DIR)/CMakeCache.txt
 

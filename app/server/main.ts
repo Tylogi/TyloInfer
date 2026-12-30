@@ -85,7 +85,7 @@ export async function main(args = process.argv.slice(2)) {
       await close();
       return;
     }
-    const { database, models, media, downloads, voice, hardware, hub } = inference;
+    const { database, models, media, downloads, voice, hardware, monitor, hub } = inference;
     const sessions = new Sessions(database, media);
     api = new Api({
       id: values.id,
@@ -97,6 +97,7 @@ export async function main(args = process.argv.slice(2)) {
       downloads,
       voice,
       hardware,
+      monitor,
       hub,
       token: process.env[values['token-env']],
       origins: values.origin,

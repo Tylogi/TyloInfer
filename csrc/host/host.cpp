@@ -1,10 +1,10 @@
 #include "host.h"
+#include "model/inspect.h"
 #include "engine/requests/media/prepare.h"
 #include "child.h"
 #include "transport/include/transport.h"
 #include "engine/io/path.h"
 #include "engine/models/source/model.h"
-#include "engine/requests/processor.h"
 #include <nlohmann/json.hpp>
 #include <map>
 #include <mutex>
@@ -141,18 +141,15 @@ json decode_cache(const json& params) {
     const auto& ids = params.at("tokens");
     if (!ids.is_array() || ids.size() > (1u << 22))
         throw std::invalid_argument("Invalid cache token list");
-    const auto source = open_model_source(path_from_utf8(params.at("path").get<std::string>()));
-    const auto processor = engine::TextProcessor::load(*source, "", 0, "");
-    const auto vocabulary = processor->vocab_size();
-    std::string text;
+    model::DecodeRequest request;
+    request.model_path = path_from_utf8(params.at("path").get<std::string>());
+    request.token_ids.reserve(ids.size());
     for (const auto& id : ids) {
-        if (!id.is_number_integer() || id < 0 || id >= vocabulary)
+        if (!id.is_number_integer())
             throw std::invalid_argument("Cache token is outside the vocabulary");
-        text += processor->decode_token(id.get<int64_t>(), true);
-        if (text.size() > (8u << 20))
-            throw std::length_error("Cache text exceeds 8 MiB");
+        request.token_ids.push_back(id.get<std::int64_t>());
     }
-    return {{"text", std::move(text)}};
+    return {{"text", model::decode_tokens(request)}};
 }
 
 int connect_channel(const json& hello, const std::string& role) {

@@ -168,6 +168,7 @@ export function buildNative(context: ReleaseContext, cudaRoot?: string): void {
       '-UCMAKE_C_FLAGS',
       '-UCMAKE_CXX_FLAGS',
       '-DTYLOINFER_BUILD_TRANSPORT=ON',
+      '-DTYLOINFER_BUILD_RPC=ON',
       ...options,
     ],
     { env },

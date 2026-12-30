@@ -31,8 +31,17 @@ find_package(Threads REQUIRED)
 
 add_subdirectory("${PROJECT_SOURCE_DIR}/engine/models/lfm3" d1)
 
+# Only descriptor sizes and environment options. No device code, driver or CUDA runtime.
+add_library(mfq-model-layout STATIC native/env.cpp executor/qsa/layout.cpp)
+target_compile_features(mfq-model-layout PRIVATE cxx_std_20)
+target_include_directories(mfq-model-layout PRIVATE ${PROJECT_SOURCE_DIR} ${CUDAToolkit_INCLUDE_DIRS})
+target_link_libraries(mfq-model-layout PRIVATE mfq-qsa-kv-store)
+set_target_properties(mfq-model-layout PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(mfq-model-layout PRIVATE /utf-8 /EHsc)
+endif()
+
 add_library(mfq-cuda-core STATIC
-    ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/env.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/device.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/stream.cpp
     ${PROJECT_SOURCE_DIR}/engine/backends/cuda/native/memory.cpp
@@ -63,7 +72,7 @@ target_include_directories(mfq-cuda-core PRIVATE
 target_include_directories(mfq-cuda-core PRIVATE
     ${PROJECT_SOURCE_DIR}
 )
-target_link_libraries(mfq-cuda-core PRIVATE CUDA::cudart CUDA::cublas CUDA::cublasLt CUDA::cuda_driver mfq-host-parallel mfq-host-memory)
+target_link_libraries(mfq-cuda-core PRIVATE mfq-model-layout CUDA::cudart CUDA::cublas CUDA::cublasLt CUDA::cuda_driver mfq-host-parallel mfq-host-memory)
 target_link_libraries(mfq-cuda-core PUBLIC mfq-tensor)
 if(WIN32)
     target_link_libraries(mfq-cuda-core PRIVATE dxgi)

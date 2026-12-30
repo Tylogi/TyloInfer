@@ -1,3 +1,4 @@
+import { fixtureReads } from './fixtures/model-reads.ts';
 import { itemAt } from './itemAt.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +22,6 @@ import { Database } from '../../inference/db/database.ts';
 import { Models, type ModelRecord, type ModelsOptions } from '../../inference/models/models.ts';
 import { Engine } from '../../inference/engine.ts';
 import { Media } from '../../inference/media/media.ts';
-import { NativeHost } from '../../inference/native-host.ts';
 import { ServerError } from '../../inference/errors.ts';
 import { cacheProfile } from '../../contracts/rules/cache-profile.ts';
 import { mergeLoadSettings } from '../../inference/models/model.ts';
@@ -47,10 +47,6 @@ const fakeEngine = String.raw`
 import readline from 'node:readline';
 const nameIndex = process.argv.indexOf('--model-name');
 const name = nameIndex < 0 ? 'fixture' : process.argv[nameIndex+1];
-if(process.argv.includes('--inspect-model-json')) {
-  console.log(JSON.stringify({config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}));
-  process.exit(0);
-}
 const active = new Map();
 const refuseCancel = new Set();
 const send = value => process.stdout.write(JSON.stringify(value)+'\n');
@@ -132,6 +128,7 @@ async function fixture(options: Partial<ModelsOptions> = {}) {
   const models = new Models(database, {
     roots: [directory],
     executable: process.execPath,
+    rpc: fixtureReads(),
     runtimeArguments: [executable],
     startupTimeoutMs: 2000,
     cancelTimeoutMs: 500,
@@ -243,14 +240,14 @@ void test(
   'cancelling a catalog refresh does not cancel a concurrent manual import',
   { timeout: 5000 },
   async (t) => {
-    const host = new NativeHost();
-    const f = await fixture({ host, roots: [] });
+    const rpc = fixtureReads();
+    const f = await fixture({ rpc, roots: [] });
     t.after(() => f.close());
     const inspection = {
       config: { model_type: 'fixture' },
       tensors: { weight: { shape: [2, 2], nbytes: 4 } },
     };
-    const inspect = t.mock.method(host, 'request', () => Promise.resolve(inspection));
+    const inspect = t.mock.method(rpc, 'inspectModel', () => Promise.resolve(inspection));
     await f.models.register(f.path);
     const other = join(f.directory, 'independent.tq');
     await writeFile(other, 'second');
@@ -258,11 +255,11 @@ void test(
     const scanning = Promise.withResolvers<void>();
     const importing = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    inspect.mock.mockImplementation(async (...args: Parameters<NativeHost['request']>) => {
-      if (args[1]?.path === other) importing.resolve();
+    inspect.mock.mockImplementation(async (...args: Parameters<typeof rpc.inspectModel>) => {
+      if (args[0] === other) importing.resolve();
       else scanning.resolve();
       await release.promise;
-      args[4]?.throwIfAborted();
+      args[1].signal?.throwIfAborted();
       return inspection;
     });
     const controller = new AbortController();
@@ -431,10 +428,10 @@ void test('refresh upgrades a cached Qwen summary without inspecting it again on
 });
 
 void test('inspector overload does not mark a checkpoint unreadable and the next registration can retry', async (t) => {
-  const host = new NativeHost();
-  const f = await fixture({ host, roots: [] });
+  const rpc = fixtureReads();
+  const f = await fixture({ rpc, roots: [] });
   t.after(() => f.close());
-  const inspect = t.mock.method(host, 'request', () =>
+  const inspect = t.mock.method(rpc, 'inspectModel', () =>
     Promise.resolve({
       config: { model_type: 'fixture' },
       tensors: { weight: { shape: [2, 2], nbytes: 4 } },
@@ -1200,10 +1197,6 @@ void test('aborted model requests remain tracked until engine cleanup without re
 
 const queuedEngine = String.raw`
 import readline from 'node:readline';
-if (process.argv.includes('--inspect-model-json')) {
-  console.log(JSON.stringify({config:{model_type:'fixture'},tensors:{}}));
-  process.exit(0);
-}
 const name = process.argv[process.argv.indexOf('--model-name') + 1];
 const limit = Number(process.argv[process.argv.indexOf('--continuous-batching') + 1]);
 const active = new Map(), waiting = new Map();
@@ -1377,12 +1370,12 @@ for (const action of ['unload', 'close'] as const) {
     action + ' cancels a pending model inspection before it starts a worker',
     { timeout: 5000 },
     async (t) => {
-      const host = new NativeHost();
-      const f = await fixture({ host, roots: [] });
+      const rpc = fixtureReads();
+      const f = await fixture({ rpc, roots: [] });
       t.after(() => f.close());
       const entered = Promise.withResolvers<AbortSignal | undefined>();
       const release = Promise.withResolvers<void>();
-      const inspect = t.mock.method(host, 'request', () =>
+      const inspect = t.mock.method(rpc, 'inspectModel', () =>
         Promise.resolve({
           config: { model_type: 'fixture' },
           tensors: { weight: { shape: [2, 2], nbytes: 4 } },
@@ -1390,8 +1383,8 @@ for (const action of ['unload', 'close'] as const) {
       );
       const model = await f.models.register(f.path);
       const reserve = t.mock.method(f.models, 'reserve');
-      inspect.mock.mockImplementationOnce(async (...args: Parameters<NativeHost['request']>) => {
-        const signal = args[4];
+      inspect.mock.mockImplementationOnce(async (...args: Parameters<typeof rpc.inspectModel>) => {
+        const signal = args[1].signal;
         entered.resolve(signal);
         await new Promise<void>((resolve) => {
           signal?.addEventListener(
@@ -2353,6 +2346,7 @@ for (const backend of ['cpu', 'hip'] as const) {
     backend + ' rejects a direct relative INT8 load before reserving a worker',
     async (t) => {
       const f = await fixture({
+        rpc: fixtureReads('inkling2_loop'),
         hardware: () =>
           Promise.resolve({
             backend,
@@ -2434,6 +2428,7 @@ void test('relative INT8 uses the native store for manual and automatic context 
     layer_types: ['sliding_attention', 'full_attention'],
   };
   const f = await fixture({
+    rpc: fixtureReads('inkling2_loop'),
     profile: () => Promise.resolve(cacheProfile(config, [], true)),
     hardware: () => {
       const bytes = 4 * 2 ** 30;
@@ -2578,6 +2573,7 @@ void test('Model loads QSA with payload RAM minus mandatory working memory witho
   };
   const tier = new KvBudget(inspection, profile).qsa(8192, { kvPlacement: 'auto_ssd' }, 'affine8');
   const f = await fixture({
+    rpc: { ...fixtureReads(), inspectModel: () => Promise.resolve(inspection) },
     hardware: () =>
       Promise.resolve({
         cpuName: null,
@@ -2601,15 +2597,10 @@ void test('Model loads QSA with payload RAM minus mandatory working memory witho
     f.models.options.cacheDirectory = join(f.directory, 'not-created', 'cache');
     await writeFile(
       f.executable,
-      fakeEngine
-        .replace(
-          "{config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}",
-          JSON.stringify(inspection),
-        )
-        .replace(
-          'data:{active:active.size,args:process.env.TEST_PAIR?process.argv.slice(2):undefined}',
-          'data:{active:active.size,gpu:process.env.TYLOINFER_KV_GPU_BUDGET_BYTES,ram:process.env.TYLOINFER_KV_RAM_LIMIT_BYTES,qsa:process.env.TYLOINFER_QSA_CACHE_MODE,directory:process.env.TYLOINFER_QSA_TQ_DIRECTORY}',
-        ),
+      fakeEngine.replace(
+        'data:{active:active.size,args:process.env.TEST_PAIR?process.argv.slice(2):undefined}',
+        'data:{active:active.size,gpu:process.env.TYLOINFER_KV_GPU_BUDGET_BYTES,ram:process.env.TYLOINFER_KV_RAM_LIMIT_BYTES,qsa:process.env.TYLOINFER_QSA_CACHE_MODE,directory:process.env.TYLOINFER_QSA_TQ_DIRECTORY}',
+      ),
     );
     const model = await f.models.get('fixture');
     await model.configure({ contextSize: 4096 });
@@ -2777,9 +2768,12 @@ void test('shutdown drains a running catalog refresh before releasing its databa
 void test('an unreadable header is retried on refresh, never on a catalog read', async (t) => {
   const f = await fixture();
   t.after(() => f.close());
-  await writeFile(f.executable, 'process.exit(1)');
+  t.mock
+    .method(f.models.options.rpc!, 'inspectModel')
+    .mock.mockImplementationOnce(() =>
+      Promise.reject(new ServerError(422, 'model_unsupported', 'Invalid model header')),
+    );
   await f.models.refresh();
-  await writeFile(f.executable, fakeEngine);
   assert.equal(
     itemAt(await f.models.list(), 0).inspectionError,
     'Model metadata could not be read',
@@ -2793,21 +2787,18 @@ void test('an unreadable header is retried on refresh, never on a catalog read',
 void test('GGUF discovery groups auxiliary tensors without counting or loading them as models', async (t) => {
   const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
   t.after(() => f.close());
-  await writeFile(
-    f.executable,
-    fakeEngine.replace(
-      "{config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}",
-      `(() => {
-      const path = process.argv[process.argv.indexOf('--model') + 1];
-      if (path.endsWith('camera.gguf') || path.endsWith('mmproj-Other.gguf')) return {tensors:{'mm.0.weight':{},'v.blk.0.key':{}}};
-      const head = {'predictor.block.0.key':{}};
-      if (path.endsWith('mtp-Orion-Q8_0.gguf')) return {tensors:head};
-      const vision = process.argv.includes('--gguf-companion');
-      if (vision && path.endsWith('Other.gguf')) throw new Error('incompatible projector');
-      return {config:vision ? {vision_config:{depth:4}} : {}, tensors:{...head,'model.block.0.key':{nbytes:vision?16:8}}};
-    })()`,
-    ),
-  );
+  f.models.options.rpc!.inspectModel = (path, { companionPaths }) => {
+    if (path.endsWith('camera.gguf') || path.endsWith('mmproj-Other.gguf'))
+      return Promise.resolve({ tensors: { 'mm.0.weight': {}, 'v.blk.0.key': {} } });
+    const head = { 'predictor.block.0.key': {} };
+    if (path.endsWith('mtp-Orion-Q8_0.gguf')) return Promise.resolve({ tensors: head });
+    const vision = !!companionPaths?.length;
+    if (vision && path.endsWith('Other.gguf')) throw new Error('incompatible projector');
+    return Promise.resolve({
+      config: vision ? { vision_config: { depth: 4 } } : {},
+      tensors: { ...head, 'model.block.0.key': { nbytes: vision ? 16 : 8 } },
+    });
+  };
   for (const dir of ['Q8_0', 'MTP']) await mkdir(join(f.directory, dir));
   const camera = join(f.directory, 'camera.gguf');
   for (const file of [
@@ -2935,13 +2926,15 @@ void test('deterministic mode is optional, validated and forwarded at load time'
 void test('native MTP companions are validated, forwarded and can replace an external draft', async (t) => {
   const f = await fixture({ runtimeEnvironment: { TEST_PAIR: '1' } });
   t.after(() => f.close());
-  await writeFile(
-    f.executable,
-    fakeEngine.replace(
-      "{config:{model_type:'fixture'},tensors:{weight:{shape:[2,2],nbytes:4}}}",
-      "{config:{model_type:'fixture'},tensors:process.argv[process.argv.indexOf('--model')+1].endsWith('head.gguf')?{'predictor.block.0.attention.key.weight':{shape:[2,2],nbytes:4}}:{'model.block.0.attention.key.weight':{shape:[2,2],nbytes:4}}}",
-    ),
-  );
+  f.models.options.rpc!.inspectModel = (path) =>
+    Promise.resolve({
+      config: { model_type: 'fixture' },
+      tensors: {
+        [path.endsWith('head.gguf')
+          ? 'predictor.block.0.attention.key.weight'
+          : 'model.block.0.attention.key.weight']: { shape: [2, 2], nbytes: 4 },
+      },
+    });
   for (const name of ['main.gguf', 'head.gguf', 'other.gguf'])
     await writeFile(join(f.directory, name), 'weights');
   const main = await f.models.get('main'),

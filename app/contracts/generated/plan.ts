@@ -35,6 +35,11 @@ export interface HardwareSnapshot {
   driverVersion: string;
   metalFeatureSet: string;
   hipRuntimeVersion: string;
+  commitLimitBytes?: bigint | undefined;
+  commitAvailableBytes?: bigint | undefined;
+  cudaManagedKvBytes?: bigint | undefined;
+  cudaStagingBytes?: bigint | undefined;
+  memoryArchitecture: string;
 }
 
 export interface StaticSnapshot {
@@ -63,12 +68,17 @@ export interface TensorEntry {
   dtype: string;
   shape: bigint[];
   nbytes: bigint;
+  expertBytes: number[];
+  granularity: string;
 }
 
 export interface InspectModelRequest {
   modelPath: string;
   pageSize?: number | undefined;
   pageToken?: string | undefined;
+  companionPaths: string[];
+  configPath?: string | undefined;
+  analysis?: boolean | undefined;
 }
 
 export interface ModelCapabilities {
@@ -97,11 +107,25 @@ export interface ModelInspection {
   tensors: TensorEntry[];
   nextPageToken: string;
   metadata: { [key: string]: string };
+  paths: string[];
+  warnings: string[];
+  tensorCount: bigint;
+  configJson: string;
+  defaultContextSize: number;
+  sparseAttention: boolean;
+  decisionVocabularyReadout?: boolean | undefined;
+  visionResident?: boolean | undefined;
+  qsaCacheLayout: { [key: string]: bigint };
 }
 
 export interface ModelInspection_MetadataEntry {
   key: string;
   value: string;
+}
+
+export interface ModelInspection_QsaCacheLayoutEntry {
+  key: string;
+  value: bigint;
 }
 
 export interface PlanModelRequest {

@@ -4,14 +4,13 @@ import type { EngineLogEntry } from '../engine.ts';
 import type { GenerationEvent } from '../types.ts';
 import type { NativeHost } from '../native-host.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { execFile } from 'node:child_process';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { promisify } from 'node:util';
 import { Optimizations } from './optimizations.ts';
 import { RequestLifetime, waitWithSignal } from '../wait.ts';
 import type { Database } from '../db/database.ts';
 import { errorMessage, ServerError } from '../errors.ts';
+import type { ModelReads } from '../rpc/reads.ts';
 import { Model, mergeLoadSettings, type LoadOptions, type ModelDescription } from './model.ts';
 import {
   MAX_CONCURRENT_REQUESTS,
@@ -50,8 +49,6 @@ import { modelAliasPattern } from '../../contracts/format/model-aliases.ts';
 import { modelComponents } from './components.ts';
 import { companionCandidates } from './gguf-companions.ts';
 
-const execute = promisify(execFile);
-
 export interface RealtimeAdapter {
   input(frame: Record<string, unknown>): Promise<Record<string, unknown>[]>;
   output(event: Record<string, unknown>): Promise<Record<string, unknown>[]>;
@@ -76,6 +73,7 @@ export interface ModelsOptions {
   };
   executable?: string;
   host?: NativeHost;
+  rpc?: ModelReads;
   runtimeArguments?: string[];
   runtimeEnvironment?: Record<string, string>;
   maxInstances?: number;
@@ -152,7 +150,8 @@ function skipUnavailable(error: unknown) {
 function inspectionFailed(error: unknown) {
   return (
     error instanceof RangeError ||
-    (error instanceof ServerError && error.code === 'model_inspection_failed')
+    (error instanceof ServerError &&
+      ['model_inspection_failed', 'model_unsupported'].includes(error.code))
   );
 }
 
@@ -522,7 +521,7 @@ export class Models {
 
   private needsYarnInspection(summary: ModelSummary): boolean {
     return (
-      !!this.options.executable &&
+      !!this.options.rpc &&
       !Object.hasOwn(summary, 'yarn') &&
       supportsYarnArchitecture(summary.architecture)
     );
@@ -622,7 +621,7 @@ export class Models {
       previous?.summary?.architecture === 'lfm3' &&
       !previous.summary.structuredDecisions &&
       !previous.summary.decisionInspected &&
-      !!this.options.executable;
+      !!this.options.rpc;
     if (
       previous?.signature === signature &&
       previous.summary &&
@@ -642,8 +641,8 @@ export class Models {
       format,
       bytes: manifest.reduce((sum, file) => sum + file.bytes, 0),
     };
-    if (unavailablePart && !this.options.executable) throw unavailablePart;
-    if (this.options.executable) {
+    if (unavailablePart && !this.options.rpc) throw unavailablePart;
+    if (this.options.rpc) {
       try {
         const inspection = await this.inspect(record, false, {}, signal);
         if (format === 'gguf')
@@ -963,8 +962,8 @@ export class Models {
         : undefined;
     const signal = inspection?.signal ?? this.lifetime.signal;
     signal.throwIfAborted();
-    const { executable, host, runtimeArguments: args = [], runtimeEnvironment } = this.options;
-    if (!executable)
+    const { rpc, runtimeArguments: args = [] } = this.options;
+    if (!rpc)
       throw new ServerError(
         503,
         'engine_unconfigured',
@@ -972,37 +971,13 @@ export class Models {
       );
     try {
       const companions = resolved ?? (await this.companionArguments(record, settings, signal));
-      if (host) {
-        const config = args.indexOf('--config');
-        return await host.request(
-          'model.inspect',
-          {
-            path: record.path,
-            include_tensors: true,
-            analysis,
-            companions: companions.paths,
-            config: config >= 0 ? args[config + 1] : undefined,
-          },
-          undefined,
-          undefined,
-          signal,
-        );
-      }
-      const { stdout } = await execute(
-        executable,
-        [...args, '--model', record.path, '--inspect-model-json', ...companions.args],
-        {
-          env: { ...process.env, ...runtimeEnvironment },
-          maxBuffer: 16 * 1024 * 1024,
-          signal,
-          timeout: 30_000,
-          windowsHide: true,
-        },
-      );
-      const value: unknown = JSON.parse(stdout);
-      if (!value || typeof value !== 'object' || Array.isArray(value))
-        throw new Error('Inspector returned invalid metadata');
-      return value as Record<string, unknown>;
+      const config = args.indexOf('--config');
+      return await rpc.inspectModel(record.path, {
+        companionPaths: companions.paths,
+        configPath: config >= 0 ? args[config + 1] : undefined,
+        analysis,
+        signal,
+      });
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof ServerError) throw error;

@@ -1,0 +1,14 @@
+#pragma once
+
+#include "transport/rpc/server.h"
+
+namespace tyloi::host {
+
+using HardwareDevice = tyloi::rpc::HardwareDevice;
+using HardwareInfo = tyloi::rpc::HardwareInfo;
+
+// CPU identity is cached; refresh_hardware updates host/device metrics in place.
+HardwareInfo sample_hardware();
+void refresh_hardware(HardwareInfo& hardware);
+
+} // namespace tyloi::host

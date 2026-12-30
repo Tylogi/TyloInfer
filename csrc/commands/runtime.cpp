@@ -13,13 +13,10 @@
 #include "engine/backends/cuda/native/determinism.h"
 #include <cuda_runtime_api.h>
 #include "plugins/abi.h"
-#include "engine/backends/cuda/executor/options.h"
-#include "engine/backends/cuda/executor/qsa/tq_cache.h"
 #include "engine/models/lfm3/serving.h"
 #endif
 #include "engine/models/source/decision.h"
 #include "engine/models/source/model.h"
-#include "engine/models/source/model_config.h"
 #include "transport/include/transport.h"
 #include <nlohmann/json.hpp>
 
@@ -35,53 +32,6 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-
-namespace tyloi::host {
-std::string inspect_config(const ModelSource& source, const std::string& config_path) {
-    const auto config_json = models::config_json(source, config_path);
-    nlohmann::json result{{"architecture", source.architecture()},
-                          {"config", nlohmann::json::parse(config_json)},
-                          {"paths", nlohmann::json::array()},
-                          {"tensors", nlohmann::json::object()}};
-    const auto defaults = models::context_defaults(config_json);
-    result["default_context_size"] = defaults.context_size;
-    result["sparse_attention"] = defaults.sparse_attention;
-    const auto decision = models::decision_spec(source);
-    result["structured_decisions"] = decision.has_value();
-    if (decision)
-        result["decision_vocabulary_readout"] = decision->vocabulary_readout;
-#if TYLOINFER_CLI_CUDA
-    if (decision)
-        result["vision_resident"] = cuda::options::vision_resident();
-    const auto& config = result.at("config");
-    if (models::lfm3::d1::matches_model_config(config_json)) {
-        result["structured_decisions"] = true;
-        result["decision_vocabulary_readout"] = true;
-        result["vision_resident"] = true;
-    }
-    const auto& text = config.contains("text_config") ? config.at("text_config") : config;
-    const auto type = text.find("model_type");
-    const auto kind = type != text.end() && type->is_string() ? type->get<std::string>() : std::string{};
-    if (kind == "qwen4" || kind == "qwen4_text" || kind == "qwen4_moe" || kind == "qwen4_moe_text" ||
-        kind.starts_with("qwen4_exp")) {
-        const auto layout = cuda::qsa_cache_layout();
-        result["qsa_cache_layout"] = {{"tokens_per_block", layout.tokens_per_block},
-                                       {"quantize_tokens", layout.quantize_tokens},
-                                       {"gpu_view_bytes", layout.gpu_view_bytes},
-                                       {"host_block_metadata_bytes", layout.host_block_metadata_bytes},
-                                       {"shared_vram_cache_bytes", layout.shared_vram_cache_bytes},
-                                       {"dense_shared_vram_cache_bytes", layout.dense_shared_vram_cache_bytes},
-                                       {"private_vram_cache_bytes_per_layer", layout.private_vram_cache_bytes_per_layer},
-                                       {"graph_query_capacity", layout.graph_query_capacity}};
-    }
-#endif
-    for (const auto& path : source.source_paths()) {
-        const auto value = path.generic_u8string();
-        result["paths"].push_back(std::string(value.begin(), value.end()));
-    }
-    return result.dump();
-}
-} // namespace tyloi::host
 
 namespace tyloi::commands {
 namespace {

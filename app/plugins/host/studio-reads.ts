@@ -3,7 +3,6 @@ import { SharedRead } from '../../inference/wait.ts';
 import type { Model } from '../../inference/models/model.ts';
 import type { InferenceService } from '../../inference/service.ts';
 import { Directories } from '../../inference/directories.ts';
-import { ResourceMonitor } from '../../inference/monitor.ts';
 import {
   analysisView,
   artifactView,
@@ -25,7 +24,6 @@ import type { StudioValues, StudioParams } from '../../contracts/rpc/schema.ts';
 export function studioReads(inference: InferenceService) {
   const startedAt = new Date().toISOString();
   const directories = new Directories(() => inference.models.options.roots);
-  const monitor = new ResourceMonitor();
   // Share a scan between the analysis and profile panels. Do not retain every
   // checkpoint's tensor table and expert list for the lifetime of the plugin.
   const pending = new Map<string, SharedRead<Record<string, unknown>>>();
@@ -104,7 +102,7 @@ export function studioReads(inference: InferenceService) {
       };
     },
     instances: async (_p, signal) => ({ data: (await statuses(signal)).map(instanceView) }),
-    resources: async () => resourceView(await hardware(), await monitor.sample()),
+    resources: async () => resourceView(await hardware(), inference.monitor.sample()),
     serving: async (p, signal) =>
       servingView(
         inference.models.metricTotals(p.scope === 'alltime' ? undefined : startedAt) ?? {},
