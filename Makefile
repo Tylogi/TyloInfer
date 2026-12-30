@@ -53,11 +53,11 @@ help:
 	@echo "make package [studio|agent]         package one app (default: studio; CLEAN=1 for clean rebuild)"
 	@echo "make clean                          remove $(BUILD_DIR)/ and JS dist outputs"
 
-$(BUILD_DIR)/CMakeCache.txt: Makefile
-	cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
+$(BUILD_DIR)/build.ninja: Makefile
+	CC="$(CC)" CXX="$(CXX)" cmake -S csrc -B $(BUILD_DIR) -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
 		-DCMAKE_C_COMPILER="$(CC)" -DCMAKE_CXX_COMPILER="$(CXX)" -DTYLOINFER_BUILD_RPC=ON $(CMAKE_ARGS)
 
-configure: $(BUILD_DIR)/CMakeCache.txt
+configure: $(BUILD_DIR)/build.ninja
 
 # The native inference runtime; R=<target> builds that one target instead.
 ifneq ($(filter test,$(MAKECMDGOALS)),)
