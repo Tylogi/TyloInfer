@@ -1,5 +1,5 @@
-import type { GenerationOptions, Message } from '../../inference/types.ts';
-import type { GenerationRecord } from '../../contracts/api/sessions.ts';
+import type { GenerationOptions, Message } from '../../shared/inference/types.ts';
+import type { GenerationRecord } from '../../shared/contracts/api/sessions.ts';
 
 export interface BeginGeneration {
   requestId: string;

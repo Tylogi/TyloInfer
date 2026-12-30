@@ -1,1 +1,1 @@
-export * from '../inference/directories.ts';
+export * from '../shared/inference/directories.ts';

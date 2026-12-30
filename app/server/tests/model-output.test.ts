@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { modelOutput, outputDialect } from '../../inference/model-output.ts';
-import type { GenerationEvent } from '../../inference/types.ts';
+import { modelOutput, outputDialect } from '../../shared/inference/model-output.ts';
+import type { GenerationEvent } from '../../shared/inference/types.ts';
 
 const tools = [
   {

@@ -1,4 +1,4 @@
-import { isRecord } from '../../contracts/api/protocol.ts';
+import { isRecord } from '../../shared/contracts/api/protocol.ts';
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { download } from './catalogFixtures';
 import { mockStudioServer } from './mockServer';

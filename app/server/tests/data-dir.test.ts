@@ -4,8 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { dataPaths } from '../../inference/data-dir.ts';
-import { InferenceService } from '../../inference/service.ts';
+import { dataPaths } from '../../shared/inference/data-dir.ts';
+import { InferenceService } from '../../shared/inference/service.ts';
 
 for (const platform of ['win32', 'darwin', 'linux'] as const) {
   void test(

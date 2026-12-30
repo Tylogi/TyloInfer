@@ -2,7 +2,7 @@ version: v2
 clean: true
 plugins:
   - local: protoc-gen-ts_proto
-    out: app/contracts/generated
+    out: app/shared/contracts/generated
     opt:
       - enumsAsLiterals=true
       - exportCommonSymbols=false
@@ -13,7 +13,7 @@ plugins:
       - outputServices=none
       - useOptionals=messages
   - local: protoc-gen-ts_proto
-    out: app/inference/rpc/generated
+    out: app/shared/inference/rpc/generated
     opt:
       - enumsAsLiterals=true
       - exportCommonSymbols=false

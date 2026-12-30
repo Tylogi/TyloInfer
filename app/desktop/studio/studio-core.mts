@@ -1,15 +1,15 @@
-import { isRecord } from '../../contracts/api/protocol.ts';
+import { isRecord } from '../../shared/contracts/api/protocol.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { join, toNamespacedPath } from 'node:path';
-import { CATALOG_FILE, CATALOG_ID } from '../../inference/data-dir.ts';
+import { CATALOG_FILE, CATALOG_ID } from '../../shared/inference/data-dir.ts';
 import {
   clientOriginForListener,
   normalizeHost,
   normalizedHttpUrl,
   DEFAULT_STUDIO_PORT,
   LOOPBACK_HOST,
-} from '../../contracts/rules/network.ts';
+} from '../../shared/contracts/rules/network.ts';
 import type { Abortable } from 'node:events';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import {
@@ -19,7 +19,7 @@ import {
   type RuntimeLookup,
 } from '../common/runtime.ts';
 import type { Writable } from 'node:stream';
-import type { StudioConfig, StudioStatus } from '../../contracts/desktop/studio.ts';
+import type { StudioConfig, StudioStatus } from '../../shared/contracts/desktop/studio.ts';
 
 export type ServerIdentity = NonNullable<StudioStatus['server']>;
 type ServerRequest = RequestInit & { signal: AbortSignal };

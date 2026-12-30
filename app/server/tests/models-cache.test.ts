@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm, symlink, readFile, utimes } from 'node:f
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { ModelCache } from '../../inference/models/cache.ts';
+import { ModelCache } from '../../shared/inference/models/cache.ts';
 
 const namespace = 'a'.repeat(64),
   first = 'b'.repeat(64),

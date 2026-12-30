@@ -8,7 +8,7 @@ import { format, resolveConfig } from 'prettier';
 
 const check = process.argv.includes('--check');
 const output = check ? mkdtempSync(join(tmpdir(), 'tyloinfer-proto-')) : '.';
-const contracts = 'app/contracts/generated';
+const contracts = 'app/shared/contracts/generated';
 const config = await resolveConfig('package.json');
 
 // ts-proto emits lint overrides, TS namespaces and untyped enum reads even in binary-only mode.
@@ -34,7 +34,7 @@ try {
     env: { ...process.env, PATH: [resolve('node_modules/.bin'), process.env.PATH].join(delimiter) },
     stdio: 'inherit',
   });
-  for (const root of [contracts, 'app/inference/rpc/generated']) {
+  for (const root of [contracts, 'app/shared/inference/rpc/generated']) {
     const generated = join(output, root);
     const files = readdirSync(generated).sort();
     if (check) assert.deepEqual(readdirSync(root).sort(), files, 'Stale files in ' + root);

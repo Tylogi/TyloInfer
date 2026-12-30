@@ -10,11 +10,11 @@ const { fileNames, options, errors } = ts.parseJsonConfigFileContent(
   {
     ...project,
     include: [
-      'app/contracts/**/*.ts',
+      'app/shared/contracts/**/*.ts',
       'app/server/**/*.ts',
       'app/desktop/**/*.mts',
       'app/plugins/host/*.ts',
-      'app/inference/**/*.ts',
+      'app/shared/inference/**/*.ts',
     ],
     exclude: [...project.exclude, '**/tests', '**/*.test.*'],
   },
@@ -60,5 +60,5 @@ if (diagnostics.length) {
   const imports = ts.preProcessFile(preload, true, true).importedFiles;
   if (imports.length !== 1 || imports[0]?.fileName !== 'electron')
     throw new Error('Sandboxed Studio preload must depend only on electron');
-  cpSync('app/inference/voice', 'dist/inference/voice', { recursive: true });
+  cpSync('app/shared/inference/voice', 'dist/shared/inference/voice', { recursive: true });
 }

@@ -4,8 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { Database } from '../../inference/db/database.ts';
-import { DirectoryLock } from '../../inference/db/lock.ts';
+import { Database } from '../../shared/inference/db/database.ts';
+import { DirectoryLock } from '../../shared/inference/db/lock.ts';
 
 void test('nested object transactions roll back with their outer operation', () => {
   const db = new Database(':memory:');

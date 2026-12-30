@@ -9,7 +9,7 @@
     "dev:server": "node app/server/main.ts",
     "build:server": "pnpm build:node",
     "check:server": "pnpm typecheck",
-    "test:server": "node --test app/server/tests/*.test.ts app/inference/tests/*.test.ts packaging/tests/packaging.test.ts",
+    "test:server": "node --test app/server/tests/*.test.ts app/shared/inference/tests/*.test.ts packaging/tests/packaging.test.ts",
     "test:contracts": "vitest run --project contracts",
     "dev:studio": "vite",
     "build:studio": "vite build",
@@ -121,16 +121,16 @@
       "default": "./app/plugins/dist/dsh/lib/host/*.js"
     },
     "#plugin-inference/*": {
-      "types": "./app/inference/*.ts",
-      "default": "./app/plugins/dist/dsh/inference/*.js"
+      "types": "./app/shared/inference/*.ts",
+      "default": "./app/plugins/dist/dsh/shared/inference/*.js"
     },
     "#plugin-server/*": {
       "types": "./app/server/*.ts",
       "default": "./app/plugins/dist/dsh/server/*.js"
     },
     "#plugin-contracts/*": {
-      "types": "./app/contracts/*.ts",
-      "default": "./app/plugins/dist/dsh/contracts/*.js"
+      "types": "./app/shared/contracts/*.ts",
+      "default": "./app/plugins/dist/dsh/shared/contracts/*.js"
     },
     "#manifest": "./package.json"
   }

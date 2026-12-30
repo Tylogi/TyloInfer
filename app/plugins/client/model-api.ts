@@ -1,5 +1,5 @@
-import { isRecord as object } from '../../contracts/api/protocol.ts';
-import type { LoadOptions } from '../../contracts/api/native.ts';
+import { isRecord as object } from '../../shared/contracts/api/protocol.ts';
+import type { LoadOptions } from '../../shared/contracts/api/native.ts';
 import {
   resolveRpc,
   errorDetails,
@@ -7,8 +7,8 @@ import {
   type RpcMethod,
   type RpcInputs,
   type RpcValues,
-} from '../../contracts/rpc/schema.ts';
-import { incompleteWrite, type RpcErrorDetails } from '../../contracts/rpc/outcomes.ts';
+} from '../../shared/contracts/rpc/schema.ts';
+import { incompleteWrite, type RpcErrorDetails } from '../../shared/contracts/rpc/outcomes.ts';
 import type { RpcConnection } from './types.ts';
 
 export class RpcError extends Error {

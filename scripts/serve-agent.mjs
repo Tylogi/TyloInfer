@@ -1,4 +1,4 @@
-import { DEFAULT_AGENT_PORT, LOOPBACK_HOST } from '../app/contracts/rules/network.ts';
+import { DEFAULT_AGENT_PORT, LOOPBACK_HOST } from '../app/shared/contracts/rules/network.ts';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';

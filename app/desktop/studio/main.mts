@@ -1,4 +1,4 @@
-import { dataPaths } from '../../inference/data-dir.ts';
+import { dataPaths } from '../../shared/inference/data-dir.ts';
 import { configureDesktopData } from '../common/runtime.ts';
 import {
   app,
@@ -41,7 +41,7 @@ import type {
   CredentialArgs,
   OpenExternalArgs,
   StudioConfig,
-} from '../../contracts/desktop/studio.ts';
+} from '../../shared/contracts/desktop/studio.ts';
 
 const APP_IDENTIFIER = 'com.tylogi.tyloinfer';
 const STUDIO_PAGE = 'tyloinfer://studio/';

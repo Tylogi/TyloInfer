@@ -1,8 +1,8 @@
-import { isApiKey } from '../../contracts/rules/network.ts';
+import { isApiKey } from '../../shared/contracts/rules/network.ts';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
-import type { Database } from '../../inference/db/database.ts';
-import { ServerError } from '../../inference/errors.ts';
+import type { Database } from '../../shared/inference/db/database.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
 
 export const SCOPES = [
   'models:read',

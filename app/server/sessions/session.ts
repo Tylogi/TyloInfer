@@ -1,9 +1,9 @@
-import type { visionInputs } from '../../contracts/rules/capabilities.ts';
-import { validateMediaCapabilities } from '../../contracts/rules/capabilities.ts';
-import { validateMediaInput } from '../../inference/media/validation.ts';
+import type { visionInputs } from '../../shared/contracts/rules/capabilities.ts';
+import { validateMediaCapabilities } from '../../shared/contracts/rules/capabilities.ts';
+import { validateMediaInput } from '../../shared/inference/media/validation.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { ServerError, errorMessage, storageFailure } from '../../inference/errors.ts';
-import type { Message } from '../../inference/types.ts';
+import { ServerError, errorMessage, storageFailure } from '../../shared/inference/errors.ts';
+import type { Message } from '../../shared/inference/types.ts';
 import type { Sessions, SessionRow } from './sessions.ts';
 import type { BeginGeneration, PreparedGeneration } from './types.ts';
 import type {
@@ -11,7 +11,7 @@ import type {
   SessionStorageArchive,
   SessionSummary,
   StoredMessage,
-} from '../../contracts/api/sessions.ts';
+} from '../../shared/contracts/api/sessions.ts';
 import {
   canonical,
   immutable,

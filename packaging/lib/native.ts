@@ -257,7 +257,7 @@ export async function verifyMacRuntime(
   }
 
   // The release entry point installs dependencies before loading the gRPC client.
-  const { HostRpcClient } = await import('../../app/inference/rpc/client.ts');
+  const { HostRpcClient } = await import('../../app/shared/inference/rpc/client.ts');
   const hardware = await HostRpcClient.probe(host);
   if (hardware.os !== 'macos' || hardware.backend !== 'metal' || !hardware.pluginAbi)
     throw new Error(

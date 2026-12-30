@@ -1,6 +1,6 @@
 import { model, pageValue } from './page-fixtures';
 import { assert, expect, it, vi } from 'vitest';
-import { isRecord as object } from '../../../contracts/api/protocol.ts';
+import { isRecord as object } from '../../../shared/contracts/api/protocol.ts';
 import { createPageApi, PAGE_REFRESH_MS } from '../page-api.ts';
 
 it('navigation shares fresh resources by model and keeps failed reads retryable', async () => {

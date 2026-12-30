@@ -1,1 +1,1 @@
-export * from '../inference/monitor.ts';
+export * from '../shared/inference/monitor.ts';

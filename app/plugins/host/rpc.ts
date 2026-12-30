@@ -1,13 +1,13 @@
-import type { LoadProgress } from '../../contracts/format/load-progress.ts';
-import { waitWithSignal } from '../../inference/wait.ts';
+import type { LoadProgress } from '../../shared/contracts/format/load-progress.ts';
+import { waitWithSignal } from '../../shared/inference/wait.ts';
 import { randomUUID } from 'node:crypto';
-import type { InferenceService } from '../../inference/service.ts';
-import { ServerError } from '../../inference/errors.ts';
+import type { InferenceService } from '../../shared/inference/service.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
 import { coreReads } from './page-reads.js';
 import type { Listener, RpcHandler } from './types.js';
 import { studioReads } from './studio-reads.js';
 import { Operations } from './operations.js';
-import type { Model } from '../../inference/models/model.ts';
+import type { Model } from '../../shared/inference/models/model.ts';
 
 import {
   isRpcMethod,
@@ -16,8 +16,8 @@ import {
   type RpcInputs,
   type RpcMethod,
   type RpcValues,
-} from '../../contracts/rpc/schema.ts';
-import { incompleteWrite } from '../../contracts/rpc/outcomes.ts';
+} from '../../shared/contracts/rpc/schema.ts';
+import { incompleteWrite } from '../../shared/contracts/rpc/outcomes.ts';
 
 type Handlers = {
   [K in RpcMethod]: (

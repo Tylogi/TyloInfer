@@ -14,7 +14,7 @@ import type { PlanResult } from '../rpc/generated/plan.ts';
 import { LoadSpec as LoadSpecCodec } from '../rpc/generated/spec.ts';
 
 void test('the design embeds every protocol file verbatim', async () => {
-  const protocol = new URL('../../../protocol/', import.meta.url);
+  const protocol = new URL('../../../../protocol/', import.meta.url);
   const design = await readFile(new URL('../docs/design/grpc-architecture.md', protocol), 'utf8');
   const blocks = [...design.matchAll(/^```protobuf\r?\n([\s\S]*?)^```/gm)].map((match) => match[1]);
   const schemas = (await readdir(protocol)).filter((name) => name.endsWith('.proto'));

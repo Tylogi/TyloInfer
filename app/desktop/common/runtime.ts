@@ -2,7 +2,7 @@ import type { App } from 'electron';
 import type * as fs from 'node:fs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { dataPaths } from '../../inference/data-dir.ts';
+import { dataPaths } from '../../shared/inference/data-dir.ts';
 
 export interface FileSystemAccess {
   fs: typeof fs;

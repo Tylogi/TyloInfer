@@ -1025,7 +1025,10 @@ void test(
         indexerBytes: number;
         rawBytes: number;
       };
-      const fixture = new URL('../../server/tests/models-kv-budget.fixtures.json', import.meta.url);
+      const fixture = new URL(
+        '../../../server/tests/models-kv-budget.fixtures.json',
+        import.meta.url,
+      );
       const cases = JSON.parse(await readFile(fixture, 'utf8')) as Array<{
         case: Case;
         result: { value?: Expected };

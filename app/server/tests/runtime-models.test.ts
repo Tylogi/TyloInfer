@@ -8,13 +8,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { getEventListeners, once } from 'node:events';
-import { Database } from '../../inference/db/database.ts';
-import { Models, type ModelRecord, type ModelsOptions } from '../../inference/models/models.ts';
-import { Media } from '../../inference/media/media.ts';
-import { ServerError } from '../../inference/errors.ts';
-import { mergeLoadSettings } from '../../inference/models/model.ts';
-import type { GenerationEvent } from '../../contracts/api/protocol.ts';
-import { RequestLifetime } from '../../inference/wait.ts';
+import { Database } from '../../shared/inference/db/database.ts';
+import {
+  Models,
+  type ModelRecord,
+  type ModelsOptions,
+} from '../../shared/inference/models/models.ts';
+import { Media } from '../../shared/inference/media/media.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
+import { mergeLoadSettings } from '../../shared/inference/models/model.ts';
+import type { GenerationEvent } from '../../shared/contracts/api/protocol.ts';
+import { RequestLifetime } from '../../shared/inference/wait.ts';
 
 function parseJson<T>(source: string): T {
   return JSON.parse(source) as T;

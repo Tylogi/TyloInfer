@@ -29,7 +29,7 @@ import type {
   StudioReleaseAsset,
   StudioUpdateProgress,
   StudioUpdateStatus,
-} from '../../contracts/desktop/studio.ts';
+} from '../../shared/contracts/desktop/studio.ts';
 
 type GitHubRelease = {
   tag_name: string;

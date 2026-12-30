@@ -173,8 +173,8 @@ export function buildDesktop(context: ReleaseContext): { artifact: string; versi
   for (const rel of modules) {
     if (
       !rel.startsWith('desktop/') &&
-      !rel.startsWith('contracts/') &&
-      rel !== 'inference/data-dir.js'
+      !rel.startsWith('shared/contracts/') &&
+      rel !== 'shared/inference/data-dir.js'
     )
       throw new Error(`Unexpected desktop dependency: ${rel}`);
     const destination = join(stage, rel);

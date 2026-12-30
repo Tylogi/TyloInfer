@@ -1,24 +1,24 @@
 import { dirname } from 'node:path';
-import { SharedRead } from '../../inference/wait.ts';
-import type { Model } from '../../inference/models/model.ts';
-import type { InferenceService } from '../../inference/service.ts';
-import { Directories } from '../../inference/directories.ts';
+import { SharedRead } from '../../shared/inference/wait.ts';
+import type { Model } from '../../shared/inference/models/model.ts';
+import type { InferenceService } from '../../shared/inference/service.ts';
+import { Directories } from '../../shared/inference/directories.ts';
 import {
   analysisView,
   artifactView,
   nativeCacheProfile,
   record,
-} from '../../contracts/format/native.ts';
+} from '../../shared/contracts/format/native.ts';
 import {
   hasRuntime,
   instanceView,
   selectRuntime,
   statusView,
-} from '../../contracts/format/runtime.ts';
-import { servingView, resourceView } from '../../contracts/format/telemetry.ts';
-import { directoryView } from '../../contracts/format/directories.ts';
-import { memoryPolicyView } from '../../contracts/format/policy.ts';
-import type { StudioValues, StudioParams } from '../../contracts/rpc/schema.ts';
+} from '../../shared/contracts/format/runtime.ts';
+import { servingView, resourceView } from '../../shared/contracts/format/telemetry.ts';
+import { directoryView } from '../../shared/contracts/format/directories.ts';
+import { memoryPolicyView } from '../../shared/contracts/format/policy.ts';
+import type { StudioValues, StudioParams } from '../../shared/contracts/rpc/schema.ts';
 
 export function studioReads(inference: InferenceService) {
   const startedAt = new Date().toISOString();

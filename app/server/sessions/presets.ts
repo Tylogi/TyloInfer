@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { Database } from '../../inference/db/database.ts';
-import { ServerError } from '../../inference/errors.ts';
-import type { Preset } from '../../contracts/api/sessions.ts';
+import type { Database } from '../../shared/inference/db/database.ts';
+import { ServerError } from '../../shared/inference/errors.ts';
+import type { Preset } from '../../shared/contracts/api/sessions.ts';
 import { json, object, text } from './validation.ts';
 
 type PresetInput = Pick<Preset, 'name'> &

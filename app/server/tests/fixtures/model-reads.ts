@@ -1,7 +1,7 @@
-import type { ModelsOptions } from '../../../inference/models/models.ts';
-import type { LoadPlan, ModelPlanInput } from '../../../contracts/api/native.ts';
-import { HostRpcClient } from '../../../inference/rpc/client.ts';
-import { ServerError } from '../../../inference/errors.ts';
+import type { ModelsOptions } from '../../../shared/inference/models/models.ts';
+import type { LoadPlan, ModelPlanInput } from '../../../shared/contracts/api/native.ts';
+import { HostRpcClient } from '../../../shared/inference/rpc/client.ts';
+import { ServerError } from '../../../shared/inference/errors.ts';
 import type {
   DecideRequest,
   DecideResponse,
@@ -12,14 +12,14 @@ import type {
   ScoreResponse,
   CountTokensResponse,
   ToolCallDelta,
-} from '../../../contracts/generated/inference.ts';
+} from '../../../shared/contracts/generated/inference.ts';
 import type {
   InstanceSnapshot,
   ListInstancesResponse,
   LoadEvent,
   LoadSpec,
   UnloadInstanceResponse,
-} from '../../../contracts/generated/spec.ts';
+} from '../../../shared/contracts/generated/spec.ts';
 import type {
   ManageCacheRequest,
   ManageCacheResponse,
@@ -27,7 +27,7 @@ import type {
   ManageSessionResponse,
   MemoryBudgetResponse,
   UpdateMemoryBudgetRequest,
-} from '../../../contracts/generated/common.ts';
+} from '../../../shared/contracts/generated/common.ts';
 
 export function fixturePlan(input: ModelPlanInput): Promise<LoadPlan> {
   const context = input.settings.contextSize ?? input.settings.maxContextSize ?? 4096;

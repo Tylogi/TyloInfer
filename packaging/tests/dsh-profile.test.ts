@@ -4,10 +4,10 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import app from '../../package.json' with { type: 'json' };
-import { isRecord } from '../../app/contracts/api/protocol.ts';
+import { isRecord } from '../../app/shared/contracts/api/protocol.ts';
 import { startHost } from '../../app/desktop/agent/host.mts';
 import { agentBootDependencies, collectLocalModuleGraph } from '../staging/dependencies.ts';
-import { DirectoryLock } from '../../app/inference/db/lock.ts';
+import { DirectoryLock } from '../../app/shared/inference/db/lock.ts';
 import { reportingPlugins } from '../../app/plugins/dsh-privacy.ts';
 
 void test('DSH entry includes the listener and inference graph', async () => {
@@ -25,7 +25,11 @@ void test('DSH entry includes the listener and inference graph', async () => {
     distDir,
     allowedExternal: ['#manifest', ...Object.keys(plugin.dependencies)],
   });
-  for (const file of ['inference/service.js', 'inference/token2wav.js', 'server/listener.js'])
+  for (const file of [
+    'shared/inference/service.js',
+    'shared/inference/token2wav.js',
+    'server/listener.js',
+  ])
     assert.ok(modules.includes(file), file);
 });
 void test(

@@ -12,8 +12,8 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "paths": {
-      "@contracts/*": ["./app/contracts/*"],
-      "@ui/*": ["./app/ui/*"]
+      "@contracts/*": ["./app/shared/contracts/*"],
+      "@ui/*": ["./app/shared/ui/*"]
     },
     "types": ["node", "vite/client", "@testing-library/jest-dom"],
     "rootDir": ".",

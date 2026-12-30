@@ -13,7 +13,7 @@ const dist = new URL('../../dist/', import.meta.url);
 const root = fileURLToPath(new URL('.', import.meta.url));
 const output = new URL('./dist/dsh/', import.meta.url);
 const clientEntry = fileURLToPath(new URL('./client/client.tsx', import.meta.url));
-const uiSource = new URL('../ui/', import.meta.url);
+const uiSource = new URL('../shared/ui/', import.meta.url);
 const uiRoot = fileURLToPath(uiSource).replaceAll('\\', '/');
 const productVersion = app.version;
 
@@ -62,8 +62,8 @@ const manifest = {
   engines: { dsh: app.dependencies['@deepseek-ai/dsh'], node: app.engines.node },
   dependencies: scanPluginDependencies([
     'plugins/host/**/*.js',
-    'contracts/**/*.js',
-    'inference/**/*.js',
+    'shared/contracts/**/*.js',
+    'shared/inference/**/*.js',
     'server/**/*.js',
   ]),
   imports: { '#manifest': './package.json' },
@@ -197,8 +197,8 @@ const result = await build({
   esbuild: { jsx: 'transform' },
   resolve: {
     alias: {
-      '@contracts': fileURLToPath(new URL('../contracts', import.meta.url)),
-      '@ui': fileURLToPath(new URL('../ui', import.meta.url)),
+      '@contracts': fileURLToPath(new URL('../shared/contracts', import.meta.url)),
+      '@ui': fileURLToPath(new URL('../shared/ui', import.meta.url)),
     },
   },
   build: {
@@ -241,10 +241,10 @@ export declare const apply: import('./host/index.js').Apply;
 await cp(new URL('plugins/host/', dist), new URL('lib/host/', output), {
   recursive: true,
 });
-await cp(new URL('contracts/', dist), new URL('contracts/', output), {
+await cp(new URL('shared/contracts/', dist), new URL('shared/contracts/', output), {
   recursive: true,
 });
-await cp(new URL('inference/', dist), new URL('inference/', output), {
+await cp(new URL('shared/inference/', dist), new URL('shared/inference/', output), {
   recursive: true,
 });
 await cp(new URL('server/', dist), new URL('server/', output), {

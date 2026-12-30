@@ -8,9 +8,9 @@ import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { AddressInfo } from 'node:net';
-import { Database } from '../../inference/db/database.ts';
-import { Downloads } from '../../inference/models/downloads/index.ts';
-import type { Download } from '../../inference/models/downloads/index.ts';
+import { Database } from '../../shared/inference/db/database.ts';
+import { Downloads } from '../../shared/inference/models/downloads/index.ts';
+import type { Download } from '../../shared/inference/models/downloads/index.ts';
 
 const payload = Buffer.alloc(128 * 1024, 42);
 const checksum = createHash('sha256').update(payload).digest('hex');

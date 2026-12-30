@@ -6,8 +6,8 @@ export default defineConfig({
   root: fileURLToPath(new URL('./app/web/', import.meta.url)),
   resolve: {
     alias: {
-      '@contracts': fileURLToPath(new URL('./app/contracts', import.meta.url)),
-      '@ui': fileURLToPath(new URL('./app/ui', import.meta.url)),
+      '@contracts': fileURLToPath(new URL('./app/shared/contracts', import.meta.url)),
+      '@ui': fileURLToPath(new URL('./app/shared/ui', import.meta.url)),
     },
   },
   plugins: [react()],
@@ -48,7 +48,7 @@ export default defineConfig({
       },
       {
         extends: true,
-        root: fileURLToPath(new URL('./app/ui', import.meta.url)),
+        root: fileURLToPath(new URL('./app/shared/ui', import.meta.url)),
         test: {
           name: 'ui',
           setupFiles: ['./tests/setup.ts'],
@@ -57,7 +57,7 @@ export default defineConfig({
       },
       {
         extends: true,
-        root: fileURLToPath(new URL('./app/contracts', import.meta.url)),
+        root: fileURLToPath(new URL('./app/shared/contracts', import.meta.url)),
         test: {
           name: 'contracts',
           environment: 'node',

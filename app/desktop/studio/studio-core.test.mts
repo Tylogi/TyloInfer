@@ -1,11 +1,11 @@
-import { isLoopbackService, normalizedHttpUrl } from '../../contracts/rules/network.ts';
+import { isLoopbackService, normalizedHttpUrl } from '../../shared/contracts/rules/network.ts';
 import { DatabaseSync } from 'node:sqlite';
-import { CATALOG_ID } from '../../inference/data-dir.ts';
+import { CATALOG_ID } from '../../shared/inference/data-dir.ts';
 import {
   clientOriginForListener,
   isLoopbackHost,
   normalizeHost,
-} from '../../contracts/rules/network.ts';
+} from '../../shared/contracts/rules/network.ts';
 import { packagedRuntime, type RuntimeLookup } from '../common/runtime.ts';
 import assert from 'node:assert/strict';
 import { ChildProcess } from 'node:child_process';
