@@ -12,14 +12,14 @@
 #include <ostream>
 #include <sstream>
 
+namespace tyloi::text::chat {
+
 #define ANSI_RESET "\033[0m"
 #define ANSI_PURPLE "\033[1m\x1b[38;5;126m"
 #define ANSI_ORANGE "\033[1m\x1b[38;5;214m"
 #define ANSI_RED "\033[1m\x1b[38;5;196m"
 
 using json = nlohmann::ordered_json;
-
-namespace autoparser {
 
 using template_parameters = template_params<json>;
 
@@ -353,15 +353,17 @@ std::string autoparser::detect_user_start_marker(const common_chat_template& tmp
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants<json>(tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg}); });
+    auto comparison =
+        compare_variants<json>(tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg}); });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE
                 "%s: Template application failed, unsupported empty messages? trying complex variant\n" ANSI_RESET,
                 __func__);
         params.messages = json::array({user_msg_two, assistant});
-        comparison = compare_variants<json>(
-            tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg_two, assistant, user_msg}); });
+        comparison = compare_variants<json>(tmpl, params, [&](template_parameters& p) {
+            p.messages = json::array({user_msg_two, assistant, user_msg});
+        });
         if (!comparison) {
             LOG_DBG(ANSI_ORANGE "%s: Template application failed for reserve variant, aborting\n" ANSI_RESET, __func__);
             return "";
@@ -561,8 +563,9 @@ void analyze_reasoning::compare_reasoning_scope() {
     params.add_generation_prompt = false;
     params.enable_thinking = true;
 
-    auto comparison = compare_variants<json>(
-        *tmpl, params, [&](template_parameters& p) { p.messages = json::array({user_msg, assistant_reasoning_tools}); });
+    auto comparison = compare_variants<json>(*tmpl, params, [&](template_parameters& p) {
+        p.messages = json::array({user_msg, assistant_reasoning_tools});
+    });
 
     if (!comparison) {
         LOG_DBG(ANSI_ORANGE "%s: Template application failed\n" ANSI_RESET, __func__);
@@ -1470,4 +1473,4 @@ void analyze_tools::extract_call_id_markers() {
     }
 }
 
-} // namespace autoparser
+} // namespace tyloi::text::chat

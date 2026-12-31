@@ -59,25 +59,26 @@ Bytes scaled_ceil(Bytes value, double fraction, std::string_view code = "kv_memo
     return static_cast<Bytes>(scaled);
 }
 
-const tyloi::Metadata& object_or_empty(const tyloi::Metadata& value) {
-    static const tyloi::Metadata empty = tyloi::Metadata::object();
+const tyloi::weights::Metadata& object_or_empty(const tyloi::weights::Metadata& value) {
+    static const tyloi::weights::Metadata empty = tyloi::weights::Metadata::object();
     return value.is_object() ? value : empty;
 }
 
-tyloi::Metadata config_object(const Model& model) {
-    const auto parsed = tyloi::Metadata::try_parse(model.config_json);
+tyloi::weights::Metadata config_object(const Model& model) {
+    const auto parsed = tyloi::weights::Metadata::try_parse(model.config_json);
     if (!parsed.is_object())
-        return tyloi::Metadata::object();
+        return tyloi::weights::Metadata::object();
     return parsed;
 }
 
-const tyloi::Metadata& text_config(const tyloi::Metadata& config) {
+const tyloi::weights::Metadata& text_config(const tyloi::weights::Metadata& config) {
     if (const auto* text = config.find("text_config"); text && !text->is_null())
         return object_or_empty(*text);
     return config;
 }
 
-std::optional<Bytes> metadata_integer(const tyloi::Metadata& object, std::string_view name, Bytes minimum = 0) {
+std::optional<Bytes> metadata_integer(const tyloi::weights::Metadata& object, std::string_view name,
+                                      Bytes minimum = 0) {
     const auto* field = object.find(name);
     if (!field || !field->is_number())
         return {};
@@ -98,15 +99,15 @@ std::optional<Bytes> metadata_integer(const tyloi::Metadata& object, std::string
     }
 }
 
-Bytes required_metadata_integer(const tyloi::Metadata& object, std::string_view name, std::string_view code,
+Bytes required_metadata_integer(const tyloi::weights::Metadata& object, std::string_view name, std::string_view code,
                                 Bytes minimum = 0) {
     if (const auto value = metadata_integer(object, name, minimum))
         return *value;
     invalid(std::string(code), "Invalid KV capacity or layout value");
 }
 
-Bytes metadata_integer_or(const tyloi::Metadata& object, std::string_view name, Bytes fallback, std::string_view code,
-                          Bytes minimum = 0) {
+Bytes metadata_integer_or(const tyloi::weights::Metadata& object, std::string_view name, Bytes fallback,
+                          std::string_view code, Bytes minimum = 0) {
     if (const auto* field = object.find(name); field && !field->is_null()) {
         if (const auto value = metadata_integer(object, name, minimum))
             return *value;
@@ -117,7 +118,7 @@ Bytes metadata_integer_or(const tyloi::Metadata& object, std::string_view name, 
     return fallback;
 }
 
-std::string metadata_string(const tyloi::Metadata& object, std::string_view name) {
+std::string metadata_string(const tyloi::weights::Metadata& object, std::string_view name) {
     const auto* field = object.find(name);
     return field && field->is_string() ? field->get<std::string>() : std::string{};
 }
@@ -344,7 +345,7 @@ Tier qsa(const Model& model, int context, const Settings& settings, const std::s
                                         static_cast<std::int64_t>(width),
                                         static_cast<std::int64_t>(index),
                                         4,
-                                        tyloi::kFloat16};
+                                        tensor::kFloat16};
         blocks = safe_integer(static_cast<Bytes>(geometry.pooled_rows()), "qsa_cache_unsupported");
         raw = multiply(count, safe_integer(static_cast<Bytes>(geometry.raw_bytes()), "qsa_cache_unsupported"),
                        "qsa_cache_unsupported");
@@ -359,7 +360,7 @@ Tier qsa(const Model& model, int context, const Settings& settings, const std::s
         2, add(align(multiply(3, rows, "qsa_cache_unsupported"), 4), multiply(rows, 256, "qsa_cache_unsupported")),
         "qsa_cache_unsupported");
     const auto tq4 =
-        multiply(2, static_cast<Bytes>(tyloinfer::qsa::ram_tq4_image_bytes(rows)), "qsa_cache_unsupported");
+        multiply(2, static_cast<Bytes>(tyloi::encoding::qsa::ram_tq4_image_bytes(rows)), "qsa_cache_unsupported");
     const auto quantum = quantum_tokens / 4;
     Bytes payload = 0, disk_image = 0;
     if (mode == "auto") {

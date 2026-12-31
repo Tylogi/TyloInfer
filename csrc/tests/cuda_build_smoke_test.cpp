@@ -79,7 +79,7 @@ void check_probes() {
         throw std::runtime_error("D1 probe ignored checkpoint identity");
     const std::int64_t layers[]{1};
     const auto plan = models::qwen4::target_tap_plan;
-    models::TargetTaps taps(layers, plan.streams(4), Device(kCPU));
+    models::TargetTaps taps(layers, plan.streams(4), tyloi::tensor::Device(tyloi::tensor::kCPU));
     int value = 1;
     if (taps.contains(1) || !plan.input_slot(taps, 2, value))
         throw std::runtime_error("next-input tap blocked output chaining");
@@ -94,9 +94,12 @@ int main() try {
         return 77;
     tyloi::cuda::Executor executor({}, 0);
     auto scope = executor.enter();
-    const auto options = tyloi::TensorOptions().device(tyloi::Device(tyloi::kCUDA, 0)).dtype(tyloi::kFloat32);
-    const auto close = [](const char* stage, const tyloi::DenseTensor& actual, const std::vector<float>& expected) {
-        auto host = actual.to(tyloi::kCPU, tyloi::kFloat32).contiguous();
+    const auto options = tyloi::tensor::TensorOptions()
+                             .device(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0))
+                             .dtype(tyloi::tensor::kFloat32);
+    const auto close = [](const char* stage, const tyloi::tensor::DenseTensor& actual,
+                          const std::vector<float>& expected) {
+        auto host = actual.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
         if (host.numel() != static_cast<std::int64_t>(expected.size()))
             throw std::runtime_error(std::string(stage) + " output size differs from the reference");
         for (std::size_t i = 0; i < expected.size(); ++i)
@@ -121,9 +124,9 @@ int main() try {
     close("GDN state", recurrent[1], std::vector<float>(32 * 32, 1.f));
 
     auto input = tyloi::cuda::tensor(std::vector<float>{1, 3, 5, 7}, options).reshape({1, 1, 1, 4});
-    auto positions = tyloi::cuda::zeros({1}, options.dtype(tyloi::kInt32));
+    auto positions = tyloi::cuda::zeros({1}, options.dtype(tyloi::tensor::kInt32));
     auto frequencies = tyloi::cuda::ones({2}, options);
-    auto axes = tyloi::cuda::zeros({2}, options.dtype(tyloi::kInt32));
+    auto axes = tyloi::cuda::zeros({2}, options.dtype(tyloi::tensor::kInt32));
     close("RoPE", rotary_embedding_cached_cuda(input, positions, frequencies, axes, 8), {1, 3, 5, 7});
 
     tyloi::cuda::deepseek_v4::Model model;
@@ -138,7 +141,7 @@ int main() try {
     model.embed = tyloi::cuda::tensor(std::vector<float>{1, 0, 0, 1}, options).reshape({2, 2});
     model.lm_head = model.embed;
     const tyloi::models::CausalModel& language = model;
-    auto ids = tyloi::cuda::ones({1}, options.dtype(tyloi::kInt64));
+    auto ids = tyloi::cuda::ones({1}, options.dtype(tyloi::tensor::kInt64));
     close("embedding", language.embedding(ids).dense(), {0, 1});
     const std::vector<float> expected{3 / std::sqrt(17.f), 5 / std::sqrt(17.f)};
     auto hidden = language.normalize(input.reshape({1, 1, 2, 2}), 1, 1);

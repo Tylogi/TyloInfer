@@ -28,8 +28,8 @@ void require(bool b, const char* message) {
         throw std::runtime_error(message);
 }
 
-tyloi::engine::KvOptions adaptive_qsa_policy(const std::string& placement) {
-    tyloi::engine::KvOptions policy;
+tyloi::memory::KvOptions adaptive_qsa_policy(const std::string& placement) {
+    tyloi::memory::KvOptions policy;
     policy.placement = placement;
     tyloi::engine::KvLoadOptions options;
     options.placement = placement;
@@ -68,17 +68,17 @@ void check_adaptive_qsa_policy() {
     using tyloi::cuda::configure_qsa_kv_memory;
     using tyloi::cuda::qsa_session_key;
     using tyloi::engine::KvLoadOptions;
-    using tyloi::engine::KvOptions;
     using tyloi::engine::QsaCacheMode;
+    using tyloi::memory::KvOptions;
 
-    KvOptions fixed;
+    tyloi::memory::KvOptions fixed;
     KvLoadOptions safe;
     safe.allocation = tyloi::engine::KvAllocationMode::safe;
-    KvOptions reserved;
+    tyloi::memory::KvOptions reserved;
     configure_qsa_kv_memory(reserved, safe, true);
     require(reserved.preallocate_context && reserved.placement == "ram" && reserved.qsa_ram_bits == 8,
             "Safe sparse KV must reserve canonical RAM storage");
-    KvOptions dense;
+    tyloi::memory::KvOptions dense;
     configure_qsa_kv_memory(dense, safe, false);
     require(dense.preallocate_context && dense.placement == "vram" && !dense.qsa_ram_bits,
             "Safe dense KV must remain in VRAM");
@@ -95,7 +95,7 @@ void check_adaptive_qsa_policy() {
         require(qsa_session_key(adaptive_qsa_policy(placement)) == ";qsa-ram-session=8",
                 "Adaptive QSA must use a distinct prefix identity");
 
-    KvOptions vram;
+    tyloi::memory::KvOptions vram;
     vram.placement = "vram";
     configure_qsa_kv_memory(vram, {}, true);
     auto inherited_ram = vram;
@@ -121,8 +121,7 @@ void check_adaptive_qsa_policy() {
     auto turbo = tyloi::cuda::kv_memory_options(&packed.precision);
     turbo.placement = "ram";
     configure_qsa_kv_memory(turbo, packed, true);
-    require(!turbo.qsa_ram_bits && !turbo.qsa_fixed_precision,
-            "TurboQuant was incorrectly routed through compact QSA");
+    require(!turbo.qsa_ram_bits && !turbo.qsa_fixed_precision, "TurboQuant was incorrectly routed through compact QSA");
     require(vram.placement == "vram" && !vram.qsa_ram_bits, "Default VRAM KV was moved into RAM");
     KvLoadOptions adaptive;
     adaptive.qsa_mode = QsaCacheMode::adaptive;
@@ -164,7 +163,7 @@ void failed_restore(tyloi::cuda::QsaTqCache& runtime, const Session& state, bool
     }
     require(rejected && runtime.stats().resident_bytes == 0, "Failed prefix restore retained partial RAM KV");
 }
-void same(const ::tyloi::DenseTensor& a, const ::tyloi::DenseTensor& b) {
+void same(const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b) {
     require(a.sizes() == b.sizes() && !std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()),
             "Compressed prefix changed exact index selection or attention output");
 }
@@ -251,13 +250,14 @@ void index_archive_slices(const std::filesystem::path& directory) {
                  "destination bounds PASS\n";
 }
 void run(int bits, size_t page, const std::filesystem::path& directory,
-         const tyloi::engine::KvOptions* adaptive = nullptr) {
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+         const tyloi::memory::KvOptions* adaptive = nullptr) {
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     constexpr int heads = 6, kh = 2, width = 63, iw = 7, length = 160, prefix = 129;
-    tyloi::cuda::QsaTqCache runtime(
-        length, heads, kh, width, 1, iw, 32, f, adaptive && adaptive->placement == "auto_ssd",
-        adaptive ? adaptive->qsa_ram_bits : std::optional<int>{bits},
-        adaptive ? (directory / "session-kv").string() : std::string{}, adaptive ? adaptive->qsa_fixed_precision : true);
+    tyloi::cuda::QsaTqCache runtime(length, heads, kh, width, 1, iw, 32, f,
+                                    adaptive && adaptive->placement == "auto_ssd",
+                                    adaptive ? adaptive->qsa_ram_bits : std::optional<int>{bits},
+                                    adaptive ? (directory / "session-kv").string() : std::string{},
+                                    adaptive ? adaptive->qsa_fixed_precision : true);
     require(runtime.supports_session(), "RAM QSA policy did not support sessions");
     std::vector<float> kv(length * kh * width), raw_data(length * iw), query_data(length * heads * width),
         iq_data(length * iw);
@@ -275,12 +275,13 @@ void run(int bits, size_t page, const std::filesystem::path& directory,
     auto iq = ::tyloi::cuda::tensor(iq_data, f).reshape({1, length, 1, iw});
     const auto pool = [](const auto& x, const auto&) { return x.slice(1, 0, x.size(1), 4).contiguous(); };
     const auto append = [&](int begin, int count) {
-        auto positions = ::tyloi::cuda::arange(begin, begin + count, f.dtype(::tyloi::kInt64)).reshape({1, count});
+        auto positions =
+            ::tyloi::cuda::arange(begin, begin + count, f.dtype(tyloi::tensor::kInt64)).reshape({1, count});
         return runtime
             .forward(query.narrow(2, begin, count), values.narrow(1, begin, count), values.narrow(1, begin, count),
                      iq.narrow(1, begin, count), raw.narrow(1, begin, count), positions, pool, false,
                      ::tyloi::cuda::zeros({1, count, heads, width}, f))
-            .to(::tyloi::kCPU)
+            .to(tyloi::tensor::kCPU)
             .contiguous();
     };
     append(0, prefix);
@@ -301,7 +302,7 @@ void run(int bits, size_t page, const std::filesystem::path& directory,
     layers[2].index = ::tyloi::cuda::full({1, prefix, 7}, .75, f);
     auto& target = state.payload.emplace<qwen::Snapshot>();
     target.layers = std::move(layers);
-    target.positions = ::tyloi::cuda::arange(prefix, f.dtype(::tyloi::kInt64)).reshape({1, prefix});
+    target.positions = ::tyloi::cuda::arange(prefix, f.dtype(tyloi::tensor::kInt64)).reshape({1, prefix});
     state.mtp.emplace();
     state.mtp->cache_pos = prefix;
     state.mtp->last_target_hidden = ::tyloi::cuda::zeros({1, 1, 5}, f);
@@ -448,7 +449,7 @@ void run(int bits, size_t page, const std::filesystem::path& directory,
         // Compare the original codec with the common encoding entry on real
         // borrowed files, including the exact recurrent/MTP checkpoint. Count
         // underlying positional reads, not callbacks or logical KV requests.
-        std::map<const tyloi::FileRangeReader*, std::shared_ptr<const tyloi::FileRangeReader>> readers;
+        std::map<const tyloi::io::FileRangeReader*, std::shared_ptr<const tyloi::io::FileRangeReader>> readers;
         const auto collect = [&](const auto& layers) {
             for (const auto& layer : layers)
                 if (layer.ram)
@@ -508,10 +509,11 @@ void run(int bits, size_t page, const std::filesystem::path& directory,
     runtime.reset();
     runtime.restore_session(*restored, true);
     {
-        tyloi::cuda::QsaTqCache peer(
-            length, heads, kh, width, 1, iw, 32, f, adaptive && adaptive->placement == "auto_ssd",
-            adaptive ? adaptive->qsa_ram_bits : std::optional<int>{bits},
-            adaptive ? (directory / "peer-kv").string() : std::string{}, adaptive ? adaptive->qsa_fixed_precision : true);
+        tyloi::cuda::QsaTqCache peer(length, heads, kh, width, 1, iw, 32, f,
+                                     adaptive && adaptive->placement == "auto_ssd",
+                                     adaptive ? adaptive->qsa_ram_bits : std::optional<int>{bits},
+                                     adaptive ? (directory / "peer-kv").string() : std::string{},
+                                     adaptive ? adaptive->qsa_fixed_precision : true);
         peer.restore_session(*restored, true);
         const auto original = runtime.ram()->snapshot(prefix / 4), shared = peer.ram()->snapshot(prefix / 4);
         std::size_t shared_bytes = 0;
@@ -525,11 +527,11 @@ void run(int bits, size_t page, const std::filesystem::path& directory,
             }
         require(shared_bytes > 0, "Prefix restore did not reuse any resident encoded KV");
         runtime.reset();
-        auto positions = ::tyloi::cuda::arange(prefix, prefix + 3, f.dtype(::tyloi::kInt64)).reshape({1, 3});
+        auto positions = ::tyloi::cuda::arange(prefix, prefix + 3, f.dtype(tyloi::tensor::kInt64)).reshape({1, 3});
         const auto output = peer.forward(query.narrow(2, prefix, 3), values.narrow(1, prefix, 3),
                                          values.narrow(1, prefix, 3), iq.narrow(1, prefix, 3), raw.narrow(1, prefix, 3),
                                          positions, pool, false, ::tyloi::cuda::zeros({1, 3, heads, width}, f))
-                                .to(::tyloi::kCPU)
+                                .to(tyloi::tensor::kCPU)
                                 .contiguous();
         same(expected, output);
     }
@@ -570,26 +572,26 @@ void pressure(const std::filesystem::path& directory) {
     constexpr std::size_t cap = 8 << 20;
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
-    tyloi::engine::KvOptions policy;
+    tyloi::memory::KvOptions policy;
     policy.placement = "auto_ssd";
     policy.ram_limit_set = true;
     policy.ram_limit = cap;
     executor.init_kv(policy, true);
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     constexpr int n = 8192, heads = 6, kh = 2, width = 63, iw = 4;
-    tyloi::cuda::QsaTqCache runtime(n + 16, heads, kh, width, 1, iw, 64, f, true, 16,
-                                    (directory / "session").string());
+    tyloi::cuda::QsaTqCache runtime(n + 16, heads, kh, width, 1, iw, 64, f, true, 16, (directory / "session").string());
     const auto append = [&](int start, int count) {
         auto values = ::tyloi::cuda::full({1, count, kh, width}, .03125, f),
-             query = ::tyloi::cuda::zeros({1, heads, count, width}, f.dtype(::tyloi::kFloat16));
+             query = ::tyloi::cuda::zeros({1, heads, count, width}, f.dtype(tyloi::tensor::kFloat16));
         auto raw = ::tyloi::cuda::zeros({1, count, iw}, f), iq = ::tyloi::cuda::zeros({1, count, 1, iw}, f);
-        auto positions = ::tyloi::cuda::arange(start, start + count, f.dtype(::tyloi::kInt64)).reshape({1, count});
+        auto positions =
+            ::tyloi::cuda::arange(start, start + count, f.dtype(tyloi::tensor::kInt64)).reshape({1, count});
         const auto pool = [](const auto& x, const auto&) { return x.slice(1, 0, x.size(1), 4).contiguous(); };
         auto destination = ::tyloi::cuda::empty({1, count, heads, width}, f);
         return runtime
             .forward(query, values, values, iq, raw, positions, pool, false,
                      ::tyloi::cuda::zeros({1, count, heads, width}, f), destination)
-            .to(::tyloi::kCPU)
+            .to(tyloi::tensor::kCPU)
             .contiguous();
     };
     append(0, n);
@@ -606,7 +608,7 @@ void pressure(const std::filesystem::path& directory) {
     require(tiers[0] && tiers[1] && tiers[2] && tiers[3], "Pressure prefix did not cover all four real RAM/SSD tiers");
     auto& target = state.payload.emplace<qwen::Snapshot>();
     target.layers.push_back(std::move(layer));
-    target.positions = ::tyloi::cuda::arange(n, f.dtype(::tyloi::kInt64)).reshape({1, n});
+    target.positions = ::tyloi::cuda::arange(n, f.dtype(tyloi::tensor::kInt64)).reshape({1, n});
     const auto expected = append(n, 3);
     const auto expected_continuation = append(n + 3, 12);
     tyloi::cache::PrefixBlockStoreConfig cfg;
@@ -641,18 +643,18 @@ void pressure(const std::filesystem::path& directory) {
     std::cout << "Real mixed FP16/A8/TQ4/session-SSD prefix restore under RAM budget PASS\n";
 }
 void shared_codec(bool fingerprints = false) {
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     tyloi::cuda::QsaTqCache first(160, 6, 2, 63, 1, 4, 64, f, false, 4, {}, true),
         second(160, 12, 4, 257, 1, 4, 64, f, false, 4, {}, true);
     const auto append = [&](auto& cache, int begin, int count, int heads, int kh, int width, float value) {
         auto kv = ::tyloi::cuda::full({1, count, kh, width}, value, f),
-             query = ::tyloi::cuda::zeros({1, heads, count, width}, f.dtype(::tyloi::kFloat16));
+             query = ::tyloi::cuda::zeros({1, heads, count, width}, f.dtype(tyloi::tensor::kFloat16));
         auto raw = ::tyloi::cuda::zeros({1, count, 4}, f), iq = ::tyloi::cuda::zeros({1, count, 1, 4}, f);
         const auto pool = [](const auto& x, const auto&) { return x.slice(1, 0, x.size(1), 4).contiguous(); };
-        auto pos = ::tyloi::cuda::arange(begin, begin + count, f.dtype(::tyloi::kInt64)).reshape({1, count});
+        auto pos = ::tyloi::cuda::arange(begin, begin + count, f.dtype(tyloi::tensor::kInt64)).reshape({1, count});
         auto result =
             cache.forward(query, kv, kv, iq, raw, pos, pool, false, ::tyloi::cuda::zeros({1, count, heads, width}, f))
-                .to(::tyloi::kCPU)
+                .to(tyloi::tensor::kCPU)
                 .contiguous();
         double error = 0, energy = 0;
         for (int64_t i = 0; i < result.numel(); ++i) {
@@ -680,19 +682,20 @@ void shared_codec(bool fingerprints = false) {
     std::cout << "Shared codec across live caches with different geometry and M4/M8 continuation PASS\n";
 }
 void large_tq4_prefill(int heads = 6, int kh = 2, int width = 63) {
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     constexpr int n = 8192, iw = 4;
     tyloi::cuda::QsaTqCache runtime(n + 16, heads, kh, width, 1, iw, 64, f, false, 4, {}, true);
     const auto append = [&](int start, int count) {
         auto values = ::tyloi::cuda::full({1, count, kh, width}, .03125, f),
-             query = ::tyloi::cuda::zeros({1, heads, count, width}, f.dtype(::tyloi::kFloat16));
+             query = ::tyloi::cuda::zeros({1, heads, count, width}, f.dtype(tyloi::tensor::kFloat16));
         auto raw = ::tyloi::cuda::zeros({1, count, iw}, f), iq = ::tyloi::cuda::zeros({1, count, 1, iw}, f);
-        auto positions = ::tyloi::cuda::arange(start, start + count, f.dtype(::tyloi::kInt64)).reshape({1, count});
+        auto positions =
+            ::tyloi::cuda::arange(start, start + count, f.dtype(tyloi::tensor::kInt64)).reshape({1, count});
         const auto pool = [](const auto& x, const auto&) { return x.slice(1, 0, x.size(1), 4).contiguous(); };
         return runtime
             .forward(query, values, values, iq, raw, positions, pool, false,
                      ::tyloi::cuda::zeros({1, count, heads, width}, f))
-            .to(::tyloi::kCPU)
+            .to(tyloi::tensor::kCPU)
             .contiguous();
     };
     append(0, n);

@@ -23,7 +23,7 @@ struct Files {
 };
 } // namespace
 int main() try {
-    RowResidualFixture residual(10, 256);
+    tyloi::test::RowResidualFixture residual(10, 256);
     const auto base = std::filesystem::path(residual.path().string() + ".base.gguf");
     const auto manifest = std::filesystem::path(residual.path().string() + ".row-residual.json");
     const auto previous = std::filesystem::path(residual.path().string() + ".previous");
@@ -81,7 +81,7 @@ int main() try {
         update.write(&changed, 1);
     }
     require(correction->read_row(7) == row, "publishing a new residual mutated a loaded snapshot");
-    tyloi::RowResidualFile newer(residual.path());
+    tyloi::weights::RowResidualFile newer(residual.path());
     require(newer.read_row(7) != row, "new residual reader did not see the published snapshot");
     document["tensors"][name] = residual.path().filename().string();
     write();

@@ -12,8 +12,8 @@ class QsaPrefillArchive {
 
     // The caller protects submissions until D2H is complete. A surviving
     // CPU view keeps that image immutable after the submission lock is released.
-    DenseTensor acquire(std::size_t bytes, const TensorOptions& options, std::unique_lock<std::mutex>& lock,
-                        const Admit& admit = {}) {
+    tensor::DenseTensor acquire(std::size_t bytes, const tensor::TensorOptions& options,
+                                std::unique_lock<std::mutex>& lock, const Admit& admit = {}) {
         const auto reusable = [&] {
             return host_.defined() && host_.nbytes() >= bytes && host_.weak_storage_owner().use_count() == 1;
         };
@@ -25,13 +25,13 @@ class QsaPrefillArchive {
             }
             if (!admit || !reusable())
                 host_ = cuda::empty({static_cast<std::int64_t>(bytes)},
-                                    options.device(kCPU).dtype(kUInt8).pinned_memory(true));
+                                    options.device(tensor::kCPU).dtype(tensor::kUInt8).pinned_memory(true));
         }
         return host_.narrow(0, 0, static_cast<std::int64_t>(bytes));
     }
 
   private:
-    DenseTensor host_;
+    tensor::DenseTensor host_;
 };
 
 } // namespace tyloi::cuda

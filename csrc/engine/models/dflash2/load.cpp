@@ -24,10 +24,10 @@ namespace tyloi::models::dflash2 {
 namespace {
 
 Config read_config(const std::filesystem::path& directory) {
-    std::ifstream input(native_path(directory / "config.json"));
+    std::ifstream input(io::native_path(directory / "config.json"));
     if (!input)
         throw std::invalid_argument("DFlash2 config is unavailable");
-    const auto json = tyloi::Metadata::parse(std::string(std::istreambuf_iterator<char>(input), {}));
+    const auto json = tyloi::weights::Metadata::parse(std::string(std::istreambuf_iterator<char>(input), {}));
     const auto& d = json.at("dflash_config");
     Config c;
     c.causal = json.value("is_causal", false);
@@ -62,13 +62,12 @@ Config read_config(const std::filesystem::path& directory) {
 }
 
 struct Loader {
-    Safetensors source;
-    Device device;
+    weights::Safetensors source;
+    tensor::Device device;
 
-    Loader(const std::filesystem::path& directory, Device selected) : source(directory), device(selected) {
-    }
+    Loader(const std::filesystem::path& directory, tensor::Device selected) : source(directory), device(selected) {}
 
-    DenseTensor host(const std::string& name, const std::vector<std::int64_t>& shape) const {
+    tensor::DenseTensor host(const std::string& name, const std::vector<std::int64_t>& shape) const {
         const auto it = source.records().find(name);
         if (it == source.records().end() || !it->second.metadata.shape || *it->second.metadata.shape != shape)
             throw std::invalid_argument("DFlash2 tensor geometry differs: " + name);
@@ -76,8 +75,8 @@ struct Loader {
         const auto& dtype = record.metadata.dtype;
         if (dtype != "BF16" && dtype != "F16" && dtype != "F32")
             throw std::invalid_argument("DFlash2 tensor precision differs: " + name);
-        const auto type = dtype == "BF16" ? kBFloat16 : dtype == "F16" ? kFloat16 : kFloat32;
-        auto result = cuda::empty(shape, TensorOptions().device(kCPU).dtype(type));
+        const auto type = dtype == "BF16" ? tensor::kBFloat16 : dtype == "F16" ? tensor::kFloat16 : tensor::kFloat32;
+        auto result = cuda::empty(shape, tensor::TensorOptions().device(tensor::kCPU).dtype(type));
         if (result.nbytes() != record.metadata.nbytes)
             throw std::invalid_argument("DFlash2 tensor payload differs: " + name);
         source.read(record.location.shard, record.location.offset, static_cast<std::byte*>(result.data_ptr()),
@@ -85,8 +84,8 @@ struct Loader {
         return result;
     }
 
-    DenseTensor dense(const std::string& name, const std::vector<std::int64_t>& shape) const {
-        return host(name, shape).to(kFloat32).to(device);
+    tensor::DenseTensor dense(const std::string& name, const std::vector<std::int64_t>& shape) const {
+        return host(name, shape).to(tensor::kFloat32).to(device);
     }
 
     Matrix linear(const std::string& name, std::int64_t rows, std::int64_t columns) const {
@@ -94,25 +93,25 @@ struct Loader {
         if (rows <= 0 || rows > max - 31 || columns <= 0 || columns > max - 511 || columns % 32)
             throw std::invalid_argument("DFlash2 tiled linear requires a valid Q8_0 or Q4_0 matrix");
         auto input = host(name + ".weight", {rows, columns});
-        auto packed =
-            cuda::dflash2::pack_q8_weight_cpu(input).to(device);
+        auto packed = cuda::dflash2::pack_q8_weight_cpu(input).to(device);
         const auto padded_rows = (rows + 31) / 32 * 32;
         const auto padded_columns = (columns + 511) / 512 * 512;
-        const auto stride = gguf::row_bytes(GGML_TYPE_Q8_0, padded_columns);
+        const auto stride = encoding::ggml::row_bytes(GGML_TYPE_Q8_0, padded_columns);
         if (stride > std::uint64_t(std::numeric_limits<std::int64_t>::max() / padded_rows))
             throw std::invalid_argument("DFlash2 tiled linear size overflows");
-        auto tiles = cuda::empty({std::int64_t(padded_rows * stride)}, TensorOptions().device(device).dtype(kUInt8));
+        auto tiles = cuda::empty({std::int64_t(padded_rows * stride)},
+                                 tensor::TensorOptions().device(device).dtype(tensor::kUInt8));
         const auto stream = mfq_get_current_cuda_stream(device.index);
         mfq_cuda_record_stream(packed, stream);
         mfq_cuda_record_stream(tiles, stream);
-            cuda::dflash2::q8_tile(packed.data_ptr(), tiles.data_ptr(), int(rows), int(columns), stream);
+        cuda::dflash2::q8_tile(packed.data_ptr(), tiles.data_ptr(), int(rows), int(columns), stream);
         return {std::move(tiles), int(rows), int(columns), int(padded_rows), false};
     }
 };
 
 } // namespace
 
-std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::path& directory, Device device,
+std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::path& directory, tensor::Device device,
                             std::int64_t hidden, std::int64_t vocabulary, std::int64_t target_layers) {
     auto config = read_config(directory);
     if (config.hidden != hidden || config.vocabulary != vocabulary || config.target_layers.back() >= target_layers)
@@ -131,7 +130,7 @@ std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::pa
     model->hidden_norm = loader.dense("hidden_norm.weight", {config.hidden});
     model->final_norm = loader.dense("norm.weight", {config.hidden});
     const auto codebook = [&](const std::string& name) {
-        auto values = loader.host(name, {config.vocabulary, config.rank}).to(kBFloat16);
+        auto values = loader.host(name, {config.vocabulary, config.rank}).to(tensor::kBFloat16);
         return values.to(device);
     };
     model->predecessor = codebook("candidate_selector.predecessor_codebook");
@@ -172,10 +171,10 @@ std::unique_ptr<Draft> load(const CausalModel& target, const std::filesystem::pa
     std::sort(files.begin(), files.end());
     files.push_back(loader.source.root() / "config.json");
     for (const auto& file : files) {
-        const auto path = native_path(file);
+        const auto path = io::native_path(file);
         const auto stamp = std::filesystem::last_write_time(path);
         identity << '\n'
-                 << path_to_utf8(std::filesystem::canonical(path)) << ':' << std::filesystem::file_size(path) << ':'
+                 << io::path_to_utf8(std::filesystem::canonical(path)) << ':' << std::filesystem::file_size(path) << ':'
                  << std::chrono::duration_cast<std::chrono::nanoseconds>(stamp.time_since_epoch()).count();
     }
     model->cache_key = identity.str();

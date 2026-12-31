@@ -14,7 +14,7 @@ void ck(int e) {
     if (e)
         throw std::runtime_error(cudaGetErrorString(cudaError_t(e)));
 }
-void equal(const DenseTensor& a, const DenseTensor& b) {
+void equal(const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b) {
     auto x = a.cpu(), y = b.cpu();
     if (x.nbytes() != y.nbytes() || std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes()))
         throw std::runtime_error("archive/live index bytes differ");
@@ -30,9 +30,9 @@ int main() try {
     int cases = 0;
     for (int width : {1, 31, 128, 257})
         for (bool mapped : {false, true}) {
-            const auto f = TensorOptions{}.device(kCUDA).dtype(kFloat32);
-            const auto i16 = f.dtype(kInt16);
-            auto input = tb::zeros({width}, f), pos = tb::full({1}, 4096, f.dtype(kInt64));
+            const auto f = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
+            const auto i16 = f.dtype(tyloi::tensor::kInt16);
+            auto input = tb::zeros({width}, f), pos = tb::full({1}, 4096, f.dtype(tyloi::tensor::kInt64));
             auto codes = tb::full({2048, width}, 23, i16), expected = codes.clone();
             auto scales = tb::full({2048}, 37, i16), es = scales.clone(), zero = tb::full({2048}, 17, i16),
                  ez = zero.clone();

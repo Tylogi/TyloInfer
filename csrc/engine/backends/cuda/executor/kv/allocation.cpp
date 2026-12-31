@@ -16,18 +16,18 @@ namespace tyloi::cuda {
 namespace {
 constexpr const char* insufficient = "kv_memory_insufficient: available VRAM and RAM cannot hold the configured KV "
                                      "cache; choose automatic with SSD KV or reduce context length";
-std::size_t width_bytes(const TensorOptions& options) { return scalar_size(options.scalar_type()); }
-::tyloi::DenseTensor external(void* data, std::shared_ptr<void> owner, const std::vector<int64_t>& shape,
-                              const ::tyloi::TensorOptions& options) {
-    auto view = make_contiguous_view(data, shape, options.scalar_type(), options.target_device());
-    auto storage = std::make_shared<TensorStorage>();
+std::size_t width_bytes(const tensor::TensorOptions& options) { return tensor::scalar_size(options.scalar_type()); }
+tensor::DenseTensor external(void* data, std::shared_ptr<void> owner, const std::vector<int64_t>& shape,
+                             const tensor::TensorOptions& options) {
+    auto view = tensor::make_contiguous_view(data, shape, options.scalar_type(), options.target_device());
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->base = data;
     storage->bytes = view.nbytes();
     storage->device = options.target_device();
     storage->owner = std::move(owner);
-    return DenseTensor(std::move(storage), view);
+    return tensor::DenseTensor(std::move(storage), view);
 }
-::tyloi::DenseTensor host_tensor(const std::vector<int64_t>& shape, const ::tyloi::TensorOptions& options) {
+tensor::DenseTensor host_tensor(const std::vector<int64_t>& shape, const tensor::TensorOptions& options) {
     std::size_t bytes = width_bytes(options);
     for (const auto dimension : shape) {
         if (dimension <= 0 || std::size_t(dimension) > std::numeric_limits<std::size_t>::max() / bytes)
@@ -36,11 +36,11 @@ std::size_t width_bytes(const TensorOptions& options) { return scalar_size(optio
     }
     void* host = nullptr;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaHostAlloc(&host, bytes, cudaHostAllocMapped));
-    charge_tensor_host_bytes(bytes);
+    memory::charge_tensor_host_bytes(bytes);
     auto owner = std::shared_ptr<void>(host, [bytes](void* p) {
         (void)cudaDeviceSynchronize();
         (void)cudaFreeHost(p);
-        tensor_host_bytes.fetch_sub(bytes);
+        memory::tensor_host_bytes.fetch_sub(bytes);
     });
     std::memset(host, 0, bytes);
     void* gpu = nullptr;
@@ -101,9 +101,9 @@ struct KvMemoryAllocation::Virtual {
     }
 };
 
-std::vector<Tensor> KvMemoryAllocation::storage() const {
-    std::vector<Tensor> result;
-    const auto add = [&](const Tensor& value) {
+std::vector<tensor::Tensor> KvMemoryAllocation::storage() const {
+    std::vector<tensor::Tensor> result;
+    const auto add = [&](const tensor::Tensor& value) {
         if (value.defined())
             result.push_back(value);
     };
@@ -172,12 +172,12 @@ void KvMemoryAllocation::ensure(int64_t tokens) {
     }
 }
 
-void KvMemoryAllocation::materialize(const engine::KvOptions& policy, const engine::KvPlacement& placement,
+void KvMemoryAllocation::materialize(const memory::KvOptions& policy, const memory::KvPlacement& placement,
                                      std::shared_ptr<state::KvOffloadStore> store, Residency* lending) {
     const auto cells = placement.cells;
     const auto shape = [&](int64_t w) { return std::vector<int64_t>{1, layout.heads, layout.maximum, w}; };
     auto index_options = options;
-    index_options.dtype(::tyloi::kInt16);
+    index_options.dtype(tensor::kInt16);
     index = ::tyloi::cuda::zeros({1, layout.maximum, layout.index_width}, index_options);
     pooled = ::tyloi::cuda::zeros({1, layout.pooled_rows(), layout.index_width}, index_options);
     host = policy.placement == "ram" || placement.automatic_ram || placement.exclusive || placement.raw_host_only;
@@ -199,9 +199,9 @@ void KvMemoryAllocation::materialize(const engine::KvOptions& policy, const engi
         hot.set_cold_storage(cold_keys, cold_values);
         // Logical geometry only: tier-aware kernels resolve every row via
         // the maps. The owner retains the smaller physical RAM tensors.
-        keys = external(cold_keys.data_ptr(), std::make_shared<::tyloi::DenseTensor>(cold_keys),
-                        shape(layout.key_width), options);
-        values = external(cold_values.data_ptr(), std::make_shared<::tyloi::DenseTensor>(cold_values),
+        keys = external(cold_keys.data_ptr(), std::make_shared<tensor::DenseTensor>(cold_keys), shape(layout.key_width),
+                        options);
+        values = external(cold_values.data_ptr(), std::make_shared<tensor::DenseTensor>(cold_values),
                           shape(layout.value_width), options);
     } else if (host) {
         keys = host_tensor(shape(layout.key_width), options);

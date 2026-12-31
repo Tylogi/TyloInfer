@@ -13,11 +13,11 @@
 
 namespace tyloi::cuda {
 
-bool can_prefill_f16_residual(std::int64_t tokens, std::int64_t rows, std::int64_t columns, Device device,
-                              const DenseTensor& residual);
-void prefill_f16_residual_tile(const DenseTensor& input, const DenseTensor& weights, const DenseTensor& residual,
-                               const DenseTensor& output, std::int64_t first, std::int64_t count, void* blas,
-                               DenseTensor& scratch);
+bool can_prefill_f16_residual(std::int64_t tokens, std::int64_t rows, std::int64_t columns, tensor::Device device,
+                              const tensor::DenseTensor& residual);
+void prefill_f16_residual_tile(const tensor::DenseTensor& input, const tensor::DenseTensor& weights,
+                               const tensor::DenseTensor& residual, const tensor::DenseTensor& output,
+                               std::int64_t first, std::int64_t count, void* blas, tensor::DenseTensor& scratch);
 
 // Select a row tile once during warmup. Capture reuses that geometry, while
 // warmup admission checks the actual fragmented workspace holes.

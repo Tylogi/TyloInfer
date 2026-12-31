@@ -8,20 +8,20 @@
 #include <cstdint>
 #include <utility>
 
-static tyloi::cuda::NumericType attention_type(const ::tyloi::DenseTensor& q) {
-    if (q.scalar_type() == ::tyloi::kFloat16)
+static tyloi::cuda::NumericType attention_type(const tyloi::tensor::DenseTensor& q) {
+    if (q.scalar_type() == tyloi::tensor::kFloat16)
         return tyloi::cuda::NumericType::f16;
-    if (q.scalar_type() == ::tyloi::kBFloat16)
+    if (q.scalar_type() == tyloi::tensor::kBFloat16)
         return tyloi::cuda::NumericType::bf16;
     return tyloi::cuda::NumericType::f32;
 }
-::tyloi::DenseTensor attention_flash256_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                             double scale) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat16))
+tyloi::tensor::DenseTensor attention_flash256_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                   tyloi::tensor::DenseTensor v, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("attention_flash256: q must be contiguous CUDA fp16");
-    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16))
+    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("attention_flash256: k must be contiguous CUDA fp16");
-    if (!(v.is_cuda() && v.is_contiguous() && v.scalar_type() == ::tyloi::kFloat16))
+    if (!(v.is_cuda() && v.is_contiguous() && v.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("attention_flash256: v must be contiguous CUDA fp16");
     if (!(q.dim() == 4 && k.dim() == 4 && v.dim() == 4))
         throw std::runtime_error("attention_flash256: q/k/v must be rank 4");
@@ -50,8 +50,9 @@ static tyloi::cuda::NumericType attention_type(const ::tyloi::DenseTensor& q) {
     return out;
 }
 
-static ::tyloi::DenseTensor attention_impl_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                                double scale, bool causal, int window) {
+static tyloi::tensor::DenseTensor attention_impl_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                      tyloi::tensor::DenseTensor v, double scale, bool causal,
+                                                      int window) {
     if (!(q.is_cuda() && q.is_contiguous()))
         throw std::runtime_error("attention: q must be cuda contiguous");
     if (!(k.is_cuda() && k.is_contiguous()))
@@ -60,7 +61,7 @@ static ::tyloi::DenseTensor attention_impl_cuda(::tyloi::DenseTensor q, ::tyloi:
         throw std::runtime_error("attention: v must be cuda contiguous");
     if (!(q.scalar_type() == k.scalar_type() && q.scalar_type() == v.scalar_type()))
         throw std::runtime_error("attention: q/k/v dtype mismatch");
-    if (!(q.scalar_type() == ::tyloi::kFloat16 || q.scalar_type() == ::tyloi::kFloat32))
+    if (!(q.scalar_type() == tyloi::tensor::kFloat16 || q.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("attention: dtype must be f16 or f32");
     if (q.device() != k.device() || q.device() != v.device() || q.dim() != 4 || k.dim() != 4 ||
         k.sizes() != v.sizes() || q.size(0) != k.size(0) || q.size(3) != k.size(3) || q.size(0) <= 0 ||
@@ -85,11 +86,11 @@ static ::tyloi::DenseTensor attention_impl_cuda(::tyloi::DenseTensor q, ::tyloi:
         parts = parts < 2 ? 1 : parts;
         parts = parts > 16 ? 16 : parts;
     }
-    ::tyloi::DenseTensor po, pm, pl;
+    tyloi::tensor::DenseTensor po, pm, pl;
     if (parts > 1) {
-        po = ::tyloi::cuda::empty({total, parts, D}, q.options().dtype(::tyloi::kFloat32));
-        pm = ::tyloi::cuda::empty({total, parts}, q.options().dtype(::tyloi::kFloat32));
-        pl = ::tyloi::cuda::empty({total, parts}, q.options().dtype(::tyloi::kFloat32));
+        po = ::tyloi::cuda::empty({total, parts, D}, q.options().dtype(tyloi::tensor::kFloat32));
+        pm = ::tyloi::cuda::empty({total, parts}, q.options().dtype(tyloi::tensor::kFloat32));
+        pl = ::tyloi::cuda::empty({total, parts}, q.options().dtype(tyloi::tensor::kFloat32));
     }
     tyloi::cuda::attention_raw::Args a;
     a.q = q.data_ptr();
@@ -114,33 +115,35 @@ static ::tyloi::DenseTensor attention_impl_cuda(::tyloi::DenseTensor q, ::tyloi:
     return out;
 }
 
-::tyloi::DenseTensor attention_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                    double scale, bool causal) {
+tyloi::tensor::DenseTensor attention_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                          tyloi::tensor::DenseTensor v, double scale, bool causal) {
     return attention_impl_cuda(q, k, v, scale, causal, 0);
 }
 
-::tyloi::DenseTensor attention_swa_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                        double scale, int64_t window) {
+tyloi::tensor::DenseTensor attention_swa_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                              tyloi::tensor::DenseTensor v, double scale, int64_t window) {
     if (!(window > 0 && window <= INT_MAX))
         throw std::runtime_error("attention_swa: window must be in [1, INT_MAX]");
     return attention_impl_cuda(q, k, v, scale, true, (int)window);
 }
 
-static ::tyloi::DenseTensor attention_cache_decode_impl_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                             ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                             double scale, int maximum_cache_position) {
+static tyloi::tensor::DenseTensor attention_cache_decode_impl_cuda(tyloi::tensor::DenseTensor q,
+                                                                   tyloi::tensor::DenseTensor k_cache,
+                                                                   tyloi::tensor::DenseTensor v_cache,
+                                                                   tyloi::tensor::DenseTensor seq_len, double scale,
+                                                                   int maximum_cache_position) {
     if (!(q.is_cuda() && q.is_contiguous()))
         throw std::runtime_error("attention_cache_decode: q must be cuda contiguous");
     if (!(k_cache.is_cuda() && k_cache.is_contiguous()))
         throw std::runtime_error("attention_cache_decode: k_cache must be cuda contiguous");
     if (!(v_cache.is_cuda() && v_cache.is_contiguous()))
         throw std::runtime_error("attention_cache_decode: v_cache must be cuda contiguous");
-    if (!(seq_len.is_cuda() && seq_len.is_contiguous() && seq_len.scalar_type() == ::tyloi::kInt64))
+    if (!(seq_len.is_cuda() && seq_len.is_contiguous() && seq_len.scalar_type() == tyloi::tensor::kInt64))
         throw std::runtime_error("attention_cache_decode: seq_len must be cuda int64[B]");
     if (!(q.scalar_type() == k_cache.scalar_type() && q.scalar_type() == v_cache.scalar_type()))
         throw std::runtime_error("attention_cache_decode: q/k/v dtype mismatch");
-    if (!(q.scalar_type() == ::tyloi::kFloat16 || q.scalar_type() == ::tyloi::kBFloat16 ||
-          q.scalar_type() == ::tyloi::kFloat32))
+    if (!(q.scalar_type() == tyloi::tensor::kFloat16 || q.scalar_type() == tyloi::tensor::kBFloat16 ||
+          q.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("attention_cache_decode: dtype must be f16, bf16, or f32");
     if (!(q.dim() == 4 && q.size(2) == 1))
         throw std::runtime_error("attention_cache_decode: q must be [B,Hq,1,D]");
@@ -181,32 +184,31 @@ static ::tyloi::DenseTensor attention_cache_decode_impl_cuda(::tyloi::DenseTenso
     return out;
 }
 
-static ::tyloi::DenseTensor
-attention_cache_decode_split_impl_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                       ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len, double scale,
-                                       ::tyloi::DenseTensor partial_o, ::tyloi::DenseTensor partial_m,
-                                       ::tyloi::DenseTensor partial_l, int64_t parts, bool dynamic_parts) {
+static tyloi::tensor::DenseTensor attention_cache_decode_split_impl_cuda(
+    tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache, tyloi::tensor::DenseTensor v_cache,
+    tyloi::tensor::DenseTensor seq_len, double scale, tyloi::tensor::DenseTensor partial_o,
+    tyloi::tensor::DenseTensor partial_m, tyloi::tensor::DenseTensor partial_l, int64_t parts, bool dynamic_parts) {
     if (!(q.is_cuda() && q.is_contiguous()))
         throw std::runtime_error("attention_cache_decode_split: q must be cuda contiguous");
     if (!(k_cache.is_cuda() && k_cache.is_contiguous()))
         throw std::runtime_error("attention_cache_decode_split: k_cache must be cuda contiguous");
     if (!(v_cache.is_cuda() && v_cache.is_contiguous()))
         throw std::runtime_error("attention_cache_decode_split: v_cache must be cuda contiguous");
-    if (!(seq_len.is_cuda() && seq_len.is_contiguous() && seq_len.scalar_type() == ::tyloi::kInt64))
+    if (!(seq_len.is_cuda() && seq_len.is_contiguous() && seq_len.scalar_type() == tyloi::tensor::kInt64))
         throw std::runtime_error("attention_cache_decode_split: seq_len must be cuda int64[B]");
     if (!(q.scalar_type() == k_cache.scalar_type() && q.scalar_type() == v_cache.scalar_type()))
         throw std::runtime_error("attention_cache_decode_split: q/k/v dtype mismatch");
-    if (!(q.scalar_type() == ::tyloi::kFloat16 || q.scalar_type() == ::tyloi::kBFloat16 ||
-          q.scalar_type() == ::tyloi::kFloat32))
+    if (!(q.scalar_type() == tyloi::tensor::kFloat16 || q.scalar_type() == tyloi::tensor::kBFloat16 ||
+          q.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("attention_cache_decode_split: dtype must be f16, bf16, or f32");
     if (!(q.dim() == 4 && q.size(2) == 1))
         throw std::runtime_error("attention_cache_decode_split: q must be [B,Hq,1,D]");
     if (!(k_cache.dim() == 4 && v_cache.dim() == 4 && k_cache.sizes() == v_cache.sizes()))
         throw std::runtime_error("attention_cache_decode_split: caches must be [B,Hk,max_seq,D]");
-    if (!(partial_o.is_cuda() && partial_o.is_contiguous() && partial_o.scalar_type() == ::tyloi::kFloat32))
+    if (!(partial_o.is_cuda() && partial_o.is_contiguous() && partial_o.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("attention_cache_decode_split: partial_o must be contiguous CUDA f32");
-    if (!(partial_m.is_cuda() && partial_m.is_contiguous() && partial_m.scalar_type() == ::tyloi::kFloat32 &&
-          partial_l.is_cuda() && partial_l.is_contiguous() && partial_l.scalar_type() == ::tyloi::kFloat32))
+    if (!(partial_m.is_cuda() && partial_m.is_contiguous() && partial_m.scalar_type() == tyloi::tensor::kFloat32 &&
+          partial_l.is_cuda() && partial_l.is_contiguous() && partial_l.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("attention_cache_decode_split: partial_m/l must be contiguous CUDA f32");
 
     const int B = (int)q.size(0);
@@ -226,7 +228,7 @@ attention_cache_decode_split_impl_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTen
     const int workspace_parts = (int)partial_o.size(1);
     if (!(parts >= 2 && parts <= workspace_parts))
         throw std::runtime_error("attention_cache_decode_split: invalid parts");
-    if (!(partial_m.sizes() == ::tyloi::IntArrayRef({total, workspace_parts}) &&
+    if (!(partial_m.sizes() == tyloi::tensor::IntArrayRef({total, workspace_parts}) &&
           partial_l.sizes() == partial_m.sizes()))
         throw std::runtime_error("attention_cache_decode_split: partial_m/l shape mismatch");
 
@@ -259,48 +261,46 @@ attention_cache_decode_split_impl_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTen
     return out;
 }
 
-::tyloi::DenseTensor attention_cache_decode_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                 ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                 double scale) {
+tyloi::tensor::DenseTensor attention_cache_decode_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache,
+                                                       tyloi::tensor::DenseTensor v_cache,
+                                                       tyloi::tensor::DenseTensor seq_len, double scale) {
     return attention_cache_decode_impl_cuda(std::move(q), std::move(k_cache), std::move(v_cache), std::move(seq_len),
                                             scale, -1);
 }
 
-::tyloi::DenseTensor attention_cache_decode_split_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                       ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                       double scale, ::tyloi::DenseTensor partial_o,
-                                                       ::tyloi::DenseTensor partial_m, ::tyloi::DenseTensor partial_l,
-                                                       int64_t parts) {
+tyloi::tensor::DenseTensor
+attention_cache_decode_split_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache,
+                                  tyloi::tensor::DenseTensor v_cache, tyloi::tensor::DenseTensor seq_len, double scale,
+                                  tyloi::tensor::DenseTensor partial_o, tyloi::tensor::DenseTensor partial_m,
+                                  tyloi::tensor::DenseTensor partial_l, int64_t parts) {
     return attention_cache_decode_split_impl_cuda(std::move(q), std::move(k_cache), std::move(v_cache),
                                                   std::move(seq_len), scale, std::move(partial_o), std::move(partial_m),
                                                   std::move(partial_l), parts, false);
 }
 
-::tyloi::DenseTensor attention_cache_decode_dynamic_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                         ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                         double scale, ::tyloi::DenseTensor partial_o,
-                                                         ::tyloi::DenseTensor partial_m, ::tyloi::DenseTensor partial_l,
-                                                         int64_t max_parts) {
+tyloi::tensor::DenseTensor attention_cache_decode_dynamic_cuda(
+    tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache, tyloi::tensor::DenseTensor v_cache,
+    tyloi::tensor::DenseTensor seq_len, double scale, tyloi::tensor::DenseTensor partial_o,
+    tyloi::tensor::DenseTensor partial_m, tyloi::tensor::DenseTensor partial_l, int64_t max_parts) {
     return attention_cache_decode_split_impl_cuda(std::move(q), std::move(k_cache), std::move(v_cache),
                                                   std::move(seq_len), scale, std::move(partial_o), std::move(partial_m),
                                                   std::move(partial_l), max_parts, true);
 }
 
-static ::tyloi::DenseTensor attention_cache_swa_impl_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                          ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                          double scale, int64_t window, int64_t planned_length,
-                                                          const ::tyloi::DenseTensor& relative_bias = {},
-                                                          const ::tyloi::DenseTensor& sinks = {}) {
+static tyloi::tensor::DenseTensor attention_cache_swa_impl_cuda(
+    tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache, tyloi::tensor::DenseTensor v_cache,
+    tyloi::tensor::DenseTensor seq_len, double scale, int64_t window, int64_t planned_length,
+    const tyloi::tensor::DenseTensor& relative_bias = {}, const tyloi::tensor::DenseTensor& sinks = {}) {
     if (!(q.is_cuda() && q.is_contiguous()))
         throw std::runtime_error("attention_cache_swa: q must be cuda contiguous");
     if (!(k_cache.is_cuda() && k_cache.is_contiguous() && v_cache.is_cuda() && v_cache.is_contiguous()))
         throw std::runtime_error("attention_cache_swa: caches must be cuda contiguous");
-    if (!(seq_len.is_cuda() && seq_len.is_contiguous() && seq_len.scalar_type() == ::tyloi::kInt64))
+    if (!(seq_len.is_cuda() && seq_len.is_contiguous() && seq_len.scalar_type() == tyloi::tensor::kInt64))
         throw std::runtime_error("attention_cache_swa: seq_len must be cuda int64[B]");
     if (!(q.scalar_type() == k_cache.scalar_type() && q.scalar_type() == v_cache.scalar_type()))
         throw std::runtime_error("attention_cache_swa: q/k/v dtype mismatch");
-    if (!(q.scalar_type() == ::tyloi::kFloat16 || q.scalar_type() == ::tyloi::kBFloat16 ||
-          q.scalar_type() == ::tyloi::kFloat32))
+    if (!(q.scalar_type() == tyloi::tensor::kFloat16 || q.scalar_type() == tyloi::tensor::kBFloat16 ||
+          q.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("attention_cache_swa: dtype must be f16, bf16 or f32");
     if (!(q.dim() == 4 && k_cache.dim() == 4 && v_cache.dim() == 4 && k_cache.sizes() == v_cache.sizes()))
         throw std::runtime_error("attention_cache_swa: expected q[B,Hq,T,D] and cache[B,Hk,capacity,D]");
@@ -326,11 +326,12 @@ static ::tyloi::DenseTensor attention_cache_swa_impl_cuda(::tyloi::DenseTensor q
     if (relative) {
         TYLOINFER_RUNTIME_CHECK(
             relative_bias.is_cuda() && relative_bias.device() == q.device() && relative_bias.is_contiguous() &&
-                relative_bias.scalar_type() == ::tyloi::kFloat32 && relative_bias.dim() == 4 &&
+                relative_bias.scalar_type() == tyloi::tensor::kFloat32 && relative_bias.dim() == 4 &&
                 relative_bias.size(0) == B && relative_bias.size(1) == Hq && relative_bias.size(2) == T &&
                 relative_bias.size(3) > 0 && relative_bias.size(3) <= INT_MAX && sinks.is_cuda() &&
-                sinks.device() == q.device() && sinks.is_contiguous() && sinks.scalar_type() == ::tyloi::kFloat32 &&
-                sinks.dim() == 3 && sinks.size(0) == B && sinks.size(1) == Hq && sinks.size(2) == T,
+                sinks.device() == q.device() && sinks.is_contiguous() &&
+                sinks.scalar_type() == tyloi::tensor::kFloat32 && sinks.dim() == 3 && sinks.size(0) == B &&
+                sinks.size(1) == Hq && sinks.size(2) == T,
             "relative SWA expects f32 bias [B,Hq,T,extent] and sinks [B,Hq,T]");
         TYLOINFER_RUNTIME_CHECK(planned_length >= T && capacity >= std::min(planned_length, window + T - 1),
                                 "relative SWA cache must retain the oldest query's complete window");
@@ -345,11 +346,11 @@ static ::tyloi::DenseTensor attention_cache_swa_impl_cuda(::tyloi::DenseTensor q
         failure << "attention_cache_swa: D>512 unsupported, got " << D;
         throw std::runtime_error(failure.str());
     }
-    ::tyloi::DenseTensor po, pm, pl;
+    tyloi::tensor::DenseTensor po, pm, pl;
     if (parts > 1) {
-        po = ::tyloi::cuda::empty({total, parts, D}, q.options().dtype(::tyloi::kFloat32));
-        pm = ::tyloi::cuda::empty({total, parts}, q.options().dtype(::tyloi::kFloat32));
-        pl = ::tyloi::cuda::empty({total, parts}, q.options().dtype(::tyloi::kFloat32));
+        po = ::tyloi::cuda::empty({total, parts, D}, q.options().dtype(tyloi::tensor::kFloat32));
+        pm = ::tyloi::cuda::empty({total, parts}, q.options().dtype(tyloi::tensor::kFloat32));
+        pl = ::tyloi::cuda::empty({total, parts}, q.options().dtype(tyloi::tensor::kFloat32));
     }
     tyloi::cuda::attention_raw::Args a;
     a.q = q.data_ptr();
@@ -377,24 +378,27 @@ static ::tyloi::DenseTensor attention_cache_swa_impl_cuda(::tyloi::DenseTensor q
     return out;
 }
 
-::tyloi::DenseTensor attention_cache_relative_swa_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                       ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                       ::tyloi::DenseTensor relative_bias, ::tyloi::DenseTensor sinks,
-                                                       double scale, int64_t window, int64_t planned_length) {
+tyloi::tensor::DenseTensor
+attention_cache_relative_swa_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache,
+                                  tyloi::tensor::DenseTensor v_cache, tyloi::tensor::DenseTensor seq_len,
+                                  tyloi::tensor::DenseTensor relative_bias, tyloi::tensor::DenseTensor sinks,
+                                  double scale, int64_t window, int64_t planned_length) {
     TYLOINFER_RUNTIME_CHECK(relative_bias.defined() && sinks.defined(), "relative SWA requires both bias and sinks");
     return attention_cache_swa_impl_cuda(q, k_cache, v_cache, seq_len, scale, window, planned_length, relative_bias,
                                          sinks);
 }
 
-::tyloi::DenseTensor attention_cache_swa_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                              ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len, double scale,
-                                              int64_t window) {
+tyloi::tensor::DenseTensor attention_cache_swa_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache,
+                                                    tyloi::tensor::DenseTensor v_cache,
+                                                    tyloi::tensor::DenseTensor seq_len, double scale, int64_t window) {
     return attention_cache_swa_impl_cuda(q, k_cache, v_cache, seq_len, scale, window, 0);
 }
 
-::tyloi::DenseTensor attention_cache_swa_planned_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                      ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                      double scale, int64_t window, int64_t planned_length) {
+tyloi::tensor::DenseTensor attention_cache_swa_planned_cuda(tyloi::tensor::DenseTensor q,
+                                                            tyloi::tensor::DenseTensor k_cache,
+                                                            tyloi::tensor::DenseTensor v_cache,
+                                                            tyloi::tensor::DenseTensor seq_len, double scale,
+                                                            int64_t window, int64_t planned_length) {
     if (!(planned_length > 0 && planned_length <= INT_MAX))
         throw std::runtime_error("attention_cache_swa_planned: planned length must be in [1, INT_MAX]");
     return attention_cache_swa_impl_cuda(q, k_cache, v_cache, seq_len, scale, window, planned_length);

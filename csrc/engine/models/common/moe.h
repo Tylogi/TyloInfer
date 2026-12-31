@@ -7,9 +7,9 @@ namespace tyloi::models {
 
 struct Moe {
     // One fused Gate/Up bank or separate Gate and Up banks, in that order.
-    std::vector<Tensor> gate_up;
-    Tensor down, router, router_bias, shared_gate, latent_in, latent_out;
-    Tensor hash_ids;
+    std::vector<tensor::Tensor> gate_up;
+    tensor::Tensor down, router, router_bias, shared_gate, latent_in, latent_out;
+    tensor::Tensor hash_ids;
     Mlp shared;
     ops::MoeRouting routing;
     ops::MlpActivation activation = ops::MlpActivation::silu_gated;
@@ -26,7 +26,7 @@ struct RouteRows {
     std::int64_t total = 0;
 };
 
-Tensor moe(const Moe& weights, const Tensor& input, bool serial_experts = false, const Tensor& ids = {},
-           const Tensor& router_bias = {}, RouteRows rows = {});
+tensor::Tensor moe(const Moe& weights, const tensor::Tensor& input, bool serial_experts = false,
+                   const tensor::Tensor& ids = {}, const tensor::Tensor& router_bias = {}, RouteRows rows = {});
 
 } // namespace tyloi::models

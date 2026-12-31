@@ -44,7 +44,8 @@ static void check_contexts() {
                 executor = std::make_unique<tyloi::cuda::Executor>(tyloi::cuda::Executor::Options{}, 0);
                 auto scope = executor->enter();
                 contexts[i] = default_context(0);
-                auto options = TensorOptions().device(kCUDA).dtype(kFloat32);
+                auto options =
+                    tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
                 auto input = full({32, 32}, double(i + 1), options);
                 auto weight = full({32, 32}, 1.0 / 32.0, options);
                 auto own_stream = stream_from_pool(false, 0);
@@ -58,7 +59,7 @@ static void check_contexts() {
                 }
                 Graph graph;
                 graph.prepare_memory();
-                DenseTensor output;
+                tyloi::tensor::DenseTensor output;
                 for (int warmup = 0; warmup < 2; ++warmup) {
                     output = matmul(input, weight);
                     output = {};
@@ -104,7 +105,7 @@ static void check_contexts() {
     contexts[0].reset();
     executors[0].reset();
     auto survivor = executors[1]->enter();
-    auto value = full({4}, 3.0, TensorOptions().device(kCUDA));
+    auto value = full({4}, 3.0, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA));
     if (value.sum().item<float>() != 12.0f)
         throw std::runtime_error("peer Engine teardown changed survivor");
     Graph previous;

@@ -27,7 +27,7 @@ void little(std::byte* output, std::uint64_t value, std::size_t bytes) {
 }
 struct Segment {
     struct Piece {
-        std::shared_ptr<FileRangeReader> file;
+        std::shared_ptr<io::FileRangeReader> file;
         std::uint64_t offset, size;
     };
     std::vector<Piece> pieces;
@@ -40,7 +40,7 @@ struct Segment {
     mutable std::mutex block_mutex;
     mutable std::uint64_t cached_block = std::numeric_limits<std::uint64_t>::max();
     mutable std::shared_ptr<const std::vector<std::uint64_t>> cached_descriptors;
-    Segment(const json& spec, const std::vector<std::shared_ptr<FileRangeReader>>& files) {
+    Segment(const json& spec, const std::vector<std::shared_ptr<io::FileRangeReader>>& files) {
         rows = spec.at("rows");
         width = spec.at("width");
         gs = spec.at("gs");
@@ -172,13 +172,13 @@ struct Segment {
 class Fixture final : public ModelSource {
     std::shared_ptr<const ModelSource> base_;
     std::vector<std::shared_ptr<const ModelSource>> sources_;
-    std::vector<std::shared_ptr<FileRangeReader>> files_;
+    std::vector<std::shared_ptr<io::FileRangeReader>> files_;
     std::unordered_map<std::string, std::shared_ptr<const ModelSource>> borrowed_;
     std::vector<std::filesystem::path> paths_;
     std::optional<std::string> config_;
     std::string architecture_;
-    HadamardTransforms transforms_;
-    std::vector<TensorMetadata> tensors_;
+    weights::HadamardTransforms transforms_;
+    std::vector<weights::TensorMetadata> tensors_;
     std::unordered_map<std::string, std::size_t> index_;
     std::unordered_map<std::string, TensorReader> readers_;
     std::unordered_map<std::string, std::string> metadata_;
@@ -191,7 +191,7 @@ class Fixture final : public ModelSource {
         if (spec.at("format") != "mfq-tq-fixture-v1" || spec.at("synthetic") != true)
             throw std::invalid_argument("expected an explicit synthetic TQ fixture");
         const auto resolve = [&](const std::string& name) {
-            auto value = path_from_utf8(name);
+            auto value = io::path_from_utf8(name);
             return value.is_absolute() ? value : path.parent_path() / value;
         };
         base_ = open_model_source(resolve(spec.at("reference").get<std::string>()));
@@ -222,14 +222,14 @@ class Fixture final : public ModelSource {
             if (removed_names.count(item.key()))
                 throw std::invalid_argument("removed TQ tensor was also defined");
             if (names.insert(item.key()).second) {
-                TensorMetadata tensor;
+                weights::TensorMetadata tensor;
                 tensor.name = item.key();
                 tensors_.push_back(std::move(tensor));
             }
         }
         for (const auto& file : spec.at("source_files"))
             files_.push_back(
-                std::make_shared<FileRangeReader>(resolve(file.get<std::string>()), FileReadMode::Buffered));
+                std::make_shared<io::FileRangeReader>(resolve(file.get<std::string>()), io::FileReadMode::Buffered));
         json segmented = json::object();
         for (auto& tensor : tensors_) {
             const auto item = spec.at("tensors").find(tensor.name);
@@ -271,7 +271,7 @@ class Fixture final : public ModelSource {
             const auto& tensor = spec.at("tensors").at(item.key());
             const auto& segments = tensor.at("segments");
             for (std::size_t i = 0; i < segments.size(); ++i) {
-                TensorMetadata metadata;
+                weights::TensorMetadata metadata;
                 metadata.name = item.value()[i].get<std::string>();
                 metadata.dtype = metadata.stored_dtype = "TQ";
                 metadata.shape = std::vector<std::int64_t>{segments[i].at("rows").get<std::int64_t>(),
@@ -314,7 +314,7 @@ class Fixture final : public ModelSource {
         for (const auto& tensor : tensors_)
             if (!readers_.count(tensor.name)) {
                 const auto& backing = underlying(tensor.name);
-                if (auto transform = source::hadamard(backing, tensor.name))
+                if (auto transform = weights::hadamard(backing, tensor.name))
                     transforms_.emplace(tensor.name, std::move(*transform));
             }
     }
@@ -327,10 +327,10 @@ class Fixture final : public ModelSource {
     const std::vector<std::filesystem::path>& source_paths() const noexcept override { return paths_; }
     std::string_view architecture() const noexcept override { return architecture_; }
     const std::unordered_map<std::string, std::string>& metadata() const noexcept override { return metadata_; }
-    const HadamardTransforms* hadamard_transforms() const noexcept override { return &transforms_; }
+    const weights::HadamardTransforms* hadamard_transforms() const noexcept override { return &transforms_; }
     TensorLayout tensor_layout() const noexcept override { return base_->tensor_layout(); }
-    const std::vector<TensorMetadata>& tensors() const noexcept override { return tensors_; }
-    const TensorMetadata* find_tensor(std::string_view name) const noexcept override {
+    const std::vector<weights::TensorMetadata>& tensors() const noexcept override { return tensors_; }
+    const weights::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
         const auto item = index_.find(std::string(name));
         return item == index_.end() ? nullptr : &tensors_[item->second];
     }
@@ -353,18 +353,18 @@ class Fixture final : public ModelSource {
             return {};
         return underlying(name).mapped_tensor_batch_reader(name);
     }
-    std::optional<TensorFileRange> tensor_file_range(std::string_view name) const override {
+    std::optional<weights::TensorFileRange> tensor_file_range(std::string_view name) const override {
         if (readers_.count(std::string(name)))
             return {};
         return underlying(name).tensor_file_range(name);
     }
-    std::optional<TensorFileRange> tensor_file_range_at(std::string_view name, std::uint64_t offset,
-                                                        std::size_t size) const override {
+    std::optional<weights::TensorFileRange> tensor_file_range_at(std::string_view name, std::uint64_t offset,
+                                                                 std::size_t size) const override {
         if (readers_.count(std::string(name)))
             return {};
         return underlying(name).tensor_file_range_at(name, offset, size);
     }
-    std::shared_ptr<const RowResidualFile> row_residual(std::string_view name) const override {
+    std::shared_ptr<const weights::RowResidualFile> row_residual(std::string_view name) const override {
         if (readers_.count(std::string(name)))
             return {};
         return underlying(name).row_residual(name);
@@ -376,24 +376,24 @@ class Fixture final : public ModelSource {
         return std::all_of(sources_.begin(), sources_.end(),
                            [](const auto& source) { return source->supports_parallel_tensor_reads(); }) &&
                std::all_of(files_.begin(), files_.end(),
-                           [](const auto& file) { return file->stats().mode == FileReadMode::Direct; });
+                           [](const auto& file) { return file->stats().mode == io::FileReadMode::Direct; });
     }
     void drop_file_cache() const noexcept override {
         for (const auto& source : sources_)
             source->drop_file_cache();
     }
-    FileReadStats file_read_stats() const noexcept override {
-        FileReadStats result;
+    io::FileReadStats file_read_stats() const noexcept override {
+        io::FileReadStats result;
         for (const auto& source : sources_)
-            add_file_read_stats(result, source->file_read_stats());
+            io::add_file_read_stats(result, source->file_read_stats());
         for (const auto& file : files_)
-            add_file_read_stats(result, file->stats());
+            io::add_file_read_stats(result, file->stats());
         return result;
     }
     const std::vector<std::string>& assets() const noexcept override { return base_->assets(); }
     bool has_asset(std::string_view name) const noexcept override { return base_->has_asset(name); }
     std::vector<std::byte> read_asset(std::string_view name) const override {
-        if (name == kModelConfigAsset && config_) {
+        if (name == weights::kModelConfigAsset && config_) {
             const auto* data = reinterpret_cast<const std::byte*>(config_->data());
             return {data, data + config_->size()};
         }

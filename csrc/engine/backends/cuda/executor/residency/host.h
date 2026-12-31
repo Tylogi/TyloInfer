@@ -25,7 +25,7 @@ inline constexpr std::size_t routed_host_reserve = std::size_t(2) << 30;
 
 inline std::size_t routed_host_headroom(std::size_t process_limit) {
     try {
-        return sample_host_memory().headroom(process_limit);
+        return memory::sample_host_memory().headroom(process_limit);
     } catch (const std::runtime_error&) {
         return 0;
     }
@@ -46,13 +46,13 @@ struct RoutedStartupHostSpace {
 
 inline RoutedStartupHostSpace routed_startup_host_space(std::size_t logical, std::size_t process_limit) {
     try {
-        const auto sample = sample_host_memory();
+        const auto sample = memory::sample_host_memory();
         const auto physical = sample.headroom(process_limit);
         const auto reserve = std::min(physical, routed_host_reserve);
         return {std::min(logical, physical - reserve),
                 routed_host_reserve - reserve,
                 {},
-                optional_host_cache_room(sample, process_limit, routed_host_reserve)};
+                memory::optional_host_cache_room(sample, process_limit, routed_host_reserve)};
     } catch (const std::runtime_error&) {
         return {0, routed_host_reserve, {}, {}};
     }
@@ -148,7 +148,7 @@ class RoutedPinnedHost {
                 releases_->fetch_add(1, std::memory_order_release);
                 return block;
             }
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
         }
         growth_failed_ = true;
         return {};
@@ -157,7 +157,7 @@ class RoutedPinnedHost {
     std::shared_ptr<MoePinnedExpertArena::Block> repin(const void* data, std::size_t bytes) {
         auto block = reuse(bytes);
         if (block)
-            copy_host_range({block->data(), data, bytes});
+            memory::copy_host_range({block->data(), data, bytes});
         return block;
     }
 
@@ -174,7 +174,7 @@ class RoutedPinnedHost {
     // any cache entry. A backing with live readers remains unchanged.
     template <class Cache, class IdleBlock, class Replace>
     std::size_t compact(std::size_t target, Cache& cache, IdleBlock idle_block, Replace replace) {
-        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_compact);
+        const memory::TimingScope timing(memory::TimingOperation::host_compact);
         if (!target || arenas_.size() < 2)
             return 0;
         auto registration = cuda::try_host_registration();
@@ -231,7 +231,7 @@ class RoutedPinnedHost {
     template <class Cache, class IdleBlock, class HasRoom, class CopyPageable>
     std::size_t demote(std::size_t target, Cache& cache, IdleBlock idle_block, HasRoom has_room,
                        CopyPageable copy_pageable) {
-        const engine::memory_timing::Scope timing(engine::memory_timing::Operation::host_demote);
+        const memory::TimingScope timing(memory::TimingOperation::host_demote);
         if (!target || arenas_.empty())
             return 0;
         {

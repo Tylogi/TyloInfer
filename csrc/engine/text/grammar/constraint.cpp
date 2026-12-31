@@ -11,10 +11,11 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::engine {
+namespace tyloi::text::grammar {
 
-TokenConstraintPtr make_token_constraint(const Tokenizer& tokenizer, std::string_view grammar, bool lazy,
-                                         std::span<const GrammarTrigger> triggers, std::string_view generation_prompt) {
+engine::TokenConstraintPtr make_token_constraint(const Tokenizer& tokenizer, std::string_view grammar, bool lazy,
+                                                 std::span<const GrammarTrigger> triggers,
+                                                 std::string_view generation_prompt) {
     if (grammar.empty())
         return {};
 
@@ -52,14 +53,18 @@ TokenConstraintPtr make_token_constraint(const Tokenizer& tokenizer, std::string
             compiled->accept(static_cast<TokenId>(token));
         }
     }
-    return std::make_shared<TokenConstraint>(std::move(compiled));
+    return std::make_shared<engine::TokenConstraint>(std::move(compiled));
 }
 
-TokenConstraintPtr make_grammar_constraint(const Tokenizer& tokenizer, const std::string& grammar) {
-    return make_token_constraint(tokenizer, grammar);
+} // namespace tyloi::text::grammar
+
+namespace tyloi::engine {
+
+TokenConstraintPtr make_grammar_constraint(const text::Tokenizer& tokenizer, const std::string& grammar) {
+    return text::grammar::make_token_constraint(tokenizer, grammar);
 }
 
-TokenConstraint::TokenConstraint(std::unique_ptr<Grammar> grammar) : grammar_(std::move(grammar)) {
+TokenConstraint::TokenConstraint(std::unique_ptr<text::grammar::Grammar> grammar) : grammar_(std::move(grammar)) {
     if (!grammar_)
         throw std::invalid_argument("grammar cursor is empty");
 }
@@ -69,7 +74,7 @@ TokenConstraint::~TokenConstraint() = default;
 bool TokenConstraint::allows(std::int64_t token) {
     if (token < 0 || token >= grammar_->vocab_size())
         return false;
-    return grammar_->allows(static_cast<TokenId>(token));
+    return grammar_->allows(static_cast<text::TokenId>(token));
 }
 
 void TokenConstraint::apply(float* logits, std::size_t count) {
@@ -93,7 +98,7 @@ void TokenConstraint::accept(std::int64_t token) {
     if (token < 0 || token >= grammar_->vocab_size()) {
         throw std::out_of_range("grammar accepted token is out of range");
     }
-    grammar_->accept(static_cast<TokenId>(token));
+    grammar_->accept(static_cast<text::TokenId>(token));
 }
 
 std::shared_ptr<TokenConstraint> TokenConstraint::clone() const {

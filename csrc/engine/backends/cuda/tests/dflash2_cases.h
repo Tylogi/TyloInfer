@@ -6,14 +6,16 @@
 #include <vector>
 
 namespace tyloi {
+namespace tensor {
 class DenseTensor;
 }
+} // namespace tyloi
 namespace dflash2_test {
 inline void require(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
 }
-tyloi::DenseTensor pattern(std::vector<std::int64_t> shape, float phase = 0);
+tyloi::tensor::DenseTensor pattern(std::vector<std::int64_t> shape, float phase = 0);
 void check_weight_quantization();
 void check_dense_target_hidden();
 void check_draft_inputs();

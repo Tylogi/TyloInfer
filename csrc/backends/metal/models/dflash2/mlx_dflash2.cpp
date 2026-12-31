@@ -515,7 +515,7 @@ if (thread_index_in_threadgroup == 0u) for (uint row = steps; row < stride; ++ro
 }
 
 struct Loader {
-    tyloi::Safetensors store;
+    tyloi::weights::Safetensors store;
     std::size_t bytes = 0;
     std::vector<array> allocations;
     std::string fingerprint;
@@ -523,7 +523,7 @@ struct Loader {
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
         std::ifstream config(directory / "config.json", std::ios::binary);
         const std::string bytes{std::istreambuf_iterator<char>{config}, std::istreambuf_iterator<char>{}};
-        fingerprint = tyloi::sha256_hex(tyloi::sha256(bytes));
+        fingerprint = tyloi::io::sha256_hex(tyloi::io::sha256(bytes));
 #endif
     }
     array dense(const std::string& name, const Shape& shape, bool retain = true) {
@@ -536,7 +536,7 @@ struct Loader {
         store.read(record.location.shard, record.location.offset,
                    reinterpret_cast<std::byte*>(value.data<std::uint8_t>()), std::size_t(metadata.nbytes));
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
-        fingerprint += tyloi::sha256_hex(tyloi::sha256(value.data<std::uint8_t>(), metadata.nbytes));
+        fingerprint += tyloi::io::sha256_hex(tyloi::io::sha256(value.data<std::uint8_t>(), metadata.nbytes));
 #endif
         if (retain) {
             bytes += value.nbytes();
@@ -599,7 +599,7 @@ MlxDFlash2Config MlxDFlash2Config::load(const std::filesystem::path& directory) 
     std::ifstream input(directory / "config.json");
     if (!input)
         throw std::invalid_argument("DFlash2 config is unavailable");
-    const auto json = tyloi::Metadata::parse(std::string(std::istreambuf_iterator<char>(input), {}));
+    const auto json = tyloi::weights::Metadata::parse(std::string(std::istreambuf_iterator<char>(input), {}));
     const auto& d = json.at("dflash_config");
     MlxDFlash2Config c;
     c.hidden = json.at("hidden_size").get<decltype(c.hidden)>();
@@ -662,7 +662,7 @@ struct MlxDFlash2::Impl {
         bytes = loader.bytes;
         allocations = std::move(loader.allocations);
 #ifdef TYLOINFER_METAL_PAGED_PREFIX_CACHE
-        prefix_key = "dflash2-ring:" + tyloi::sha256_hex(tyloi::sha256(loader.fingerprint));
+        prefix_key = "dflash2-ring:" + tyloi::io::sha256_hex(tyloi::io::sha256(loader.fingerprint));
 #endif
     }
     void validate_context(const MlxDFlash2Context& context) const {
@@ -692,7 +692,7 @@ void MlxDFlash2::track_weights() const {
         tyloi::weights::observe_weight(tyloi::metal::tensor(value));
     }
     const auto record = [](const MlxLinear& linear) {
-        tyloi::weights::observe_weight(tyloi::Tensor{std::make_shared<tyloi::encoding::MetalTensor>(
+        tyloi::weights::observe_weight(tensor::Tensor{std::make_shared<tyloi::encoding::MetalTensor>(
             std::make_shared<MlxLinear>(linear), nullptr,
             std::vector<std::int64_t>{linear.output_size(), linear.input_size()})});
     };

@@ -51,7 +51,7 @@ int main() {
             require(!source.find_tensor("probe.scales") && !source.find_tensor("probe.biases"),
                     "MLX auxiliary arrays remained separate model tensors");
             const auto bytes = source.read("probe.weight");
-            const auto layout = tyloi::MlxAffineLayout::parse(bytes.data(), bytes.size());
+            const auto layout = tyloi::encoding::MlxAffineLayout::parse(bytes.data(), bytes.size());
             require(layout.bits == 5 && layout.group_size == 32 && layout.values_bytes == 480 &&
                         layout.scales_bytes == 48 && layout.total_bytes() == bytes.size(),
                     "MLX module override was ignored");
@@ -91,7 +91,7 @@ int main() {
             require(rejected, "MLX invalid group size was accepted");
             rejected = false;
             try {
-                tyloi::MlxAffineLayout::parse(bytes.data(), layout.prefix_bytes - 1);
+                tyloi::encoding::MlxAffineLayout::parse(bytes.data(), layout.prefix_bytes - 1);
             } catch (const std::invalid_argument&) {
                 rejected = true;
             }

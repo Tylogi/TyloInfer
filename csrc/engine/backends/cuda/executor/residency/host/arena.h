@@ -188,17 +188,17 @@ class MoePinnedExpertArena {
         return state_->used;
     }
     std::size_t largest_free_bytes() const noexcept { return state_->largest_free.load(std::memory_order_acquire); }
-    ::tyloi::DenseTensor tensor() const {
-        auto storage = std::make_shared<::tyloi::TensorStorage>();
-        const auto device = ::tyloi::Device{::tyloi::DeviceType::cpu, 0};
+    tyloi::tensor::DenseTensor tensor() const {
+        auto storage = std::make_shared<tyloi::tensor::TensorStorage>();
+        const auto device = tyloi::tensor::Device{tyloi::tensor::DeviceType::cpu, 0};
         storage->owner = state_;
         storage->base = data();
         storage->bytes = bytes();
         storage->device = device;
         storage->pinned = true;
         const std::array<std::int64_t, 1> shape{std::int64_t(bytes())};
-        return ::tyloi::DenseTensor(storage,
-                                    ::tyloi::make_contiguous_view(data(), shape, ::tyloi::ScalarType::uint8, device));
+        return tyloi::tensor::DenseTensor(
+            storage, tyloi::tensor::make_contiguous_view(data(), shape, tyloi::tensor::ScalarType::uint8, device));
     }
 
   private:

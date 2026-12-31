@@ -21,7 +21,7 @@ namespace tyloi::cuda {
 // Reuse recorded rank-one updates across layers. The accepted prefix is a
 // launch argument, so a new acceptance length never needs a new CUDA Graph.
 class RecordedGdnReplayBatch {
-    using Tensor = ::tyloi::DenseTensor;
+    using Tensor = tensor::DenseTensor;
 
   public:
     struct Layer {
@@ -35,11 +35,11 @@ class RecordedGdnReplayBatch {
         Plan() = default;
         std::vector<Layer> layers_;
         std::vector<Tensor> scratch_;
-        std::vector<std::pair<Device, std::size_t>> growth_;
+        std::vector<std::pair<tensor::Device, std::size_t>> growth_;
         std::size_t descriptor_bytes_ = 0;
 
       public:
-        const std::vector<std::pair<Device, std::size_t>>& growth() const noexcept { return growth_; }
+        const std::vector<std::pair<tensor::Device, std::size_t>>& growth() const noexcept { return growth_; }
     };
 
   private:
@@ -69,7 +69,7 @@ class RecordedGdnReplayBatch {
             return false;
         const auto real = [&](const Tensor& value) {
             return value.defined() && value.is_cuda() && value.device() == first.device() &&
-                   value.scalar_type() == ::tyloi::kFloat32 && value.is_contiguous();
+                   value.scalar_type() == tensor::kFloat32 && value.is_contiguous();
         };
         std::vector<Span> writes, reads;
         for (const auto& layer : layers) {
@@ -78,7 +78,7 @@ class RecordedGdnReplayBatch {
                 qkv.size(0) != 1 || qkv.size(1) < 1 || qkv.size(1) > 8 || qkv.size(1) != first.size(1) ||
                 qkv.size(2) < 1 || qkv.size(2) > std::numeric_limits<int>::max() || qkv.stride(2) != 1 ||
                 qkv.stride(1) < qkv.size(2) ||
-                (qkv.scalar_type() != ::tyloi::kFloat16 && qkv.scalar_type() != ::tyloi::kFloat32) ||
+                (qkv.scalar_type() != tensor::kFloat16 && qkv.scalar_type() != tensor::kFloat32) ||
                 !real(layer.updates) || !real(layer.initial_convolution) || !real(layer.convolution) ||
                 !real(layer.recurrent))
                 return false;
@@ -92,7 +92,7 @@ class RecordedGdnReplayBatch {
                 layer.convolution.sizes().vec() != std::vector<int64_t>({1, 3, qkv.size(2)}) ||
                 layer.initial_convolution.sizes() != layer.convolution.sizes())
                 return false;
-            const auto bytes = qkv.scalar_type() == ::tyloi::kFloat32 ? 4u : 2u;
+            const auto bytes = qkv.scalar_type() == tensor::kFloat32 ? 4u : 2u;
             const auto safe = std::uint64_t(std::numeric_limits<int64_t>::max()) / bytes;
             if (std::uint64_t(qkv.size(2)) > safe ||
                 (qkv.size(1) > 1 && std::uint64_t(qkv.stride(1)) > (safe - qkv.size(2)) / (qkv.size(1) - 1)))
@@ -165,7 +165,7 @@ class RecordedGdnReplayBatch {
                 throw std::overflow_error("recorded GDN workspace size overflow");
             device_bytes += convolution.nbytes();
         }
-        result.growth_ = {{layers.front().qkv.device(), device_bytes}, {Device(kCPU), descriptors}};
+        result.growth_ = {{layers.front().qkv.device(), device_bytes}, {tensor::Device(tensor::kCPU), descriptors}};
         result.layers_ = std::move(layers);
         return result;
     }
@@ -180,7 +180,7 @@ class RecordedGdnReplayBatch {
         const auto& example = batch->layers_.front().qkv;
         const MfqCudaGuard guard(example.device());
         batch->host_ = ::tyloi::cuda::empty({static_cast<std::int64_t>(plan.descriptor_bytes_)},
-                                            example.options().device(kCPU).dtype(kUInt8));
+                                            example.options().device(tensor::kCPU).dtype(tensor::kUInt8));
         auto* metadata = batch->host_.data_ptr<std::byte>();
         for (std::size_t i = 0; i < batch->layers_.size(); ++i) {
             const auto& layer = batch->layers_[i];
@@ -200,7 +200,7 @@ class RecordedGdnReplayBatch {
             descriptor.tokens = batch->tokens_;
             descriptor.transposed = layer.transposed;
             descriptor.tiled_heads = layer.tiled_heads;
-            descriptor.qkv_float = layer.qkv.scalar_type() == ::tyloi::kFloat32;
+            descriptor.qkv_float = layer.qkv.scalar_type() == tensor::kFloat32;
             batch->maximum_heads_ = std::max(batch->maximum_heads_, descriptor.value_heads);
             batch->maximum_channels_ = std::max(batch->maximum_channels_, descriptor.channels);
             std::memcpy(metadata + i * sizeof(descriptor), &descriptor, sizeof(descriptor));

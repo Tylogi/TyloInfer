@@ -17,7 +17,7 @@ namespace tyloi::models::qwen4_exp {
 std::string State::session_cache_key() const {
     if (!model_.device.is_metal())
         return {};
-    return model_.activation_type == kBFloat16 ? "metal-qwen4-bf16" : "metal-qwen4-fp16";
+    return model_.activation_type == tensor::kBFloat16 ? "metal-qwen4-bf16" : "metal-qwen4-fp16";
 }
 
 static constexpr auto session_kind = TextSessionStateKind::Qwen4Exp;

@@ -23,30 +23,31 @@
 #include <utility>
 
 namespace tyloi::cuda::ops {
-tyloi::ops::SelectedExperts topk(tyloi::DenseTensor logits, std::int64_t count, const tyloi::ops::MoeRouting& routing,
-                                 const tyloi::DenseTensor* bias) {
+tyloi::ops::SelectedExperts topk(tensor::DenseTensor logits, std::int64_t count, const tyloi::ops::MoeRouting& routing,
+                                 const tensor::DenseTensor* bias) {
     MfqCudaGuard guard(logits.device().index);
-    MfqOptional<DenseTensor> selection_bias = mfq_nullopt;
+    MfqOptional<tensor::DenseTensor> selection_bias = mfq_nullopt;
     if (bias)
         selection_bias = *bias;
     auto result =
         moe_topk_cuda(logits.dense().contiguous(), count, routing.activation == tyloi::ops::RouterActivation::sigmoid,
                       routing.activation == tyloi::ops::RouterActivation::sqrt_softplus, routing.normalize,
                       routing.delayed_softmax, selection_bias, 1e-20, routing.scale);
-    return {std::make_shared<DenseTensor>(result.at(0)), std::make_shared<DenseTensor>(result.at(1))};
+    return {std::make_shared<tensor::DenseTensor>(result.at(0)), std::make_shared<tensor::DenseTensor>(result.at(1))};
 }
-tyloi::DenseTensor expert_scale(tyloi::DenseTensor weights, tyloi::DenseTensor ids, const tyloi::DenseTensor& scales) {
+tensor::DenseTensor expert_scale(tensor::DenseTensor weights, tensor::DenseTensor ids,
+                                 const tensor::DenseTensor& scales) {
     MfqCudaGuard guard(weights.device().index);
     return moe_apply_expert_scale_cuda(weights.dense(), ids.dense(), scales.dense());
 }
-tyloi::DenseTensor weighted_reduce(tyloi::DenseTensor pairs, tyloi::DenseTensor weights) {
+tensor::DenseTensor weighted_reduce(tensor::DenseTensor pairs, tensor::DenseTensor weights) {
     MfqCudaGuard guard(pairs.device().index);
     return moe_weighted_reduce_cuda(pairs.dense(), weights.dense());
 }
-tyloi::ops::RoutedGeglu routed_geglu(tyloi::DenseTensor input, tyloi::DenseTensor ids, const ::tyloi::Tensor& gate_bank,
-                                     const ::tyloi::Tensor& down_bank, bool trace) {
-    const auto* dense_gate = gate_bank.representation<DenseTensor>();
-    const auto* dense_down = down_bank.representation<DenseTensor>();
+tyloi::ops::RoutedGeglu routed_geglu(tensor::DenseTensor input, tensor::DenseTensor ids,
+                                     const tensor::Tensor& gate_bank, const tensor::Tensor& down_bank, bool trace) {
+    const auto* dense_gate = gate_bank.representation<tensor::DenseTensor>();
+    const auto* dense_down = down_bank.representation<tensor::DenseTensor>();
     const auto* tq_gate = gate_bank.representation<TqBank>();
     const auto* tq_down = down_bank.representation<TqBank>();
     const auto* gguf_gate = gate_bank.representation<GgmlExpertBank>();
@@ -62,7 +63,8 @@ tyloi::ops::RoutedGeglu routed_geglu(tyloi::DenseTensor input, tyloi::DenseTenso
         if (!bank)
             continue;
         if (bank->is_encoded() || !bank->is_contiguous() || bank->device() != input.device() ||
-            (bank->scalar_type() != kFloat16 && bank->scalar_type() != kBFloat16 && bank->scalar_type() != kFloat32))
+            (bank->scalar_type() != tensor::kFloat16 && bank->scalar_type() != tensor::kBFloat16 &&
+             bank->scalar_type() != tensor::kFloat32))
             throw std::invalid_argument("dense expert bank must be contiguous CUDA F16/BF16/F32 on the input device");
     }
     for (const auto* bank : {tq_gate, tq_down}) {
@@ -78,7 +80,7 @@ tyloi::ops::RoutedGeglu routed_geglu(tyloi::DenseTensor input, tyloi::DenseTenso
     const auto project = executor.projector(Executor::current_ffn());
     auto& profiler = executor.profiler();
     input = input.contiguous();
-    const auto shared_projection = [&](const Tensor& weight, const weights::RoutedExpertBank* images) {
+    const auto shared_projection = [&](const tensor::Tensor& weight, const weights::RoutedExpertBank* images) {
         return images && (supports_indexed_experts(weight, ids.size(0), ids.size(1)) ||
                           bool(expert_prefill_operator(weight, input.device()).project));
     };
@@ -88,25 +90,26 @@ tyloi::ops::RoutedGeglu routed_geglu(tyloi::DenseTensor input, tyloi::DenseTenso
         throw std::invalid_argument("routed GEGLU image representation has no projection operator");
     if (shared_gate && shared_down) {
         tyloi::ops::RoutedGeglu result;
-        const auto activate = [&](const DenseTensor& packed, const DenseTensor&) {
+        const auto activate = [&](const tensor::DenseTensor& packed, const tensor::DenseTensor&) {
             if (trace)
-                result.gate_up = std::make_shared<DenseTensor>(packed.to(kFloat32).contiguous().clone());
-            auto hidden = moe_geglu_split_cuda(packed.to(kFloat16).contiguous());
+                result.gate_up =
+                    std::make_shared<tensor::DenseTensor>(packed.to(tensor::kFloat32).contiguous().clone());
+            auto hidden = moe_geglu_split_cuda(packed.to(tensor::kFloat16).contiguous());
             if (trace)
-                result.hidden = std::make_shared<DenseTensor>(hidden.to(kFloat32).contiguous().clone());
+                result.hidden = std::make_shared<tensor::DenseTensor>(hidden.to(tensor::kFloat32).contiguous().clone());
             return hidden;
         };
         const std::span joined{&gate_bank, std::size_t{1}};
         auto pairs = ::tyloi::ops::routed_activated_pairs(joined, down_bank, ids, input, activate, 0,
                                                           static_cast<int>(ids.size(0)), 0, 1, trace);
-        result.pairs = std::make_shared<DenseTensor>(std::move(pairs));
+        result.pairs = std::make_shared<tensor::DenseTensor>(std::move(pairs));
         return result;
     }
     tyloi::ops::RoutedGeglu result;
     std::optional<weights::ExpertRows> gguf_rows;
     if (gguf_gate || gguf_down || shared_gate || shared_down)
         gguf_rows = weights::group_expert_rows(ids, gate_bank.size(0));
-    DenseTensor packed;
+    tensor::DenseTensor packed;
     if (dense_gate)
         packed = dense_routed_projection(*dense_gate, input, ids);
     else if (gguf_gate || shared_gate)
@@ -114,18 +117,18 @@ tyloi::ops::RoutedGeglu routed_geglu(tyloi::DenseTensor input, tyloi::DenseTenso
     else
         packed = project.run(gate_bank, input, ids);
     if (trace)
-        result.gate_up = std::make_shared<DenseTensor>(packed.to(kFloat32).contiguous().clone());
-    auto hidden = moe_geglu_split_cuda(packed.to(kFloat16).contiguous());
+        result.gate_up = std::make_shared<tensor::DenseTensor>(packed.to(tensor::kFloat32).contiguous().clone());
+    auto hidden = moe_geglu_split_cuda(packed.to(tensor::kFloat16).contiguous());
     if (trace)
-        result.hidden = std::make_shared<DenseTensor>(hidden.to(kFloat32).contiguous().clone());
-    DenseTensor pairs;
+        result.hidden = std::make_shared<tensor::DenseTensor>(hidden.to(tensor::kFloat32).contiguous().clone());
+    tensor::DenseTensor pairs;
     if (dense_down)
         pairs = dense_routed_projection(*dense_down, hidden, ids);
     else if (gguf_down || shared_down)
         pairs = project.run(down_bank, hidden, *gguf_rows);
     else
         pairs = project.run(down_bank, hidden, ids);
-    result.pairs = std::make_shared<DenseTensor>(std::move(pairs));
+    result.pairs = std::make_shared<tensor::DenseTensor>(std::move(pairs));
     return result;
 }
 

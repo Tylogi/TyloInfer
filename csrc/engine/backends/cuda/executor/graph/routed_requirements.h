@@ -7,16 +7,16 @@
 namespace tyloi::cuda {
 
 struct RoutedGraphRequirements {
-    std::vector<std::pair<Device, std::size_t>> tables;
-    std::vector<std::pair<Device, std::size_t>> pinned_growth;
+    std::vector<std::pair<tensor::Device, std::size_t>> tables;
+    std::vector<std::pair<tensor::Device, std::size_t>> pinned_growth;
     std::size_t peak_images = 0;
 
-    void add(Device device, std::size_t bytes, std::size_t count = 1) {
+    void add(tensor::Device device, std::size_t bytes, std::size_t count = 1) {
         add_graph_growth(tables, device, bytes, count);
     }
-    void add_pinned(Device device, std::size_t bytes, std::size_t count = 1) {
+    void add_pinned(tensor::Device device, std::size_t bytes, std::size_t count = 1) {
         add_graph_pinned_growth(&pinned_growth, device, bytes, count);
-        add(Device{kCPU}, bytes, count);
+        add(tensor::Device{tensor::kCPU}, bytes, count);
     }
 };
 
@@ -47,7 +47,7 @@ inline std::array<std::int64_t, 4> routed_graph_upload_offsets(std::span<const w
 
 // Operator adapters add only their activation and descriptor storage. The
 // mailbox, transfers, residency snapshot and image workspace share this plan.
-inline void routed_stage_requirements(Device device, std::span<const weights::RoutedExpertBank* const> banks,
+inline void routed_stage_requirements(tensor::Device device, std::span<const weights::RoutedExpertBank* const> banks,
                                       std::int64_t slots, std::size_t route_bytes, std::size_t tiles, bool allow_fixed,
                                       std::size_t resident_view_bytes, bool raw_resident_views,
                                       RoutedGraphRequirements& result, bool consumes_stream_addresses = true) {
@@ -55,8 +55,8 @@ inline void routed_stage_requirements(Device device, std::span<const weights::Ro
         return;
     const auto offsets = routed_graph_upload_offsets(banks, slots);
     result.peak_images = std::max(result.peak_images, std::size_t(offsets[banks.size()]));
-    const auto host = Device(kCPU);
-    const auto add = [&](Device target, std::size_t bytes) { result.add(target, bytes, tiles); };
+    const auto host = tensor::Device(tensor::kCPU);
+    const auto add = [&](tensor::Device target, std::size_t bytes) { result.add(target, bytes, tiles); };
     const bool shared =
         banks[0]->cache && std::ranges::all_of(banks, [&](auto* bank) { return bank->cache == banks[0]->cache; });
     const bool masked_fixed = resident_view_bytes && raw_resident_views && shared;
@@ -84,7 +84,7 @@ inline void routed_stage_requirements(Device device, std::span<const weights::Ro
         if (raw_resident_views)
             add(device, 4 * experts * sizeof(std::uint64_t));
     }
-    std::vector<std::pair<Device, std::size_t>> pinned;
+    std::vector<std::pair<tensor::Device, std::size_t>> pinned;
     for (const auto& [target, bytes] : DecodeWindow::fixed_growth(device, false, false, 2, &pinned))
         add(target, bytes);
     for (const auto& [target, bytes] : pinned)

@@ -96,7 +96,7 @@ bool project_dense_window_q8(ggml_type type, const void* packed, std::uint64_t s
         tokens < (type == GGML_TYPE_Q4_K ? 2 : 5) || tokens > (type == GGML_TYPE_Q6_K ? 16 : 8) || tokens == 9 ||
         rows < 1 || rows > INT_MAX / tokens || columns < 256 || columns > INT_MAX || columns % 256 || stride > INT_MAX)
         return false;
-    if (!packed || !input || !output || stride < tyloi::gguf::row_bytes(type, columns))
+    if (!packed || !input || !output || stride < encoding::ggml::row_bytes(type, columns))
         throw std::invalid_argument("Invalid dense Q8 window storage");
     // Q5's coalesced four-word gathers require aligned source rows.
     // The existing scalar reader handles external unaligned views.
@@ -114,7 +114,6 @@ bool project_dense_window_q8(ggml_type type, const void* packed, std::uint64_t s
             function<<<unsigned((rows + 1) / 2), dim3(32, 1), 0, stream>>>(
                 static_cast<const std::uint8_t*>(packed), int(stride), int(rows), int(columns), int(tokens),
                 static_cast<const block_q8_1*>(input), output, half_output);
-
         };
         if (tokens == 2)
             count.template operator()<2>();
@@ -135,7 +134,6 @@ bool project_dense_window_q8(ggml_type type, const void* packed, std::uint64_t s
             function<<<unsigned((rows + Rows - 1) / Rows), dim3(32, Warps), 0, stream>>>(
                 static_cast<const std::uint8_t*>(packed), int(stride), int(rows), int(columns), int(tokens),
                 static_cast<const block_q8_1*>(input), output, half_output);
-
         };
     if (type == GGML_TYPE_IQ4_XS) {
         const int warps = canonical_iq4_k_warps(columns);
@@ -193,7 +191,7 @@ bool supports_dense_split_window_q8(ggml_type type, const void* packed, std::uin
          type != GGML_TYPE_Q3_K && type != GGML_TYPE_IQ4_NL && type != GGML_TYPE_Q8_0) ||
         tokens < 5 || tokens > 8 || !packed || rows < 1 || rows > INT_MAX / tokens || columns < block_columns ||
         columns > INT_MAX || columns % block_columns || stride > INT_MAX ||
-        stride < tyloi::gguf::row_bytes(type, columns))
+        stride < encoding::ggml::row_bytes(type, columns))
         return false;
     // The shared producer writes a uint2 helper per Q8 block. An odd
     // number of 32-value packets puts that plane at four-byte alignment;
@@ -265,7 +263,6 @@ void project_q8_split_group(const DenseProjection* projections, std::size_t coun
                 const auto kernel = project_q8_split_packet<Tokens, Warps>;
                 kernel<<<blocks, dim3(32, Warps), 0, stream>>>(group, int(columns),
                                                                static_cast<const block_q8_1*>(input), half_output);
-
             });
         };
         if (tokens == 5)
@@ -296,7 +293,6 @@ bool project_dense_split_window_q8(ggml_type type, const void* packed, std::uint
         function<<<unsigned((rows + Rows - 1) / Rows), dim3(32, Warps), 0, stream>>>(
             static_cast<const uint8_t*>(packed), int(stride), int(rows), int(columns), int(tokens),
             static_cast<const block_q8_1*>(input), output, half_output);
-
     };
     const auto count = [&]<int Count>() {
         if (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q3_K || type == GGML_TYPE_IQ4_NL) {

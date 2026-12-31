@@ -15,7 +15,7 @@ void require(bool ok, const char* message) {
 
 int main() {
     using tyloi::engine::Sampler;
-    const tyloi::Device cpu(tyloi::DeviceType::cpu);
+    const tyloi::tensor::Device cpu(tyloi::tensor::DeviceType::cpu);
     tyloi::engine::SamplingParams stochastic;
     stochastic.seed = 42;
     Sampler first(stochastic, cpu), second(stochastic, cpu);

@@ -13,7 +13,7 @@ void require(bool condition, const char* message) {
         throw std::runtime_error(message);
 }
 
-class Rows final : public tyloi::source::Source {
+class Rows final : public tyloi::weights::Source {
   public:
     static constexpr int count = 11, width = 64;
     bool batched;
@@ -22,7 +22,7 @@ class Rows final : public tyloi::source::Source {
     mutable std::atomic<int> mapped_reads{0};
     bool mapped = false;
     std::vector<float> nint_reference;
-    std::vector<tyloi::TensorMetadata> records;
+    std::vector<tyloi::weights::TensorMetadata> records;
     Rows(bool batch, bool nint = false, bool mapping = false)
         : batched(batch), data(56 + count * (width + width / 32), 0), mapped(mapping) {
         std::memcpy(data.data(), "MXT1", 4);
@@ -48,8 +48,8 @@ class Rows final : public tyloi::source::Source {
         static const std::unordered_map<std::string, std::string> metadata;
         return metadata;
     }
-    const std::vector<tyloi::TensorMetadata>& tensors() const noexcept override { return records; }
-    const tyloi::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
+    const std::vector<tyloi::weights::TensorMetadata>& tensors() const noexcept override { return records; }
+    const tyloi::weights::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
         return name == "table" ? &records.front() : nullptr;
     }
     void read_range_into(std::string_view name, uint64_t offset, std::byte* dest, size_t size) const override {
@@ -60,7 +60,7 @@ class Rows final : public tyloi::source::Source {
     TensorBatchReader tensor_batch_reader(std::string_view) const override {
         if (!batched)
             return {};
-        return [this](const std::vector<tyloi::ReadSpan>& spans) {
+        return [this](const std::vector<tyloi::encoding::ReadSpan>& spans) {
             for (auto span : spans)
                 read_range_into("table", span.offset, span.destination, span.size);
         };
@@ -73,7 +73,7 @@ class Rows final : public tyloi::source::Source {
     TensorBatchReader mapped_tensor_batch_reader(std::string_view) const override {
         if (!mapped)
             return {};
-        return [this](const std::vector<tyloi::ReadSpan>& spans) {
+        return [this](const std::vector<tyloi::encoding::ReadSpan>& spans) {
             ++mapped_reads;
             for (auto span : spans)
                 read_range_into("table", span.offset, span.destination, span.size);
@@ -96,11 +96,12 @@ class Rows final : public tyloi::source::Source {
 void check_rows(bool batched, size_t capacity, bool nint = false, bool mapped = false) {
     Rows source(batched, nint, mapped);
     auto table = EngramTable::load(source, "table", Rows::count, Rows::width, capacity);
-    const auto device = tyloi::Device(tyloi::kCUDA, 0);
+    const auto device = tyloi::tensor::Device(tyloi::tensor::kCUDA, 0);
     auto state = table->make_state();
     const auto check = [&](const std::vector<int64_t>& ids, int batch, int tokens, int columns) {
         table->prefetch(*state, ids.data(), ids.size());
-        auto result = table->gather(*state, ids.data(), batch, tokens, columns, device).to(tyloi::kFloat32).cpu();
+        auto result =
+            table->gather(*state, ids.data(), batch, tokens, columns, device).to(tyloi::tensor::kFloat32).cpu();
         for (size_t row = 0; row < ids.size(); ++row)
             for (int col = 0; col < Rows::width; ++col)
                 require(result.data_ptr<float>()[row * Rows::width + col] == source.decoded(int(ids[row]), col),
@@ -142,35 +143,40 @@ void check_bad_row(bool scale) {
     bool rejected = false;
     auto state = table->make_state();
     try {
-        table->gather(*state, &row, 1, 1, 1, tyloi::Device(tyloi::kCUDA, 0));
+        table->gather(*state, &row, 1, 1, 1, tyloi::tensor::Device(tyloi::tensor::kCUDA, 0));
     } catch (const std::runtime_error&) {
         rejected = true;
     }
     require(rejected, "Engram accepted a non-finite encoded row");
 }
 
-tyloi::DenseTensor reference_gate(const tyloi::DenseTensor& hidden, const tyloi::DenseTensor& projected,
-                                  const tyloi::DenseTensor& weight, double eps) {
+tyloi::tensor::DenseTensor reference_gate(const tyloi::tensor::DenseTensor& hidden,
+                                          const tyloi::tensor::DenseTensor& projected,
+                                          const tyloi::tensor::DenseTensor& weight, double eps) {
     const auto batch = hidden.size(0), tokens = hidden.size(1), streams = hidden.size(2), width = hidden.size(3);
-    auto key = projected.narrow(-1, 0, streams * width).reshape({batch, tokens, streams, width}).to(tyloi::kFloat32);
-    auto value = projected.narrow(-1, streams * width, width).reshape({batch, tokens, 1, width}).to(tyloi::kFloat32);
-    auto source = hidden.to(tyloi::kFloat32);
+    auto key =
+        projected.narrow(-1, 0, streams * width).reshape({batch, tokens, streams, width}).to(tyloi::tensor::kFloat32);
+    auto value =
+        projected.narrow(-1, streams * width, width).reshape({batch, tokens, 1, width}).to(tyloi::tensor::kFloat32);
+    auto source = hidden.to(tyloi::tensor::kFloat32);
     auto inverse = tb::rsqrt(source.square().mean(-1) + eps) * tb::rsqrt(key.square().mean(-1) + eps);
     auto score = (source * key * weight).sum(-1) * inverse / std::sqrt(double(width));
-    auto sign = (score > 0.).to(tyloi::kFloat32) - (score < 0.).to(tyloi::kFloat32);
+    auto sign = (score > 0.).to(tyloi::tensor::kFloat32) - (score < 0.).to(tyloi::tensor::kFloat32);
     auto gate = tb::sigmoid(sign * score.abs().clamp_min(1.e-6).sqrt());
-    return (source + gate.unsqueeze(-1) * value).to(tyloi::kFloat16).contiguous();
+    return (source + gate.unsqueeze(-1) * value).to(tyloi::tensor::kFloat16).contiguous();
 }
 
 void check_gate(int batch, int tokens, int width, bool fp32) {
-    auto options = tyloi::TensorOptions().device(tyloi::kCUDA).dtype(tyloi::kFloat32);
-    auto hidden = tb::randn({batch, tokens, 4, width}, options).to(tyloi::kFloat16).contiguous();
-    auto projected =
-        tb::randn({batch, tokens, 5 * width}, options).to(fp32 ? tyloi::kFloat32 : tyloi::kFloat16).contiguous();
+    auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
+    auto hidden = tb::randn({batch, tokens, 4, width}, options).to(tyloi::tensor::kFloat16).contiguous();
+    auto projected = tb::randn({batch, tokens, 5 * width}, options)
+                         .to(fp32 ? tyloi::tensor::kFloat32 : tyloi::tensor::kFloat16)
+                         .contiguous();
     auto weight = tb::randn({4, width}, options);
     auto expected = reference_gate(hidden, projected, weight, 1.e-20);
     auto actual = deepseek_v41_engram_gate_add_cuda(hidden, projected, weight, 1.e-20);
-    const auto error = (actual.to(tyloi::kFloat32) - expected.to(tyloi::kFloat32)).abs().max().item<double>();
+    const auto error =
+        (actual.to(tyloi::tensor::kFloat32) - expected.to(tyloi::tensor::kFloat32)).abs().max().item<double>();
     require(std::isfinite(error) && error <= .00391, "Engram fused gate/add changed output");
     hidden.zero_();
     projected.zero_();

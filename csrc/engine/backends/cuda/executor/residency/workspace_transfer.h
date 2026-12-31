@@ -21,7 +21,7 @@ template <class Key, class Value, class Hash, class Keys, class View, class Sour
 auto detach_routed_workspace(const std::vector<RoutedWorkspaceBacking<Key>>& backings, Lru<Key, Value, Hash>& cache,
                              Keys members, View view, Source source, Displace displace) {
     using Images = std::vector<RoutedWorkspaceImage<Key, Value>>;
-    std::vector<std::shared_ptr<TensorStorage>> owners;
+    std::vector<std::shared_ptr<tensor::TensorStorage>> owners;
     Images images;
     std::unordered_set<Key, Hash> writable, saved;
     for (const auto& backing : backings) {
@@ -160,21 +160,21 @@ void return_routed_workspace(Lru<Key, Value, Hash>& cache, std::size_t budget,
 // only a view cannot give that backing's physical bytes to compute.
 template <class Key, class Value, class Hash, class Storage, class Retained, class Backed, class Evict,
           class Remaining = std::nullptr_t>
-bool reclaim_routed_backing(Lru<Key, Value, Hash>& cache, Device device, std::size_t bytes, long references_per_image,
-                            Storage storage, Retained retained, Backed backed, Evict evict,
+bool reclaim_routed_backing(Lru<Key, Value, Hash>& cache, tensor::Device device, std::size_t bytes,
+                            long references_per_image, Storage storage, Retained retained, Backed backed, Evict evict,
                             bool protect_retained = false, Remaining remaining = nullptr) {
     if (!bytes)
         return false;
     struct Backing {
         std::size_t bytes;
         std::size_t recency;
-        const std::shared_ptr<TensorStorage>* owner;
+        const std::shared_ptr<tensor::TensorStorage>* owner;
         bool retained, recoverable;
         std::vector<Key> keys;
         std::size_t physical_bytes = 0;
-        const TensorStorage* identity = nullptr;
+        const tensor::TensorStorage* identity = nullptr;
     };
-    std::unordered_map<const TensorStorage*, std::size_t> indexes;
+    std::unordered_map<const tensor::TensorStorage*, std::size_t> indexes;
     std::vector<Backing> backings;
     std::size_t recency = 0;
     for (auto it = cache.keys().rbegin(); it != cache.keys().rend(); ++it) {
@@ -221,7 +221,7 @@ bool reclaim_routed_backing(Lru<Key, Value, Hash>& cache, Device device, std::si
         // allocation's views. Recheck surviving owners without rebuilding
         // the candidate table, and never count an external lease as free.
         std::size_t live = 0;
-        const std::shared_ptr<TensorStorage>* owner = nullptr;
+        const std::shared_ptr<tensor::TensorStorage>* owner = nullptr;
         for (const auto& key : backing.keys) {
             const auto entry = cache.entries().find(key);
             if (entry == cache.entries().end())
@@ -259,6 +259,5 @@ bool reclaim_routed_backing(Lru<Key, Value, Hash>& cache, Device device, std::si
     }
     return reclaimed;
 }
-
 
 } // namespace tyloi::weights

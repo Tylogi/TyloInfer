@@ -28,13 +28,13 @@ struct KvReadAhead::Impl {
     DecodeWindow* window;
     std::shared_ptr<SideBranch> branch;
     StreamHandle compute;
-    std::array<DenseTensor, 2> slots;
+    std::array<tensor::DenseTensor, 2> slots;
     std::size_t next_slot = 0, pending_layer = 0;
     std::optional<SideBranch::Scope> copy;
     Planes pending;
 };
 
-KvReadAhead::KvReadAhead(Device device, std::span<const Planes> layers) {
+KvReadAhead::KvReadAhead(tensor::Device device, std::span<const Planes> layers) {
     auto* window = DecodeWindow::recording();
     if (!window || layers.empty())
         return;
@@ -59,11 +59,11 @@ KvReadAhead::KvReadAhead(Device device, std::span<const Planes> layers) {
     state->layers = layers;
     state->window = window;
     state->compute = current_stream(device.index);
-    const auto options = TensorOptions{}.device(device).dtype(kUInt8);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8);
     try {
         for (auto& slot : state->slots)
             slot = cuda::empty({std::int64_t(slot_bytes)}, options);
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         return;
     }
     static const char identity = 0;
@@ -94,11 +94,12 @@ void KvReadAhead::submit_next(std::size_t first) {
     for (const auto& input : sources) {
         offset = aligned(offset);
         state.pending.emplace_back(
-            slot.storage(), make_contiguous_view(nullptr, input.sizes(), input.scalar_type(), slot.device()), offset);
+            slot.storage(), tensor::make_contiguous_view(nullptr, input.sizes(), input.scalar_type(), slot.device()),
+            offset);
         offset += input.nbytes();
     }
     state.copy.emplace(*state.branch, state.compute);
-    state.copy->submit([&](const StreamHandle&) -> DenseTensor {
+    state.copy->submit([&](const StreamHandle&) -> tensor::DenseTensor {
         copy_pinned_batch(state.pending, sources);
         return {};
     });

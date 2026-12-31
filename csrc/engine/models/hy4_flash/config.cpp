@@ -9,7 +9,7 @@
 namespace tyloi::models::hy4_flash {
 
 Config Config::from_json(std::string_view payload) {
-    const auto json = tyloi::Metadata::parse(payload);
+    const auto json = tyloi::weights::Metadata::parse(payload);
     Config result;
     auto& metadata = result.metadata;
     metadata.model_type = json.at("model_type").get<std::string>();

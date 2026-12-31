@@ -21,7 +21,7 @@ void require(bool value, const char* message) {
 
 class Target final : public models::State {
   public:
-    Target(Device device, std::size_t bytes) : device_(device), bytes_(bytes) {}
+    Target(tensor::Device device, std::size_t bytes) : device_(device), bytes_(bytes) {}
 
     void preallocate() override {}
     void reset(std::int64_t) override {
@@ -31,8 +31,10 @@ class Target final : public models::State {
     std::int64_t position() const noexcept override { return position_; }
     void advance(std::int64_t n) noexcept override { position_ += n; }
     void set_position_delta(std::int64_t) noexcept override {}
-    std::vector<Tensor> storage() const override { return live_ ? std::vector<Tensor>{live_} : std::vector<Tensor>{}; }
-    std::vector<Tensor*> graph_state() override { return {&live_}; }
+    std::vector<tensor::Tensor> storage() const override {
+        return live_ ? std::vector<tensor::Tensor>{live_} : std::vector<tensor::Tensor>{};
+    }
+    std::vector<tensor::Tensor*> graph_state() override { return {&live_}; }
     bool supports_text_session_state() const override { return true; }
     bool supports_paged_text_session_state() const override { return false; }
 
@@ -47,17 +49,18 @@ class Target final : public models::State {
     class Candidate final : public models::Restore {
       public:
         Candidate(Target& target, std::int64_t position) : target_(target), position_(position) {}
-        std::vector<std::pair<Device, std::size_t>> growth() const override {
+        std::vector<std::pair<tensor::Device, std::size_t>> growth() const override {
             return {{target_.device_, target_.bytes_}};
         }
         void stage() override {
             ++target_.staged;
-            buffer_ = Tensor(cuda::zeros({static_cast<std::int64_t>(target_.bytes_)},
-                                         TensorOptions{}.device(target_.device_).dtype(kUInt8)));
+            buffer_ =
+                tensor::Tensor(cuda::zeros({static_cast<std::int64_t>(target_.bytes_)},
+                                           tensor::TensorOptions{}.device(target_.device_).dtype(tensor::kUInt8)));
             if (target_.fail)
                 throw std::runtime_error("prefix staging failure");
         }
-        std::vector<Tensor> storage() const override { return {buffer_}; }
+        std::vector<tensor::Tensor> storage() const override { return {buffer_}; }
         void publish() noexcept override {
             target_.live_ = std::move(buffer_);
             target_.position_ = position_;
@@ -66,12 +69,12 @@ class Target final : public models::State {
       private:
         Target& target_;
         std::int64_t position_;
-        Tensor buffer_;
+        tensor::Tensor buffer_;
     };
-    Device device_;
+    tensor::Device device_;
     std::size_t bytes_;
     std::int64_t position_ = 0;
-    Tensor live_;
+    tensor::Tensor live_;
 };
 
 } // namespace prefix_dense_loan_detail
@@ -90,8 +93,8 @@ void verify_prefix_dense_loan() {
     };
     const auto make_projection = [&] {
         auto slot = std::make_shared<weights::DenseProjections>();
-        slot->down =
-            Tensor(cuda::empty({static_cast<std::int64_t>(size)}, TensorOptions{}.device(device).dtype(kUInt8)));
+        slot->down = tensor::Tensor(cuda::empty({static_cast<std::int64_t>(size)},
+                                                tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8)));
         test.weights.register_dense(slot);
         return slot;
     };

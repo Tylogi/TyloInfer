@@ -167,10 +167,12 @@ class HostControl final : public Instances {
         });
     }
 
-    Status authorize(const grpc::ServerContextBase& context) const override { return auth_ ? auth_->check(context) : Status::OK; }
+    Status authorize(const grpc::ServerContextBase& context) const override {
+        return auth_ ? auth_->check(context) : Status::OK;
+    }
 
   private:
-    std::optional<internal::BearerAuth> auth_;
+    std::optional<BearerAuth> auth_;
     std::atomic<bool> owned_{false};
 };
 } // namespace

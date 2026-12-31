@@ -44,10 +44,10 @@ std::vector<std::string> optimization_packages() { return plugins::loaded_packag
 
 inline Metrics resource_metrics(const Metrics& component_metrics, const Metrics& profile_metrics, Metrics memory,
                                 bool streamed_kv, const Metrics& batch_metrics, const Metrics& execution_metrics,
-                                const Metrics& predictor_metrics, const source::Source* source,
+                                const Metrics& predictor_metrics, const weights::Source* source,
                                 const weights::Memory& ledger, const Residency& weights, const state::Sessions& cache,
-                                const Budget& budget, std::span<const tyloi::Executor::Memory> devices, Device primary,
-                                bool online_budget_supported) {
+                                const Budget& budget, std::span<const tyloi::Executor::Memory> devices,
+                                tensor::Device primary, bool online_budget_supported) {
     Metrics metrics;
     metrics.insert(metrics.end(), component_metrics.begin(), component_metrics.end());
     auto experts = weights.metrics();
@@ -55,7 +55,7 @@ inline Metrics resource_metrics(const Metrics& component_metrics, const Metrics&
     metrics.insert(metrics.end(), profile_metrics.begin(), profile_metrics.end());
     if (source) {
         const auto io = source->file_read_stats();
-        metrics.insert(metrics.end(), {{"model_io_direct", io.mode == tyloi::FileReadMode::Direct ? 1.0 : 0.0},
+        metrics.insert(metrics.end(), {{"model_io_direct", io.mode == tyloi::io::FileReadMode::Direct ? 1.0 : 0.0},
                                        {"model_io_read_calls", double(io.calls)},
                                        {"model_io_logical_bytes", double(io.logical_bytes)},
                                        {"model_io_physical_bytes", double(io.physical_bytes)},
@@ -80,7 +80,7 @@ inline Metrics resource_metrics(const Metrics& component_metrics, const Metrics&
     std::size_t allocated = 0, reserved = 0, free_bytes = 0, total_bytes = 0, buffers = 0;
     std::size_t charged = 0, wired = 0, cached = 0, cuda_allocated = 0, cuda_reserved = 0;
     bool cuda_devices = false;
-    std::set<std::pair<DeviceType, int>> pools;
+    std::set<std::pair<tensor::DeviceType, int>> pools;
     for (const auto& snapshot : devices) {
         const auto accounting = snapshot.pool.value_or(snapshot.device);
         if (snapshot.pool && !pools.emplace(accounting.type, accounting.index).second)
@@ -163,7 +163,7 @@ Engine::Engine() = default;
 Engine::Engine(std::unique_ptr<models::CausalModel> model, std::unique_ptr<tyloi::Executor> executor, Config config,
                std::shared_ptr<const ModelSource> source, std::shared_ptr<weights::Memory> memory,
                std::unique_ptr<models::State> model_state, std::unique_ptr<state::Sessions> sessions,
-               std::unique_ptr<TextProcessor> text, models::ForwardOptions forward,
+               std::unique_ptr<text::TextProcessor> text, models::ForwardOptions forward,
                std::unique_ptr<tyloi::Executor::Graph> graph, std::unique_ptr<Batch> batch,
                std::unique_ptr<tyloi::Executor> predictor_execution) {
     rebind(std::move(model), std::move(executor), std::move(config), std::move(source), std::move(memory),
@@ -214,7 +214,7 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
         tyloi::weights::LoadScope memory_load(*ledger_);
         budget_.emplace(*executor_, *ledger_, *cache_, config_.device);
         budget_->bind_idle_graph_release(
-            [this](Device device) { return batch_ && batch_->release_idle_graph(device); });
+            [this](tensor::Device device) { return batch_ && batch_->release_idle_graph(device); });
         budget_->bind_dense_graph_retirement([this] {
             if (serial_state_ && serial_state_->speculating())
                 return false;
@@ -288,7 +288,7 @@ void Engine::install(std::unique_ptr<tyloi::Executor::Graph> graph) {
 void Engine::rebind(std::unique_ptr<models::CausalModel>&& model, std::unique_ptr<tyloi::Executor>&& executor,
                     Config config, std::shared_ptr<const ModelSource>&& source,
                     std::shared_ptr<weights::Memory>&& memory, std::unique_ptr<models::State>&& model_state,
-                    std::unique_ptr<state::Sessions>&& sessions, std::unique_ptr<TextProcessor>&& text,
+                    std::unique_ptr<state::Sessions>&& sessions, std::unique_ptr<text::TextProcessor>&& text,
                     models::ForwardOptions forward, std::unique_ptr<tyloi::Executor::Graph>&& graph,
                     std::unique_ptr<Batch>&& batch, std::unique_ptr<tyloi::Executor>&& predictor_execution) {
     if (executor_)
@@ -364,9 +364,7 @@ void Engine::prepare_request(Request& request, bool batched) try {
             budget_->reserve(predictor->weight_growth());
             weights::Resident resident(weights::Resident::Kind::dense_weight);
             auto sources = executor_->residency().begin_source_registration();
-            predictor->prepare_weights([&] {
-                sources.commit();
-            });
+            predictor->prepare_weights([&] { sources.commit(); });
             executor_->drain();
             executor_->reclaim(config_.device);
         } catch (const ResourceExhausted& error) {
@@ -479,7 +477,7 @@ void Engine::borrow_execution_storage(const Request& request) {
         return;
     const auto rows = longest->prompt.size();
     models::Input input;
-    input.ids = ops::reshape(ops::tensor(std::span(longest->prompt), Device(kCPU)), {1, -1});
+    input.ids = ops::reshape(ops::tensor(std::span(longest->prompt), tensor::Device(tensor::kCPU)), {1, -1});
     input.advance = true;
     input.bidirectional_prefix = longest->bidirectional_prefix;
     const bool caching = !request.submitted.input.media && request.decisions->prefix_cache &&
@@ -518,7 +516,7 @@ void Engine::return_execution_storage() {
     execution_loan_.reset();
 }
 
-void Engine::borrow_execution_storage(Device device, std::size_t bytes, std::size_t contiguous_bytes) {
+void Engine::borrow_execution_storage(tensor::Device device, std::size_t bytes, std::size_t contiguous_bytes) {
     if (!bytes || execution_loan_ || !scheduler_->coordination_)
         return;
     const auto lenders = scheduler_->coordination_->lenders();

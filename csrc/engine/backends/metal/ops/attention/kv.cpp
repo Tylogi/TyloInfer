@@ -352,7 +352,7 @@ std::pair<array, array> mlx_kv_append_paged(const tyloi::state::KvView& kv, cons
     auto pages = mlx::core::take_along_axis(table, mlx::core::floor_divide(logical, array(int(kv.page_size))), 1);
     auto physical = mlx::core::reshape(
         pages * array(int(kv.page_size)) + mlx::core::remainder(logical, array(int(kv.page_size))), {-1});
-    const auto update = [&](const Tensor& storage, const array& input, bool is_value) {
+    const auto update = [&](const tensor::Tensor& storage, const array& input, bool is_value) {
         auto values = floating(input, tyloi::metal::dtype(kv.dtype));
         if (kv.quantization.enabled())
             values =

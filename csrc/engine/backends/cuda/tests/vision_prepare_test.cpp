@@ -8,12 +8,12 @@
 #include <iostream>
 #include <string>
 
-using test_check::require;
+using tyloi::test::require;
 
 namespace {
 using namespace tyloi;
 
-StepSequence<Tensor> encode(Tensor features, int& calls) {
+StepSequence<tyloi::tensor::Tensor> encode(tyloi::tensor::Tensor features, int& calls) {
     ++calls;
     co_yield StepState::advanced;
     co_yield std::move(features);
@@ -38,7 +38,7 @@ int main() try {
     const auto features = ops::reshape(input, {2, 2});
     int calls = 0;
     cache::Media cache;
-    Tensor output;
+    tyloi::tensor::Tensor output;
     const auto prepare = [&](std::string key, int rows = 2, bool multi_media = false) {
         auto job = vision::encode_cached(encode(features, calls), cache, key, rows, 2, output, multi_media);
         while (auto step = job.next())
@@ -74,7 +74,7 @@ int main() try {
     models::Prepared prompt;
     prompt.token_ids.resize(5);
     auto zeros = ops::tensor(std::vector<float>(10), execution.device);
-    prompt.embeddings = ops::cast(ops::reshape(zeros, {1, 5, 2}), kFloat16);
+    prompt.embeddings = ops::cast(ops::reshape(zeros, {1, 5, 2}), tyloi::tensor::kFloat16);
     vision::inject(prompt, features, std::array<int64_t, 2>{0, 4});
     vision::inject(prompt, features, 1, 3);
     const std::vector<float> expected{1, 2, 1, 2, 3, 4, 0, 0, 3, 4};
@@ -91,7 +91,7 @@ int main() try {
     models::Input chunk;
     engine::slice_prepared_prefill(chunk, prompt, 1, 2);
     require(ops::read_floats(chunk.embeddings) == std::vector<float>({1, 2, 3, 4}));
-    require(ops::read_floats(ops::cast(chunk.positions, kFloat32)) == std::vector<float>({1, 2}));
+    require(ops::read_floats(ops::cast(chunk.positions, tyloi::tensor::kFloat32)) == std::vector<float>({1, 2}));
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

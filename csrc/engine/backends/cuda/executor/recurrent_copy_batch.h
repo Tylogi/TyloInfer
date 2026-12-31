@@ -10,7 +10,7 @@ namespace tyloi::cuda {
 // collecting copies, then submit them together; dependent copies retain order.
 class RecurrentCopyBatch {
     struct Copy {
-        DenseTensor destination, source;
+        tensor::DenseTensor destination, source;
     };
     inline static thread_local RecurrentCopyBatch* current_ = nullptr;
     RecurrentCopyBatch* previous_ = nullptr;
@@ -24,7 +24,7 @@ class RecurrentCopyBatch {
         const auto x = reinterpret_cast<std::uintptr_t>(a), y = reinterpret_cast<std::uintptr_t>(b);
         return x <= y ? y - x < an : x - y < bn;
     }
-    bool append(DenseTensor& destination, const DenseTensor& source) {
+    bool append(tensor::DenseTensor& destination, const tensor::DenseTensor& source) {
         if (!enabled_ || !destination.is_cuda() || !source.is_cuda() || destination.device() != source.device() ||
             !destination.is_contiguous() || !source.is_contiguous() ||
             destination.scalar_type() != source.scalar_type() || destination.sizes() != source.sizes()) {
@@ -88,11 +88,11 @@ class RecurrentCopyBatch {
             current_->flush();
     }
     static bool active() { return current_ && current_->enabled_; }
-    static bool try_copy(DenseTensor& destination, const DenseTensor& source) {
+    static bool try_copy(tensor::DenseTensor& destination, const tensor::DenseTensor& source) {
         return current_ && current_->append(destination, source);
     }
 };
-inline void copy_recurrent_state(DenseTensor& destination, const DenseTensor& source) {
+inline void copy_recurrent_state(tensor::DenseTensor& destination, const tensor::DenseTensor& source) {
     if (!RecurrentCopyBatch::try_copy(destination, source))
         destination.copy_(source);
 }

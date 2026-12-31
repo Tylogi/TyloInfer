@@ -21,8 +21,8 @@
 
 namespace {
 
-void validate_parallel_config(const ParallelConfig& config, const char* devices_option, const char* split_option,
-                              int available_devices, bool allow_duplicate_devices) {
+void validate_parallel_config(const tyloi::weights::ParallelConfig& config, const char* devices_option,
+                              const char* split_option, int available_devices, bool allow_duplicate_devices) {
     if (config.devices.empty()) {
         if (!config.split.empty()) {
             throw std::runtime_error(std::string(split_option) + " requires " + devices_option);
@@ -57,7 +57,7 @@ void validate_parallel_config(const ParallelConfig& config, const char* devices_
     }
 }
 
-void print_parallel_config(const char* label, const ParallelConfig& config) {
+void print_parallel_config(const char* label, const tyloi::weights::ParallelConfig& config) {
     if (!config.enabled())
         return;
     std::cerr << label << " devices=";
@@ -150,8 +150,8 @@ void configure_load(CudaLoadConfig& config, const tyloi::engine::LoadOptions& op
         throw std::runtime_error("--moe-gpu-cache-gb cannot be combined with --cpu-offload-layers");
     if (options.moe_gpu_cache_gb > 0.0 && (config.tensor_parallel.enabled() || config.expert_parallel.enabled()))
         throw std::runtime_error("--moe-gpu-cache-gb cannot be combined with tensor/expert parallelism");
-    config.cache_profile = tyloi::resolve_moe_cache_profile_path(options.moe_cache_profile_path, options.model_path,
-                                                                 true);
+    config.cache_profile =
+        tyloi::weights::resolve_moe_cache_profile_path(options.moe_cache_profile_path, options.model_path, true);
     if (options.moe_gpu_cache_gb > 0.0) {
         constexpr double gib = 1024.0 * 1024.0 * 1024.0;
         const double bytes = options.moe_gpu_cache_gb * gib;
@@ -250,21 +250,21 @@ void configure_placement(CudaLoadConfig& config, Collectives& collectives, int p
         throw std::runtime_error("--layer-parallel cannot be combined with tensor/expert parallelism");
     }
 
-    const ParallelConfig layer_parallel{placement.devices, placement.split, false};
+    const tyloi::weights::ParallelConfig layer_parallel{placement.devices, placement.split, false};
     validate_parallel_config(layer_parallel, "--layer-parallel", "--layer-split", available, false);
     TYLOINFER_CUDA_CHECK(cudaSetDevice(placement.primary_device()));
     print_parallel_config("layer_parallel", layer_parallel);
 }
 
-std::vector<tyloi::Device> cuda_devices(const CudaLoadConfig& config) {
+std::vector<tensor::Device> cuda_devices(const CudaLoadConfig& config) {
     std::set<int> devices(config.layer_placement.devices.begin(), config.layer_placement.devices.end());
     devices.insert(config.tensor_parallel.devices.begin(), config.tensor_parallel.devices.end());
     devices.insert(config.expert_parallel.devices.begin(), config.expert_parallel.devices.end());
     devices.insert(config.layer_placement.primary_device());
-    std::vector<tyloi::Device> result;
+    std::vector<tensor::Device> result;
     result.reserve(devices.size());
     for (const int device : devices)
-        result.emplace_back(tyloi::kCUDA, device);
+        result.emplace_back(tensor::kCUDA, device);
     return result;
 }
 
@@ -272,11 +272,11 @@ bool model_parallel_enabled(const CudaLoadConfig& config) {
     return config.tensor_parallel.enabled() || config.expert_parallel.enabled();
 }
 
-const ParallelConfig& model_parallel_config(const CudaLoadConfig& config) {
+const tyloi::weights::ParallelConfig& model_parallel_config(const CudaLoadConfig& config) {
     return config.tensor_parallel.enabled() ? config.tensor_parallel : config.expert_parallel;
 }
 
-const ParallelConfig& moe_parallel_config(const CudaLoadConfig& config) {
+const tyloi::weights::ParallelConfig& moe_parallel_config(const CudaLoadConfig& config) {
     return config.expert_parallel.enabled() ? config.expert_parallel : config.tensor_parallel;
 }
 

@@ -51,11 +51,11 @@ std::size_t QsaLayout::row_bytes() const {
     const auto head_count = positive_size(heads);
     const auto keys = positive_size(key_width);
     const auto values = positive_size(value_width);
-    if (dtype != kFloat16 && dtype != kBFloat16 && dtype != kInt32)
+    if (dtype != tensor::kFloat16 && dtype != tensor::kBFloat16 && dtype != tensor::kInt32)
         throw std::invalid_argument("invalid QSA KV dtype");
     if (keys > std::numeric_limits<std::size_t>::max() - values)
         throw std::overflow_error("KV tensor size overflow");
-    return checked_multiply(checked_multiply(head_count, keys + values), scalar_size(dtype));
+    return checked_multiply(checked_multiply(head_count, keys + values), tensor::scalar_size(dtype));
 }
 
 std::size_t QsaLayout::raw_bytes() const { return checked_multiply(positive_size(maximum), row_bytes()); }
@@ -114,8 +114,8 @@ std::int64_t kv_window_history(int64_t cursor, int64_t window) {
     return std::min(cursor, window - 1);
 }
 
-KvLayout kv_layout(int64_t batch, int64_t heads, int64_t capacity, int64_t head_dim, bool ring, ScalarType dtype,
-                   KvQuantization quantization) {
+KvLayout kv_layout(int64_t batch, int64_t heads, int64_t capacity, int64_t head_dim, bool ring,
+                   tensor::ScalarType dtype, KvQuantization quantization) {
     if (batch <= 0 || heads <= 0 || capacity < 0 || head_dim <= 0)
         throw std::invalid_argument("invalid KV tensor dimensions");
     for (auto dimension : {batch, heads, capacity, head_dim})
@@ -131,9 +131,9 @@ KvLayout kv_layout(int64_t batch, int64_t heads, int64_t capacity, int64_t head_
             throw std::invalid_argument("invalid TurboQuant KV layout");
         key_width = tyloi::state::kv_packed_width(int(head_dim), quantization.key_bits());
         value_width = tyloi::state::kv_packed_width(int(head_dim), quantization.value_bits());
-        storage_dtype = tyloi::kInt32;
+        storage_dtype = tensor::kInt32;
     }
-    const auto item_size = tyloi::scalar_size(storage_dtype);
+    const auto item_size = tensor::scalar_size(storage_dtype);
     if (item_size == 0)
         throw std::invalid_argument("invalid KV tensor dtype");
     const auto rows =
@@ -146,8 +146,8 @@ KvLayout kv_layout(int64_t batch, int64_t heads, int64_t capacity, int64_t head_
     return {key_width, value_width, storage_dtype, key_bytes + value_bytes};
 }
 
-std::size_t kv_bytes(int64_t batch, int64_t heads, int64_t capacity, int64_t head_dim, bool ring, ScalarType dtype,
-                     KvQuantization quantization) {
+std::size_t kv_bytes(int64_t batch, int64_t heads, int64_t capacity, int64_t head_dim, bool ring,
+                     tensor::ScalarType dtype, KvQuantization quantization) {
     if (capacity <= 0)
         throw std::invalid_argument("invalid KV tensor dimensions");
     return kv_layout(batch, heads, capacity, head_dim, ring, dtype, quantization).bytes;

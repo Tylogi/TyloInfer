@@ -12,6 +12,8 @@
 #include <unordered_set>
 #include <vector>
 
+namespace tyloi::text::grammar {
+
 using json = nlohmann::ordered_json;
 
 static std::string build_repetition(const std::string& item_rule, int min_items, int max_items,
@@ -1208,3 +1210,5 @@ template bool common_schema_info::resolves_to_string(const json&);
 template std::string json_schema_to_grammar(const json&, bool);
 template std::string common_grammar_builder::add_schema(const std::string&, const json&) const;
 template void common_grammar_builder::resolve_refs(json&) const;
+
+} // namespace tyloi::text::grammar

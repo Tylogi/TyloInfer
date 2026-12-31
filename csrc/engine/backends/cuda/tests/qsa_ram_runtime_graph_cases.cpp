@@ -30,8 +30,8 @@ namespace qsa_ram_runtime {
 
 void graph_source_transaction() {
     namespace tq = tyloinfer::qsa;
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8),
-               host = options.device(::tyloi::kCPU).pinned_memory(true);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kUInt8),
+               host = options.device(tyloi::tensor::kCPU).pinned_memory(true);
     auto payload = ::tyloi::cuda::zeros({128}, options),
          original = ::tyloi::cuda::zeros({int64_t(2 * sizeof(tq::RamBlockView))}, host);
     auto* records = original.data_ptr<tq::RamBlockView>();
@@ -42,9 +42,10 @@ void graph_source_transaction() {
             16,
             std::uint64_t(id + 5)};
     auto sources = original.to(options), images = ::tyloi::cuda::empty_like(original),
-         ids = ::tyloi::cuda::empty({2}, host.dtype(::tyloi::kInt32));
-    auto flags = ::tyloi::cuda::zeros({16}, host.dtype(::tyloi::kInt32)),
-         saved = ::tyloi::cuda::zeros({1}, options.dtype(::tyloi::kInt32)), backup = ::tyloi::cuda::empty_like(sources);
+         ids = ::tyloi::cuda::empty({2}, host.dtype(tyloi::tensor::kInt32));
+    auto flags = ::tyloi::cuda::zeros({16}, host.dtype(tyloi::tensor::kInt32)),
+         saved = ::tyloi::cuda::zeros({1}, options.dtype(tyloi::tensor::kInt32)),
+         backup = ::tyloi::cuda::empty_like(sources);
     auto selected_host = ::tyloi::cuda::empty({int64_t(2 * sizeof(tq::SelectedBlock))}, host);
     selected_host.data_ptr<tq::SelectedBlock>()[0] = {0, 15};
     selected_host.data_ptr<tq::SelectedBlock>()[1] = {1, 7};
@@ -70,7 +71,7 @@ void graph_source_transaction() {
         TYLOINFER_CUDA_CHECK(cudaError_t(tq::tq_restore_ram_graph(sources.data_ptr<tq::RamBlockView>(), mapped_ids,
                                                                   backup.data_ptr<tq::RamBlockView>(),
                                                                   saved.data_ptr<std::uint32_t>(), 2, stream)));
-        auto current = sources.to(::tyloi::kCPU).contiguous();
+        auto current = sources.to(tyloi::tensor::kCPU).contiguous();
         if (std::memcmp(current.data_ptr(), original.data_ptr(), original.nbytes()))
             throw std::runtime_error("SSD graph did not restore its exact source descriptors");
     };
@@ -80,7 +81,7 @@ void graph_source_transaction() {
     control[tq::RamGraphReady] = 1;
     control[tq::RamGraphImages] = 2;
     publish();
-    auto current = sources.to(::tyloi::kCPU).contiguous();
+    auto current = sources.to(tyloi::tensor::kCPU).contiguous();
     if (std::memcmp(current.data_ptr(), images.data_ptr(), images.nbytes()))
         throw std::runtime_error("SSD graph did not publish its immutable images");
     // Cancellation after publication cannot erase the device-owned rollback count.
@@ -98,7 +99,7 @@ void graph_source_transaction() {
         TYLOINFER_CUDA_CHECK(cudaError_t(tq::tq_cancel_ram_graph_selection(selected.data_ptr<tq::SelectedBlock>(), 2,
                                                                            saved.data_ptr<std::uint32_t>(), stream)));
         restore();
-        auto masks = selected.to(::tyloi::kCPU).contiguous();
+        auto masks = selected.to(tyloi::tensor::kCPU).contiguous();
         for (int at = 0; at < 2; ++at)
             if (masks.data_ptr<tq::SelectedBlock>()[at].token_mask)
                 throw std::runtime_error("SSD graph cancellation retained an active selection");
@@ -109,7 +110,7 @@ void graph_source_transaction() {
         << "SSD Graph publication, exact rollback after cancellation, generation/count rejection and safe masks PASS\n";
 }
 // Reserving a second layer halves the first layer's share without changing its live graph.
-static auto reserve_layer(const tyloi::TensorOptions& options) {
+static auto reserve_layer(const tyloi::tensor::TensorOptions& options) {
     auto layer = std::make_unique<tyloi::cuda::QsaTqCache>(64, 6, 2, 63, 1, 4, 64, options, false, 16);
     layer->preallocate_context();
     return layer;
@@ -118,22 +119,22 @@ static auto reserve_layer(const tyloi::TensorOptions& options) {
 void ram_pressure_retained_graph() {
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
-    tyloi::engine::KvOptions policy;
+    tyloi::memory::KvOptions policy;
     policy.placement = "ram";
     policy.budget_policy = true;
     policy.ram_limit_set = true;
     policy.ram_limit = 18 << 20;
     executor.init_kv(policy, true);
     constexpr int prompt = 8192, heads = 6, kh = 2, width = 63, iw = 4, n = 4;
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),
-               h = f.dtype(::tyloi::kFloat16);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32),
+               h = f.dtype(tyloi::tensor::kFloat16);
     tyloi::cuda::QsaTqCache cache(prompt + 64, heads, kh, width, 1, iw, 64, f, false, 16, {}, false);
     const auto pool = [](const auto& x, const auto&) { return x.slice(1, 0, x.size(1), 4).contiguous(); };
     const auto prefill = [&] {
         auto values = ::tyloi::cuda::full({1, prompt, kh, width}, .03125, f);
         auto q = ::tyloi::cuda::zeros({1, heads, prompt, width}, h), iq = ::tyloi::cuda::zeros({1, prompt, 1, iw}, f),
              raw = ::tyloi::cuda::zeros({1, prompt, iw}, f);
-        auto position = ::tyloi::cuda::arange(0, prompt, f.dtype(::tyloi::kInt64)).reshape({1, prompt});
+        auto position = ::tyloi::cuda::arange(0, prompt, f.dtype(tyloi::tensor::kInt64)).reshape({1, prompt});
         auto gate = ::tyloi::cuda::zeros({1, prompt, heads, width}, h);
         cache.forward(q, values, values, iq, raw, position, pool, false, gate);
         cache.wait();
@@ -141,7 +142,7 @@ void ram_pressure_retained_graph() {
     prefill();
     auto q = ::tyloi::cuda::zeros({1, heads, n, width}, h), kv = ::tyloi::cuda::full({1, n, kh, width}, .03125, f);
     auto iq = ::tyloi::cuda::zeros({1, n, 1, iw}, f), raw = ::tyloi::cuda::zeros({1, n, iw}, f);
-    auto position = ::tyloi::cuda::zeros({1, n}, f.dtype(::tyloi::kInt64)),
+    auto position = ::tyloi::cuda::zeros({1, n}, f.dtype(tyloi::tensor::kInt64)),
          gate = ::tyloi::cuda::zeros({1, n, heads, width}, h), out = ::tyloi::cuda::empty({n, heads, width}, h);
     tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
     std::unique_ptr<tyloi::cuda::QsaTqCache> pressure;
@@ -171,7 +172,7 @@ void ram_pressure_retained_graph() {
                               [&] { cache.forward_pending_graph(q, kv, kv, iq, raw, position, gate, out, pool); });
         window.run();
         cache.advance_graph(n);
-        const auto actual = out.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
+        const auto actual = out.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
         for (int64_t i = 0; i < actual.numel(); ++i)
             if (std::abs(actual.data_ptr<float>()[i] - .015625f) > .001f)
                 throw std::runtime_error("Retained RAM Graph lost its dynamic compact layout after quantization");
@@ -183,14 +184,14 @@ void ram_pressure_retained_graph() {
 void restore_reservation_and_idle_release() {
     namespace tq = tyloinfer::qsa;
     constexpr int count = 1024;
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kUInt8);
     const auto make_state = [](int rows) {
         tq::RamKvSnapshot result;
         const auto bytes =
             ((2 * rows + (rows + 1) / 2 + (3 * rows + 7) / 8 + 3) & ~std::size_t(3)) + std::size_t(rows) * 128;
         for (int id = 0; id < count; ++id) {
             auto data = std::make_shared<std::vector<std::uint8_t>>(2 * bytes, std::uint8_t(id));
-            auto image = std::make_shared<tq::RamKvImage>();
+            auto image = std::make_shared<tyloi::encoding::qsa::RamKvImage>();
             image->owner = data;
             image->key = data->data();
             image->value = data->data() + bytes;
@@ -206,7 +207,7 @@ void restore_reservation_and_idle_release() {
     const auto total = bytes(first_state) + bytes(second_state);
     auto first_live = ::tyloi::cuda::zeros({count, int64_t(sizeof(tq::TqBlockView))}, options),
          second_live = ::tyloi::cuda::zeros_like(first_live);
-    const auto unexpected_codec = [](const auto&, const auto&) -> std::vector<tq::MicroblockImage> {
+    const auto unexpected_codec = [](const auto&, const auto&) -> std::vector<tyloi::encoding::qsa::MicroblockImage> {
         throw std::runtime_error("Unpressured restore unexpectedly invoked the codec");
     };
     tyloi::cuda::QsaRamCache first(count, 32, 16, 4, options, first_live, false, "", unexpected_codec);
@@ -270,7 +271,7 @@ void fragmented_ram_capacity(const std::string& directory, bool foreground) {
     namespace tq = tyloinfer::qsa;
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
-    tyloi::engine::KvOptions policy;
+    tyloi::memory::KvOptions policy;
     policy.placement = "ram";
     policy.budget_policy = true;
     policy.ram_limit_set = true;
@@ -289,7 +290,7 @@ void fragmented_ram_capacity(const std::string& directory, bool foreground) {
         backing->key_bytes = backing->value_bytes = part;
         backing->key_bits = backing->value_bits = 4;
         backing->tier = tq::RamKvTier::Tq4;
-        qsa_test::reader(*backing).read_range = [id, part](auto, auto) {
+        tyloi::test::reader(*backing).read_range = [id, part](auto, auto) {
             return std::vector<std::uint8_t>(part * 2, std::uint8_t(id));
         };
         auto& block = state.blocks[id];
@@ -298,7 +299,7 @@ void fragmented_ram_capacity(const std::string& directory, bool foreground) {
         block.access = id + 1;
         block.tier = tq::RamKvTier::Tq4;
     }
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kUInt8);
     auto live = ::tyloi::cuda::zeros({blocks, int64_t(sizeof(tq::TqBlockView))}, options);
     const auto fixture = [](const auto& input, const auto&) { return input; };
     tyloi::cuda::QsaRamCache cache(blocks, rows, count, 4, options, live, true, directory, fixture);
@@ -323,7 +324,7 @@ void fragmented_ram_capacity(const std::string& directory, bool foreground) {
     // eviction itself, without depending on a background worker winning the race.
     if (foreground)
         cache.observe(hits, 10000);
-    auto pressure = reserve_layer(options.dtype(tyloi::kFloat32));
+    auto pressure = reserve_layer(options.dtype(tyloi::tensor::kFloat32));
     if (!foreground)
         cache.observe(hits, 10000);
     cache.wait();
@@ -383,7 +384,7 @@ void ssd_kv_preserves_expert_ram(const std::string& directory) {
         backing->key_bytes = backing->value_bytes = part;
         backing->key_bits = backing->value_bits = 4;
         backing->tier = tq::RamKvTier::Tq4;
-        qsa_test::reader(*backing).read_range = [id, part](std::size_t, std::size_t) {
+        tyloi::test::reader(*backing).read_range = [id, part](std::size_t, std::size_t) {
             return std::vector<std::uint8_t>(2 * part, std::uint8_t(id));
         };
         auto& block = state.blocks[id];
@@ -397,7 +398,7 @@ void ssd_kv_preserves_expert_ram(const std::string& directory) {
     }
     BoundBudget bound;
     auto& reservations = bound.sessions.reservations;
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kUInt8);
     auto live = ::tyloi::cuda::zeros({blocks + 128, int64_t(sizeof(tq::TqBlockView))}, options);
     // append() accepts canonical inputs through its encoder. These fixture
     // bytes are already TQ4; real encoding is covered by the numeric tests.
@@ -419,11 +420,11 @@ void ssd_kv_preserves_expert_ram(const std::string& directory) {
     const auto image = cache.reconstruction_image(7);
     if (image.key != std::vector<std::uint8_t>(part, 7) || image.value != image.key)
         throw std::runtime_error("Cold KV placement changed its original bytes");
-    tq::MicroblockImage appended;
+    tyloi::encoding::qsa::MicroblockImage appended;
     appended.key.resize(part, 19);
     appended.value = appended.key;
     appended.key_bits = appended.value_bits = 4;
-    cache.append(std::vector<tq::MicroblockImage>(128, appended), (blocks + 128) * 4, false);
+    cache.append(std::vector<tyloi::encoding::qsa::MicroblockImage>(128, appended), (blocks + 128) * 4, false);
     cache.wait();
     if (!reservations.empty())
         throw std::runtime_error("SSD-backed KV restore/growth displaced RAM experts");

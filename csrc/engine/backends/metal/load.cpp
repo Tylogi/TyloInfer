@@ -41,7 +41,7 @@ std::unique_ptr<tyloi::Executor> executor() {
 }
 
 void validate(const EngineOptions& options) {
-    if (options.device != Device(DeviceType::metal))
+    if (options.device != tensor::Device(tensor::DeviceType::metal))
         throw std::invalid_argument("this build supports Metal device 0 only");
     if (options.context_size < 0)
         throw std::invalid_argument("context size must be non-negative");
@@ -79,7 +79,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
     std::unique_ptr<models::CausalModel> model;
     std::unique_ptr<models::State> state;
     std::unique_ptr<tyloi::state::Sessions> sessions;
-    std::unique_ptr<TextProcessor> text;
+    std::unique_ptr<text::TextProcessor> text;
     try {
         {
             auto scope = execution->enter();
@@ -101,7 +101,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
             preparation.set_block_drafting(!options.dflash2_draft_path.empty());
             auto loader = tyloi::weights::Loader(*source, execution->residency(), {}, {.target = options.device});
             loader.progress = options.load_progress;
-            LayerPlacementConfig placement;
+            weights::LayerPlacementConfig placement;
             models::LoadOptions policy;
             policy.context = options.context_size;
             policy.dflash2_draft_path = options.dflash2_draft_path;
@@ -122,7 +122,8 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
                 models::make_sessions(*source, config.session_cache, config.prefix_cache, info.max_context,
                                       state->supports_text_session_state(), state->supports_paged_text_session_state(),
                                       options.device, false, session_key);
-            text = TextProcessor::load(*source, options.tokenizer_model, static_cast<std::int32_t>(info.vocab_size));
+            text =
+                text::TextProcessor::load(*source, options.tokenizer_model, static_cast<std::int32_t>(info.vocab_size));
             config.stop_token_ids = models::stop_token_ids(definition, info.vocab_size);
             execution->drain();
             preparation.finish();
@@ -162,7 +163,7 @@ std::unique_ptr<Engine> assemble(EngineOptions options, Engine* target) {
 } // namespace
 
 std::unique_ptr<Engine> load(EngineOptions options) {
-    const auto path = native_path(path_from_utf8(options.model_path));
+    const auto path = io::native_path(io::path_from_utf8(options.model_path));
     if (models::lfm3::d1::has_model_config(path))
         return models::lfm3::d1::load_decision_engine(path, options.context_size,
                                                       !options.jev_full_vram.value_or(false), options.device.index);

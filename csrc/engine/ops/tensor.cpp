@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::tensor {
 namespace {
 
 DenseTensor dense_result(const Tensor& result) {
@@ -47,7 +47,7 @@ DenseTensor flatten(const DenseTensor& source, std::int64_t start, std::int64_t 
 
 TensorIndex::TensorIndex(std::int64_t value) : kind_(Kind::integer), integer_(value) {}
 TensorIndex::TensorIndex(int value) : TensorIndex(static_cast<std::int64_t>(value)) {}
-TensorIndex::TensorIndex(const indexing::Slice& value) : kind_(Kind::slice), slice_(value) {}
+TensorIndex::TensorIndex(const Slice& value) : kind_(Kind::slice), slice_(value) {}
 TensorIndex::TensorIndex(const DenseTensor& value)
     : kind_(Kind::tensor), tensor_(std::make_shared<DenseTensor>(value)) {}
 const DenseTensor& TensorIndex::tensor() const { return *tensor_; }
@@ -79,17 +79,17 @@ DenseTensor index(const DenseTensor& source, std::initializer_list<TensorIndex> 
     return result;
 }
 
-DenseTensor DenseTensor::reshape(std::span<const std::int64_t> shape) const { return tyloi::reshape(*this, shape); }
+DenseTensor DenseTensor::reshape(std::span<const std::int64_t> shape) const { return tensor::reshape(*this, shape); }
 DenseTensor DenseTensor::reshape(std::initializer_list<std::int64_t> shape) const {
     return reshape(std::span<const std::int64_t>(shape.begin(), shape.size()));
 }
 DenseTensor DenseTensor::view(std::span<const std::int64_t> shape) const { return reshape(shape); }
 DenseTensor DenseTensor::view(std::initializer_list<std::int64_t> shape) const { return reshape(shape); }
 DenseTensor DenseTensor::flatten(std::int64_t start, std::int64_t end) const {
-    return tyloi::flatten(*this, start, end);
+    return tensor::flatten(*this, start, end);
 }
 DenseTensor DenseTensor::index(std::initializer_list<TensorIndex> indices) const {
-    return tyloi::index(*this, indices);
+    return tensor::index(*this, indices);
 }
 DenseTensor DenseTensor::reshape_as(const DenseTensor& other) const { return reshape(other.sizes()); }
 DenseTensor DenseTensor::repeat(std::initializer_list<std::int64_t> repeats) const {
@@ -239,4 +239,4 @@ DenseTensor& DenseTensor::index_put_(std::initializer_list<TensorIndex> indices,
     return *this;
 }
 
-} // namespace tyloi
+} // namespace tyloi::tensor

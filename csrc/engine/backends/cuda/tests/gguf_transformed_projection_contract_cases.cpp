@@ -23,16 +23,16 @@ void verify_compact_projection() {
             ggml_get_type_traits(type)->to_float(bytes.data(), decoded.data(), decoded.size());
             auto weight = load(source, "compact");
             for (int rows : {1, 2, 4})
-                for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32, ::tyloi::kBFloat16}) {
+                for (auto dtype : {tensor::kFloat16, tensor::kFloat32, tensor::kBFloat16}) {
                     auto host = ::tyloi::cuda::empty(
-                        {1, rows, columns}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+                        {1, rows, columns}, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kFloat32));
                     for (int64_t i = 0; i < host.numel(); ++i)
                         host.data_ptr<float>()[i] = .7f * std::sin(float(i) * .173f + .41f);
-                    auto x = host.to(dtype).to(::tyloi::kCUDA);
-                    ::tyloi::DenseTensor actual;
+                    auto x = host.to(dtype).to(tensor::kCUDA);
+                    tensor::DenseTensor actual;
                     const auto verify = [&] {
-                        const auto values = x.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
-                        const auto result = actual.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
+                        const auto values = x.to(tensor::kCPU, tensor::kFloat32).contiguous();
+                        const auto result = actual.to(tensor::kCPU, tensor::kFloat32).contiguous();
                         require(actual.sizes().vec() == std::vector<int64_t>({1, rows, 7}),
                                 "Gyro projection changed leading dimensions");
                         for (int row = 0; row < rows; ++row)
@@ -45,7 +45,7 @@ void verify_compact_projection() {
                                     magnitude += std::abs(product);
                                 }
                                 const double value = result.data_ptr<float>()[row * 7 + out];
-                                const double round = dtype == ::tyloi::kFloat32 ? 0 : .0005 * std::abs(expected) + 1e-6;
+                                const double round = dtype == tensor::kFloat32 ? 0 : .0005 * std::abs(expected) + 1e-6;
                                 require(std::isfinite(value) &&
                                             std::abs(value - expected) <= 2e-6 * magnitude + 1e-6 + round,
                                         "Gyro runtime changed direct FP16/FP32/BF16 activations or missed compact "
@@ -55,7 +55,7 @@ void verify_compact_projection() {
                     };
                     actual = gg::project(weight, x);
                     verify();
-                    if (rows == 4 && dtype == ::tyloi::kFloat16) {
+                    if (rows == 4 && dtype == tensor::kFloat16) {
                         tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
                         gguf_storage_test::capture_window(
                             graph, [&] { actual = gg::project(weight, x); }, [&] { actual = {}; });
@@ -108,7 +108,7 @@ void verify_hadamard_projection() {
         const auto table = std::make_shared<weights::GgufRows>(source, "table");
         require(table->width() == columns, "Unrotated row table was rejected by another weight's transform");
         auto lookup_ids =
-            ::tyloi::cuda::arange(2, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCUDA)) * 6;
+            ::tyloi::cuda::arange(2, tensor::TensorOptions().dtype(tensor::kInt64).device(tensor::kCUDA)) * 6;
         const auto embeddings = gg::embedding(weight, lookup_ids).cpu().contiguous();
         for (int row = 0; row < 2; ++row)
             for (int k = 0; k < columns; ++k)
@@ -156,20 +156,20 @@ void verify_hadamard_projection() {
             }
         ++cases;
         for (int rows : {1, 2, 4})
-            for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32, ::tyloi::kBFloat16}) {
+            for (auto dtype : {tensor::kFloat16, tensor::kFloat32, tensor::kBFloat16}) {
                 auto x = input(rows, 1, false).to(dtype).reshape({1, rows, columns});
                 const auto rotated = gg::apply_rotation(*weight.rotation, x);
                 auto actual = gg::project(weight, x), expected = gg::project(plain, rotated).to(actual.scalar_type());
-                const float bound = (actual.scalar_type() == ::tyloi::kFloat16 ? .0015f : 2e-6f) *
-                                        expected.to(::tyloi::kFloat32).abs().max().item<float>() +
+                const float bound = (actual.scalar_type() == tensor::kFloat16 ? .0015f : 2e-6f) *
+                                        expected.to(tensor::kFloat32).abs().max().item<float>() +
                                     1e-6f;
-                require((actual.to(::tyloi::kFloat32) - expected.to(::tyloi::kFloat32)).abs().max().item<float>() <=
+                require((actual.to(tensor::kFloat32) - expected.to(tensor::kFloat32)).abs().max().item<float>() <=
                             bound,
                         "Hadamard dense projection rotated after quantization or changed its input basis");
                 const auto grouped = gg::project_group({weight, plain}, x);
-                require((grouped[0].to(::tyloi::kFloat32) - actual.to(::tyloi::kFloat32)).abs().max().item<float>() ==
+                require((grouped[0].to(tensor::kFloat32) - actual.to(tensor::kFloat32)).abs().max().item<float>() ==
                                 0 &&
-                            (grouped[1].to(::tyloi::kFloat32) - gg::project(plain, x).to(::tyloi::kFloat32))
+                            (grouped[1].to(tensor::kFloat32) - gg::project(plain, x).to(tensor::kFloat32))
                                     .abs()
                                     .max()
                                     .item<float>() == 0,
@@ -178,9 +178,10 @@ void verify_hadamard_projection() {
             }
         auto duplicate = weight;
         require(gg::same_input_basis(weight, duplicate), "Identical Hadamard basis did not compare equal");
-        auto x = input(2, 1, false).to(::tyloi::kFloat16);
-        const std::array<Tensor, 2> duplicate_weights{std::make_shared<GgmlQuantizedTensor>(weight),
-                                                      std::make_shared<GgmlQuantizedTensor>(duplicate)};
+        auto x = input(2, 1, false).to(tensor::kFloat16);
+        const std::array<tensor::Tensor, 2> duplicate_weights{
+            std::make_shared<encoding::GgmlQuantizedTensor>(weight),
+            std::make_shared<encoding::GgmlQuantizedTensor>(duplicate)};
         const auto grouped_outputs =
             Executor::current().projector(Executor::current_ffn()).run(duplicate_weights, x, 2);
         const auto expected = cuda::cat({gg::project(weight, x), gg::project(duplicate, x)}, -1);
@@ -191,14 +192,14 @@ void verify_hadamard_projection() {
         auto q = ::tyloi::cuda::empty({int64_t(tyloi::cuda::gguf::q8_row_bytes(columns))}, weight.packed.options());
         rejected = false;
         try {
-            (void)gg::project_q8(weight, q, 1, ::tyloi::kFloat16, false);
+            (void)gg::project_q8(weight, q, 1, tensor::kFloat16, false);
         } catch (const std::exception&) {
             rejected = true;
         }
         require(rejected, "Rotated weight accepted an activation that was already quantized");
         const auto stream = mfq_current_cuda_stream();
         {
-            ::tyloi::DenseTensor graph_output;
+            tensor::DenseTensor graph_output;
             tyloi::cuda::DecodeWindow graph(stream);
             gguf_storage_test::capture_window(
                 graph, [&] { graph_output = gg::project(weight, x); }, [&] { graph_output = {}; });
@@ -229,19 +230,19 @@ void verify_residual_mix() {
             if (type >= GGML_TYPE_PTQ1_0 && type <= GGML_TYPE_TQK4)
                 source.full_compact_codes("up", type);
             const auto weight = load(source, "up");
-            const Tensor tensor = std::make_shared<GgmlQuantizedTensor>(weight);
+            const tensor::Tensor tensor = std::make_shared<encoding::GgmlQuantizedTensor>(weight);
             const auto project = Executor::current().projector(Executor::current_ffn());
-            const auto unfused = [&](const DenseTensor& x, const DenseTensor& normalized) {
+            const auto unfused = [&](const tensor::DenseTensor& x, const tensor::DenseTensor& normalized) {
                 return mfq_qwen4_exp::gated_residual_mix(project.run(tensor, x), normalized, streams);
             };
-            const auto mixed = [&](const DenseTensor& x, const DenseTensor& normalized) {
+            const auto mixed = [&](const tensor::DenseTensor& x, const tensor::DenseTensor& normalized) {
                 auto output = gg::residual_mix(weight, x, normalized, streams);
                 return output.defined() ? output : unfused(x, normalized);
             };
             const bool supported = tyloi::cuda::gguf::residual_mix_supported(type);
             for (int rows : {1, 2, 3, 4}) {
-                auto host = ::tyloi::cuda::empty(
-                    {1, columns, rows}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+                auto host = ::tyloi::cuda::empty({1, columns, rows},
+                                                 tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kFloat32));
                 auto norm = ::tyloi::cuda::empty({1, hidden * streams, rows}, host.options());
                 for (int64_t i = 0; i < host.numel(); ++i)
                     host.data_ptr<float>()[i] = .31f * std::sin(float(i) * .37f + .23f);
@@ -249,14 +250,14 @@ void verify_residual_mix() {
                     norm.data_ptr<float>()[i] = .23f * std::cos(float(i) * .71f + .51f);
                 // Noncontiguous inputs also cover the wrapper's staging and
                 // leading dimensions; all stream counts include odd tails.
-                auto x = host.to(::tyloi::kCUDA).transpose(1, 2), normalized = norm.to(::tyloi::kCUDA).transpose(1, 2);
-                const auto verify = [&](const ::tyloi::DenseTensor& actual) {
-                    ::tyloi::DenseTensor expected;
+                auto x = host.to(tensor::kCUDA).transpose(1, 2), normalized = norm.to(tensor::kCUDA).transpose(1, 2);
+                const auto verify = [&](const tensor::DenseTensor& actual) {
+                    tensor::DenseTensor expected;
                     expected = unfused(x, normalized);
                     require(actual.sizes() == expected.sizes() && actual.scalar_type() == expected.scalar_type(),
                             "GGUF residual fusion changed shape/dtype");
-                    const auto a = actual.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous(),
-                               b = expected.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
+                    const auto a = actual.to(tensor::kCPU, tensor::kFloat32).contiguous(),
+                               b = expected.to(tensor::kCPU, tensor::kFloat32).contiguous();
                     for (int64_t i = 0; i < a.numel(); ++i)
                         require(std::isfinite(a.data_ptr<float>()[i]) &&
                                     std::abs(a.data_ptr<float>()[i] - b.data_ptr<float>()[i]) <=
@@ -268,21 +269,21 @@ void verify_residual_mix() {
                 verify(mixed(x, normalized));
                 ++cases;
                 if (type == GGML_TYPE_Q8_0 && streams >= 3 && rows == 3) {
-                    ::tyloi::DenseTensor actual;
+                    tensor::DenseTensor actual;
                     tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
                     gguf_storage_test::capture_window(
                         graph, [&] { actual = mixed(x, normalized); }, [&] { actual = {}; });
                     for (float factor : {0.f, .3f, 1.f}) {
-                        x.copy_(host.transpose(1, 2).contiguous().to(::tyloi::kCUDA) * factor);
-                        normalized.copy_(norm.transpose(1, 2).contiguous().to(::tyloi::kCUDA) * (factor + .1f));
+                        x.copy_(host.transpose(1, 2).contiguous().to(tensor::kCUDA) * factor);
+                        normalized.copy_(norm.transpose(1, 2).contiguous().to(tensor::kCUDA) * (factor + .1f));
                         graph.run();
                         verify(actual);
                         ++graphs;
                     }
                 }
                 if (rows == 2 && streams == 3) {
-                    x = x.to(::tyloi::kFloat16);
-                    normalized = normalized.to(::tyloi::kFloat16);
+                    x = x.to(tensor::kFloat16);
+                    normalized = normalized.to(tensor::kFloat16);
                     require(!gg::residual_mix(weight, x, normalized, streams).defined(),
                             "FP16 residual must preserve its projection/sigmoid rounding through the general path");
                     verify(mixed(x, normalized));

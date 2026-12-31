@@ -2,7 +2,7 @@
 
 #include <string_view>
 
-namespace tyloi {
+namespace tyloi::encoding {
 // Retained for readers that inspect historical format metadata.
 extern const bool mfq_compat_enabled;
 
@@ -57,7 +57,6 @@ inline bool is_legacy_mfe_magic(std::string_view magic) noexcept { return magic 
 
 inline bool is_legacy_mfe_delta_magic(std::string_view magic) noexcept { return magic == "NID2"; }
 
-
 bool supported_tensor_dtype(std::string_view dtype) noexcept;
 
-} // namespace tyloi
+} // namespace tyloi::encoding

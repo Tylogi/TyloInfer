@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace tyloi::engine {
+namespace tyloi::text {
 
 TextEmitter::TextEmitter(std::vector<std::string> stops) : stops_(std::move(stops)) {
     stops_.erase(std::remove(stops_.begin(), stops_.end(), std::string{}), stops_.end());
@@ -52,30 +52,30 @@ bool TextEmitter::emit_prefix(std::size_t limit, bool at_end) {
     return true;
 }
 
-bool needs_chat_parser(const ParserPlan& plan) {
+bool needs_chat_parser(const chat::ParserPlan& plan) {
     const auto& parser = plan.params;
     return !parser.parser.empty() || !parser.generation_prompt.empty() ||
-           parser.format != COMMON_CHAT_FORMAT_CONTENT_ONLY || parser.is_continuation || parser.debug;
+           parser.format != chat::COMMON_CHAT_FORMAT_CONTENT_ONLY || parser.is_continuation || parser.debug;
 }
 
-ChatStream::ChatStream(std::shared_ptr<const ParserPlan> plan) : plan_(std::move(plan)) {
+ChatStream::ChatStream(std::shared_ptr<const chat::ParserPlan> plan) : plan_(std::move(plan)) {
     if (!plan_)
         throw std::invalid_argument("chat stream requires a parser plan");
     if (plan_->params.is_continuation && !plan_->params.echo)
-        previous_ = common_chat_parse("", true, plan_->params);
+        previous_ = chat::common_chat_parse("", true, plan_->params);
 }
 
 bool ChatStream::grouped() const { return !plan_->params.parser.empty(); }
 
 void ChatStream::parse(const std::string& generated, bool partial, const std::string& request_id,
-                       InferenceResult& result, TokenOutput& output) {
-    auto parsed = common_chat_parse(generated, partial, plan_->params);
-    if (message_empty(parsed))
+                       engine::InferenceResult& result, engine::TokenOutput& output) {
+    auto parsed = chat::common_chat_parse(generated, partial, plan_->params);
+    if (chat::message_empty(parsed))
         return;
     if (partial)
         parsed.tool_calls.clear();
-    set_tool_call_ids(parsed, previous_, request_id);
-    auto diffs = compute_diffs(previous_, parsed);
+    chat::set_tool_call_ids(parsed, previous_, request_id);
+    auto diffs = chat::compute_diffs(previous_, parsed);
     if (output.diffs.empty())
         output.diffs = std::move(diffs);
     else
@@ -87,4 +87,4 @@ void ChatStream::parse(const std::string& generated, bool partial, const std::st
     result.tool_calls = previous_.tool_calls;
 }
 
-} // namespace tyloi::engine
+} // namespace tyloi::text

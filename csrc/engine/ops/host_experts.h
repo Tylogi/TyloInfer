@@ -16,14 +16,14 @@ class ExpertPool {
     ExpertPool(const ExpertPool&) = delete;
     ExpertPool& operator=(const ExpertPool&) = delete;
     void rows(std::int64_t count, const std::function<void(std::int64_t, std::int64_t)>& callback,
-              tyloi::HostParallelProfile* profile = nullptr, bool pin_caller = true);
+              tyloi::memory::HostParallelProfile* profile = nullptr, bool pin_caller = true);
     int participants() const { return participants_; }
 
   private:
-    CpuTopology topology_;
+    memory::CpuTopology topology_;
     int participants_ = 1;
     bool pin_ = true;
-    std::unique_ptr<tyloi::HostParallelPool> pool_;
+    std::unique_ptr<tyloi::memory::HostParallelPool> pool_;
 };
 ExpertPool& expert_pool();
 } // namespace tyloi::cpu

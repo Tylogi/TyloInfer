@@ -13,9 +13,9 @@ static void check_verification_admission() {
     struct Probe {
         Probe(int&, const BatchConfig&) {}
         virtual BatchGrowth step_growth(std::span<const BatchGrowthRow> rows, const ForwardOptions&) const {
-            return {{Device(kCPU), std::size_t(rows.front().tokens)}};
+            return {{tyloi::tensor::Device(tyloi::tensor::kCPU), std::size_t(rows.front().tokens)}};
         }
-        StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*>, std::vector<Tensor>,
+        StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*>, std::vector<tyloi::tensor::Tensor>,
                                                   std::span<const VerificationRow>) {
             co_yield std::vector<Decoded>(1);
         }
@@ -27,8 +27,10 @@ static void check_verification_admission() {
     int model = 0;
     BatchConfig config;
     const std::array<std::int64_t, 2> shape{1, 3};
-    Tensor ids =
-        DenseTensor(std::make_shared<TensorStorage>(), make_contiguous_view(nullptr, shape, kInt64, Device(kCPU)));
+    tyloi::tensor::Tensor ids =
+        tyloi::tensor::DenseTensor(std::make_shared<tyloi::tensor::TensorStorage>(),
+                                   tyloi::tensor::make_contiguous_view(nullptr, shape, tyloi::tensor::kInt64,
+                                                                       tyloi::tensor::Device(tyloi::tensor::kCPU)));
     const std::array prompt{BatchGrowthRow{nullptr, 3}};
     const std::array target{BatchGrowthRow{nullptr, 3, &ids, 1}};
     std::array<VerificationRow, 1> rows{};
@@ -41,7 +43,7 @@ static void check_verification_admission() {
         if (enabled) {
             auto step = job.next();
             if (!step.graph || step.graph->phase != GraphPhase::admit ||
-                step.graph->growth != BatchGrowth{{Device(kCPU), 3}})
+                step.graph->growth != BatchGrowth{{tyloi::tensor::Device(tyloi::tensor::kCPU), 3}})
                 throw std::runtime_error("missing eager checkpoint admission");
         }
         if (!job.next().value || job.next())
@@ -107,7 +109,7 @@ void qsa_ram_runtime::check_batch_plan_reuse() {
     install();
     cache.completed();
     changed = rows;
-    changed[0].raw_output = reinterpret_cast<Tensor*>(&cache);
+    changed[0].raw_output = reinterpret_cast<tyloi::tensor::Tensor*>(&cache);
     require(!cache.reuse(changed, true));
     install();
     cache.completed();
@@ -206,8 +208,10 @@ void qsa_ram_runtime::check_batch_plan_reuse() {
         require(!graph.refresh({}));
         require(!graph.matches_layer(0, 0, nullptr, nullptr));
     }
-    auto matrix = cuda::empty({2, 3}, TensorOptions().device(kCPU).dtype(kFloat32));
-    std::array<Tensor, 3> values{Tensor{matrix}, Tensor{}, Tensor{matrix.narrow(1, 1, 2)}};
+    auto matrix =
+        cuda::empty({2, 3}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
+    std::array<tyloi::tensor::Tensor, 3> values{tyloi::tensor::Tensor{matrix}, tyloi::tensor::Tensor{},
+                                                tyloi::tensor::Tensor{matrix.narrow(1, 1, 2)}};
     auto bindings = cuda::DenseGraphBindings::capture(values);
     require(bindings && bindings->size() == values.size());
     for (std::size_t i = 0; i < values.size(); ++i)
@@ -217,11 +221,13 @@ void qsa_ram_runtime::check_batch_plan_reuse() {
     require(!bindings->matches(2, matrix.narrow(1, 0, 2)));
     require(!bindings->matches(1, matrix));
     require(!bindings->matches(3, matrix));
-    auto other_owner = std::shared_ptr<TensorStorage>(matrix.storage().get(), [](TensorStorage*) {});
-    require(!bindings->matches(0, DenseTensor(other_owner, matrix.view_descriptor(), matrix.byte_offset())));
+    auto other_owner =
+        std::shared_ptr<tyloi::tensor::TensorStorage>(matrix.storage().get(), [](tyloi::tensor::TensorStorage*) {});
+    require(
+        !bindings->matches(0, tyloi::tensor::DenseTensor(other_owner, matrix.view_descriptor(), matrix.byte_offset())));
     values[0].dense() = matrix.transpose(0, 1);
     require(!bindings->matches(0, values[0]));
-    values[0] = Tensor{matrix};
+    values[0] = tyloi::tensor::Tensor{matrix};
     require(bindings->matches(0, values[0]));
 
     cuda::DecodeWindow first(false, false), second(false, false);

@@ -13,10 +13,10 @@ Qwen4PagedHeader read_qwen4_header(SessionBlockReader& reader) {
     if(!header.count || !header.layers || header.layers>4096)throw CudaSessionStateError("invalid Qwen4 prefix geometry");
     return header;
 }
-void write_optional(SessionBlockWriter& writer,const ::tyloi::Tensor& tensor,std::optional<::tyloi::Device> device = {}) {
+void write_optional(SessionBlockWriter& writer,const tyloi::tensor::Tensor& tensor,std::optional<tyloi::tensor::Device> device = {}) {
     writer.scalar<uint32_t>(tensor.defined()?1:0);if(tensor.defined())writer.tensor(tensor,device.value_or(tensor.device()));
 }
-::tyloi::Tensor read_optional(SessionBlockReader& reader,std::optional<::tyloi::Device>& device) {
+tyloi::tensor::Tensor read_optional(SessionBlockReader& reader,std::optional<tyloi::tensor::Device>& device) {
     const auto present=reader.scalar<uint32_t>("tensor presence");
     if(present>1)throw CudaSessionStateError("invalid Qwen4 tensor presence");
     if(!present)return {};
@@ -68,7 +68,7 @@ std::size_t qwen4_layer_bytes(const LayerSnapshot& layer) {
 using PageSource = std::shared_ptr<const tyloinfer::qsa::RamKvReadSource>;
 MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,const PageSource& source) {
     MtpSessionState state;state.cache_pos=reader.scalar<int64_t>("MTP position");
-    std::optional<::tyloi::Device> hidden_device; auto hidden=read_optional(reader,hidden_device);
+    std::optional<tyloi::tensor::Device> hidden_device; auto hidden=read_optional(reader,hidden_device);
     if(hidden)state.bytes=session_tensor_bytes(hidden);
     state.last_target_hidden=std::move(hidden);
     const auto count=reader.scalar<uint32_t>("MTP layers");
@@ -87,7 +87,7 @@ MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,const PageSource& sour
             layer.keys=read_optional(reader,layer.devices[0]);layer.values=read_optional(reader,layer.devices[1]);layer.index=read_optional(reader,layer.devices[2]);
         }
         read_recurrent(reader,layer);state.bytes+=qwen4_layer_bytes(layer);snapshot.layers.push_back(std::move(layer));
-        std::optional<::tyloi::Device> device; auto positions=read_optional(reader,device);if(positions)state.bytes+=session_tensor_bytes(positions);snapshot.positions.push_back(std::move(positions));snapshot.positions_devices.push_back(device);
+        std::optional<tyloi::tensor::Device> device; auto positions=read_optional(reader,device);if(positions)state.bytes+=session_tensor_bytes(positions);snapshot.positions.push_back(std::move(positions));snapshot.positions_devices.push_back(device);
         snapshot.lengths.push_back(length);
     }
     // DFlash2 snapshots use the same MTP envelope with ring-shaped KV tensors.
@@ -100,7 +100,7 @@ MtpSessionState read_qwen4_mtp(SessionBlockReader& reader,const PageSource& sour
     })) {
         std::vector<KvSnapshot> rings;
         for(const auto& layer:snapshot.layers) {
-            const auto convert=[](const ::tyloi::Tensor& tensor) {
+            const auto convert=[](const tyloi::tensor::Tensor& tensor) {
                 return ops::clone(ops::transpose(ops::reshape(tensor,
                     {1,tensor.size(0),tensor.size(1),tensor.size(2)}),1,2));
             };
@@ -124,7 +124,7 @@ void write_dflash_mtp(SessionBlockWriter& writer,const MtpSessionState& state) {
     for(const auto& ring:rings) {
         validate_kv(ring);
         if(!ring.ring || ring.k.size(2)!=ring.capacity)throw CudaSessionStateError("invalid DFlash2 session ring");
-        const auto transpose=[](const Tensor& tensor) {
+        const auto transpose=[](const tyloi::tensor::Tensor& tensor) {
             return ops::reshape(ops::transpose(tensor,1,2),{tensor.size(2),tensor.size(1),tensor.size(3)});
         };
         auto& layer=snapshot.layers.emplace_back();
@@ -158,13 +158,13 @@ SessionBlockPayload encode_block(const TextSessionState& state,size_t block_size
                 throw CudaSessionStateError("invalid Qwen4 RAM QSA state");
             write_ram_page(writer,*layer.ram,start,count,exact);
         } else {
-            const std::array<::tyloi::Tensor,3> tensors{layer.keys,layer.values,layer.index};
+            const std::array<tyloi::tensor::Tensor,3> tensors{layer.keys,layer.values,layer.index};
             for(size_t field=0;field<tensors.size();++field) {
                 const auto& tensor=tensors[field];
                 if(tensor.defined()) {
                     auto slice=ops::slice(tensor,1,int64_t(start),int64_t(start + count));
                     write_optional(writer,slice,layer.devices[field]);
-                } else write_optional(writer,::tyloi::Tensor{});
+                } else write_optional(writer,tyloi::tensor::Tensor{});
             }
         }
         if(exact)write_recurrent(writer,layer);
@@ -220,7 +220,7 @@ static TextSessionState decode_pages(std::size_t count, Load load,
                 read_ram_page(reader,*ram[layer],header.start,header.count,header.exact,source);
             } else {
                 auto& saved = layers[layer];
-                const std::array<::tyloi::Tensor*, 3> fields{&saved.keys, &saved.values, &saved.index};
+                const std::array<tyloi::tensor::Tensor*, 3> fields{&saved.keys, &saved.values, &saved.index};
                 for (std::size_t field = 0; field < fields.size(); ++field) {
                     const auto present = reader.scalar<std::uint32_t>("tensor presence");
                     auto& tensor = *fields[field];

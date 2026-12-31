@@ -14,22 +14,20 @@
 #include <string>
 #include <vector>
 
+namespace tyloi::text {
+class Tokenizer;
+}
+
+namespace tyloi::text::chat {
+
 using chat_template_caps = jinja::caps;
 
-namespace autoparser {
 template <class Value> struct generation_params;
-} // namespace autoparser
 
-namespace tyloi::engine {
-
-class Tokenizer;
-
-bool message_empty(const Message& message);
-std::string render_content(const Message& message);
-void set_tool_call_ids(Message& message, const Message& previous, const std::string& request_id);
-std::vector<MessageDiff> compute_diffs(const Message& msg_prv, const Message& msg_new);
-
-} // namespace tyloi::engine
+bool message_empty(const engine::Message& message);
+std::string render_content(const engine::Message& message);
+void set_tool_call_ids(engine::Message& message, const engine::Message& previous, const std::string& request_id);
+std::vector<engine::MessageDiff> compute_diffs(const engine::Message& msg_prv, const engine::Message& msg_new);
 
 struct common_chat_template {
     jinja::program prog;
@@ -73,7 +71,7 @@ struct common_chat_params {
     bool supports_thinking = false;
     std::string thinking_start_tag; // e.g., "<think>"
     std::string thinking_end_tag;   // e.g., "</think>"
-    std::vector<tyloi::engine::GrammarTrigger> grammar_triggers;
+    std::vector<grammar::GrammarTrigger> grammar_triggers;
     std::vector<std::string> preserved_tokens;
     std::vector<std::string> additional_stops;
     std::string parser;
@@ -99,15 +97,11 @@ struct common_chat_parser_params {
     }
 };
 
-namespace tyloi::engine {
-
 struct ParserPlan {
     common_chat_parser_params params;
 };
 
-} // namespace tyloi::engine
-
-std::unique_ptr<common_chat_templates> common_chat_templates_init(const tyloi::engine::Tokenizer& tokenizer,
+std::unique_ptr<common_chat_templates> common_chat_templates_init(const Tokenizer& tokenizer,
                                                                   const std::string& chat_template_override = "");
 
 common_chat_params common_chat_templates_apply(const common_chat_templates* tmpls,
@@ -119,14 +113,15 @@ tyloi::engine::Message common_chat_parse(const std::string& input, bool is_parti
 std::map<std::string, bool> common_chat_templates_get_caps(const common_chat_templates* chat_templates);
 
 template <class Value>
-std::string common_chat_template_direct_apply(const common_chat_template& tmpl,
-                                              const autoparser::generation_params<Value>& inputs);
+std::string common_chat_template_direct_apply(const common_chat_template& tmpl, const generation_params<Value>& inputs);
 
 template <class Value>
 std::string common_chat_template_generation_prompt(const common_chat_template& tmpl,
-                                                   const autoparser::generation_params<Value>& inputs);
+                                                   const generation_params<Value>& inputs);
 
 template <class Value>
 std::optional<common_chat_params> common_chat_try_specialized_template(const common_chat_template& tmpl,
                                                                        const std::string& src,
-                                                                       autoparser::generation_params<Value>& params);
+                                                                       generation_params<Value>& params);
+
+} // namespace tyloi::text::chat

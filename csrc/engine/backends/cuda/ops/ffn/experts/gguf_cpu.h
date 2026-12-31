@@ -13,15 +13,15 @@ namespace tyloi::cuda::gguf {
 // scratch and worker execution belong to the public host operator.
 class HostExpertMath : public cuda::HostExpertMath {
     static std::optional<Plan> make_plan(const std::array<const GgmlExpertBank*, 3>& banks) {
-        std::array<Tensor, 3> weights;
+        std::array<tensor::Tensor, 3> weights;
         for (std::size_t role = 0; role < banks.size(); ++role) {
             if (!banks[role])
                 return std::nullopt;
             // Copy representation metadata only; payloads and cache stay shared.
-            weights[role] = Tensor(std::make_shared<GgmlExpertBank>(*banks[role]));
+            weights[role] = tensor::Tensor(std::make_shared<GgmlExpertBank>(*banks[role]));
         }
         return cuda::HostExpertMath::plan(
-            weights, kFloat16, {::tyloi::ops::MlpActivation::silu_gated, 0, SwiGluExpression::sigmoid_product});
+            weights, tensor::kFloat16, {::tyloi::ops::MlpActivation::silu_gated, 0, SwiGluExpression::sigmoid_product});
     }
     static Plan require_plan(const std::array<const GgmlExpertBank*, 3>& banks) {
         auto plan = make_plan(banks);

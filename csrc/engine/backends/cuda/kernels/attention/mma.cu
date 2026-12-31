@@ -42,10 +42,10 @@ __global__ void minicpm_flash128_output_cast_kernel(const float* source, __nv_bf
 
 static int minicpm_flash128_cast_blocks(int64_t elements) { return std::min<int64_t>(65535, (elements + 255) / 256); }
 
-::tyloi::DenseTensor minicpm_flash128_q_cast_cuda(::tyloi::DenseTensor q) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kBFloat16 && q.numel() > 0))
+tyloi::tensor::DenseTensor minicpm_flash128_q_cast_cuda(tyloi::tensor::DenseTensor q) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kBFloat16 && q.numel() > 0))
         throw std::runtime_error("MiniCPM Flash128 Q cast requires contiguous CUDA BF16");
-    auto output = ::tyloi::cuda::empty(q.sizes(), q.options().dtype(::tyloi::kFloat32));
+    auto output = ::tyloi::cuda::empty(q.sizes(), q.options().dtype(tyloi::tensor::kFloat32));
     minicpm_flash128_q_cast_kernel<<<minicpm_flash128_cast_blocks(q.numel()), 256, 0, mfq_current_cuda_stream()>>>(
         reinterpret_cast<const __nv_bfloat16*>(q.data_ptr<mfq_bfloat16>()), output.data_ptr<float>(), q.numel());
     const auto status = cudaGetLastError();
@@ -54,12 +54,13 @@ static int minicpm_flash128_cast_blocks(int64_t elements) { return std::min<int6
     return output;
 }
 
-std::vector<::tyloi::DenseTensor> minicpm_flash128_kv_cast_cuda(::tyloi::DenseTensor k, ::tyloi::DenseTensor v) {
-    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == ::tyloi::kBFloat16 && v.is_cuda() &&
-          v.is_contiguous() && v.scalar_type() == ::tyloi::kBFloat16 && k.sizes() == v.sizes() && k.numel() > 0))
+std::vector<tyloi::tensor::DenseTensor> minicpm_flash128_kv_cast_cuda(tyloi::tensor::DenseTensor k,
+                                                                      tyloi::tensor::DenseTensor v) {
+    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == tyloi::tensor::kBFloat16 && v.is_cuda() &&
+          v.is_contiguous() && v.scalar_type() == tyloi::tensor::kBFloat16 && k.sizes() == v.sizes() && k.numel() > 0))
         throw std::runtime_error("MiniCPM Flash128 KV cast requires matching contiguous CUDA BF16");
-    auto key = ::tyloi::cuda::empty(k.sizes(), k.options().dtype(::tyloi::kFloat16));
-    auto value = ::tyloi::cuda::empty(v.sizes(), v.options().dtype(::tyloi::kFloat16));
+    auto key = ::tyloi::cuda::empty(k.sizes(), k.options().dtype(tyloi::tensor::kFloat16));
+    auto value = ::tyloi::cuda::empty(v.sizes(), v.options().dtype(tyloi::tensor::kFloat16));
     minicpm_flash128_kv_cast_kernel<<<minicpm_flash128_cast_blocks(k.numel()), 256, 0, mfq_current_cuda_stream()>>>(
         reinterpret_cast<const __nv_bfloat16*>(k.data_ptr<mfq_bfloat16>()),
         reinterpret_cast<const __nv_bfloat16*>(v.data_ptr<mfq_bfloat16>()),
@@ -71,10 +72,11 @@ std::vector<::tyloi::DenseTensor> minicpm_flash128_kv_cast_cuda(::tyloi::DenseTe
     return {key, value};
 }
 
-::tyloi::DenseTensor minicpm_flash128_output_cast_cuda(::tyloi::DenseTensor input) {
-    if (!(input.is_cuda() && input.is_contiguous() && input.scalar_type() == ::tyloi::kFloat32 && input.numel() > 0))
+tyloi::tensor::DenseTensor minicpm_flash128_output_cast_cuda(tyloi::tensor::DenseTensor input) {
+    if (!(input.is_cuda() && input.is_contiguous() && input.scalar_type() == tyloi::tensor::kFloat32 &&
+          input.numel() > 0))
         throw std::runtime_error("MiniCPM Flash128 output cast requires contiguous CUDA F32");
-    auto output = ::tyloi::cuda::empty(input.sizes(), input.options().dtype(::tyloi::kBFloat16));
+    auto output = ::tyloi::cuda::empty(input.sizes(), input.options().dtype(tyloi::tensor::kBFloat16));
     minicpm_flash128_output_cast_kernel<<<minicpm_flash128_cast_blocks(input.numel()), 256, 0,
                                           mfq_current_cuda_stream()>>>(
         input.data_ptr<float>(), reinterpret_cast<__nv_bfloat16*>(output.data_ptr<mfq_bfloat16>()), input.numel());
@@ -136,15 +138,15 @@ struct MfqAttentionMmaCache {
     int T = 0;
     int query_tile = 0;
     int kv_tile = 0;
-    ::tyloi::DenseTensor kv_range;
+    tyloi::tensor::DenseTensor kv_range;
 };
 
 static MfqAttentionMmaCache& mfq_attention_mma_cache(int B, int T, int query_tile, int kv_tile) {
     static MfqAttentionMmaCache cache;
     if (cache.B != B || cache.T != T || cache.query_tile != query_tile || cache.kv_tile != kv_tile) {
-        auto cuda = ::tyloi::TensorOptions().device(::tyloi::kCUDA);
+        auto cuda = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA);
         const int tiles = (T + query_tile - 1) / query_tile;
-        cache.kv_range = ::tyloi::cuda::empty({B, tiles, 2}, cuda.dtype(::tyloi::kInt32));
+        cache.kv_range = ::tyloi::cuda::empty({B, tiles, 2}, cuda.dtype(tyloi::tensor::kInt32));
         const int blocks = std::min(65535, std::max(1, (B * tiles + 255) / 256));
         mfq_causal_kv_range_kernel<<<blocks, 256, 0, mfq_current_cuda_stream()>>>(cache.kv_range.data_ptr<int>(), B, T,
                                                                                   tiles, query_tile, kv_tile, 0);
@@ -161,9 +163,9 @@ static MfqAttentionMmaCache& mfq_attention_mma_swa_cache(int B, int T, int windo
     static int cache_window = 0;
     if (cache.B != B || cache.T != T || cache_window != window || cache.query_tile != query_tile ||
         cache.kv_tile != kv_tile) {
-        auto cuda = ::tyloi::TensorOptions().device(::tyloi::kCUDA);
+        auto cuda = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA);
         const int tiles = (T + query_tile - 1) / query_tile;
-        cache.kv_range = ::tyloi::cuda::empty({B, tiles, 2}, cuda.dtype(::tyloi::kInt32));
+        cache.kv_range = ::tyloi::cuda::empty({B, tiles, 2}, cuda.dtype(tyloi::tensor::kInt32));
         const int blocks = std::min(65535, std::max(1, (B * tiles + 255) / 256));
         mfq_causal_kv_range_kernel<<<blocks, 256, 0, mfq_current_cuda_stream()>>>(cache.kv_range.data_ptr<int>(), B, T,
                                                                                   tiles, query_tile, kv_tile, window);
@@ -177,8 +179,9 @@ static MfqAttentionMmaCache& mfq_attention_mma_swa_cache(int B, int T, int windo
 }
 
 template <int DKQ, int DV, int ncols1, int ncols2, bool Prefix = false, bool Noncausal = false>
-static ::tyloi::DenseTensor mfq_attention_mma_launch(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                                     ::tyloi::DenseTensor v, double scale, bool sliding, int window) {
+static tyloi::tensor::DenseTensor mfq_attention_mma_launch(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                           tyloi::tensor::DenseTensor v, double scale, bool sliding,
+                                                           int window) {
     constexpr int ncols = ncols1 * ncols2;
     const int B = (int)q.size(0);
     const int Hq = (int)q.size(1);
@@ -216,9 +219,9 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(::tyloi::DenseTensor q, ::t
 
     const auto bounds = [&] {
         if constexpr (Noncausal)
-            return ::tyloi::DenseTensor{};
+            return tyloi::tensor::DenseTensor{};
         if constexpr (Prefix)
-            return ::tyloi::cuda::full({B}, K, q.options().dtype(::tyloi::kInt64));
+            return ::tyloi::cuda::full({B}, K, q.options().dtype(tyloi::tensor::kInt64));
         return sliding ? mfq_attention_mma_swa_cache(B, T, window, ncols1, nbatch_fa).kv_range
                        : mfq_attention_mma_cache(B, T, ncols1, nbatch_fa).kv_range;
     }();
@@ -256,11 +259,11 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(::tyloi::DenseTensor q, ::t
     return out;
 }
 
-::tyloi::DenseTensor attention_mma_bidirectional_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                                      ::tyloi::DenseTensor v, double scale) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32 && k.is_cuda() &&
-          k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16 && v.is_cuda() && v.is_contiguous() &&
-          v.scalar_type() == ::tyloi::kFloat16 && q.dim() == 4 && k.dim() == 4 && v.sizes() == k.sizes() &&
+tyloi::tensor::DenseTensor attention_mma_bidirectional_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                            tyloi::tensor::DenseTensor v, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32 && k.is_cuda() &&
+          k.is_contiguous() && k.scalar_type() == tyloi::tensor::kFloat16 && v.is_cuda() && v.is_contiguous() &&
+          v.scalar_type() == tyloi::tensor::kFloat16 && q.dim() == 4 && k.dim() == 4 && v.sizes() == k.sizes() &&
           q.device() == k.device() && q.device() == v.device() && q.size(0) == k.size(0) && q.size(3) == k.size(3) &&
           q.size(0) > 0 && q.size(1) > 0 && k.size(1) > 0 && q.size(1) % k.size(1) == 0 && q.size(2) > 0 &&
           k.size(2) > 0))
@@ -283,11 +286,11 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(::tyloi::DenseTensor q, ::t
     }
 }
 
-::tyloi::DenseTensor mfq_attention_mma256_prefix_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                                      ::tyloi::DenseTensor v, double scale) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32 && k.is_cuda() &&
-          k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16 && v.is_cuda() && v.is_contiguous() &&
-          v.scalar_type() == ::tyloi::kFloat16 && q.dim() == 4 && k.dim() == 4 && v.sizes() == k.sizes() &&
+tyloi::tensor::DenseTensor mfq_attention_mma256_prefix_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                            tyloi::tensor::DenseTensor v, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32 && k.is_cuda() &&
+          k.is_contiguous() && k.scalar_type() == tyloi::tensor::kFloat16 && v.is_cuda() && v.is_contiguous() &&
+          v.scalar_type() == tyloi::tensor::kFloat16 && q.dim() == 4 && k.dim() == 4 && v.sizes() == k.sizes() &&
           q.device() == k.device() && q.device() == v.device() && q.size(0) == k.size(0) && q.size(3) == 256 &&
           k.size(3) == 256 && k.size(1) > 0 && q.size(1) % k.size(1) == 0 && q.size(2) > 0 && k.size(2) >= q.size(2)))
         throw std::invalid_argument("invalid causal prefix MMA attention geometry");
@@ -301,13 +304,13 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(::tyloi::DenseTensor q, ::t
     return mfq_attention_mma_launch<256, 256, 32, 1, true>(q, k, v, scale, false, 0);
 }
 
-::tyloi::DenseTensor mfq_attention_mma256_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                               double scale) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor mfq_attention_mma256_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                     tyloi::tensor::DenseTensor v, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("mfq_attention_mma256: q must be contiguous CUDA f32");
-    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16))
+    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("mfq_attention_mma256: k must be contiguous CUDA f16");
-    if (!(v.is_cuda() && v.is_contiguous() && v.scalar_type() == ::tyloi::kFloat16))
+    if (!(v.is_cuda() && v.is_contiguous() && v.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("mfq_attention_mma256: v must be contiguous CUDA f16");
     if (!(q.dim() == 4 && k.dim() == 4 && v.dim() == 4))
         throw std::runtime_error("mfq_attention_mma256: rank must be 4");
@@ -340,13 +343,13 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(::tyloi::DenseTensor q, ::t
     return mfq_attention_mma_launch<256, 256, 64, 1>(q, k, v, scale, false, 0);
 }
 
-::tyloi::DenseTensor mfq_attention_mma128_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                               double scale) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor mfq_attention_mma128_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                     tyloi::tensor::DenseTensor v, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("mfq_attention_mma128: q must be contiguous CUDA f32");
-    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16))
+    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("mfq_attention_mma128: k must be contiguous CUDA f16");
-    if (!(v.is_cuda() && v.is_contiguous() && v.scalar_type() == ::tyloi::kFloat16))
+    if (!(v.is_cuda() && v.is_contiguous() && v.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("mfq_attention_mma128: v must be contiguous CUDA f16");
     if (!(q.dim() == 4 && k.dim() == 4 && v.dim() == 4))
         throw std::runtime_error("mfq_attention_mma128: rank must be 4");
@@ -377,13 +380,13 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(::tyloi::DenseTensor q, ::t
     return mfq_attention_mma_launch<128, 128, 64, 1>(q, k, v, scale, false, 0);
 }
 
-::tyloi::DenseTensor mfq_attention_mma512_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k, ::tyloi::DenseTensor v,
-                                               double scale) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor mfq_attention_mma512_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                     tyloi::tensor::DenseTensor v, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("mfq_attention_mma512: q must be contiguous CUDA f32");
-    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16))
+    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("mfq_attention_mma512: k must be contiguous CUDA f16");
-    if (!(v.is_cuda() && v.is_contiguous() && v.scalar_type() == ::tyloi::kFloat16))
+    if (!(v.is_cuda() && v.is_contiguous() && v.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("mfq_attention_mma512: v must be contiguous CUDA f16");
     if (!(q.dim() == 4 && k.dim() == 4 && v.dim() == 4))
         throw std::runtime_error("mfq_attention_mma512: rank must be 4");
@@ -401,10 +404,11 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(::tyloi::DenseTensor q, ::t
     return mfq_attention_mma_launch<512, 512, 8, 8>(q, k, v, scale, false, 0);
 }
 
-::tyloi::DenseTensor attention_glm_mla576_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor kv, double scale) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor attention_glm_mla576_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor kv,
+                                                     double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("glm_mla576: q must be contiguous CUDA f32");
-    if (!(kv.is_cuda() && kv.is_contiguous() && kv.scalar_type() == ::tyloi::kFloat16))
+    if (!(kv.is_cuda() && kv.is_contiguous() && kv.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("glm_mla576: kv must be contiguous CUDA f16");
     if (!(q.dim() == 4 && kv.dim() == 4))
         throw std::runtime_error("glm_mla576: expected q[B,64,T,576], kv[B,1,T,576]");
@@ -423,10 +427,10 @@ static ::tyloi::DenseTensor mfq_attention_mma_launch(::tyloi::DenseTensor q, ::t
 }
 
 template <int ncols1>
-static ::tyloi::DenseTensor attention_glm_mla576_cached_impl(::tyloi::DenseTensor q, ::tyloi::DenseTensor kv_cache,
-                                                             int64_t logical_len, ::tyloi::DenseTensor mask,
-                                                             ::tyloi::DenseTensor kv_max, ::tyloi::DenseTensor meta,
-                                                             double scale) {
+static tyloi::tensor::DenseTensor
+attention_glm_mla576_cached_impl(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor kv_cache, int64_t logical_len,
+                                 tyloi::tensor::DenseTensor mask, tyloi::tensor::DenseTensor kv_max,
+                                 tyloi::tensor::DenseTensor meta, double scale) {
     constexpr int DKQ = 576;
     constexpr int DV = 512;
     constexpr int ncols2 = 16;
@@ -537,15 +541,16 @@ static ::tyloi::DenseTensor attention_glm_mla576_cached_impl(::tyloi::DenseTenso
     return out;
 }
 
-::tyloi::DenseTensor attention_glm_mla576_cached_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor kv_cache,
-                                                      int64_t logical_len, ::tyloi::DenseTensor mask,
-                                                      ::tyloi::DenseTensor kv_max, ::tyloi::DenseTensor meta,
-                                                      double scale) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32 && kv_cache.is_cuda() &&
-          kv_cache.is_contiguous() && kv_cache.scalar_type() == ::tyloi::kFloat16 && mask.is_cuda() &&
-          mask.is_contiguous() && mask.scalar_type() == ::tyloi::kFloat16 && kv_max.is_cuda() &&
-          kv_max.is_contiguous() && kv_max.scalar_type() == ::tyloi::kInt32 && meta.is_cuda() && meta.is_contiguous() &&
-          meta.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor attention_glm_mla576_cached_cuda(tyloi::tensor::DenseTensor q,
+                                                            tyloi::tensor::DenseTensor kv_cache, int64_t logical_len,
+                                                            tyloi::tensor::DenseTensor mask,
+                                                            tyloi::tensor::DenseTensor kv_max,
+                                                            tyloi::tensor::DenseTensor meta, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32 && kv_cache.is_cuda() &&
+          kv_cache.is_contiguous() && kv_cache.scalar_type() == tyloi::tensor::kFloat16 && mask.is_cuda() &&
+          mask.is_contiguous() && mask.scalar_type() == tyloi::tensor::kFloat16 && kv_max.is_cuda() &&
+          kv_max.is_contiguous() && kv_max.scalar_type() == tyloi::tensor::kInt32 && meta.is_cuda() &&
+          meta.is_contiguous() && meta.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("glm_mla576_cached: unsupported dtype or placement");
     if (!(q.dim() == 4 && q.size(1) == 64 && q.size(3) == 576 && kv_cache.dim() == 4 && kv_cache.size(0) == q.size(0) &&
           kv_cache.size(1) == 1 && kv_cache.size(3) == 576 && logical_len >= q.size(2) &&
@@ -561,13 +566,13 @@ static ::tyloi::DenseTensor attention_glm_mla576_cached_impl(::tyloi::DenseTenso
     return attention_glm_mla576_cached_impl<4>(q, kv_cache, logical_len, mask, kv_max, meta, scale);
 }
 
-::tyloi::DenseTensor mfq_attention_mma256_swa_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                                   ::tyloi::DenseTensor v, double scale, int64_t window) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor mfq_attention_mma256_swa_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                         tyloi::tensor::DenseTensor v, double scale, int64_t window) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("mfq_attention_mma256_swa: q must be contiguous CUDA f32");
-    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16))
+    if (!(k.is_cuda() && k.is_contiguous() && k.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("mfq_attention_mma256_swa: k must be contiguous CUDA f16");
-    if (!(v.is_cuda() && v.is_contiguous() && v.scalar_type() == ::tyloi::kFloat16))
+    if (!(v.is_cuda() && v.is_contiguous() && v.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("mfq_attention_mma256_swa: v must be contiguous CUDA f16");
     if (!(q.dim() == 4 && k.dim() == 4 && v.dim() == 4))
         throw std::runtime_error("mfq_attention_mma256_swa: rank must be 4");
@@ -597,24 +602,26 @@ static ::tyloi::DenseTensor attention_glm_mla576_cached_impl(::tyloi::DenseTenso
 
 template <int DKQ_EXPECTED, int DV_EXPECTED, int NCOLS1, int NCOLS2, bool V_IS_K_VIEW = false,
           bool OwnedWorkspace = false>
-static ::tyloi::DenseTensor mfq_attention_mma_decode_impl(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                          ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                          double scale, int64_t planned_len, ::tyloi::DenseTensor mask,
-                                                          ::tyloi::DenseTensor kv_max, ::tyloi::DenseTensor meta) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32))
+static tyloi::tensor::DenseTensor
+mfq_attention_mma_decode_impl(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache,
+                              tyloi::tensor::DenseTensor v_cache, tyloi::tensor::DenseTensor seq_len, double scale,
+                              int64_t planned_len, tyloi::tensor::DenseTensor mask, tyloi::tensor::DenseTensor kv_max,
+                              tyloi::tensor::DenseTensor meta) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("mfq_attention_mma_decode: q must be contiguous CUDA f32");
-    if (!(k_cache.is_cuda() && k_cache.is_contiguous() && k_cache.scalar_type() == ::tyloi::kFloat16))
+    if (!(k_cache.is_cuda() && k_cache.is_contiguous() && k_cache.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("mfq_attention_mma_decode: k cache must be contiguous CUDA f16");
-    if (!(v_cache.is_cuda() && v_cache.is_contiguous() && v_cache.scalar_type() == ::tyloi::kFloat16))
+    if (!(v_cache.is_cuda() && v_cache.is_contiguous() && v_cache.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("mfq_attention_mma_decode: v cache must be contiguous CUDA f16");
-    if (!(seq_len.is_cuda() && seq_len.is_contiguous() && seq_len.scalar_type() == ::tyloi::kInt64))
+    if (!(seq_len.is_cuda() && seq_len.is_contiguous() && seq_len.scalar_type() == tyloi::tensor::kInt64))
         throw std::runtime_error("mfq_attention_mma_decode: seq_len must be contiguous CUDA int64[B]");
     if constexpr (!OwnedWorkspace) {
-        if (!(mask.is_cuda() && mask.is_contiguous() && mask.scalar_type() == ::tyloi::kFloat16 && mask.dim() == 2))
+        if (!(mask.is_cuda() && mask.is_contiguous() && mask.scalar_type() == tyloi::tensor::kFloat16 &&
+              mask.dim() == 2))
             throw std::runtime_error("mfq_attention_mma_decode: mask must be contiguous CUDA f16[B, stride]");
-        if (!(kv_max.is_cuda() && kv_max.is_contiguous() && kv_max.scalar_type() == ::tyloi::kInt32))
+        if (!(kv_max.is_cuda() && kv_max.is_contiguous() && kv_max.scalar_type() == tyloi::tensor::kInt32))
             throw std::runtime_error("mfq_attention_mma_decode: kv_max must be contiguous CUDA int32[B]");
-        if (!(meta.is_cuda() && meta.is_contiguous() && meta.scalar_type() == ::tyloi::kFloat32))
+        if (!(meta.is_cuda() && meta.is_contiguous() && meta.scalar_type() == tyloi::tensor::kFloat32))
             throw std::runtime_error("mfq_attention_mma_decode: meta must be contiguous CUDA f32");
     }
     if (!(q.dim() == 4 && (OwnedWorkspace ? (q.size(2) >= 1 && q.size(2) <= 8) : q.size(2) == 1) &&
@@ -758,7 +765,7 @@ static ::tyloi::DenseTensor mfq_attention_mma_decode_impl(::tyloi::DenseTensor q
         // when compatible; verification windows may acquire their graph pool
         // workspace. Capacity follows this launch, never a device/model label.
         if (!meta.defined() || meta.device() != q.device() || !meta.is_contiguous() ||
-            meta.scalar_type() != ::tyloi::kFloat32 || static_cast<size_t>(meta.numel()) < 2 * meta_float2)
+            meta.scalar_type() != tyloi::tensor::kFloat32 || static_cast<size_t>(meta.numel()) < 2 * meta_float2)
             meta = ::tyloi::cuda::empty({int64_t(2 * meta_float2)}, q.options());
     } else {
         if (!((size_t)meta.numel() >= 2 * meta_float2))
@@ -813,10 +820,11 @@ static ::tyloi::DenseTensor mfq_attention_mma_decode_impl(::tyloi::DenseTensor q
     return out;
 }
 
-::tyloi::DenseTensor mfq_attention_mma256_decode_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                      ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                      double scale, int64_t planned_len, ::tyloi::DenseTensor mask,
-                                                      ::tyloi::DenseTensor kv_max, ::tyloi::DenseTensor meta) {
+tyloi::tensor::DenseTensor
+mfq_attention_mma256_decode_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache,
+                                 tyloi::tensor::DenseTensor v_cache, tyloi::tensor::DenseTensor seq_len, double scale,
+                                 int64_t planned_len, tyloi::tensor::DenseTensor mask,
+                                 tyloi::tensor::DenseTensor kv_max, tyloi::tensor::DenseTensor meta) {
     auto result = mfq_attention_mma_decode_impl<256, 256, 4, 8, false, true>(q, k_cache, v_cache, seq_len, scale,
                                                                              planned_len, mask, kv_max, meta);
     if (result.defined())
@@ -826,10 +834,11 @@ static ::tyloi::DenseTensor mfq_attention_mma_decode_impl(::tyloi::DenseTensor q
     return attention_cache_swa_planned_cuda(q, k_cache, v_cache, seq_len, scale, k_cache.size(2), planned_len);
 }
 
-::tyloi::DenseTensor mfq_attention_mma512_decode_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                      ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                      double scale, int64_t planned_len, ::tyloi::DenseTensor mask,
-                                                      ::tyloi::DenseTensor kv_max, ::tyloi::DenseTensor meta) {
+tyloi::tensor::DenseTensor
+mfq_attention_mma512_decode_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache,
+                                 tyloi::tensor::DenseTensor v_cache, tyloi::tensor::DenseTensor seq_len, double scale,
+                                 int64_t planned_len, tyloi::tensor::DenseTensor mask,
+                                 tyloi::tensor::DenseTensor kv_max, tyloi::tensor::DenseTensor meta) {
     auto result = mfq_attention_mma_decode_impl<512, 512, 4, 8, false, true>(q, k_cache, v_cache, seq_len, scale,
                                                                              planned_len, mask, kv_max, meta);
     if (result.defined())
@@ -839,35 +848,39 @@ static ::tyloi::DenseTensor mfq_attention_mma_decode_impl(::tyloi::DenseTensor q
     return attention_cache_swa_planned_cuda(q, k_cache, v_cache, seq_len, scale, k_cache.size(2), planned_len);
 }
 
-::tyloi::DenseTensor attention_glm_mla576_decode_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor kv_cache,
-                                                      ::tyloi::DenseTensor seq_len, double scale, int64_t planned_len,
-                                                      ::tyloi::DenseTensor mask, ::tyloi::DenseTensor kv_max,
-                                                      ::tyloi::DenseTensor meta) {
+tyloi::tensor::DenseTensor attention_glm_mla576_decode_cuda(tyloi::tensor::DenseTensor q,
+                                                            tyloi::tensor::DenseTensor kv_cache,
+                                                            tyloi::tensor::DenseTensor seq_len, double scale,
+                                                            int64_t planned_len, tyloi::tensor::DenseTensor mask,
+                                                            tyloi::tensor::DenseTensor kv_max,
+                                                            tyloi::tensor::DenseTensor meta) {
     return mfq_attention_mma_decode_impl<576, 512, 1, 16, true>(q, kv_cache, kv_cache, seq_len, scale, planned_len,
                                                                 mask, kv_max, meta);
 }
 
-::tyloi::DenseTensor mfq_attention_mma256_swa_decode_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k_cache,
-                                                          ::tyloi::DenseTensor v_cache, ::tyloi::DenseTensor seq_len,
-                                                          double scale, int64_t planned_len, ::tyloi::DenseTensor mask,
-                                                          ::tyloi::DenseTensor kv_max, ::tyloi::DenseTensor meta) {
+tyloi::tensor::DenseTensor
+mfq_attention_mma256_swa_decode_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k_cache,
+                                     tyloi::tensor::DenseTensor v_cache, tyloi::tensor::DenseTensor seq_len,
+                                     double scale, int64_t planned_len, tyloi::tensor::DenseTensor mask,
+                                     tyloi::tensor::DenseTensor kv_max, tyloi::tensor::DenseTensor meta) {
     return mfq_attention_mma_decode_impl<256, 256, 4, 2>(q, k_cache, v_cache, seq_len, scale, planned_len, mask, kv_max,
                                                          meta);
 }
 
-::tyloi::DenseTensor try_attention_mma_verify_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                                   ::tyloi::DenseTensor v, ::tyloi::DenseTensor lengths, double scale,
-                                                   int64_t planned_length) {
+tyloi::tensor::DenseTensor try_attention_mma_verify_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                         tyloi::tensor::DenseTensor v,
+                                                         tyloi::tensor::DenseTensor lengths, double scale,
+                                                         int64_t planned_length) {
 
     if (!q.is_cuda() || !k.is_cuda() || !v.is_cuda() || q.dim() != 4 || k.dim() != 4 || v.dim() != 4 || q.size(2) < 2 ||
-        q.size(2) > 8 || k.scalar_type() != ::tyloi::kFloat16 || v.scalar_type() != ::tyloi::kFloat16 ||
-        (q.scalar_type() != ::tyloi::kFloat16 && q.scalar_type() != ::tyloi::kFloat32))
+        q.size(2) > 8 || k.scalar_type() != tyloi::tensor::kFloat16 || v.scalar_type() != tyloi::tensor::kFloat16 ||
+        (q.scalar_type() != tyloi::tensor::kFloat16 && q.scalar_type() != tyloi::tensor::kFloat32))
         return {};
     int major = 0;
     cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, q.get_device());
     if (major < 7)
         return {}; // FP16 MMA instructions require Volta or newer.
-    q = q.to(::tyloi::kFloat32).contiguous();
+    q = q.to(tyloi::tensor::kFloat32).contiguous();
     const auto width = [&]<int D>() {
         const auto launch = [&]<int Count>() {
             return mfq_attention_mma_decode_impl<D, D, Count, 8, false, true>(q, k, v, lengths, scale, planned_length,
@@ -877,7 +890,7 @@ static ::tyloi::DenseTensor mfq_attention_mma_decode_impl(::tyloi::DenseTensor q
         // body. The tile remains the same across singleton/verification calls.
         return launch.template operator()<4>();
     };
-    ::tyloi::DenseTensor result;
+    tyloi::tensor::DenseTensor result;
     switch (q.size(3)) {
     case 64:
         result = width.template operator()<64>();

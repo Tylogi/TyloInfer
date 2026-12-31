@@ -11,7 +11,7 @@ struct ReplayInput {
     int64_t batch, head, token;
 };
 
-ReplayInput replay_input(const ::tyloi::DenseTensor& value) {
+ReplayInput replay_input(const tyloi::tensor::DenseTensor& value) {
     return {value.data_ptr<float>(), value.stride(0), value.stride(1), value.stride(2)};
 }
 
@@ -99,14 +99,16 @@ gdn_replay_state_kernel(ReplayInput key, ReplayInput value, ReplayInput gate, Re
 }
 } // namespace
 
-bool try_gdn_replay_state_cuda(const ::tyloi::DenseTensor& key, const ::tyloi::DenseTensor& value,
-                               const ::tyloi::DenseTensor& gate, const ::tyloi::DenseTensor& beta,
-                               const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& initial_convolution,
-                               const ::tyloi::DenseTensor& initial_recurrent, ::tyloi::DenseTensor& convolution,
-                               ::tyloi::DenseTensor& recurrent, int64_t retained_tokens, bool transposed,
-                               bool tiled_heads, const ::tyloi::DenseTensor& retained_by_sequence) {
-    const auto real = [](const ::tyloi::DenseTensor& tensor) {
-        return tensor.defined() && tensor.is_cuda() && tensor.scalar_type() == ::tyloi::kFloat32;
+bool try_gdn_replay_state_cuda(const tyloi::tensor::DenseTensor& key, const tyloi::tensor::DenseTensor& value,
+                               const tyloi::tensor::DenseTensor& gate, const tyloi::tensor::DenseTensor& beta,
+                               const tyloi::tensor::DenseTensor& qkv,
+                               const tyloi::tensor::DenseTensor& initial_convolution,
+                               const tyloi::tensor::DenseTensor& initial_recurrent,
+                               tyloi::tensor::DenseTensor& convolution, tyloi::tensor::DenseTensor& recurrent,
+                               int64_t retained_tokens, bool transposed, bool tiled_heads,
+                               const tyloi::tensor::DenseTensor& retained_by_sequence) {
+    const auto real = [](const tyloi::tensor::DenseTensor& tensor) {
+        return tensor.defined() && tensor.is_cuda() && tensor.scalar_type() == tyloi::tensor::kFloat32;
     };
     if (!real(key) || !real(value) || !real(gate) || !real(beta) || !real(qkv) || !real(initial_convolution) ||
         !real(initial_recurrent) || !real(convolution) || !real(recurrent) || key.dim() != 4 || value.dim() != 4 ||
@@ -131,10 +133,10 @@ bool try_gdn_replay_state_cuda(const ::tyloi::DenseTensor& key, const ::tyloi::D
     const int device = key.get_device();
     if (retained_by_sequence.defined() &&
         (!retained_by_sequence.is_cuda() || retained_by_sequence.get_device() != device ||
-         retained_by_sequence.scalar_type() != ::tyloi::kInt64 || !retained_by_sequence.is_contiguous() ||
+         retained_by_sequence.scalar_type() != tyloi::tensor::kInt64 || !retained_by_sequence.is_contiguous() ||
          retained_by_sequence.dim() != 1 || retained_by_sequence.size(0) != B))
         return false;
-    const ::tyloi::DenseTensor* operands[] = {
+    const tyloi::tensor::DenseTensor* operands[] = {
         &value, &gate, &beta, &qkv, &initial_convolution, &initial_recurrent, &convolution, &recurrent};
     for (const auto* tensor : operands)
         if (tensor->get_device() != device)

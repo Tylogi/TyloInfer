@@ -9,7 +9,7 @@
 #include <string>
 #include <string_view>
 
-namespace tyloi::engine {
+namespace tyloi::text::grammar {
 
 class Grammar {
   public:
@@ -36,4 +36,4 @@ class Grammar {
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace tyloi::engine
+} // namespace tyloi::text::grammar

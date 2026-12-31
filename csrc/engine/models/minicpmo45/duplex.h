@@ -26,8 +26,8 @@ struct MiniCPMO45DuplexSpecialIds {
     int64_t tts_pad = -1;
     int64_t audio_bos = -1;
 
-    static MiniCPMO45DuplexSpecialIds from_tensor(::tyloi::DenseTensor value) {
-        value = value.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous().reshape({-1});
+    static MiniCPMO45DuplexSpecialIds from_tensor(tyloi::tensor::DenseTensor value) {
+        value = value.to(tyloi::tensor::kCPU, tyloi::tensor::kInt64).contiguous().reshape({-1});
         if (value.numel() != 15) {
             throw std::runtime_error("MiniCPM-o duplex special_ids must contain 15 token IDs");
         }
@@ -68,10 +68,10 @@ struct MiniCPMO45DuplexSpecialIds {
 };
 
 struct MiniCPMO45DuplexStepResult {
-    ::tyloi::Tensor decision_logits;
-    ::tyloi::Tensor audio_embeddings;
-    ::tyloi::Tensor generated_ids;
-    ::tyloi::Tensor tts_codes;
+    tyloi::tensor::Tensor decision_logits;
+    tyloi::tensor::Tensor audio_embeddings;
+    tyloi::tensor::Tensor generated_ids;
+    tyloi::tensor::Tensor tts_codes;
     bool is_listen = false;
     bool end_of_turn = false;
     bool tts_force_flush = false;
@@ -112,8 +112,8 @@ struct MiniCPMO45DuplexSession {
         }
     }
 
-    void prepare(::tyloi::Tensor system_prefix_ids, ::tyloi::Tensor reference_audio_features = {},
-                 ::tyloi::Tensor system_suffix_ids = {}) {
+    void prepare(tyloi::tensor::Tensor system_prefix_ids, tyloi::tensor::Tensor reference_audio_features = {},
+                 tyloi::tensor::Tensor system_suffix_ids = {}) {
         language_state.preallocate();
         language_state.reset(1);
         audio_state.reset();
@@ -131,9 +131,9 @@ struct MiniCPMO45DuplexSession {
                 throw std::runtime_error("MiniCPM-o duplex reference audio expects [1,80,frames]");
             }
             auto raw_lengths = ::tyloi::cuda::tensor(std::vector<int64_t>{reference_audio_features.size(2)},
-                                                     ::tyloi::TensorOptions().dtype(::tyloi::kInt64));
-            auto embeddings = model.audio->forward(reference_audio_features.dense().to(::tyloi::kCUDA), raw_lengths,
-                                                   audio_state, false);
+                                                     tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64));
+            auto embeddings = model.audio->forward(reference_audio_features.dense().to(tyloi::tensor::kCUDA),
+                                                   raw_lengths, audio_state, false);
             feed_embeddings(embeddings);
             audio_state.reset();
         }
@@ -142,49 +142,51 @@ struct MiniCPMO45DuplexSession {
         }
     }
 
-    std::pair<::tyloi::Tensor, ::tyloi::Tensor> feed_embeddings(::tyloi::Tensor embeddings,
-                                                                ::tyloi::Tensor token_ids = {}) {
+    std::pair<tyloi::tensor::Tensor, tyloi::tensor::Tensor> feed_embeddings(tyloi::tensor::Tensor embeddings,
+                                                                            tyloi::tensor::Tensor token_ids = {}) {
         if (embeddings.dim() == 2)
             embeddings = tyloi::ops::unsqueeze(embeddings, 0);
         if (embeddings.dim() != 3 || embeddings.size(0) != 1 || embeddings.size(2) != model.metadata.hidden_size) {
             throw std::runtime_error("MiniCPM-o duplex embeddings must have shape [1,tokens,4096]");
         }
         if (!token_ids.defined()) {
-            token_ids = ::tyloi::cuda::zeros({1, embeddings.size(1)},
-                                             ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCUDA));
+            token_ids = ::tyloi::cuda::zeros(
+                {1, embeddings.size(1)},
+                tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCUDA));
         } else {
             if (token_ids.dim() == 1)
                 token_ids = tyloi::ops::unsqueeze(token_ids, 0);
             if (token_ids.dim() != 2 || token_ids.size(0) != 1 || token_ids.size(1) != embeddings.size(1)) {
                 throw std::runtime_error("MiniCPM-o duplex token IDs do not match embeddings");
             }
-            token_ids = tyloi::ops::contiguous(
-                tyloi::ops::cast(token_ids, ::tyloi::kInt64, ::tyloi::Device(::tyloi::kCUDA, model.primary)));
+            token_ids = tyloi::ops::contiguous(tyloi::ops::cast(
+                token_ids, tyloi::tensor::kInt64, tyloi::tensor::Device(tyloi::tensor::kCUDA, model.primary)));
         }
-        auto hidden = model.forward(
-            tyloi::models::Input{token_ids, tyloi::ops::contiguous(tyloi::ops::cast(embeddings, ::tyloi::kBFloat16))},
-            language_state, mode);
+        auto hidden = model.forward(tyloi::models::Input{token_ids, tyloi::ops::contiguous(tyloi::ops::cast(
+                                                                        embeddings, tyloi::tensor::kBFloat16))},
+                                    language_state, mode);
         auto logits = model.logits(tyloi::ops::select(hidden, 1, -1), true);
         return {logits, hidden};
     }
 
-    std::pair<::tyloi::Tensor, ::tyloi::Tensor> feed_ids(::tyloi::Tensor token_ids) {
+    std::pair<tyloi::tensor::Tensor, tyloi::tensor::Tensor> feed_ids(tyloi::tensor::Tensor token_ids) {
         if (token_ids.dim() == 0)
             token_ids = tyloi::ops::reshape(token_ids, {1});
         if (token_ids.dim() == 1)
             token_ids = tyloi::ops::unsqueeze(token_ids, 0);
-        token_ids = tyloi::ops::contiguous(
-            tyloi::ops::cast(token_ids, ::tyloi::kInt64, ::tyloi::Device(::tyloi::kCUDA, model.primary)));
+        token_ids = tyloi::ops::contiguous(tyloi::ops::cast(
+            token_ids, tyloi::tensor::kInt64, tyloi::tensor::Device(tyloi::tensor::kCUDA, model.primary)));
         return feed_embeddings(model.embedding(token_ids, model.primary), token_ids);
     }
 
-    std::pair<::tyloi::Tensor, ::tyloi::Tensor> feed_id(int64_t token) {
-        return feed_ids(::tyloi::cuda::tensor(std::vector<int64_t>{token},
-                                              ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCUDA)));
+    std::pair<tyloi::tensor::Tensor, tyloi::tensor::Tensor> feed_id(int64_t token) {
+        return feed_ids(::tyloi::cuda::tensor(
+            std::vector<int64_t>{token},
+            tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCUDA)));
     }
 
-    ::tyloi::DenseTensor apply_text_sampling_filters(::tyloi::DenseTensor logits) const {
-        logits = logits.clone().to(::tyloi::kFloat32);
+    tyloi::tensor::DenseTensor apply_text_sampling_filters(tyloi::tensor::DenseTensor logits) const {
+        logits = logits.clone().to(tyloi::tensor::kFloat32);
         if (!generated_text_ids.empty() && repetition_penalty != 1.0) {
             const size_t begin = generated_text_ids.size() > static_cast<size_t>(repetition_window)
                                      ? generated_text_ids.size() - static_cast<size_t>(repetition_window)
@@ -193,8 +195,8 @@ struct MiniCPMO45DuplexSession {
                                         generated_text_ids.end());
             std::sort(recent.begin(), recent.end());
             recent.erase(std::unique(recent.begin(), recent.end()), recent.end());
-            auto recent_tensor =
-                ::tyloi::cuda::tensor(recent, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(logits.device()));
+            auto recent_tensor = ::tyloi::cuda::tensor(
+                recent, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(logits.device()));
             auto selected = logits.index_select(1, recent_tensor);
             selected = repetition_penalty > 1.0 ? selected / repetition_penalty : selected * (1.0 / repetition_penalty);
             logits.index_copy_(1, recent_tensor, selected);
@@ -209,7 +211,7 @@ struct MiniCPMO45DuplexSession {
         }
         if (!forbidden_ids.empty()) {
             auto forbidden = ::tyloi::cuda::tensor(
-                forbidden_ids, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(logits.device()));
+                forbidden_ids, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(logits.device()));
             logits.index_fill_(1, forbidden, -std::numeric_limits<float>::infinity());
         }
         if (greedy)
@@ -235,10 +237,10 @@ struct MiniCPMO45DuplexSession {
         return logits;
     }
 
-    int64_t sample_text_token(::tyloi::DenseTensor logits, bool force_listen) const {
+    int64_t sample_text_token(tyloi::tensor::DenseTensor logits, bool force_listen) const {
         if (force_listen)
             return ids.listen;
-        auto original = logits.to(::tyloi::kFloat32);
+        auto original = logits.to(tyloi::tensor::kFloat32);
         auto first = greedy ? ::tyloi::cuda::argmax(original, -1)
                             : ::tyloi::cuda::multinomial(::tyloi::cuda::softmax(original, -1), 1).reshape({1});
         const int64_t first_id = first.item<int64_t>();
@@ -250,36 +252,39 @@ struct MiniCPMO45DuplexSession {
         return sampled.item<int64_t>();
     }
 
-    MiniCPMO45DuplexStepResult run_step(::tyloi::Tensor pixels_value, ::tyloi::Tensor patch_mask_value,
-                                        ::tyloi::Tensor target_sizes_value, ::tyloi::Tensor image_slice_counts_value,
-                                        ::tyloi::Tensor audio_features_value, int64_t audio_prefix_extra_frames,
-                                        int64_t audio_suffix_extra_frames, ::tyloi::Tensor text_ids_value,
+    MiniCPMO45DuplexStepResult run_step(tyloi::tensor::Tensor pixels_value, tyloi::tensor::Tensor patch_mask_value,
+                                        tyloi::tensor::Tensor target_sizes_value,
+                                        tyloi::tensor::Tensor image_slice_counts_value,
+                                        tyloi::tensor::Tensor audio_features_value, int64_t audio_prefix_extra_frames,
+                                        int64_t audio_suffix_extra_frames, tyloi::tensor::Tensor text_ids_value,
                                         int64_t max_new_speak_tokens, bool force_listen, bool force_speak = false) {
-        auto pixels = pixels_value.defined() ? pixels_value.dense() : ::tyloi::DenseTensor();
-        auto patch_mask = patch_mask_value.defined() ? patch_mask_value.dense() : ::tyloi::DenseTensor();
-        auto target_sizes = target_sizes_value.defined() ? target_sizes_value.dense() : ::tyloi::DenseTensor();
+        auto pixels = pixels_value.defined() ? pixels_value.dense() : tyloi::tensor::DenseTensor();
+        auto patch_mask = patch_mask_value.defined() ? patch_mask_value.dense() : tyloi::tensor::DenseTensor();
+        auto target_sizes = target_sizes_value.defined() ? target_sizes_value.dense() : tyloi::tensor::DenseTensor();
         auto image_slice_counts =
-            image_slice_counts_value.defined() ? image_slice_counts_value.dense() : ::tyloi::DenseTensor();
-        auto audio_features = audio_features_value.defined() ? audio_features_value.dense() : ::tyloi::DenseTensor();
-        auto text_ids = text_ids_value.defined() ? text_ids_value.dense() : ::tyloi::DenseTensor();
+            image_slice_counts_value.defined() ? image_slice_counts_value.dense() : tyloi::tensor::DenseTensor();
+        auto audio_features =
+            audio_features_value.defined() ? audio_features_value.dense() : tyloi::tensor::DenseTensor();
+        auto text_ids = text_ids_value.defined() ? text_ids_value.dense() : tyloi::tensor::DenseTensor();
         if (max_new_speak_tokens < 2) {
             throw std::runtime_error("MiniCPM-o duplex generation requires at least two token slots");
         }
         auto pending = feed_id(ids.unit_start);
-        ::tyloi::DenseTensor generation_logits;
+        tyloi::tensor::DenseTensor generation_logits;
         bool has_content = false;
-        ::tyloi::Tensor audio_embeddings;
+        tyloi::tensor::Tensor audio_embeddings;
 
         if (pixels.defined()) {
             if (!patch_mask.defined() || !target_sizes.defined()) {
                 throw std::runtime_error("MiniCPM-o duplex image pixels require patch mask and target sizes");
             }
-            auto vision_states = model.vision->forward(pixels.to(::tyloi::kCUDA), patch_mask, target_sizes);
+            auto vision_states = model.vision->forward(pixels.to(tyloi::tensor::kCUDA), patch_mask, target_sizes);
             auto image_embeddings = model.resampler->forward(vision_states, target_sizes);
             const auto& image_embeddings_dense = image_embeddings.dense();
             std::vector<int64_t> counts;
             if (image_slice_counts.defined()) {
-                auto count_tensor = image_slice_counts.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous().reshape({-1});
+                auto count_tensor =
+                    image_slice_counts.to(tyloi::tensor::kCPU, tyloi::tensor::kInt64).contiguous().reshape({-1});
                 const auto* values = count_tensor.data_ptr<int64_t>();
                 counts.assign(values, values + count_tensor.numel());
             } else {
@@ -309,8 +314,9 @@ struct MiniCPMO45DuplexSession {
         }
 
         if (audio_features.defined()) {
-            auto encoded_audio = model.audio->forward_streaming(
-                audio_features.to(::tyloi::kCUDA), audio_prefix_extra_frames, audio_suffix_extra_frames, audio_state);
+            auto encoded_audio =
+                model.audio->forward_streaming(audio_features.to(tyloi::tensor::kCUDA), audio_prefix_extra_frames,
+                                               audio_suffix_extra_frames, audio_state);
             audio_embeddings = std::move(encoded_audio);
             pending = feed_embeddings(audio_embeddings);
             generation_logits = pending.first.dense();
@@ -337,7 +343,7 @@ struct MiniCPMO45DuplexSession {
         result.audio_embeddings = audio_embeddings;
         std::vector<int64_t> generated;
         std::vector<int64_t> spoken_ids;
-        std::vector<::tyloi::DenseTensor> spoken_hidden;
+        std::vector<tyloi::tensor::DenseTensor> spoken_hidden;
         auto logits = generation_logits;
         bool force_current = force_listen;
         for (int64_t index = 0; index < max_new_speak_tokens; ++index) {
@@ -375,22 +381,24 @@ struct MiniCPMO45DuplexSession {
         }
         feed_id(ids.unit_end);
 
-        result.generated_ids =
-            ::tyloi::cuda::tensor(generated, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCUDA));
+        result.generated_ids = ::tyloi::cuda::tensor(
+            generated, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCUDA));
         if (!result.is_listen) {
-            ::tyloi::DenseTensor text_id_tensor;
-            ::tyloi::DenseTensor hidden_tensor;
+            tyloi::tensor::DenseTensor text_id_tensor;
+            tyloi::tensor::DenseTensor hidden_tensor;
             if (spoken_ids.empty()) {
                 text_id_tensor = ::tyloi::cuda::empty(
-                    {1, 0}, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCUDA));
-                hidden_tensor =
-                    ::tyloi::cuda::empty({1, 0, model.metadata.hidden_size},
-                                         ::tyloi::TensorOptions().dtype(::tyloi::kBFloat16).device(::tyloi::kCUDA));
+                    {1, 0}, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCUDA));
+                hidden_tensor = ::tyloi::cuda::empty(
+                    {1, 0, model.metadata.hidden_size},
+                    tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kBFloat16).device(tyloi::tensor::kCUDA));
             } else {
-                text_id_tensor = ::tyloi::cuda::tensor(
-                                     spoken_ids, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCUDA))
-                                     .unsqueeze(0);
-                hidden_tensor = ::tyloi::cuda::stack(spoken_hidden, 1).to(::tyloi::kBFloat16).contiguous();
+                text_id_tensor =
+                    ::tyloi::cuda::tensor(
+                        spoken_ids,
+                        tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCUDA))
+                        .unsqueeze(0);
+                hidden_tensor = ::tyloi::cuda::stack(spoken_hidden, 1).to(tyloi::tensor::kBFloat16).contiguous();
             }
             auto condition = model.tts->duplex_condition(text_id_tensor, hidden_tensor, ids.audio_bos);
             const bool first_tts_chunk = tts_text_start_position == 0;
@@ -415,8 +423,8 @@ struct MiniCPMO45DuplexSession {
                 }
             }
         } else {
-            result.tts_codes =
-                ::tyloi::cuda::empty({1, 0, 1}, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCUDA));
+            result.tts_codes = ::tyloi::cuda::empty(
+                {1, 0, 1}, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64).device(tyloi::tensor::kCUDA));
         }
         return result;
     }
@@ -431,17 +439,18 @@ class Duplex {
         std::int64_t audio_prefix_extra_frames = 0, audio_suffix_extra_frames = 0;
         std::int64_t max_new_speak_tokens = 20;
         bool force_listen = false, force_speak = false;
-        Tensor pixels, patch_mask, target_sizes, image_slice_counts, audio_features, text_ids;
+        tensor::Tensor pixels, patch_mask, target_sizes, image_slice_counts, audio_features, text_ids;
     };
     struct StepOutput {
         engine::DuplexStepResult result;
-        Tensor decision_logits, audio_embeddings, generated_ids, tts_codes;
+        tensor::Tensor decision_logits, audio_embeddings, generated_ids, tts_codes;
     };
 
     explicit Duplex(const text::Model& model);
-    std::vector<std::pair<Device, std::size_t>> growth(const engine::DuplexSessionParams&,
-                                                       const models::ForwardOptions&) const;
-    std::vector<std::pair<Device, std::size_t>> growth(const engine::DuplexStepInput&, const models::ForwardOptions&) const;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth(const engine::DuplexSessionParams&,
+                                                               const models::ForwardOptions&) const;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth(const engine::DuplexStepInput&,
+                                                               const models::ForwardOptions&) const;
     void start(const engine::DuplexSessionParams&, const models::ForwardOptions&);
     engine::DuplexStepResult step(const engine::DuplexStepInput&, const models::ForwardOptions&);
     StepOutput step(StepInput, const models::ForwardOptions&);

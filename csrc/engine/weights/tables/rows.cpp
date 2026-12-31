@@ -26,8 +26,8 @@
 
 namespace tyloi::weights {
 
-void append_nint_rows(const NintRows& table, const std::int64_t* rows, std::size_t count, NintRowBatch& batch,
-                      int threads) {
+void append_nint_rows(const encoding::NintRows& table, const std::int64_t* rows, std::size_t count,
+                      encoding::NintRowBatch& batch, int threads) {
     if (!count)
         return;
     if (!rows)
@@ -40,12 +40,12 @@ void append_nint_rows(const NintRows& table, const std::int64_t* rows, std::size
         if (rows[i] < 0 || rows[i] >= table.rows())
             throw std::out_of_range("mapped NINT row ID");
     const auto workers = table.parallel_reads() ? std::min<std::size_t>(count, std::max(threads, 1)) : 1;
-    NintRowBatch selected;
+    encoding::NintRowBatch selected;
     if (workers == 1) {
         selected = table.read_rows(rows, count);
     } else {
-        std::vector<NintRowBatch> pieces(workers);
-        host_parallel_for(0, workers, 1, static_cast<int>(workers), [&](std::int64_t first, std::int64_t last) {
+        std::vector<encoding::NintRowBatch> pieces(workers);
+        memory::host_parallel_for(0, workers, 1, static_cast<int>(workers), [&](std::int64_t first, std::int64_t last) {
             for (auto part = first; part < last; ++part) {
                 const auto begin = count * static_cast<std::size_t>(part) / workers;
                 const auto end = count * static_cast<std::size_t>(part + 1) / workers;
@@ -68,7 +68,7 @@ constexpr std::size_t kCacheBytes = 8u << 20;
 struct Image {
     std::vector<std::byte> bytes;
     Image(const std::byte* source, std::size_t size) : bytes(source, source + size) {
-        charge_tensor_host_bytes(bytes.capacity());
+        memory::charge_tensor_host_bytes(bytes.capacity());
     }
     ~Image() {
         const auto size = bytes.capacity();
@@ -76,7 +76,7 @@ struct Image {
             std::vector<std::byte> released;
             bytes.swap(released);
         }
-        tensor_host_bytes.fetch_sub(size);
+        memory::tensor_host_bytes.fetch_sub(size);
     }
 };
 } // namespace
@@ -168,7 +168,7 @@ std::size_t RowCache::reclaim(std::size_t bytes) {
 
 std::shared_ptr<RowCache> make_row_cache(std::optional<std::size_t> maximum_rows) {
     auto cache = std::shared_ptr<RowCache>(new RowCache(maximum_rows));
-    register_host_cache(cache);
+    memory::register_host_cache(cache);
     return cache;
 }
 
@@ -177,13 +177,13 @@ namespace {} // namespace
 struct GgufRows::Cache {
     std::mutex read_mutex;
     std::shared_ptr<RowCache> rows;
-    source::Source::TensorReader read;
-    source::Source::TensorBatchReader batch;
+    Source::TensorReader read;
+    Source::TensorBatchReader batch;
     std::shared_ptr<const RowResidualFile> correction;
     bool parallel_mapped = false;
 };
 
-GgufRows::GgufRows(const source::Source& source, const std::string& name, bool prefer_mapping)
+GgufRows::GgufRows(const Source& source, const std::string& name, bool prefer_mapping)
     : cache_(std::make_unique<Cache>()) {
     const auto* record = source.find_tensor(name);
     if (!record)
@@ -212,10 +212,10 @@ GgufRows::GgufRows(const source::Source& source, const std::string& name, bool p
     type_ = record->dtype == "F16"    ? GGML_TYPE_F16
             : record->dtype == "BF16" ? GGML_TYPE_BF16
             : record->dtype == "F32"  ? GGML_TYPE_F32
-                                      : gguf::quant_type(record->dtype);
+                                      : encoding::ggml::quant_type(record->dtype);
     rows_ = shape->at(0);
     width_ = shape->at(1);
-    if (const auto transform = source::hadamard(source, name)) {
+    if (const auto transform = hadamard(source, name)) {
         if ((!transform->signs.empty() && std::uint64_t(width_) != transform->signs.size()) ||
             transform->block_size < 1 || width_ <= 0 || width_ % transform->block_size ||
             std::any_of(
@@ -225,13 +225,13 @@ GgufRows::GgufRows(const source::Source& source, const std::string& name, bool p
             std::any_of(transform->signs.begin(), transform->signs.end(), [](int sign) { return sign != 1; }))
             throw std::invalid_argument("GGUF streaming row tables do not yet support an inverse Hadamard transform");
     }
-    row_bytes_ = gguf::row_bytes(type_, width_);
+    row_bytes_ = encoding::ggml::row_bytes(type_, width_);
     if (rows_ <= 0 || row_bytes_ > SIZE_MAX || std::uint64_t(rows_) > UINT64_MAX / row_bytes_ ||
         record->nbytes - payload_offset != std::uint64_t(rows_) * row_bytes_)
         throw std::invalid_argument("invalid GGUF row table payload: " + name);
 
     auto batch = source.tensor_batch_reader(name);
-    auto reader = (!batch || prefer_mapping) ? source.mapped_tensor_reader(name) : source::Source::TensorReader{};
+    auto reader = (!batch || prefer_mapping) ? source.mapped_tensor_reader(name) : Source::TensorReader{};
     const bool mapped = bool(reader);
     if (!batch && !reader)
         reader = source.tensor_reader(name);
@@ -246,7 +246,7 @@ GgufRows::GgufRows(const source::Source& source, const std::string& name, bool p
             reader(payload_offset + offset, out, bytes);
         };
     if (batch)
-        cache_->batch = [batch = std::move(batch), payload_offset](const std::vector<ReadSpan>& spans) {
+        cache_->batch = [batch = std::move(batch), payload_offset](const std::vector<encoding::ReadSpan>& spans) {
             auto adjusted = spans;
             for (auto& span : adjusted)
                 span.offset += payload_offset;
@@ -259,7 +259,7 @@ GgufRows::GgufRows(const source::Source& source, const std::string& name, bool p
                                cache_->correction->columns() != std::uint64_t(width_) || width_ > INT64_MAX - 127))
         throw std::invalid_argument("invalid GGUF row correction shape: " + name);
     staged_type_ = cache_->correction ? GGML_TYPE_F16 : type_;
-    staged_row_bytes_ = cache_->correction ? gguf::row_bytes(GGML_TYPE_F16, width_) : row_bytes_;
+    staged_row_bytes_ = cache_->correction ? encoding::ggml::row_bytes(GGML_TYPE_F16, width_) : row_bytes_;
     if (staged_row_bytes_ > SIZE_MAX)
         throw std::invalid_argument("GGUF staged row is too large");
     parallel_ = source.supports_parallel_tensor_reads() || (mapped && !cache_->correction);
@@ -274,20 +274,20 @@ void GgufRows::decode_row(std::int64_t id, float* output) const {
         throw std::out_of_range("GGUF table row id");
     std::vector<std::byte> base(static_cast<std::size_t>(row_bytes_));
     read_rows({{std::uint64_t(id) * row_bytes_, base.data(), base.size()}});
-    gguf::decode_row(type_, base.data(), output, width_);
+    encoding::ggml::decode_row(type_, base.data(), output, width_);
     if (cache_->correction) {
         const auto& row = cache_->correction->rows().at(static_cast<std::size_t>(id));
         if (row.type) {
             auto packed = cache_->correction->read_row(id);
             std::vector<float> values(static_cast<std::size_t>((width_ + 127) / 128 * 128));
-            gguf::decode_row(ggml_type(row.type), packed.data(), values.data(), std::int64_t(values.size()));
+            encoding::ggml::decode_row(ggml_type(row.type), packed.data(), values.data(), std::int64_t(values.size()));
             for (std::int64_t col = 0; col < width_; ++col)
                 output[col] += values[col];
         }
     }
 }
 
-void GgufRows::read_staged_rows(const std::vector<ReadSpan>& rows) const {
+void GgufRows::read_staged_rows(const std::vector<encoding::ReadSpan>& rows) const {
     if (!cache_->correction) {
         read_rows(rows);
         return;
@@ -305,11 +305,11 @@ void GgufRows::read_staged_rows(const std::vector<ReadSpan>& rows) const {
     }
 }
 
-void GgufRows::read_rows(const std::vector<ReadSpan>& requests) const {
+void GgufRows::read_rows(const std::vector<encoding::ReadSpan>& requests) const {
     std::unique_lock lock(cache_->read_mutex, std::defer_lock);
     if (!cache_->parallel_mapped)
         lock.lock();
-    std::vector<ReadSpan> missing;
+    std::vector<encoding::ReadSpan> missing;
     std::unordered_map<std::uint64_t, std::byte*> unique;
     std::vector<std::pair<std::byte*, const std::byte*>> repeated;
     for (const auto& row : requests) {
@@ -325,7 +325,7 @@ void GgufRows::read_rows(const std::vector<ReadSpan>& requests) const {
     }
     std::sort(missing.begin(), missing.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
     const MappedPrefetchScope copied(missing.size() > 128, true);
-    std::vector<ReadSpan> batch;
+    std::vector<encoding::ReadSpan> batch;
     std::size_t batch_bytes = 0;
     const auto flush = [&] {
         if (batch.empty())
@@ -333,7 +333,7 @@ void GgufRows::read_rows(const std::vector<ReadSpan>& requests) const {
         if (cache_->parallel_mapped && batch.size() > 1 && batch.size() <= 128) {
             // Sparse decode rows fault independently. Keep their I/O workers
             // separate from CPU expert computation and bound the fan-out.
-            static HostParallelPool reads;
+            static memory::HostParallelPool reads;
             reads.run(0, std::int64_t(batch.size()), 1, 8, [&](std::int64_t begin, std::int64_t end) {
                 const MappedPrefetchScope copied(false, true);
                 for (auto i = begin; i < end; ++i) {
@@ -368,24 +368,25 @@ void GgufRows::read_rows(const std::vector<ReadSpan>& requests) const {
     }
 }
 
-Rows::Rows(std::shared_ptr<TqTable> table) : tq_(std::move(table)) {
+Rows::Rows(std::shared_ptr<encoding::TqTable> table) : tq_(std::move(table)) {
     if (tq_ && tq_->rows() > std::uint64_t(std::numeric_limits<std::int64_t>::max()))
         throw std::overflow_error("row table size overflow");
 }
-Rows::Rows(std::shared_ptr<NintRows> table) : nint_(std::move(table)) {}
+Rows::Rows(std::shared_ptr<encoding::NintRows> table) : nint_(std::move(table)) {}
 Rows::Rows(std::shared_ptr<GgufRows> table) : gguf_(std::move(table)) {}
-Rows::Rows(std::int64_t rows, std::int64_t width, ScalarType dtype, Read read, bool parallel)
+Rows::Rows(std::int64_t rows, std::int64_t width, tensor::ScalarType dtype, Read read, bool parallel)
     : shape_{rows, width}, dtype_(dtype), read_(std::move(read)),
       read_mutex_(parallel ? nullptr : std::make_shared<std::mutex>()), parallel_(parallel) {
-    if (rows <= 0 || width <= 0 || !read_ || (dtype != kFloat16 && dtype != kBFloat16 && dtype != kFloat32))
+    if (rows <= 0 || width <= 0 || !read_ ||
+        (dtype != tensor::kFloat16 && dtype != tensor::kBFloat16 && dtype != tensor::kFloat32))
         throw std::invalid_argument("invalid dense row table");
     (void)nbytes();
 }
 void Rows::read_rows(const std::vector<Row>& rows) const {
     if (!read_)
         throw std::invalid_argument("row table has no dense reader");
-    const auto bytes = static_cast<std::size_t>(shape_[1]) * scalar_size(dtype_);
-    std::vector<ReadSpan> ranges;
+    const auto bytes = static_cast<std::size_t>(shape_[1]) * tensor::scalar_size(dtype_);
+    std::vector<encoding::ReadSpan> ranges;
     ranges.reserve(rows.size());
     for (const auto& [row, output] : rows) {
         if (row < 0 || row >= shape_[0] || !output)
@@ -421,28 +422,25 @@ std::int64_t Rows::numel() const {
 }
 std::size_t Rows::nbytes() const {
     const auto count = static_cast<std::size_t>(numel());
-    const auto bytes = scalar_size(dtype_);
+    const auto bytes = tensor::scalar_size(dtype_);
     if (count > std::numeric_limits<std::size_t>::max() / bytes)
         throw std::overflow_error("row table size overflow");
     return count * bytes;
 }
 std::size_t Rows::backing_nbytes() const { return 0; }
-std::shared_ptr<TensorImpl> Rows::relocated(Device device) const {
+std::shared_ptr<tensor::TensorImpl> Rows::relocated(tensor::Device device) const {
     if (!device.is_cpu())
         throw std::invalid_argument("streamed rows cannot be relocated");
     return std::make_shared<Rows>(*this);
 }
-} // namespace tyloi::weights
 
-std::shared_ptr<tyloi::weights::Rows> tyloi::weights::load_gguf_rows(const source::Source& source,
-                                                                     const std::string& name, bool prefer_mapping) {
+std::shared_ptr<Rows> load_gguf_rows(const Source& source, const std::string& name, bool prefer_mapping) {
     auto table = std::make_shared<GgufRows>(source, name, prefer_mapping);
     observe_streamed_ple(table, static_cast<std::size_t>(require_tensor(source, name).nbytes));
     return std::make_shared<Rows>(std::move(table));
 }
 
-tyloi::weights::RetainedRowReader tyloi::weights::retain_row_reader(const source::Source& source,
-                                                                    const std::string& name, bool prefer_mapping) {
+RetainedRowReader retain_row_reader(const Source& source, const std::string& name, bool prefer_mapping) {
     auto batch = source.tensor_batch_reader(name);
     bool parallel = source.supports_parallel_tensor_reads();
     if (prefer_mapping || !parallel || !batch) {
@@ -450,7 +448,7 @@ tyloi::weights::RetainedRowReader tyloi::weights::retain_row_reader(const source
             batch = std::move(mapped);
             parallel = true;
         } else if (auto mapped = source.mapped_tensor_reader(name)) {
-            batch = [mapped = std::move(mapped)](const std::vector<ReadSpan>& ranges) {
+            batch = [mapped = std::move(mapped)](const std::vector<encoding::ReadSpan>& ranges) {
                 for (const auto& range : ranges)
                     mapped(range.offset, range.destination, range.size);
             };
@@ -461,7 +459,7 @@ tyloi::weights::RetainedRowReader tyloi::weights::retain_row_reader(const source
         auto read = source.tensor_reader(name);
         if (!read)
             throw std::invalid_argument("row table has no retained reader: " + name);
-        batch = [read = std::move(read)](const std::vector<ReadSpan>& ranges) {
+        batch = [read = std::move(read)](const std::vector<encoding::ReadSpan>& ranges) {
             for (const auto& range : ranges)
                 read(range.offset, range.destination, range.size);
         };
@@ -469,23 +467,22 @@ tyloi::weights::RetainedRowReader tyloi::weights::retain_row_reader(const source
     return {std::move(batch), parallel};
 }
 
-std::shared_ptr<tyloi::weights::Rows> tyloi::weights::load_dense_rows(const source::Source& source,
-                                                                      const std::string& name) {
-    const auto& record = tyloi::require_tensor(source, name);
-    ScalarType dtype;
+std::shared_ptr<Rows> load_dense_rows(const Source& source, const std::string& name) {
+    const auto& record = require_tensor(source, name);
+    tensor::ScalarType dtype;
     if (record.dtype == "BF16")
-        dtype = kBFloat16;
+        dtype = tensor::kBFloat16;
     else if (record.dtype == "F16")
-        dtype = kFloat16;
+        dtype = tensor::kFloat16;
     else if (record.dtype == "F32")
-        dtype = kFloat32;
+        dtype = tensor::kFloat32;
     else
         throw std::invalid_argument("dense row table requires floating storage: " + name);
-    const auto layout = read_dense_layout(source, record, scalar_size(dtype), 2);
+    const auto layout = read_dense_layout(source, record, tensor::scalar_size(dtype), 2);
     auto [batch, parallel] = retain_row_reader(source, name);
     auto table = std::make_shared<Rows>(
         layout.shape[0], layout.shape[1], dtype,
-        [batch = std::move(batch), offset = layout.offset](const std::vector<ReadSpan>& ranges) {
+        [batch = std::move(batch), offset = layout.offset](const std::vector<encoding::ReadSpan>& ranges) {
             auto source_ranges = ranges;
             for (auto& range : source_ranges)
                 range.offset += offset;
@@ -496,26 +493,24 @@ std::shared_ptr<tyloi::weights::Rows> tyloi::weights::load_dense_rows(const sour
     return table;
 }
 
-namespace tyloi::weights {
-
-Tensor read_rows(const source::Source& source, std::string_view name, std::int64_t first, std::int64_t count) {
+tensor::Tensor read_rows(const Source& source, std::string_view name, std::int64_t first, std::int64_t count) {
     const auto* record = source.find_tensor(name);
     if (!record || !record->shape || record->shape->size() != 2)
         throw std::runtime_error("reference requires a matrix: " + std::string(name));
     const auto& shape = *record->shape;
     if (first < 0 || count < 1 || shape[0] < count || first > shape[0] - count || shape[1] < 1)
         throw std::runtime_error("reference matrix row range is invalid");
-    ScalarType dtype;
+    tensor::ScalarType dtype;
     if (record->dtype == "F16")
-        dtype = kFloat16;
+        dtype = tensor::kFloat16;
     else if (record->dtype == "BF16")
-        dtype = kBFloat16;
+        dtype = tensor::kBFloat16;
     else if (record->dtype == "F32")
-        dtype = kFloat32;
+        dtype = tensor::kFloat32;
     else
         throw std::runtime_error("reference embedding/output matrix requires a floating source: " + std::string(name));
     constexpr auto header = sizeof(std::uint32_t) + 2 * sizeof(std::int64_t);
-    const auto element = scalar_size(dtype);
+    const auto element = tensor::scalar_size(dtype);
     if (std::uint64_t(shape[1]) > (std::numeric_limits<std::uint64_t>::max() - header) / element)
         throw std::overflow_error("reference matrix row byte count overflows");
     const auto row_bytes = std::uint64_t(shape[1]) * element;
@@ -528,12 +523,12 @@ Tensor read_rows(const source::Source& source, std::string_view name, std::int64
         throw std::runtime_error("reference matrix row range is truncated");
     auto payload = std::make_shared<std::vector<std::byte>>(bytes);
     source.read_range_into(name, offset, payload->data(), bytes);
-    auto storage = std::make_shared<TensorStorage>();
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->owner = payload;
     storage->bytes = bytes;
     storage->base = payload->data();
-    return Tensor(
-        DenseTensor(storage, make_contiguous_view(storage->base, std::array{count, shape[1]}, dtype, Device{})));
+    return tensor::Tensor(tensor::DenseTensor(
+        storage, tensor::make_contiguous_view(storage->base, std::array{count, shape[1]}, dtype, tensor::Device{})));
 }
 
 } // namespace tyloi::weights

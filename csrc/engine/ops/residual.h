@@ -6,22 +6,23 @@
 namespace tyloi::ops {
 /** Immutable projections and normalization for gated residual mixing. */
 struct ResidualWeights {
-    Tensor norm, down, up, injection;
+    tensor::Tensor norm, down, up, injection;
 };
 struct ResidualResult {
-    Tensor mixed, residual, gate;
+    tensor::Tensor mixed, residual, gate;
 };
 // An optional numerical implementation may decline an unsupported input.
 // Residency, graph capture and allocation remain owned by the operator.
 using ResidualPrepare = ResidualResult (*)(const ResidualWeights&, std::int64_t streams, double eps,
-                                           const Tensor& input, const Tensor& branch, const Tensor& prior_gate);
+                                           const tensor::Tensor& input, const tensor::Tensor& branch,
+                                           const tensor::Tensor& prior_gate);
 /** Geometry and numerical policy for gated residual mixing. */
 struct ResidualConfig {
     std::int64_t hidden = 0, streams = 0;
     double eps = 0;
     bool final = false;
     /** Execution device, independent of weight residency. */
-    Device target = Device(kCUDA, 0);
+    tensor::Device target = tensor::Device(tensor::kCUDA, 0);
     /** Preserve the native GGUF/Affine hyper-connection precision policy. */
     bool native_hyper = false;
     double norm_weight_offset = 0;
@@ -30,7 +31,7 @@ struct ResidualConfig {
     // inputs before the backend constructs temporary public Tensor handles.
     std::int64_t prepare_max_tokens = 0;
     // Optional numerical projection; an empty result retains the backend path.
-    Tensor (*projection)(const Tensor&, const Tensor&) = nullptr;
+    tensor::Tensor (*projection)(const tensor::Tensor&, const tensor::Tensor&) = nullptr;
     // Model-selected reuse of an immutable wide normalized input. Core owns
     // the temporary packet and its existing stream lifetime rules.
     bool reuse_projection_input = false;
@@ -55,15 +56,16 @@ class Residual {
     Residual(const Residual&) = delete;
     Residual& operator=(const Residual&) = delete;
     /** Normalize and mix a residual stream before its branch. */
-    Result pre(const Tensor& input, ResidualRole role = ResidualRole::none) const;
+    Result pre(const tensor::Tensor& input, ResidualRole role = ResidualRole::none) const;
     /** Combine a previous branch and prepare the following residual stream. */
-    Result pre_after(const Tensor& input, const Tensor& residual, const Tensor& gate,
+    Result pre_after(const tensor::Tensor& input, const tensor::Tensor& residual, const tensor::Tensor& gate,
                      ResidualRole role = ResidualRole::none) const;
     /** Add a computed branch, reusing destination when supported.
      *  Pass residual as destination only after its final use as an input. */
-    Tensor post(const Tensor& input, const Tensor& residual, const Tensor& gate, const Tensor& destination = {}) const;
+    tensor::Tensor post(const tensor::Tensor& input, const tensor::Tensor& residual, const tensor::Tensor& gate,
+                        const tensor::Tensor& destination = {}) const;
     /** Report whether the current backend can chain this input. */
-    bool can_chain(const Tensor& input) const;
+    bool can_chain(const tensor::Tensor& input) const;
 
   private:
     struct Impl;

@@ -62,15 +62,16 @@ class PrefillHostPacket {
             const auto limit = std::min(available, std::size_t(std::numeric_limits<std::int64_t>::max()));
             const auto growth = std::min(std::bit_ceil(bytes), limit);
             try {
-                packet_ = cuda::empty({static_cast<std::int64_t>(growth)},
-                                      TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
-            } catch (const ResourceExhausted&) {
+                packet_ =
+                    cuda::empty({static_cast<std::int64_t>(growth)},
+                                tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8).pinned_memory(true));
+            } catch (const engine::ResourceExhausted&) {
                 return false;
             }
         }
         auto* data = packet_.data_ptr<std::byte>();
         std::packaged_task<void()> task([data, ranges = std::move(ranges)] {
-            std::vector<HostCopy> copies;
+            std::vector<memory::HostCopy> copies;
             copies.reserve(ranges.size());
             for (const auto& range : ranges) {
                 if (!copies.empty()) {
@@ -79,7 +80,7 @@ class PrefillHostPacket {
                 }
                 copies.push_back({data + range.offset, range.source, range.bytes});
             }
-            copy_host_ranges(copies);
+            memory::copy_host_ranges(copies);
         });
         auto pending = task.get_future();
         submit_weight_prefetch(std::move(task));
@@ -93,7 +94,7 @@ class PrefillHostPacket {
                (!uploaded_ || uploaded_->ready());
     }
 
-    std::shared_ptr<cuda::Event> upload(const DenseTensor& target, std::size_t bytes,
+    std::shared_ptr<cuda::Event> upload(const tensor::DenseTensor& target, std::size_t bytes,
                                         const cuda::StreamHandle& stream) {
         packing_.get();
         auto ready = std::make_shared<cuda::Event>();
@@ -110,7 +111,7 @@ class PrefillHostPacket {
     }
 
   private:
-    DenseTensor packet_;
+    tensor::DenseTensor packet_;
     std::future<void> packing_;
     std::shared_ptr<cuda::Event> uploaded_;
 };
@@ -174,7 +175,7 @@ class PrefillExpertUploads {
     };
 
     Waves reserve_waves(std::size_t remaining, std::size_t preferred, std::size_t expert_bytes, std::size_t available,
-                        TensorOptions options) {
+                        tensor::TensorOptions options) {
         if (!remaining || !preferred || !expert_bytes)
             return {};
         preferred =
@@ -225,7 +226,7 @@ class PrefillExpertUploads {
         return context->workspace_allocations_fit(std::vector<std::size_t>(count, bytes), ordinary, compute_.stream());
     }
 
-    bool reserve(std::size_t count, std::size_t bytes, std::size_t ordinary, TensorOptions options) {
+    bool reserve(std::size_t count, std::size_t bytes, std::size_t ordinary, tensor::TensorOptions options) {
         if (!count || count > slots_.size() || !bytes || bytes > std::numeric_limits<std::int64_t>::max())
             return false;
         if (!fits(count, bytes, ordinary))
@@ -233,11 +234,11 @@ class PrefillExpertUploads {
 
         // Publish both buffers together. A partial allocation releases its
         // backing before the caller retries at the smaller size.
-        std::array<DenseTensor, max_buffers> images;
+        std::array<tensor::DenseTensor, max_buffers> images;
         try {
             for (std::size_t i = 0; i < count; ++i)
-                images[i] = cuda::empty({static_cast<std::int64_t>(bytes)}, options.dtype(kUInt8));
-        } catch (const ResourceExhausted&) {
+                images[i] = cuda::empty({static_cast<std::int64_t>(bytes)}, options.dtype(tensor::kUInt8));
+        } catch (const engine::ResourceExhausted&) {
             return false;
         }
         const auto& copy = stream();
@@ -252,7 +253,7 @@ class PrefillExpertUploads {
     }
 
   public:
-    const DenseTensor& begin(std::size_t slot) const {
+    const tensor::DenseTensor& begin(std::size_t slot) const {
         const auto& entry = slots_[slot];
         if (entry.consumed)
             TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamWaitEvent(copy_.stream(), entry.consumed->get(), 0));
@@ -274,7 +275,7 @@ class PrefillExpertUploads {
 
   private:
     struct Slot {
-        DenseTensor image;
+        tensor::DenseTensor image;
         std::optional<cuda::Event> consumed;
     };
     cuda::StreamHandle compute_, copy_;

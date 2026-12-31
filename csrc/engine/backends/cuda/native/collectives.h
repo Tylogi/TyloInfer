@@ -26,15 +26,15 @@ class Collectives {
     bool enabled() const noexcept { return collectives_enabled_; }
     const std::vector<Stream>& streams() const noexcept { return streams_; }
 
-    ::tyloi::DenseTensor copy(::tyloi::DenseTensor value, int device, ::tyloi::DenseTensor reusable = {});
-    ::tyloi::DenseTensor sum(std::vector<::tyloi::DenseTensor> outputs, int primary, bool reduce_to_primary,
-                             bool allow_fp16);
+    tensor::DenseTensor copy(tensor::DenseTensor value, int device, tensor::DenseTensor reusable = {});
+    tensor::DenseTensor sum(std::vector<tensor::DenseTensor> outputs, int primary, bool reduce_to_primary,
+                            bool allow_fp16);
 
   private:
     std::vector<int> devices_;
     std::vector<Stream> streams_;
     std::vector<cudaEvent_t> ready_, completed_;
-    std::vector<::tyloi::DenseTensor> reduction_buffers_;
+    std::vector<tensor::DenseTensor> reduction_buffers_;
 #ifdef TYLOINFER_HAVE_NCCL
     std::vector<ncclComm_t> communicators_;
 #endif

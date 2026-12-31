@@ -50,7 +50,7 @@ Config resolve_config(const EngineOptions& options) {
 }
 
 ContinuousBatchConfig resolve_batch_config(int capacity, std::int64_t prefill_chunk_size) {
-    if (capacity < 0 || capacity > static_cast<int>(max_continuous_batch_sequences))
+    if (capacity < 0 || capacity > static_cast<int>(memory::max_continuous_batch_sequences))
         throw std::invalid_argument("concurrent request limit must be in [0, 32]");
     if (prefill_chunk_size <= 0)
         throw std::invalid_argument("prefill chunk size must be positive");

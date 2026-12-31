@@ -215,7 +215,7 @@ MlxAffineIndirectWeight::MlxAffineIndirectWeight(Shape shape, int bits, int grou
 MlxAffineIndirectWeight
 MlxAffineIndirectWeight::from_address_tables(Shape shape, int bits, int group, Dtype dtype, std::array<array, 3> tables,
                                              std::shared_ptr<tyloi::metal::ResidentAllocations> residency) {
-    tyloi::MlxAffineLayout layout;
+    encoding::MlxAffineLayout layout;
     layout.shape.assign(shape.begin(), shape.end());
     layout.bits = bits;
     layout.group_size = group;

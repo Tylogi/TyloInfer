@@ -86,12 +86,12 @@ class RowStageStorage final : public FailedContextOwner {
   public:
     explicit RowStageStorage(std::size_t bytes, bool mapped = false)
         : host_(std::in_place, bytes, mapped), bytes_(bytes) {
-        charge_tensor_host_bytes(bytes);
+        memory::charge_tensor_host_bytes(bytes);
     }
 
     ~RowStageStorage() noexcept override {
         host_.reset();
-        tensor_host_bytes.fetch_sub(bytes_);
+        memory::tensor_host_bytes.fetch_sub(bytes_);
     }
 
     void* data() const noexcept { return host_->data(); }
@@ -104,8 +104,8 @@ class RowStageStorage final : public FailedContextOwner {
         context.retain_failed_owner(std::move(owner), std::move(failure));
     }
 
-    static void retire_streams(Context& context, std::unique_ptr<RowStageStorage>& owner, Tensor& output,
-                               DenseTensor& packet, RowStageFence& fence, std::vector<StreamHandle>& streams,
+    static void retire_streams(Context& context, std::unique_ptr<RowStageStorage>& owner, tensor::Tensor& output,
+                               tensor::DenseTensor& packet, RowStageFence& fence, std::vector<StreamHandle>& streams,
                                std::exception_ptr failure = {}) noexcept {
         try {
             const DeviceGuard guard(context.device());
@@ -121,8 +121,8 @@ class RowStageStorage final : public FailedContextOwner {
     }
 
   private:
-    void keep(Tensor&& value) noexcept { output_ = std::move(value); }
-    void keep(DenseTensor&& value) noexcept { packet_ = std::move(value); }
+    void keep(tensor::Tensor&& value) noexcept { output_ = std::move(value); }
+    void keep(tensor::DenseTensor&& value) noexcept { packet_ = std::move(value); }
     void keep(RowStageFence&& value) noexcept { fence_ = std::move(value); }
     void keep(std::vector<StreamHandle>&& value) noexcept { streams_ = std::move(value); }
     void keep(StreamHandle&& value) noexcept { stream_ = std::move(value); }
@@ -134,12 +134,13 @@ class RowStageStorage final : public FailedContextOwner {
     StreamHandle stream_;
     RowStageFence fence_;
     std::optional<Event> event_;
-    DenseTensor packet_;
-    Tensor output_;
+    tensor::DenseTensor packet_;
+    tensor::Tensor output_;
 };
 
-std::shared_ptr<RowStage> make_dense_row_stage(const std::vector<Tensor>& tables, std::int64_t rows_per_shard,
-                                               const std::vector<std::int64_t>& shape, Device device,
-                                               std::shared_ptr<weights::RowPacketRead> read = {});
+std::shared_ptr<weights::RowStage> make_dense_row_stage(const std::vector<tensor::Tensor>& tables,
+                                                        std::int64_t rows_per_shard,
+                                                        const std::vector<std::int64_t>& shape, tensor::Device device,
+                                                        std::shared_ptr<weights::RowPacketRead> read = {});
 
 } // namespace tyloi::cuda

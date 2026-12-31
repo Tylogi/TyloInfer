@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::encoding {
 
 inline constexpr int64_t kNvq2JscXlGroupExecKernelFormat = 16;
 inline constexpr int64_t kNvq3JscLGroupExecKernelFormat = 17;
@@ -16,14 +16,14 @@ class NvqTensor final : public EncodedTensor {
     std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<NvqTensor>(*this); }
 
   public:
-    DenseTensor indices_packed;
-    DenseTensor aux_packed;
-    DenseTensor sub_scale_packed;
-    DenseTensor neuron_scale;
-    DenseTensor codebook;
+    tensor::DenseTensor indices_packed;
+    tensor::DenseTensor aux_packed;
+    tensor::DenseTensor sub_scale_packed;
+    tensor::DenseTensor neuron_scale;
+    tensor::DenseTensor codebook;
     // Optional decode-only int8 digits: NVQ1-L 8*v+delta, S 32*v+5*delta.
     // Canonical books retain the dense/CPU and reference decode contract.
-    DenseTensor integer_codebook;
+    tensor::DenseTensor integer_codebook;
     // Complete NVQ1 GS24 records (S 4B, L 5B) replace indices_packed.
     bool decode_records_packed = false;
     // One byte-preserving group stream replaces indices/aux/states.
@@ -39,19 +39,19 @@ class NvqTensor final : public EncodedTensor {
     int64_t neuron_len = 0;
     std::vector<int64_t> shape;
 
-    const DenseTensor& decode_records() const noexcept {
-        static const DenseTensor undefined;
+    const tensor::DenseTensor& decode_records() const noexcept {
+        static const tensor::DenseTensor undefined;
         return decode_records_packed ? indices_packed : undefined;
     }
 
-    std::vector<const DenseTensor*> buffers() const override {
+    std::vector<const tensor::DenseTensor*> buffers() const override {
         return {&indices_packed, &aux_packed, &sub_scale_packed, &neuron_scale, &codebook, &integer_codebook};
     }
 
   protected:
-    const DenseTensor& primary() const override { return indices_packed; }
+    const tensor::DenseTensor& primary() const override { return indices_packed; }
     std::int64_t logical_rows() const override { return out; }
     std::int64_t logical_columns() const override { return neuron_len; }
 };
 
-} // namespace tyloi
+} // namespace tyloi::encoding

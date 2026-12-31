@@ -14,17 +14,17 @@ struct Errors {
     double fp64 = 0;
 };
 
-static void verify(const ::tyloi::DenseTensor& output, const ::tyloi::DenseTensor& query,
-                   const ::tyloi::DenseTensor& keys, const ::tyloi::DenseTensor& values, Errors& errors) {
+static void verify(const tyloi::tensor::DenseTensor& output, const tyloi::tensor::DenseTensor& query,
+                   const tyloi::tensor::DenseTensor& keys, const tyloi::tensor::DenseTensor& values, Errors& errors) {
     const auto batch = query.size(0), heads = query.size(1), tokens = query.size(2);
     const auto width = query.size(3), kv_heads = keys.size(1), ratio = heads / kv_heads;
     const double scale = 1.0 / std::sqrt(double(width));
-    auto expected = mfq_scaled_dot_product_attention(query.to(::tyloi::kFloat16), keys, values, std::nullopt, 0.0, true,
-                                                     scale, true)
+    auto expected = mfq_scaled_dot_product_attention(query.to(tyloi::tensor::kFloat16), keys, values, std::nullopt, 0.0,
+                                                     true, scale, true)
                         .transpose(1, 2)
                         .contiguous()
-                        .to(::tyloi::kCPU, ::tyloi::kFloat32);
-    auto actual = output.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
+                        .to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
+    auto actual = output.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
     if (actual.sizes() != expected.sizes())
         throw std::runtime_error("prefill shape differs");
     for (int64_t i = 0; i < actual.numel(); ++i) {
@@ -37,8 +37,8 @@ static void verify(const ::tyloi::DenseTensor& output, const ::tyloi::DenseTenso
         throw std::runtime_error("prefill differs from the attention reference");
 
     // Independent double-precision softmax for early, middle and final queries.
-    auto q = query.to(::tyloi::kCPU), k = keys.to(::tyloi::kCPU, ::tyloi::kFloat32);
-    auto v = values.to(::tyloi::kCPU, ::tyloi::kFloat32);
+    auto q = query.to(tyloi::tensor::kCPU), k = keys.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
+    auto v = values.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
     for (int64_t b = 0; b < batch; ++b)
         for (int64_t h = 0; h < heads; ++h) {
             for (int64_t t : {int64_t(0), tokens / 2, tokens - 1}) {
@@ -85,7 +85,7 @@ int main() try {
     tyloi::cuda::Executor executor({}, device);
     auto scope = executor.enter();
     ::tyloi::cuda::NoGradGuard guard;
-    const auto cpu = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
+    const auto cpu = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
     Errors errors;
     int cases = 0;
     const auto run = [&](int batch, int kv_heads, int ratio, int tokens, bool dynamic) {
@@ -99,9 +99,9 @@ int main() try {
             hk.data_ptr<float>()[i] = .5f * std::sin(float(i) * .0119f);
             hv.data_ptr<float>()[i] = .3f * std::cos(float(i) * .0071f);
         }
-        auto q = hq.to(::tyloi::kCUDA), k = hk.to(::tyloi::kCUDA, ::tyloi::kFloat16),
-             v = hv.to(::tyloi::kCUDA, ::tyloi::kFloat16);
-        ::tyloi::DenseTensor output;
+        auto q = hq.to(tyloi::tensor::kCUDA), k = hk.to(tyloi::tensor::kCUDA, tyloi::tensor::kFloat16),
+             v = hv.to(tyloi::tensor::kCUDA, tyloi::tensor::kFloat16);
+        tyloi::tensor::DenseTensor output;
         const auto body = [&] { output = mfq_attention_mma256_cuda(q, k, v, 1.0 / 16); };
         const auto check = [&] {
             verify(output, q, k, v, errors);

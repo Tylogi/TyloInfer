@@ -32,13 +32,14 @@ void test() {
     language.metadata.max_position_embeddings = 64;
     language.metadata.hc_mult = 4;
     language.metadata.rms_norm_eps = 1e-6f;
-    const auto options = tyloi::TensorOptions().device(execution.device).dtype(tyloi::kFloat16);
+    const auto options = tyloi::tensor::TensorOptions().device(execution.device).dtype(tyloi::tensor::kFloat16);
     language.embed = tb::full({8, 16}, .5, options);
-    language.output_norm = tb::ones({16}, options.dtype(tyloi::kFloat32));
+    language.output_norm = tb::ones({16}, options.dtype(tyloi::tensor::kFloat32));
     language.tables.engram_parameters = std::make_shared<const EngramHashState::Parameters>(
         EngramHashState::Parameters{.vocabulary = 8, .max_ngram_size = 2, .heads = 1});
     auto source = tyloi::tests::axial_vision::fixture();
-    auto vision = Vision::load(source, tyloi::weights::Loader(*source, execution.weights, {}, {.target = execution.device}), config);
+    auto vision = Vision::load(
+        source, tyloi::weights::Loader(*source, execution.weights, {}, {.target = execution.device}), config);
     check(source->reads == 0, "text-only loading materialized vision weights");
     engine::MultimodalInput media;
     media.processor = engine::MultimodalProcessor::deepseek_v41;
@@ -64,7 +65,7 @@ void test() {
     };
     auto prepared = run();
     check(!prepared.positions.defined(), "DeepSeek-V4.1 Vision must retain implicit causal cache positions");
-    auto actual = prepared.embeddings.dense().to(tyloi::kCPU, tyloi::kFloat32).contiguous();
+    auto actual = prepared.embeddings.dense().to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
     const auto* data = actual.data_ptr<float>();
     for (int col = 0; col < 16; ++col) {
         check(data[col] == .5f && data[9 * 16 + col] == .5f, "vision replacement modified text embeddings");

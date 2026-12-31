@@ -12,7 +12,9 @@
 
 namespace tyloi {
 
+namespace tensor {
 class Tensor;
+}
 
 enum class StepState { waiting, advanced, complete };
 
@@ -34,18 +36,18 @@ enum class GraphPhase {
 struct GraphRequest {
     // A constructor preserves the vector's ownership when GCC lowers co_yield.
     explicit GraphRequest(GraphPhase phase, bool* prepared = nullptr,
-                          std::vector<std::pair<Device, std::size_t>> growth = {}, bool measured = false,
-                          std::vector<std::pair<Device, std::size_t>> pinned_growth = {})
+                          std::vector<std::pair<tensor::Device, std::size_t>> growth = {}, bool measured = false,
+                          std::vector<std::pair<tensor::Device, std::size_t>> pinned_growth = {})
         : phase(phase), prepared(prepared), growth(std::move(growth)), measured(measured),
           pinned_growth(std::move(pinned_growth)) {}
 
     GraphPhase phase;
     bool* prepared;
     // On installation this describes only temporary work outside replay.
-    std::vector<std::pair<Device, std::size_t>> growth;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth;
     bool measured;
     // Subset of CPU growth charged to each accelerator's host-pinning quota.
-    std::vector<std::pair<Device, std::size_t>> pinned_growth;
+    std::vector<std::pair<tensor::Device, std::size_t>> pinned_growth;
 };
 
 /** Describe the lifetime of one numerical prefill layer's working set. */
@@ -71,11 +73,11 @@ struct Workspace {
     /** Positive bytes begin a loan; zero bytes finish the current loan. */
     std::size_t bytes = 0;
     /** Owning output slot to detach on finish; valid until the sequence resumes. */
-    Tensor* output = nullptr;
+    tensor::Tensor* output = nullptr;
     /** Optional tiled allocation geometry; bytes then describes fixed live storage. */
     std::optional<Tile> tile = std::nullopt;
     /** Additional output that shares the loan and must detach before its return. */
-    Tensor* extra = nullptr;
+    tensor::Tensor* extra = nullptr;
 };
 
 template <class T> struct StepResult {

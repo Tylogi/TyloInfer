@@ -8,6 +8,6 @@
 namespace tyloi::models {
 
 std::string gguf_name(const std::string& name, std::string_view arch = {});
-Metadata gguf_config(const Metadata& meta, const Metadata& shapes, const std::string& arch);
+weights::Metadata gguf_config(const weights::Metadata& meta, const weights::Metadata& shapes, const std::string& arch);
 
 } // namespace tyloi::models

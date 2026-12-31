@@ -10,8 +10,8 @@ namespace tyloi::cuda {
 using namespace native_ops_detail;
 namespace {
 template <typename Value>
-__global__ void unary_kernel(TensorView output, TensorView input, std::int64_t elements, int operation, double first,
-                             double second) {
+__global__ void unary_kernel(tensor::TensorView output, tensor::TensorView input, std::int64_t elements, int operation,
+                             double first, double second) {
     const auto* source = static_cast<const Value*>(input.data);
     auto* destination = static_cast<Value*>(output.data);
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -102,7 +102,8 @@ __global__ void unary_kernel(TensorView output, TensorView input, std::int64_t e
 }
 
 template <typename Input>
-__global__ void unary_bool_kernel(TensorView output, TensorView input, std::int64_t elements, int operation) {
+__global__ void unary_bool_kernel(tensor::TensorView output, tensor::TensorView input, std::int64_t elements,
+                                  int operation) {
     const auto* source = static_cast<const Input*>(input.data);
     auto* destination = static_cast<bool*>(output.data);
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -120,8 +121,8 @@ __global__ void unary_bool_kernel(TensorView output, TensorView input, std::int6
 }
 
 template <typename Value>
-__global__ void binary_kernel(TensorView output, TensorView left, TensorView right, std::int64_t elements,
-                              int operation) {
+__global__ void binary_kernel(tensor::TensorView output, tensor::TensorView left, tensor::TensorView right,
+                              std::int64_t elements, int operation) {
     const auto* a = static_cast<const Value*>(left.data);
     const auto* b = static_cast<const Value*>(right.data);
     auto* destination = static_cast<Value*>(output.data);
@@ -149,8 +150,8 @@ __global__ void binary_kernel(TensorView output, TensorView left, TensorView rig
 }
 
 template <typename Value>
-__global__ void comparison_kernel(TensorView output, TensorView left, TensorView right, std::int64_t elements,
-                                  int operation) {
+__global__ void comparison_kernel(tensor::TensorView output, tensor::TensorView left, tensor::TensorView right,
+                                  std::int64_t elements, int operation) {
     const auto* a = static_cast<const Value*>(left.data);
     const auto* b = static_cast<const Value*>(right.data);
     auto* destination = static_cast<bool*>(output.data);
@@ -176,8 +177,8 @@ __global__ void comparison_kernel(TensorView output, TensorView left, TensorView
 }
 
 template <typename Value>
-__global__ void scalar_binary_kernel(TensorView output, TensorView input, std::int64_t elements, double scalar,
-                                     int operation, bool scalar_first) {
+__global__ void scalar_binary_kernel(tensor::TensorView output, tensor::TensorView input, std::int64_t elements,
+                                     double scalar, int operation, bool scalar_first) {
     const auto* source = static_cast<const Value*>(input.data);
     auto* destination = static_cast<Value*>(output.data);
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -299,8 +300,8 @@ __global__ void contiguous_unary_kernel(Value* destination, const Value* source,
 }
 
 template <typename Value>
-__global__ void scalar_comparison_kernel(TensorView output, TensorView input, std::int64_t elements, double scalar,
-                                         int operation, bool scalar_first) {
+__global__ void scalar_comparison_kernel(tensor::TensorView output, tensor::TensorView input, std::int64_t elements,
+                                         double scalar, int operation, bool scalar_first) {
     const auto* source = static_cast<const Value*>(input.data);
     auto* destination = static_cast<bool*>(output.data);
     for (std::int64_t linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; linear < elements;
@@ -327,7 +328,7 @@ __global__ void scalar_comparison_kernel(TensorView output, TensorView input, st
 
 } // namespace
 
-DenseTensor unary_cuda(const DenseTensor& source, int operation, double first, double second) {
+tensor::DenseTensor unary_cuda(const tensor::DenseTensor& source, int operation, double first, double second) {
     source.require_dense();
     if (source.is_cpu())
         return host::unary(source, operation, first, second);
@@ -335,13 +336,14 @@ DenseTensor unary_cuda(const DenseTensor& source, int operation, double first, d
         throw std::invalid_argument("native unary CUDA op requires a CUDA tensor");
     }
     const bool boolean_output = operation == 8 || operation == 25 || operation == 26;
-    auto options = source.options().dtype(boolean_output ? kBool : source.scalar_type());
+    auto options = source.options().dtype(boolean_output ? tensor::kBool : source.scalar_type());
     auto output = empty(source.sizes(), options);
     const auto [blocks, threads] = launch_geometry(source.numel());
     const auto stream = current_stream(source.get_device()).stream();
     const bool contiguous_unary =
         contiguous_unary_operation(operation) &&
-        (source.scalar_type() == kFloat32 || source.scalar_type() == kFloat16 || source.scalar_type() == kBFloat16) &&
+        (source.scalar_type() == tensor::kFloat32 || source.scalar_type() == tensor::kFloat16 ||
+         source.scalar_type() == tensor::kBFloat16) &&
         source.is_contiguous() && output.is_contiguous();
     auto launch = [&]<typename Value>() {
         if (contiguous_unary) {
@@ -361,7 +363,8 @@ DenseTensor unary_cuda(const DenseTensor& source, int operation, double first, d
     return output;
 }
 
-DenseTensor binary_cuda(const DenseTensor& left_source, const DenseTensor& right_source, int operation) {
+tensor::DenseTensor binary_cuda(const tensor::DenseTensor& left_source, const tensor::DenseTensor& right_source,
+                                int operation) {
     left_source.require_dense();
     right_source.require_dense();
     if (left_source.device() != right_source.device())
@@ -376,13 +379,14 @@ DenseTensor binary_cuda(const DenseTensor& left_source, const DenseTensor& right
     auto right = right_source.scalar_type() == type ? right_source : right_source.to(type);
     const auto shape = broadcast_shape(left, right);
     const bool comparison = operation >= 4 && operation <= 7 || operation == 10 || operation == 11;
-    auto output = empty(shape, left.options().dtype(comparison ? kBool : type));
+    auto output = empty(shape, left.options().dtype(comparison ? tensor::kBool : type));
     const auto left_view = align_for_broadcast(left, shape);
     const auto right_view = align_for_broadcast(right, shape);
     const auto [blocks, threads] = launch_geometry(output.numel());
     const auto stream = current_stream(left.get_device()).stream();
     const bool contiguous_binary =
-        operation >= 0 && operation <= 3 && (type == kFloat32 || type == kFloat16 || type == kBFloat16) &&
+        operation >= 0 && operation <= 3 &&
+        (type == tensor::kFloat32 || type == tensor::kFloat16 || type == tensor::kBFloat16) &&
         same_shape(left, right) && left.is_contiguous() && right.is_contiguous() && output.is_contiguous();
     auto launch = [&]<typename Value>() {
         if (contiguous_binary) {
@@ -402,7 +406,8 @@ DenseTensor binary_cuda(const DenseTensor& left_source, const DenseTensor& right
     return output;
 }
 
-DenseTensor scalar_binary_cuda(const DenseTensor& left, double right, int operation, bool scalar_first) {
+tensor::DenseTensor scalar_binary_cuda(const tensor::DenseTensor& left, double right, int operation,
+                                       bool scalar_first) {
     left.require_dense();
     if (left.is_cpu())
         return host::scalar(left, right, operation, scalar_first);
@@ -410,13 +415,14 @@ DenseTensor scalar_binary_cuda(const DenseTensor& left, double right, int operat
         throw std::invalid_argument("native scalar CUDA op requires a CUDA tensor");
     }
     const bool comparison = operation >= 4 && operation <= 7 || operation == 10 || operation == 11;
-    auto output = empty(left.sizes(), left.options().dtype(comparison ? kBool : left.scalar_type()));
+    auto output = empty(left.sizes(), left.options().dtype(comparison ? tensor::kBool : left.scalar_type()));
     const auto [blocks, threads] = launch_geometry(left.numel());
     const auto stream = current_stream(left.get_device()).stream();
-    const bool contiguous_scalar =
-        operation >= 0 && operation <= 3 &&
-        (left.scalar_type() == kFloat32 || left.scalar_type() == kFloat16 || left.scalar_type() == kBFloat16) &&
-        left.is_contiguous() && output.is_contiguous() && static_cast<double>(static_cast<float>(right)) == right;
+    const bool contiguous_scalar = operation >= 0 && operation <= 3 &&
+                                   (left.scalar_type() == tensor::kFloat32 || left.scalar_type() == tensor::kFloat16 ||
+                                    left.scalar_type() == tensor::kBFloat16) &&
+                                   left.is_contiguous() && output.is_contiguous() &&
+                                   static_cast<double>(static_cast<float>(right)) == right;
     auto launch = [&]<typename Value>() {
         if (contiguous_scalar) {
             contiguous_scalar_kernel<Value><<<blocks, threads, 0, stream>>>(
@@ -437,7 +443,7 @@ DenseTensor scalar_binary_cuda(const DenseTensor& left, double right, int operat
 
 } // namespace tyloi::cuda
 
-namespace tyloi {
+namespace tyloi::tensor {
 
 DenseTensor operator+(const DenseTensor& left, const DenseTensor& right) { return cuda::binary_cuda(left, right, 0); }
 DenseTensor operator+(const DenseTensor& left, double right) { return cuda::scalar_binary_cuda(left, right, 0); }
@@ -468,39 +474,47 @@ DenseTensor operator==(const DenseTensor& left, double right) { return left.eq(r
 DenseTensor operator!=(const DenseTensor& left, const DenseTensor& right) { return left.ne(right); }
 DenseTensor operator!=(const DenseTensor& left, double right) { return left.ne(right); }
 
-} // namespace tyloi
+} // namespace tyloi::tensor
 
 namespace tyloi::cuda {
 
-DenseTensor sin(const DenseTensor& input) { return unary_cuda(input, 9); }
-DenseTensor cos(const DenseTensor& input) { return unary_cuda(input, 10); }
-DenseTensor sigmoid(const DenseTensor& input) { return unary_cuda(input, 11); }
-DenseTensor tanh(const DenseTensor& input) { return unary_cuda(input, 12); }
-DenseTensor relu(const DenseTensor& input) { return unary_cuda(input, 13); }
-DenseTensor rsqrt(const DenseTensor& input) { return unary_cuda(input, 14); }
-DenseTensor reciprocal(const DenseTensor& input) { return unary_cuda(input, 15); }
-DenseTensor ceil(const DenseTensor& input) { return unary_cuda(input, 16); }
-DenseTensor softplus(const DenseTensor& input) { return unary_cuda(input, 17); }
-DenseTensor log(const DenseTensor& input) { return unary_cuda(input, 18); }
-DenseTensor log1p(const DenseTensor& input) { return unary_cuda(input, 19); }
-DenseTensor log2(const DenseTensor& input) { return unary_cuda(input, 20); }
-DenseTensor exp2(const DenseTensor& input) { return unary_cuda(input, 21); }
-DenseTensor silu(const DenseTensor& input) { return unary_cuda(input, 22); }
-DenseTensor gelu(const DenseTensor& input, const std::string& approximation) {
+tensor::DenseTensor sin(const tensor::DenseTensor& input) { return unary_cuda(input, 9); }
+tensor::DenseTensor cos(const tensor::DenseTensor& input) { return unary_cuda(input, 10); }
+tensor::DenseTensor sigmoid(const tensor::DenseTensor& input) { return unary_cuda(input, 11); }
+tensor::DenseTensor tanh(const tensor::DenseTensor& input) { return unary_cuda(input, 12); }
+tensor::DenseTensor relu(const tensor::DenseTensor& input) { return unary_cuda(input, 13); }
+tensor::DenseTensor rsqrt(const tensor::DenseTensor& input) { return unary_cuda(input, 14); }
+tensor::DenseTensor reciprocal(const tensor::DenseTensor& input) { return unary_cuda(input, 15); }
+tensor::DenseTensor ceil(const tensor::DenseTensor& input) { return unary_cuda(input, 16); }
+tensor::DenseTensor softplus(const tensor::DenseTensor& input) { return unary_cuda(input, 17); }
+tensor::DenseTensor log(const tensor::DenseTensor& input) { return unary_cuda(input, 18); }
+tensor::DenseTensor log1p(const tensor::DenseTensor& input) { return unary_cuda(input, 19); }
+tensor::DenseTensor log2(const tensor::DenseTensor& input) { return unary_cuda(input, 20); }
+tensor::DenseTensor exp2(const tensor::DenseTensor& input) { return unary_cuda(input, 21); }
+tensor::DenseTensor silu(const tensor::DenseTensor& input) { return unary_cuda(input, 22); }
+tensor::DenseTensor gelu(const tensor::DenseTensor& input, const std::string& approximation) {
     if (approximation != "none" && approximation != "tanh")
         throw std::invalid_argument("unknown GELU approximation");
     return unary_cuda(input, approximation == "tanh" ? 27 : 23);
 }
-DenseTensor exp(const DenseTensor& input) { return unary_cuda(input, 2); }
-DenseTensor sqrt(const DenseTensor& input) { return unary_cuda(input, 3); }
-DenseTensor pow(const DenseTensor& input, double exponent) { return unary_cuda(input, 24, exponent); }
-DenseTensor pow(const DenseTensor& input, const DenseTensor& exponent) { return binary_cuda(input, exponent, 12); }
-DenseTensor remainder(const DenseTensor& input, double divisor) { return unary_cuda(input, 7, divisor); }
-DenseTensor clamp(const DenseTensor& input, double minimum, double maximum) {
+tensor::DenseTensor exp(const tensor::DenseTensor& input) { return unary_cuda(input, 2); }
+tensor::DenseTensor sqrt(const tensor::DenseTensor& input) { return unary_cuda(input, 3); }
+tensor::DenseTensor pow(const tensor::DenseTensor& input, double exponent) { return unary_cuda(input, 24, exponent); }
+tensor::DenseTensor pow(const tensor::DenseTensor& input, const tensor::DenseTensor& exponent) {
+    return binary_cuda(input, exponent, 12);
+}
+tensor::DenseTensor remainder(const tensor::DenseTensor& input, double divisor) {
+    return unary_cuda(input, 7, divisor);
+}
+tensor::DenseTensor clamp(const tensor::DenseTensor& input, double minimum, double maximum) {
     return unary_cuda(input, 4, minimum, maximum);
 }
-DenseTensor clamp_min(const DenseTensor& input, double minimum) { return unary_cuda(input, 5, minimum); }
-DenseTensor clamp_max(const DenseTensor& input, double maximum) { return unary_cuda(input, 6, maximum); }
-DenseTensor isfinite(const DenseTensor& input) { return unary_cuda(input, 25); }
-DenseTensor isneginf(const DenseTensor& input) { return unary_cuda(input, 26); }
+tensor::DenseTensor clamp_min(const tensor::DenseTensor& input, double minimum) {
+    return unary_cuda(input, 5, minimum);
+}
+tensor::DenseTensor clamp_max(const tensor::DenseTensor& input, double maximum) {
+    return unary_cuda(input, 6, maximum);
+}
+tensor::DenseTensor isfinite(const tensor::DenseTensor& input) { return unary_cuda(input, 25); }
+tensor::DenseTensor isneginf(const tensor::DenseTensor& input) { return unary_cuda(input, 26); }
 } // namespace tyloi::cuda

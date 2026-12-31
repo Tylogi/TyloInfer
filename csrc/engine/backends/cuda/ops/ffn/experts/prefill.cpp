@@ -8,10 +8,11 @@
 
 namespace tyloi::cuda {
 
-DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tensor& down,
-                                    const weights::ExpertRows& rows, const DenseTensor& input,
-                                    const std::function<DenseTensor(const DenseTensor&, const DenseTensor&)>& activate,
-                                    std::optional<double> fused_swiglu) {
+tensor::DenseTensor project_prefill_experts(
+    std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, const weights::ExpertRows& rows,
+    const tensor::DenseTensor& input,
+    const std::function<tensor::DenseTensor(const tensor::DenseTensor&, const tensor::DenseTensor&)>& activate,
+    std::optional<double> fused_swiglu) {
     if (gate_up.empty() || gate_up.size() > 2 || rows.tokens <= 32 || rows.groups.empty() ||
         rows.device_ids.defined() || input.dim() != 2 || input.size(0) != rows.tokens || !activate || !down)
         return {};
@@ -22,7 +23,7 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
         auto result =
             gate_up.size() == 1
                 ? gguf::project_prefill_moe(*g, *d, rows, input,
-                                            [&](const DenseTensor& values) { return activate(values, {}); })
+                                            [&](const tensor::DenseTensor& values) { return activate(values, {}); })
                 : gguf::project_prefill_moe(*g, *u, *d, rows, input, *fused_swiglu > 0 ? fused_swiglu : std::nullopt);
         if (result.defined())
             return result;
@@ -31,7 +32,7 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
     std::array<ExpertPrefillOperator, 3> arithmetic;
     const auto roles = gate_up.size() + 1;
     const auto input_type = input.scalar_type();
-    if (input_type != kFloat16)
+    if (input_type != tensor::kFloat16)
         return {};
     for (std::size_t role = 0; role < roles; ++role) {
         const auto& weight = role == gate_up.size() ? down : gate_up[role];
@@ -43,9 +44,9 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
             return {};
     }
     auto result = cuda::empty({rows.tokens * rows.routes, down.size(1)}, input.options());
-    std::vector<DenseTensor> hidden;
+    std::vector<tensor::DenseTensor> hidden;
     weights::ExpertRows compact{};
-    DenseTensor compact_input, destinations, compact_hidden;
+    tensor::DenseTensor compact_input, destinations, compact_hidden;
     std::array<bool, 3> grouped{};
     auto& profiler = Executor::current().profiler();
     const auto order = routed_prefill_order(rows.groups);
@@ -87,7 +88,7 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
         hidden.resize(wave.indices.size());
         if (wave.indices.size() < 2 || std::ranges::none_of(grouped, [](bool batch) { return batch; }))
             return;
-        std::vector<DenseTensor> inputs, slots;
+        std::vector<tensor::DenseTensor> inputs, slots;
         compact.routes = 1;
         compact.experts = rows.experts;
         for (const auto index : wave.indices) {
@@ -102,16 +103,16 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
         destinations = cuda::cat(slots, 0);
     };
     const auto project_grouped = [&](std::size_t role, const RoutedPrefillWave& wave,
-                                     const weights::RoutedImages& images, const DenseTensor& source,
+                                     const weights::RoutedImages& images, const tensor::DenseTensor& source,
                                      std::int64_t width) {
         if (!grouped[role])
-            return DenseTensor{};
+            return tensor::DenseTensor{};
         auto output = cuda::empty({compact.tokens, width}, source.options());
         std::optional<CudaProfiler::Range> profile;
         if (profiler.enabled)
             profile.emplace(profiler, "moe.prefill.grouped_projection");
         if (!arithmetic[role].routed(images.images, wave.experts, compact, 0, source, output, true))
-            return DenseTensor{};
+            return tensor::DenseTensor{};
         if (profile)
             profile->finish();
         return output;
@@ -136,7 +137,7 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
                 return output;
             };
             auto left = project(0);
-            auto right = gate_up.size() == 2 ? project(1) : DenseTensor{};
+            auto right = gate_up.size() == 2 ? project(1) : tensor::DenseTensor{};
             compact_input = {};
             compact_hidden = activate(left, right);
         } else {
@@ -145,7 +146,7 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
                 auto selected = input.index_select(0, rows.indices().inputs.narrow(0, group.begin, group.count));
                 auto left = arithmetic[0].project(group.expert, images[0].images[i], selected);
                 auto right = gate_up.size() == 2 ? arithmetic[1].project(group.expert, images[1].images[i], selected)
-                                                 : DenseTensor{};
+                                                 : tensor::DenseTensor{};
                 hidden[i] = activate(left, right);
             }
         }
@@ -154,7 +155,7 @@ DenseTensor project_prefill_experts(std::span<const Tensor> gate_up, const Tenso
     };
     const auto run_down = [&](const RoutedPrefillWave& wave, const weights::RoutedImages& images) {
         auto output = compact_hidden.defined() ? project_grouped(roles - 1, wave, images, compact_hidden, down.size(1))
-                                               : DenseTensor{};
+                                               : tensor::DenseTensor{};
         if (output.defined()) {
             result.index_copy_(0, destinations, output);
         } else {

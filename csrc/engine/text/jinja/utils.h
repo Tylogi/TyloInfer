@@ -8,7 +8,7 @@
 #include <sstream>
 #include <string>
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 inline void string_replace_all(std::string& value, std::string_view search, std::string_view replacement) {
     tyloi::util::replace_all(value, search, replacement);
@@ -130,4 +130,4 @@ struct hasher {
     }
 };
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

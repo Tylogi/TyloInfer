@@ -119,7 +119,6 @@ void prepare_residual_activation(const float* down, const float* injection, std:
     const auto status = cudaGetLastError();
     if (status != cudaSuccess)
         throw std::runtime_error(cudaGetErrorString(status));
-
 }
 
 bool residual_mix_supported(ggml_type type) noexcept {
@@ -139,7 +138,7 @@ void residual_mix(ggml_type type, const void* packed, std::uint64_t stride, std:
                   cudaStream_t stream) {
     if (!residual_mix_supported(type) || tokens < 1 || tokens > 4 || streams < 1 || streams > INT_MAX ||
         rows < streams || rows % streams || rows > INT_MAX || columns < 1 || columns > INT_MAX ||
-        columns % ggml_blck_size(type) || stride < tyloi::gguf::row_bytes(type, columns) ||
+        columns % ggml_blck_size(type) || stride < encoding::ggml::row_bytes(type, columns) ||
         stride > UINT64_MAX / std::uint64_t(rows) || !packed || !input || !normalized || !output)
         throw std::invalid_argument("GGUF residual mix geometry/storage differs");
     const auto launch = [&]<int Format, int M>() {
@@ -151,7 +150,6 @@ void residual_mix(ggml_type type, const void* packed, std::uint64_t stride, std:
         const auto status = cudaGetLastError();
         if (status != cudaSuccess)
             throw std::runtime_error(cudaGetErrorString(status));
-
     };
     const auto dispatch = [&]<int Format>() {
         if (tokens == 1)

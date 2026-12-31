@@ -13,7 +13,7 @@
 namespace tyloi::ops {
 struct Compact::Impl {
     cuda::HostBuffer host{128};
-    DenseTensor storage = cuda::zeros({1}, TensorOptions().device(kCUDA).dtype(kInt32));
+    tensor::DenseTensor storage = cuda::zeros({1}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt32));
     int previous = -1;
     Impl() { cuda::charge_tensor_host_bytes(host.size()); }
     ~Impl() { cuda::tensor_host_bytes.fetch_sub(host.size()); }
@@ -38,12 +38,12 @@ void Compact::set(bool enabled, const char* role, std::int64_t rows) {
     std::cerr << "runtime_mtp_compact_control role=" << role << " rows=" << rows << " enabled=" << int(enabled) << '\n';
     impl_->previous = int(enabled);
 }
-Tensor Compact::forward(const Tensor& logits) const {
+tensor::Tensor Compact::forward(const tensor::Tensor& logits) const {
     (void)cuda::Executor::current();
-    const auto* value = logits.representation<DenseTensor>();
+    const auto* value = logits.representation<tensor::DenseTensor>();
     if (!value || !value->defined() || !value->is_cuda() || value->device() != impl_->storage.device())
         throw std::invalid_argument("compact logits must be dense on the control device");
-    Tensor result{DenseTensor{}};
+    tensor::Tensor result{tensor::DenseTensor{}};
     result.dense() = sample_top_k_compact_if_cuda(*value, 64, impl_->storage.data_ptr<std::int32_t>());
     return result;
 }

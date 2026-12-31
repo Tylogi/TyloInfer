@@ -23,16 +23,16 @@ namespace tyloi::cuda {
 namespace {
 constexpr const char* insufficient = "kv_memory_insufficient: available VRAM and RAM cannot hold the configured KV "
                                      "cache; choose automatic with SSD KV or reduce context length";
-std::size_t width_bytes(const TensorOptions& options) { return scalar_size(options.scalar_type()); }
+std::size_t width_bytes(const tensor::TensorOptions& options) { return tensor::scalar_size(options.scalar_type()); }
 } // namespace
 
-engine::KvOptions kv_memory_options(const state::KvPrecisionPolicy* precision) {
-    engine::KvOptions o;
+memory::KvOptions kv_memory_options(const state::KvPrecisionPolicy* precision) {
+    memory::KvOptions o;
     o.relative_kv_int8 = (precision ? *precision : state::KvPrecisionPolicy{}).relative_int8();
     return o;
 }
 
-void configure_qsa_kv_memory(engine::KvOptions& policy, const engine::KvLoadOptions& load, bool supported_layout) {
+void configure_qsa_kv_memory(memory::KvOptions& policy, const engine::KvLoadOptions& load, bool supported_layout) {
     // Relative INT8 can use compact QSA even when a packed store would encode it with eight bits.
     const bool packed_kv = load.precision.turboquant_bits.value_or(0) > 0;
     using Mode = engine::QsaCacheMode;
@@ -113,13 +113,13 @@ void configure_qsa_kv_memory(engine::KvOptions& policy, const engine::KvLoadOpti
     }
 }
 
-std::string qsa_session_key(const engine::KvOptions& policy) {
+std::string qsa_session_key(const memory::KvOptions& policy) {
     if (!policy.qsa_ram_bits)
         return {};
     return ";qsa-ram-session=" + std::to_string(*policy.qsa_ram_bits) + (policy.qsa_fixed_precision ? "-fixed" : "");
 }
 
-KvMemoryManager::KvMemoryManager(engine::KvOptions options) : options_(std::move(options)) {
+KvMemoryManager::KvMemoryManager(memory::KvOptions options) : options_(std::move(options)) {
     if (options_.placement != "auto" && options_.placement != "auto_ssd" && options_.placement != "vram" &&
         options_.placement != "ram")
         throw std::invalid_argument("invalid KV placement");
@@ -129,7 +129,8 @@ KvMemoryManager::KvMemoryManager(engine::KvOptions options) : options_(std::move
     if (!options_.ram_preallocated && options_.placement != "auto_ssd")
         throw std::invalid_argument("kv_ssd_required: disabling RAM preallocation requires SSD KV");
 }
-std::shared_ptr<CompactQsaAllocation> KvMemoryManager::register_compact_index(Device device, std::size_t bytes) {
+std::shared_ptr<CompactQsaAllocation> KvMemoryManager::register_compact_index(tensor::Device device,
+                                                                              std::size_t bytes) {
     std::size_t required = bytes;
     for (auto it = compact_indexes_.begin(); it != compact_indexes_.end();) {
         if (const auto index = it->lock()) {
@@ -145,7 +146,7 @@ std::shared_ptr<CompactQsaAllocation> KvMemoryManager::register_compact_index(De
     compact_indexes_.push_back(index);
     return index;
 }
-std::size_t KvMemoryManager::spill_compact_indexes(Device device, std::size_t bytes) {
+std::size_t KvMemoryManager::spill_compact_indexes(tensor::Device device, std::size_t bytes) {
     if (!bytes || compact_indexes_.empty() || options_.placement == "vram" || options_.gpu_budget)
         return 0;
     const DeviceGuard guard(device.index);
@@ -154,7 +155,7 @@ std::size_t KvMemoryManager::spill_compact_indexes(Device device, std::size_t by
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, device.index));
     if (!mapped || !unified)
         return 0;
-    auto remaining_ram = engine::available_kv_ram(options_);
+    auto remaining_ram = memory::available_kv_ram(options_);
     if (options_.ram_limit_set) {
         for (const auto& [name, used] : metrics())
             if (name == "kv_memory_ram_bytes") {
@@ -173,7 +174,7 @@ std::size_t KvMemoryManager::spill_compact_indexes(Device device, std::size_t by
             continue;
         try {
             cache->relocate_indexer(true);
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             break;
         }
         moved += index->index_bytes;
@@ -200,8 +201,7 @@ void KvMemoryManager::bind_budget(engine::Budget* budget) {
         offload_->bind_budget(budget);
 }
 
-void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, Residency& cache,
-                                      std::size_t minimum_experts) {
+void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, Residency& cache, std::size_t minimum_experts) {
     const auto& layout = allocation.layout;
     const auto context = default_context(layout.device.index);
     const auto reserve = engine::prefill_budget_add(cache.storage_workspace_reserve(), minimum_experts);
@@ -214,12 +214,12 @@ void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, Residency&
     }
     if (layout.index_bytes) {
         const bool automatic = available < required && options_.placement != "vram" && !options_.gpu_budget &&
-                               engine::available_kv_ram(options_) >= layout.index_bytes;
+                               memory::available_kv_ram(options_) >= layout.index_bytes;
         if (automatic) {
             int mapped = 0, unified = 0;
             TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, layout.device.index));
             TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, layout.device.index));
-            allocation.host_indexer = mapped && unified && engine::available_kv_ram(options_) >= layout.index_bytes;
+            allocation.host_indexer = mapped && unified && memory::available_kv_ram(options_) >= layout.index_bytes;
         }
     }
     const auto index = allocation.host_indexer ? 0 : layout.index_bytes;
@@ -239,7 +239,7 @@ void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, Residency&
         return;
     }
 
-    const engine::KvDemand demand{.raw = layout.packed_bytes,
+    const memory::KvDemand demand{.raw = layout.packed_bytes,
                                   .index = index,
                                   .reserve = fixed,
                                   .per_cell = layout.block_bytes,
@@ -267,8 +267,7 @@ void KvMemoryManager::finalize_packed(PackedKvAllocation& allocation, Residency&
 }
 
 std::shared_ptr<KvMemoryAllocation> KvMemoryManager::add(int64_t maximum, int64_t heads, int64_t kw, int64_t vw,
-                                                         int64_t iw, int64_t pool,
-                                                         const ::tyloi::TensorOptions& options,
+                                                         int64_t iw, int64_t pool, const tensor::TensorOptions& options,
                                                          int64_t selected_columns) {
     if (ready_) {
         auto policy = options_;
@@ -332,7 +331,7 @@ void KvMemoryManager::finalize(tyloi::Residency& cache, std::size_t minimum_expe
         return;
     }
     const bool admission = budget_ && options_.additional_request;
-    auto device = tyloi::Device(tyloi::kCUDA);
+    auto device = tensor::Device(tensor::kCUDA);
     for (const auto& weak : allocations_)
         if (auto a = weak.lock()) {
             device = a->options.target_device();
@@ -381,7 +380,7 @@ void KvMemoryManager::finalize(tyloi::Residency& cache, std::size_t minimum_expe
                                                             (a->layout.key_width + a->layout.value_width) *
                                                             width_bytes(a->options));
             }
-    const engine::KvDemand demand{.raw = raw,
+    const memory::KvDemand demand{.raw = raw,
                                   .index = index,
                                   .reserve = reserve,
                                   .per_cell = per_cell,
@@ -396,10 +395,10 @@ void KvMemoryManager::finalize(tyloi::Residency& cache, std::size_t minimum_expe
                                   .discrete = discrete,
                                   .dynamic_available = options_.dynamic && vmm::vmm_available(),
                                   .admission = admission};
-    const auto layout_bytes = [&](const engine::KvPlacement& placement) {
+    const auto layout_bytes = [&](const memory::KvPlacement& placement) {
         const auto& offload_config = placement.offload;
-        std::vector<std::pair<tyloi::Device, std::size_t>> required;
-        const auto add = [&](tyloi::Device device, std::size_t bytes) {
+        std::vector<std::pair<tensor::Device, std::size_t>> required;
+        const auto add = [&](tensor::Device device, std::size_t bytes) {
             auto entry =
                 std::find_if(required.begin(), required.end(), [&](const auto& item) { return item.first == device; });
             if (entry == required.end())
@@ -513,10 +512,10 @@ void KvMemoryManager::finalize(tyloi::Residency& cache, std::size_t minimum_expe
                   << " raw_ram_required=" << raw - std::min(raw, gpu)
                   << " ram_preallocated=" << options_.ram_preallocated << " exclusive=" << selected.exclusive << "\n";
 }
-std::vector<std::pair<tyloi::Device, std::size_t>> KvMemoryManager::growth(int64_t tokens) const {
+std::vector<std::pair<tensor::Device, std::size_t>> KvMemoryManager::growth(int64_t tokens) const {
     if (tokens < 0)
         throw std::invalid_argument("KV growth position must be nonnegative");
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     for (const auto& weak : allocations_)
         if (auto allocation = weak.lock()) {
             const auto bytes = allocation->growth_bytes(std::min(allocation->layout.maximum, tokens));

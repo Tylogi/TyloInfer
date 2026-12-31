@@ -21,33 +21,33 @@ constexpr std::string_view kHfTokenizerTemplateAsset = "__mfq_asset__/hf/chat_te
 } // namespace
 
 bool has_embedded_hf_tokenizer(const ModelSource& source) noexcept {
-    return source.has_asset(kModelConfigAsset) && source.has_asset(kHfTokenizerDefinitionAsset) &&
+    return source.has_asset(weights::kModelConfigAsset) && source.has_asset(kHfTokenizerDefinitionAsset) &&
            source.has_asset(kHfTokenizerSettingsAsset);
 }
 
 std::vector<std::uint8_t> embedded_hf_tokenizer_gguf(const ModelSource& source) {
     if (!has_embedded_hf_tokenizer(source))
         throw std::invalid_argument("incomplete embedded HF tokenizer");
-    engine::HfTokenizerAssets assets{source.read_asset(kModelConfigAsset),
-                                     source.read_asset(kHfTokenizerDefinitionAsset),
-                                     source.read_asset(kHfTokenizerSettingsAsset), std::nullopt, std::nullopt};
+    text::HfTokenizerAssets assets{source.read_asset(weights::kModelConfigAsset),
+                                   source.read_asset(kHfTokenizerDefinitionAsset),
+                                   source.read_asset(kHfTokenizerSettingsAsset), std::nullopt, std::nullopt};
     if (source.has_asset(kHfTokenizerGenerationAsset))
         assets.generation = source.read_asset(kHfTokenizerGenerationAsset);
     if (source.has_asset(kHfTokenizerTemplateAsset))
         assets.template_source = source.read_asset(kHfTokenizerTemplateAsset);
-    return engine::hf_tokenizer_gguf(assets);
+    return text::hf_tokenizer_gguf(assets);
 }
 
 namespace {
-std::unique_ptr<engine::Tokenizer> load_tokenizer(const ModelSource& source) {
-    if (source.has_asset(kTokenizerGgufAsset)) {
-        const auto bytes = source.read_asset(kTokenizerGgufAsset);
+std::unique_ptr<text::Tokenizer> load_tokenizer(const ModelSource& source) {
+    if (source.has_asset(weights::kTokenizerGgufAsset)) {
+        const auto bytes = source.read_asset(weights::kTokenizerGgufAsset);
         std::vector<std::uint8_t> tokenizer(bytes.size());
         if (!bytes.empty())
             std::memcpy(tokenizer.data(), bytes.data(), bytes.size());
-        return std::make_unique<engine::Tokenizer>(tokenizer);
+        return std::make_unique<text::Tokenizer>(tokenizer);
     }
-    return std::make_unique<engine::Tokenizer>(embedded_hf_tokenizer_gguf(source));
+    return std::make_unique<text::Tokenizer>(embedded_hf_tokenizer_gguf(source));
 }
 
 constexpr char kReplacement[] = "\xEF\xBF\xBD";

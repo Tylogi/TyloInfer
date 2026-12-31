@@ -1,5 +1,7 @@
 #pragma once
-namespace tyloi { class Residency; }
+namespace tyloi {
+class Residency;
+}
 #include "engine/memory/policy.h"
 
 #include "engine/ops/kv_storage.h"
@@ -28,13 +30,13 @@ class KvOffloadStore {
     using BlockPtr = std::shared_ptr<Block>;
     struct GatherLayout {
         int64_t rows, width, descriptors;
-        ::tyloi::ScalarType dtype;
+        tensor::ScalarType dtype;
         std::size_t gpu_bytes() const;
         std::size_t host_bytes() const;
     };
-    static GatherLayout gather_layout(int64_t rows, int64_t width, ::tyloi::ScalarType dtype, int64_t heads = 1,
+    static GatherLayout gather_layout(int64_t rows, int64_t width, tensor::ScalarType dtype, int64_t heads = 1,
                                       int64_t key_width = 0);
-    std::shared_ptr<ops::KvGatherWorkspace> gather_workspace(int64_t rows, int64_t width, ::tyloi::ScalarType dtype,
+    std::shared_ptr<ops::KvGatherWorkspace> gather_workspace(int64_t rows, int64_t width, tensor::ScalarType dtype,
                                                              int64_t heads = 1, int64_t key_width = 0,
                                                              std::uintptr_t stream = 0);
     std::shared_ptr<ops::KvGatherWorkspace> find_graph_gather(const GatherLayout& layout, std::int64_t heads = 1,
@@ -42,11 +44,11 @@ class KvOffloadStore {
     std::size_t graph_workspace_bytes() const;
     void reclaim_idle_gathers();
     // Metal borrows this executor; it outlives the store and is active during device operations.
-    explicit KvOffloadStore(state::KvOffloadConfig config, ::tyloi::Executor* executor = nullptr);
+    explicit KvOffloadStore(memory::KvOffloadConfig config, ::tyloi::Executor* executor = nullptr);
     ~KvOffloadStore();
-    BlockPtr write(const ::tyloi::Tensor& rows);
-    ::tyloi::Tensor read(const BlockPtr& block);
-    const state::KvOffloadConfig& config() const;
+    BlockPtr write(const tensor::Tensor& rows);
+    tensor::Tensor read(const BlockPtr& block);
+    const memory::KvOffloadConfig& config() const;
     std::vector<std::pair<std::string, double>> metrics() const;
     void flush();
     void bind_budget(tyloi::engine::Budget* budget);
@@ -66,26 +68,27 @@ class KvOffloadSequence {
         std::weak_ptr<KvOffloadStore> owner;
         std::vector<std::weak_ptr<KvOffloadStore::Block>> blocks;
         std::int64_t position = 0, width = 0, block_rows = 0;
-        ScalarType dtype = kFloat16;
+        tensor::ScalarType dtype = tensor::kFloat16;
     };
     KvOffloadSequence(std::shared_ptr<KvOffloadStore> store, int64_t width, int64_t block_rows,
-                      ::tyloi::ScalarType dtype = ::tyloi::kFloat16);
+                      tensor::ScalarType dtype = tensor::kFloat16);
     int64_t position() const { return position_; }
     void reset();
     void truncate(int64_t position);
-    void append(const ::tyloi::Tensor& rows);
-    bool supports_staged_host_append(ScalarType dtype) const;
-    void append_host(const ::tyloi::Tensor& rows, bool transferred_from_device = false);
+    void append(const tensor::Tensor& rows);
+    bool supports_staged_host_append(tensor::ScalarType dtype) const;
+    void append_host(const tensor::Tensor& rows, bool transferred_from_device = false);
     Bookmark bookmark() const;
-    void restore_host(const ::tyloi::Tensor& rows, const Bookmark&);
-    ::tyloi::Tensor gather(const std::vector<int64_t>& rows) const;
+    void restore_host(const tensor::Tensor& rows, const Bookmark&);
+    tensor::Tensor gather(const std::vector<int64_t>& rows) const;
     // Returns compact KV rows and the corresponding remapped selections.
-    std::pair<Tensor, Tensor> gather_selected(const Tensor& selections, std::uintptr_t stream,
-                                              std::size_t output_row_bytes = 0) const;
+    std::pair<tensor::Tensor, tensor::Tensor> gather_selected(const tensor::Tensor& selections, std::uintptr_t stream,
+                                                              std::size_t output_row_bytes = 0) const;
     // Attention queries are independent. Bound each contiguous query window by the
     // admitted staging space, sharing rows selected by several queries in that window.
-    void gather_selected_windows(const Tensor& selections, std::uintptr_t stream, std::size_t output_row_bytes,
-                                 const std::function<void(Tensor rows, Tensor remapped, int64_t first)>& consume) const;
+    void gather_selected_windows(
+        const tensor::Tensor& selections, std::uintptr_t stream, std::size_t output_row_bytes,
+        const std::function<void(tensor::Tensor rows, tensor::Tensor remapped, int64_t first)>& consume) const;
     // Shared staging is reused between completed decode graph segments. The
     // prior consumer must finish before the next call overwrites these buffers.
     void gather_into(const std::vector<int64_t>& rows, const ops::KvGatherWorkspace& workspace) const;
@@ -100,20 +103,21 @@ class KvOffloadSequence {
                                                              int64_t key_width = 0) const {
         return store_->gather_workspace(rows, width_, dtype_, heads, key_width);
     }
-    ::tyloi::Tensor range(int64_t start, int64_t count) const;
-    ::tyloi::Tensor range_host(int64_t start, int64_t count) const;
+    tensor::Tensor range(int64_t start, int64_t count) const;
+    tensor::Tensor range_host(int64_t start, int64_t count) const;
 
   private:
     bool host_only() const;
-    void append_host_only(const ::tyloi::Tensor& rows, bool from_device);
+    void append_host_only(const tensor::Tensor& rows, bool from_device);
     bool truncate_host(int64_t position);
     std::size_t gather_row_limit(std::size_t output_row_bytes) const;
-    std::pair<Tensor, Tensor> materialize_selection(Tensor remapped, const std::vector<int64_t>& unique,
-                                                    std::uintptr_t stream, std::size_t limit) const;
+    std::pair<tensor::Tensor, tensor::Tensor> materialize_selection(tensor::Tensor remapped,
+                                                                    const std::vector<int64_t>& unique,
+                                                                    std::uintptr_t stream, std::size_t limit) const;
     std::shared_ptr<KvOffloadStore> store_;
     int64_t width_, block_rows_, position_ = 0;
-    ::tyloi::ScalarType dtype_;
-    ::tyloi::TensorOptions options_;
+    tensor::ScalarType dtype_;
+    tensor::TensorOptions options_;
     std::vector<KvOffloadStore::BlockPtr> blocks_;
 };
 } // namespace tyloi::state

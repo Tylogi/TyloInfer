@@ -5,7 +5,7 @@
  * Copyright 2026 AgentionAI (Laurent Zuijdwijk). Licensed under the Apache License, Version 2.0 (see LICENSE and
  * NOTICE).
  *
- * Tensor format: trellis-coded quantization with Hadamard rotation, in the
+ * tyloi::tensor::Tensor format: trellis-coded quantization with Hadamard rotation, in the
  * family of QTIP (Tseng et al., 2024). Format, encoder and kernels: AgentionAI.
  *
  * Dependency-free C11. See SPEC.md for the normative byte-level definition.

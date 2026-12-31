@@ -69,29 +69,29 @@ Model read(std::shared_ptr<const tyloi::ModelSource> source, std::string_view de
     return model;
 }
 
-void load(Model& model, const tyloi::weights::Loader& weights, const LayerPlacementConfig& placement, int cpu_layers,
-          const tyloi::ops::YarnScaling& yarn) {
+void load(Model& model, const tyloi::weights::Loader& weights, const weights::LayerPlacementConfig& placement,
+          int cpu_layers, const tyloi::ops::YarnScaling& yarn) {
     const auto& config = model.config;
     MfqCudaGuard guard(weights.placement.target.index);
-    const auto make_rope = [&](::tyloi::Device device) {
+    const auto make_rope = [&](tensor::Device device) {
         RopeCache rope(config.max_position_embeddings, config.rotary_dim, config.rope_base, 0, -1, device, false, yarn);
 
         return rope.view();
     };
-    model.rope = make_rope(::tyloi::Device(::tyloi::kCUDA, weights.placement.target.index));
+    model.rope = make_rope(tensor::Device(tensor::kCUDA, weights.placement.target.index));
     if (cpu_layers > 0)
-        model.cpu_rope = make_rope(::tyloi::Device(::tyloi::kCPU));
+        model.cpu_rope = make_rope(tensor::Device(tensor::kCPU));
     if (placement.enabled())
         for (int device : placement.devices) {
             MfqCudaGuard device_guard(device);
-            model.device_ropes.emplace(device, make_rope(::tyloi::Device(::tyloi::kCUDA, device)));
+            model.device_ropes.emplace(device, make_rope(tensor::Device(tensor::kCUDA, device)));
         }
     const bool separate = !config.tie_word_embeddings && weights.has("model.output.weight");
     model.embed = weights.embedding("model.token_embedding.weight", separate);
     model.output_norm = weights.tensor("model.output_norm.weight");
-    model.lm_head = separate ? weights.weight("model.output.weight", TensorParallelAxis::Output)
+    model.lm_head = separate ? weights.weight("model.output.weight", weights::TensorParallelAxis::Output)
                     : weights.placement.tensor.enabled()
-                        ? weights.weight("model.token_embedding.weight", TensorParallelAxis::Output)
+                        ? weights.weight("model.token_embedding.weight", weights::TensorParallelAxis::Output)
                         : model.embed;
     model.layers.reserve(config.num_hidden_layers);
     for (int index = 0; index < config.num_hidden_layers; ++index) {
@@ -101,8 +101,8 @@ void load(Model& model, const tyloi::weights::Loader& weights, const LayerPlacem
         layer.cpu = index < cpu_layers;
         MfqCudaGuard layer_guard(layer.device);
         std::cerr << "loading layer " << index << " full_attention " << (layer.cpu ? "CPU" : "CUDA") << '\n';
-        const auto placed = weights.for_layer(layer.cpu ? ::tyloi::Device(::tyloi::kCPU)
-                                                        : ::tyloi::Device(::tyloi::kCUDA, layer.device));
+        const auto placed =
+            weights.for_layer(layer.cpu ? tensor::Device(tensor::kCPU) : tensor::Device(tensor::kCUDA, layer.device));
         TransformerWeightLoader loader{placed};
         const auto prefix = "model.block." + std::to_string(index) + ".";
         tyloi::models::load_attention_mixer(layer.attention, loader, config, index, prefix, 1.0);
@@ -113,7 +113,7 @@ void load(Model& model, const tyloi::weights::Loader& weights, const LayerPlacem
 }
 
 void load(std::unique_ptr<tyloi::models::CausalModel>& owner, std::shared_ptr<const tyloi::ModelSource> source,
-          std::string_view definition, const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+          std::string_view definition, const tyloi::weights::Loader& weights, weights::LayerPlacementConfig& placement,
           const tyloi::models::LoadOptions& options) {
     owner = std::make_unique<Model>(read(std::move(source), definition, options.context));
     auto* model = static_cast<Model*>(owner.get());

@@ -26,10 +26,10 @@ class DepthController {
     explicit DepthController(int maximum_depth = 3, const DepthController* seed = nullptr, double marginal_ms = 7.0,
                              double exit_margin = 1.15, bool gradual_warmup = false, double cold_window_ms = 0.0,
                              bool blockwise = false, bool periodic_cost = true)
-        : maximum_depth_(std::clamp(maximum_depth, 1, kMaximumReportedDraftDepth)), current_depth_(maximum_depth_),
-          gradual_warmup_(gradual_warmup), blockwise_(blockwise), periodic_cost_(periodic_cost),
-          marginal_ms_(marginal_ms > 0.0 ? marginal_ms : 7.0), exit_margin_(std::clamp(exit_margin, 1.0, 1.5)),
-          acceptance_(static_cast<std::size_t>(maximum_depth_)),
+        : maximum_depth_(std::clamp(maximum_depth, 1, memory::kMaximumReportedDraftDepth)),
+          current_depth_(maximum_depth_), gradual_warmup_(gradual_warmup), blockwise_(blockwise),
+          periodic_cost_(periodic_cost), marginal_ms_(marginal_ms > 0.0 ? marginal_ms : 7.0),
+          exit_margin_(std::clamp(exit_margin, 1.0, 1.5)), acceptance_(static_cast<std::size_t>(maximum_depth_)),
           block_yields_(blockwise_ ? static_cast<std::size_t>(maximum_depth_ + 1) : 0),
           cycle_ms_(static_cast<std::size_t>(maximum_depth_ + 1)),
           cycle_age_ms_(static_cast<std::size_t>(maximum_depth_ + 1)) {
@@ -320,8 +320,8 @@ class DepthController {
     };
 
     bool baseline_changed_since_width(int depth) const {
-        if (!gradual_warmup_ || depth <= 0 || width_baseline_ms_[depth] <= 0.0 ||
-            !cycle_ms_.front() || *cycle_ms_.front() <= 0.0)
+        if (!gradual_warmup_ || depth <= 0 || width_baseline_ms_[depth] <= 0.0 || !cycle_ms_.front() ||
+            *cycle_ms_.front() <= 0.0)
             return false;
         const double previous = width_baseline_ms_[depth], current = *cycle_ms_.front();
         return current < 0.9 * previous || (!periodic_cost_ && current > 1.1 * previous);
@@ -559,9 +559,9 @@ class DepthController {
     std::vector<int> warmup_;
     std::vector<int> measurement_order_;
     std::array<double, 4> baseline_warmup_ms_{};
-    std::array<double, kMaximumReportedDraftDepth + 1> width_baseline_ms_{};
-    std::array<std::array<double, 4>, kMaximumReportedDraftDepth + 1> width_cost_ms_{};
-    std::array<std::size_t, kMaximumReportedDraftDepth + 1> width_cost_count_{}, width_cost_next_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> width_baseline_ms_{};
+    std::array<std::array<double, 4>, memory::kMaximumReportedDraftDepth + 1> width_cost_ms_{};
+    std::array<std::size_t, memory::kMaximumReportedDraftDepth + 1> width_cost_count_{}, width_cost_next_{};
     bool cost_window_reported_ = false;
     std::size_t baseline_warmup_count_ = 0, baseline_warmup_next_ = 0;
 };
@@ -844,8 +844,8 @@ class AdaptivePolicy final : public DepthPolicy {
     PolicyState& state_;
     bool gradual_warmup_ = false, blockwise_ = false, periodic_cost_ = true;
     int fixed_depth_ = 0;
-    std::array<double, kMaximumReportedDraftDepth + 1> fixed_total_ms_{};
-    std::array<std::uint64_t, kMaximumReportedDraftDepth + 1> fixed_samples_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> fixed_total_ms_{};
+    std::array<std::uint64_t, memory::kMaximumReportedDraftDepth + 1> fixed_samples_{};
     std::optional<DepthController> controller_;
     std::optional<v1::BatchDepthPolicy> batch_;
     bool seeded_batch_park_ = false;

@@ -21,11 +21,12 @@ inline AttentionStep prefill_row_step(const AttentionStep& step, std::int64_t fi
 }
 
 // Keep the input and output rows while releasing each tile's intermediates.
-template <class Function> Tensor map_prefill_rows(const Tensor& input, std::int64_t compute, Function&& transform) {
+template <class Function>
+tensor::Tensor map_prefill_rows(const tensor::Tensor& input, std::int64_t compute, Function&& transform) {
     const auto tokens = input.size(1);
     if (compute <= 0)
         throw std::invalid_argument("prefill compute tile must be positive");
-    Tensor output;
+    tensor::Tensor output;
     for (std::int64_t first = 0; first < tokens; first += compute) {
         const auto last = std::min(first + compute, tokens);
         auto part = transform(ops::contiguous(ops::slice(input, 1, first, last)), first, last);

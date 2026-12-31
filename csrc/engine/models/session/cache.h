@@ -48,13 +48,13 @@ struct SessionOps {
 std::shared_ptr<tyloi::cache::PagedPrefixCache>
 make_paged_prefix_cache(const tyloi::ModelSource& source, std::int64_t max_position_embeddings,
                         bool supports_paged_text_session_state, const tyloi::engine::PrefixCacheConfig& config,
-                        tyloi::Device device, bool separate_memory, std::string_view kv_fingerprint);
+                        tensor::Device device, bool separate_memory, std::string_view kv_fingerprint);
 
 std::unique_ptr<tyloi::state::Sessions> make_sessions(const tyloi::ModelSource& source,
                                                       const tyloi::engine::SessionCacheConfig& session_config,
                                                       const tyloi::engine::PrefixCacheConfig& prefix_config,
                                                       std::int64_t maximum_context, bool supported, bool paged,
-                                                      tyloi::Device device, bool separate_memory,
+                                                      tensor::Device device, bool separate_memory,
                                                       std::string_view kv_fingerprint, bool host_snapshots = false);
 
 } // namespace tyloi::models

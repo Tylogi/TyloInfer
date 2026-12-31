@@ -10,14 +10,14 @@
 #include <vector>
 #include <variant>
 
+namespace tyloi::text::grammar {
 struct common_grammar_builder;
+}
+namespace tyloi::text::chat {
 struct common_peg_schema;
-
 class common_peg_parser_builder;
-
 using common_peg_parser_id = size_t;
 constexpr common_peg_parser_id COMMON_PEG_INVALID_PARSER_ID = static_cast<common_peg_parser_id>(-1);
-
 using common_peg_ast_id = size_t;
 constexpr common_peg_ast_id COMMON_PEG_INVALID_AST_ID = static_cast<common_peg_ast_id>(-1);
 
@@ -305,7 +305,7 @@ class common_peg_arena {
 
     void resolve_refs();
 
-    void build_grammar(const common_grammar_builder& builder, bool lazy = false) const;
+    void build_grammar(const grammar::common_grammar_builder& builder, bool lazy = false) const;
 
     std::string dump(common_peg_parser_id id) const;
 
@@ -520,6 +520,6 @@ class common_peg_parser_builder {
 
     common_peg_arena build();
 };
-
 // Helper function for building parsers
 common_peg_arena build_peg_parser(const std::function<common_peg_parser(common_peg_parser_builder& builder)>& fn);
+} // namespace tyloi::text::chat

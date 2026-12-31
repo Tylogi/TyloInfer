@@ -11,6 +11,8 @@
 #include <cctype>
 #include <numeric>
 
+namespace tyloi::text::chat {
+
 using json = nlohmann::ordered_json;
 
 static size_t common_prefix_len(const std::string& left, const std::string& right) {
@@ -257,8 +259,6 @@ std::vector<segment> prune_whitespace_segments(const std::vector<segment>& segme
     return result;
 }
 
-namespace autoparser {
-
 static const std::string ERR_TMPL = "#**ERROR**#";
 
 template <class Value>
@@ -283,9 +283,9 @@ std::string apply_template(const common_chat_template& tmpl, const template_para
 }
 
 template <class Value>
-std::optional<compare_variants_result> compare_variants(
-    const common_chat_template& tmpl, const template_params<Value>& params_A,
-    const std::function<void(template_params<Value>&)>& params_modifier) {
+std::optional<compare_variants_result>
+compare_variants(const common_chat_template& tmpl, const template_params<Value>& params_A,
+                 const std::function<void(template_params<Value>&)>& params_modifier) {
     // Create variant B by copying A
     template_params<Value> params_B = params_A;
 
@@ -313,8 +313,8 @@ std::optional<compare_variants_result> compare_variants(
 }
 
 template std::string apply_template<json>(const common_chat_template&, const template_params<json>&);
-template std::optional<compare_variants_result> compare_variants<json>(
-    const common_chat_template&, const template_params<json>&,
-    const std::function<void(template_params<json>&)>&);
+template std::optional<compare_variants_result>
+compare_variants<json>(const common_chat_template&, const template_params<json>&,
+                       const std::function<void(template_params<json>&)>&);
 
-} // namespace autoparser
+} // namespace tyloi::text::chat

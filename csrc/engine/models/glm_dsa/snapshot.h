@@ -8,8 +8,8 @@
 namespace tyloi::models::glm_dsa {
 
 struct BlockSnapshot {
-    ::tyloi::Tensor kv_cache;
-    ::tyloi::Tensor index_cache;
+    tensor::Tensor kv_cache;
+    tensor::Tensor index_cache;
     int64_t kv_capacity = 0;
     int64_t index_capacity = 0;
     bool full_indexer = false;

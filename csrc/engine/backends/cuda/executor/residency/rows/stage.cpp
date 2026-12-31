@@ -8,10 +8,10 @@
 
 namespace tyloi::weights {
 struct RowReader::Source {
-    std::vector<std::shared_ptr<TqTable>> tq;
+    std::vector<std::shared_ptr<encoding::TqTable>> tq;
     std::shared_ptr<const TqRead::Source> tq_rows;
     std::vector<std::shared_ptr<GgufRows>> gguf;
-    std::vector<Tensor> dense;
+    std::vector<tensor::Tensor> dense;
     std::shared_ptr<const RowPacketRead::Source> dense_rows;
     std::int64_t rows;
     bool paired_tq = false;
@@ -22,7 +22,8 @@ struct RowReader::Impl {
     std::shared_ptr<GgufRead> gguf;
     std::shared_ptr<RowPacketRead> dense;
 };
-std::shared_ptr<const RowReader::Source> RowReader::source(std::vector<Tensor> tables, std::int64_t rows_per_shard) {
+std::shared_ptr<const RowReader::Source> RowReader::source(std::vector<tensor::Tensor> tables,
+                                                           std::int64_t rows_per_shard) {
     if (tables.empty())
         return {};
     bool tq = true, dense = true, gguf = true;
@@ -70,30 +71,31 @@ std::shared_ptr<const RowReader::Source> RowReader::source(std::vector<Tensor> t
         result->tq_rows = TqRead::source(result->tq, rows_per_shard);
     return result;
 }
-std::vector<std::pair<Device, std::size_t>> RowReader::stage_growth(const std::shared_ptr<const Source>& source,
-                                                                    const std::vector<std::int64_t>& shape,
-                                                                    const Device& device, std::size_t* pinned_bytes) {
+std::vector<std::pair<tensor::Device, std::size_t>> RowReader::stage_growth(const std::shared_ptr<const Source>& source,
+                                                                            const std::vector<std::int64_t>& shape,
+                                                                            const tensor::Device& device,
+                                                                            std::size_t* pinned_bytes) {
     if (!source)
         throw std::invalid_argument("row reader requires a source");
     std::pair<std::size_t, std::size_t> bytes;
     if (!source->gguf.empty()) {
         bytes = cuda::gguf::row_stage_growth(source->gguf, source->rows, shape, device, pinned_bytes);
-        return {{Device(kCPU), bytes.first}, {device, bytes.second}};
+        return {{tensor::Device(tensor::kCPU), bytes.first}, {device, bytes.second}};
     }
     if (!source->dense.empty()) {
         auto output_shape = shape;
         output_shape.push_back(source->dense.front().size(1));
         const auto size =
-            make_contiguous_view(nullptr, output_shape, source->dense.front().scalar_type(), device).nbytes();
+            tensor::make_contiguous_view(nullptr, output_shape, source->dense.front().scalar_type(), device).nbytes();
         if (size > std::numeric_limits<std::size_t>::max() / 2)
             throw std::overflow_error("dense row stage host bytes overflow");
         // The reader's pageable packet and the stage's locked upload buffer coexist.
         if (pinned_bytes)
             *pinned_bytes = device.is_cuda() ? size : 0;
-        return {{Device(kCPU), 2 * size}, {device, size}};
+        return {{tensor::Device(tensor::kCPU), 2 * size}, {device, size}};
     }
     bytes = cuda::tq::row_stage_growth(source->tq, source->rows, shape, device, pinned_bytes);
-    return {{Device(kCPU), bytes.first}, {device, bytes.second}};
+    return {{tensor::Device(tensor::kCPU), bytes.first}, {device, bytes.second}};
 }
 RowReader::RowReader(std::shared_ptr<const Source> source) : impl_(std::make_unique<Impl>()) {
     if (!source)
@@ -107,8 +109,8 @@ RowReader::RowReader(std::shared_ptr<const Source> source) : impl_(std::make_uni
         impl_->dense = std::make_shared<RowPacketRead>(impl_->source->dense_rows);
 }
 RowReader::~RowReader() = default;
-bool RowReader::prefetch(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
-                         bool, RowPrefetchGroup* group) {
+bool RowReader::prefetch(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape, bool,
+                         RowPrefetchGroup* group) {
     if (impl_->gguf)
         return impl_->gguf->issue(ids, shape, group);
     if (impl_->dense)
@@ -117,8 +119,8 @@ bool RowReader::prefetch(const std::vector<std::int64_t>& ids, const std::vector
         return impl_->tq->issue(ids, shape, group);
     return false;
 }
-Tensor RowReader::collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
-                          const Device& device) {
+tensor::Tensor RowReader::collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
+                                  const tensor::Device& device) {
     if (impl_->gguf) {
         auto* packet = device.is_cuda() && shape.size() > 1 && shape[1] > 8 ? cuda::eager_gguf_row_packet() : nullptr;
         return cuda::gguf::lookup_rows(impl_->source->gguf, impl_->source->rows, ids, shape, device, impl_->gguf,
@@ -154,7 +156,7 @@ Tensor RowReader::collect(const std::vector<std::int64_t>& ids, const std::vecto
     result_shape.push_back(impl_->source->tq.front()->width());
     return output.dense().reshape(result_shape);
 }
-std::shared_ptr<RowStage> RowReader::stage(const std::vector<std::int64_t>& shape, const Device& device) {
+std::shared_ptr<RowStage> RowReader::stage(const std::vector<std::int64_t>& shape, const tensor::Device& device) {
     if (impl_->gguf)
         return cuda::gguf::make_row_stage(impl_->source->gguf, impl_->source->rows, shape, device, impl_->gguf);
     if (!impl_->source->dense.empty())

@@ -12,19 +12,22 @@
 
 namespace mfq_qwen4_exp {
 namespace raw = ::tyloi::cuda::qwen4_raw;
-static ::tyloi::cuda::NumericType raw_type(const DenseTensor& x) {
-    return x.scalar_type() == ::tyloi::kFloat16 ? ::tyloi::cuda::NumericType::f16 : ::tyloi::cuda::NumericType::f32;
+static ::tyloi::cuda::NumericType raw_type(const tyloi::tensor::DenseTensor& x) {
+    return x.scalar_type() == tyloi::tensor::kFloat16 ? ::tyloi::cuda::NumericType::f16
+                                                      : ::tyloi::cuda::NumericType::f32;
 }
 
-std::vector<DenseTensor> live_index_pool(const DenseTensor& index, const DenseTensor& positions,
-                                         const DenseTensor& cache_positions, int64_t pool, int64_t maximum) {
+std::vector<tyloi::tensor::DenseTensor> live_index_pool(const tyloi::tensor::DenseTensor& index,
+                                                        const tyloi::tensor::DenseTensor& positions,
+                                                        const tyloi::tensor::DenseTensor& cache_positions, int64_t pool,
+                                                        int64_t maximum) {
     if (!(index.is_cuda() && index.dim() == 3 && index.size(0) == 1 &&
-          (index.scalar_type() == ::tyloi::kFloat16 || index.scalar_type() == ::tyloi::kFloat32) &&
+          (index.scalar_type() == tyloi::tensor::kFloat16 || index.scalar_type() == tyloi::tensor::kFloat32) &&
           positions.device() == index.device() && cache_positions.device() == index.device() && positions.dim() >= 1 &&
           positions.dim() <= 3 &&
-          (positions.scalar_type() == ::tyloi::kInt32 || positions.scalar_type() == ::tyloi::kInt64) &&
+          (positions.scalar_type() == tyloi::tensor::kInt32 || positions.scalar_type() == tyloi::tensor::kInt64) &&
           cache_positions.dim() == 1 && cache_positions.numel() > 0 && cache_positions.is_contiguous() &&
-          cache_positions.scalar_type() == ::tyloi::kInt64 && positions.size(-1) == cache_positions.numel() &&
+          cache_positions.scalar_type() == tyloi::tensor::kInt64 && positions.size(-1) == cache_positions.numel() &&
           pool > 0 && pool <= INT_MAX && maximum > 0 && maximum <= index.size(1) && index.size(2) > 0 &&
           index.size(2) <= INT_MAX && cache_positions.numel() <= INT_MAX))
         throw std::runtime_error("live QSA pool has incompatible index/position geometry");
@@ -35,29 +38,31 @@ std::vector<DenseTensor> live_index_pool(const DenseTensor& index, const DenseTe
     raw::live_pool(index.data_ptr(), pos.data_ptr(), cache_positions.data_ptr<int64_t>(), pooled.data_ptr(),
                    blocks.data_ptr<int64_t>(), block_positions.data_ptr(), int(cache_positions.numel()),
                    int(index.size(2)), int(pool), maximum, pos.numel(), index.stride(1), index.stride(2),
-                   raw_type(index), pos.scalar_type() == ::tyloi::kInt64, mfq_current_cuda_stream());
+                   raw_type(index), pos.scalar_type() == tyloi::tensor::kInt64, mfq_current_cuda_stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
     return {pooled, blocks, block_positions};
 }
 
-void fill_decode_positions(const DenseTensor& cache, const DenseTensor& positions, int64_t start, int64_t delta) {
+void fill_decode_positions(const tyloi::tensor::DenseTensor& cache, const tyloi::tensor::DenseTensor& positions,
+                           int64_t start, int64_t delta) {
     if (!(cache.is_cuda() && positions.is_cuda() && cache.is_contiguous() && positions.is_contiguous() &&
-          cache.scalar_type() == ::tyloi::kInt64 && cache.numel() > 0 && positions.numel() % cache.numel() == 0 &&
+          cache.scalar_type() == tyloi::tensor::kInt64 && cache.numel() > 0 && positions.numel() % cache.numel() == 0 &&
           positions.numel() >= cache.numel()))
         throw std::runtime_error("decode position buffers have incompatible geometry");
-    if (!(positions.scalar_type() == ::tyloi::kInt32 || positions.scalar_type() == ::tyloi::kInt64))
+    if (!(positions.scalar_type() == tyloi::tensor::kInt32 || positions.scalar_type() == tyloi::tensor::kInt64))
         throw std::runtime_error("decode positions must use int32 or int64");
     raw::fill_positions(cache.data_ptr<int64_t>(), positions.data_ptr(), cache.numel(), positions.numel(), start, delta,
-                        positions.scalar_type() == ::tyloi::kInt64, mfq_current_cuda_stream());
+                        positions.scalar_type() == tyloi::tensor::kInt64, mfq_current_cuda_stream());
     TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-template <bool Injection> DenseTensor gated_residual_activation(const DenseTensor& input, int64_t streams) {
+template <bool Injection>
+tyloi::tensor::DenseTensor gated_residual_activation(const tyloi::tensor::DenseTensor& input, int64_t streams) {
     mfq_selected_attention::values({&input});
     if (!(streams > 0))
         throw std::runtime_error("gated-residual stream count must be positive");
     if (input.is_contiguous() &&
-        (input.scalar_type() == ::tyloi::kFloat16 || input.scalar_type() == ::tyloi::kFloat32)) {
+        (input.scalar_type() == tyloi::tensor::kFloat16 || input.scalar_type() == tyloi::tensor::kFloat32)) {
         MfqCudaGuard guard(input.device());
         auto output = ::tyloi::cuda::empty_like(input);
         const auto count = input.numel();
@@ -75,14 +80,15 @@ template <bool Injection> DenseTensor gated_residual_activation(const DenseTenso
         return low * ::tyloi::cuda::sigmoid(low);
 }
 
-DenseTensor gated_residual_bottleneck(const DenseTensor& input, int64_t streams) {
+tyloi::tensor::DenseTensor gated_residual_bottleneck(const tyloi::tensor::DenseTensor& input, int64_t streams) {
     return gated_residual_activation<false>(input, streams);
 }
-DenseTensor gated_residual_injection(const DenseTensor& input, int64_t streams) {
+tyloi::tensor::DenseTensor gated_residual_injection(const tyloi::tensor::DenseTensor& input, int64_t streams) {
     return gated_residual_activation<true>(input, streams);
 }
 
-DenseTensor gated_residual_mix(const DenseTensor& projection, const DenseTensor& normalized, int64_t streams) {
+tyloi::tensor::DenseTensor gated_residual_mix(const tyloi::tensor::DenseTensor& projection,
+                                              const tyloi::tensor::DenseTensor& normalized, int64_t streams) {
     mfq_selected_attention::values({&projection, &normalized});
     if (!(projection.sizes() == normalized.sizes() && streams > 0 && normalized.dim() > 0 && normalized.size(-1) > 0 &&
           normalized.size(-1) % streams == 0))
@@ -90,16 +96,16 @@ DenseTensor gated_residual_mix(const DenseTensor& projection, const DenseTensor&
     auto shape = normalized.sizes().vec();
     const int hidden = int(shape.back() / streams);
     shape.back() = hidden;
-    const auto half_or_float = [](const DenseTensor& x) {
-        return x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32;
+    const auto half_or_float = [](const tyloi::tensor::DenseTensor& x) {
+        return x.scalar_type() == tyloi::tensor::kFloat16 || x.scalar_type() == tyloi::tensor::kFloat32;
     };
     if (projection.is_contiguous() && normalized.is_contiguous() && half_or_float(projection) &&
         half_or_float(normalized)) {
         MfqCudaGuard guard(normalized.device());
         const auto dtype =
-            projection.scalar_type() == ::tyloi::kFloat32 || normalized.scalar_type() == ::tyloi::kFloat32
-                ? ::tyloi::kFloat32
-                : ::tyloi::kFloat16;
+            projection.scalar_type() == tyloi::tensor::kFloat32 || normalized.scalar_type() == tyloi::tensor::kFloat32
+                ? tyloi::tensor::kFloat32
+                : tyloi::tensor::kFloat16;
         auto output = ::tyloi::cuda::empty(shape, normalized.options().dtype(dtype));
         const auto count = output.numel();
         if (count == 0)
@@ -113,27 +119,32 @@ DenseTensor gated_residual_mix(const DenseTensor& projection, const DenseTensor&
     grouped.push_back(hidden);
     return (::tyloi::cuda::sigmoid(projection).reshape(grouped) * normalized.reshape(grouped)).mean(-2);
 }
-using ::tyloi::DenseTensor;
+using tyloi::tensor::DenseTensor;
 
-DenseTensor grouped_rms_norm(const DenseTensor& value, const DenseTensor& weight, int64_t group, double eps) {
+tyloi::tensor::DenseTensor grouped_rms_norm(const tyloi::tensor::DenseTensor& value,
+                                            const tyloi::tensor::DenseTensor& weight, int64_t group, double eps) {
     mfq_selected_attention::values({&value, &weight});
     if (!(value.dim() >= 1 && group > 0 && value.size(-1) > 0 && value.size(-1) % group == 0 && weight.dim() == 1 &&
           weight.size(0) == value.size(-1)))
         throw std::runtime_error("Qwen4 grouped RMSNorm dimensions disagree");
     MfqCudaGuard guard(value.device());
-    if (value.is_contiguous() && (value.scalar_type() == ::tyloi::kFloat16 || value.scalar_type() == ::tyloi::kFloat32))
-        return grouped_rms_norm_cuda(value, weight.to(::tyloi::kFloat32).contiguous(), group, eps, 1.0);
+    if (value.is_contiguous() &&
+        (value.scalar_type() == tyloi::tensor::kFloat16 || value.scalar_type() == tyloi::tensor::kFloat32))
+        return grouped_rms_norm_cuda(value, weight.to(tyloi::tensor::kFloat32).contiguous(), group, eps, 1.0);
     auto shape = value.sizes().vec();
     shape.back() /= group;
     shape.push_back(group);
-    auto source = value.to(::tyloi::kFloat32).reshape(shape);
+    auto source = value.to(tyloi::tensor::kFloat32).reshape(shape);
     auto normalized = source * ::tyloi::cuda::rsqrt((source * source).mean(-1, true) + eps);
-    return (normalized.reshape(value.sizes()) * (1.0 + weight.to(::tyloi::kFloat32))).to(value.scalar_type());
+    return (normalized.reshape(value.sizes()) * (1.0 + weight.to(tyloi::tensor::kFloat32))).to(value.scalar_type());
 }
 
-std::vector<DenseTensor> gated_residual_pre(const DenseTensor& input, const DenseTensor& norm, const DenseTensor& down,
-                                            const DenseTensor& up, const std::optional<DenseTensor>& inject,
-                                            int64_t hidden, int64_t streams, double eps) {
+std::vector<tyloi::tensor::DenseTensor> gated_residual_pre(const tyloi::tensor::DenseTensor& input,
+                                                           const tyloi::tensor::DenseTensor& norm,
+                                                           const tyloi::tensor::DenseTensor& down,
+                                                           const tyloi::tensor::DenseTensor& up,
+                                                           const std::optional<tyloi::tensor::DenseTensor>& inject,
+                                                           int64_t hidden, int64_t streams, double eps) {
     mfq_selected_attention::values({&input, &norm, &down, &up});
     if (!(input.dim() >= 1 && hidden > 0 && streams > 0 && input.size(-1) / streams == hidden &&
           input.size(-1) % streams == 0 && down.dim() == 2 && up.dim() == 2 && down.size(1) == input.size(-1) &&
@@ -153,15 +164,16 @@ std::vector<DenseTensor> gated_residual_pre(const DenseTensor& input, const Dens
     auto injection = inject
                          ? gated_residual_injection(
                                mfq_selected_attention::promoted_matmul(normalized, inject->transpose(-1, -2)), streams)
-                         : DenseTensor{};
+                         : tyloi::tensor::DenseTensor{};
     return {mixed, input, injection};
 }
 
-bool try_gated_residual_post_out(const DenseTensor& branch, const DenseTensor& residual, const DenseTensor& injection,
-                                 const DenseTensor& output, int64_t streams) {
-    const auto supported = [](const DenseTensor& t) {
+bool try_gated_residual_post_out(const tyloi::tensor::DenseTensor& branch, const tyloi::tensor::DenseTensor& residual,
+                                 const tyloi::tensor::DenseTensor& injection, const tyloi::tensor::DenseTensor& output,
+                                 int64_t streams) {
+    const auto supported = [](const tyloi::tensor::DenseTensor& t) {
         return t.defined() && t.is_cuda() && t.is_contiguous() &&
-               (t.scalar_type() == ::tyloi::kFloat16 || t.scalar_type() == ::tyloi::kFloat32);
+               (t.scalar_type() == tyloi::tensor::kFloat16 || t.scalar_type() == tyloi::tensor::kFloat32);
     };
     if (streams < 1 || streams > INT_MAX || !supported(branch) || !supported(residual) || !supported(injection) ||
         !supported(output) || branch.device() != residual.device() || injection.device() != residual.device() ||
@@ -175,14 +187,14 @@ bool try_gated_residual_post_out(const DenseTensor& branch, const DenseTensor& r
     shape.back() = streams;
     if (shape != injection.sizes().vec())
         return false;
-    const int mode = (branch.scalar_type() == ::tyloi::kFloat32 ? 4 : 0) |
-                     (residual.scalar_type() == ::tyloi::kFloat32 ? 2 : 0) |
-                     (injection.scalar_type() == ::tyloi::kFloat32 ? 1 : 0);
-    if (output.scalar_type() != (mode ? ::tyloi::kFloat32 : ::tyloi::kFloat16))
+    const int mode = (branch.scalar_type() == tyloi::tensor::kFloat32 ? 4 : 0) |
+                     (residual.scalar_type() == tyloi::tensor::kFloat32 ? 2 : 0) |
+                     (injection.scalar_type() == tyloi::tensor::kFloat32 ? 1 : 0);
+    if (output.scalar_type() != (mode ? tyloi::tensor::kFloat32 : tyloi::tensor::kFloat16))
         return false;
     if (!output.numel())
         return true;
-    const auto overlap = [](const DenseTensor& a, const DenseTensor& b) {
+    const auto overlap = [](const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b) {
         const auto x = reinterpret_cast<std::uintptr_t>(a.data_ptr()),
                    y = reinterpret_cast<std::uintptr_t>(b.data_ptr());
         return x <= y ? y - x < a.nbytes() : x - y < b.nbytes();
@@ -202,8 +214,9 @@ bool try_gated_residual_post_out(const DenseTensor& branch, const DenseTensor& r
     return true;
 }
 
-DenseTensor gated_residual_post(const DenseTensor& branch, const DenseTensor& residual, const DenseTensor& injection,
-                                int64_t streams) {
+tyloi::tensor::DenseTensor gated_residual_post(const tyloi::tensor::DenseTensor& branch,
+                                               const tyloi::tensor::DenseTensor& residual,
+                                               const tyloi::tensor::DenseTensor& injection, int64_t streams) {
     mfq_selected_attention::values({&branch, &residual, &injection});
     if (!(branch.dim() >= 1 && streams > 0 && branch.dim() == residual.dim() && branch.dim() == injection.dim()))
         throw std::runtime_error("Qwen4 residual ranks disagree");
@@ -215,15 +228,16 @@ DenseTensor gated_residual_post(const DenseTensor& branch, const DenseTensor& re
     if (!(injection.sizes().vec() == shape))
         throw std::runtime_error("Qwen4 injection shape disagrees");
     MfqCudaGuard guard(branch.device());
-    const auto value = [](const DenseTensor& t) {
-        return t.scalar_type() == ::tyloi::kFloat16 || t.scalar_type() == ::tyloi::kFloat32;
+    const auto value = [](const tyloi::tensor::DenseTensor& t) {
+        return t.scalar_type() == tyloi::tensor::kFloat16 || t.scalar_type() == tyloi::tensor::kFloat32;
     };
     if (branch.is_contiguous() && residual.is_contiguous() && injection.is_contiguous() && value(branch) &&
         value(residual) && value(injection)) {
-        const auto dtype = branch.scalar_type() == ::tyloi::kFloat32 || residual.scalar_type() == ::tyloi::kFloat32 ||
-                                   injection.scalar_type() == ::tyloi::kFloat32
-                               ? ::tyloi::kFloat32
-                               : ::tyloi::kFloat16;
+        const auto dtype = branch.scalar_type() == tyloi::tensor::kFloat32 ||
+                                   residual.scalar_type() == tyloi::tensor::kFloat32 ||
+                                   injection.scalar_type() == tyloi::tensor::kFloat32
+                               ? tyloi::tensor::kFloat32
+                               : tyloi::tensor::kFloat16;
         auto output = ::tyloi::cuda::empty(residual.sizes(), residual.options().dtype(dtype));
         if (try_gated_residual_post_out(branch, residual, injection, output, streams))
             return output;
@@ -231,9 +245,11 @@ DenseTensor gated_residual_post(const DenseTensor& branch, const DenseTensor& re
     return residual + (branch.unsqueeze(-2) * injection.unsqueeze(-1)).reshape(residual.sizes());
 }
 
-std::vector<DenseTensor> gated_residual_post_norm(const DenseTensor& branch, const DenseTensor& residual,
-                                                  const DenseTensor& injection, const DenseTensor& norm,
-                                                  int64_t streams, double eps) {
+std::vector<tyloi::tensor::DenseTensor> gated_residual_post_norm(const tyloi::tensor::DenseTensor& branch,
+                                                                 const tyloi::tensor::DenseTensor& residual,
+                                                                 const tyloi::tensor::DenseTensor& injection,
+                                                                 const tyloi::tensor::DenseTensor& norm,
+                                                                 int64_t streams, double eps) {
     mfq_selected_attention::values({&branch, &residual, &injection, &norm});
     if (!(branch.dim() >= 1 && streams > 0 && branch.size(-1) > 0 && branch.dim() == residual.dim() &&
           branch.dim() == injection.dim()))
@@ -245,22 +261,24 @@ std::vector<DenseTensor> gated_residual_post_norm(const DenseTensor& branch, con
     shape.back() = streams;
     if (!(injection.sizes().vec() == shape))
         throw std::runtime_error("Qwen4 residual/norm injection shape disagrees");
-    const auto supported = [](const DenseTensor& x) {
-        return x.is_contiguous() && (x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32);
+    const auto supported = [](const tyloi::tensor::DenseTensor& x) {
+        return x.is_contiguous() &&
+               (x.scalar_type() == tyloi::tensor::kFloat16 || x.scalar_type() == tyloi::tensor::kFloat32);
     };
     if (!supported(branch) || !supported(residual) || !supported(injection)) {
         auto updated = gated_residual_post(branch, residual, injection, streams);
         return {updated, grouped_rms_norm(updated, norm, branch.size(-1), eps)};
     }
     MfqCudaGuard guard(branch.device());
-    const auto dtype = branch.scalar_type() == ::tyloi::kFloat32 || residual.scalar_type() == ::tyloi::kFloat32 ||
-                               injection.scalar_type() == ::tyloi::kFloat32
-                           ? ::tyloi::kFloat32
-                           : ::tyloi::kFloat16;
+    const auto dtype = branch.scalar_type() == tyloi::tensor::kFloat32 ||
+                               residual.scalar_type() == tyloi::tensor::kFloat32 ||
+                               injection.scalar_type() == tyloi::tensor::kFloat32
+                           ? tyloi::tensor::kFloat32
+                           : tyloi::tensor::kFloat16;
     auto updated = ::tyloi::cuda::empty(residual.sizes(), residual.options().dtype(dtype));
     auto normalized = ::tyloi::cuda::empty_like(updated);
     if (updated.numel()) {
-        auto weight = norm.to(::tyloi::kFloat32).contiguous();
+        auto weight = norm.to(tyloi::tensor::kFloat32).contiguous();
         raw::post_norm(branch.data_ptr(), residual.data_ptr(), injection.data_ptr(), weight.data_ptr<float>(),
                        updated.data_ptr(), normalized.data_ptr(), updated.numel(), int(branch.size(-1)), int(streams),
                        float(eps), raw_type(branch), raw_type(residual), raw_type(injection),
@@ -270,22 +288,25 @@ std::vector<DenseTensor> gated_residual_post_norm(const DenseTensor& branch, con
     return {updated, normalized};
 }
 
-DenseTensor block_scores(const DenseTensor& query, const DenseTensor& pooled) {
+tyloi::tensor::DenseTensor block_scores(const tyloi::tensor::DenseTensor& query,
+                                        const tyloi::tensor::DenseTensor& pooled) {
     mfq_selected_attention::values({&query, &pooled});
     MfqCudaGuard guard(query.device());
     return mfq_selected_attention::dots(query, pooled).sum(-2) / std::sqrt(double(query.size(-1)));
 }
 
-DenseTensor live_block_scores(const DenseTensor& query, const DenseTensor& pooled, const DenseTensor& positions,
-                              int64_t pool) {
+tyloi::tensor::DenseTensor live_block_scores(const tyloi::tensor::DenseTensor& query,
+                                             const tyloi::tensor::DenseTensor& pooled,
+                                             const tyloi::tensor::DenseTensor& positions, int64_t pool) {
     mfq_selected_attention::values({&query, &pooled});
     if (!(query.dim() == 4 && query.size(0) == 1 && pooled.dim() == 3 && pooled.size(0) == 1 &&
           query.size(3) == pooled.size(2) && query.size(2) > 0 && query.size(3) > 0 && pool > 0 &&
-          positions.is_cuda() && positions.is_contiguous() && positions.scalar_type() == ::tyloi::kInt64 &&
+          positions.is_cuda() && positions.is_contiguous() && positions.scalar_type() == tyloi::tensor::kInt64 &&
           positions.numel() == query.size(1)))
         throw std::runtime_error("invalid live QSA score geometry");
-    const bool supported = (query.scalar_type() == ::tyloi::kFloat16 || query.scalar_type() == ::tyloi::kFloat32) &&
-                           (pooled.scalar_type() == ::tyloi::kFloat16 || pooled.scalar_type() == ::tyloi::kFloat32);
+    const bool supported =
+        (query.scalar_type() == tyloi::tensor::kFloat16 || query.scalar_type() == tyloi::tensor::kFloat32) &&
+        (pooled.scalar_type() == tyloi::tensor::kFloat16 || pooled.scalar_type() == tyloi::tensor::kFloat32);
     if (!supported) {
         auto scores = block_scores(query, pooled);
         auto ends = (::tyloi::cuda::arange(pooled.size(1), positions.options()) * pool + pool - 1).reshape({1, 1, -1});
@@ -293,7 +314,7 @@ DenseTensor live_block_scores(const DenseTensor& query, const DenseTensor& poole
                                     ::tyloi::cuda::full_like(scores, -1e30));
     }
     MfqCudaGuard guard(query.device());
-    auto out = ::tyloi::cuda::empty({1, query.size(1), pooled.size(1)}, query.options().dtype(::tyloi::kFloat32));
+    auto out = ::tyloi::cuda::empty({1, query.size(1), pooled.size(1)}, query.options().dtype(tyloi::tensor::kFloat32));
     if (!out.numel())
         return out;
     raw::live_scores(query.data_ptr(), pooled.data_ptr(), positions.data_ptr<int64_t>(), out.data_ptr<float>(),
@@ -308,9 +329,7 @@ static constexpr auto live_topk_tile_columns = 4096;
 
 static int64_t live_topk_tiles(int64_t columns) { return 1 + (columns - 1) / live_topk_tile_columns; }
 
-static bool use_live_topk(int64_t count) {
-    return count <= 1024;
-}
+static bool use_live_topk(int64_t count) { return count <= 1024; }
 
 std::size_t LiveTopkWorkspace::bytes() const {
     std::size_t total = 0;
@@ -338,8 +357,10 @@ LiveTopkWorkspace live_topk_selected_blocks_workspace(int64_t queries, int64_t p
     return workspace;
 }
 
-static DenseTensor live_topk_impl(const DenseTensor& scores, const DenseTensor& positions, int64_t pool, int64_t count,
-                                  int64_t budget, bool emit_blocks = false, DenseTensor selected = {}) {
+static tyloi::tensor::DenseTensor live_topk_impl(const tyloi::tensor::DenseTensor& scores,
+                                                 const tyloi::tensor::DenseTensor& positions, int64_t pool,
+                                                 int64_t count, int64_t budget, bool emit_blocks = false,
+                                                 tyloi::tensor::DenseTensor selected = {}) {
     if (!(!budget || (pool > 0 && pool <= INT_MAX && budget > 0 && budget <= INT_MAX - pool && count <= budget / pool)))
         throw std::runtime_error("invalid live QSA token selection geometry");
     if (!use_live_topk(count)) {
@@ -347,7 +368,7 @@ static DenseTensor live_topk_impl(const DenseTensor& scores, const DenseTensor& 
         if (emit_blocks) {
             if (!selected.defined())
                 selected = ::tyloi::cuda::empty({1, scores.size(1), (budget + 2 * pool - 2) / pool, 2},
-                                                scores.options().dtype(::tyloi::kInt32));
+                                                scores.options().dtype(tyloi::tensor::kInt32));
             raw::selected_blocks(ids.data_ptr<int64_t>(), positions.data_ptr<int64_t>(), selected.data_ptr<int32_t>(),
                                  int(scores.size(1)), int(pool), int(count), int(budget), mfq_current_cuda_stream());
             TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
@@ -356,28 +377,28 @@ static DenseTensor live_topk_impl(const DenseTensor& scores, const DenseTensor& 
         return budget ? mfq_selected_attention::block_indices_to_tokens(ids, positions, pool, budget) : ids;
     }
     if (!(scores.is_cuda() && scores.is_contiguous() && scores.dim() == 3 && scores.size(0) == 1 &&
-          scores.scalar_type() == ::tyloi::kFloat32 && positions.is_cuda() && positions.is_contiguous() &&
-          positions.scalar_type() == ::tyloi::kInt64 && positions.numel() == scores.size(1) && pool > 0 && count > 0 &&
-          count <= scores.size(2) && scores.size(1) <= INT_MAX && scores.size(2) <= INT_MAX))
+          scores.scalar_type() == tyloi::tensor::kFloat32 && positions.is_cuda() && positions.is_contiguous() &&
+          positions.scalar_type() == tyloi::tensor::kInt64 && positions.numel() == scores.size(1) && pool > 0 &&
+          count > 0 && count <= scores.size(2) && scores.size(1) <= INT_MAX && scores.size(2) <= INT_MAX))
         throw std::runtime_error("invalid live QSA top-k geometry");
     MfqCudaGuard guard(scores.device());
     const int rows = int(scores.size(1)), pools = int(scores.size(2));
     int columns = pools, stage = 0;
     auto keys = scores;
-    DenseTensor ids;
+    tyloi::tensor::DenseTensor ids;
     if (budget && !selected.defined())
-        selected = emit_blocks
-                       ? ::tyloi::cuda::empty({1, rows, (budget + 2 * pool - 2) / pool, 2},
-                                              scores.options().dtype(::tyloi::kInt32))
-                       : ::tyloi::cuda::empty({1, rows, budget + pool - 1}, scores.options().dtype(::tyloi::kInt32));
+        selected = emit_blocks ? ::tyloi::cuda::empty({1, rows, (budget + 2 * pool - 2) / pool, 2},
+                                                      scores.options().dtype(tyloi::tensor::kInt32))
+                               : ::tyloi::cuda::empty({1, rows, budget + pool - 1},
+                                                      scores.options().dtype(tyloi::tensor::kInt32));
     TYLOINFER_CUDA_CHECK(raw::prepare_live_topk());
     do {
         const int tiles = int(live_topk_tiles(columns));
         const bool write_candidates = tiles > 1 || !selected.defined();
-        DenseTensor next, next_ids;
+        tyloi::tensor::DenseTensor next, next_ids;
         if (write_candidates) {
             next = ::tyloi::cuda::empty({1, rows, tiles * count}, scores.options());
-            next_ids = ::tyloi::cuda::empty(next.sizes(), scores.options().dtype(::tyloi::kInt64));
+            next_ids = ::tyloi::cuda::empty(next.sizes(), scores.options().dtype(tyloi::tensor::kInt64));
         }
         raw::live_topk(keys.data_ptr<float>(), ids.defined() ? ids.data_ptr<int64_t>() : nullptr,
                        write_candidates ? next.data_ptr<float>() : nullptr,
@@ -394,28 +415,32 @@ static DenseTensor live_topk_impl(const DenseTensor& scores, const DenseTensor& 
     return budget ? selected : ids;
 }
 
-DenseTensor live_topk_blocks(const DenseTensor& scores, const DenseTensor& positions, int64_t pool, int64_t count) {
+tyloi::tensor::DenseTensor live_topk_blocks(const tyloi::tensor::DenseTensor& scores,
+                                            const tyloi::tensor::DenseTensor& positions, int64_t pool, int64_t count) {
     return live_topk_impl(scores, positions, pool, count, 0);
 }
 
-DenseTensor live_topk_selected_tokens(const DenseTensor& scores, const DenseTensor& positions, int64_t pool,
-                                      int64_t count, int64_t budget) {
+tyloi::tensor::DenseTensor live_topk_selected_tokens(const tyloi::tensor::DenseTensor& scores,
+                                                     const tyloi::tensor::DenseTensor& positions, int64_t pool,
+                                                     int64_t count, int64_t budget) {
     return live_topk_impl(scores, positions, pool, count, budget);
 }
 
-DenseTensor live_topk_selected_blocks(const DenseTensor& scores, const DenseTensor& positions, int64_t pool,
-                                      int64_t count, int64_t budget, const DenseTensor& output) {
+tyloi::tensor::DenseTensor live_topk_selected_blocks(const tyloi::tensor::DenseTensor& scores,
+                                                     const tyloi::tensor::DenseTensor& positions, int64_t pool,
+                                                     int64_t count, int64_t budget,
+                                                     const tyloi::tensor::DenseTensor& output) {
     if (!(scores.is_cuda() && scores.is_contiguous() && scores.dim() == 3 && scores.size(0) == 1 &&
-          scores.scalar_type() == ::tyloi::kFloat32 && positions.is_cuda() && positions.is_contiguous() &&
-          positions.scalar_type() == ::tyloi::kInt64 && positions.numel() == scores.size(1) &&
+          scores.scalar_type() == tyloi::tensor::kFloat32 && positions.is_cuda() && positions.is_contiguous() &&
+          positions.scalar_type() == tyloi::tensor::kInt64 && positions.numel() == scores.size(1) &&
           count <= scores.size(2) && scores.size(1) <= INT_MAX && scores.size(2) <= INT_MAX && pool > 0 && pool <= 32 &&
           budget > 0 && budget % pool == 0 && budget <= INT_MAX - 2 * pool && count > 0 && count <= budget / pool))
         throw std::runtime_error("invalid live QSA block-mask geometry");
-    DenseTensor selected;
+    tyloi::tensor::DenseTensor selected;
     if (output.defined()) {
-        const auto view = tyloi::make_contiguous_view(
-            nullptr, std::array<int64_t, 4>{1, scores.size(1), (budget + 2 * pool - 2) / pool, 2}, tyloi::kInt32,
-            scores.device());
+        const auto view = tyloi::tensor::make_contiguous_view(
+            nullptr, std::array<int64_t, 4>{1, scores.size(1), (budget + 2 * pool - 2) / pool, 2},
+            tyloi::tensor::kInt32, scores.device());
         if (!output.is_contiguous() || output.device() != scores.device() || output.nbytes() < view.nbytes() ||
             output.byte_offset() % alignof(std::int32_t))
             throw std::invalid_argument("invalid QSA top-k selected output buffer");
@@ -424,8 +449,10 @@ DenseTensor live_topk_selected_blocks(const DenseTensor& scores, const DenseTens
     return live_topk_impl(scores, positions, pool, count, budget, true, std::move(selected));
 }
 
-std::vector<DenseTensor> ple_dilated_conv_silu(const DenseTensor& input, const DenseTensor& weight,
-                                               const std::optional<DenseTensor>& state, int64_t dilation) {
+std::vector<tyloi::tensor::DenseTensor> ple_dilated_conv_silu(const tyloi::tensor::DenseTensor& input,
+                                                              const tyloi::tensor::DenseTensor& weight,
+                                                              const std::optional<tyloi::tensor::DenseTensor>& state,
+                                                              int64_t dilation) {
     mfq_selected_attention::values({&input, &weight});
     if (!(input.dim() == 3))
         throw std::runtime_error("Qwen4 PLE input must have [B,T,C] shape");
@@ -448,44 +475,54 @@ std::vector<DenseTensor> ple_dilated_conv_silu(const DenseTensor& input, const D
     MfqCudaGuard guard(input.device());
     auto previous = state ? state->to(input.scalar_type()) : ::tyloi::cuda::zeros(state_shape, input.options());
     auto combined = ::tyloi::cuda::cat({previous, input}, 1);
-    auto output = ::tyloi::cuda::zeros(input.sizes(), input.options().dtype(::tyloi::kFloat32));
+    auto output = ::tyloi::cuda::zeros(input.sizes(), input.options().dtype(tyloi::tensor::kFloat32));
     for (int64_t tap = 0; tap < w.size(1); ++tap) {
-        output = output + combined.narrow(1, tap * dilation, input.size(1)).to(::tyloi::kFloat32) *
-                              w.select(1, tap).to(::tyloi::kFloat32).unsqueeze(0).unsqueeze(0);
+        output = output + combined.narrow(1, tap * dilation, input.size(1)).to(tyloi::tensor::kFloat32) *
+                              w.select(1, tap).to(tyloi::tensor::kFloat32).unsqueeze(0).unsqueeze(0);
     }
     output = output * ::tyloi::cuda::sigmoid(output);
     auto next = combined.narrow(1, length ? combined.size(1) - length : 0, length).contiguous();
     return {output.to(input.scalar_type()), next};
 }
 
-DenseTensor dense_gqa_attention(const DenseTensor& q, const DenseTensor& k, const DenseTensor& v, int64_t offset,
-                                tyloi::cuda::HotKvView hot) {
+tyloi::tensor::DenseTensor dense_gqa_attention(const tyloi::tensor::DenseTensor& q, const tyloi::tensor::DenseTensor& k,
+                                               const tyloi::tensor::DenseTensor& v, int64_t offset,
+                                               tyloi::cuda::HotKvView hot) {
     return mfq_selected_attention::dense(q, k, v, offset, 1.0 / std::sqrt(double(q.size(3))), hot);
 }
 
-DenseTensor sparse_gqa_attention(const DenseTensor& q, const DenseTensor& k, const DenseTensor& v,
-                                 const DenseTensor& indices, tyloi::cuda::HotKvView hot) {
+tyloi::tensor::DenseTensor sparse_gqa_attention(const tyloi::tensor::DenseTensor& q,
+                                                const tyloi::tensor::DenseTensor& k,
+                                                const tyloi::tensor::DenseTensor& v,
+                                                const tyloi::tensor::DenseTensor& indices, tyloi::cuda::HotKvView hot) {
     return mfq_selected_attention::sparse(q, k, v, indices, 1.0 / std::sqrt(double(q.size(3))), false, hot);
 }
 
-DenseTensor attention_gate(const DenseTensor& attended, const DenseTensor& gate, bool half_output) {
+tyloi::tensor::DenseTensor attention_gate(const tyloi::tensor::DenseTensor& attended,
+                                          const tyloi::tensor::DenseTensor& gate, bool half_output) {
     return mfq_selected_attention::gated(attended, gate, half_output);
 }
 
-DenseTensor sparse_gqa_attention_gate(const DenseTensor& q, const DenseTensor& k, const DenseTensor& v,
-                                      const DenseTensor& indices, const DenseTensor& gate, bool half_output,
-                                      tyloi::cuda::HotKvView hot) {
+tyloi::tensor::DenseTensor
+sparse_gqa_attention_gate(const tyloi::tensor::DenseTensor& q, const tyloi::tensor::DenseTensor& k,
+                          const tyloi::tensor::DenseTensor& v, const tyloi::tensor::DenseTensor& indices,
+                          const tyloi::tensor::DenseTensor& gate, bool half_output, tyloi::cuda::HotKvView hot) {
     return mfq_selected_attention::sparse_gated(q, k, v, indices, gate, 1.0 / std::sqrt(double(q.size(3))), half_output,
                                                 hot);
 }
 
-DenseTensor qsa_selected_tokens(const DenseTensor& blocks, const DenseTensor& positions, int64_t pool, int64_t budget) {
+tyloi::tensor::DenseTensor qsa_selected_tokens(const tyloi::tensor::DenseTensor& blocks,
+                                               const tyloi::tensor::DenseTensor& positions, int64_t pool,
+                                               int64_t budget) {
     return mfq_selected_attention::block_indices_to_tokens(blocks, positions, pool, budget);
 }
 
-DenseTensor causal_gqa_attention_gate(const DenseTensor& q, const DenseTensor& k, const DenseTensor& v,
-                                      const DenseTensor& positions, const DenseTensor& gate, int64_t columns,
-                                      bool half_output, tyloi::cuda::HotKvView hot) {
+tyloi::tensor::DenseTensor causal_gqa_attention_gate(const tyloi::tensor::DenseTensor& q,
+                                                     const tyloi::tensor::DenseTensor& k,
+                                                     const tyloi::tensor::DenseTensor& v,
+                                                     const tyloi::tensor::DenseTensor& positions,
+                                                     const tyloi::tensor::DenseTensor& gate, int64_t columns,
+                                                     bool half_output, tyloi::cuda::HotKvView hot) {
     return mfq_selected_attention::causal_gated(q, k, v, positions, gate, columns, 1.0 / std::sqrt(double(q.size(3))),
                                                 half_output, true, true, hot);
 }

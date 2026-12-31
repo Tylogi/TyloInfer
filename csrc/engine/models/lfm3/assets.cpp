@@ -28,7 +28,7 @@ bool matches_gguf(std::string_view architecture, std::string_view decision_type)
 }
 
 bool matches_model_config(std::string_view payload) {
-    const auto config = tyloi::Metadata::try_parse(payload);
+    const auto config = tyloi::weights::Metadata::try_parse(payload);
     if (!config.is_object())
         return false;
     const auto* architectures = config.find("architectures");

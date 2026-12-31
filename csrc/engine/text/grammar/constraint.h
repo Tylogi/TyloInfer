@@ -7,9 +7,11 @@
 #include <string>
 #include <string_view>
 
-namespace tyloi::engine {
-
+namespace tyloi::text {
 class Tokenizer;
+}
+
+namespace tyloi::text::grammar {
 
 enum class GrammarTriggerKind {
     token,
@@ -24,8 +26,8 @@ struct GrammarTrigger {
     std::int32_t token = -1;
 };
 
-TokenConstraintPtr make_token_constraint(const Tokenizer& tokenizer, std::string_view grammar, bool lazy = false,
-                                         std::span<const GrammarTrigger> triggers = {},
-                                         std::string_view generation_prompt = {});
+engine::TokenConstraintPtr make_token_constraint(const Tokenizer& tokenizer, std::string_view grammar,
+                                                 bool lazy = false, std::span<const GrammarTrigger> triggers = {},
+                                                 std::string_view generation_prompt = {});
 
-} // namespace tyloi::engine
+} // namespace tyloi::text::grammar

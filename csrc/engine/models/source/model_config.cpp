@@ -18,10 +18,10 @@ std::string config_json(const ModelSource& source, const std::string& external_p
             throw std::runtime_error("cannot open config: " + external_path);
         return {std::istreambuf_iterator<char>(input), {}};
     }
-    if (!source.has_asset(kModelConfigAsset)) {
+    if (!source.has_asset(weights::kModelConfigAsset)) {
         throw std::runtime_error("model source has no model config");
     }
-    const auto bytes = source.read_asset(kModelConfigAsset);
+    const auto bytes = source.read_asset(weights::kModelConfigAsset);
     return {
         reinterpret_cast<const char*>(bytes.data()),
         bytes.size(),
@@ -30,7 +30,7 @@ std::string config_json(const ModelSource& source, const std::string& external_p
 
 namespace {
 
-using json = tyloi::Metadata;
+using json = tyloi::weights::Metadata;
 
 const json& object_or_self(const json& root, const char* key) {
     const auto found = root.find(key);

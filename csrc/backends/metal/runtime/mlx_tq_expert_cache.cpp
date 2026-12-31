@@ -51,8 +51,8 @@ std::size_t page_aligned_bytes(std::size_t bytes, std::size_t page) { return add
 
 struct SourceBank {
     std::string name;
-    source::Source::TensorReader reader;
-    source::Source::TensorBatchReader batch_reader;
+    weights::Source::TensorReader reader;
+    weights::Source::TensorBatchReader batch_reader;
     std::vector<MlxMappedTqRows::PackedRows> ranges;
     std::vector<std::uint64_t> descriptors;
     std::vector<std::uint8_t> scales;
@@ -61,7 +61,7 @@ struct SourceBank {
     std::size_t nbytes = 0;
 };
 
-void source_metadata(SourceBank& bank, const source::Source::TensorReader& read, std::size_t size,
+void source_metadata(SourceBank& bank, const weights::Source::TensorReader& read, std::size_t size,
                      const std::vector<std::int64_t>& shape) {
     if (shape.size() != 3 ||
         std::any_of(shape.begin(), shape.end(), [](auto value) { return value <= 0 || value > INT_MAX; }) ||
@@ -74,20 +74,21 @@ void source_metadata(SourceBank& bank, const source::Source::TensorReader& read,
     const bool container = !std::memcmp(header.data(), "RTQEXP01", 8);
     std::vector<std::pair<std::size_t, std::size_t>> segments;
     if (container) {
-        const auto count = TqLayout::integer(header.data() + 12, 4);
-        const auto outputs = TqLayout::integer(header.data() + 16, 4);
-        const auto width = TqLayout::integer(header.data() + 20, 4);
-        if (TqLayout::integer(header.data() + 8, 4) != 1 || count != std::uint64_t(shape[0]) ||
+        const auto count = encoding::TqLayout::integer(header.data() + 12, 4);
+        const auto outputs = encoding::TqLayout::integer(header.data() + 16, 4);
+        const auto width = encoding::TqLayout::integer(header.data() + 20, 4);
+        if (encoding::TqLayout::integer(header.data() + 8, 4) != 1 || count != std::uint64_t(shape[0]) ||
             outputs != std::uint64_t(shape[1]) || width != std::uint64_t(shape[2]) || count > (size - 64) / 16 ||
-            TqLayout::integer(header.data() + 24, 4) != 16 || TqLayout::integer(header.data() + 28, 4) ||
+            encoding::TqLayout::integer(header.data() + 24, 4) != 16 ||
+            encoding::TqLayout::integer(header.data() + 28, 4) ||
             std::any_of(header.begin() + 32, header.end(), [](auto value) { return value != 0; }))
             throw std::invalid_argument("invalid TQ expert container header");
         std::vector<std::uint8_t> directory(std::size_t(count) * 16);
         read(64, reinterpret_cast<std::byte*>(directory.data()), directory.size());
         std::size_t end = 64 + directory.size();
         for (std::size_t i = 0; i < count; ++i) {
-            const auto offset = TqLayout::integer(directory.data() + i * 16, 8);
-            const auto bytes = TqLayout::integer(directory.data() + i * 16 + 8, 8);
+            const auto offset = encoding::TqLayout::integer(directory.data() + i * 16, 8);
+            const auto bytes = encoding::TqLayout::integer(directory.data() + i * 16 + 8, 8);
             if (offset != end || offset > size || bytes < 64 || bytes > size - offset)
                 throw std::invalid_argument("invalid TQ expert container span");
             segments.emplace_back(std::size_t(offset), std::size_t(bytes));
@@ -99,7 +100,7 @@ void source_metadata(SourceBank& bank, const source::Source::TensorReader& read,
         segments.emplace_back(0, size);
 
     struct Segment {
-        TqLayout layout;
+        encoding::TqLayout layout;
         std::vector<std::uint8_t> metadata;
     };
     std::vector<Segment> parsed;
@@ -115,7 +116,7 @@ void source_metadata(SourceBank& bank, const source::Source::TensorReader& read,
     std::size_t payload_bytes = 0;
     for (const auto& [offset, bytes] : segments) {
         read(offset, reinterpret_cast<std::byte*>(header.data()), header.size());
-        const TqLayout layout(header.data(), bytes);
+        const encoding::TqLayout layout(header.data(), bytes);
         const auto experts = container ? std::int64_t(1) : shape[0];
         if (layout.width > INT_MAX || layout.rows > INT_MAX || layout.width < std::uint64_t(shape[2]) ||
             layout.rows != std::uint64_t(experts) * std::uint64_t(shape[1]) ||
@@ -134,7 +135,8 @@ void source_metadata(SourceBank& bank, const source::Source::TensorReader& read,
         for (std::int64_t expert = 0; expert < experts; ++expert) {
             const auto begin = next;
             for (std::int64_t row = 0; row < shape[1]; ++row) {
-                const auto d = TqLayout::integer(metadata.data() + 64 + std::size_t(expert * shape[1] + row) * 8, 8);
+                const auto d =
+                    encoding::TqLayout::integer(metadata.data() + 64 + std::size_t(expert * shape[1] + row) * 8, 8);
                 if (!layout.valid_descriptor(d) || layout.offset(d) != next)
                     throw std::invalid_argument("invalid TQ expert row descriptor");
                 bank.descriptors.push_back(layout.rebase(d, next - begin));
@@ -175,7 +177,7 @@ void source_metadata(SourceBank& bank, const source::Source::TensorReader& read,
         const auto* source = segment.metadata.data() + layout.scales;
         if (*columns) {
             for (int col = 0; col < stored_width; ++col) {
-                const auto value = TqLayout::integer(source + col * 2, 2);
+                const auto value = encoding::TqLayout::integer(source + col * 2, 2);
                 if (!value || (value & 0x8000) || (value & 0x7c00) == 0x7c00)
                     throw std::invalid_argument("invalid TQ expert column scale");
             }
@@ -185,7 +187,7 @@ void source_metadata(SourceBank& bank, const source::Source::TensorReader& read,
             std::memcpy(bank.scales.data(), source, layout.scale_bytes);
         } else {
             for (std::size_t row = 0; row < layout.rows; ++row) {
-                const auto descriptor = TqLayout::integer(segment.metadata.data() + 64 + row * 8, 8);
+                const auto descriptor = encoding::TqLayout::integer(segment.metadata.data() + 64 + row * 8, 8);
                 const float anchor = float(std::bit_cast<float16_t>(std::uint16_t(descriptor >> 40)));
                 for (std::size_t group = 0; group < groups; ++group) {
                     const auto index = row * layout.groups + group * group_size / layout.gs;
@@ -310,20 +312,21 @@ MlxTqExpertCache::Plan& MlxTqExpertCache::Plan::operator=(Plan&&) noexcept = def
 std::size_t MlxTqExpertCache::Plan::minimum() const noexcept { return data_ ? data_->minimum : 0; }
 std::size_t MlxTqExpertCache::Plan::maximum() const noexcept { return data_ ? data_->maximum : 0; }
 
-MlxTqExpertCache::Plan MlxTqExpertCache::plan(const source::Source& source, const std::vector<std::string>& prefixes,
+MlxTqExpertCache::Plan MlxTqExpertCache::plan(const weights::Source& source, const std::vector<std::string>& prefixes,
                                               int io_workers) {
     if (prefixes.empty() || prefixes.size() > std::size_t(UINT32_MAX) || io_workers < 1)
         throw std::invalid_argument("invalid TQ expert cache configuration");
     auto data = std::make_unique<Plan::Data>();
     data->io_workers = io_workers;
     data->parallel_reads = source.supports_parallel_tensor_reads();
-    std::array<tyloi::Metadata, 2> manifests{tyloi::Metadata::object(), tyloi::Metadata::object()};
+    std::array<tyloi::weights::Metadata, 2> manifests{tyloi::weights::Metadata::object(),
+                                                      tyloi::weights::Metadata::object()};
     const std::array<const char*, 2> keys{"tq_row_shards", "tq.segments"};
     for (std::size_t i = 0; i < keys.size(); ++i) {
         const auto found = source.metadata().find(keys[i]);
         if (found == source.metadata().end())
             continue;
-        manifests[i] = tyloi::Metadata::parse(found->second);
+        manifests[i] = tyloi::weights::Metadata::parse(found->second);
         if (!manifests[i].is_object())
             throw std::invalid_argument("invalid TQ row-shard manifest");
     }
@@ -339,10 +342,10 @@ MlxTqExpertCache::Plan MlxTqExpertCache::plan(const source::Source& source, cons
             const auto* record = source.find_tensor(bank.name);
             if (!record || record->dtype != "TQ" || record->nbytes > SIZE_MAX)
                 throw std::invalid_argument("TQ expert cache requires three TQ banks per layer");
-            const auto shape = tyloi::tq_shape(source, bank.name);
+            const auto shape = tyloi::weights::tq_shape(source, bank.name);
             bank.reader = source.tensor_reader(bank.name);
             if (!bank.reader)
-                throw TensorReaderUnsupported("TQ expert bank has no retained reader");
+                throw weights::TensorReaderUnsupported("TQ expert bank has no retained reader");
             bank.batch_reader = source.tensor_batch_reader(bank.name);
             source_metadata(bank, bank.reader, std::size_t(record->nbytes), shape);
             if (p && layer.experts != bank.experts)
@@ -398,8 +401,8 @@ MlxTqExpertCache::Plan MlxTqExpertCache::plan(const source::Source& source, cons
 struct MlxTqExpertCache::Impl {
     struct Bank {
         std::string name;
-        source::Source::TensorReader reader;
-        source::Source::TensorBatchReader batch_reader;
+        weights::Source::TensorReader reader;
+        weights::Source::TensorBatchReader batch_reader;
         std::vector<MlxMappedTqRows::PackedRows> ranges;
         std::optional<MlxTqWeight> weight;
     };
@@ -1047,7 +1050,7 @@ struct MlxTqExpertCache::Impl {
         const auto transfer = [&] {
             std::uint64_t offset = read.offset;
             if (read.bank->batch_reader) {
-                std::vector<ReadSpan> spans;
+                std::vector<encoding::ReadSpan> spans;
                 spans.reserve(read.destinations.size());
                 for (const auto destination : read.destinations) {
                     spans.push_back({offset, destination.data(), destination.size()});
@@ -1414,7 +1417,7 @@ struct MlxTqExpertCache::Impl {
     bool parallel_reads = true;
     std::mutex reader_mutex;
     int io_workers;
-    tyloi::HostParallelPool workers{{}, false};
+    tyloi::memory::HostParallelPool workers{{}, false};
     std::mutex execution;
     std::vector<Layer> layers;
     std::array<tyloi::metal::TqPool, 3> pools;
@@ -1464,7 +1467,7 @@ MlxTqExpertCache::MlxTqExpertCache(Plan plan, std::size_t budget) {
     impl_ = std::make_shared<Impl>(std::move(*plan.data_), budget);
 }
 
-MlxTqExpertCache::MlxTqExpertCache(const source::Source& source, const std::vector<std::string>& prefixes,
+MlxTqExpertCache::MlxTqExpertCache(const weights::Source& source, const std::vector<std::string>& prefixes,
                                    std::size_t budget, int io_workers)
     : MlxTqExpertCache(plan(source, prefixes, io_workers), budget) {
     try {

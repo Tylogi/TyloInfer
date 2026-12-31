@@ -2,10 +2,10 @@
 #include "engine/text/stream.h"
 #include <string>
 
-using test_check::require;
+using tyloi::test::require;
 namespace {
 std::string emit_all(const std::string& text) {
-    tyloi::engine::TextEmitter emitter({});
+    tyloi::text::TextEmitter emitter({});
     require(emitter.append(text));
     require(emitter.flush());
     return emitter.take();
@@ -13,7 +13,7 @@ std::string emit_all(const std::string& text) {
 } // namespace
 int main() {
     const std::string bad = "\xEF\xBF\xBD";
-    tyloi::engine::TextEmitter stop({"STOP", ""});
+    tyloi::text::TextEmitter stop({"STOP", ""});
     require(stop.append("hello ST"));
     require(stop.take() == "hello ");
     require(!stop.append("OP ignored"));
@@ -22,7 +22,7 @@ int main() {
     require(stop.take().empty());
     require(!stop.append("more"));
     require(stop.take().empty());
-    tyloi::engine::TextEmitter utf8({});
+    tyloi::text::TextEmitter utf8({});
     require(utf8.append("\xE4\xB8"));
     require(utf8.take().empty());
     require(utf8.append("\xAD"));
@@ -31,7 +31,7 @@ int main() {
     require(utf8.flush());
     require(utf8.take() == bad);
 
-    tyloi::engine::TextEmitter invalid({});
+    tyloi::text::TextEmitter invalid({});
     require(invalid.append("prefix \x80"));
     require(invalid.take() == "prefix " + bad);
     require(invalid.append(" ASCII suffix"));
@@ -56,7 +56,7 @@ int main() {
                      "\xED\x9F\xBF") == "\xF4\x8F\xBF\xBF"
                                         "\xED\x9F\xBF");
 
-    tyloi::engine::TextEmitter stopped({"STOP"});
+    tyloi::text::TextEmitter stopped({"STOP"});
     require(!stopped.append("a\x80"
                             "b\xE4STOP"));
     require(stopped.take() == "a" + bad + "b" + bad);

@@ -15,8 +15,8 @@ namespace {
 
 thread_local Executor* active_executor = nullptr;
 
-void require_device(Device device) {
-    if (device != Device{DeviceType::metal, 0})
+void require_device(tensor::Device device) {
+    if (device != tensor::Device{tensor::DeviceType::metal, 0})
         throw std::invalid_argument("Metal executor requires Metal device 0");
 }
 
@@ -64,7 +64,7 @@ std::unique_ptr<tyloi::Executor::Profile> Executor::profile(const char* name) {
 
 std::unique_ptr<tyloi::Executor::Graph> Executor::graph() { return {}; }
 
-void Executor::submit(std::span<const Tensor> outputs) {
+void Executor::submit(std::span<const tensor::Tensor> outputs) {
     require_current("submit");
     std::vector<mlx::core::array> values;
     values.reserve(outputs.size());
@@ -73,12 +73,12 @@ void Executor::submit(std::span<const Tensor> outputs) {
             continue;
         if (output.is_encoded())
             throw std::invalid_argument("cannot submit encoded tensor");
-        if (output.device() == Device{DeviceType::cpu, 0}) {
-            if (!output.representation<DenseTensor>())
+        if (output.device() == tensor::Device{tensor::DeviceType::cpu, 0}) {
+            if (!output.representation<tensor::DenseTensor>())
                 throw std::invalid_argument("unsupported CPU tensor representation");
             continue;
         }
-        if (output.device() != Device{DeviceType::metal, 0})
+        if (output.device() != tensor::Device{tensor::DeviceType::metal, 0})
             throw std::invalid_argument("Metal submission requires CPU:0 or Metal:0 tensors");
         values.push_back(metal::as_array(output));
     }
@@ -86,10 +86,10 @@ void Executor::submit(std::span<const Tensor> outputs) {
         metal::submit(std::move(values));
 }
 
-std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const Device> devices) const {
+std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const tensor::Device> devices) const {
     require_current("memory");
     for (const auto device : devices)
-        if (device != Device{DeviceType::cpu, 0})
+        if (device != tensor::Device{tensor::DeviceType::cpu, 0})
             require_device(device);
     if (devices.empty())
         return {};
@@ -105,18 +105,19 @@ std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const Device> de
     for (const auto device : devices)
         result.push_back({device, snapshot.active, reserved, snapshot.available, snapshot.total,
                           snapshot.limit == unlimited ? 0 : snapshot.limit, resident,
-                          std::min(snapshot.available, headroom), 0, Device{DeviceType::metal, 0}, snapshot.wired});
+                          std::min(snapshot.available, headroom), 0, tensor::Device{tensor::DeviceType::metal, 0},
+                          snapshot.wired});
     return result;
 }
 
-void Executor::reclaim(Device device) {
+void Executor::reclaim(tensor::Device device) {
     require_current("reclaim");
     require_device(device);
     drain();
     metal::clear_cache();
 }
 
-void Executor::set_memory_limit(Device device, std::size_t bytes) {
+void Executor::set_memory_limit(tensor::Device device, std::size_t bytes) {
     require_current("set_memory_limit");
     require_device(device);
     drain();

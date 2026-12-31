@@ -30,11 +30,11 @@
 #include <stdexcept>
 #include <string_view>
 
-using tyloi::DenseTensor;
-using tyloi::Tensor;
+using tyloi::tensor::DenseTensor;
+using tyloi::tensor::Tensor;
 
 namespace gguf_prefill {
-class RowTableSource final : public tyloi::source::Source {
+class RowTableSource final : public tyloi::weights::Source {
   public:
     static constexpr int rows = 8, width = 512;
     static constexpr int experts = 2, expert_rows = 128, expert_width = 256;
@@ -67,8 +67,8 @@ class RowTableSource final : public tyloi::source::Source {
         static const std::unordered_map<std::string, std::string> empty;
         return empty;
     }
-    const std::vector<tyloi::TensorMetadata>& tensors() const noexcept override { return tensors_; }
-    const tyloi::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
+    const std::vector<tyloi::weights::TensorMetadata>& tensors() const noexcept override { return tensors_; }
+    const tyloi::weights::TensorMetadata* find_tensor(std::string_view name) const noexcept override {
         return name == tensors_.front().name ? &tensors_.front() : nullptr;
     }
     bool supports_parallel_tensor_reads() const noexcept override { return true; }
@@ -94,14 +94,14 @@ class RowTableSource final : public tyloi::source::Source {
     }
 
   private:
-    const std::vector<tyloi::TensorMetadata> tensors_;
+    const std::vector<tyloi::weights::TensorMetadata> tensors_;
     std::shared_ptr<std::vector<ggml_fp16_t>> data_;
 };
 
 void test_admitted_decode_residency() {
     using namespace tyloi;
     using Stage = Residency::Stage;
-    const Device device(kCUDA, 0);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
     RowTableSource source;
     Residency cache;
     cache.begin_load();
@@ -124,7 +124,7 @@ void test_admitted_decode_residency() {
 
 void test_resident_compact_expert_bank() {
     using namespace tyloi;
-    const Device device(kCUDA, 0);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
     const std::string name = "predictor.experts.weight";
     RowTableSource source(name, "GGUF_TQK6", GGML_TYPE_TQK6);
     Residency cache;
@@ -141,18 +141,22 @@ void test_resident_compact_expert_bank() {
     const auto views = bank.cache->pin_resident_views(banks);
     require(views.residency != nullptr && views.images[0].size() == std::size_t(source.experts),
             "automatic compact expert images do not support stable device views");
-    const auto table = views.addresses[0].to(kCPU);
+    const auto table = views.addresses[0].to(tyloi::tensor::kCPU);
     for (std::int64_t expert = 0; expert < source.experts; ++expert)
         require(table.data_ptr<std::uint64_t>()[expert] ==
                     reinterpret_cast<std::uintptr_t>(views.images[0][expert].data_ptr()),
                 "resident compact expert table does not address its pinned image");
 
-    const auto ids = cuda::empty({2, 1}, TensorOptions{}.device(kCPU).dtype(kInt64));
+    const auto ids =
+        cuda::empty({2, 1}, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64));
     ids.data_ptr<std::int64_t>()[0] = 1;
     ids.data_ptr<std::int64_t>()[1] = 0;
     const auto rows = weights::group_expert_rows(ids.to(device), source.experts, true);
-    const auto input = cuda::zeros({2, source.expert_width}, TensorOptions{}.device(device).dtype(kFloat16));
-    const auto output = cuda::gguf::project_indexed(bank.image, views.addresses[0], rows, input).to(kFloat32).to(kCPU);
+    const auto input = cuda::zeros({2, source.expert_width},
+                                   tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kFloat16));
+    const auto output = cuda::gguf::project_indexed(bank.image, views.addresses[0], rows, input)
+                            .to(tyloi::tensor::kFloat32)
+                            .to(tyloi::tensor::kCPU);
     require(output.numel() == 2 * source.expert_rows, "resident compact projection geometry differs");
     require(std::all_of(output.data_ptr<float>(), output.data_ptr<float>() + output.numel(),
                         [](float value) { return value == 0.f; }),
@@ -161,7 +165,7 @@ void test_resident_compact_expert_bank() {
 
 void test_workspace_loan_lifetime() {
     using namespace tyloi;
-    const Device device(kCUDA, 0);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
     RowTableSource source;
     Residency cache;
     cache.begin_load();
@@ -176,7 +180,7 @@ void test_workspace_loan_lifetime() {
         prepared.retire();
     }
     const auto context = cuda::default_context(device.index);
-    DenseTensor live;
+    tyloi::tensor::DenseTensor live;
     {
         const auto previous_limit = context->memory_stats().limit;
         context->reclaim_idle_memory();
@@ -197,7 +201,7 @@ void test_workspace_loan_lifetime() {
         loan.suspend();
         require(!context->workspace_available() && loan.resume() && context->workspace_available() >= 256,
                 "common workspace loan did not reuse its backing after suspension");
-        live = cuda::empty({256}, TensorOptions{}.device(device).dtype(kUInt8));
+        live = cuda::empty({256}, tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kUInt8));
         require(!context->workspace_touched_regions().empty(), "test allocation did not use the borrowed backing");
         loan.suspend();
         require(!loan.resume(), "common workspace loan resumed while a workspace tensor was live");
@@ -208,9 +212,9 @@ void test_workspace_loan_lifetime() {
     require(!context->workspace_loan_active() && bank.cache->lendable_bytes(device) > 0,
             "the final workspace tensor did not restore expert admission");
 
-    using Image = weights::RoutedWorkspaceImage<int, DenseTensor>;
-    const auto options = TensorOptions{}.device(device).dtype(kUInt8);
-    weights::Lru<int, DenseTensor> loan_choices(512);
+    using Image = weights::RoutedWorkspaceImage<int, tyloi::tensor::DenseTensor>;
+    const auto options = tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kUInt8);
+    weights::Lru<int, tyloi::tensor::DenseTensor> loan_choices(512);
     loan_choices.put(1, cuda::empty({256}, options), 256);
     loan_choices.put(2, cuda::empty({256}, options), 256);
     {
@@ -228,21 +232,22 @@ void test_workspace_loan_lifetime() {
     require(choice.size() == 1 && choice.front().images.front() == 2,
             "workspace loan selected an unbacked image when a recoverable image was available");
     require(weights::reclaim_routed_backing(
-                loan_choices, device, 256, 1, [](const DenseTensor& tensor) -> const auto& { return tensor.storage(); },
+                loan_choices, device, 256, 1,
+                [](const tyloi::tensor::DenseTensor& tensor) -> const auto& { return tensor.storage(); },
                 [](int) { return false; }, [](int key) { return key == 2; },
                 [&](int key) { loan_choices.evict(key); }) &&
                 loan_choices.find(1) && !loan_choices.find(2),
             "workspace pressure discarded an SSD-only image before a RAM-backed image");
     auto changed = cuda::full({256}, 12, options);
     auto untouched = cuda::full({256}, 34, options);
-    auto original = std::make_shared<DenseTensor>(changed.cpu());
+    auto original = std::make_shared<tyloi::tensor::DenseTensor>(changed.cpu());
     const std::array<std::pair<void*, std::size_t>, 2> writes{
         {{changed.data_ptr<std::byte>() + 7, 41}, {changed.data_ptr<std::byte>() + 129, 27}}};
     changed.narrow(0, 7, 41).fill_(99);
     changed.narrow(0, 129, 27).fill_(99);
     std::vector<Image> images{{1, changed, changed, 256, 0, true, {original, original->data_ptr<std::byte>(), nullptr}},
                               {2, untouched, untouched, 256, 1, true, {}}};
-    weights::Lru<int, DenseTensor> slots(0);
+    weights::Lru<int, tyloi::tensor::DenseTensor> slots(0);
     std::size_t copied_bytes = 0;
     weights::return_routed_workspace(
         slots, 512, std::move(images), weights::WorkspaceRegions{writes}, [](int) {},
@@ -258,10 +263,13 @@ void test_workspace_loan_lifetime() {
 
     {
         const auto key = [](std::uint64_t source, std::uint32_t expert) { return (source << 32) | expert; };
-        const auto backup = [](const DenseTensor& tensor, bool pinned) {
+        const auto backup = [](const tyloi::tensor::DenseTensor& tensor, bool pinned) {
             void* alias = nullptr;
-            auto host = std::make_shared<DenseTensor>(
-                pinned ? cuda::empty({256}, TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true))
+            auto host = std::make_shared<tyloi::tensor::DenseTensor>(
+                pinned ? cuda::empty({256}, tyloi::tensor::TensorOptions{}
+                                                .device(tyloi::tensor::kCPU)
+                                                .dtype(tyloi::tensor::kUInt8)
+                                                .pinned_memory(true))
                        : tensor.cpu());
             if (pinned) {
                 cuda::copy_into(*host, tensor, false);
@@ -270,7 +278,7 @@ void test_workspace_loan_lifetime() {
             return weights::RoutedWorkspaceSource{host, host->data_ptr<std::byte>(),
                                                   static_cast<const std::byte*>(alias)};
         };
-        std::vector<weights::RoutedWorkspaceImage<std::uint64_t, DenseTensor>> borrowed;
+        std::vector<weights::RoutedWorkspaceImage<std::uint64_t, tyloi::tensor::DenseTensor>> borrowed;
         std::vector<std::pair<void*, std::size_t>> touched;
         for (std::uint32_t expert = 0; expert < 2; ++expert) {
             const auto group = borrowed.size();
@@ -285,7 +293,7 @@ void test_workspace_loan_lifetime() {
         }
         std::ranges::sort(touched, {},
                           [](const auto& region) { return reinterpret_cast<std::uintptr_t>(region.first); });
-        weights::Lru<std::uint64_t, DenseTensor> placed(0);
+        weights::Lru<std::uint64_t, tyloi::tensor::DenseTensor> placed(0);
         const std::array layers{weights::RoutedWorkspaceLayerHeat{{1, 2, 3}, {1.f, 0.f, 10.f, 5.f}, .5f}};
         const auto source = backup(cuda::full({256}, 91, options), true);
         const auto slower = backup(cuda::full({256}, 34, options), false);
@@ -293,9 +301,9 @@ void test_workspace_loan_lifetime() {
         const auto replaced = weights::refine_routed_workspace(
             placed, borrowed, touched, layers, identity, identity,
             [&](std::uint64_t incoming,
-                const auto& old) -> std::optional<weights::RoutedWorkspaceReplacement<DenseTensor>> {
-                return weights::RoutedWorkspaceReplacement<DenseTensor>{old.image, old.view,
-                                                                        std::uint32_t(incoming) == 3 ? source : slower};
+                const auto& old) -> std::optional<weights::RoutedWorkspaceReplacement<tyloi::tensor::DenseTensor>> {
+                return weights::RoutedWorkspaceReplacement<tyloi::tensor::DenseTensor>{
+                    old.image, old.view, std::uint32_t(incoming) == 3 ? source : slower};
             });
         require(replaced.size() == 3, "workspace return replaced an incomplete expert or skipped a compatible group");
         std::size_t bytes = 0;
@@ -316,7 +324,7 @@ void test_workspace_loan_lifetime() {
     if (!page)
         return;
     {
-        weights::Lru<int, DenseTensor> mapped_choices(2 * page + 256);
+        weights::Lru<int, tyloi::tensor::DenseTensor> mapped_choices(2 * page + 256);
         mapped_choices.put(1, cuda::empty({256}, options), 256);
         mapped_choices.put(2, cuda::allocate_routed_segment(device, page), page);
         mapped_choices.put(3, cuda::allocate_routed_segment(device, page), page);
@@ -351,7 +359,7 @@ void test_workspace_loan_lifetime() {
                     "workspace reclaim evicted an image without releasing its physical backing");
         }
     }
-    auto segments = std::make_shared<std::array<DenseTensor, 2>>();
+    auto segments = std::make_shared<std::array<tyloi::tensor::DenseTensor, 2>>();
     for (auto& segment : *segments) {
         segment = cuda::allocate_routed_segment(device, page);
         segment.fill_(11);
@@ -399,10 +407,10 @@ void test_workspace_loan_lifetime() {
 
 void test_tq_prefill_plan_lifetime() {
     using namespace tyloi;
-    const Device device(kCUDA, 0);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
     const auto context = cuda::default_context(device.index);
     const auto stream = cuda::current_stream(device.index).stream();
-    auto backing = cuda::empty({16384}, TensorOptions{}.device(device).dtype(kUInt8));
+    auto backing = cuda::empty({16384}, tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kUInt8));
     TqGemmResources resources(device.index);
     context->begin_workspace_loan({{backing.data_ptr(), backing.nbytes()}}, stream);
     void* address = nullptr;
@@ -426,7 +434,7 @@ void test_batch_graph_inputs() {
         const auto scope = producer.enter();
         cuda::DecodeWindow window(false);
         cuda::BatchDecodeInputs inputs;
-        inputs.allocate(window, Device(kCUDA, 0), 2);
+        inputs.allocate(window, tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), 2);
         auto output = cuda::empty({3, 2}, inputs.tensor().dense().options());
         inputs.set(0, 1, 2, 3);
         inputs.set(1, 4, 5, 6);
@@ -447,7 +455,7 @@ void test_batch_graph_inputs() {
             inputs.set(1, revision + 3, revision + 4, revision + 5);
             inputs.upload();
             window.replay_to(producer, consumer);
-            const auto host = output.to(kCPU);
+            const auto host = output.to(tyloi::tensor::kCPU);
             const std::array expected{revision, revision + 3, revision + 1, revision + 4, revision + 2, revision + 5};
             require(std::equal(expected.begin(), expected.end(), host.data_ptr<std::int64_t>()),
                     "graph replay read a stale batch input packet");
@@ -461,17 +469,19 @@ void test_row_graph_upload() {
     const cuda::StreamGuard guard(stream);
     RowTableSource source(1.f, true);
     auto table = std::make_shared<weights::GgufRows>(source, "rows");
-    weights::RowReader reader(
-        weights::RowReader::source({Tensor(std::make_shared<weights::Rows>(table))}, RowTableSource::rows));
+    weights::RowReader reader(weights::RowReader::source(
+        {tyloi::tensor::Tensor(std::make_shared<weights::Rows>(table))}, RowTableSource::rows));
     for (const auto [count, preload] : {std::pair{4, false}, {4, true}, {64, false}}) {
         const std::vector<std::int64_t> shape{count};
-        auto stage = reader.stage(shape, Device(kCUDA, 0));
+        auto stage = reader.stage(shape, tyloi::tensor::Device(tyloi::tensor::kCUDA, 0));
         require(stage->mapped_rows() == (count == 4), "row fixture did not cover both upload types");
         std::vector<std::int64_t> ids(count);
         auto* address = stage->output().dense().data_ptr();
         const auto verify = [&] {
-            const auto host = stage->output().dense().to(kCPU);
-            const auto expected = reader.collect(ids, shape, Device(kCPU)).dense().to(kFloat16);
+            const auto host = stage->output().dense().to(tyloi::tensor::kCPU);
+            const auto expected = reader.collect(ids, shape, tyloi::tensor::Device(tyloi::tensor::kCPU))
+                                      .dense()
+                                      .to(tyloi::tensor::kFloat16);
             require(host.nbytes() == expected.nbytes() &&
                         std::memcmp(host.data_ptr(), expected.data_ptr(), host.nbytes()) == 0,
                     "graph row upload changed the input order or values");
@@ -534,7 +544,7 @@ void test_row_graph_upload() {
 }
 void test_routed_ssd_policy() {
     RowTableSource source;
-    tyloi::cuda::test::verify_routed_ssd_policy(tyloi::Device(tyloi::kCUDA, 0), source);
+    tyloi::cuda::test::verify_routed_ssd_policy(tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), source);
     std::cout << "Shared SSD expert policy and initial reads PASS\n";
 }
 } // namespace gguf_prefill

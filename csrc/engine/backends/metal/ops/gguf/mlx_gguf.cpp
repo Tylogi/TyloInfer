@@ -925,12 +925,12 @@ MlxGgufWeight MlxGgufWeight::from_bytes(std::string_view dtype, std::span<const 
     return from_bytes_impl(dtype, bytes, std::move(shape), nullptr, {}, false, stage);
 }
 MlxGgufWeight MlxGgufWeight::from_bytes(std::string_view dtype, std::span<const std::uint8_t> bytes, Shape shape,
-                                        const tyloi::source::Source& source, const std::string& name,
+                                        const tyloi::weights::Source& source, const std::string& name,
                                         bool native_projection) {
     return from_bytes_impl(dtype, bytes, std::move(shape), &source, name, native_projection);
 }
 MlxGgufWeight MlxGgufWeight::from_bytes_impl(std::string_view dtype, std::span<const std::uint8_t> bytes, Shape shape,
-                                             const tyloi::source::Source* source, const std::string& name,
+                                             const tyloi::weights::Source* source, const std::string& name,
                                              bool native_projection, bool stage) {
     const auto geometry = packed_geometry(dtype, shape, bytes.size());
     const std::int64_t packed_shape[]{geometry.rows, geometry.row_bytes};

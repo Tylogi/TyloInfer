@@ -14,7 +14,7 @@
 #include <string>
 #include <stdexcept>
 
-using test_check::require;
+using tyloi::test::require;
 
 int pinned_recovery_contract_case() {
     using namespace tyloi::cuda;

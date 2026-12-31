@@ -21,7 +21,7 @@ std::size_t multiply(std::size_t a, std::size_t b) {
         throw std::overflow_error("Paged KV growth overflow");
     return a * b;
 }
-void add_growth(PagedKv::Growth& growth, Device device, std::size_t bytes) {
+void add_growth(PagedKv::Growth& growth, tensor::Device device, std::size_t bytes) {
     if (!bytes)
         return;
     auto found =
@@ -34,14 +34,15 @@ void add_growth(PagedKv::Growth& growth, Device device, std::size_t bytes) {
         found->second += bytes;
     }
 }
-Tensor host_table(std::vector<std::int32_t>& data, std::int64_t rows, std::int64_t columns) {
+tensor::Tensor host_table(std::vector<std::int32_t>& data, std::int64_t rows, std::int64_t columns) {
     const std::array<std::int64_t, 2> shape{rows, columns};
-    const Device cpu{DeviceType::cpu, 0};
-    auto storage = std::make_shared<TensorStorage>();
+    const tensor::Device cpu{tensor::DeviceType::cpu, 0};
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->base = data.data();
     storage->bytes = data.size() * sizeof(std::int32_t);
     storage->device = cpu;
-    return Tensor{DenseTensor(std::move(storage), make_contiguous_view(data.data(), shape, kInt32, cpu))};
+    return tensor::Tensor{
+        tensor::DenseTensor(std::move(storage), tensor::make_contiguous_view(data.data(), shape, tensor::kInt32, cpu))};
 }
 } // namespace
 
@@ -111,7 +112,7 @@ PagedKv::Growth PagedKv::ensure_growth(const Requirements& sequences) const {
             additional += count;
         }
         if (!sequence->host_page_table_) {
-            add_growth(growth, Device(DeviceType::cpu, 0),
+            add_growth(growth, tensor::Device(tensor::DeviceType::cpu, 0),
                        multiply(static_cast<size_t>(logical_pages_per_sequence_), sizeof(std::int32_t)));
         }
         std::unordered_set<std::int64_t> table_devices;
@@ -167,9 +168,10 @@ PagedKv::PagedKv(const std::vector<Layout>& layouts, int64_t context, int32_t se
             layout.quantization.enabled() ? kv_packed_width(int(head_dim), layout.quantization.key_bits()) : head_dim;
         pool.value_width =
             layout.quantization.enabled() ? kv_packed_width(int(head_dim), layout.quantization.value_bits()) : head_dim;
-        pool.dtype = layout.quantization.enabled() ? (device.is_metal() ? ScalarType::uint32 : kInt32) : layout.dtype;
+        pool.dtype = layout.quantization.enabled() ? (device.is_metal() ? tensor::ScalarType::uint32 : tensor::kInt32)
+                                                   : layout.dtype;
         if (device.is_cuda()) {
-            auto options = TensorOptions().device(device).dtype(kInt64);
+            auto options = tensor::TensorOptions().device(device).dtype(tensor::kInt64);
             pool.k_chunk_ptrs = ops::zeros({maximum_chunks}, options);
             pool.v_chunk_ptrs = ops::zeros({maximum_chunks}, options);
         }
@@ -250,16 +252,17 @@ void PagedKv::update(Sequence& sequence) {
         if (found != sequence.page_tables_.end())
             continue;
         if (device.is_metal()) {
-            sequence.page_tables_.emplace_back(device, Tensor{});
+            sequence.page_tables_.emplace_back(device, tensor::Tensor{});
         } else {
-            auto table = ops::empty({1, logical_pages_per_sequence_}, TensorOptions().device(device).dtype(kInt32));
+            auto table = ops::empty({1, logical_pages_per_sequence_},
+                                    tensor::TensorOptions().device(device).dtype(tensor::kInt32));
             sequence.page_tables_.emplace_back(device, std::move(table));
         }
     }
     for (auto& [device, table] : sequence.page_tables_) {
         if (device.is_metal()) {
             table = host_table(*sequence.host_page_table_, 1, logical_pages_per_sequence_)
-                        .relocated(Device{DeviceType::metal, 0});
+                        .relocated(tensor::Device{tensor::DeviceType::metal, 0});
         } else {
             ops::copy_into(table, host_table(*sequence.host_page_table_, 1, logical_pages_per_sequence_));
         }
@@ -315,8 +318,7 @@ KvView PagedKv::layer_view(size_t index, const Sequence& sequence) const {
     return cache;
 }
 
-std::pair<::tyloi::Tensor, ::tyloi::Tensor> PagedKv::read(const Sequence& sequence, size_t index,
-                                                          int64_t tokens) const {
+std::pair<tensor::Tensor, tensor::Tensor> PagedKv::read(const Sequence& sequence, size_t index, int64_t tokens) const {
     require(validate(sequence) && tokens >= 0 &&
                 tokens <= static_cast<int64_t>(sequence.physical_pages_.size()) * kPageSize,
             "Paged KV read sequence is invalid");
@@ -324,7 +326,7 @@ std::pair<::tyloi::Tensor, ::tyloi::Tensor> PagedKv::read(const Sequence& sequen
     require(tokens == 0 || !pool.k_chunks.empty() || pool.storage.defined(), "Paged KV read storage is unavailable");
     if (tokens == 0)
         return {};
-    std::vector<::tyloi::Tensor> keys, values;
+    std::vector<tensor::Tensor> keys, values;
     keys.reserve((static_cast<size_t>(tokens) + kPageSize - 1) / kPageSize);
     values.reserve(keys.capacity());
     int64_t remaining = tokens;
@@ -346,7 +348,7 @@ std::pair<::tyloi::Tensor, ::tyloi::Tensor> PagedKv::read(const Sequence& sequen
     return {ops::clone(ops::contiguous(ops::cat(keys, 2))), ops::clone(ops::contiguous(ops::cat(values, 2)))};
 }
 
-void PagedKv::write(const Sequence& sequence, size_t index, const ::tyloi::Tensor& key, const ::tyloi::Tensor& value,
+void PagedKv::write(const Sequence& sequence, size_t index, const tensor::Tensor& key, const tensor::Tensor& value,
                     int64_t tokens) const {
     require(validate(sequence) && tokens > 0 &&
                 tokens <= static_cast<int64_t>(sequence.physical_pages_.size()) * kPageSize,
@@ -454,7 +456,7 @@ void PagedKv::ensure_storage(size_t required_pages) {
                     chunk.storage = allocate_kv(1, layer.layout.heads, capacity, layer.layout.head_dim, false,
                                                 layer.layout.device, layer.layout.dtype, layer.layout.quantization);
             } else {
-                auto options = TensorOptions().device(layer.layout.device).dtype(layer.dtype);
+                auto options = tensor::TensorOptions().device(layer.layout.device).dtype(layer.dtype);
                 chunk.k = ops::empty(
                     {static_cast<int64_t>(chunk_pages), layer.layout.heads, kPageSize, layer.key_width}, options);
                 chunk.v = ops::empty(

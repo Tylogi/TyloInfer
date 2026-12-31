@@ -10,7 +10,7 @@
 namespace tyloi::models::nemotron_h {
 namespace {
 
-using json = tyloi::Metadata;
+using json = tyloi::weights::Metadata;
 
 const json& text_section(const json& root) {
     for (const char* key : {"llm_config", "text_config"}) {

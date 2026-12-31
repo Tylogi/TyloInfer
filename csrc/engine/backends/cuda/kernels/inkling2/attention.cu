@@ -22,11 +22,11 @@ __global__ void situ(const T* input, T* output, std::int64_t elements, std::int6
 
 } // namespace
 
-DenseTensor situ_gate_up(const DenseTensor& gate_up, float beta, float linear_beta) {
+tensor::DenseTensor situ_gate_up(const tensor::DenseTensor& gate_up, float beta, float linear_beta) {
     const auto type = gate_up.scalar_type();
     if (!gate_up.is_cuda() || !gate_up.is_contiguous() || gate_up.dim() < 2 || gate_up.size(-1) <= 0 ||
-        gate_up.size(-1) % 2 || (type != kFloat32 && type != kFloat16) || beta <= 0 || !std::isfinite(beta) ||
-        linear_beta < 0 || !std::isfinite(linear_beta))
+        gate_up.size(-1) % 2 || (type != tensor::kFloat32 && type != tensor::kFloat16) || beta <= 0 ||
+        !std::isfinite(beta) || linear_beta < 0 || !std::isfinite(linear_beta))
         throw std::invalid_argument("invalid Inkling SiTU activation");
     auto shape = gate_up.sizes().vec();
     const auto width = shape.back() /= 2;
@@ -36,7 +36,7 @@ DenseTensor situ_gate_up(const DenseTensor& gate_up, float beta, float linear_be
         return output;
     const auto blocks = int(std::min<std::int64_t>((elements - 1) / 256 + 1, 65535));
     const auto stream = current_stream(gate_up.get_device()).stream();
-    if (type == kFloat32)
+    if (type == tensor::kFloat32)
         situ<<<blocks, 256, 0, stream>>>(gate_up.data_ptr<float>(), output.data_ptr<float>(), elements, width, beta,
                                          linear_beta);
     else

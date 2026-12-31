@@ -20,7 +20,7 @@
 
 namespace tyloi::cuda::test {
 
-void verify_accepted_prompt_exchange(Device device) {
+void verify_accepted_prompt_exchange(tensor::Device device) {
     using namespace routed_coverage_fixture;
     // A complete expert fits on the GPU. Both experts have retained sources.
     Fixture fixture(device, 2, 2, 4);
@@ -40,14 +40,15 @@ void verify_accepted_prompt_exchange(Device device) {
         return found;
     };
     const auto observe = [&](std::int32_t expert) {
-        const auto id = cuda::full({1, 1}, expert, TensorOptions{}.device(kCPU).dtype(kInt32));
+        const auto id = cuda::full({1, 1}, expert, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
         cache.observe_routes(fixture.roles, id, 0, 1, false, 0, 1);
         cache.admit_routes(device, 0);
     };
     const auto submit_prompt = [&](bool accepted) {
         const std::array rows{16};
         weights::PrefillRouteJournal journal(rows);
-        const auto ids = cuda::full({rows[0], 1}, 1, TensorOptions{}.device(kCPU).dtype(kInt32));
+        const auto ids =
+            cuda::full({rows[0], 1}, 1, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
         cache.attach_prefill(journal);
         try {
             cache.observe_routes(fixture.roles, ids, 0, rows[0], true, 0, 1);

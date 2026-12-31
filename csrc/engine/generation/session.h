@@ -21,7 +21,7 @@ namespace tyloi::engine {
 /** Capture and store one committed target session boundary. */
 std::size_t save_session(models::State&, state::Sessions&, const std::string& session,
                          const std::vector<std::int64_t>& history, const std::string& input_key = {},
-                         models::Mtp* mtp = nullptr, const Tensor& last_hidden = {},
+                         models::Mtp* mtp = nullptr, const tensor::Tensor& last_hidden = {},
                          std::span<const MediaSpan> media = {});
 
 state::SessionRestore take_live_session(models::State&, const state::Sessions&, const std::string& session,
@@ -30,7 +30,7 @@ state::SessionRestore take_live_session(models::State&, const state::Sessions&, 
                                         std::span<const MediaSpan> media = {});
 void retain_live_session(models::State&, const state::Sessions&, const std::string& session,
                          const std::vector<std::int64_t>& history, const std::string& input_key = {},
-                         models::Mtp* mtp = nullptr, const Tensor& last_hidden = {},
+                         models::Mtp* mtp = nullptr, const tensor::Tensor& last_hidden = {},
                          std::span<const MediaSpan> media = {});
 
 } // namespace tyloi::engine

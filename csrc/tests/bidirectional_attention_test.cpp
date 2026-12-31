@@ -14,7 +14,7 @@ int main() try {
     tyloi::cuda::Executor executor({}, 0);
     auto scope = executor.enter();
     using namespace tyloi;
-    const Device device{kCUDA, 0};
+    const tyloi::tensor::Device device{tyloi::tensor::kCUDA, 0};
     constexpr std::int64_t tokens = 41, prefix = 34, heads = 2, width = 256;
     std::vector<float> q(heads * tokens * width), k(tokens * width), v(k.size());
     for (std::size_t i = 0; i < q.size(); ++i)
@@ -27,7 +27,8 @@ int main() try {
     const auto key = ops::reshape(ops::tensor(k, device), {1, 1, tokens, width});
     const auto value = ops::reshape(ops::tensor(v, device), {1, 1, tokens, width});
     const auto positions = ops::arange(0, tokens, device);
-    auto arena = cuda::empty({8 * 1024 * 1024}, TensorOptions{}.device(device).dtype(kUInt8));
+    auto arena =
+        cuda::empty({8 * 1024 * 1024}, tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kUInt8));
     auto context = cuda::default_context(0);
     context->begin_workspace_loan({{arena.data_ptr(), arena.nbytes()}}, cuda::current_stream(0).stream());
     cuda::Context lender(0);
@@ -51,14 +52,14 @@ int main() try {
                     reference[(h * tokens + t) * width + d] += float(probabilities[s] / total * v[s * width + d]);
         }
     for (const double bits : {0., 8.}) {
-        auto cache = state::allocate_kv(1, 1, tokens, width, false, device, kFloat16, {bits});
+        auto cache = state::allocate_kv(1, 1, tokens, width, false, device, tyloi::tensor::kFloat16, {bits});
         auto visible = ops::append_kv(cache, key, value, positions, 0, true);
         cache.visible_key = visible.first;
         cache.visible_value = visible.second;
         std::vector<float> whole;
         for (const std::int64_t chunk : {tokens, std::int64_t(7)}) {
             ops::AttentionWindow window;
-            std::vector<Tensor> pieces;
+            std::vector<tyloi::tensor::Tensor> pieces;
             for (std::int64_t first = 0; first < tokens; first += chunk) {
                 const auto last = std::min(first + chunk, tokens);
                 auto qpart = ops::contiguous(ops::slice(query, 2, first, last));
@@ -115,21 +116,21 @@ int main() try {
             models::AttentionStep step;
             step.positions = positions;
             step.bidirectional_prefix = prefix;
-            auto original = state::allocate_kv(1, 1, tokens, width, false, device, kFloat16, {bits});
+            auto original = state::allocate_kv(1, 1, tokens, width, false, device, tyloi::tensor::kFloat16, {bits});
             const auto expected = ops::read_floats(layer.forward(hidden_rows, step, original, rope)[1]);
-            auto staged = state::allocate_kv(1, 1, tokens, width, false, device, kFloat16, {bits});
+            auto staged = state::allocate_kv(1, 1, tokens, width, false, device, tyloi::tensor::kFloat16, {bits});
             for (std::int64_t first = 0; first < tokens; first += 7) {
                 const auto last = std::min(first + 7, tokens);
                 layer.forward(ops::contiguous(ops::slice(hidden_rows, 1, first, last)),
                               models::prefill_row_step(step, first, last), staged, rope, nullptr, true);
             }
             ops::AttentionWindow window;
-            auto result = models::map_prefill_rows(hidden_rows, 7,
-                                                   [&](const Tensor& rows, std::int64_t first, std::int64_t last) {
-                                                       auto tile = models::prefill_row_step(step, first, last, tokens);
-                                                       tile.window = &window;
-                                                       return layer.forward(rows, tile, staged, rope)[1];
-                                                   });
+            auto result = models::map_prefill_rows(
+                hidden_rows, 7, [&](const tyloi::tensor::Tensor& rows, std::int64_t first, std::int64_t last) {
+                    auto tile = models::prefill_row_step(step, first, last, tokens);
+                    tile.window = &window;
+                    return layer.forward(rows, tile, staged, rope)[1];
+                });
             const auto actual = ops::read_floats(result);
             float error = 0;
             for (std::size_t i = 0; i < actual.size(); ++i)
@@ -144,7 +145,7 @@ int main() try {
     context->end_workspace_loan();
     context->begin_workspace_loan({{arena.data_ptr(), arena.nbytes()}}, cuda::current_stream(0).stream());
     {
-        auto cache = state::allocate_kv(1, 1, tokens, width, false, device, kFloat16, {6.});
+        auto cache = state::allocate_kv(1, 1, tokens, width, false, device, tyloi::tensor::kFloat16, {6.});
         ops::append_kv(cache, key, value, positions, 0, true);
     }
     executor.drain();

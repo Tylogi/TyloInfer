@@ -29,7 +29,6 @@ struct PrefixCacheConfig {
     bool enabled = true;
 };
 
-
 inline constexpr int default_concurrent_requests = 4;
 
 struct ContinuousBatchConfig {
@@ -63,8 +62,8 @@ struct PrefetchConfig {
 };
 
 struct Config {
-    Device device;
-    std::vector<Device> devices;
+    tensor::Device device;
+    std::vector<tensor::Device> devices;
     std::unordered_set<std::int64_t> stop_token_ids;
     std::uint64_t resident_budget_bytes = 0;
     bool online_budget = true;

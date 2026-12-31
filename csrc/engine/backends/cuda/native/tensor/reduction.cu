@@ -10,13 +10,13 @@ namespace tyloi::cuda {
 using namespace native_ops_detail;
 namespace {
 template <typename Value, typename Output>
-__global__ void reduce_kernel(TensorView output, TensorView input, std::int64_t outer_elements, std::int64_t reduced,
-                              int dimension, int operation, bool keep_dimension) {
+__global__ void reduce_kernel(tensor::TensorView output, tensor::TensorView input, std::int64_t outer_elements,
+                              std::int64_t reduced, int dimension, int operation, bool keep_dimension) {
     auto* destination = static_cast<Output*>(output.data);
     const auto* source = static_cast<const Value*>(input.data);
     for (std::int64_t output_linear = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          output_linear < outer_elements; output_linear += static_cast<std::int64_t>(blockDim.x) * gridDim.x) {
-        std::array<std::int64_t, kMaximumTensorRank> coordinates{};
+        std::array<std::int64_t, tensor::kMaximumTensorRank> coordinates{};
         auto residual = output_linear;
         for (std::size_t reverse = output.rank; reverse > 0; --reverse) {
             const auto axis = reverse - 1;
@@ -218,19 +218,20 @@ __global__ void argmax_chunks_finish_kernel(const float* values, const std::int6
     }
 }
 
-ScalarType reduction_type(ScalarType input, int operation) {
+tensor::ScalarType reduction_type(tensor::ScalarType input, int operation) {
     if (operation == 3)
-        return kInt64;
+        return tensor::kInt64;
     if (operation == 4 || operation == 5)
-        return kBool;
+        return tensor::kBool;
     if (operation == 0 && !floating(input))
-        return kInt64;
+        return tensor::kInt64;
     return input;
 }
 
 template <typename Input>
-void launch_reduction_output(DenseTensor& output, const DenseTensor& input, std::int64_t outer, std::int64_t reduced,
-                             int dimension, int operation, bool keep_dimension, cudaStream_t stream) {
+void launch_reduction_output(tensor::DenseTensor& output, const tensor::DenseTensor& input, std::int64_t outer,
+                             std::int64_t reduced, int dimension, int operation, bool keep_dimension,
+                             cudaStream_t stream) {
     const auto [blocks, threads] = launch_geometry(outer);
     auto launch = [&]<typename Output>() {
         reduce_kernel<Input, Output><<<blocks, threads, 0, stream>>>(
@@ -241,7 +242,8 @@ void launch_reduction_output(DenseTensor& output, const DenseTensor& input, std:
 
 } // namespace
 
-DenseTensor reduce_cuda(const DenseTensor& source, std::int64_t dimension, bool keep_dimension, int operation) {
+tensor::DenseTensor reduce_cuda(const tensor::DenseTensor& source, std::int64_t dimension, bool keep_dimension,
+                                int operation) {
     source.require_dense();
     if (source.is_cpu())
         return host::reduce(source, dimension, keep_dimension, operation);
@@ -264,12 +266,13 @@ DenseTensor reduce_cuda(const DenseTensor& source, std::int64_t dimension, bool 
     const auto outer = output.numel();
     const auto stream = current_stream(source.get_device()).stream();
     if (operation == 1 &&
-        (source.scalar_type() == kFloat32 || source.scalar_type() == kFloat16 || source.scalar_type() == kBFloat16) &&
+        (source.scalar_type() == tensor::kFloat32 || source.scalar_type() == tensor::kFloat16 ||
+         source.scalar_type() == tensor::kBFloat16) &&
         source.is_contiguous() && selected + 1 == static_cast<std::size_t>(source.dim()) && outer > 0 &&
         outer <= std::numeric_limits<unsigned int>::max()) {
-        if (source.scalar_type() == kFloat32) {
+        if (source.scalar_type() == tensor::kFloat32) {
             launch_row_mean(source.data_ptr<float>(), output.data_ptr<float>(), outer, reduced, stream);
-        } else if (source.scalar_type() == kFloat16) {
+        } else if (source.scalar_type() == tensor::kFloat16) {
             launch_row_mean(static_cast<const __half*>(source.data_ptr()), static_cast<__half*>(output.data_ptr()),
                             outer, reduced, stream);
         } else {
@@ -279,19 +282,19 @@ DenseTensor reduce_cuda(const DenseTensor& source, std::int64_t dimension, bool 
         TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
         return output;
     }
-    if (operation == 3 && (source.scalar_type() == kFloat16 || source.scalar_type() == kFloat32) && reduced >= 16384 &&
-        reduced <= std::numeric_limits<int>::max() && outer > 0 && outer <= 65535 && source.is_contiguous() &&
-        selected + 1 == static_cast<std::size_t>(source.dim())) {
+    if (operation == 3 && (source.scalar_type() == tensor::kFloat16 || source.scalar_type() == tensor::kFloat32) &&
+        reduced >= 16384 && reduced <= std::numeric_limits<int>::max() && outer > 0 && outer <= 65535 &&
+        source.is_contiguous() && selected + 1 == static_cast<std::size_t>(source.dim())) {
         // Use the same comparison tree in independent vocabulary chunks.
         const int chunks = int((reduced + 4095) / 4096);
-        auto values = empty({outer, chunks}, source.options().dtype(kFloat32));
-        auto indices = empty({outer, chunks}, source.options().dtype(kInt64));
+        auto values = empty({outer, chunks}, source.options().dtype(tensor::kFloat32));
+        auto indices = empty({outer, chunks}, source.options().dtype(tensor::kInt64));
         const auto launch = [&]<typename Value>() {
             argmax_last_contiguous_kernel<Value, 256, true><<<dim3(chunks, unsigned(outer)), 256, 0, stream>>>(
                 static_cast<const Value*>(source.data_ptr()), indices.data_ptr<std::int64_t>(), outer, reduced,
                 values.data_ptr<float>(), chunks);
         };
-        if (source.scalar_type() == kFloat16)
+        if (source.scalar_type() == tensor::kFloat16)
             launch.template operator()<__half>();
         else
             launch.template operator()<float>();
@@ -301,8 +304,8 @@ DenseTensor reduce_cuda(const DenseTensor& source, std::int64_t dimension, bool 
         return output;
     }
     if (operation == 3 &&
-        (source.scalar_type() == kBFloat16 ||
-         (reduced >= 256 && (source.scalar_type() == kFloat16 || source.scalar_type() == kFloat32))) &&
+        (source.scalar_type() == tensor::kBFloat16 ||
+         (reduced >= 256 && (source.scalar_type() == tensor::kFloat16 || source.scalar_type() == tensor::kFloat32))) &&
         source.is_contiguous() && outer <= std::numeric_limits<unsigned int>::max() &&
         selected + 1 == static_cast<std::size_t>(source.dim())) {
         constexpr int threads = 256;
@@ -310,9 +313,9 @@ DenseTensor reduce_cuda(const DenseTensor& source, std::int64_t dimension, bool 
             argmax_last_contiguous_kernel<Value, threads><<<static_cast<unsigned int>(outer), threads, 0, stream>>>(
                 static_cast<const Value*>(source.data_ptr()), output.data_ptr<std::int64_t>(), outer, reduced);
         };
-        if (source.scalar_type() == kFloat16)
+        if (source.scalar_type() == tensor::kFloat16)
             launch.template operator()<__half>();
-        else if (source.scalar_type() == kFloat32)
+        else if (source.scalar_type() == tensor::kFloat32)
             launch.template operator()<float>();
         else
             launch.template operator()<__nv_bfloat16>();
@@ -328,15 +331,15 @@ DenseTensor reduce_cuda(const DenseTensor& source, std::int64_t dimension, bool 
     return output;
 }
 
-DenseTensor sum(const DenseTensor& input, std::int64_t dimension, bool keep_dimension) {
+tensor::DenseTensor sum(const tensor::DenseTensor& input, std::int64_t dimension, bool keep_dimension) {
     return reduce_cuda(input, dimension, keep_dimension, 0);
 }
-DenseTensor mean(const DenseTensor& input, std::int64_t dimension, bool keep_dimension) {
+tensor::DenseTensor mean(const tensor::DenseTensor& input, std::int64_t dimension, bool keep_dimension) {
     if (!input.defined())
         throw std::invalid_argument("mean requires a defined tensor");
     return reduce_cuda(input, dimension, keep_dimension, 1);
 }
-DenseTensor argmax(const DenseTensor& input, std::int64_t dimension, bool keep_dimension) {
+tensor::DenseTensor argmax(const tensor::DenseTensor& input, std::int64_t dimension, bool keep_dimension) {
     return reduce_cuda(input, dimension, keep_dimension, 3);
 }
 

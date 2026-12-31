@@ -1060,34 +1060,35 @@ array penalties_array(const array& logits, const array& counts, double presence_
 
 } // namespace
 namespace {
-const array& checked(const Tensor& value) {
-    if (!value.defined() || value.device() != Device{DeviceType::metal, 0} || value.is_encoded() ||
+const array& checked(const tensor::Tensor& value) {
+    if (!value.defined() || value.device() != tensor::Device{tensor::DeviceType::metal, 0} || value.is_encoded() ||
         !value.is_contiguous())
         throw std::invalid_argument("sampling requires a contiguous, unencoded Metal 0 tensor");
     return metal::as_array(value);
 }
 
-const array& checked_logits(const Tensor& logits) {
+const array& checked_logits(const tensor::Tensor& logits) {
     const auto& value = checked(logits);
     if (logits.dim() != 2 || logits.size(0) <= 0 || logits.size(1) <= 0 ||
-        (logits.scalar_type() != kFloat32 && logits.scalar_type() != kFloat16 && logits.scalar_type() != kBFloat16))
+        (logits.scalar_type() != tensor::kFloat32 && logits.scalar_type() != tensor::kFloat16 &&
+         logits.scalar_type() != tensor::kBFloat16))
         throw std::invalid_argument("sampling logits must be [rows,vocab] in float32, float16, or bfloat16");
     return value;
 }
 
-void checked_counts(const Tensor& counts, std::int64_t vocab) {
+void checked_counts(const tensor::Tensor& counts, std::int64_t vocab) {
     (void)checked(counts);
-    if (counts.scalar_type() != kInt32 || counts.dim() != 1 || counts.size(0) != vocab)
+    if (counts.scalar_type() != tensor::kInt32 || counts.dim() != 1 || counts.size(0) != vocab)
         throw std::invalid_argument("sampling counts must be int32 [vocab]");
 }
 } // namespace
 
-void decode_commit(const Tensor& next, Tensor& generated, Tensor& step, Tensor& input, Tensor& position,
-                   Tensor& length) {
-    const std::array<const Tensor*, 6> operands{&next, &generated, &step, &input, &position, &length};
+void decode_commit(const tensor::Tensor& next, tensor::Tensor& generated, tensor::Tensor& step, tensor::Tensor& input,
+                   tensor::Tensor& position, tensor::Tensor& length) {
+    const std::array<const tensor::Tensor*, 6> operands{&next, &generated, &step, &input, &position, &length};
     for (const auto* value : operands) {
         (void)checked(*value);
-        if (value->device() != next.device() || value->scalar_type() != kInt64)
+        if (value->device() != next.device() || value->scalar_type() != tensor::kInt64)
             throw std::invalid_argument("decode commit requires contiguous int64 tensors on the same device");
     }
     if (next.numel() != 1 || generated.numel() < 1 || step.numel() != 1 || input.numel() != 1 ||
@@ -1099,7 +1100,7 @@ void decode_commit(const Tensor& next, Tensor& generated, Tensor& step, Tensor& 
                                   mlx::core::reshape(metal::as_array(next), {1}, gpu_stream()), 0, gpu_stream());
     updated = mlx::core::reshape(updated, metal::as_array(generated).shape(), gpu_stream());
     metal::eval(updated);
-    const auto write = [](Tensor& destination, const array& value) {
+    const auto write = [](tensor::Tensor& destination, const array& value) {
         metal::ops::copy_into(destination, metal::tensor(mlx::core::contiguous(value, false, gpu_stream())));
     };
     write(generated, updated);
@@ -1110,15 +1111,16 @@ void decode_commit(const Tensor& next, Tensor& generated, Tensor& step, Tensor& 
     write(step, mlx::core::add(metal::as_array(step), one, gpu_stream()));
 }
 
-Tensor sample_greedy(const Tensor& logits) {
+tensor::Tensor sample_greedy(const tensor::Tensor& logits) {
     return metal::tensor(mlx::core::astype(greedy_array(checked_logits(logits)), mlx::core::int64, gpu_stream()));
 }
 
-Tensor sample_stochastic(const Tensor& logits, const Tensor& random, double temperature, std::int64_t top_k,
-                         double top_p) {
+tensor::Tensor sample_stochastic(const tensor::Tensor& logits, const tensor::Tensor& random, double temperature,
+                                 std::int64_t top_k, double top_p) {
     const auto& values = checked_logits(logits);
     const auto& uniforms = checked(random);
-    if (random.device() != logits.device() || random.scalar_type() != kFloat32 || random.numel() != logits.size(0))
+    if (random.device() != logits.device() || random.scalar_type() != tensor::kFloat32 ||
+        random.numel() != logits.size(0))
         throw std::invalid_argument("sampling random must be float32 with one value per row on the logit device");
     if (top_k < 0 || top_k > kMaxTopK)
         throw std::invalid_argument("sampling top_k must be in [0,1024]");
@@ -1138,10 +1140,10 @@ Tensor sample_stochastic(const Tensor& logits, const Tensor& random, double temp
     return metal::tensor(mlx::core::astype(result, mlx::core::int64, gpu_stream()));
 }
 
-void add_token_counts(Tensor& counts, const Tensor& ids) {
+void add_token_counts(tensor::Tensor& counts, const tensor::Tensor& ids) {
     const auto& values = checked(counts);
     const auto& tokens = checked(ids);
-    if (counts.dim() != 1 || counts.scalar_type() != kInt32 || ids.scalar_type() != kInt64 ||
+    if (counts.dim() != 1 || counts.scalar_type() != tensor::kInt32 || ids.scalar_type() != tensor::kInt64 ||
         ids.device() != counts.device())
         throw std::invalid_argument("sampling requires int32 counts [vocab] and int64 token IDs on the same device");
     if (!ids.numel() || !counts.numel())
@@ -1150,7 +1152,8 @@ void add_token_counts(Tensor& counts, const Tensor& ids) {
     metal::ops::copy_into(counts, result);
 }
 
-void apply_penalties(Tensor& logits, const Tensor& counts, double presence, double frequency, double repetition) {
+void apply_penalties(tensor::Tensor& logits, const tensor::Tensor& counts, double presence, double frequency,
+                     double repetition) {
     const auto& values = checked_logits(logits);
     if (logits.size(0) != 1)
         throw std::invalid_argument("penalty logits must be [1,vocab]");
@@ -1159,7 +1162,7 @@ void apply_penalties(Tensor& logits, const Tensor& counts, double presence, doub
     metal::ops::copy_into(logits, result);
 }
 
-std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(const Tensor& logits, std::int64_t count) {
+std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(const tensor::Tensor& logits, std::int64_t count) {
     const auto& values = checked_logits(logits);
     if (count < 1 || count > kHierarchicalTopK || count > logits.size(1))
         throw std::invalid_argument("top-k count must be in [1,min(vocab,128)]");

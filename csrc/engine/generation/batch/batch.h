@@ -60,7 +60,7 @@ class Batch {
     virtual void step(const std::vector<std::string>& eligible) = 0;
     virtual Metrics metrics() const = 0;
     virtual void release_idle_buffers() = 0;
-    virtual bool release_idle_graph(Device) { return false; }
+    virtual bool release_idle_graph(tensor::Device) { return false; }
     virtual bool release_weight_graphs() { return false; }
     virtual bool accepts(const EngineRequest&) const { return false; }
 };
@@ -223,7 +223,7 @@ template <class Ops> class ContinuousBatch : public Batch {
             throw std::runtime_error("cannot release active batch buffers");
         operations.suspend_decode();
     }
-    bool release_idle_graph(Device device) override {
+    bool release_idle_graph(tensor::Device device) override {
         if constexpr (requires { operations.release_idle_graph(device); })
             return operations.release_idle_graph(device);
         return false;

@@ -160,15 +160,15 @@ void check_attention_partitions() {
 void check_mass_observation() {
     namespace tq = tyloinfer::qsa;
     constexpr int queries = 2, padded = 256, parts = 4;
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    const auto bytes = f.dtype(::tyloi::kUInt8);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
+    const auto bytes = f.dtype(tyloi::tensor::kUInt8);
     const std::vector<int64_t> positions{9, 111};
-    auto pos = ::tyloi::cuda::tensor(positions, f.dtype(::tyloi::kInt64));
+    auto pos = ::tyloi::cuda::tensor(positions, f.dtype(tyloi::tensor::kInt64));
     for (const auto [width, count] : {std::pair{17, 37}, std::pair{32, 515}, std::pair{256, 37}})
         for (int heads : {1, 3, 10, 24}) {
             const int blocks = 2 * count;
             const int kv_heads = heads == 10 ? 2 : 1;
-            auto payload = ::tyloi::cuda::ones({4 * kv_heads * padded}, f.dtype(::tyloi::kFloat16));
+            auto payload = ::tyloi::cuda::ones({4 * kv_heads * padded}, f.dtype(tyloi::tensor::kFloat16));
             std::vector<tq::TqBlockView> views(blocks);
             for (auto& view : views) {
                 view.key = view.value = static_cast<const uint8_t*>(payload.data_ptr());
@@ -203,16 +203,16 @@ void check_mass_observation() {
                 }
             }
             const auto upload = [&](const auto& values) {
-                auto host =
-                    ::tyloi::cuda::empty({int64_t(values.size() * sizeof(values[0]))}, bytes.device(::tyloi::kCPU));
+                auto host = ::tyloi::cuda::empty({int64_t(values.size() * sizeof(values[0]))},
+                                                 bytes.device(tyloi::tensor::kCPU));
                 if (!host.data_ptr() || !values.data())
                     throw std::runtime_error("QSA upload fixture has no storage");
                 std::memcpy(host.data_ptr(), values.data(), size_t(host.numel()));
-                return host.to(::tyloi::kCUDA);
+                return host.to(tyloi::tensor::kCUDA);
             };
             auto table = upload(views), selection = upload(selected);
             auto query = ::tyloi::cuda::zeros({queries, heads, width}, f), signs = ::tyloi::cuda::ones({padded}, f),
-                 relative = ::tyloi::cuda::zeros({65536}, f.dtype(::tyloi::kFloat16));
+                 relative = ::tyloi::cuda::zeros({65536}, f.dtype(tyloi::tensor::kFloat16));
             auto output = ::tyloi::cuda::empty_like(query),
                  rotated = ::tyloi::cuda::empty({queries * heads * padded}, f);
             auto partial = ::tyloi::cuda::empty({queries * heads * parts * padded}, f),
@@ -222,9 +222,9 @@ void check_mass_observation() {
             auto hits = ::tyloi::cuda::zeros({blocks}, f), mass = ::tyloi::cuda::zeros({blocks}, f);
             auto packed =
                 width % 32
-                    ? ::tyloi::DenseTensor{}
+                    ? tyloi::tensor::DenseTensor{}
                     : ::tyloi::cuda::empty({int64_t(tyloi::cuda::gguf::q8_row_bytes(queries * heads * width))}, bytes);
-            ::tyloi::DenseTensor reference, packed_reference;
+            tyloi::tensor::DenseTensor reference, packed_reference;
             for (bool observe_mass : {true, false}) {
                 hits.zero_();
                 mass.zero_();
@@ -266,7 +266,7 @@ void check_mass_observation() {
     std::cerr << "adaptive QSA history head reduction, partial masks, invalid/future and duplicate blocks PASS\n";
 }
 void check_selected_blocks() {
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     int cases = 0;
     using Pair = std::pair<int, uint32_t>;
     const auto test = [&](int pools, int pool, int budget, const std::vector<int64_t>& position, int pattern) {
@@ -281,7 +281,7 @@ void check_selected_blocks() {
                        : i % 11 == 0  ? -std::numeric_limits<float>::infinity()
                                       : float(i % 3);
         auto scores = ::tyloi::cuda::tensor(input, options).reshape({1, rows, pools});
-        auto positions = ::tyloi::cuda::tensor(position, options.dtype(::tyloi::kInt64));
+        auto positions = ::tyloi::cuda::tensor(position, options.dtype(tyloi::tensor::kInt64));
         auto old = mfq_qwen4_exp::live_topk_selected_tokens(scores, positions, pool, count, budget).cpu().contiguous();
         auto blocks =
             mfq_qwen4_exp::live_topk_selected_blocks(scores, positions, pool, count, budget).cpu().contiguous();
@@ -378,15 +378,15 @@ void check_selected_blocks() {
         const auto scores = tyloi::cuda::zeros({1, rows, pools}, options);
         // Equal scores near the tail exercise tie ordering and partial causal blocks.
         const auto end = int64_t(pools) * pool;
-        const auto positions = tyloi::cuda::arange(end - rows, end, options.dtype(tyloi::kInt64));
+        const auto positions = tyloi::cuda::arange(end - rows, end, options.dtype(tyloi::tensor::kInt64));
         const auto dynamic = mfq_qwen4_exp::live_topk_selected_blocks(scores, positions, pool, count, budget);
         constexpr int guard = alignof(std::int32_t);
         const auto bytes = static_cast<int64_t>(dynamic.nbytes());
-        const auto storage = tyloi::cuda::full({bytes + guard * 2}, 173, options.dtype(tyloi::kUInt8));
+        const auto storage = tyloi::cuda::full({bytes + guard * 2}, 173, options.dtype(tyloi::tensor::kUInt8));
         const auto out = storage.narrow(0, guard, bytes);
         const auto selected = mfq_qwen4_exp::live_topk_selected_blocks(scores, positions, pool, count, budget, out);
         if (selected.data_ptr() != out.data_ptr() || selected.sizes() != dynamic.sizes() ||
-            selected.scalar_type() != tyloi::kInt32 ||
+            selected.scalar_type() != tyloi::tensor::kInt32 ||
             std::memcmp(selected.cpu().data_ptr(), dynamic.cpu().data_ptr(), dynamic.nbytes()) != 0)
             throw std::runtime_error("TopK changed selected blocks or ignored its preallocated output");
         const auto checked = storage.cpu();

@@ -75,9 +75,9 @@ SessionCache::SessionCache(const SessionCacheConfig& session_config, const Prefi
       paged_disk_budget_(paged_cache_ ? prefix_config.disk_bytes : 0),
       paged_hot_budget_(paged_cache_ ? prefix_config.hot_bytes : 0),
       paged_ram_budget_(paged_cache_ && native_hot_snapshots ? prefix_config.ram_bytes : 0),
-      prefix_enabled_(prefix_config.enabled), supported_(supported),
-      disabled_reason_(disabled_reason), native_hot_snapshots_(native_hot_snapshots && !host_snapshots),
-      host_snapshots_(host_snapshots), prefix_decoder_(prefix_decoder ? prefix_decoder : SessionOps::load_prefix) {
+      prefix_enabled_(prefix_config.enabled), supported_(supported), disabled_reason_(disabled_reason),
+      native_hot_snapshots_(native_hot_snapshots && !host_snapshots), host_snapshots_(host_snapshots),
+      prefix_decoder_(prefix_decoder ? prefix_decoder : SessionOps::load_prefix) {
     if (host_snapshots_ && paged_cache_)
         throw std::invalid_argument("host snapshots cannot replace a paged prefix cache");
 }
@@ -216,7 +216,7 @@ void SessionCache::store(const std::string& session_id, Snapshot state) {
         if (!snapshots_.enabled() || state.bytes > snapshots_.max_bytes())
             return;
         bool host = true;
-        state.tensors([&](const Tensor& value) { host &= value.device().is_cpu(); });
+        state.tensors([&](const tensor::Tensor& value) { host &= value.device().is_cpu(); });
         if (!host)
             throw std::logic_error("RAM prefix state contains a device tensor");
     } else
@@ -235,7 +235,7 @@ void SessionCache::store(const std::string& session_id, Snapshot state) {
     }
     if (use_ram_snapshots()) {
         bool host = true;
-        state.tensors([&](const Tensor& tensor) { host &= tensor.device().is_cpu(); });
+        state.tensors([&](const tensor::Tensor& tensor) { host &= tensor.device().is_cpu(); });
         if (!host)
             return;
     }
@@ -358,7 +358,7 @@ std::vector<std::pair<std::string, double>> SessionCache::metrics() const {
 
 std::map<int, std::size_t> SessionCache::device_hot_bytes() const {
     std::map<std::pair<int, std::uintptr_t>, std::size_t> allocations;
-    const auto tensor = [&](const ::tyloi::Tensor& value) {
+    const auto tensor = [&](const tensor::Tensor& value) {
         for (const auto& storage : value.backings()) {
             if (storage->device.is_cpu())
                 continue;
@@ -391,7 +391,7 @@ uint64_t SessionCache::trim_hot(uint64_t target_bytes) {
         return 0;
     const auto released = paged_cache_->blocks.trim_hot(target_bytes);
     if (released > 0)
-        trim_host_cache();
+        memory::trim_host_cache();
     return released;
 }
 
@@ -410,7 +410,7 @@ uint64_t SessionCache::set_hot_limit(uint64_t max_bytes) {
     paged_hot_budget_ = max_bytes;
     const auto released = paged_cache_->blocks.set_hot_limit(max_bytes);
     if (released > 0)
-        trim_host_cache();
+        memory::trim_host_cache();
     return released;
 }
 
@@ -436,17 +436,17 @@ uint64_t SessionCache::rebalance_ram() {
     const auto released =
         paged_cache_->blocks.set_hot_limit(paged_ram_budget_ - std::min<std::uint64_t>(paged_ram_budget_, used));
     if (released)
-        trim_host_cache();
+        memory::trim_host_cache();
     return released;
 }
 
 void SessionCache::reserve_ram(uint64_t bytes) {
     if (paged_cache_ && native_hot_snapshots_ && paged_cache_->blocks.reserve_ram(bytes))
-        trim_host_cache();
+        memory::trim_host_cache();
     if (host_snapshots_ || use_ram_snapshots()) {
         if (!bytes || !snapshots_.metrics().bytes)
             return;
-        const auto available = sample_host_memory().available_host_bytes();
+        const auto available = memory::sample_host_memory().available_host_bytes();
         const auto reserve = tyloi::cache::PrefixBlockStoreConfig{}.min_free_ram_bytes;
         const auto free = available > reserve ? available - reserve : 0;
         if (bytes > free) {
@@ -454,7 +454,7 @@ void SessionCache::reserve_ram(uint64_t bytes) {
             const auto released = snapshots_.trim(used - std::min<std::uint64_t>(used, bytes - free));
             host_pressure_bytes_ += released;
             if (released) {
-                trim_host_cache();
+                memory::trim_host_cache();
                 if (use_ram_snapshots())
                     rebalance_ram();
             }
@@ -467,7 +467,7 @@ uint64_t SessionCache::refresh_disk_index() {
         return 0;
     const auto removed = paged_cache_->blocks.refresh_disk_index();
     if (removed > 0)
-        trim_host_cache();
+        memory::trim_host_cache();
     return removed;
 }
 
@@ -496,7 +496,7 @@ void SessionCache::store_paged(const std::string& session_id, const Snapshot& st
     // KV growth can spend the headroom available when the model was loaded.
     // Release redundant backing before encoding new RAM pages.
     if (!final_already_stored && native_hot_snapshots_ && paged_ram_budget_)
-        restore_host_cache_margin();
+        memory::restore_host_cache_margin();
     for (size_t index = blocks.size(); index < full_blocks; ++index) {
         const auto token_offset = index * block_size;
         const auto count = std::min(block_size, state.tokens.size() - token_offset);

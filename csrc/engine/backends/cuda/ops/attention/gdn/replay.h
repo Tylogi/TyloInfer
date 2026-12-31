@@ -28,34 +28,37 @@ struct GdnReplayLayer {
 // With independent [B,3] state addresses, returns output and [B,T,Hv,257]
 // records and empty final-state slots. In-place mode writes each lane's live
 // convolution and recurrence after the batched preparation has read the old state.
-std::vector<::tyloi::DenseTensor> gdn_verify_window_cuda(
-    const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& output_gate, const ::tyloi::DenseTensor& alpha,
-    const ::tyloi::DenseTensor& beta, const ::tyloi::DenseTensor& convolution_state,
-    const ::tyloi::DenseTensor& recurrent_state, const ::tyloi::DenseTensor& convolution_weight,
-    const ::tyloi::DenseTensor& dt_bias, const ::tyloi::DenseTensor& a_log, const ::tyloi::DenseTensor& norm_weight,
-    int key_heads, int value_heads, double convolution_eps, double norm_eps, bool silu_gate, bool output_half,
-    bool transposed_state, bool tiled_heads = false, bool quantize_output = false, bool position_major = false,
-    const ::tyloi::DenseTensor& state_addresses = {}, bool inplace_recurrent = false);
+std::vector<tyloi::tensor::DenseTensor> gdn_verify_window_cuda(
+    const tyloi::tensor::DenseTensor& qkv, const tyloi::tensor::DenseTensor& output_gate,
+    const tyloi::tensor::DenseTensor& alpha, const tyloi::tensor::DenseTensor& beta,
+    const tyloi::tensor::DenseTensor& convolution_state, const tyloi::tensor::DenseTensor& recurrent_state,
+    const tyloi::tensor::DenseTensor& convolution_weight, const tyloi::tensor::DenseTensor& dt_bias,
+    const tyloi::tensor::DenseTensor& a_log, const tyloi::tensor::DenseTensor& norm_weight, int key_heads,
+    int value_heads, double convolution_eps, double norm_eps, bool silu_gate, bool output_half, bool transposed_state,
+    bool tiled_heads = false, bool quantize_output = false, bool position_major = false,
+    const tyloi::tensor::DenseTensor& state_addresses = {}, bool inplace_recurrent = false);
 // Apply verification's recorded rank-one updates and convolution history in
 // one state-only launch. Exact input/output aliases are supported; partial
 // aliases and unsupported geometry return false before modifying outputs.
-bool try_gdn_replay_updates_cuda(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& updates,
-                                 const ::tyloi::DenseTensor& initial_convolution,
-                                 const ::tyloi::DenseTensor& initial_recurrent, ::tyloi::DenseTensor& convolution,
-                                 ::tyloi::DenseTensor& recurrent, std::int64_t retained_tokens, bool transposed_state,
-                                 const ::tyloi::DenseTensor& retained_by_sequence = {});
+bool try_gdn_replay_updates_cuda(const tyloi::tensor::DenseTensor& qkv, const tyloi::tensor::DenseTensor& updates,
+                                 const tyloi::tensor::DenseTensor& initial_convolution,
+                                 const tyloi::tensor::DenseTensor& initial_recurrent,
+                                 tyloi::tensor::DenseTensor& convolution, tyloi::tensor::DenseTensor& recurrent,
+                                 std::int64_t retained_tokens, bool transposed_state,
+                                 const tyloi::tensor::DenseTensor& retained_by_sequence = {});
 // The descriptors and next-convolution buffers persist across windows. State
 // commits run across layers, followed by one convolution-history copy.
-void gdn_replay_commit_layers_cuda(const ::tyloi::DenseTensor& descriptors, int layers, int maximum_heads,
+void gdn_replay_commit_layers_cuda(const tyloi::tensor::DenseTensor& descriptors, int layers, int maximum_heads,
                                    int maximum_channels, int keep, bool recorded_updates = false);
 // Read a proposed window without changing committed state, or replay only
 // its accepted prefix to commit. No full per-prefix state snapshots.
-std::vector<::tyloi::DenseTensor>
-gdn_replay_window_cuda(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& output_gate,
-                       const ::tyloi::DenseTensor& alpha, const ::tyloi::DenseTensor& beta,
-                       const ::tyloi::DenseTensor& convolution_state, const ::tyloi::DenseTensor& recurrent_state,
-                       const ::tyloi::DenseTensor& convolution_weight, const ::tyloi::DenseTensor& dt_bias,
-                       const ::tyloi::DenseTensor& a_log, const ::tyloi::DenseTensor& norm_weight, int key_heads,
-                       int value_heads, double convolution_eps, double norm_eps, bool silu_gate, bool output_half,
-                       bool transposed_state, bool commit, bool tiled_heads = false, bool record_updates = false,
-                       bool quantize_output = false, bool position_major = false);
+std::vector<tyloi::tensor::DenseTensor>
+gdn_replay_window_cuda(const tyloi::tensor::DenseTensor& qkv, const tyloi::tensor::DenseTensor& output_gate,
+                       const tyloi::tensor::DenseTensor& alpha, const tyloi::tensor::DenseTensor& beta,
+                       const tyloi::tensor::DenseTensor& convolution_state,
+                       const tyloi::tensor::DenseTensor& recurrent_state,
+                       const tyloi::tensor::DenseTensor& convolution_weight, const tyloi::tensor::DenseTensor& dt_bias,
+                       const tyloi::tensor::DenseTensor& a_log, const tyloi::tensor::DenseTensor& norm_weight,
+                       int key_heads, int value_heads, double convolution_eps, double norm_eps, bool silu_gate,
+                       bool output_half, bool transposed_state, bool commit, bool tiled_heads = false,
+                       bool record_updates = false, bool quantize_output = false, bool position_major = false);

@@ -9,7 +9,7 @@
 
 namespace tyloi::engine::mtp {
 
-static_assert(kReportedDraftDepth == kMaximumReportedDraftDepth,
+static_assert(kReportedDraftDepth == memory::kMaximumReportedDraftDepth,
               "MTP GenerationStats array width must match kMaximumReportedDraftDepth");
 
 void append_generation_metrics(std::vector<std::pair<std::string, double>>& metrics, const GenerationStats& stats);

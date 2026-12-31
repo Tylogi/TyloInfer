@@ -49,7 +49,7 @@ void exit_unmanaged_graph(models::State& state, Residency& weights, Budget& budg
     state.release_graphs();
 }
 
-void prepare_decode_residency(Budget& budget, Device device, models::State& state,
+void prepare_decode_residency(Budget& budget, tensor::Device device, models::State& state,
                               const models::ForwardOptions& options, const models::Input* next) {
     if (!budget.retire_borrowed_dense_graphs())
         return;
@@ -69,10 +69,9 @@ std::int64_t prefill_span(const models::CausalModel& model, const models::State&
     return plan.max_span > 0 ? std::min(compute, plan.max_span) : compute;
 }
 
-models::Prefill prefill(const models::CausalModel& model, models::State& state, Executor& executor,
-                        Residency& weights, Budget& budget, const models::ForwardOptions& options,
-                        models::Input input, std::int64_t compute, InferenceOutput& output,
-                        PrefillExecution execution) {
+models::Prefill prefill(const models::CausalModel& model, models::State& state, Executor& executor, Residency& weights,
+                        Budget& budget, const models::ForwardOptions& options, models::Input input,
+                        std::int64_t compute, InferenceOutput& output, PrefillExecution execution) {
     const auto device = input.ids.device();
     const Residency::PinnedRecovery required_pinned(weights, device);
     const auto tokens = input.ids.size(1);
@@ -111,14 +110,14 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
             budget.reserve(state.growth(input, options), true);
         if (!transformed && !input.discard_history && device.is_cuda() &&
             (tokens <= 8 || (tokens <= 128 && (policy.retained || input.raw_hidden)))) {
-            std::vector<Tensor> hidden_rows, raw_rows;
+            std::vector<tensor::Tensor> hidden_rows, raw_rows;
             for (std::int64_t offset = 0; offset < tokens && !output.stopped();) {
                 const auto rows = state.position() == 0 ? std::int64_t(1) : std::min<std::int64_t>(4, tokens - offset);
                 models::Input part;
                 part.ids = ops::contiguous(ops::slice(input.ids, 1, offset, offset + rows));
                 part.advance = true;
                 part.confirmed = rows > 1 ? 1 : 0;
-                Tensor raw;
+                tensor::Tensor raw;
                 if (input.raw_hidden)
                     part.raw_hidden = &raw;
                 auto decode_options = model_graph_policy(model.info(), true);
@@ -129,7 +128,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                 auto decoded = engine::decode(model, state, executor, weights, budget, options, part, decode_options);
                 if (!decoded && offset == 0)
                     break;
-                Tensor hidden;
+                tensor::Tensor hidden;
                 if (decoded)
                     hidden = ops::clone(decoded->hidden);
                 else {
@@ -141,7 +140,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                     executor.submit(state.storage());
                 hidden_rows.push_back(std::move(hidden));
                 if (input.raw_hidden)
-                    raw_rows.push_back(raw_host ? ops::copy(raw, Device(kCPU)) : std::move(raw));
+                    raw_rows.push_back(raw_host ? ops::copy(raw, tensor::Device(tensor::kCPU)) : std::move(raw));
                 if (rows > 1)
                     state.commit_speculative();
                 offset += rows;
@@ -209,8 +208,8 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                 } else {
                     if (!loan || !request.output || request.tile)
                         throw std::logic_error("invalid prefill workspace completion");
-                    std::array<Tensor*, 2> outputs{request.output, request.extra};
-                    loan->finish(std::span<Tensor* const>{outputs.data(), request.extra ? 2U : 1U});
+                    std::array<tensor::Tensor*, 2> outputs{request.output, request.extra};
+                    loan->finish(std::span<tensor::Tensor* const>{outputs.data(), request.extra ? 2U : 1U});
                     loan.reset();
                 }
                 continue;
@@ -243,8 +242,8 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                 auto* raw = input.raw_hidden;
                 auto* trace = input.trace;
                 struct ExternalOutputs {
-                    Tensor* raw;
-                    Tensor previous_raw;
+                    tensor::Tensor* raw;
+                    tensor::Tensor previous_raw;
                     models::Input::Trace* trace;
                     std::size_t first_trace;
                     bool published = false;
@@ -257,7 +256,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                         if (trace && trace->size() > first_trace)
                             trace->resize(first_trace);
                     }
-                } external{loan ? raw : nullptr, loan && raw ? *raw : Tensor{}, loan ? trace : nullptr,
+                } external{loan ? raw : nullptr, loan && raw ? *raw : tensor::Tensor{}, loan ? trace : nullptr,
                            trace ? trace->size() : 0};
                 if (state.position() == 0)
                     weights.finish_exchange();
@@ -271,7 +270,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                         executor.submit(state.storage());
                     if (loan) {
                         if (trace && trace->size() > external.first_trace) {
-                            std::vector<Tensor*> outputs{&result.hidden};
+                            std::vector<tensor::Tensor*> outputs{&result.hidden};
                             if (result.raw)
                                 outputs.push_back(&result.raw);
                             outputs.reserve(outputs.size() + trace->size() - external.first_trace);
@@ -279,8 +278,8 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                                 outputs.push_back(&trace->at(i));
                             loan->detach(outputs);
                         } else {
-                            const std::array<Tensor*, 2> outputs{&result.hidden, &result.raw};
-                            loan->detach(std::span<Tensor* const>{outputs.data(), result.raw ? 2U : 1U});
+                            const std::array<tensor::Tensor*, 2> outputs{&result.hidden, &result.raw};
+                            loan->detach(std::span<tensor::Tensor* const>{outputs.data(), result.raw ? 2U : 1U});
                         }
                         if (raw)
                             *raw = result.raw;
@@ -304,7 +303,7 @@ models::Prefill prefill(const models::CausalModel& model, models::State& state, 
                     throw std::logic_error("prefill progress data is missing");
                 const auto& report = *step.value->progress;
                 executor.drain();
-                const std::array<Device, 1> devices{report.device};
+                const std::array<tensor::Device, 1> devices{report.device};
                 const auto memory = executor.memory(devices).at(0);
                 std::cout << "prefill_layer_major_memory tokens=" << report.tokens << " chunk=" << report.chunk
                           << " completed_layers=" << report.completed << " owned_bytes=" << memory.allocated

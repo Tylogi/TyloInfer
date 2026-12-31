@@ -17,7 +17,7 @@ namespace tyloi::metal {
 namespace {
 namespace mx = mlx::core;
 using namespace tyloi::models;
-const Device device{DeviceType::metal};
+const tensor::Device device{tensor::DeviceType::metal};
 
 class Draft;
 struct Request final : MtpState {
@@ -29,8 +29,8 @@ struct Request final : MtpState {
     std::size_t tree_batch_width = 0;
     std::shared_ptr<dflash2::SampleHistory> sampling;
     std::int64_t position() const noexcept override { return context.position; }
-    std::vector<Tensor> storage() const override {
-        std::vector<Tensor> result;
+    std::vector<tensor::Tensor> storage() const override {
+        std::vector<tensor::Tensor> result;
         for (const auto& layer : context.layers) {
             if (layer.keys)
                 result.push_back(tensor(*layer.keys));
@@ -64,7 +64,7 @@ class Draft final : public Mtp {
         layers.assign(c.target_layers.begin(), c.target_layers.end());
         (void)context_bytes();
         core.track_weights();
-        Safetensors source(directory);
+        weights::Safetensors source(directory);
         auto files = source.paths();
         std::sort(files.begin(), files.end());
         files.push_back(source.root() / "config.json");
@@ -89,7 +89,8 @@ class Draft final : public Mtp {
         return std::size_t(bytes * 2 * c.window);
     }
     std::unique_ptr<MtpState> make_state() const override { return std::make_unique<Request>(*this); }
-    std::vector<std::pair<Device, std::size_t>> reset_growth(const MtpState& value, std::int64_t batch) const override {
+    std::vector<std::pair<tensor::Device, std::size_t>> reset_growth(const MtpState& value,
+                                                                     std::int64_t batch) const override {
         (void)state<Request>(value);
         if (batch != 1)
             throw std::invalid_argument("DFlash2 state owns one request");
@@ -104,7 +105,8 @@ class Draft final : public Mtp {
         request.tree_batch_width = 0;
         request.sampling.reset();
     }
-    MtpStep step(MtpState&, const Tensor&, const Tensor&, const Tensor&, const ForwardOptions&) const override {
+    MtpStep step(MtpState&, const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&,
+                 const ForwardOptions&) const override {
         throw std::logic_error("DFlash2 uses block drafting");
     }
     void trim_cache_to(MtpState& value, std::int64_t position) const override {
@@ -134,15 +136,15 @@ class Draft final : public Mtp {
     std::span<const std::int64_t> target_layers() const noexcept override { return layers; }
     std::int64_t target_context_window() const noexcept override { return core.config().window; }
     std::string_view session_cache_key() const noexcept override { return cache_key; }
-    std::vector<std::pair<Device, std::size_t>> target_context_growth(const MtpState& value, std::int64_t start,
-                                                                      std::int64_t tokens) const override {
+    std::vector<std::pair<tensor::Device, std::size_t>> target_context_growth(const MtpState& value, std::int64_t start,
+                                                                              std::int64_t tokens) const override {
         (void)state<Request>(value);
         if (start < 0 || tokens < 1 || start > INT32_MAX - tokens)
             throw std::invalid_argument("DFlash2 target context exceeds position range");
         const auto retained = std::min<std::int64_t>(tokens, core.config().window);
         return {{device, context_bytes() + std::size_t(retained) * core.config().hidden * (layers.size() + 4) * 4}};
     }
-    void seed_target_context(MtpState& value, const Tensor& hidden, std::int64_t count) const override {
+    void seed_target_context(MtpState& value, const tensor::Tensor& hidden, std::int64_t count) const override {
         auto& request = state<Request>(value);
         if (request.position() || !hidden || hidden.dim() != 3 || count < 1 || count > INT32_MAX ||
             hidden.size(1) < std::min<std::int64_t>(count, core.config().window) || hidden.size(1) > count)
@@ -156,7 +158,7 @@ class Draft final : public Mtp {
             throw;
         }
     }
-    void append_target_context(MtpState& value, const Tensor& hidden, std::int64_t start) const override {
+    void append_target_context(MtpState& value, const tensor::Tensor& hidden, std::int64_t start) const override {
         auto& request = state<Request>(value);
         if (start < 0 || start > INT32_MAX)
             throw std::invalid_argument("DFlash2 position exceeds int32");
@@ -180,9 +182,9 @@ class Draft final : public Mtp {
             request.row = 0;
         }
     }
-    void prepare_block(Request& request, const Tensor& anchor, int depth, const Tensor& context) const {
+    void prepare_block(Request& request, const tensor::Tensor& anchor, int depth, const tensor::Tensor& context) const {
         if (depth < 1 || depth > maximum_draft_depth() || !anchor || anchor.numel() != 1 || !anchor.is_metal() ||
-            anchor.scalar_type() != kInt64)
+            anchor.scalar_type() != tensor::kInt64)
             throw std::invalid_argument("DFlash2 draft depth or anchor differs");
         if (context)
             append_target_context(request, context, request.position());
@@ -196,13 +198,14 @@ class Draft final : public Mtp {
                                    [&](const mx::array& hidden) { return as_array(target.logits(tensor(hidden))); });
         request.row = 0;
     }
-    StepSequence<Tensor> draft_block(MtpState& value, const Tensor& anchor, int depth, bool,
-                                     const Tensor& context) const override {
+    StepSequence<tensor::Tensor> draft_block(MtpState& value, const tensor::Tensor& anchor, int depth, bool,
+                                             const tensor::Tensor& context) const override {
         auto& request = state<Request>(value);
         prepare_block(request, anchor, depth, context);
         co_yield ops::slice(tensor(request.block->logits), 1, 0, depth);
     }
-    Tensor draft_next(MtpState& value, const Tensor& logits, const Tensor& previous) const override {
+    tensor::Tensor draft_next(MtpState& value, const tensor::Tensor& logits,
+                              const tensor::Tensor& previous) const override {
         auto& request = state<Request>(value);
         if (!request.block)
             throw std::logic_error("DFlash2 selector has no draft block");
@@ -335,15 +338,15 @@ class Draft final : public Mtp {
         co_yield std::move(result);
     }
     MtpSessionState capture_session_state(const MtpState& value, std::int64_t position,
-                                          const Tensor& hidden) const override {
+                                          const tensor::Tensor& hidden) const override {
         return snapshot(value, position, hidden, device);
     }
     std::optional<MtpSessionState> capture_host_session_state(const MtpState& value, std::int64_t position,
-                                                              const Tensor& hidden) const override {
-        return snapshot(value, position, hidden, Device{});
+                                                              const tensor::Tensor& hidden) const override {
+        return snapshot(value, position, hidden, tensor::Device{});
     }
-    MtpSessionState snapshot(const MtpState& value, std::int64_t position, const Tensor& hidden,
-                             Device destination) const {
+    MtpSessionState snapshot(const MtpState& value, std::int64_t position, const tensor::Tensor& hidden,
+                             tensor::Device destination) const {
         const auto& request = state<Request>(value);
         const auto& c = core.config();
         if (position <= 0 || request.position() != position || !hidden || hidden.dim() != 3 || hidden.size(0) != 1 ||
@@ -382,21 +385,21 @@ class SessionRestore final : public Restore {
             saved.cache_pos > INT32_MAX - c.block_size || !hidden || hidden.dim() != 3 || hidden.size(0) != 1 ||
             hidden.size(1) != 1 || hidden.size(2) != c.hidden * std::int64_t(c.target_layers.size()) ||
             (!hidden.device().is_cpu() && hidden.device() != device) ||
-            (hidden.scalar_type() != kFloat16 && hidden.scalar_type() != kBFloat16 &&
-             hidden.scalar_type() != kFloat32) ||
+            (hidden.scalar_type() != tensor::kFloat16 && hidden.scalar_type() != tensor::kBFloat16 &&
+             hidden.scalar_type() != tensor::kFloat32) ||
             saved.last_target_hidden_destination.value_or(device) != device)
             throw std::invalid_argument("Metal DFlash2 session geometry differs");
         for (int layer = 0; layer < c.layers; ++layer) {
             const auto& entry = (*payload)[layer];
             for (const auto* value : {&entry.k, &entry.v})
-                if (!*value || value->is_encoded() || value->dim() != 4 || value->scalar_type() != kBFloat16 ||
+                if (!*value || value->is_encoded() || value->dim() != 4 || value->scalar_type() != tensor::kBFloat16 ||
                     (!value->device().is_cpu() && value->device() != device) || value->size(0) != 1 ||
                     value->size(1) != c.kv_heads || value->size(2) != c.window || value->size(3) != c.head_dimension ||
                     !entry.ring || entry.capacity != c.window || entry.target_device() != device)
                     throw std::invalid_argument("Metal DFlash2 session ring differs");
         }
     }
-    std::vector<std::pair<Device, std::size_t>> growth() const override {
+    std::vector<std::pair<tensor::Device, std::size_t>> growth() const override {
         return {{device, request.draft.context_bytes() + saved.last_target_hidden.nbytes()}};
     }
     void stage() override {
@@ -416,8 +419,8 @@ class SessionRestore final : public Restore {
         roots.push_back(hidden);
         staged = true;
     }
-    std::vector<Tensor> storage() const override { return roots; }
-    Tensor target_hidden() const override { return hidden; }
+    std::vector<tensor::Tensor> storage() const override { return roots; }
+    tensor::Tensor target_hidden() const override { return hidden; }
     void publish() noexcept override {
         if (!staged)
             return;
@@ -433,8 +436,8 @@ class SessionRestore final : public Restore {
     Request& request;
     MtpSessionState saved;
     MlxDFlash2Context candidate;
-    std::vector<Tensor> roots;
-    Tensor hidden;
+    std::vector<tensor::Tensor> roots;
+    tensor::Tensor hidden;
     bool staged = false;
 };
 std::unique_ptr<Restore> Request::prepare_restore(const MtpSessionState& saved) {

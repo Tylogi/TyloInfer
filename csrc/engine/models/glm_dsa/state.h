@@ -7,14 +7,14 @@
 #include <vector>
 
 namespace tyloi::cuda::glm_dsa {
-using DenseTensor = ::tyloi::DenseTensor;
+using DenseTensor = tensor::DenseTensor;
 struct Model;
 
 struct LayerState {
-    DenseTensor kv_cache, index_cache;
+    tensor::DenseTensor kv_cache, index_cache;
 };
 struct Selection {
-    DenseTensor topk_indices;
+    tensor::DenseTensor topk_indices;
     int64_t dense_prefix_rows = 0;
 };
 
@@ -31,12 +31,12 @@ class State : public tyloi::models::State {
     void set_position_delta(int64_t delta) noexcept { decode_position_delta = delta; }
     void preallocate() {}
     // This family allocates its request cache during reset or forward.
-    std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override { return {}; }
+    std::vector<std::pair<tensor::Device, std::size_t>> preallocate_growth() const override { return {}; }
     // Plans ordinary forward allocations; other execution paths plan separately.
-    std::vector<std::pair<tyloi::Device, std::size_t>>
+    std::vector<std::pair<tensor::Device, std::size_t>>
     growth(const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const override;
-    std::vector<::tyloi::Tensor> storage() const;
-    std::vector<::tyloi::Tensor*> graph_state() { return {}; }
+    std::vector<tensor::Tensor> storage() const;
+    std::vector<tensor::Tensor*> graph_state() { return {}; }
     TextSessionStateKind text_session_state_kind() const;
     bool supports_text_session_state() const;
     bool supports_paged_text_session_state() const { return false; }

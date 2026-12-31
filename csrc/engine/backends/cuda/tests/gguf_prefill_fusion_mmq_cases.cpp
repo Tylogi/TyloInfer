@@ -25,9 +25,9 @@
 #include <iostream>
 #include <stdexcept>
 
-using tyloi::DenseTensor;
-using tyloi::Tensor;
 using tyloi::cuda::gguf::GgufPrefillInputScope;
+using tyloi::tensor::DenseTensor;
+using tyloi::tensor::Tensor;
 
 namespace gguf_prefill {
 void test_resident_snapshot_updates() {
@@ -67,7 +67,7 @@ void test_resident_snapshot_updates() {
 
 void test_resident_slot_exchange() {
     using namespace tyloi;
-    const Device device(kCUDA, 0);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
     constexpr int experts = 2, bytes = 4096, layers = 2, projections = 3;
     constexpr std::int64_t previous = 0, incoming = 1;
     auto cache = std::make_shared<weights::RoutedExpertCache>(layers * projections * bytes,
@@ -75,7 +75,7 @@ void test_resident_slot_exchange() {
     std::array<std::shared_ptr<GgmlExpertBank>, layers * projections> banks;
     std::array<const GgmlExpertBank*, layers * projections> topology{};
     std::array<const void*, layers * projections> previous_addresses{};
-    auto staging = cuda::empty({bytes}, TensorOptions{}.device(device).dtype(kUInt8));
+    auto staging = cuda::empty({bytes}, tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kUInt8));
     std::array<std::byte, bytes> pinned_packet{};
     for (std::size_t role = 0; role < banks.size(); ++role) {
         auto bank = std::make_shared<GgmlExpertBank>();
@@ -95,7 +95,7 @@ void test_resident_slot_exchange() {
         current.retire();
 
         std::array<std::uint64_t, experts> addresses{};
-        std::vector<HostCopy> packing;
+        std::vector<memory::HostCopy> packing;
         auto* destination = staging.data_ptr<std::byte>();
         const weights::RoutedUpload graph{pinned_packet, {destination, bytes}, addresses, nullptr, packing};
         auto streamed = cache->prepare(*bank, {&incoming, 1}, &graph);
@@ -118,7 +118,8 @@ void test_resident_slot_exchange() {
                     refreshed[2 * role + 1] == 0,
                 "initial resident snapshot does not match the current expert");
 
-    auto observed = cuda::empty({4, 1}, TensorOptions{}.device(kCPU).dtype(kInt32));
+    auto observed =
+        cuda::empty({4, 1}, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt32));
     observed.fill_(incoming);
     for (int layer = 0; layer < layers; ++layer)
         cache->observe_routes(layer_banks(layer), observed, 0, 4, false, 0, 1);
@@ -150,8 +151,8 @@ void test_resident_slot_exchange() {
 void test_verification_resident_recency() {
     using namespace tyloi;
     constexpr int experts = 3, projections = 3, bytes = 4096;
-    const Device device(kCUDA, 0);
-    const auto cpu = TensorOptions{}.device(kCPU).dtype(kInt32);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
+    const auto cpu = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt32);
     enum class Resolution { cancelled, rejected, single, batched, ordinary };
     for (const auto resolution :
          {Resolution::cancelled, Resolution::rejected, Resolution::single, Resolution::batched, Resolution::ordinary}) {
@@ -230,7 +231,8 @@ void test_shared_mmq_input() {
     constexpr auto other_type = GGML_TYPE_Q4_K;
     if (!mmq::same_activation_layout(first_type, shared_type) || !mmq::fits(other_type, 128, 0))
         return;
-    const auto values = cuda::full({65, 256}, 0.375f, TensorOptions{}.device(kCUDA).dtype(kFloat32));
+    const auto values = cuda::full(
+        {65, 256}, 0.375f, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32));
     const auto input = values.narrow(0, 0, 64);
     const auto reference = GgufPrefillInputScope::prepare_mmq(input, first_type);
     TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(cuda::current_stream(input.get_device()).stream()));
@@ -260,8 +262,9 @@ void test_shared_mmq_input() {
     }
     const auto other = GgufPrefillInputScope::prepare_mmq(input, other_type);
     require(first.activation.data_ptr() != other.activation.data_ptr(), "MMQ shared incompatible layouts");
-    const auto half = cuda::sin(cuda::arange(64 * 256, values.options()) * .03).reshape({64, 256}).to(kFloat16);
-    const auto fp32 = half.to(kFloat32);
+    const auto half =
+        cuda::sin(cuda::arange(64 * 256, values.options()) * .03).reshape({64, 256}).to(tyloi::tensor::kFloat16);
+    const auto fp32 = half.to(tyloi::tensor::kFloat32);
     const auto stream = cuda::current_stream(input.get_device());
     for (const auto type : {first_type, other_type, GGML_TYPE_Q2_K}) {
         const auto direct = GgufPrefillInputScope::prepare_mmq(half, type);
@@ -282,8 +285,8 @@ bool test_routed_mmq_prefill() {
         !gguf::mmq::direct_fits(GGML_TYPE_Q4_K, width, width, 0))
         return false;
 
-    const Device device(kCUDA, 0);
-    const auto host = TensorOptions{}.device(kCPU);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
+    const auto host = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU);
     auto cache = std::make_shared<weights::RoutedExpertCache>(32 * 1024 * 1024, 32 * 1024 * 1024, 0);
     const auto bank = [&](ggml_type type, double phase, int out) {
         auto result = std::make_shared<GgmlExpertBank>();
@@ -296,7 +299,7 @@ bool test_routed_mmq_prefill() {
         image.neuron_len = width;
         image.row_bytes = ggml_row_size(type, width);
         result->expert_bytes = image.out * image.row_bytes;
-        auto packed = cuda::empty({experts * result->expert_bytes}, host.dtype(kUInt8));
+        auto packed = cuda::empty({experts * result->expert_bytes}, host.dtype(tyloi::tensor::kUInt8));
         std::array<float, width> row{};
         for (int i = 0; i < experts * out; ++i) {
             for (int j = 0; j < width; ++j)
@@ -319,8 +322,8 @@ bool test_routed_mmq_prefill() {
     require(!gguf::mmq::same_activation_layout(gate->image.type, different_layout_up->image.type),
             "MMQ mixed-layout fixture uses a single activation layout");
 
-    auto route_ids = cuda::empty({tokens, routes}, host.dtype(kInt64));
-    auto x = cuda::empty({tokens, width}, host.dtype(kFloat32));
+    auto route_ids = cuda::empty({tokens, routes}, host.dtype(tyloi::tensor::kInt64));
+    auto x = cuda::empty({tokens, width}, host.dtype(tyloi::tensor::kFloat32));
     for (int row = 0; row < tokens; ++row) {
         const int first = row % 3 == 0 ? 0 : (row * 3) % experts;
         route_ids.data_ptr<std::int64_t>()[row * routes] = first;
@@ -328,13 +331,13 @@ bool test_routed_mmq_prefill() {
         for (int col = 0; col < width; ++col)
             x.data_ptr<float>()[row * width + col] = float(.25 * std::sin(row * .23 + col * .11));
     }
-    const auto input = x.to(kFloat16).to(device);
+    const auto input = x.to(tyloi::tensor::kFloat16).to(device);
     const auto rows = weights::group_expert_rows(route_ids.to(device), experts);
     std::vector<std::int64_t> ordered_ids;
     for (const auto& group : rows.groups)
         ordered_ids.push_back(group.expert);
 
-    const auto project = [&](const GgmlExpertBank& weight, const DenseTensor& values) {
+    const auto project = [&](const GgmlExpertBank& weight, const tyloi::tensor::DenseTensor& values) {
         auto prepared = weights::prepare_indexed_projection(weight, ordered_ids);
         prepared.wait();
         auto output = cuda::empty({tokens * routes, weight.image.out}, values.options());
@@ -343,8 +346,8 @@ bool test_routed_mmq_prefill() {
         return output;
     };
     const auto input_f32 = x.to(device);
-    const auto reference_f32 = project(*gate, input_f32).to(kCPU);
-    const auto actual_f32 = project(*gate, input_f32).to(kCPU);
+    const auto reference_f32 = project(*gate, input_f32).to(tyloi::tensor::kCPU);
+    const auto actual_f32 = project(*gate, input_f32).to(tyloi::tensor::kCPU);
     double error_f32 = 0, energy_f32 = 0;
     for (std::int64_t i = 0; i < reference_f32.numel(); ++i) {
         const double reference = reference_f32.data_ptr<float>()[i];
@@ -359,7 +362,8 @@ bool test_routed_mmq_prefill() {
     for (const auto& values : {input, input_f32, input.unsqueeze(1).expand({tokens, routes, width}).contiguous()}) {
         const auto expected = project(*gate, values).cpu();
         const auto check = [&](const std::shared_ptr<GgmlExpertBank>& weight) {
-            const auto actual = projector.run(Tensor(weight), values, rows).reshape({tokens * routes, width}).cpu();
+            const auto actual =
+                projector.run(tyloi::tensor::Tensor(weight), values, rows).reshape({tokens * routes, width}).cpu();
             require(actual.nbytes() == expected.nbytes() &&
                         std::memcmp(actual.data_ptr(), expected.data_ptr(), actual.nbytes()) == 0,
                     "shared single-projection pipeline changed routed MMQ arithmetic");
@@ -388,10 +392,11 @@ bool test_routed_mmq_prefill() {
         for (const auto limit : {std::optional<double>{}, std::optional<double>{0.0}, std::optional<double>{1.5}}) {
             const auto hidden = limit ? cuda::expert_activation(ops::MlpActivation::silu_gated, g, u, *limit)
                                       : (g * cuda::sigmoid(g)) * u;
-            const auto expected = project(*down, hidden.reshape({tokens, routes, width})).to(kCPU, kFloat32);
+            const auto expected = project(*down, hidden.reshape({tokens, routes, width}))
+                                      .to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
             const auto output = gguf::project_prefill_moe(*gate, *up, *down, rows, input, limit);
             require(output.defined(), "routed MMQ prefill did not accept eligible expert matrices");
-            const auto actual = output.to(kCPU, kFloat32);
+            const auto actual = output.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
             double error = 0, energy = 0;
             for (std::int64_t i = 0; i < expected.numel(); ++i) {
                 const double reference = expected.data_ptr<float>()[i];
@@ -404,17 +409,17 @@ bool test_routed_mmq_prefill() {
         }
     }
     auto joined = bank(GGML_TYPE_Q4_K, .73, 2 * width);
-    const auto activate = [&](const DenseTensor& values) {
+    const auto activate = [&](const tyloi::tensor::DenseTensor& values) {
         const auto g = values.narrow(1, 0, width);
         const auto u = values.narrow(1, width, width);
         return (g * cuda::sigmoid(g)) * u;
     };
     const auto hidden = activate(project(*joined, input_f32));
-    const auto reference_joined = project(*down, hidden.reshape({tokens, routes, width})).to(kCPU);
+    const auto reference_joined = project(*down, hidden.reshape({tokens, routes, width})).to(tyloi::tensor::kCPU);
     const auto output = gguf::project_prefill_moe(*joined, *down, rows, input_f32, activate);
-    require(output.defined() && output.scalar_type() == kFloat32,
+    require(output.defined() && output.scalar_type() == tyloi::tensor::kFloat32,
             "joined routed MMQ prefill did not produce FP32 output");
-    const auto actual = output.to(kCPU);
+    const auto actual = output.to(tyloi::tensor::kCPU);
     double error = 0, energy = 0;
     for (std::int64_t i = 0; i < reference_joined.numel(); ++i) {
         const double ref = reference_joined.data_ptr<float>()[i];
@@ -422,8 +427,7 @@ bool test_routed_mmq_prefill() {
         error += diff * diff;
         energy += ref * ref;
     }
-    require(energy > 1e-6 && error < energy * 2e-4,
-            "joined routed MMQ prefill differs from separate FP32 projections");
+    require(energy > 1e-6 && error < energy * 2e-4, "joined routed MMQ prefill differs from separate FP32 projections");
     return true;
 }
 

@@ -15,7 +15,7 @@
 #include <utility>
 
 namespace {
-using Pool = tyloi::PageablePool;
+using Pool = tyloi::memory::PageablePool;
 using namespace std::chrono_literals;
 void check(bool condition, const char* message) {
     if (!condition)
@@ -114,7 +114,7 @@ struct Gate {
 };
 
 std::shared_ptr<void> owner(const std::shared_ptr<Pool>& pool, Pool::Block block) {
-    return tyloi::make_pageable_storage_owner(pool, block);
+    return tyloi::memory::make_pageable_storage_owner(pool, block);
 }
 
 void owners_and_reuse() {
@@ -387,11 +387,11 @@ void batch_hint_actual_capacity_and_pools() {
     auto one = owner(left, first.allocate(padded));
     auto two = owner(left, first.allocate(unit));
     auto three = owner(right, second.allocate(2 * unit));
-    const auto* metadata = std::get_deleter<tyloi::PageableStorageDeleter>(one);
+    const auto* metadata = std::get_deleter<tyloi::memory::PageableStorageDeleter>(one);
     check(metadata && metadata->pool == left && metadata->capacity == padded,
           "named owner lost its exact allocation capacity or pool identity");
     std::array<int, 4> identities{};
-    tyloi::PageableReturnBatch batch(4);
+    tyloi::memory::PageableReturnBatch batch(4);
     check(batch.add(&identities[0], one) && batch.add(&identities[1], two) && batch.add(&identities[2], three),
           "batch hint rejected real pooled owners");
     std::shared_ptr<void> alias(one, static_cast<std::byte*>(one.get()) + 1);
@@ -493,7 +493,7 @@ void failed_initialization() {
 void pressure_interface_and_concurrent_trim() {
     Allocations memory;
     Pool pool(Allocations::destroy, &memory);
-    tyloi::HostCache& pressure = pool;
+    tyloi::memory::HostCache& pressure = pool;
     for (int i = 0; i < 4; ++i)
         pool.release(memory.allocate(64));
     check(pressure.reclaim(192) == 0 && pressure.reclaim_duplicates(192) == 0 && memory.charged == 256,
@@ -505,7 +505,7 @@ void pressure_interface_and_concurrent_trim() {
     check(pressure.reclaim(64) == 0 && memory.valid, "the public pressure interface reported already-freed storage");
 }
 
-class OwnerCache final : public tyloi::HostCache {
+class OwnerCache final : public tyloi::memory::HostCache {
   public:
     OwnerCache(Allocations& memory, const std::shared_ptr<Pool>& pool, std::size_t direct_bytes,
                std::size_t pooled_bytes)
@@ -540,10 +540,10 @@ void owner_allocator_owner_aggregate() {
     // B owns four other units, which must still be reclaimed for a ten-unit gap.
     auto first = std::make_shared<OwnerCache>(memory, pool, 2 * 64, 4 * 64);
     auto second = std::make_shared<OwnerCache>(memory, pool, 4 * 64, 0);
-    tyloi::register_host_cache(first);
-    tyloi::register_host_cache(pool);
-    tyloi::register_host_cache(second);
-    const auto released = tyloi::reclaim_host_caches(10 * 64);
+    tyloi::memory::register_host_cache(first);
+    tyloi::memory::register_host_cache(pool);
+    tyloi::memory::register_host_cache(second);
+    const auto released = tyloi::memory::reclaim_host_caches(10 * 64);
     check(first->calls == 1 && second->calls == 1 && second->last_request == 4 * 64,
           "allocator double counting skipped the next owner cache");
     check(released == 10 * 64 && memory.charged == 0 && memory.freed == 3 && memory.valid,

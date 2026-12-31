@@ -22,50 +22,52 @@ using namespace tyloi::cuda::quant_format;
 
 namespace {
 
-static ::tyloi::DenseTensor dequant_quant_linear_f32(tyloi::cuda::Collectives& collectives, int primary,
-                                                     const ::tyloi::Tensor& linear) {
-    const auto* sharded = linear.representation<tyloi::ShardedTensor>();
+static tyloi::tensor::DenseTensor dequant_quant_linear_f32(tyloi::cuda::Collectives& collectives, int primary,
+                                                           const tyloi::tensor::Tensor& linear) {
+    const auto* sharded = linear.representation<tyloi::weights::ShardedTensor>();
     if (!sharded) {
         if (linear.representation<::tyloi::encoding::TqTensor>() != nullptr ||
-            linear.representation<::tyloi::ChannelFp8Tensor>() != nullptr ||
-            linear.representation<::tyloi::Fp8SqTensor>() != nullptr ||
-            linear.representation<::tyloi::GgmlQuantizedTensor>() != nullptr)
-            return quant_linear_reference_weight(linear).to(::tyloi::kFloat32).contiguous();
-        if (const auto* mx8 = linear.representation<tyloi::Mxfp8Tensor>(); mx8 != nullptr)
-            return mxfp8_dequant_cuda(mx8->values, mx8->scales).to(::tyloi::kFloat32).contiguous();
-        if (const auto* mx4 = linear.representation<tyloi::Mxfp4Tensor>(); mx4 != nullptr)
-            return mxfp4_dequant_cuda(mx4->values, mx4->scales).to(::tyloi::kFloat32).contiguous();
-        if (const auto* dense = linear.representation<::tyloi::DenseTensor>(); dense != nullptr)
-            return dense->to(::tyloi::kFloat32).contiguous();
+            linear.representation<tyloi::encoding::ChannelFp8Tensor>() != nullptr ||
+            linear.representation<tyloi::encoding::Fp8SqTensor>() != nullptr ||
+            linear.representation<tyloi::encoding::GgmlQuantizedTensor>() != nullptr)
+            return quant_linear_reference_weight(linear).to(tyloi::tensor::kFloat32).contiguous();
+        if (const auto* mx8 = linear.representation<tyloi::encoding::Mxfp8Tensor>(); mx8 != nullptr)
+            return mxfp8_dequant_cuda(mx8->values, mx8->scales).to(tyloi::tensor::kFloat32).contiguous();
+        if (const auto* mx4 = linear.representation<tyloi::encoding::Mxfp4Tensor>(); mx4 != nullptr)
+            return mxfp4_dequant_cuda(mx4->values, mx4->scales).to(tyloi::tensor::kFloat32).contiguous();
+        if (const auto* dense = linear.representation<tyloi::tensor::DenseTensor>(); dense != nullptr)
+            return dense->to(tyloi::tensor::kFloat32).contiguous();
         throw std::runtime_error("unsupported linear weight for FP32 reconstruction");
     }
-    if (sharded->axis != TensorParallelAxis::Output && sharded->axis != TensorParallelAxis::Input)
+    if (sharded->axis != tyloi::weights::TensorParallelAxis::Output &&
+        sharded->axis != tyloi::weights::TensorParallelAxis::Input)
         throw std::runtime_error("cannot reconstruct a mirrored tensor-parallel linear");
-    std::vector<::tyloi::DenseTensor> parts;
+    std::vector<tyloi::tensor::DenseTensor> parts;
     parts.reserve(sharded->shards.size());
     for (const auto& shard : sharded->shards) {
         MfqCudaGuard shard_guard(shard.device);
-        ::tyloi::DenseTensor part;
+        tyloi::tensor::DenseTensor part;
         const auto& payload = shard.weight;
         if (payload.representation<::tyloi::encoding::TqTensor>() != nullptr ||
-            payload.representation<::tyloi::ChannelFp8Tensor>() != nullptr ||
-            payload.representation<::tyloi::GgmlQuantizedTensor>() != nullptr) {
-            part = quant_linear_reference_weight(payload).to(::tyloi::kFloat32).contiguous();
-        } else if (const auto* mx8 = payload.representation<tyloi::Mxfp8Tensor>(); mx8 != nullptr) {
-            part = mxfp8_dequant_cuda(mx8->values, mx8->scales).to(::tyloi::kFloat32).contiguous();
-        } else if (const auto* mx4 = payload.representation<tyloi::Mxfp4Tensor>(); mx4 != nullptr) {
-            part = mxfp4_dequant_cuda(mx4->values, mx4->scales).to(::tyloi::kFloat32).contiguous();
-        } else if (payload.representation<tyloi::Fp8SqTensor>() != nullptr) {
+            payload.representation<tyloi::encoding::ChannelFp8Tensor>() != nullptr ||
+            payload.representation<tyloi::encoding::GgmlQuantizedTensor>() != nullptr) {
+            part = quant_linear_reference_weight(payload).to(tyloi::tensor::kFloat32).contiguous();
+        } else if (const auto* mx8 = payload.representation<tyloi::encoding::Mxfp8Tensor>(); mx8 != nullptr) {
+            part = mxfp8_dequant_cuda(mx8->values, mx8->scales).to(tyloi::tensor::kFloat32).contiguous();
+        } else if (const auto* mx4 = payload.representation<tyloi::encoding::Mxfp4Tensor>(); mx4 != nullptr) {
+            part = mxfp4_dequant_cuda(mx4->values, mx4->scales).to(tyloi::tensor::kFloat32).contiguous();
+        } else if (payload.representation<tyloi::encoding::Fp8SqTensor>() != nullptr) {
             part = dequant_quant_linear_f32(collectives, primary, payload);
-        } else if (const auto* dense = payload.representation<::tyloi::DenseTensor>(); dense != nullptr) {
-            part = dense->to(::tyloi::kFloat32).contiguous();
+        } else if (const auto* dense = payload.representation<tyloi::tensor::DenseTensor>(); dense != nullptr) {
+            part = dense->to(tyloi::tensor::kFloat32).contiguous();
         } else {
             throw std::runtime_error("unsupported tensor-parallel shard representation for reconstruction");
         }
-        parts.push_back(collectives.copy(part, primary).to(::tyloi::kFloat32).contiguous());
+        parts.push_back(collectives.copy(part, primary).to(tyloi::tensor::kFloat32).contiguous());
     }
     MfqCudaGuard primary_guard(primary);
-    auto dense = ::tyloi::cuda::cat(parts, sharded->axis == TensorParallelAxis::Output ? 0 : 1).contiguous();
+    auto dense =
+        ::tyloi::cuda::cat(parts, sharded->axis == tyloi::weights::TensorParallelAxis::Output ? 0 : 1).contiguous();
     if (dense.size(0) != linear.size(0) || dense.size(1) != linear.size(1))
         throw std::runtime_error("reconstructed tensor-parallel linear shape mismatch");
     return dense;
@@ -73,9 +75,9 @@ static ::tyloi::DenseTensor dequant_quant_linear_f32(tyloi::cuda::Collectives& c
 
 } // namespace
 
-::tyloi::Tensor tyloi::cuda::fp32_group(::tyloi::cuda::Collectives& collectives, int primary,
-                                        std::span<const ::tyloi::Tensor> weights) {
-    std::vector<::tyloi::DenseTensor> parts;
+tyloi::tensor::Tensor tyloi::cuda::fp32_group(::tyloi::cuda::Collectives& collectives, int primary,
+                                              std::span<const tyloi::tensor::Tensor> weights) {
+    std::vector<tyloi::tensor::DenseTensor> parts;
     parts.reserve(weights.size());
     int64_t rows = 0;
     for (const auto& weight : weights) {
@@ -85,11 +87,12 @@ static ::tyloi::DenseTensor dequant_quant_linear_f32(tyloi::cuda::Collectives& c
     auto joined = ::tyloi::cuda::cat(parts, 0).contiguous();
     if (!(joined.dim() == 2 && joined.size(0) == rows))
         throw std::runtime_error("FP32 compressor projection shape mismatch");
-    return ::tyloi::Tensor(std::move(joined));
+    return tyloi::tensor::Tensor(std::move(joined));
 }
 
-tyloi::mxfp4::Data select_mxfp4_cpu_rows(const tyloi::mxfp4::Data& source, const std::vector<int64_t>& rows) {
-    tyloi::mxfp4::Data result;
+tyloi::encoding::mxfp4::Data select_mxfp4_cpu_rows(const tyloi::encoding::mxfp4::Data& source,
+                                                   const std::vector<int64_t>& rows) {
+    tyloi::encoding::mxfp4::Data result;
     result.out = static_cast<int64_t>(rows.size());
     result.neuron_len = source.neuron_len;
     const size_t value_row = static_cast<size_t>(source.neuron_len / 2);
@@ -109,9 +112,9 @@ tyloi::mxfp4::Data select_mxfp4_cpu_rows(const tyloi::mxfp4::Data& source, const
     return result;
 }
 
-tyloi::mxfp4::Data slice_mxfp4_cpu(const tyloi::mxfp4::Data& source, TensorParallelAxis axis, int64_t begin,
-                                   int64_t end) {
-    if (axis == TensorParallelAxis::Output) {
+tyloi::encoding::mxfp4::Data slice_mxfp4_cpu(const tyloi::encoding::mxfp4::Data& source,
+                                             tyloi::weights::TensorParallelAxis axis, int64_t begin, int64_t end) {
+    if (axis == tyloi::weights::TensorParallelAxis::Output) {
         if (begin < 0 || begin >= end || end > source.out) {
             throw std::runtime_error("invalid MXFP4 output shard");
         }
@@ -119,11 +122,11 @@ tyloi::mxfp4::Data slice_mxfp4_cpu(const tyloi::mxfp4::Data& source, TensorParal
         std::iota(rows.begin(), rows.end(), begin);
         return select_mxfp4_cpu_rows(source, rows);
     }
-    if (axis != TensorParallelAxis::Input || begin < 0 || begin >= end || end > source.neuron_len || begin % 32 != 0 ||
-        end % 32 != 0) {
+    if (axis != tyloi::weights::TensorParallelAxis::Input || begin < 0 || begin >= end || end > source.neuron_len ||
+        begin % 32 != 0 || end % 32 != 0) {
         throw std::runtime_error("MXFP4 input shards must preserve 32-value scale blocks");
     }
-    tyloi::mxfp4::Data result;
+    tyloi::encoding::mxfp4::Data result;
     result.out = source.out;
     result.neuron_len = end - begin;
     const size_t source_value_row = static_cast<size_t>(source.neuron_len / 2);
@@ -144,20 +147,20 @@ tyloi::mxfp4::Data slice_mxfp4_cpu(const tyloi::mxfp4::Data& source, TensorParal
     return result;
 }
 
-tyloi::mxfp8::Data slice_mxfp8_cpu(const tyloi::mxfp8::Data& source, TensorParallelAxis axis, int64_t begin,
-                                   int64_t end) {
-    if (axis != TensorParallelAxis::Output && axis != TensorParallelAxis::Input) {
+tyloi::encoding::mxfp8::Data slice_mxfp8_cpu(const tyloi::encoding::mxfp8::Data& source,
+                                             tyloi::weights::TensorParallelAxis axis, int64_t begin, int64_t end) {
+    if (axis != tyloi::weights::TensorParallelAxis::Output && axis != tyloi::weights::TensorParallelAxis::Input) {
         throw std::runtime_error("MXFP8 slicing requires output or input axis");
     }
-    const int64_t extent = axis == TensorParallelAxis::Output ? source.out : source.neuron_len;
-    const int block = axis == TensorParallelAxis::Output ? source.block_rows : source.block_columns;
+    const int64_t extent = axis == tyloi::weights::TensorParallelAxis::Output ? source.out : source.neuron_len;
+    const int block = axis == tyloi::weights::TensorParallelAxis::Output ? source.block_rows : source.block_columns;
     if (begin < 0 || begin >= end || end > extent || begin % block != 0 || (end != extent && end % block != 0)) {
         throw std::runtime_error("MXFP8 tensor-parallel shards must preserve scale blocks");
     }
-    tyloi::mxfp8::Data result;
+    tyloi::encoding::mxfp8::Data result;
     result.block_rows = source.block_rows;
     result.block_columns = source.block_columns;
-    if (axis == TensorParallelAxis::Output) {
+    if (axis == tyloi::weights::TensorParallelAxis::Output) {
         result.out = end - begin;
         result.neuron_len = source.neuron_len;
         const size_t value_begin = static_cast<size_t>(begin * source.neuron_len);
@@ -194,8 +197,8 @@ tyloi::mxfp8::Data slice_mxfp8_cpu(const tyloi::mxfp8::Data& source, TensorParal
     return result;
 }
 
-tyloi::Mxfp8Tensor to_device_mxfp8(const tyloi::mxfp8::Data& source, bool cuda, int device) {
-    tyloi::Mxfp8Tensor result;
+tyloi::encoding::Mxfp8Tensor to_device_mxfp8(const tyloi::encoding::mxfp8::Data& source, bool cuda, int device) {
+    tyloi::encoding::Mxfp8Tensor result;
     result.out = source.out;
     result.neuron_len = source.neuron_len;
     result.values = cpu_u8_tensor(source.values, {source.out, source.neuron_len});
@@ -204,15 +207,15 @@ tyloi::Mxfp8Tensor to_device_mxfp8(const tyloi::mxfp8::Data& source, bool cuda, 
     if (cuda) {
         const int target_device = device >= 0 ? device : mfq_current_cuda_device();
         MfqCudaGuard guard(target_device);
-        const auto target = ::tyloi::Device(::tyloi::kCUDA, target_device);
+        const auto target = tyloi::tensor::Device(tyloi::tensor::kCUDA, target_device);
         result.values = result.values.to(target, false, false).contiguous();
         result.scales = result.scales.to(target, false, false).contiguous();
     }
     return result;
 }
 
-tyloi::Mxfp4Tensor to_device_mxfp4(const tyloi::mxfp4::Data& source, bool cuda, int device) {
-    tyloi::Mxfp4Tensor result;
+tyloi::encoding::Mxfp4Tensor to_device_mxfp4(const tyloi::encoding::mxfp4::Data& source, bool cuda, int device) {
+    tyloi::encoding::Mxfp4Tensor result;
     result.out = source.out;
     result.neuron_len = source.neuron_len;
     result.values = cpu_u8_tensor(source.values, {source.out, source.neuron_len / 2});
@@ -220,16 +223,17 @@ tyloi::Mxfp4Tensor to_device_mxfp4(const tyloi::mxfp4::Data& source, bool cuda, 
     if (cuda) {
         const int target_device = device >= 0 ? device : mfq_current_cuda_device();
         MfqCudaGuard guard(target_device);
-        const auto target = ::tyloi::Device(::tyloi::kCUDA, target_device);
+        const auto target = tyloi::tensor::Device(tyloi::tensor::kCUDA, target_device);
         result.values = result.values.to(target, false, false).contiguous();
         result.scales = result.scales.to(target, false, false).contiguous();
     }
     return result;
 }
 
-::tyloi::DenseTensor dequant_mxfp4_cpu(const tyloi::mxfp4::Data& source) {
-    auto dense = ::tyloi::cuda::empty({source.out, source.neuron_len},
-                                      ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+tyloi::tensor::DenseTensor dequant_mxfp4_cpu(const tyloi::encoding::mxfp4::Data& source) {
+    auto dense =
+        ::tyloi::cuda::empty({source.out, source.neuron_len},
+                             tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     float* destination = dense.data_ptr<float>();
     static constexpr float magnitude[8] = {
         0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
@@ -247,16 +251,16 @@ tyloi::Mxfp4Tensor to_device_mxfp4(const tyloi::mxfp4::Data& source, bool cuda, 
             destination[row * source.neuron_len + column] = (code & 8u) == 0u ? value : -value;
         }
     }
-    return dense.to(::tyloi::kFloat16);
+    return dense.to(tyloi::tensor::kFloat16);
 }
 
-tyloi::Fp8SqTensor to_device_block_fp8(std::string_view dtype, const std::vector<uint8_t>& payload, bool cuda,
-                                       int device) {
-    if (dtype != tyloi::fp8sq::kNativeBlock128Dtype)
+tyloi::encoding::Fp8SqTensor to_device_block_fp8(std::string_view dtype, const std::vector<uint8_t>& payload, bool cuda,
+                                                 int device) {
+    if (dtype != tyloi::encoding::fp8sq::kNativeBlock128Dtype)
         throw std::runtime_error("unsupported native block FP8 type");
-    const auto layout = tyloi::fp8sq::parse(dtype, payload.data(), payload.size());
-    const auto rows = tyloi::fp8sq::row_metadata(payload.data(), layout);
-    tyloi::Fp8SqTensor result;
+    const auto layout = tyloi::encoding::fp8sq::parse(dtype, payload.data(), payload.size());
+    const auto rows = tyloi::encoding::fp8sq::row_metadata(payload.data(), layout);
+    tyloi::encoding::Fp8SqTensor result;
     result.dtype = "FP8-128SQ";
     result.out = layout.outputs;
     result.neuron_len = layout.width;
@@ -269,7 +273,7 @@ tyloi::Fp8SqTensor to_device_block_fp8(std::string_view dtype, const std::vector
     result.symbols_offset = static_cast<int64_t>(layout.symbols);
     result.scales_offset = static_cast<int64_t>(layout.scales);
     result.format_version = layout.version;
-    result.aggregate_bpw = static_cast<double>(layout.bytes - tyloi::fp8sq::kHeaderBytes) * 8.0 /
+    result.aggregate_bpw = static_cast<double>(layout.bytes - tyloi::encoding::fp8sq::kHeaderBytes) * 8.0 /
                            (static_cast<double>(layout.outputs) * layout.width);
     std::array<size_t, 8> q_counts{};
     std::vector<int32_t> symbol_offsets(rows.symbol_byte_offsets.size());
@@ -293,7 +297,7 @@ tyloi::Fp8SqTensor to_device_block_fp8(std::string_view dtype, const std::vector
     if (cuda) {
         const int target_device = device >= 0 ? device : mfq_current_cuda_device();
         MfqCudaGuard guard(target_device);
-        const auto target = ::tyloi::Device(::tyloi::kCUDA, target_device);
+        const auto target = tyloi::tensor::Device(tyloi::tensor::kCUDA, target_device);
         result.blob = result.blob.to(target, false, false).contiguous();
         result.row_q = result.row_q.to(target, false, false).contiguous();
         result.row_symbol_byte_offsets = result.row_symbol_byte_offsets.to(target, false, false).contiguous();

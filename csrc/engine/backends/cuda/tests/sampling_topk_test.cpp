@@ -13,7 +13,7 @@
 #include <vector>
 
 namespace {
-void check_constrained_sampling(tyloi::Device device) {
+void check_constrained_sampling(tyloi::tensor::Device device) {
     namespace ops = tyloi::ops;
     namespace engine = tyloi::engine;
     const auto cursor = tyloi::test::grammar_constraint(4, "root ::= [ac] \"b\"\n");
@@ -45,7 +45,7 @@ void check_constrained_sampling(tyloi::Device device) {
     }
 }
 
-void check_softmax_tail(tyloi::Device device) {
+void check_softmax_tail(tyloi::tensor::Device device) {
     namespace ops = tyloi::ops;
     constexpr int n = 151936;
     std::vector<float> logits(n, -17.f);
@@ -63,7 +63,7 @@ void check_softmax_tail(tyloi::Device device) {
     }
 }
 
-void check_verification_rows(tyloi::Device device) {
+void check_verification_rows(tyloi::tensor::Device device) {
     namespace engine = tyloi::engine;
     namespace ops = tyloi::ops;
     constexpr int vocabulary = 257;
@@ -95,7 +95,7 @@ void check_verification_rows(tyloi::Device device) {
     }
 }
 
-void check_nonfinite_logits(tyloi::Device device) {
+void check_nonfinite_logits(tyloi::tensor::Device device) {
     namespace mtp = tyloi::engine::mtp;
     namespace ops = tyloi::ops;
     const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -117,10 +117,10 @@ void check_nonfinite_logits(tyloi::Device device) {
     throw std::runtime_error("invalid MTP row produced a token distribution");
 }
 
-void check_compact_rankings(tyloi::Device device) {
+void check_compact_rankings(tyloi::tensor::Device device) {
     namespace ops = tyloi::ops;
     constexpr int vocabulary = 4099;
-    for (const auto dtype : {tyloi::kFloat32, tyloi::kFloat16, tyloi::kBFloat16}) {
+    for (const auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16}) {
         for (const int rows : {1, 4, 32}) {
             std::vector<float> values(rows * vocabulary);
             for (int i = 0; i < int(values.size()); ++i)
@@ -149,35 +149,39 @@ int main() try {
         return 77;
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
-    check_constrained_sampling(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
-    check_softmax_tail(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
-    check_nonfinite_logits(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
-    check_compact_rankings(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
-    check_verification_rows(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
-    const auto cpu = tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);
+    check_constrained_sampling(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
+    check_softmax_tail(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
+    check_nonfinite_logits(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
+    check_compact_rankings(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
+    check_verification_rows(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
+    const auto cpu = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
     for (const int vocabulary : {257, 2049, 65539, 151939}) {
         std::vector<float> values(vocabulary);
         for (int i = 0; i < vocabulary; ++i)
             values[i] = vocabulary > 100000 ? static_cast<float>((i * 37) % 257) / 257.0f
                                             : std::sin(i * 0.101f) + std::cos(i * 0.202f) * 0.27f;
-        auto logits = tyloi::cuda::tensor(values, cpu).reshape({1, vocabulary}).to(tyloi::kCUDA);
+        auto logits = tyloi::cuda::tensor(values, cpu).reshape({1, vocabulary}).to(tyloi::tensor::kCUDA);
         for (const int top_k : {40, 64, 65, 100, 127, 128, 129}) {
             for (const float draw : {0.07f, 0.51f, 0.92f}) {
-                auto random = tyloi::cuda::tensor(std::vector<float>{draw}, cpu).to(tyloi::kCUDA);
+                auto random = tyloi::cuda::tensor(std::vector<float>{draw}, cpu).to(tyloi::tensor::kCUDA);
                 const auto expected = sample_top_k_top_p_cuda(logits, random, 0.6, top_k, 0.95).item<std::int64_t>();
-                auto host_draw = tyloi::cuda::empty(
-                    {1}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32).pinned_memory(true));
+                auto host_draw = tyloi::cuda::empty({1}, tyloi::tensor::TensorOptions()
+                                                             .device(tyloi::tensor::kCPU)
+                                                             .dtype(tyloi::tensor::kFloat32)
+                                                             .pinned_memory(true));
                 host_draw.copy_(random.cpu());
-                auto host_id = tyloi::cuda::empty(
-                    {1}, tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kInt64).pinned_memory(true));
+                auto host_id = tyloi::cuda::empty({1}, tyloi::tensor::TensorOptions()
+                                                           .device(tyloi::tensor::kCPU)
+                                                           .dtype(tyloi::tensor::kInt64)
+                                                           .pinned_memory(true));
                 if (!sample_top_k_top_p_host_cuda(logits, host_draw, host_id, 0.6, top_k, 0.95))
                     throw std::runtime_error("host sampler declined supported top-k");
                 if (host_id.item<std::int64_t>() != expected)
                     throw std::runtime_error("CUDA sampler differs from host ranking reference");
                 const auto actual = sample_top_k_top_p_cuda(logits, random, 0.6, top_k, 0.95).item<std::int64_t>();
                 if (actual != expected)
-                    throw std::runtime_error("sampler differs from reference at top_k=" +
-                                             std::to_string(top_k) + " and vocab=" + std::to_string(vocabulary));
+                    throw std::runtime_error("sampler differs from reference at top_k=" + std::to_string(top_k) +
+                                             " and vocab=" + std::to_string(vocabulary));
             }
         }
     }
@@ -189,12 +193,12 @@ int main() try {
             for (int i = 0; i < vocabulary; ++i)
                 logits[row * vocabulary + i] = std::sin((i + row * 37) * 0.107f) + std::cos(i * 0.197f) * 0.33f;
         }
-        const auto input = tyloi::cuda::tensor(logits, cpu).reshape({rows, vocabulary}).to(tyloi::kCUDA);
-        const auto random = tyloi::cuda::tensor(draws, cpu).to(tyloi::kCUDA);
+        const auto input = tyloi::cuda::tensor(logits, cpu).reshape({rows, vocabulary}).to(tyloi::tensor::kCUDA);
+        const auto random = tyloi::cuda::tensor(draws, cpu).to(tyloi::tensor::kCUDA);
         auto host_draws = tyloi::cuda::empty({rows}, cpu.pinned_memory(true));
         std::copy(draws.begin(), draws.end(), host_draws.data_ptr<float>());
-        auto host_ids = tyloi::cuda::empty({rows}, cpu.dtype(tyloi::kInt64).pinned_memory(true));
-        const auto sampled = sample_top_k_top_p_cuda(input, random, 0.6, 60, 0.95).to(tyloi::kCPU);
+        auto host_ids = tyloi::cuda::empty({rows}, cpu.dtype(tyloi::tensor::kInt64).pinned_memory(true));
+        const auto sampled = sample_top_k_top_p_cuda(input, random, 0.6, 60, 0.95).to(tyloi::tensor::kCPU);
         if (sample_top_k_top_p_host_cuda(input, host_draws, host_ids, 0.6, 60, 0.95) &&
             !std::equal(host_ids.data_ptr<std::int64_t>(), host_ids.data_ptr<std::int64_t>() + rows,
                         sampled.data_ptr<std::int64_t>()))

@@ -26,13 +26,13 @@ class HfSource final : public ModelSource {
 
     std::string_view architecture() const noexcept override;
     const std::unordered_map<std::string, std::string>& metadata() const noexcept override;
-    const std::vector<TensorMetadata>& tensors() const noexcept override;
-    const TensorMetadata* find_tensor(std::string_view name) const noexcept override;
+    const std::vector<weights::TensorMetadata>& tensors() const noexcept override;
+    const weights::TensorMetadata* find_tensor(std::string_view name) const noexcept override;
     TensorLayout tensor_layout() const noexcept override;
     TensorBatchReader tensor_batch_reader(std::string_view name) const override;
     bool supports_parallel_tensor_reads() const noexcept override;
-    std::optional<TensorFileRange> tensor_file_range_at(std::string_view name, std::uint64_t offset,
-                                                        std::size_t size) const override;
+    std::optional<weights::TensorFileRange> tensor_file_range_at(std::string_view name, std::uint64_t offset,
+                                                                 std::size_t size) const override;
     void read_range_into(std::string_view name, std::uint64_t relative_offset, std::byte* destination,
                          std::size_t size) const override;
     TensorReader tensor_reader(std::string_view name) const override;

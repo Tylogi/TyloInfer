@@ -60,8 +60,8 @@ constexpr auto idle_pinned_block = [](const auto& image) -> const MoePinnedExper
     return owner.use_count() == 1 ? static_cast<const MoePinnedExpertArena::Block*>(owner.get()) : nullptr;
 };
 
-void read_routed_images(const source::Source::TensorReader& read, const source::Source::TensorBatchReader& batch,
-                        const std::vector<ReadSpan>& ranges, bool bulk) {
+void read_routed_images(const weights::Source::TensorReader& read, const weights::Source::TensorBatchReader& batch,
+                        const std::vector<encoding::ReadSpan>& ranges, bool bulk) {
     // The retained image owns the copied bytes. Release the file working set
     // so it cannot compete with the bounded RAM cache for capacity.
     const MappedPrefetchScope copied(bulk, true);
@@ -87,16 +87,16 @@ struct AdmissibleBanks {
     RoutedBanks view() const { return std::span{images}.first(count); }
 };
 
-DenseTensor mapped_expert_tensor(std::shared_ptr<MoePinnedExpertArena::Block> block, std::size_t bytes) {
-    auto storage = std::make_shared<TensorStorage>();
+tensor::DenseTensor mapped_expert_tensor(std::shared_ptr<MoePinnedExpertArena::Block> block, std::size_t bytes) {
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->base = block->data();
     storage->bytes = bytes;
-    storage->device = Device(kCPU);
+    storage->device = tensor::Device(tensor::kCPU);
     storage->pinned = true;
     storage->owner = std::move(block);
-    const auto view =
-        make_contiguous_view(storage->base, std::array{static_cast<std::int64_t>(bytes)}, kUInt8, storage->device);
-    return DenseTensor(std::move(storage), view);
+    const auto view = tensor::make_contiguous_view(storage->base, std::array{static_cast<std::int64_t>(bytes)},
+                                                   tensor::kUInt8, storage->device);
+    return tensor::DenseTensor(std::move(storage), view);
 }
 
 } // namespace
@@ -119,7 +119,7 @@ struct RoutedExpertCache::Routes {
         std::array<std::uint32_t, 3> identity;
     };
     std::optional<std::size_t> register_bundle(RoutedBanks banks);
-    engine::RouteHistory history{{}, engine::RouteHistory::HeatMode::count, engine::expert_usage_retention};
+    weights::RouteHistory history{{}, weights::RouteHistory::HeatMode::count, weights::expert_usage_retention};
     std::vector<Bundle> bundles;
     std::unordered_set<std::uint32_t> bundle_sources;
     std::map<std::pair<bool, std::array<std::uint32_t, 3>>, std::size_t> bundle_index;
@@ -227,7 +227,7 @@ std::optional<std::size_t> RoutedExpertCache::Routes::register_bundle(RoutedBank
     return bundles.size() - 1;
 }
 
-RoutedExpertCache::HostImage::HostImage(DenseTensor value, std::shared_ptr<std::atomic_size_t> counter,
+RoutedExpertCache::HostImage::HostImage(tensor::DenseTensor value, std::shared_ptr<std::atomic_size_t> counter,
                                         const std::byte* alias)
     : tensor(std::move(value)), mapped(alias), physical(std::move(counter)) {
     if (!mapped)
@@ -241,41 +241,43 @@ RoutedExpertCache::HostImage::~HostImage() {
         physical->fetch_sub(bytes, std::memory_order_relaxed);
 }
 
-std::shared_ptr<RoutedExpertCache::HostImage> RoutedExpertCache::allocate_host_image(Device device, std::size_t bytes,
-                                                                                     HostPin pin, bool locked) {
+std::shared_ptr<RoutedExpertCache::HostImage>
+RoutedExpertCache::allocate_host_image(tensor::Device device, std::size_t bytes, HostPin pin, bool locked) {
     const cuda::PinnedReclaimPause optional_cache;
     std::shared_ptr<MoePinnedExpertArena::Block> block;
     if (pinned_ && pin != HostPin::none) {
         std::unique_lock lock(mutex_, std::defer_lock);
         if (!locked)
             lock.lock();
-        auto* profile = active_host_allocation_profile;
-        const auto started = profile ? HostAllocationClock::now() : HostAllocationClock::time_point{};
+        auto* profile = memory::active_host_allocation_profile;
+        const auto started = profile ? memory::HostAllocationClock::now() : memory::HostAllocationClock::time_point{};
         block = pinned_->allocate(device.index, bytes, *host_.limit(), host_limit_, pin == HostPin::grow);
         if (profile) {
             profile->pinned_ms +=
-                std::chrono::duration<double, std::milli>(HostAllocationClock::now() - started).count();
+                std::chrono::duration<double, std::milli>(memory::HostAllocationClock::now() - started).count();
             ++profile->pinned_calls;
         }
     }
     if (!block) {
-        auto tensor = cuda::empty({static_cast<std::int64_t>(bytes)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
-        auto* profile = active_host_allocation_profile;
-        const auto started = profile ? HostAllocationClock::now() : HostAllocationClock::time_point{};
+        auto tensor = cuda::empty({static_cast<std::int64_t>(bytes)},
+                                  tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
+        auto* profile = memory::active_host_allocation_profile;
+        const auto started = profile ? memory::HostAllocationClock::now() : memory::HostAllocationClock::time_point{};
         auto image = std::make_shared<HostImage>(std::move(tensor), host_physical_);
         if (profile) {
             profile->owner_ms +=
-                std::chrono::duration<double, std::milli>(HostAllocationClock::now() - started).count();
+                std::chrono::duration<double, std::milli>(memory::HostAllocationClock::now() - started).count();
             ++profile->owner_calls;
         }
         return image;
     }
     const auto* alias = reinterpret_cast<const std::byte*>(block->mapped_data());
-    auto* profile = active_host_allocation_profile;
-    const auto started = profile ? HostAllocationClock::now() : HostAllocationClock::time_point{};
+    auto* profile = memory::active_host_allocation_profile;
+    const auto started = profile ? memory::HostAllocationClock::now() : memory::HostAllocationClock::time_point{};
     auto image = std::make_shared<HostImage>(mapped_expert_tensor(std::move(block), bytes), host_physical_, alias);
     if (profile) {
-        profile->owner_ms += std::chrono::duration<double, std::milli>(HostAllocationClock::now() - started).count();
+        profile->owner_ms +=
+            std::chrono::duration<double, std::milli>(memory::HostAllocationClock::now() - started).count();
         ++profile->owner_calls;
     }
     return image;
@@ -301,11 +303,11 @@ void RoutedExpertCache::Upload::wait() const {
 }
 
 RoutedExpertCache::RoutedExpertCache(std::size_t device_bytes, std::size_t host_bytes, std::size_t host_limit,
-                                    std::size_t pinned_limit)
+                                     std::size_t pinned_limit)
     : prefill_packets_(std::make_unique<PrefillHostPackets>()),
-      pinned_(std::make_unique<RoutedPinnedHost>(pinned_limit)),
-      displaced_(std::make_unique<RoutedDisplacements>()), host_(routed_host_cache_budget(host_bytes, host_limit)),
-      device_(device_bytes), host_limit_(host_limit), ordinary_host_budget_(*host_.limit()) {}
+      pinned_(std::make_unique<RoutedPinnedHost>(pinned_limit)), displaced_(std::make_unique<RoutedDisplacements>()),
+      host_(routed_host_cache_budget(host_bytes, host_limit)), device_(device_bytes), host_limit_(host_limit),
+      ordinary_host_budget_(*host_.limit()) {}
 
 RoutedExpertCache::~RoutedExpertCache() {
     for (const auto& upload : staging_) {
@@ -317,8 +319,8 @@ RoutedExpertCache::~RoutedExpertCache() {
 }
 
 std::uint32_t RoutedExpertCache::register_source(const std::shared_ptr<RoutedExpertBank>& bank,
-                                                 source::Source::TensorReader read,
-                                                 source::Source::TensorBatchReader read_batch, bool permanent,
+                                                 weights::Source::TensorReader read,
+                                                 weights::Source::TensorBatchReader read_batch, bool permanent,
                                                  const std::function<void()>& prepare_views) {
     if (!bank || bank->source_id)
         throw std::invalid_argument("missing or already registered routed bank");
@@ -334,14 +336,14 @@ std::uint32_t RoutedExpertCache::register_source(const std::shared_ptr<RoutedExp
             {
                 std::lock_guard lock(mutex_);
                 if (bytes > ordinary_host_budget_ - reserved_host_bytes_)
-                    throw ResourceExhausted("host-only expert source exceeds the RAM budget: " + bank->name);
+                    throw engine::ResourceExhausted("host-only expert source exceeds the RAM budget: " + bank->name);
                 if (source_registration_first_) {
                     const auto next = std::min(*host_.limit(), ordinary_host_budget_ - reserved_host_bytes_ - bytes);
                     reserve_distinct_routed_sources(host_, *host_.limit() - next, device_,
                                                     [](auto key) { return key; });
                     if (host_.used() > next)
-                        throw ResourceExhausted("new host-only source cannot replace required RAM images: " +
-                                                bank->name);
+                        throw engine::ResourceExhausted("new host-only source cannot replace required RAM images: " +
+                                                        bank->name);
                 }
                 reserved_host_bytes_ += bytes;
                 reserved_host = bytes;
@@ -352,13 +354,13 @@ std::uint32_t RoutedExpertCache::register_source(const std::shared_ptr<RoutedExp
             }
             // Register atomically: no source ID is visible until its complete RAM
             // backing and representation views are ready. Failed reads release it.
-            reclaim_host(bytes, host_limit_);
+            memory::reclaim_host(bytes, host_limit_);
             if (routed_host_headroom(host_limit_) < bytes)
-                throw ResourceExhausted("insufficient RAM for host-only expert source: " + bank->name);
+                throw engine::ResourceExhausted("insufficient RAM for host-only expert source: " + bank->name);
             fixed_host.reserve(bank->experts);
             const auto capacity = std::max(upload_packet_limit, bank->peak_bytes());
             for (std::int64_t first = 0; first < bank->experts;) {
-                std::vector<ReadSpan> ranges;
+                std::vector<encoding::ReadSpan> ranges;
                 std::size_t used = 0;
                 auto next = first;
                 while (next < bank->experts && bank->bytes(next) <= capacity - used) {
@@ -382,11 +384,12 @@ std::uint32_t RoutedExpertCache::register_source(const std::shared_ptr<RoutedExp
             const tyloi::weights::AllocationScope weights;
             const cuda::ResidentAllocationScope fixed;
             auto storage = cuda::empty({static_cast<std::int64_t>(bank->total_bytes())},
-                                       TensorOptions{}.device(bank->target).dtype(kUInt8));
+                                       tensor::TensorOptions{}.device(bank->target).dtype(tensor::kUInt8));
             const auto capacity = std::min(bank->total_bytes(), std::max(upload_packet_limit, bank->peak_bytes()));
-            auto host = cuda::empty({static_cast<std::int64_t>(capacity)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+            auto host = cuda::empty({static_cast<std::int64_t>(capacity)},
+                                    tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
             for (std::int64_t first = 0; first < bank->experts;) {
-                std::vector<ReadSpan> ranges;
+                std::vector<encoding::ReadSpan> ranges;
                 std::size_t bytes = 0;
                 auto next = first;
                 while (next < bank->experts && bank->bytes(next) <= capacity - bytes) {
@@ -404,7 +407,8 @@ std::uint32_t RoutedExpertCache::register_source(const std::shared_ptr<RoutedExp
             const cuda::DeviceGuard guard(bank->target.index);
             const tyloi::weights::AllocationScope weights;
             const cuda::ResidentAllocationScope fixed;
-            auto addresses = cuda::empty({bank->experts}, TensorOptions{}.device(kCPU).dtype(kInt64));
+            auto addresses =
+                cuda::empty({bank->experts}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64));
             const auto base = reinterpret_cast<std::uintptr_t>(bank->resident.data_ptr());
             for (std::int64_t expert = 0; expert < bank->experts; ++expert)
                 addresses.data_ptr<std::uint64_t>()[expert] = base + bank->offset(expert);
@@ -475,7 +479,7 @@ std::size_t RoutedExpertCache::begin_source_registration() {
 }
 
 void RoutedExpertCache::commit_source_registration(std::size_t first, bool required, std::size_t workspace) {
-    std::vector<std::pair<Device, bool>> devices;
+    std::vector<std::pair<tensor::Device, bool>> devices;
     {
         std::lock_guard lock(mutex_);
         if (source_registration_first_ != first)
@@ -484,7 +488,7 @@ void RoutedExpertCache::commit_source_registration(std::size_t first, bool requi
             const auto bank = sources_[index].bank.lock();
             if (!bank || !bank->target.is_cuda())
                 continue;
-            if (std::ranges::find(devices, bank->target, &std::pair<Device, bool>::first) == devices.end())
+            if (std::ranges::find(devices, bank->target, &std::pair<tensor::Device, bool>::first) == devices.end())
                 devices.emplace_back(bank->target, required || resident_required_.contains(bank->target.index));
         }
     }
@@ -560,10 +564,11 @@ void RoutedExpertCache::rollback_source_registrations(std::size_t first) noexcep
     source_registration_required_.clear();
 }
 
-void RoutedExpertCache::observe_routes(RoutedBanks banks, const DenseTensor& ids, int row_offset, int row_total,
+void RoutedExpertCache::observe_routes(RoutedBanks banks, const tensor::DenseTensor& ids, int row_offset, int row_total,
                                        bool prefill, std::int64_t visit, std::int64_t visits) {
     if (banks.size() < 2 || banks.size() > 3 || !ids.defined() || !ids.is_cpu() ||
-        (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) || ids.dim() != 2 || !ids.is_contiguous())
+        (ids.scalar_type() != tensor::kInt32 && ids.scalar_type() != tensor::kInt64) || ids.dim() != 2 ||
+        !ids.is_contiguous())
         throw std::invalid_argument("invalid routed route sample");
     std::lock_guard lock(mutex_);
     const bool fixed_host = std::ranges::any_of(banks, [](const auto* bank) { return bank && bank->host_only(); });
@@ -588,7 +593,7 @@ void RoutedExpertCache::observe_routes(RoutedBanks banks, const DenseTensor& ids
     if (sources.front())
         displaced_->register_banks(banks.front()->target.index, slots);
     std::span<const std::int32_t> ids_view;
-    if (ids.scalar_type() == kInt32)
+    if (ids.scalar_type() == tensor::kInt32)
         ids_view = {ids.data_ptr<std::int32_t>(), std::size_t(ids.numel())};
     else {
         // Route observations are consumed on the host under this mutex. A
@@ -726,7 +731,7 @@ bool RoutedExpertCache::refresh_retention() {
     return updated;
 }
 
-void RoutedExpertCache::admit_routes(Device device, std::size_t workspace_reserve) {
+void RoutedExpertCache::admit_routes(tensor::Device device, std::size_t workspace_reserve) {
     if (refresh_retention())
         exchange_resident_slots(device, workspace_reserve);
 }
@@ -737,12 +742,12 @@ bool RoutedExpertCache::admission_due() {
            routes_->admission.due(routes_->history, *device_.limit());
 }
 
-void RoutedExpertCache::prime_sources(Device device, std::size_t workspace_reserve,
+void RoutedExpertCache::prime_sources(tensor::Device device, std::size_t workspace_reserve,
                                       const ExpertStartupProfile& profile) {
     prime_registered_sources(device, workspace_reserve, profile, 0, true);
 }
 
-void RoutedExpertCache::prime_registered_sources(Device device, std::size_t workspace_reserve,
+void RoutedExpertCache::prime_registered_sources(tensor::Device device, std::size_t workspace_reserve,
                                                  const ExpertStartupProfile& profile, std::size_t first_source,
                                                  bool seed_routes) {
     const cuda::DeviceGuard guard(device.index);
@@ -805,7 +810,7 @@ void RoutedExpertCache::prime_registered_sources(Device device, std::size_t work
     }
     auto next_report = std::chrono::steady_clock::time_point{};
     const auto materialize = [&](RoutedStartupTier tier, std::uint64_t id, std::span<const std::int64_t> experts,
-                                 std::span<const DenseTensor> slots) {
+                                 std::span<const tensor::DenseTensor> slots) {
         try {
             const auto& bank = *banks[id - 1];
             const auto count = std::max<std::size_t>(1, upload_packet_limit / bank.peak_bytes());
@@ -832,7 +837,7 @@ void RoutedExpertCache::prime_registered_sources(Device device, std::size_t work
                 experts = experts.subspan(batch.size());
                 slots = slots.subspan(targets.size());
             }
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             // Keep completed images when another allocator takes the spare bytes.
         }
     };
@@ -866,7 +871,7 @@ void RoutedExpertCache::prime_registered_sources(Device device, std::size_t work
         pinned_room, materialize, workspace_reserve,
         [&](auto bytes) {
             reclaim_duplicates(bytes);
-            trim_host_cache();
+            memory::trim_host_cache();
         });
     std::lock_guard lock(mutex_);
     release_mirrors_if_resident();
@@ -888,12 +893,12 @@ void RoutedExpertCache::prime_registered_sources(Device device, std::size_t work
         });
 }
 
-void RoutedExpertCache::restore_decode(Device device, std::size_t workspace_reserve, bool restore_displaced) {
+void RoutedExpertCache::restore_decode(tensor::Device device, std::size_t workspace_reserve, bool restore_displaced) {
     refresh_retention();
     exchange_resident_slots(device, workspace_reserve, true, restore_displaced);
 }
 
-void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t workspace_reserve, bool boundary,
+void RoutedExpertCache::exchange_resident_slots(tensor::Device device, std::size_t workspace_reserve, bool boundary,
                                                 bool restore_displaced) {
     const cuda::DeviceGuard guard(device.index);
     cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
@@ -1062,7 +1067,7 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
                 if (resident_required_.contains(device.index))
                     throw std::runtime_error("required routed residency forbids source reads after startup");
                 if (!source.recovery_bytes || routed_host_headroom(host_limit_) < source.recovery_bytes)
-                    throw ResourceExhausted("insufficient RAM to recover a displaced expert");
+                    throw engine::ResourceExhausted("insufficient RAM to recover a displaced expert");
                 auto recovered = allocate_host_image(device, source.bytes, HostPin::reuse, true);
                 const auto& reader = sources_.at((source.key >> 32) - 1);
                 const auto bank = reader.bank.lock();
@@ -1086,7 +1091,8 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
             });
             if (!owner)
                 return RoutedAdmission::Backup{};
-            return RoutedAdmission::Backup{image.key, owner->tensor, owner, {}, owner->mapped != nullptr, {}, false, {}};
+            return RoutedAdmission::Backup{image.key, owner->tensor, owner, {}, owner->mapped != nullptr,
+                                           {},        false,         {}};
         };
         const auto publish = [&](const auto& changes) { placement.publish(changes); };
         const auto rollback = [&](const auto&) { placement.rollback(); };
@@ -1110,12 +1116,13 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
             return std::array{updated[2], updated[3], updated[4]};
         };
         const auto bytes =
-            boundary ? route.admission.restore(candidates, device, space, retain, victim_slot, allocate_backup, publish,
-                                               rollback, [&](auto keys) { displaced_->consume(device.index, keys); })
-                     : route.admission.admit(candidates, device, available[0], available[1], available[2], available[3],
-                                             retain, victim_slot, allocate_backup, publish, rollback,
-                                             engine::expert_replacements_per_window, true, available[4], *host_.limit(),
-                                             reserve_backup, [&](auto& victim) { inspect_source(victim, false); });
+            boundary
+                ? route.admission.restore(candidates, device, space, retain, victim_slot, allocate_backup, publish,
+                                          rollback, [&](auto keys) { displaced_->consume(device.index, keys); })
+                : route.admission.admit(candidates, device, available[0], available[1], available[2], available[3],
+                                        retain, victim_slot, allocate_backup, publish, rollback,
+                                        weights::expert_replacements_per_window, true, available[4], *host_.limit(),
+                                        reserve_backup, [&](auto& victim) { inspect_source(victim, false); });
         transferred_ += bytes;
         if (boundary)
             restored_bytes_ += bytes;
@@ -1143,7 +1150,7 @@ void RoutedExpertCache::exchange_resident_slots(Device device, std::size_t works
             transferred_ += exchanged;
             exchanged_bytes_ += exchanged;
         }
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
     } catch (...) {
         if (boundary)
             retire_prompt();
@@ -1207,7 +1214,7 @@ void RoutedExpertCache::refresh_resident(RoutedBanks banks, std::span<std::uint6
                                          RoutedResidentSnapshot& snapshot) {
     if (banks.empty() || addresses.size() != banks.size() * std::size_t(banks.front()->experts))
         throw std::invalid_argument("invalid resident address table");
-    visit_resident(banks, snapshot, [&](auto role, auto expert, const DenseTensor* image) {
+    visit_resident(banks, snapshot, [&](auto role, auto expert, const tensor::DenseTensor* image) {
         addresses[role * banks.front()->experts + expert] =
             image ? reinterpret_cast<std::uintptr_t>(image->data_ptr()) : 0;
     });
@@ -1215,7 +1222,7 @@ void RoutedExpertCache::refresh_resident(RoutedBanks banks, std::span<std::uint6
 
 void RoutedExpertCache::visit_resident(
     RoutedBanks banks, RoutedResidentSnapshot& snapshot,
-    const std::function<void(std::size_t, std::size_t, const DenseTensor*)>& publish) {
+    const std::function<void(std::size_t, std::size_t, const tensor::DenseTensor*)>& publish) {
     if (banks.size() < 2 || banks.size() > 3 || !banks.front())
         throw std::invalid_argument("resident snapshot needs two or three projections");
     const auto experts = std::size_t(banks[0]->experts);
@@ -1265,8 +1272,9 @@ RoutedImages RoutedExpertCache::prepare_prefill_group(const RoutedExpertBank& ba
 }
 
 RoutedImages RoutedExpertCache::prepare_on_stream(const RoutedExpertBank& bank, std::span<const std::int64_t> ids,
-                                                  const DenseTensor& destination, const cuda::StreamHandle& upload,
-                                                  PrefillHostPacket* host_packet, std::span<const std::size_t> packed) {
+                                                  const tensor::DenseTensor& destination,
+                                                  const cuda::StreamHandle& upload, PrefillHostPacket* host_packet,
+                                                  std::span<const std::size_t> packed) {
     if (!upload || upload.device_index() != bank.target.index)
         throw std::invalid_argument("invalid routed expert upload stream");
     std::size_t capacity = 0;
@@ -1274,8 +1282,8 @@ RoutedImages RoutedExpertCache::prepare_on_stream(const RoutedExpertBank& bank, 
         capacity = engine::prefill_budget_add(capacity, routed_upload_stride(bank.bytes(id)));
     if (destination.defined() &&
         (!destination.is_cuda() || destination.device() != bank.target || destination.dim() != 1 ||
-         !destination.is_contiguous() || destination.scalar_type() != kUInt8 || capacity > destination.nbytes() ||
-         reinterpret_cast<std::uintptr_t>(destination.data_ptr()) % 16))
+         !destination.is_contiguous() || destination.scalar_type() != tensor::kUInt8 ||
+         capacity > destination.nbytes() || reinterpret_cast<std::uintptr_t>(destination.data_ptr()) % 16))
         throw std::invalid_argument("invalid routed expert upload destination");
     const cuda::DeviceGuard guard(bank.target.index);
     const cuda::StreamGuard transfer(upload);
@@ -1459,13 +1467,13 @@ RoutedExpertCache::ResidentViews RoutedExpertCache::pin_resident_views(RoutedBan
                 views.addresses[i] = bank.resident_addresses;
                 continue;
             }
-            auto host = cuda::empty({bank.experts}, TensorOptions{}.device(kCPU).dtype(kInt64));
+            auto host = cuda::empty({bank.experts}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64));
             std::ranges::transform(views.images[i], host.data_ptr<std::uint64_t>(), [](const auto& image) {
                 return reinterpret_cast<std::uintptr_t>(image.data_ptr());
             });
             views.addresses[i] = host.to(bank.target);
         }
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         (void)cudaGetLastError();
         return {};
     }
@@ -1507,7 +1515,7 @@ std::size_t RoutedExpertCache::refine_startup_prefill(RoutedBanks banks, std::sp
         if (prompt && learning_)
             try {
                 exchange_prefill_slots(banks, ordered_ids, route_counts, prompt_rows);
-            } catch (const ResourceExhausted&) {
+            } catch (const engine::ResourceExhausted&) {
                 // The prefill arena can still stage all demanded experts.
             }
         return 0;
@@ -1550,14 +1558,14 @@ std::size_t RoutedExpertCache::refine_startup_prefill(RoutedBanks banks, std::sp
 struct RoutedExpertCache::ImageSources {
     RoutedSourceSnapshot<const HostImage> snapshot;
     std::vector<std::shared_ptr<const RoutedLayerUpload>> dependencies;
-    source::Source::TensorReader read;
-    source::Source::TensorBatchReader read_batch;
+    weights::Source::TensorReader read;
+    weights::Source::TensorBatchReader read_batch;
     bool upload_only = false;
     std::size_t packet_reads = 0, packet_read_bytes = 0;
 
     void read_packet(std::byte* packet, const RoutedExpertBank& bank, std::span<const std::int64_t> ids,
                      std::span<const std::size_t> uploads, std::span<const std::size_t> offsets) {
-        std::vector<ReadSpan> reads;
+        std::vector<encoding::ReadSpan> reads;
         reads.reserve(snapshot.missing.size());
         for (std::size_t slot = 0; slot < uploads.size(); ++slot) {
             const auto i = uploads[slot];
@@ -1661,7 +1669,7 @@ void RoutedExpertCache::pin_graph_sources(std::span<const RoutedExpertBank* cons
                 return;
             const auto started = Clock::now();
             measured->source_pin_release.release_enabled = true;
-            const HostAllocationProbe allocations(measured->source_pin_release);
+            const memory::HostAllocationProbe allocations(measured->source_pin_release);
             // At scope exit only: all copy/publish work has finished and
             // other cache, snapshot or consumer leases remain unchanged.
             pending.retire_old_sources();
@@ -1671,7 +1679,7 @@ void RoutedExpertCache::pin_graph_sources(std::span<const RoutedExpertBank* cons
     using Source = RoutedPinnedSources<HostImage>::Owner;
     struct Request {
         std::uint64_t key;
-        Device target;
+        tensor::Device target;
         Source* source;
         std::size_t order;
     };
@@ -1724,7 +1732,7 @@ void RoutedExpertCache::pin_graph_sources(std::span<const RoutedExpertBank* cons
         std::ranges::sort(failed, {}, [](const Request& request) { return std::pair{request.key, request.order}; });
         struct Demand {
             std::span<const Request> aliases;
-            Device target;
+            tensor::Device target;
             std::size_t bytes;
         };
         std::vector<Demand> demands;
@@ -1742,7 +1750,7 @@ void RoutedExpertCache::pin_graph_sources(std::span<const RoutedExpertBank* cons
             group = group.subspan(matching.size());
         }
 
-        const auto device_key = [](Device target) { return std::pair{target.type, target.index}; };
+        const auto device_key = [](tensor::Device target) { return std::pair{target.type, target.index}; };
         const auto target = [&](const auto& entry) { return device_key(entry.target); };
         const auto by_size = [&](const auto& a, const auto& b) {
             return target(a) == target(b) ? a.bytes > b.bytes : target(a) < target(b);
@@ -1754,7 +1762,7 @@ void RoutedExpertCache::pin_graph_sources(std::span<const RoutedExpertBank* cons
         });
         struct Donor {
             std::uint64_t key;
-            Device target;
+            tensor::Device target;
             std::size_t bytes;
         };
         std::vector<Donor> donors;
@@ -2027,15 +2035,15 @@ void RoutedExpertCache::read_missing_images(const RoutedExpertBank& bank, std::s
         }
     }
     if (registering_source) {
-        trim_host_cache();
+        memory::trim_host_cache();
         if (requested > routed_host_headroom(host_limit_))
-            throw ResourceExhausted("insufficient RAM to initialize a required routed source: " + bank.name);
+            throw engine::ResourceExhausted("insufficient RAM to initialize a required routed source: " + bank.name);
     } else if (!transient || sources.upload_only)
-        reclaim_host(requested, host_limit_);
+        memory::reclaim_host(requested, host_limit_);
     // GPU slots are already allocated. Read missing images directly into the upload packet.
     if (sources.upload_only)
         return;
-    std::vector<ReadSpan> reads;
+    std::vector<encoding::ReadSpan> reads;
     reads.reserve(missing.size());
     // Preserve page-locked capacity for the host tier. The startup mirrors
     // of device-resident weights are recoverable through the upload arena.
@@ -2243,9 +2251,9 @@ void RoutedExpertCache::prepare_graph_layer(RoutedBanks banks, std::span<const s
 
 RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std::span<const std::int64_t> ids,
                                                const RoutedUpload* graph_upload, ImageUse use,
-                                               const DenseTensor* prefill, const cuda::StreamHandle* upload,
+                                               const tensor::DenseTensor* prefill, const cuda::StreamHandle* upload,
                                                PrefillHostPacket* host_packet, std::span<const std::size_t> packed,
-                                               std::span<const DenseTensor> slots) {
+                                               std::span<const tensor::DenseTensor> slots) {
     if (use == ImageUse::prime_device && slots.size() != ids.size())
         throw std::invalid_argument("resident expert slot count differs from the upload batch");
     if (!bank.valid() || bank.cache.get() != this ||
@@ -2442,8 +2450,8 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
         for (std::size_t slot = 0; slot < uploads.size(); ++slot)
             images[uploads[slot]] = prefill->narrow(0, offsets[slot], bank.bytes(ids[uploads[slot]]));
     }
-    std::vector<DenseTensor> allocations(uploads.size());
-    const auto allocate_target = [&](std::size_t index) -> DenseTensor& {
+    std::vector<tensor::DenseTensor> allocations(uploads.size());
+    const auto allocate_target = [&](std::size_t index) -> tensor::DenseTensor& {
         auto& target = images[uploads[index]];
         const auto bytes = bank.bytes(ids[uploads[index]]);
         if (!prefill) {
@@ -2455,12 +2463,12 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                 const cuda::RoutedWeightAllocationScope allocation(graph_warmup || index < retained);
                 const auto allocate = [&] {
                     allocations[index] = cuda::empty({static_cast<std::int64_t>(routed_upload_stride(bytes))},
-                                                     TensorOptions{}.device(bank.target).dtype(kUInt8));
+                                                     tensor::TensorOptions{}.device(bank.target).dtype(tensor::kUInt8));
                     return allocations[index].narrow(0, 0, bytes);
                 };
                 try {
                     target = allocate();
-                } catch (const ResourceExhausted&) {
+                } catch (const engine::ResourceExhausted&) {
                     if (graph_warmup)
                         throw;
                     reclaim_device(bank.target, upload_bytes, false);
@@ -2516,10 +2524,11 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                     const auto capacity =
                         std::min({std::bit_ceil(packet_bytes), upload_packet_limit, routed_host_headroom(host_limit_)});
                     if (capacity < packet_bytes)
-                        throw ResourceExhausted("insufficient RAM for expert upload staging");
-                    slot->packet = cuda::empty({static_cast<std::int64_t>(capacity)},
-                                               TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
-                } catch (const ResourceExhausted&) {
+                        throw engine::ResourceExhausted("insufficient RAM for expert upload staging");
+                    slot->packet = cuda::empty(
+                        {static_cast<std::int64_t>(capacity)},
+                        tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8).pinned_memory(true));
+                } catch (const engine::ResourceExhausted&) {
                 }
             }
             if (direct || (slot->packet.defined() && slot->packet.nbytes() >= packet_bytes)) {
@@ -2541,7 +2550,7 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                             aliases.reserve(uploads.size());
                         owners.reserve(uploads.size());
                     }
-                    std::vector<HostCopy> packing;
+                    std::vector<memory::HostCopy> packing;
                     if (!direct)
                         packing.reserve(uploads.size());
                     for (std::size_t index = 0; index < uploads.size(); ++index) {
@@ -2569,7 +2578,7 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
                         }
                     }
                     if (!packing.empty())
-                        copy_host_ranges(packing);
+                        memory::copy_host_ranges(packing);
                     if (!direct && prefill && !mixed)
                         copies.push_back({prefill->data_ptr(), packet, packet_bytes});
 
@@ -2603,9 +2612,10 @@ RoutedImages RoutedExpertCache::prepare_images(const RoutedExpertBank& bank, std
     if (ready)
         result.fences().ready.insert(ready);
     else {
-        DenseTensor packet;
+        tensor::DenseTensor packet;
         if (sources.upload_only) {
-            packet = cuda::empty({static_cast<std::int64_t>(packet_bytes)}, TensorOptions{}.device(kCPU).dtype(kUInt8));
+            packet = cuda::empty({static_cast<std::int64_t>(packet_bytes)},
+                                 tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
             sources.read_packet(packet.data_ptr<std::byte>(), bank, ids, uploads, offsets);
         }
         for (std::size_t slot = 0; slot < uploads.size(); ++slot) {
@@ -2715,7 +2725,7 @@ bool RoutedExpertCache::preserve_device_source(std::uint64_t key, const DeviceIm
         ++unique_d2h_copies_;
         host_.put(key, std::move(backup), bytes, true);
         return true;
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         return false;
     }
 }
@@ -2739,7 +2749,7 @@ void RoutedExpertCache::evict_device(std::uint64_t key, bool remember_displaced,
             if (const auto* victim = member ? device_.find(member) : nullptr) {
                 if (!preserve_device_source(member, *victim, protected_keys, backups) &&
                     resident_required_.contains(victim->tensor.get_device()))
-                    throw ResourceExhausted("required routed residency cannot discard the last expert copy");
+                    throw engine::ResourceExhausted("required routed residency cannot discard the last expert copy");
             }
     }
     if (remember_displaced) {
@@ -2786,7 +2796,7 @@ std::shared_ptr<const RoutedExpertCache::HostImage> RoutedExpertCache::workspace
 }
 
 std::vector<RoutedWorkspaceBacking<std::uint64_t>>
-RoutedExpertCache::workspace_backing(Device device, std::size_t minimum, std::size_t* capacity) const {
+RoutedExpertCache::workspace_backing(tensor::Device device, std::size_t minimum, std::size_t* capacity) const {
     auto result = find_routed_workspace(
         device_, device, minimum, 1, [](const DeviceImage& image) -> const auto& { return image.tensor.storage(); },
         [](const DeviceImage& image) { return !image.completion || !image.completion->pending(true); },
@@ -2796,7 +2806,7 @@ RoutedExpertCache::workspace_backing(Device device, std::size_t minimum, std::si
     return result;
 }
 
-std::size_t RoutedExpertCache::lendable_bytes(Device device) const {
+std::size_t RoutedExpertCache::lendable_bytes(tensor::Device device) const {
     std::lock_guard lock(mutex_);
     if (workspace_budget_)
         return 0;
@@ -2805,7 +2815,8 @@ std::size_t RoutedExpertCache::lendable_bytes(Device device) const {
     return capacity;
 }
 
-std::vector<std::shared_ptr<TensorStorage>> RoutedExpertCache::take_workspace(Device device, std::size_t bytes) {
+std::vector<std::shared_ptr<tensor::TensorStorage>> RoutedExpertCache::take_workspace(tensor::Device device,
+                                                                                      std::size_t bytes) {
     if (!bytes)
         return {};
     std::unique_lock residency(residency_);
@@ -2825,7 +2836,7 @@ std::vector<std::shared_ptr<TensorStorage>> RoutedExpertCache::take_workspace(De
     for (const auto key : protected_keys) {
         const auto& image = device_.at(key);
         if (!preserve_device_source(key, image, protected_keys, &backups) && resident_required_.contains(device.index))
-            throw ResourceExhausted("required routed residency cannot lend an unbacked expert image");
+            throw engine::ResourceExhausted("required routed residency cannot lend an unbacked expert image");
     }
     auto saved = std::make_unique<WorkspaceImages>();
     saved->index.reserve(device_.entries().size());
@@ -2926,7 +2937,7 @@ void RoutedExpertCache::return_workspace(std::optional<WorkspaceRegions> writes,
     }
 }
 
-void RoutedExpertCache::reclaim_device(Device device, std::size_t available, bool remember_displaced) {
+void RoutedExpertCache::reclaim_device(tensor::Device device, std::size_t available, bool remember_displaced) {
     std::unique_lock residency(residency_);
     std::lock_guard lock(mutex_);
     if (!available)
@@ -2959,25 +2970,25 @@ void RoutedExpertCache::reclaim_device(Device device, std::size_t available, boo
 
 void RoutedExpertCache::share_host(std::size_t available) {
     if (available && routed_host_headroom(host_limit_) < available)
-        trim_host_cache();
+        memory::trim_host_cache();
     std::unique_lock lock(mutex_);
-    auto limit = shared_host_cache_limit(ordinary_host_budget_ - reserved_host_bytes_, host_.used(),
-                                         routed_host_headroom(host_limit_), available);
+    auto limit = memory::shared_host_cache_limit(ordinary_host_budget_ - reserved_host_bytes_, host_.used(),
+                                                 routed_host_headroom(host_limit_), available);
     // Existing GPU mirrors release RAM first. Evacuation uses only the
     // remaining unique RAM images and never exchanges a resident expert.
     if (host_.used() > limit) {
         reclaim_host_locked(host_.used() - limit, true);
         const auto deficit = host_.used() - std::min(host_.used(), limit);
         lock.unlock();
-        trim_host_cache();
+        memory::trim_host_cache();
         bool interrupted = false;
         evacuate_host(deficit, interrupted);
         if (interrupted)
             return;
-        trim_host_cache();
+        memory::trim_host_cache();
         lock.lock();
-        limit = shared_host_cache_limit(ordinary_host_budget_ - reserved_host_bytes_, host_.used(),
-                                        routed_host_headroom(host_limit_), available);
+        limit = memory::shared_host_cache_limit(ordinary_host_budget_ - reserved_host_bytes_, host_.used(),
+                                                routed_host_headroom(host_limit_), available);
     }
     limit_routed_host(host_, limit, device_, [](auto key) { return key; });
     if (reserved_host_bytes_ && available) {
@@ -2985,11 +2996,12 @@ void RoutedExpertCache::share_host(std::size_t available) {
         if (available > free) {
             reclaim_host_locked(available - free, false);
             lock.unlock();
-            trim_host_cache();
+            memory::trim_host_cache();
             lock.lock();
         }
         if (routed_host_headroom(host_limit_) < available)
-            throw ResourceExhausted("host-only expert sources leave insufficient RAM for the requested reservation");
+            throw engine::ResourceExhausted(
+                "host-only expert sources leave insufficient RAM for the requested reservation");
     }
 }
 
@@ -3045,7 +3057,7 @@ std::size_t RoutedExpertCache::reclaim(std::size_t bytes) {
 std::size_t RoutedExpertCache::evacuate_host(std::size_t bytes, bool& interrupted) {
     if (!bytes)
         return 0;
-    std::vector<Device> devices;
+    std::vector<tensor::Device> devices;
     {
         std::lock_guard lock(mutex_);
         if (workspace_budget_ || prefill_ || fixed_graph_views_.use_count() > 1 || !device_.available())
@@ -3117,7 +3129,7 @@ std::size_t RoutedExpertCache::evacuate_host(std::size_t bytes, bool& interrupte
                 const auto& owner = sources.at(image.key);
                 return RoutedAdmission::Source{owner->tensor.data_ptr<std::byte>(), owner->mapped, owner};
             },
-            [](const auto&) { return DenseTensor{}; }, [](const auto&) { return RoutedAdmission::Backup{}; },
+            [](const auto&) { return tensor::DenseTensor{}; }, [](const auto&) { return RoutedAdmission::Backup{}; },
             [&](std::span<const RoutedAdmission::Change> changes) {
                 published.assign(changes.begin(), changes.end());
                 placement.publish(changes);
@@ -3241,8 +3253,8 @@ std::size_t RoutedExpertCache::reclaim_pinned(std::size_t bytes) {
         const auto size = image->tensor.nbytes();
         if (!has_room(size))
             return {};
-        auto copy = allocate_host_image(Device(kCPU), size, HostPin::none, true);
-        copy_host_range({copy->tensor.data_ptr(), image->tensor.data_ptr(), size});
+        auto copy = allocate_host_image(tensor::Device(tensor::kCPU), size, HostPin::none, true);
+        memory::copy_host_range({copy->tensor.data_ptr(), image->tensor.data_ptr(), size});
         return copy;
     };
     return engine::prefill_budget_add(
@@ -3342,23 +3354,23 @@ std::size_t RoutedExpertCache::uncovered_bytes_locked() const {
     return source_bytes_ - std::min(coverage, source_bytes_);
 }
 
-std::size_t RoutedExpertCache::uncovered_bytes(Device device) const {
+std::size_t RoutedExpertCache::uncovered_bytes(tensor::Device device) const {
     std::lock_guard lock(mutex_);
     return uncovered_bytes_locked(device);
 }
 
-void RoutedExpertCache::require_resident(Device device) {
+void RoutedExpertCache::require_resident(tensor::Device device) {
     if (!device.is_cuda() || device.index < 0)
         throw std::invalid_argument("required routed residency needs a CUDA device");
     std::lock_guard lock(mutex_);
     const auto missing = uncovered_bytes_locked(device);
     if (missing)
-        throw ResourceExhausted("routed expert residency required; " + std::to_string(missing) +
-                                " bytes remain outside RAM and VRAM");
+        throw engine::ResourceExhausted("routed expert residency required; " + std::to_string(missing) +
+                                        " bytes remain outside RAM and VRAM");
     resident_required_.insert(device.index);
 }
 
-std::size_t RoutedExpertCache::uncovered_bytes_locked(Device device) const {
+std::size_t RoutedExpertCache::uncovered_bytes_locked(tensor::Device device) const {
     std::size_t bytes = 0;
     const auto retained = retained_source_keys();
     for (const auto& source : sources_) {

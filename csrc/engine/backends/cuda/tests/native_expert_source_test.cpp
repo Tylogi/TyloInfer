@@ -40,13 +40,15 @@ constexpr std::array names{"model.blocks.0.mlp.experts.gate.weight", "model.bloc
 void write_source(const std::filesystem::path& path, int encoding) {
     std::filesystem::create_directories(path / ".mfq-assets" / "hf");
     std::ofstream(path / "config.json") << R"({"model_type":"qwen3_5"})";
-    tyloi::Metadata mapping = tyloi::Metadata::object(), header = tyloi::Metadata::object();
+    tyloi::weights::Metadata mapping = tyloi::weights::Metadata::object(), header = tyloi::weights::Metadata::object();
     std::vector<std::uint8_t> payload;
     const auto tensor = [&](const std::string& name, const char* dtype, std::vector<std::int64_t> shape,
                             const std::vector<std::uint8_t>& bytes) {
         const auto first = payload.size();
         payload.insert(payload.end(), bytes.begin(), bytes.end());
-        header[name] = {{"dtype", dtype}, {"shape", shape}, {"data_offsets", tyloi::Metadata::Array{first, payload.size()}}};
+        header[name] = {{"dtype", dtype},
+                        {"shape", shape},
+                        {"data_offsets", tyloi::weights::Metadata::Array{first, payload.size()}}};
     };
     for (const auto* role : {"gate", "up", "down"})
         for (int expert = 0; expert < experts; ++expert) {
@@ -70,8 +72,10 @@ void write_source(const std::filesystem::path& path, int encoding) {
                        {static_cast<std::uint8_t>(scale), static_cast<std::uint8_t>(scale >> 8)});
             }
         }
-    std::ofstream(path / ".mfq-assets" / "hf" / "source_tensor_map.json")
-        << tyloi::Metadata{{"schema", "mfq.hf-source-map"}, {"version", 1}, {"canonical_to_source", mapping}}.dump();
+    std::ofstream(path / ".mfq-assets" / "hf" / "source_tensor_map.json") << tyloi::weights::Metadata{
+        {"schema", "mfq.hf-source-map"},
+        {"version", 1},
+        {"canonical_to_source", mapping}}.dump();
     const auto text = header.dump();
     const std::uint64_t length = text.size();
     std::ofstream stream(path / "model.safetensors", std::ios::binary);
@@ -80,8 +84,8 @@ void write_source(const std::filesystem::path& path, int encoding) {
     stream.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
 }
 
-void verify_projection(const tyloi::DenseTensor& actual, const std::vector<std::int32_t>& ids) {
-    auto output = actual.cpu().to(tyloi::kFloat32).contiguous();
+void verify_projection(const tyloi::tensor::DenseTensor& actual, const std::vector<std::int32_t>& ids) {
+    auto output = actual.cpu().to(tyloi::tensor::kFloat32).contiguous();
     require(output.numel() == static_cast<std::int64_t>(ids.size()) * width, "native expert output shape differs");
     const auto* values = output.data_ptr<float>();
     for (std::size_t slot = 0; slot < ids.size(); ++slot) {
@@ -103,8 +107,8 @@ void check_native_expert_sources() {
         TestExecution execution;
         execution.weights.begin_load();
         const auto loader = tyloi::weights::Loader(source, execution.weights, {}, {.target = execution.device});
-        std::array<Tensor, 2> gate_up{loader.routed(names[0], 0, experts, width, width),
-                                      loader.experts(names[1], true, 0)};
+        std::array<tyloi::tensor::Tensor, 2> gate_up{loader.routed(names[0], 0, experts, width, width),
+                                                     loader.experts(names[1], true, 0)};
         const auto down = loader.routed(names[2], 0, experts, width, width);
         for (const auto& weight : {gate_up[0], gate_up[1], down}) {
             const auto* bank = weight.representation<MatrixExpertBank>();
@@ -114,22 +118,27 @@ void check_native_expert_sources() {
         execution.weights.resize(2 * 1024 * 1024);
         for (const std::int64_t rows : {1, 4, 65}) {
             const auto input =
-                cuda::full({rows, width}, 1.0 / width, TensorOptions{}.device(execution.device).dtype(kFloat16));
+                cuda::full({rows, width}, 1.0 / width,
+                           tyloi::tensor::TensorOptions{}.device(execution.device).dtype(tyloi::tensor::kFloat16));
             std::vector<std::int32_t> selection(static_cast<std::size_t>(rows * 2));
             for (std::int64_t row = 0; row < rows; ++row) {
                 selection[row * 2] = static_cast<std::int32_t>(row % experts);
                 selection[row * 2 + 1] = static_cast<std::int32_t>((row + 1) % experts);
             }
             const auto ids =
-                cuda::tensor(selection, TensorOptions{}.device(execution.device).dtype(kInt32)).reshape({rows, 2});
+                cuda::tensor(selection,
+                             tyloi::tensor::TensorOptions{}.device(execution.device).dtype(tyloi::tensor::kInt32))
+                    .reshape({rows, 2});
             verify_projection(cuda::ops::project(input, gate_up[0], ids), selection);
             const auto scores =
-                cuda::tensor(std::vector<float>{0.25f, 0.75f}, TensorOptions{}.device(execution.device).dtype(kFloat32))
+                cuda::tensor(std::vector<float>{0.25f, 0.75f},
+                             tyloi::tensor::TensorOptions{}.device(execution.device).dtype(tyloi::tensor::kFloat32))
                     .reshape({1, 2})
                     .repeat({rows, 1});
             weights::ExpertBatch batch(gate_up, down, ids, 0, rows, ops::MlpActivation::silu_gated, rows > 32);
             const auto result = ops::Ffn::routed(input, scores, batch, {});
-            const auto output = ops::Ffn::combine(result, scores, {}).dense().cpu().to(kFloat32).contiguous();
+            const auto output =
+                ops::Ffn::combine(result, scores, {}).dense().cpu().to(tyloi::tensor::kFloat32).contiguous();
             require(output.sizes() == input.sizes(), "native HF routed FFN output shape differs");
             for (std::int64_t row = 0; row < rows; ++row) {
                 float expected = 0;

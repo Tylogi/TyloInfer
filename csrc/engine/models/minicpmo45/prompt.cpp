@@ -9,7 +9,7 @@ using engine::DuplexStepInput;
 using engine::InferenceInputError;
 using engine::InferenceInputErrorCode;
 using engine::MultimodalInput;
-using engine::Tokenizer;
+using text::Tokenizer;
 
 void prepare_media(const Tokenizer& tokenizer, const std::vector<std::int64_t>& prompt, MultimodalInput& media) {
     media.image_bounds.clear();

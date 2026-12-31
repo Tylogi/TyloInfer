@@ -6,15 +6,15 @@
 #include <string_view>
 #include <vector>
 
-namespace tyloi::mx {
+namespace tyloi::encoding::mx {
 
 std::vector<std::byte> prefix(std::string_view dtype, const std::vector<std::int64_t>& logical_shape,
                               const std::vector<std::int64_t>& storage_shape,
                               const std::vector<std::int64_t>& scale_shape, const std::string& name);
 
-} // namespace tyloi::mx
+} // namespace tyloi::encoding::mx
 
-namespace tyloi::mxfp8 {
+namespace tyloi::encoding::mxfp8 {
 
 struct Data {
     std::int64_t out = 0;
@@ -27,9 +27,9 @@ struct Data {
 
 Data unpack(const std::vector<std::uint8_t>& blob);
 
-} // namespace tyloi::mxfp8
+} // namespace tyloi::encoding::mxfp8
 
-namespace tyloi::mxfp4 {
+namespace tyloi::encoding::mxfp4 {
 
 struct Data {
     std::int64_t out = 0;
@@ -40,4 +40,4 @@ struct Data {
 
 Data unpack(const std::vector<std::uint8_t>& blob);
 
-} // namespace tyloi::mxfp4
+} // namespace tyloi::encoding::mxfp4

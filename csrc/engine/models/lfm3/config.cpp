@@ -9,8 +9,8 @@
 namespace tyloi::models::lfm3 {
 
 Config Config::from_json(std::string_view payload) {
-    using tyloi::Metadata;
-    const auto root = Metadata::parse(payload);
+    using tyloi::weights::Metadata;
+    const auto root = weights::Metadata::parse(payload);
     const auto require = [](bool ok, const char* message) {
         if (!ok)
             throw std::invalid_argument(message);
@@ -25,7 +25,7 @@ Config Config::from_json(std::string_view payload) {
     const auto& text = root.at("text_config");
     require(text.value("model_type", std::string{}) == "lfm3", "native d1 requires LFM3 text layers");
     Config result;
-    const auto dimension = [&](const Metadata& section, const char* key) {
+    const auto dimension = [&](const weights::Metadata& section, const char* key) {
         const auto& value = section.at(key);
         require(value.is_number_integer() && !value.is_boolean(), "LFM3 geometry must be integer");
         const auto number = value.get<std::int64_t>();

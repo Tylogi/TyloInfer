@@ -46,7 +46,7 @@ std::shared_ptr<RoutedExpertCache> Residency::routed_cache() {
     if (!data_->routed) {
         auto cache =
             std::make_shared<RoutedExpertCache>(data_->device_bytes.value_or(0), data_->host_bytes, data_->host_limit);
-        register_host_cache(cache);
+        memory::register_host_cache(cache);
         if (source_registration_active_)
             cache->begin_source_registration();
         data_->routed_pools.emplace_back(cache);
@@ -55,12 +55,13 @@ std::shared_ptr<RoutedExpertCache> Residency::routed_cache() {
     return data_->routed;
 }
 
-Tensor Residency::routed_float(const source::Source& source, const TensorMetadata& record,
-                               source::Source::TensorReader read, ScalarType dtype, Device target, bool host_only,
-                               std::span<const std::int64_t> expected) {
-    if (!target.is_cuda() || !read || (dtype != kFloat32 && dtype != kFloat16 && dtype != kBFloat16))
+tensor::Tensor Residency::routed_float(const weights::Source& source, const weights::TensorMetadata& record,
+                                       weights::Source::TensorReader read, tensor::ScalarType dtype,
+                                       tensor::Device target, bool host_only, std::span<const std::int64_t> expected) {
+    if (!target.is_cuda() || !read ||
+        (dtype != tensor::kFloat32 && dtype != tensor::kFloat16 && dtype != tensor::kBFloat16))
         throw std::invalid_argument("invalid floating expert bank placement or dtype: " + record.name);
-    const auto layout = read_dense_layout(source, record, scalar_size(dtype), 3);
+    const auto layout = weights::read_dense_layout(source, record, tensor::scalar_size(dtype), 3);
     const auto experts = layout.shape[0], out = layout.shape[1], input = layout.shape[2];
     const auto payload = record.nbytes - layout.offset;
     if (experts <= 0 || experts > INT_MAX || out <= 0 || out > INT_MAX || input <= 0 || input > INT_MAX ||
@@ -83,9 +84,9 @@ Tensor Residency::routed_float(const source::Source& source, const TensorMetadat
             throw std::out_of_range("floating expert image read exceeds the matrix bank");
         return start + relative;
     };
-    source::Source::TensorBatchReader read_batch;
+    weights::Source::TensorBatchReader read_batch;
     if (auto batch = source.tensor_batch_reader(record.name)) {
-        read_batch = [batch = std::move(batch), offset](const std::vector<ReadSpan>& reads) {
+        read_batch = [batch = std::move(batch), offset](const std::vector<encoding::ReadSpan>& reads) {
             auto ranges = reads;
             for (auto& range : ranges)
                 range.offset = offset(range.offset, range.size);
@@ -343,7 +344,7 @@ Residency::Warmup::~Warmup() {
 
 void Residency::Warmup::drain() { impl_->owner->finish_exchange(); }
 
-void Residency::Warmup::release(Device device, bool) {
+void Residency::Warmup::release(tensor::Device device, bool) {
     if (!device.is_cuda() || device.index < 0)
         throw std::invalid_argument("warmup requires a CUDA device");
     drain();
@@ -368,8 +369,10 @@ void Residency::begin_load(bool adaptive_routes) {
 }
 
 void Residency::configure(std::size_t bytes, const CachePolicy& policy, bool, const std::string& profile_path) {
-    auto profile = profile_path.empty() ? std::shared_ptr<const MoeCacheProfile>{}
-                                        : std::make_shared<const MoeCacheProfile>(load_moe_cache_profile(profile_path));
+    auto profile =
+        profile_path.empty()
+            ? std::shared_ptr<const weights::MoeCacheProfile>{}
+            : std::make_shared<const weights::MoeCacheProfile>(weights::load_moe_cache_profile(profile_path));
     data_->device_bytes = bytes ? std::optional<std::size_t>{bytes} : std::nullopt;
     data_->host_bytes = policy.host_cache_bytes;
     data_->explicit_workspace_bytes = policy.workspace_bytes;
@@ -480,7 +483,7 @@ Residency::PrefillBudget Residency::prefill_budget(bool allow_borrow) const {
     std::size_t lendable = 0;
     const bool routed_loan_enabled = !data_->routed_pools.empty();
     if (allow_borrow && routed_loan_enabled) {
-        const Device device(kCUDA, mfq_current_cuda_device());
+        const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
         for (const auto& pool : data_->routed_pools)
             lendable = std::max(lendable, pool->lendable_bytes(device));
     }
@@ -488,13 +491,13 @@ Residency::PrefillBudget Residency::prefill_budget(bool allow_borrow) const {
     // The scheduler accounts for activations and state growth separately.
     const auto route = routing();
     const auto staging = data_->explicit_workspace_bytes.value_or(memory::staging_bytes);
-    const auto reserve = route.storage_misses ? storage_workspace_reserve()
+    const auto reserve = route.storage_misses                               ? storage_workspace_reserve()
                          : route.shared_slots || route.needs_expert_staging ? staging
-                                                                           : 0;
+                                                                            : 0;
     return {reserve, lendable, 0, routed_loan_enabled};
 }
 
-Residency::PrefillReservation::PrefillReservation(Residency& cache, Device device, std::size_t workspace) {
+Residency::PrefillReservation::PrefillReservation(Residency& cache, tensor::Device device, std::size_t workspace) {
     if (!device.is_cuda() || !workspace)
         return;
     const auto previous = cache.budget();
@@ -529,7 +532,7 @@ Residency::PrefillReservation::~PrefillReservation() {
 void Residency::workspace(std::size_t bytes) {
     join_route_admission();
     if (!data_->routed_pools.empty()) {
-        const Device device(kCUDA, mfq_current_cuda_device());
+        const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
         for (const auto& pool : data_->routed_pools)
             pool->reclaim_device(device, bytes, true);
     }
@@ -551,8 +554,7 @@ bool Residency::lend_decode_storage(std::size_t) {
     return false;
 }
 
-static std::size_t installed_graph_reserve(std::size_t transient,
-                                           std::optional<std::size_t> explicit_workspace) {
+static std::size_t installed_graph_reserve(std::size_t transient, std::optional<std::size_t> explicit_workspace) {
     // Permanent graph storage is already charged. Preserve allocator and
     // sampling space, along with future KV growth that has not been mapped.
     constexpr auto driver_headroom = std::size_t(700) << 20;
@@ -561,7 +563,7 @@ static std::size_t installed_graph_reserve(std::size_t transient,
     return engine::prefill_budget_add(workspace, kv ? kv->growth_reserve() : 0);
 }
 
-void Residency::prepare(Stage stage, Device device, const source::Source* source,
+void Residency::prepare(Stage stage, tensor::Device device, const weights::Source* source,
                         std::optional<std::size_t> admitted_workspace) {
     join_route_admission();
     if (stage == Stage::snapshot) {
@@ -575,7 +577,7 @@ void Residency::prepare(Stage stage, Device device, const source::Source* source
     if (decode) {
         const auto available = routed_host_headroom(data_->host_limit);
         if (available < routed_host_reserve)
-            reclaim_host_duplicates(routed_host_reserve - available);
+            memory::reclaim_host_duplicates(routed_host_reserve - available);
     }
     const bool loaded_graph = stage == Stage::loaded && admitted_workspace && supports_graph_residency_restore(device);
     const auto reserve = [&] {
@@ -648,13 +650,13 @@ void Residency::prepare(Stage stage, Device device, const source::Source* source
     restore_workspace(storage_workspace_reserve(), source);
 }
 
-bool Residency::supports_graph_residency_restore(Device device) const {
+bool Residency::supports_graph_residency_restore(tensor::Device device) const {
     if (!device.is_cuda() || data_->routed_pools.empty())
         return false;
     return !cuda::default_context(device.index)->workspace_loan_active();
 }
 
-void Residency::reclaim_graph_residency(Device device, std::size_t reserve, bool refill) {
+void Residency::reclaim_graph_residency(tensor::Device device, std::size_t reserve, bool refill) {
     const auto context = cuda::default_context(device.index);
     // A boundary trim can synchronize the device. Finish every previously
     // scheduled submission before entering the driver, not just its planner.
@@ -694,24 +696,24 @@ void Residency::reclaim_graph_residency(Device device, std::size_t reserve, bool
     }
 }
 
-bool Residency::reserve_graph_residency(Device device, std::size_t transient, std::size_t pending) {
+bool Residency::reserve_graph_residency(tensor::Device device, std::size_t transient, std::size_t pending) {
     if (!supports_graph_residency_restore(device))
         return false;
-    const auto required = engine::prefill_budget_add(
-        installed_graph_reserve(transient, data_->explicit_workspace_bytes), pending);
+    const auto required =
+        engine::prefill_budget_add(installed_graph_reserve(transient, data_->explicit_workspace_bytes), pending);
     reclaim_graph_residency(device, required, false);
     const auto context = cuda::default_context(device.index);
     const auto available = detail::finish_routed_graph_reservation(
         required, [&] { return context->available_memory(); }, [&] { context->reclaim_idle_memory(); },
         [&] { reclaim_graph_residency(device, required, false); });
     if (available < required)
-        throw GraphMemoryBudgetExceeded("insufficient CUDA Graph residency: required=" + std::to_string(required) +
-                                        " available=" + std::to_string(available) +
-                                        " pending=" + std::to_string(pending));
+        throw engine::GraphMemoryBudgetExceeded(
+            "insufficient CUDA Graph residency: required=" + std::to_string(required) +
+            " available=" + std::to_string(available) + " pending=" + std::to_string(pending));
     return true;
 }
 
-bool Residency::restore_graph_residency(Device device, std::size_t transient) {
+bool Residency::restore_graph_residency(tensor::Device device, std::size_t transient) {
     if (!supports_graph_residency_restore(device))
         return false;
     const auto reserve = installed_graph_reserve(transient, data_->explicit_workspace_bytes);
@@ -762,30 +764,32 @@ void Residency::resize_budget(std::size_t bytes, bool preserve_fixed_capacity) {
             grant.pool->resize(grant.next, false);
 }
 
-std::size_t Residency::reserve(std::size_t bytes) { return reclaim_host(bytes, data_->host_limit); }
+std::size_t Residency::reserve(std::size_t bytes) { return memory::reclaim_host(bytes, data_->host_limit); }
 
 std::size_t Residency::reclaim_host_duplicates(std::size_t bytes) {
     if (!bytes)
         return 0;
-    std::size_t reclaimed = trim_host_cache();
+    std::size_t reclaimed = memory::trim_host_cache();
     for (const auto& pool : data_->routed_pools) {
         if (reclaimed >= bytes)
             break;
         const auto released = pool->reclaim_duplicates(bytes - reclaimed);
         reclaimed += std::min(released, std::numeric_limits<std::size_t>::max() - reclaimed);
     }
-    trim_host_cache();
+    memory::trim_host_cache();
     return reclaimed;
 }
 
-std::size_t Residency::reserve_host_capacity(std::size_t bytes) { return reclaim_host(bytes, data_->host_limit); }
+std::size_t Residency::reserve_host_capacity(std::size_t bytes) {
+    return memory::reclaim_host(bytes, data_->host_limit);
+}
 
 struct Residency::PinnedRecovery::Impl {
     cuda::PinnedAllocationScope scope;
     Impl(Residency& cache, int device)
         : scope(device, [&cache](std::size_t bytes) { return cache.reclaim_host_pinning(bytes); }) {}
 };
-Residency::PinnedRecovery::PinnedRecovery(Residency& cache, Device device) {
+Residency::PinnedRecovery::PinnedRecovery(Residency& cache, tensor::Device device) {
     if (device.is_cuda())
         impl_ = std::make_unique<Impl>(cache, device.index);
 }
@@ -799,9 +803,9 @@ std::size_t Residency::reclaim_host_pinning(std::size_t bytes) {
     return data_->routed ? data_->routed->reclaim_pinned(bytes) : 0;
 }
 
-void Residency::reserve_host_pinning(Device device, std::size_t pending) {
-    using engine::memory_timing::Operation;
-    using engine::memory_timing::Scope;
+void Residency::reserve_host_pinning(tensor::Device device, std::size_t pending) {
+    using Operation = memory::TimingOperation;
+    using Scope = memory::TimingScope;
     const Scope admission(Operation::pin_admission);
     if (!pending)
         return;
@@ -812,13 +816,13 @@ void Residency::reserve_host_pinning(Device device, std::size_t pending) {
     const auto target = engine::prefill_budget_add(pending, routed_host_reserve);
     const auto host_available = routed_host_headroom(data_->host_limit);
     if (host_available < target)
-        reclaim_host_duplicates(target - host_available);
-    reclaim_host(pending, data_->host_limit);
+        memory::reclaim_host_duplicates(target - host_available);
+    memory::reclaim_host(pending, data_->host_limit);
     if (host_available < pending) {
         const auto remaining = routed_host_headroom(data_->host_limit);
         if (remaining < pending)
-            throw ResourceExhausted("insufficient RAM for host pinning: required=" + std::to_string(pending) +
-                                    " available=" + std::to_string(remaining));
+            throw engine::ResourceExhausted("insufficient RAM for host pinning: required=" + std::to_string(pending) +
+                                            " available=" + std::to_string(remaining));
     }
     const auto query = [&] {
         const Scope timing(Operation::pin_query);
@@ -862,8 +866,8 @@ void Residency::reserve_host_pinning(Device device, std::size_t pending) {
     // Idle expert pinning yields its spare quota to execution. Active readers
     // may retain it; reject only when the actual new storage cannot fit.
     if (*available < pending)
-        throw ResourceExhausted("insufficient CUDA host-pinning space: required=" + std::to_string(pending) +
-                                " available=" + std::to_string(*available));
+        throw engine::ResourceExhausted("insufficient CUDA host-pinning space: required=" + std::to_string(pending) +
+                                        " available=" + std::to_string(*available));
 }
 
 void Residency::share_host(std::size_t bytes) {
@@ -875,7 +879,7 @@ void Residency::drain() const { join_route_admission(); }
 
 void Residency::finish_exchange() const { join_route_admission(); }
 
-void Residency::admit_routes(Device device, bool defer_scheduled) {
+void Residency::admit_routes(tensor::Device device, bool defer_scheduled) {
     if (!data_->adaptive_routes || !device.is_cuda())
         return;
     if (data_->routed_admission.valid()) {
@@ -891,7 +895,7 @@ void Residency::admit_routes(Device device, bool defer_scheduled) {
 
 void Residency::finish_route_admission() const { join_route_admission(); }
 
-void Residency::schedule_route_admission(Device device) {
+void Residency::schedule_route_admission(tensor::Device device) {
     if (!data_->adaptive_routes || !device.is_cuda() || data_->routed_pools.empty())
         return;
     join_route_admission();
@@ -930,7 +934,7 @@ bool Residency::join_route_admission() const {
     return true;
 }
 
-void Residency::run_route_admission(Device device, std::size_t reserve) {
+void Residency::run_route_admission(tensor::Device device, std::size_t reserve) {
     const auto started =
         data_->profile_route_admission ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     for (const auto& pool : data_->routed_pools)
@@ -954,7 +958,7 @@ void Residency::settle() {
     finish_exchange();
 }
 
-void Residency::trace(const char* boundary, bool wait, const source::Source* source) {
+void Residency::trace(const char* boundary, bool wait, const weights::Source* source) {
     std::cerr << "moe_request_cache_stats boundary=" << boundary << '\n';
     if (wait) {
         finish_exchange();

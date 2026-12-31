@@ -4,7 +4,7 @@
 #include <stdexcept>
 #include <string_view>
 
-using test_check::require;
+using tyloi::test::require;
 
 namespace {
 struct Drainable {

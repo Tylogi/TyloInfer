@@ -33,8 +33,8 @@ mx::array narrow_last(const mx::array& x, int first, int count) {
 }
 } // namespace
 
-static Tensor mlp_impl(const Tensor& input, std::span<const Tensor> weights, const Tensor& down,
-                       MlpActivation activation, double limit) {
+static tensor::Tensor mlp_impl(const tensor::Tensor& input, std::span<const tensor::Tensor> weights,
+                               const tensor::Tensor& down, MlpActivation activation, double limit) {
     if (weights.empty() || (activation != MlpActivation::relu_squared && weights.size() != 2))
         throw std::invalid_argument("invalid MLP projection weights");
     if (activation == MlpActivation::silu_gated && limit == 0)
@@ -43,7 +43,7 @@ static Tensor mlp_impl(const Tensor& input, std::span<const Tensor> weights, con
     if (activation == MlpActivation::silu_gated)
         return project(metal::ops::project_swiglu(input, weights, limit), down);
     auto gate = project(input, weights[0]);
-    Tensor hidden;
+    tensor::Tensor hidden;
     if (activation == MlpActivation::relu_squared)
         hidden = relu_squared(gate);
     else {
@@ -52,65 +52,68 @@ static Tensor mlp_impl(const Tensor& input, std::span<const Tensor> weights, con
             hidden = multiply(gelu(gate), up);
         else {
             if (limit > 0) {
-                gate = clamp_max(cast(gate, kFloat32), limit);
-                up = clamp(cast(up, kFloat32), -limit, limit);
+                gate = clamp_max(cast(gate, tensor::kFloat32), limit);
+                up = clamp(cast(up, tensor::kFloat32), -limit, limit);
             }
             hidden = multiply(silu(gate), up);
             if (limit > 0)
-                hidden = cast(hidden, kFloat16);
+                hidden = cast(hidden, tensor::kFloat16);
         }
     }
     return project(hidden, down);
 }
-Tensor Ffn::dense(const Tensor& input, std::span<const Tensor> weights, const Tensor& down, MlpActivation activation,
-                  double limit) {
+tensor::Tensor Ffn::dense(const tensor::Tensor& input, std::span<const tensor::Tensor> weights,
+                          const tensor::Tensor& down, MlpActivation activation, double limit) {
     return mlp_impl(input, weights, down, activation, limit);
 }
-Tensor Ffn::bf16(const Tensor& value, std::span<const Tensor> weights, const Tensor& down, MlpActivation activation,
-                 double limit) {
-    return cast(mlp_impl(value, weights, down, activation, limit), kBFloat16);
+tensor::Tensor Ffn::bf16(const tensor::Tensor& value, std::span<const tensor::Tensor> weights,
+                         const tensor::Tensor& down, MlpActivation activation, double limit) {
+    return cast(mlp_impl(value, weights, down, activation, limit), tensor::kBFloat16);
 }
-Tensor Ffn::additive(const Tensor& value, std::span<const Tensor> weights, const Tensor& down, MlpActivation activation,
-                     double limit, std::span<const Tensor> extra, const Tensor& extra_down,
-                     MlpActivation extra_activation, double extra_limit) {
+tensor::Tensor Ffn::additive(const tensor::Tensor& value, std::span<const tensor::Tensor> weights,
+                             const tensor::Tensor& down, MlpActivation activation, double limit,
+                             std::span<const tensor::Tensor> extra, const tensor::Tensor& extra_down,
+                             MlpActivation extra_activation, double extra_limit) {
     return add(Ffn::dense(value, weights, down, activation, limit),
                Ffn::dense(value, extra, extra_down, extra_activation, extra_limit));
 }
-std::optional<Tensor> Ffn::residual(const Tensor&, const Tensor&, std::span<const Tensor>, const Tensor&, MlpActivation,
-                                    double, bool) {
+std::optional<tensor::Tensor> Ffn::residual(const tensor::Tensor&, const tensor::Tensor&,
+                                            std::span<const tensor::Tensor>, const tensor::Tensor&, MlpActivation,
+                                            double, bool) {
     return std::nullopt;
 }
-std::optional<Tensor> Ffn::normalized(const Tensor& input, const Tensor& norm, double eps, double offset,
-                                      std::span<const Tensor> weights, const Tensor& down, MlpActivation activation,
-                                      double limit) {
+std::optional<tensor::Tensor> Ffn::normalized(const tensor::Tensor& input, const tensor::Tensor& norm, double eps,
+                                              double offset, std::span<const tensor::Tensor> weights,
+                                              const tensor::Tensor& down, MlpActivation activation, double limit) {
     if (activation == MlpActivation::silu_gated && limit == 0)
         if (auto native = metal::ops::project_ffn(input, weights, down, norm, eps, offset))
             return native;
     return mlp_impl(rms_norm(input, norm, eps, offset, input.scalar_type()), weights, down, activation, limit);
 }
-std::optional<Tensor> Ffn::residual_rms(const Tensor& residual, const Tensor& value, const Tensor& norm, double eps,
-                                        double offset, std::span<const Tensor> weights, const Tensor& down,
-                                        MlpActivation activation, double limit) {
+std::optional<tensor::Tensor> Ffn::residual_rms(const tensor::Tensor& residual, const tensor::Tensor& value,
+                                                const tensor::Tensor& norm, double eps, double offset,
+                                                std::span<const tensor::Tensor> weights, const tensor::Tensor& down,
+                                                MlpActivation activation, double limit) {
     auto sum = add_residual(residual, value);
     if (auto output = normalized(sum, norm, eps, offset, weights, down, activation, limit))
         return add_residual(sum, *output);
     return std::nullopt;
 }
-std::optional<std::vector<Tensor>> linear_shared(const Tensor&, std::span<const Tensor>, const Tensor&,
-                                                 std::span<const Tensor>) {
+std::optional<std::vector<tensor::Tensor>> linear_shared(const tensor::Tensor&, std::span<const tensor::Tensor>,
+                                                         const tensor::Tensor&, std::span<const tensor::Tensor>) {
     return std::nullopt;
 }
-Tensor silu_project(const Tensor& input, const Tensor& gate, const Tensor& weight) {
+tensor::Tensor silu_project(const tensor::Tensor& input, const tensor::Tensor& gate, const tensor::Tensor& weight) {
     return project(multiply(input, silu(gate)), weight);
 }
-Tensor sigmoid_project(const Tensor& input, const Tensor& gate, const Tensor& weight) {
+tensor::Tensor sigmoid_project(const tensor::Tensor& input, const tensor::Tensor& gate, const tensor::Tensor& weight) {
     auto value = as_array(gate);
     if (gate.dim() == input.dim() + 1)
         value = mx::reshape(value, as_array(input).shape());
     return project(tensor(as_array(input) * mx::sigmoid(value)), weight);
 }
 
-Tensor axial_rope(const Tensor& input, const std::vector<std::int32_t>& positions, double theta) {
+tensor::Tensor axial_rope(const tensor::Tensor& input, const std::vector<std::int32_t>& positions, double theta) {
     if (input.dim() != 3 || input.size(0) <= 0 || input.size(2) <= 0 || input.size(2) % 4 != 0 ||
         positions.size() != static_cast<std::size_t>(input.size(0) * 2))
         throw std::invalid_argument("grid-ViT axial RoPE geometry mismatch");
@@ -135,8 +138,8 @@ Tensor axial_rope(const Tensor& input, const std::vector<std::int32_t>& position
         }
     }
     const std::array<std::int64_t, 3> shape{tokens, 1, width};
-    auto cos = metal::copy_from_host(cosine.data(), shape, kFloat32);
-    auto sin = metal::copy_from_host(sine.data(), shape, kFloat32);
+    auto cos = metal::copy_from_host(cosine.data(), shape, tensor::kFloat32);
+    auto sin = metal::copy_from_host(sine.data(), shape, tensor::kFloat32);
     auto source = mx::astype(as_array(input), mx::float32);
     auto halves = mx::split(source, 2, -1);
     auto rotated = mx::concatenate({-halves.at(1), halves.at(0)}, -1);
@@ -144,8 +147,8 @@ Tensor axial_rope(const Tensor& input, const std::vector<std::int32_t>& position
         mx::contiguous(mx::astype(source * as_array(cos) + rotated * as_array(sin), as_array(input).dtype())));
 }
 
-Tensor segmented_attention(const Tensor& query, const Tensor& key, const Tensor& value,
-                           const std::vector<std::int32_t>& lengths) {
+tensor::Tensor segmented_attention(const tensor::Tensor& query, const tensor::Tensor& key, const tensor::Tensor& value,
+                                   const std::vector<std::int32_t>& lengths) {
     if (query.dim() != 3 || key.dim() != 3 || value.dim() != 3 || query.size(0) != key.size(0) ||
         query.size(0) != value.size(0) || query.size(1) != key.size(1) || query.size(1) != value.size(1) ||
         query.size(2) != key.size(2) || query.size(2) != value.size(2) || query.size(0) <= 0 || query.size(1) <= 0 ||
@@ -176,32 +179,38 @@ Tensor segmented_attention(const Tensor& query, const Tensor& key, const Tensor&
     return tensor(mx::contiguous(outputs.size() == 1 ? outputs.front() : mx::concatenate(outputs, 0)));
 }
 
-Tensor add_residual(const Tensor& residual, const Tensor& value, ResidualMode) {
+tensor::Tensor add_residual(const tensor::Tensor& residual, const tensor::Tensor& value, ResidualMode) {
     return add(residual, cast(value, residual.scalar_type()));
 }
-Tensor residual_add(const Tensor& residual, const Tensor& value) { return add_residual(residual, value); }
-Tensor recurrent_add(const Tensor& residual, const Tensor& value) { return add_residual(residual, value); }
-std::array<Tensor, 2> residual_norm(const Tensor& residual, const Tensor& value, const Tensor& weight, double eps,
-                                    double offset, bool bf16) {
-    auto sum = add_residual(residual, value);
-    return {sum, rms_norm(sum, weight, eps, offset, bf16 ? kBFloat16 : kFloat32)};
+tensor::Tensor residual_add(const tensor::Tensor& residual, const tensor::Tensor& value) {
+    return add_residual(residual, value);
 }
-std::array<Tensor, 2> recurrent_norm(const Tensor& residual, const Tensor& value, const Tensor& weight, double eps,
-                                     double offset) {
+tensor::Tensor recurrent_add(const tensor::Tensor& residual, const tensor::Tensor& value) {
+    return add_residual(residual, value);
+}
+std::array<tensor::Tensor, 2> residual_norm(const tensor::Tensor& residual, const tensor::Tensor& value,
+                                            const tensor::Tensor& weight, double eps, double offset, bool bf16) {
+    auto sum = add_residual(residual, value);
+    return {sum, rms_norm(sum, weight, eps, offset, bf16 ? tensor::kBFloat16 : tensor::kFloat32)};
+}
+std::array<tensor::Tensor, 2> recurrent_norm(const tensor::Tensor& residual, const tensor::Tensor& value,
+                                             const tensor::Tensor& weight, double eps, double offset) {
     auto sum = add_residual(residual, value);
     return {sum, rms_norm(sum, weight, eps, offset)};
 }
-std::optional<ResidualNorms> residual_norms(const Tensor&, const Tensor&, const Tensor&, const Tensor&, const Tensor&,
-                                            const Tensor&, double) {
+std::optional<ResidualNorms> residual_norms(const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&,
+                                            const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&,
+                                            double) {
     return std::nullopt;
 }
 
-std::array<Tensor, 2> linear_gates(const Tensor& alpha, const Tensor& beta, const Tensor& bias, const Tensor& a_log) {
+std::array<tensor::Tensor, 2> linear_gates(const tensor::Tensor& alpha, const tensor::Tensor& beta,
+                                           const tensor::Tensor& bias, const tensor::Tensor& a_log) {
     auto result = metal::gated_delta_gates(as_array(alpha), as_array(beta), as_array(bias), -mx::exp(as_array(a_log)));
     return {tensor(std::move(result.gate)), tensor(std::move(result.beta))};
 }
-Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows, std::int64_t nk, std::int64_t nv,
-                                  std::int64_t width, std::int64_t taps) {
+tensor::Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows, std::int64_t nk, std::int64_t nv,
+                                          std::int64_t width, std::int64_t taps) {
     if (rows.size() < 2 || rows.size() > 65535 || width != 128 || taps != 4 || nk <= 0 || nv <= 0 || nv % nk ||
         nk > (INT32_MAX / width - nv) / 2)
         return {};
@@ -212,20 +221,22 @@ Tensor prepare_linear_decode_rows(std::span<const state::RecurrentView> rows, st
     for (const auto& row : rows) {
         if (!row.convolution || !row.recurrent || !row.convolution.is_metal() || !row.recurrent.is_metal() ||
             row.transposed != prepared->transposed || as_array(row.convolution).shape() != conv_shape ||
-            as_array(row.recurrent).shape() != state_shape || row.convolution.scalar_type() != kFloat32 ||
-            row.recurrent.scalar_type() != kFloat32)
+            as_array(row.recurrent).shape() != state_shape || row.convolution.scalar_type() != tensor::kFloat32 ||
+            row.recurrent.scalar_type() != tensor::kFloat32)
             return {};
         prepared->convolution.push_back(row.convolution);
         prepared->recurrent.push_back(row.recurrent);
     }
     return metal::recurrent_rows(std::move(prepared));
 }
-std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate, const Tensor& alpha,
-                                          const Tensor& beta, Tensor& convolution, Tensor& recurrent, Tensor&,
-                                          const Tensor& conv_weight, const Tensor& dt_bias, const Tensor& a_log,
-                                          const Tensor& norm, const Tensor& out_weight, std::int64_t nk,
-                                          std::int64_t nv, std::int64_t width, double eps, bool transposed, bool tiled,
-                                          bool verify, const Tensor& addresses, bool project_output) {
+std::optional<LinearDecode> linear_decode(const tensor::Tensor& qkv, const tensor::Tensor& gate,
+                                          const tensor::Tensor& alpha, const tensor::Tensor& beta,
+                                          tensor::Tensor& convolution, tensor::Tensor& recurrent, tensor::Tensor&,
+                                          const tensor::Tensor& conv_weight, const tensor::Tensor& dt_bias,
+                                          const tensor::Tensor& a_log, const tensor::Tensor& norm,
+                                          const tensor::Tensor& out_weight, std::int64_t nk, std::int64_t nv,
+                                          std::int64_t width, double eps, bool transposed, bool tiled, bool verify,
+                                          const tensor::Tensor& addresses, bool project_output) {
     if (!qkv || !qkv.is_metal() || qkv.dim() != 3 || qkv.size(0) < 1 || qkv.size(0) > 65535 || qkv.size(1) < 1 ||
         qkv.size(1) > 8 || width != 128 || nk <= 0 || nv <= 0 || nv % nk || nk > (INT32_MAX / width - nv) / 2 ||
         !conv_weight || conv_weight.numel() != (2 * nk + nv) * width * 4 || !convolution || !recurrent ||
@@ -286,36 +297,42 @@ std::optional<LinearDecode> linear_decode(const Tensor& qkv, const Tensor& gate,
     auto value = tensor(joined(output));
     if (project_output)
         value = cast(project(value, out_weight), gate.scalar_type());
-    return LinearDecode{
-        std::move(value), {}, {}, verify ? tensor(joined(gates)) : Tensor{}, verify ? tensor(joined(betas)) : Tensor{}};
+    return LinearDecode{std::move(value),
+                        {},
+                        {},
+                        verify ? tensor(joined(gates)) : tensor::Tensor{},
+                        verify ? tensor(joined(betas)) : tensor::Tensor{}};
 }
-std::vector<Tensor> project_group_rms(const Tensor& input, const Tensor& norm, std::span<const Tensor> weights,
-                                      double eps, double offset, Tensor& normalized,
-                                      std::span<ScaledProjection> scaled) {
+std::vector<tensor::Tensor> project_group_rms(const tensor::Tensor& input, const tensor::Tensor& norm,
+                                              std::span<const tensor::Tensor> weights, double eps, double offset,
+                                              tensor::Tensor& normalized, std::span<ScaledProjection> scaled) {
     if (!scaled.empty())
         return {};
     return metal::ops::project_group_rms(input, norm, weights, eps, offset, normalized);
 }
-Tensor materialize(const ScaledProjection&) {
+tensor::Tensor materialize(const ScaledProjection&) {
     throw std::logic_error("scaled projection materialization requires CUDA");
 }
-std::optional<LinearPrefill> linear_prefill(Tensor&, const Tensor&, const ScaledProjection&, const Tensor&,
-                                            const Tensor&, const Tensor&, const Tensor&, const Tensor&, std::int64_t,
-                                            std::int64_t, std::int64_t, double) {
+std::optional<LinearPrefill> linear_prefill(tensor::Tensor&, const tensor::Tensor&, const ScaledProjection&,
+                                            const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&,
+                                            const tensor::Tensor&, const tensor::Tensor&, std::int64_t, std::int64_t,
+                                            std::int64_t, double) {
     return std::nullopt;
 }
-std::optional<std::array<Tensor, 2>> linear_readout(const Tensor&, const Tensor&, const ScaledProjection&,
-                                                    const Tensor&, const Tensor&, const Tensor&, const Tensor&, double,
-                                                    double) {
+std::optional<std::array<tensor::Tensor, 2>> linear_readout(const tensor::Tensor&, const tensor::Tensor&,
+                                                            const ScaledProjection&, const tensor::Tensor&,
+                                                            const tensor::Tensor&, const tensor::Tensor&,
+                                                            const tensor::Tensor&, double, double) {
     return std::nullopt;
 }
-void linear_replay(Tensor&, Tensor&, const Tensor&, const Tensor&, std::int64_t, bool) {
+void linear_replay(tensor::Tensor&, tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&, std::int64_t, bool) {
     throw std::logic_error("recorded GDN replay requires CUDA");
 }
-bool linear_replay_prefix(Tensor& convolution, Tensor& recurrent, const Tensor& qk, const Tensor& value,
-                          const Tensor& gate, const Tensor& beta, const Tensor& weight, const Tensor& bias,
-                          std::int64_t keys, std::int64_t values, std::int64_t key_width, std::int64_t value_width,
-                          double eps, std::int64_t retained, bool transposed, bool tiled) {
+bool linear_replay_prefix(tensor::Tensor& convolution, tensor::Tensor& recurrent, const tensor::Tensor& qk,
+                          const tensor::Tensor& value, const tensor::Tensor& gate, const tensor::Tensor& beta,
+                          const tensor::Tensor& weight, const tensor::Tensor& bias, std::int64_t keys,
+                          std::int64_t values, std::int64_t key_width, std::int64_t value_width, double eps,
+                          std::int64_t retained, bool transposed, bool tiled) {
     if (retained <= 0 || retained >= qk.size(1))
         return false;
     const metal::MlxGatedDeltaSpeculativeState journal{as_array(convolution),
@@ -336,9 +353,9 @@ bool linear_replay_prefix(Tensor& convolution, Tensor& recurrent, const Tensor& 
     return true;
 }
 
-void prepare_linear_kernels(const Tensor& conv_weight, const Tensor& dt_bias, const Tensor& a_log, const Tensor& norm,
-                            const Tensor& output, std::int64_t keys, std::int64_t values, std::int64_t width,
-                            double eps, bool tiled) {
+void prepare_linear_kernels(const tensor::Tensor& conv_weight, const tensor::Tensor& dt_bias,
+                            const tensor::Tensor& a_log, const tensor::Tensor& norm, const tensor::Tensor& output,
+                            std::int64_t keys, std::int64_t values, std::int64_t width, double eps, bool tiled) {
     auto* preparation = metal::MlxKernelPreparation::current();
     if (!preparation || width != 128 || !output || keys <= 0 || values <= 0 || values % keys ||
         conv_weight.numel() != (2 * keys + values) * width * 4)
@@ -351,7 +368,7 @@ void prepare_linear_kernels(const Tensor& conv_weight, const Tensor& dt_bias, co
                 for (const int tokens : {1, 2, 5, 8}) {
                     auto convolution = make({lanes, 3, channels});
                     auto recurrent = make({lanes, int(values), int(width), int(width)});
-                    Tensor workspace;
+                    tensor::Tensor workspace;
                     auto qkv = make({lanes, tokens, channels});
                     const auto gate = make({lanes, tokens, int(values * width)}, dtype);
                     const auto alpha = make({lanes, tokens, int(values)}, dtype);
@@ -377,9 +394,10 @@ void prepare_linear_kernels(const Tensor& conv_weight, const Tensor& dt_bias, co
                 }
     });
 }
-std::array<Tensor, 3> linear_conv(Tensor& state, const Tensor& input, const Tensor& value, const Tensor& weight,
-                                  const Tensor& bias, std::int64_t nk, std::int64_t nv, std::int64_t dk,
-                                  std::int64_t dv, double eps, bool) {
+std::array<tensor::Tensor, 3> linear_conv(tensor::Tensor& state, const tensor::Tensor& input,
+                                          const tensor::Tensor& value, const tensor::Tensor& weight,
+                                          const tensor::Tensor& bias, std::int64_t nk, std::int64_t nv, std::int64_t dk,
+                                          std::int64_t dv, double eps, bool) {
     const int qk_width = static_cast<int>(2 * nk * dk);
     const auto& x = as_array(input);
     auto qk = value.defined() ? x : narrow_last(x, 0, qk_width);
@@ -393,15 +411,17 @@ std::array<Tensor, 3> linear_conv(Tensor& state, const Tensor& input, const Tens
     metal::replace(state, std::move(result.state));
     return {tensor(std::move(result.query)), tensor(std::move(result.key)), tensor(std::move(result.value))};
 }
-Tensor linear_recur(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& gate, const Tensor& beta,
-                    Tensor& state, bool transposed, bool tiled) {
+tensor::Tensor linear_recur(const tensor::Tensor& q, const tensor::Tensor& k, const tensor::Tensor& v,
+                            const tensor::Tensor& gate, const tensor::Tensor& beta, tensor::Tensor& state,
+                            bool transposed, bool tiled) {
     auto result = metal::gated_delta_net(as_array(q), as_array(k), as_array(v), as_array(gate), as_array(beta),
                                          as_array(state), transposed, tiled);
     metal::replace(state, std::move(result.state));
     return tensor(std::move(result.output));
 }
 
-SelectedExperts topk(const Tensor& logits, std::int64_t count, const MoeRouting& routing, const Tensor& bias) {
+SelectedExperts topk(const tensor::Tensor& logits, std::int64_t count, const MoeRouting& routing,
+                     const tensor::Tensor& bias) {
     std::optional<mx::array> b;
     if (bias.defined())
         b = as_array(bias);
@@ -412,17 +432,18 @@ SelectedExperts topk(const Tensor& logits, std::int64_t count, const MoeRouting&
     return {metal::topk_ids(std::move(result.ids), logits.size(-1)), tensor(std::move(result.weights))};
 }
 
-SelectedExperts hash_route(const Tensor&, const Tensor&, const Tensor&, double) {
+SelectedExperts hash_route(const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&, double) {
     throw std::invalid_argument("Metal hash routing is unsupported");
 }
 
-Tensor norm_rope_kv(const AttentionInput&, const state::KvView&, const RopeTable&, const Tensor&, const Tensor&, double,
-                    double) {
+tensor::Tensor norm_rope_kv(const AttentionInput&, const state::KvView&, const RopeTable&, const tensor::Tensor&,
+                            const tensor::Tensor&, double, double) {
     return {};
 }
-Tensor rope_kv(const AttentionInput&, const state::KvView&, const RopeTable&) { return {}; }
-std::pair<Tensor, Tensor> append_kv(state::KvView kv, const Tensor& key, const Tensor& value, const Tensor& positions,
-                                    std::int64_t start, bool) {
+tensor::Tensor rope_kv(const AttentionInput&, const state::KvView&, const RopeTable&) { return {}; }
+std::pair<tensor::Tensor, tensor::Tensor> append_kv(state::KvView kv, const tensor::Tensor& key,
+                                                    const tensor::Tensor& value, const tensor::Tensor& positions,
+                                                    std::int64_t start, bool) {
     if (kv.ring)
         throw std::invalid_argument("Metal ring KV writes are unsupported");
     if (key.dim() != 4 || value.dim() != 4 || as_array(key).shape() != as_array(value).shape() ||
@@ -441,7 +462,8 @@ std::pair<Tensor, Tensor> append_kv(state::KvView kv, const Tensor& key, const T
     auto visible = metal::mlx_kv_view(kv, static_cast<int>(start + key.size(2)));
     return {tensor(std::move(visible.first)), tensor(std::move(visible.second))};
 }
-Tensor attention(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& mask, double scale) {
+tensor::Tensor attention(const tensor::Tensor& q, const tensor::Tensor& k, const tensor::Tensor& v,
+                         const tensor::Tensor& mask, double scale) {
     std::optional<mx::array> m;
     if (mask.defined())
         m = as_array(mask);
@@ -458,7 +480,7 @@ AttentionResult attention(const AttentionInput& request, const state::KvView& kv
         const auto& key = request.cache_position ? kv.visible_key : request.key;
         const auto& value = request.cache_position ? kv.visible_value : request.value;
         const auto scale = config.scale > 0 ? config.scale : 1.0 / std::sqrt(double(request.query.size(3)));
-        const auto attend = [&](const Tensor& q, const Tensor& k, const Tensor& v) {
+        const auto attend = [&](const tensor::Tensor& q, const tensor::Tensor& k, const tensor::Tensor& v) {
             return tensor(metal::scaled_dot_product_attention(as_array(q), as_array(k), as_array(v), false,
                                                               static_cast<float>(scale)));
         };
@@ -483,7 +505,7 @@ AttentionResult attention(const AttentionInput& request, const state::KvView& kv
     auto positions = request.write_positions.device() == request.query.device()
                          ? request.write_positions
                          : copy(request.write_positions, request.query.device());
-    auto qpos = as_array(cast(positions, kInt32));
+    auto qpos = as_array(cast(positions, tensor::kInt32));
     if (positions.dim() == 1)
         qpos = mx::reshape(qpos, {1, tokens, 1});
     else if (positions.dim() == 2)
@@ -501,7 +523,8 @@ AttentionResult attention(const AttentionInput& request, const state::KvView& kv
         auto lengths = request.sequence_lengths.device() == request.query.device()
                            ? request.sequence_lengths
                            : copy(request.sequence_lengths, request.query.device());
-        allowed = mx::logical_and(allowed, mx::less(kpos, mx::reshape(as_array(cast(lengths, kInt32)), {batch, 1, 1})));
+        allowed = mx::logical_and(allowed,
+                                  mx::less(kpos, mx::reshape(as_array(cast(lengths, tensor::kInt32)), {batch, 1, 1})));
     }
     if (request.attention_mask.defined()) {
         auto valid = request.attention_mask.device() == request.query.device()
@@ -521,6 +544,6 @@ AttentionResult attention(const AttentionInput& request, const state::KvView& kv
                                                        static_cast<float>(config.scale), mask)),
             false};
 }
-std::int64_t attention_parts(std::int64_t, Device) { return 1; }
+std::int64_t attention_parts(std::int64_t, tensor::Device) { return 1; }
 
 } // namespace tyloi::ops

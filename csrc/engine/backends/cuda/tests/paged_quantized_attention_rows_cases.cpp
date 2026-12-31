@@ -22,14 +22,16 @@ void require(bool value, const char* message) {
         throw std::runtime_error(message);
 }
 
-Tensor data(std::initializer_list<std::int64_t> shape, int seed, Device device, ScalarType type) {
-    auto host = gpu::empty(shape, TensorOptions{}.device(kCPU).dtype(kFloat32));
+tyloi::tensor::Tensor data(std::initializer_list<std::int64_t> shape, int seed, tyloi::tensor::Device device,
+                           tyloi::tensor::ScalarType type) {
+    auto host =
+        gpu::empty(shape, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (std::int64_t i = 0; i < host.numel(); ++i)
         host.data_ptr<float>()[i] = .07f * std::sin(float(i + seed * 17) * .127f);
     return host.to(device).to(type);
 }
 
-void exact(const Tensor& actual, const Tensor& expected, const char* message) {
+void exact(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected, const char* message) {
     const auto a = actual.dense().contiguous().cpu(), b = expected.dense().contiguous().cpu();
     require(a.sizes() == b.sizes() && a.scalar_type() == b.scalar_type() &&
                 std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()) == 0,
@@ -55,15 +57,15 @@ struct Profile {
 
 struct Pages {
     static constexpr int capacity = 64, page_size = 16, chunk_pages = 64, heads = 2, width = 64;
-    Tensor keys, values, key_table, value_table;
+    tyloi::tensor::Tensor keys, values, key_table, value_table;
     std::array<models::AttentionRow, 2> rows;
 
-    Pages(Device device, const std::array<double, 2>& bits, int tokens) {
+    Pages(tyloi::tensor::Device device, const std::array<double, 2>& bits, int tokens) {
         // Keep the two sequences far apart. Different precision is valid for
         // each independent view, but cannot be interpreted by one joined view.
         // Packed rows themselves are produced only by the public codec.
         const auto maximum_width = state::kv_packed_width(width, 8);
-        const auto integer = TensorOptions{}.device(device).dtype(kInt32);
+        const auto integer = tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kInt32);
         keys = ops::zeros({chunk_pages, heads, page_size, maximum_width}, integer);
         values = ops::zeros({chunk_pages, heads, page_size, maximum_width}, integer);
         const std::array<std::int64_t, 1> key_address{reinterpret_cast<std::int64_t>(keys.dense().data_ptr())};
@@ -81,20 +83,20 @@ struct Pages {
             cache.batch = 1;
             cache.heads = heads;
             cache.head_dim = width;
-            cache.dtype = kFloat16;
+            cache.dtype = tyloi::tensor::kFloat16;
             cache.quantization = {bits[lane]};
             step.positions = ops::arange(0, tokens, device);
             step.cache_positions = ops::arange(0, tokens, device);
             step.sequence_lengths = ops::arange(1, 2, device);
             step.cache_position = lane ? 23 : 11;
             step.planned_kv_length = capacity;
-            ops::append_kv(cache, data({1, heads, capacity, width}, 11 + lane, device, kFloat16),
-                           data({1, heads, capacity, width}, 21 + lane, device, kFloat16),
+            ops::append_kv(cache, data({1, heads, capacity, width}, 11 + lane, device, tyloi::tensor::kFloat16),
+                           data({1, heads, capacity, width}, 21 + lane, device, tyloi::tensor::kFloat16),
                            ops::arange(0, capacity, device), 0);
         }
     }
 
-    void positions(Device device, int tokens, int shift) {
+    void positions(tyloi::tensor::Device device, int tokens, int shift) {
         for (int lane = 0; lane < 2; ++lane) {
             auto& step = rows[lane].step;
             const int start = (lane ? 23 : 11) + shift;
@@ -106,7 +108,7 @@ struct Pages {
     }
 };
 
-models::FullAttention attention(Device device) {
+models::FullAttention attention(tyloi::tensor::Device device) {
     models::FullAttention result;
     constexpr int hidden = 32, heads = 6, width = Pages::width;
     result.attention_heads = heads;
@@ -115,14 +117,15 @@ models::FullAttention attention(Device device) {
     result.max_position_embeddings = 96;
     result.norm_weight_offset = 0.;
     result.rms_norm_eps = 1e-6;
-    result.attn_norm = gpu::ones({hidden}, TensorOptions{}.device(device).dtype(kFloat32));
+    result.attn_norm =
+        gpu::ones({hidden}, tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kFloat32));
     result.qkv = {data({heads * width, hidden}, 1, device), data({Pages::heads * width, hidden}, 2, device),
                   data({Pages::heads * width, hidden}, 3, device)};
     result.o = data({hidden, heads * width}, 4, device);
     return result;
 }
 
-void run(Device device, double bits, int tokens, int mismatch) {
+void run(tyloi::tensor::Device device, double bits, int tokens, int mismatch) {
     const std::array<double, 2> precision{bits, mismatch == 1 ? (bits == 8. ? 3.5 : 8.) : bits};
     Pages actual(device, precision, tokens), reference(device, precision, tokens);
     if (mismatch == 2) {
@@ -152,7 +155,8 @@ void run(Device device, double bits, int tokens, int mismatch) {
             value = ops::reshape(value, {2, tokens, value.size(2)});
         return result;
     };
-    const auto check = [&](const std::array<Tensor, 2>& got, const std::array<Tensor, 2>& expected) {
+    const auto check = [&](const std::array<tyloi::tensor::Tensor, 2>& got,
+                           const std::array<tyloi::tensor::Tensor, 2>& expected) {
         exact(got[0], expected[0], "Paged joined attention changed residuals");
         exact(got[1], expected[1], "Paged joined attention differs from independent request attention");
         exact(actual.keys, reference.keys, "Paged batch wrote incorrect packed key rows or gaps");
@@ -160,7 +164,7 @@ void run(Device device, double bits, int tokens, int mismatch) {
     };
     actual.positions(device, tokens, 0);
     reference.positions(device, tokens, 0);
-    std::array<Tensor, 2> output;
+    std::array<tyloi::tensor::Tensor, 2> output;
     {
         Profile profile(gpu::Executor::current().profiler());
         output = evaluate(actual, false);
@@ -210,7 +214,7 @@ void run(Device device, double bits, int tokens, int mismatch) {
 }
 
 void verify() {
-    const Device device{kCUDA, mfq_current_cuda_device()};
+    const tyloi::tensor::Device device{tyloi::tensor::kCUDA, mfq_current_cuda_device()};
     int cases = 0;
     for (double bits : {3.5, 8.})
         for (int tokens : {1, 3})

@@ -18,7 +18,7 @@
 #include <string_view>
 #include <utility>
 
-namespace tyloi::host::model {
+namespace tyloi::host {
 namespace {
 
 using json = nlohmann::json;
@@ -116,7 +116,7 @@ void fill_capabilities(Inspection& result, const ModelGraph& graph, const ModelS
     result.capabilities.prefix_cache = graph.has_component("text") || graph.has_capability("text");
     result.capabilities.tools = graph.has_capability("tools") || graph.has_capability("tool_calling");
 
-    if (!source.has_asset(kTokenizerGgufAsset) && !models::has_embedded_hf_tokenizer(source))
+    if (!source.has_asset(weights::kTokenizerGgufAsset) && !models::has_embedded_hf_tokenizer(source))
         return;
     try {
         const auto tokenizer = models::inspect_tokenizer(source);
@@ -278,4 +278,4 @@ std::string decode_tokens(const DecodeRequest& request) {
                                        request.token_ids);
 }
 
-} // namespace tyloi::host::model
+} // namespace tyloi::host

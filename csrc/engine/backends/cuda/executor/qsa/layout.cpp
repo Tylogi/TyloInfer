@@ -9,7 +9,7 @@ QsaCacheLayout qsa_cache_layout() {
     const auto views = sizeof(qsa_codec::TqBlockView) + sizeof(qsa_codec::RamBlockView) + sizeof(float);
     const auto metadata = qsa_codec::RamKvStore::metadata_bytes_per_block() + sizeof(state::qsa::IndexArchive) +
                           sizeof(std::shared_ptr<state::qsa::IndexArchive>) +
-                          sizeof(std::weak_ptr<const qsa_codec::RamKvImage>) +
+                          sizeof(std::weak_ptr<const encoding::qsa::RamKvImage>) +
                           sizeof(std::shared_ptr<const qsa_codec::RamKvBacking>);
     constexpr std::size_t shared = 100ULL << 20;
     return {.tokens_per_block = 4,

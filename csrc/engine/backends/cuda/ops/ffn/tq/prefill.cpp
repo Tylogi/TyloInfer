@@ -16,7 +16,7 @@ enum class Math { indexed, single, long_expert, fused, gemm, compact };
 struct Tile {
     Math kind;
     std::size_t first, count, capacity;
-    tyloi::DenseTensor activations;
+    tyloi::tensor::DenseTensor activations;
     LongExpertActivation long_activation;
 };
 std::int64_t allocation_size(std::size_t bytes) {
@@ -26,12 +26,13 @@ std::int64_t allocation_size(std::size_t bytes) {
 }
 } // namespace
 
-tyloi::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks, const tyloi::DenseTensor& input,
-                                 const tyloi::DenseTensor& ids, std::span<const std::int64_t> experts,
-                                 const std::vector<std::vector<std::int64_t>>& slots, float limit, bool partitioned,
-                                 CudaProfiler* profiler, tyloi::cuda::RoutedPrefillStats* execution_stats,
-                                 tyloi::ops::ExpertIndexedDown indexed_down,
-                                 tyloi::ops::ExpertIndexedShort indexed_short, bool stage_indexed_jobs) {
+tyloi::tensor::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks, const tyloi::tensor::DenseTensor& input,
+                                         const tyloi::tensor::DenseTensor& ids, std::span<const std::int64_t> experts,
+                                         const std::vector<std::vector<std::int64_t>>& slots, float limit,
+                                         bool partitioned, CudaProfiler* profiler,
+                                         tyloi::cuda::RoutedPrefillStats* execution_stats,
+                                         tyloi::ops::ExpertIndexedDown indexed_down,
+                                         tyloi::ops::ExpertIndexedShort indexed_short, bool stage_indexed_jobs) {
     using namespace tyloi;
     const auto phase = [&](const char* name, auto&& operation) {
         return profiler ? profiler->measure(name, operation) : operation();
@@ -54,7 +55,8 @@ tyloi::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks, const ty
                                    : cuda::empty({tokens, routes, output}, input.options());
     const auto flat_pairs = pairs.reshape({tokens * routes, output});
     const bool single = tokens == 1 && experts.size() == std::size_t(routes) && routes <= 65535;
-    const auto route_ids = single ? ids.to(input.device()).to(kInt64).contiguous() : DenseTensor{};
+    const auto route_ids =
+        single ? ids.to(input.device()).to(tyloi::tensor::kInt64).contiguous() : tyloi::tensor::DenseTensor{};
     const bool batch_geometry = type == 0 && output == columns && hidden <= INT_MAX / 2;
     const auto math = [&](std::size_t count) {
         if (single)
@@ -106,7 +108,7 @@ tyloi::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks, const ty
     std::vector<Tile> tiles;
     std::vector<std::vector<std::int64_t>> wave_slots;
     std::vector<std::int64_t> hidden_offsets, slot_bounds;
-    DenseTensor indexed_hidden, decoded;
+    tyloi::tensor::DenseTensor indexed_hidden, decoded;
     std::unique_ptr<TqPrefillPlanLease> plan;
     std::size_t plane_bytes = 0, slots_offset = 0, bounds_offset = 0;
     std::int64_t* bounds = nullptr;
@@ -170,7 +172,7 @@ tyloi::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks, const ty
                 const auto activation_rows =
                     kind == Math::compact ? std::size_t(bounds[first + size] - bounds[first]) : mul(capacity, size);
                 const auto bytes = add(mul(activation_rows, activation_row_bytes(kind)), 32);
-                tile.activations = cuda::empty({allocation_size(bytes)}, input.options().dtype(kUInt8));
+                tile.activations = cuda::empty({allocation_size(bytes)}, input.options().dtype(tyloi::tensor::kUInt8));
                 if (kind != Math::fused)
                     decoded_bytes =
                         std::max(decoded_bytes, std::max(mul(size, mul(max_width, 2)),
@@ -180,7 +182,7 @@ tyloi::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks, const ty
             first += size;
         }
         if (decoded_bytes)
-            decoded = cuda::empty({allocation_size(decoded_bytes)}, input.options().dtype(kUInt8));
+            decoded = cuda::empty({allocation_size(decoded_bytes)}, input.options().dtype(tyloi::tensor::kUInt8));
     };
     const auto execute = [&](const cuda::RoutedPrefillWave& wave, std::span<weights::RoutedImages> images, bool down) {
         std::array<std::vector<encoding::TqTensor>, 3> views;
@@ -297,7 +299,7 @@ tyloi::DenseTensor prefill_pairs(TqExec& exec, const TqMoeBanks& banks, const ty
         },
         stats);
     if (!completed)
-        throw ResourceExhausted("insufficient routed prefill arithmetic workspace");
+        throw engine::ResourceExhausted("insufficient routed prefill arithmetic workspace");
     if (execution_stats)
         *execution_stats = stats;
     return pairs;

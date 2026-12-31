@@ -12,7 +12,7 @@
 
 bool g_jinja_debug = false;
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 static void append_call_argument(func_args& args, const statement_ptr& stmt, context& ctx) {
     const auto append = [&](const value& arg) {
@@ -1017,4 +1017,4 @@ std::string runtime::debug_dump_program(const program& prog, const std::string& 
     return oss.str();
 }
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

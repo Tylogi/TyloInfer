@@ -142,7 +142,7 @@ class GraphAllocationPlan {
               const StreamHandle& stream);
     void discard_sizes() noexcept;
     bool release_pool(int device, cudaStream_t stream) noexcept;
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth() const;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth() const;
     void materialize();
     static GraphAllocationPlan* current() noexcept;
     static GraphAllocationPlan* warming() noexcept;

@@ -24,7 +24,7 @@ double metric(const weights::RoutedExpertCache& cache, const char* name) {
             return value;
     throw std::runtime_error("missing coverage metric");
 }
-Fixture::Fixture(Device target, int projections, std::size_t device_images, std::size_t host_images,
+Fixture::Fixture(tensor::Device target, int projections, std::size_t device_images, std::size_t host_images,
                  std::int64_t experts)
     : device(target),
       cache(std::make_shared<weights::RoutedExpertCache>(device_images * bytes, host_images * bytes, 0)) {
@@ -54,7 +54,7 @@ void Fixture::verify(std::int64_t expert, bool admit) {
     for (std::size_t role = 0; role < banks.size(); ++role) {
         auto result = cache->prepare(*banks[role], {&expert, 1}, nullptr, admit);
         result.wait();
-        auto host = result.images.front().to(kCPU);
+        auto host = result.images.front().to(tensor::kCPU);
         for (std::size_t i = 0; i < bytes; ++i)
             check(host.data_ptr<std::byte>()[i] == std::byte((expert * 37 + i + std::uint64_t(role) * 19) & 255),
                   "coverage preservation changed expert bytes");
@@ -64,7 +64,7 @@ void Fixture::verify(std::int64_t expert, bool admit) {
 }
 
 void Fixture::observe(int expert) {
-    auto sample = cuda::empty({16, 1}, TensorOptions{}.device(kCPU).dtype(kInt32));
+    auto sample = cuda::empty({16, 1}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
     std::fill_n(sample.data_ptr<std::int32_t>(), 16, expert);
     auto group = roles;
     if (group.size() == 1)
@@ -83,7 +83,7 @@ void Fixture::covered(std::source_location location) {
 }
 } // namespace routed_coverage_fixture
 
-void verify_routed_unique_coverage(Device device) {
+void verify_routed_unique_coverage(tensor::Device device) {
     using namespace routed_coverage_fixture;
     for (const int projections : {1, 2, 3}) {
         Fixture f(device, projections, 2 * projections, projections);

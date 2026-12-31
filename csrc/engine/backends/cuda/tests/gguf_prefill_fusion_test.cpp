@@ -22,14 +22,14 @@
 #include <iostream>
 #include <string_view>
 
-using tyloi::DenseTensor;
-using tyloi::GgmlQuantizedTensor;
 using tyloi::cuda::gguf::gguf_prefill_acc_rms;
 using tyloi::cuda::gguf::gguf_prefill_materialize;
 using tyloi::cuda::gguf::gguf_prefill_product;
 using tyloi::cuda::gguf::gguf_rms_gated_product;
 using tyloi::cuda::gguf::GgufPrefillInputScope;
 using tyloi::cuda::gguf::GgufPrefillProduct;
+using tyloi::encoding::GgmlQuantizedTensor;
+using tyloi::tensor::DenseTensor;
 
 int main(int argc, char** argv) try {
     using namespace gguf_prefill;
@@ -56,7 +56,7 @@ int main(int argc, char** argv) try {
         int can_map = 0;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, 0));
         if (!can_map)
-            return test_check::skip_test("host memory mapping unavailable");
+            return tyloi::test::skip_test("host memory mapping unavailable");
     }
     if (prefix_loan) {
         tyloi::cuda::test::verify_prefix_dense_loan();
@@ -124,8 +124,9 @@ int main(int argc, char** argv) try {
         for (int width : {17, 32, 64, 128, 192, 320})
             for (bool silu : {false, true}) {
                 const int batch = 2, tokens = 19, cols = heads * width, stride = cols + 11;
-                auto x = ::tyloi::cuda::empty({batch, heads, tokens, width},
-                                              ::tyloi::TensorOptions{}.dtype(::tyloi::kFloat32).device(::tyloi::kCPU));
+                auto x = ::tyloi::cuda::empty(
+                    {batch, heads, tokens, width},
+                    tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCPU));
                 auto g = ::tyloi::cuda::empty({batch, tokens, stride}, x.options());
                 auto norm = ::tyloi::cuda::empty({width}, x.options());
                 for (int64_t i = 0; i < x.numel(); ++i)
@@ -137,10 +138,11 @@ int main(int argc, char** argv) try {
                 for (int h = 0; h < heads; ++h)
                     for (int d = 0; d < width; ++d)
                         x.data_ptr<float>()[h * tokens * width + d] = 0;
-                auto gpu = x.to(::tyloi::kCUDA), gate = g.to(::tyloi::kCUDA).narrow(2, 0, cols),
-                     weight = norm.to(::tyloi::kCUDA);
-                auto packed = ::tyloi::cuda::empty({batch * tokens, cols}, gpu.options().dtype(::tyloi::kFloat16));
-                auto exp = ::tyloi::cuda::empty({batch * tokens}, gpu.options().dtype(::tyloi::kInt32));
+                auto gpu = x.to(tyloi::tensor::kCUDA), gate = g.to(tyloi::tensor::kCUDA).narrow(2, 0, cols),
+                     weight = norm.to(tyloi::tensor::kCUDA);
+                auto packed =
+                    ::tyloi::cuda::empty({batch * tokens, cols}, gpu.options().dtype(tyloi::tensor::kFloat16));
+                auto exp = ::tyloi::cuda::empty({batch * tokens}, gpu.options().dtype(tyloi::tensor::kInt32));
                 if (!tyloi::cuda::gguf::rms_gated_prefill_available(cols, 0)) {
                     ++skipped;
                     continue;
@@ -164,28 +166,29 @@ int main(int argc, char** argv) try {
                                                         stream.stream());
                 if (width % 32 == 0) {
                     auto q8 = ::tyloi::cuda::empty({int64_t(batch * tokens * tyloi::cuda::gguf::q8_row_bytes(cols))},
-                                                   gpu.options().dtype(::tyloi::kUInt8)),
+                                                   gpu.options().dtype(tyloi::tensor::kUInt8)),
                          expected = ::tyloi::cuda::empty_like(q8);
                     tyloi::cuda::gguf::quantize_rms_gated_input(
                         gpu.data_ptr<float>(), gate.data_ptr<float>(), weight.data_ptr<float>(), batch, heads, tokens,
                         width, gate.stride(0), gate.stride(1), 1e-5f, silu, q8.data_ptr(), stream.stream());
                     tyloi::cuda::gguf::quantize_input(gated.data_ptr<float>(), batch * tokens, cols,
                                                       expected.data_ptr(), stream.stream());
-                    auto a = q8.to(::tyloi::kCPU), r = expected.to(::tyloi::kCPU);
+                    auto a = q8.to(tyloi::tensor::kCPU), r = expected.to(tyloi::tensor::kCPU);
                     require(std::memcmp(a.data_ptr(), r.data_ptr(), a.nbytes()) == 0,
                             "Sigmoid/SiLU RMS Q8 packet differs from reference");
                 }
-                auto packed_cpu = packed.to(::tyloi::kCPU), reference_cpu = reference.to(::tyloi::kCPU),
-                     reference_exp_cpu = reference_exp.to(::tyloi::kCPU);
-                auto actual = packed.to(::tyloi::kFloat32).to(::tyloi::kCPU), exps = exp.to(::tyloi::kCPU);
+                auto packed_cpu = packed.to(tyloi::tensor::kCPU), reference_cpu = reference.to(tyloi::tensor::kCPU),
+                     reference_exp_cpu = reference_exp.to(tyloi::tensor::kCPU);
+                auto actual = packed.to(tyloi::tensor::kFloat32).to(tyloi::tensor::kCPU),
+                     exps = exp.to(tyloi::tensor::kCPU);
                 require(std::memcmp(packed_cpu.data_ptr(), reference_cpu.data_ptr(), packed_cpu.nbytes()) == 0 &&
                             std::memcmp(exps.data_ptr(), reference_exp_cpu.data_ptr(), exps.nbytes()) == 0,
                         "fused prefill differs from ordinary RMS/layout/gate/scale arithmetic");
                 double error = 0, energy = 0, maxerr = 0, peak = 0;
                 // Restore a scaled gate at consumption and preserve every FP32 operation
                 // used by the ordinary gate path, including padded batch/token strides.
-                auto gate_half = g.to(::tyloi::kFloat16), decoded_gate = gate_half.to(::tyloi::kFloat32);
-                auto gr = ::tyloi::cuda::empty({batch * tokens}, x.options().dtype(::tyloi::kInt32));
+                auto gate_half = g.to(tyloi::tensor::kFloat16), decoded_gate = gate_half.to(tyloi::tensor::kFloat32);
+                auto gr = ::tyloi::cuda::empty({batch * tokens}, x.options().dtype(tyloi::tensor::kInt32));
                 auto gc = ::tyloi::cuda::empty({cols}, gr.options());
                 for (int r = 0; r < batch * tokens; ++r)
                     gr.data_ptr<int32_t>()[r] = r % 5 - 2;
@@ -196,8 +199,9 @@ int main(int argc, char** argv) try {
                         decoded_gate.data_ptr<float>()[r * stride + c] =
                             std::ldexp(decoded_gate.data_ptr<float>()[r * stride + c],
                                        gr.data_ptr<int32_t>()[r] + gc.data_ptr<int32_t>()[c]);
-                auto encoded_gpu = gate_half.to(::tyloi::kCUDA), decoded_gpu = decoded_gate.to(::tyloi::kCUDA);
-                auto gr_gpu = gr.to(::tyloi::kCUDA), gc_gpu = gc.to(::tyloi::kCUDA);
+                auto encoded_gpu = gate_half.to(tyloi::tensor::kCUDA),
+                     decoded_gpu = decoded_gate.to(tyloi::tensor::kCUDA);
+                auto gr_gpu = gr.to(tyloi::tensor::kCUDA), gc_gpu = gc.to(tyloi::tensor::kCUDA);
                 tyloi::cuda::gguf::pack_rms_gated_prefill(gpu.data_ptr<float>(), decoded_gpu.data_ptr<float>(),
                                                           weight.data_ptr<float>(), batch, heads, tokens, width,
                                                           tokens * stride, stride, 1e-5f, silu, reference.data_ptr(),
@@ -206,8 +210,9 @@ int main(int argc, char** argv) try {
                     gpu.data_ptr<float>(), encoded_gpu.data_ptr(), weight.data_ptr<float>(), gr_gpu.data_ptr<int32_t>(),
                     gc_gpu.data_ptr<int32_t>(), batch, heads, tokens, width, tokens * stride, stride, 1e-5f, silu,
                     packed.data_ptr(), exp.data_ptr<int32_t>(), stream.stream());
-                auto encoded_result = packed.to(::tyloi::kCPU), decoded_result = reference.to(::tyloi::kCPU);
-                auto encoded_exp = exp.to(::tyloi::kCPU), decoded_exp = reference_exp.to(::tyloi::kCPU);
+                auto encoded_result = packed.to(tyloi::tensor::kCPU),
+                     decoded_result = reference.to(tyloi::tensor::kCPU);
+                auto encoded_exp = exp.to(tyloi::tensor::kCPU), decoded_exp = reference_exp.to(tyloi::tensor::kCPU);
                 require(std::memcmp(encoded_result.data_ptr(), decoded_result.data_ptr(), encoded_result.nbytes()) ==
                                 0 &&
                             std::memcmp(encoded_exp.data_ptr(), decoded_exp.data_ptr(), encoded_exp.nbytes()) == 0,
@@ -241,10 +246,10 @@ int main(int argc, char** argv) try {
                         "fused RMS/layout/gate/scale result differs from analytic reference");
                 ++cases;
             }
-    auto x =
-        ::tyloi::cuda::empty({2, 512, 127}, ::tyloi::TensorOptions{}.dtype(::tyloi::kFloat32).device(::tyloi::kCUDA));
+    auto x = ::tyloi::cuda::empty(
+        {2, 512, 127}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCUDA));
     x.fill_(.375);
-    ::tyloi::DenseTensor half, exp;
+    tyloi::tensor::DenseTensor half, exp;
     {
         GgufPrefillInputScope scope(x);
         require(GgufPrefillInputScope::lookup(x, half, exp), "scaled group input was not shared");
@@ -260,7 +265,7 @@ int main(int argc, char** argv) try {
         {
             tyloi::cuda::StreamGuard use(other);
             require(GgufPrefillInputScope::lookup(x, half, exp), "cross-stream reuse failed");
-            auto actual = half.to(::tyloi::kFloat32).to(::tyloi::kCPU), exps = exp.to(::tyloi::kCPU);
+            auto actual = half.to(tyloi::tensor::kFloat32).to(tyloi::tensor::kCPU), exps = exp.to(tyloi::tensor::kCPU);
             for (int64_t i = 0; i < actual.numel(); ++i)
                 require(std::ldexp(actual.data_ptr<float>()[i], exps.data_ptr<int32_t>()[i / 127]) == .375f,
                         "shared input changed values");
@@ -270,31 +275,35 @@ int main(int argc, char** argv) try {
     for (int columns : {128, 256})
         for (int rows : {9, 33}) {
             auto weights = ::tyloi::cuda::empty(
-                {rows, columns}, ::tyloi::TensorOptions{}.device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+                {rows, columns},
+                tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
             for (int64_t i = 0; i < weights.numel(); ++i)
                 weights.data_ptr<float>()[i] = float(std::sin(i * .013) * .4);
             const auto row_bytes = ggml_row_size(GGML_TYPE_Q8_0, columns);
-            auto bytes = ::tyloi::cuda::empty({int64_t(rows * row_bytes)}, weights.options().dtype(::tyloi::kUInt8));
+            auto bytes =
+                ::tyloi::cuda::empty({int64_t(rows * row_bytes)}, weights.options().dtype(tyloi::tensor::kUInt8));
             for (int row = 0; row < rows; ++row)
                 quantize_row_q8_0_ref(weights.data_ptr<float>() + row * columns,
                                       reinterpret_cast<block_q8_0*>(bytes.data_ptr<uint8_t>() + row * row_bytes),
                                       columns);
-            GgmlQuantizedTensor w;
+            tyloi::encoding::GgmlQuantizedTensor w;
             w.type = GGML_TYPE_Q8_0;
             w.out = rows;
             w.neuron_len = columns;
             w.row_bytes = row_bytes;
-            w.packed = bytes.to(::tyloi::kCUDA);
+            w.packed = bytes.to(tyloi::tensor::kCUDA);
             auto values = ::tyloi::cuda::empty({512, columns}, weights.options());
             for (int64_t i = 0; i < values.numel(); ++i)
                 values.data_ptr<float>()[i] = float(std::cos(i * .071) * 3.);
-            auto input = values.to(::tyloi::kCUDA);
+            auto input = values.to(tyloi::tensor::kCUDA);
             GgufPrefillInputScope scope(input);
             const auto product = gguf_prefill_product(w, input);
             require(product.defined(), "normalized FP16 prefill product missing");
-            const auto raw = product.values.to(::tyloi::kCPU, ::tyloi::kFloat32),
-                       re = product.row_exponents.to(::tyloi::kCPU), ce = product.column_exponents.to(::tyloi::kCPU);
-            const auto reference = tyloi::cuda::gguf::project(w, input).to(::tyloi::kCPU, ::tyloi::kFloat32);
+            const auto raw = product.values.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32),
+                       re = product.row_exponents.to(tyloi::tensor::kCPU),
+                       ce = product.column_exponents.to(tyloi::tensor::kCPU);
+            const auto reference =
+                tyloi::cuda::gguf::project(w, input).to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
             for (int64_t i = 0; i < reference.numel(); ++i)
                 require(std::ldexp(raw.data_ptr<float>()[i],
                                    re.data_ptr<int32_t>()[i / rows] + ce.data_ptr<int32_t>()[i % rows]) ==
@@ -303,9 +312,10 @@ int main(int argc, char** argv) try {
             auto attended = input.reshape({1, 512, 4, columns / 4}).permute({0, 2, 1, 3}).contiguous();
             auto norm = ::tyloi::cuda::empty({columns / 4}, input.options());
             norm.fill_(.75);
-            GgufPrefillProduct scaled_gate{input.to(::tyloi::kFloat16),
-                                           ::tyloi::cuda::zeros({512}, input.options().dtype(::tyloi::kInt32)),
-                                           ::tyloi::cuda::zeros({columns}, input.options().dtype(::tyloi::kInt32))};
+            GgufPrefillProduct scaled_gate{
+                input.to(tyloi::tensor::kFloat16),
+                ::tyloi::cuda::zeros({512}, input.options().dtype(tyloi::tensor::kInt32)),
+                ::tyloi::cuda::zeros({columns}, input.options().dtype(tyloi::tensor::kInt32))};
             auto restored_gate = gguf_prefill_materialize(scaled_gate).reshape({1, 512, columns});
             for (bool silu : {false, true}) {
                 auto direct = gguf_rms_gated_product(w, attended, scaled_gate, norm, 1e-5, silu);
@@ -323,10 +333,11 @@ int main(int argc, char** argv) try {
     for (int columns : {17, 127, 2048, 4096, 4097, 5120})
         for (float offset : {0.f, 1.f}) {
             const int tokens = 3;
-            auto host = ::tyloi::cuda::empty({tokens, columns},
-                                             ::tyloi::TensorOptions{}.dtype(::tyloi::kFloat32).device(::tyloi::kCPU));
+            auto host = ::tyloi::cuda::empty(
+                {tokens, columns},
+                tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCPU));
             auto residual = ::tyloi::cuda::empty_like(host), weight = ::tyloi::cuda::empty({columns}, host.options());
-            auto re = ::tyloi::cuda::empty({tokens}, host.options().dtype(::tyloi::kInt32)),
+            auto re = ::tyloi::cuda::empty({tokens}, host.options().dtype(tyloi::tensor::kInt32)),
                  ce = ::tyloi::cuda::empty({columns}, re.options());
             for (int r = 0; r < tokens; ++r)
                 re.data_ptr<int32_t>()[r] = r - 1;
@@ -338,20 +349,21 @@ int main(int argc, char** argv) try {
                 host.data_ptr<float>()[i] = float(std::sin(i * .03) * .2);
                 residual.data_ptr<float>()[i] = float(std::cos(i * .07) * .3);
             }
-            auto raw = host.to(::tyloi::kFloat16);
-            auto restored = raw.to(::tyloi::kFloat32);
+            auto raw = host.to(tyloi::tensor::kFloat16);
+            auto restored = raw.to(tyloi::tensor::kFloat32);
             for (int64_t i = 0; i < host.numel(); ++i)
                 restored.data_ptr<float>()[i] =
                     std::ldexp(restored.data_ptr<float>()[i],
                                re.data_ptr<int32_t>()[i / columns] + ce.data_ptr<int32_t>()[i % columns]);
-            const GgufPrefillProduct product{raw.to(::tyloi::kCUDA), re.to(::tyloi::kCUDA), ce.to(::tyloi::kCUDA)};
-            auto gpu_residual = residual.to(::tyloi::kFloat16).to(::tyloi::kCUDA),
-                 gpu_weight = weight.to(::tyloi::kCUDA);
+            const GgufPrefillProduct product{raw.to(tyloi::tensor::kCUDA), re.to(tyloi::tensor::kCUDA),
+                                             ce.to(tyloi::tensor::kCUDA)};
+            auto gpu_residual = residual.to(tyloi::tensor::kFloat16).to(tyloi::tensor::kCUDA),
+                 gpu_weight = weight.to(tyloi::tensor::kCUDA);
             const auto expected =
-                acc_rms_norm_f16_cuda(gpu_residual, restored.to(::tyloi::kCUDA), gpu_weight, 1e-5, offset);
+                acc_rms_norm_f16_cuda(gpu_residual, restored.to(tyloi::tensor::kCUDA), gpu_weight, 1e-5, offset);
             const auto actual = gguf_prefill_acc_rms(product, gpu_residual, gpu_weight, 1e-5, offset);
             for (int i = 0; i < 2; ++i) {
-                auto a = actual[i].to(::tyloi::kCPU), r = expected[i].to(::tyloi::kCPU);
+                auto a = actual[i].to(tyloi::tensor::kCPU), r = expected[i].to(tyloi::tensor::kCPU);
                 require(std::memcmp(a.data_ptr(), r.data_ptr(), a.nbytes()) == 0,
                         "fused product restoration/residual/RMS changed FP16 rounding or reduction");
             }

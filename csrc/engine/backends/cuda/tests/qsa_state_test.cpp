@@ -30,16 +30,16 @@ extern "C" cudaError_t __wrap_cudaHostAlloc(void** p, size_t bytes, unsigned fla
 void canonical_failure_and_readers() {
     namespace tq = tyloinfer::qsa;
     using namespace tyloi;
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     auto live = cuda::qsa_descriptor_table(32, sizeof(tq::TqBlockView), options, false);
     cuda::QsaRamCache cache(
         32, 37, 4, 16, options, live, false, "",
-        [](const auto&, const auto&) -> std::vector<tq::MicroblockImage> {
+        [](const auto&, const auto&) -> std::vector<tyloi::encoding::qsa::MicroblockImage> {
             throw std::runtime_error("unexpected encoding");
         },
         false);
     std::vector<uint8_t> payload(2 * 512 * 37, 0x21);
-    tq::RamKvImage view;
+    tyloi::encoding::qsa::RamKvImage view;
     view.key = payload.data();
     view.value = payload.data() + 512 * 37;
     view.key_bytes = view.value_bytes = 512 * 37;
@@ -59,7 +59,7 @@ void canonical_failure_and_readers() {
     auto reader = cache.snapshot(1);
     // Retain the source image while its mapped descriptors are consumed by a
     // different stream. Truncate/publish replacement on the model stream.
-    auto output = cuda::empty({int64_t(payload.size())}, options.dtype(kUInt8));
+    auto output = cuda::empty({int64_t(payload.size())}, options.dtype(tyloi::tensor::kUInt8));
     auto source = reader->blocks[0].image;
     cudaStream_t stream;
     TYLOINFER_CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
@@ -92,23 +92,23 @@ void canonical_failure_and_readers() {
 void history_flag_replay() {
     using namespace tyloi;
     namespace tq = tyloinfer::qsa;
-    const auto f = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+    const auto f = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     unsigned cases = 0;
     for (int phase = 0; phase < 4; ++phase) {
         cuda::QsaTqCache cache(128, 6, 2, 64, 3, 13, 128, f, false, 16, {}, true);
         const int n = 8 + phase;
         auto q = cuda::zeros({1, 6, n, 64}, f), kv = cuda::full({1, n, 2, 64}, .03125, f);
         auto iq = cuda::zeros({1, n, 3, 13}, f), raw = cuda::zeros({1, n, 13}, f), gate = cuda::zeros({1, n, 6, 64}, f);
-        auto positions = cuda::arange(n, f.dtype(kInt64)).reshape({1, n});
+        auto positions = cuda::arange(n, f.dtype(tyloi::tensor::kInt64)).reshape({1, n});
         const auto pool = [&](const auto& x, const auto&) { return cuda::zeros({1, x.size(1) / 4, 13}, f); };
         cache.forward(q, kv, kv, iq, raw, positions, pool, false, gate);
         cache.wait();
         cache.prepare_decode_tokens(1, true);
-        std::vector<const DenseTensor*> tensors;
+        std::vector<const tyloi::tensor::DenseTensor*> tensors;
         cache.append_graph_tensors(1, tensors);
-        const DenseTensor* table = nullptr;
+        const tyloi::tensor::DenseTensor* table = nullptr;
         for (auto* t : tensors)
-            if (t->dim() == 1 && t->numel() == 4 && t->scalar_type() == kInt64) {
+            if (t->dim() == 1 && t->numel() == 4 && t->scalar_type() == tyloi::tensor::kInt64) {
                 if (table)
                     throw std::runtime_error("ambiguous flag table");
                 table = t;
@@ -122,13 +122,13 @@ void history_flag_replay() {
         for (int round = 0; round < 2; ++round)
             for (int width : {1, 2, 4, 8, 1})
                 for (int layout : {1, 1, 2, 3, 0, 0, 3, 1}) {
-                    DenseTensor history;
+                    tyloi::tensor::DenseTensor history;
                     if (layout) {
-                        auto base = cuda::arange(3 * 128, f.dtype(kInt64)).reshape({3, 128});
+                        auto base = cuda::arange(3 * 128, f.dtype(tyloi::tensor::kInt64)).reshape({3, 128});
                         base = base + round * 1000;
                         history = layout == 3 ? base.slice(1, 0, 128, 2) : base.select(0, 0);
                         if (layout == 2)
-                            history = history.to(kInt32);
+                            history = history.to(tyloi::tensor::kInt32);
                     }
                     cache.prepare_decode_tokens(width, true, 0, history);
                     if (phase + width >= 4 || width > 1)
@@ -138,7 +138,7 @@ void history_flag_replay() {
                     if (actual.data_ptr<int64_t>()[3] != expected)
                         throw std::runtime_error("retained graph read a stale history-present flag");
                     if (expected && (phase + width >= 4 || width > 1)) {
-                        auto first = history.narrow(-1, n - phase, 1).to(kInt64).contiguous().cpu();
+                        auto first = history.narrow(-1, n - phase, 1).to(tyloi::tensor::kInt64).contiguous().cpu();
                         for (int axis = 0; axis < (layout == 3 ? 3 : 1); ++axis)
                             if (actual.data_ptr<int64_t>()[axis] != first.data_ptr<int64_t>()[axis])
                                 throw std::runtime_error("history offset or axes changed");

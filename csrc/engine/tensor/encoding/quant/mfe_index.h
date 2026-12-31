@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::mfe {
+namespace tyloi::encoding::mfe {
 
 struct Part {
     std::size_t offset = 0;
@@ -31,4 +31,4 @@ struct Index {
 // Reads metadata only; payload offsets refer to the caller's immutable source.
 Index parse(std::size_t bytes, const std::function<void(std::size_t, std::uint8_t*, std::size_t)>& read);
 
-} // namespace tyloi::mfe
+} // namespace tyloi::encoding::mfe

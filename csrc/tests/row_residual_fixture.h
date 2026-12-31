@@ -7,6 +7,8 @@
 #include <vector>
 #include <cstdint>
 
+namespace tyloi::test {
+
 // Valid compressed rows independent of either fitter. No model or GPU shape
 // restrictions are inferred from these small correctness fixtures.
 class RowResidualFixture {
@@ -70,3 +72,5 @@ class RowResidualFixture {
     RowResidualFixture& operator=(const RowResidualFixture&) = delete;
     const std::filesystem::path& path() const noexcept { return path_; }
 };
+
+} // namespace tyloi::test

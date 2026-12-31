@@ -1277,7 +1277,7 @@ array mlx_gather_selected_mla_rows(const array& cache, const array& indices) {
     if (batch == 1 && dimension == 576 && cache.dtype() == float16 && cache.shape(1) > 0 &&
         cache.strides(1) == dimension && cache.strides(2) == 1 && cache.offset() % 16 == 0 &&
         indices.dtype() == int32 && indices.size() > 0 &&
-        indices.size() <= (std::numeric_limits<int>::max() - 127) / 32 && default_device() == Device::gpu) {
+        indices.size() <= (std::numeric_limits<int>::max() - 127) / 32 && default_device() == tensor::Device::gpu) {
         // A SIMD group copies one latent row without broadcasting IDs across its channels.
         static const auto gather =
             fast::metal_kernel("tyloinfer_gather_mla_fp16_rows", {"cache", "indices"}, {"rows"}, R"METAL(
@@ -1425,7 +1425,7 @@ array resident_mla_indexed_dot(const array& x, const array& kv, const array& ids
 void mlx_prepare_indexed_mla_prefill() {
     using namespace mlx::core;
     if (auto* preparation = MlxKernelPreparation::current();
-        preparation && default_device() == Device::gpu && sparse_block_nax_available()) {
+        preparation && default_device() == tensor::Device::gpu && sparse_block_nax_available()) {
         preparation->collect([&] {
             const auto query = zeros({1, 16, 32, 576}, float16);
             const auto cache = zeros({1, 2048, 576}, float16);

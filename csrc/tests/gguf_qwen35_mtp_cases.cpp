@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 
+namespace tyloi::test {
 void qwen35_nextn_companion_source(const std::filesystem::path& directory) {
     const auto fixture = [&](const char* filename, bool head, int64_t hidden = 32, bool complete = true,
                              int64_t nextn = 1, bool detached = false) {
@@ -150,3 +151,5 @@ void qwen35_nextn_companion_source(const std::filesystem::path& directory) {
     require(duplicate, "duplicate Qwen MTP source accepted");
     std::cout << "Qwen GGUF native nextn and read-only head companion checks PASS\n";
 }
+
+} // namespace tyloi::test

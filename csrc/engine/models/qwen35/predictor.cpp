@@ -8,14 +8,15 @@
 
 namespace tyloi::models::qwen35 {
 namespace {
-Tensor normalize_activation(const Predictor& model, const Tensor& input, const Tensor& norm) {
+tensor::Tensor normalize_activation(const Predictor& model, const tensor::Tensor& input, const tensor::Tensor& norm) {
     return ops::rms_norm(input, norm, model.config.rms_norm_eps, model.config.legacy_tensor_layout.norm_weight_offset,
-                         model.device.is_metal() ? input.scalar_type() : kFloat32);
+                         model.device.is_metal() ? input.scalar_type() : tensor::kFloat32);
 }
 } // namespace
 
-Tensor Predictor::step(const Tensor& hidden, const Tensor& next_ids, const Tensor& positions,
-                       tyloi::models::qwen35::MtpState& state, const ForwardOptions& options, bool history_only) const {
+tensor::Tensor Predictor::step(const tensor::Tensor& hidden, const tensor::Tensor& next_ids,
+                               const tensor::Tensor& positions, tyloi::models::qwen35::MtpState& state,
+                               const ForwardOptions& options, bool history_only) const {
     hidden.require_dense();
     next_ids.require_dense();
     if (positions.defined())
@@ -29,7 +30,7 @@ Tensor Predictor::step(const Tensor& hidden, const Tensor& next_ids, const Tenso
         throw std::runtime_error("Qwen MTP history exceeds context capacity");
     ops::DeviceScope scope(device);
     const bool explicit_positions = positions.defined();
-    auto pos = explicit_positions ? ops::contiguous(ops::cast(ops::copy(positions, device), kInt64))
+    auto pos = explicit_positions ? ops::contiguous(ops::cast(ops::copy(positions, device), tensor::kInt64))
                                   : ops::arange(state.position(), state.position() + tokens, device);
     if (!((pos.dim() == 1 && pos.numel() == tokens) ||
           (pos.dim() == 2 && pos.size(1) == tokens &&
@@ -38,9 +39,9 @@ Tensor Predictor::step(const Tensor& hidden, const Tensor& next_ids, const Tenso
 
     state.prepare(batch, tokens, options.kv_capacity);
     const auto kv = state.views();
-    auto ids = ops::contiguous(ops::copy(ops::cast(next_ids, kInt64), device));
+    auto ids = ops::contiguous(ops::copy(ops::cast(next_ids, tensor::kInt64), device));
     auto embedded = ops::measure("model.embed", device, [&] { return ops::embedding(ids, embedding); });
-    auto embedded_value = ops::cast(ops::contiguous(ops::cast(embedded, kFloat16)), hidden.scalar_type());
+    auto embedded_value = ops::cast(ops::contiguous(ops::cast(embedded, tensor::kFloat16)), hidden.scalar_type());
 
     AttentionStep attention;
     attention.positions = pos;
@@ -63,7 +64,7 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(std::span<const tyloi:
         throw std::overflow_error("Qwen MTP batch size overflow");
 
     std::vector<MtpState*> states;
-    std::vector<Tensor> hidden_rows, id_rows, positions;
+    std::vector<tensor::Tensor> hidden_rows, id_rows, positions;
     std::vector<AttentionStep> steps;
     states.reserve(rows.size());
     hidden_rows.reserve(rows.size());
@@ -71,7 +72,7 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(std::span<const tyloi:
     positions.reserve(rows.size());
     steps.reserve(rows.size());
 
-    ScalarType hidden_type = ScalarType::float32;
+    tensor::ScalarType hidden_type = tensor::ScalarType::float32;
     bool have_hidden_type = false;
     for (const auto& row : rows) {
         auto* state = row.state ? dynamic_cast<MtpState*>(row.state) : nullptr;
@@ -95,10 +96,10 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(std::span<const tyloi:
         state->prepare(1, 1, options.kv_capacity);
         states.push_back(state);
         hidden_rows.push_back(ops::contiguous(ops::copy(row.hidden, device)));
-        id_rows.push_back(ops::contiguous(ops::copy(ops::cast(row.ids, kInt64), device)));
+        id_rows.push_back(ops::contiguous(ops::copy(ops::cast(row.ids, tensor::kInt64), device)));
 
         const bool explicit_positions = row.positions.defined();
-        auto current = explicit_positions ? ops::contiguous(ops::cast(ops::copy(row.positions, device), kInt64))
+        auto current = explicit_positions ? ops::contiguous(ops::cast(ops::copy(row.positions, device), tensor::kInt64))
                                           : ops::arange(state->position(), state->position() + 1, device);
         if (!((current.dim() == 1 && current.numel() == 1) ||
               (current.dim() == 2 && current.size(1) == 1 &&
@@ -119,10 +120,10 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(std::span<const tyloi:
     auto hidden = ops::cat(hidden_rows, 0);
     auto ids = ops::cat(id_rows, 0);
     auto embedded = ops::embedding(ids, embedding);
-    auto embedded_value = ops::cast(ops::contiguous(ops::cast(embedded, kFloat16)), hidden.scalar_type());
+    auto embedded_value = ops::cast(ops::contiguous(ops::cast(embedded, tensor::kFloat16)), hidden.scalar_type());
     auto embedded_norm = normalize_activation(*this, embedded_value, embedding_norm);
     auto hidden_normed = normalize_activation(*this, hidden, hidden_norm);
-    std::array<Tensor, 2> fusion_inputs{embedded_norm, hidden_normed};
+    std::array<tensor::Tensor, 2> fusion_inputs{embedded_norm, hidden_normed};
     auto current = ops::project(ops::cat(fusion_inputs, -1), fusion);
 
     auto trace_for = [&](int layer) { return options.trace && options.trace_layer == layer ? options.trace : nullptr; };
@@ -152,9 +153,10 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(std::span<const tyloi:
     return result;
 }
 
-Tensor Predictor::forward(const Tensor& hidden, const Tensor& embeddings, const AttentionStep& step,
-                          std::span<const state::KvView> kv, const ops::RopeTable& rope, ops::Trace* trace,
-                          int trace_layer, bool history_only) const {
+tensor::Tensor Predictor::forward(const tensor::Tensor& hidden, const tensor::Tensor& embeddings,
+                                  const AttentionStep& step, std::span<const state::KvView> kv,
+                                  const ops::RopeTable& rope, ops::Trace* trace, int trace_layer,
+                                  bool history_only) const {
     if (!hidden || !embeddings || hidden.dim() != 3 || embeddings.dim() != 3 || hidden.size(0) <= 0 ||
         hidden.size(1) <= 0 || hidden.size(2) <= 0 || hidden.size(2) != config.hidden_size ||
         embeddings.size(0) != hidden.size(0) || embeddings.size(1) != hidden.size(1) ||
@@ -169,15 +171,15 @@ Tensor Predictor::forward(const Tensor& hidden, const Tensor& embeddings, const 
         throw std::runtime_error("Qwen MTP history exceeds context capacity");
 
     auto trace_for = [&](int layer) { return trace && trace_layer == layer ? trace : nullptr; };
-    auto record = [&](const char* name, const Tensor& value) {
+    auto record = [&](const char* name, const tensor::Tensor& value) {
         if (auto* output = trace_for(0))
-            output->emplace_back(name, ops::clone(ops::contiguous(ops::cast(value, kFloat32))));
+            output->emplace_back(name, ops::clone(ops::contiguous(ops::cast(value, tensor::kFloat32))));
     };
     auto embedded_norm = normalize_activation(*this, embeddings, embedding_norm);
     auto hidden_value = normalize_activation(*this, hidden, hidden_norm);
     record("mtp.embedding_norm", embedded_norm);
     record("mtp.hidden_norm", hidden_value);
-    std::array<Tensor, 2> fusion_inputs{embedded_norm, hidden_value};
+    std::array<tensor::Tensor, 2> fusion_inputs{embedded_norm, hidden_value};
     auto current = ops::project(ops::cat(fusion_inputs, -1), fusion);
     record("mtp.fusion", current);
 

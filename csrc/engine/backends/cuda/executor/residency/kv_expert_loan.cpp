@@ -43,7 +43,7 @@ void KvExpertLoan::begin_speculative(int rows) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (speculative_rows_)
         throw std::logic_error("nested KV expert speculation");
-    if (rows < 1 || rows > tyloi::engine::RouteHistory::max_speculative_rows)
+    if (rows < 1 || rows > tyloi::weights::RouteHistory::max_speculative_rows)
         throw std::invalid_argument("invalid KV expert speculative rows");
     speculative_keys_.clear();
     packet_sources_ = {};
@@ -85,7 +85,7 @@ void KvExpertLoan::discard_speculative() noexcept {
     }
 }
 
-std::size_t KvExpertLoan::add(::tyloi::DenseTensor owner, int64_t capacity, std::size_t row_bytes, bool prefix,
+std::size_t KvExpertLoan::add(tensor::DenseTensor owner, int64_t capacity, std::size_t row_bytes, bool prefix,
                               int64_t ratio, bool manual, bool external) {
     std::lock_guard<std::mutex> lock(mutex_);
     Region region;

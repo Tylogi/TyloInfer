@@ -26,13 +26,13 @@ struct PredictorState final : tyloi::models::MtpState {
     explicit PredictorState(const Predictor& owner, bool initialize_layers = true);
     ~PredictorState() override;
     int64_t position() const noexcept override;
-    std::vector<Tensor> storage() const override;
+    std::vector<tensor::Tensor> storage() const override;
     std::unique_ptr<tyloi::models::Restore> prepare_restore(const MtpSessionState&) override;
     void release_graphs() noexcept override { graphs.reset(); }
 
     const Predictor& owner;
     std::vector<std::unique_ptr<LayerState>> layer_states;
-    std::vector<::tyloi::Tensor> positions;
+    std::vector<tensor::Tensor> positions;
     std::vector<int64_t> lengths;
     int64_t batch = 0;
     std::shared_ptr<PredictorGraphs> graphs;
@@ -40,12 +40,12 @@ struct PredictorState final : tyloi::models::MtpState {
 
 struct Predictor final : tyloi::models::Mtp {
     tyloi::models::qwen4_exp::Config config;
-    ::tyloi::Tensor embedding, output;
-    ::tyloi::Tensor draft_output, draft_token_ids;
+    tensor::Tensor embedding, output;
+    tensor::Tensor draft_output, draft_token_ids;
     double softcap = 0;
-    ::tyloi::Device device;
-    ::tyloi::Tensor embedding_norm, hidden_norm;
-    ::tyloi::Tensor embedding_fusion, hidden_fusion;
+    tensor::Device device;
+    tensor::Tensor embedding_norm, hidden_norm;
+    tensor::Tensor embedding_fusion, hidden_fusion;
     std::unique_ptr<tyloi::ops::Residual> final_mixer;
     std::vector<std::unique_ptr<Layer>> layers;
 
@@ -57,26 +57,29 @@ struct Predictor final : tyloi::models::Mtp {
     static std::optional<Predictor> load_if_present(const tyloi::weights::Loader& weights,
                                                     const tyloi::models::LoadOptions& options,
                                                     const tyloi::models::qwen4_exp::Config& main,
-                                                    ::tyloi::Tensor embedding, ::tyloi::Tensor output, double softcap,
+                                                    tensor::Tensor embedding, tensor::Tensor output, double softcap,
                                                     LayerFactory factory = nullptr);
 
-    Tensor embed(Tensor ids) const;
-    Tensor logits(Tensor hidden) const;
-    Tensor fuse(const Tensor& hidden, Tensor embeddings) const;
+    tensor::Tensor embed(tensor::Tensor ids) const;
+    tensor::Tensor logits(tensor::Tensor hidden) const;
+    tensor::Tensor fuse(const tensor::Tensor& hidden, tensor::Tensor embeddings) const;
 
     std::unique_ptr<tyloi::models::MtpState> make_state() const override;
     void reset(tyloi::models::MtpState&, int64_t next_batch = 1) const override;
     void reset_for_request(tyloi::models::MtpState&, int64_t next_batch = 1) const override;
-    std::vector<std::pair<Device, std::size_t>> growth(const tyloi::models::MtpState&, const Tensor& hidden,
-                                                       const Tensor& ids, const Tensor& positions,
-                                                       const tyloi::models::ForwardOptions&) const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth(const tyloi::models::MtpState&,
+                                                               const tensor::Tensor& hidden, const tensor::Tensor& ids,
+                                                               const tensor::Tensor& positions,
+                                                               const tyloi::models::ForwardOptions&) const override;
 
-    std::pair<Tensor, Tensor> evaluate(tyloi::models::MtpState&, const Tensor& hidden, const Tensor& ids,
-                                       int64_t depth = 0, bool cache = true, const Tensor& supplied_positions = {},
-                                       const Tensor& supplied_embeddings = {}, bool history_only = false) const;
+    std::pair<tensor::Tensor, tensor::Tensor> evaluate(tyloi::models::MtpState&, const tensor::Tensor& hidden,
+                                                       const tensor::Tensor& ids, int64_t depth = 0, bool cache = true,
+                                                       const tensor::Tensor& supplied_positions = {},
+                                                       const tensor::Tensor& supplied_embeddings = {},
+                                                       bool history_only = false) const;
 
-    tyloi::models::MtpStep step(tyloi::models::MtpState&, const tyloi::Tensor& hidden, const tyloi::Tensor& ids,
-                                const tyloi::Tensor& positions = {},
+    tyloi::models::MtpStep step(tyloi::models::MtpState&, const tensor::Tensor& hidden, const tensor::Tensor& ids,
+                                const tensor::Tensor& positions = {},
                                 const tyloi::models::ForwardOptions& = {}) const override;
     std::vector<tyloi::models::MtpStep> batch_step(std::span<const tyloi::models::MtpRow>,
                                                    const tyloi::models::ForwardOptions& = {}) const override;
@@ -103,23 +106,24 @@ struct Predictor final : tyloi::models::Mtp {
     std::size_t predictor_history_flush_threshold() const override;
     std::size_t predictor_parked_history_flush_threshold() const override;
     std::size_t prefill_workspace_bytes(std::int64_t tokens) const override;
-    tyloi::models::MtpStep prefill(tyloi::models::MtpState&, const tyloi::Tensor& hidden, const tyloi::Tensor& ids,
-                                   const tyloi::Tensor& positions,
+    tyloi::models::MtpStep prefill(tyloi::models::MtpState&, const tensor::Tensor& hidden, const tensor::Tensor& ids,
+                                   const tensor::Tensor& positions,
                                    const tyloi::models::ForwardOptions& options) const override;
     std::unique_ptr<tyloi::engine::mtp::DepthPolicy> depth_policy(int maximum_depth,
                                                                   tyloi::engine::mtp::PolicyState& state,
                                                                   tyloi::engine::mtp::DepthCost cost) const override;
     bool supports_session_state(const tyloi::models::MtpState&) const noexcept override;
-    MtpSessionState capture_session_state(const tyloi::models::MtpState&, int64_t, const tyloi::Tensor&) const override;
+    MtpSessionState capture_session_state(const tyloi::models::MtpState&, int64_t,
+                                          const tensor::Tensor&) const override;
     std::optional<MtpSessionState> capture_host_session_state(const tyloi::models::MtpState&, std::int64_t,
-                                                              const tyloi::Tensor&) const override;
+                                                              const tensor::Tensor&) const override;
 
   private:
-    MtpSessionState capture_session(const tyloi::models::MtpState&, std::int64_t, const tyloi::Tensor&,
+    MtpSessionState capture_session(const tyloi::models::MtpState&, std::int64_t, const tensor::Tensor&,
                                     bool host) const;
-    static void validate_positions(const Tensor& positions, int64_t batch, int64_t tokens);
-    Tensor normalize_positions(const Tensor& positions, int64_t batch, int64_t tokens) const;
-    std::size_t position_growth(const Tensor& positions, int64_t batch, int64_t tokens) const;
+    static void validate_positions(const tensor::Tensor& positions, int64_t batch, int64_t tokens);
+    tensor::Tensor normalize_positions(const tensor::Tensor& positions, int64_t batch, int64_t tokens) const;
+    std::size_t position_growth(const tensor::Tensor& positions, int64_t batch, int64_t tokens) const;
 };
 
 } // namespace tyloi::models::qwen4_exp

@@ -42,8 +42,8 @@ template <typename Variant> array materialize_weight_fp16(const Variant& weight,
     auto dense = std::visit(
         [&](const auto& value) -> array {
             using Weight = std::decay_t<decltype(value)>;
-            if constexpr (std::is_same_v<Weight, tyloi::Tensor>) {
-                return tyloi::metal::as_array(tyloi::metal::ops::cast(value, tyloi::ScalarType::float16));
+            if constexpr (std::is_same_v<Weight, tensor::Tensor>) {
+                return tyloi::metal::as_array(tyloi::metal::ops::cast(value, tensor::ScalarType::float16));
             } else if constexpr (std::is_same_v<Weight, MlxMxWeight>) {
                 return value.dequantize(mlx::core::float16);
             } else {
@@ -76,18 +76,18 @@ MlxFp16WeightScope::~MlxFp16WeightScope() {
 
 MlxChannelFp8Weight MlxChannelFp8Weight::from_blob(std::span<const std::uint8_t> blob) {
     namespace mx = mlx::core;
-    const auto layout = channel_fp8::parse(reinterpret_cast<const std::byte*>(blob.data()), blob.size());
+    const auto layout = encoding::fp8::parse(reinterpret_cast<const std::byte*>(blob.data()), blob.size());
     const auto outputs = static_cast<int>(layout.outputs);
     const auto width = static_cast<int>(layout.width);
     if (width % 32)
         throw std::invalid_argument("Metal channel FP8 requires a weight width divisible by 32");
 
     auto values =
-        array(mx::allocator::malloc(layout.scales - channel_fp8::header_bytes), {outputs, width / 4}, mx::uint32);
-    std::memcpy(values.data<std::uint32_t>(), blob.data() + channel_fp8::header_bytes, values.nbytes());
-    const auto dtype = layout.scale_kind == channel_fp8::ScaleKind::Bf16  ? mx::bfloat16
-                       : layout.scale_kind == channel_fp8::ScaleKind::F16 ? mx::float16
-                                                                          : mx::float32;
+        array(mx::allocator::malloc(layout.scales - encoding::fp8::header_bytes), {outputs, width / 4}, mx::uint32);
+    std::memcpy(values.data<std::uint32_t>(), blob.data() + encoding::fp8::header_bytes, values.nbytes());
+    const auto dtype = layout.scale_kind == encoding::fp8::ScaleKind::Bf16  ? mx::bfloat16
+                       : layout.scale_kind == encoding::fp8::ScaleKind::F16 ? mx::float16
+                                                                            : mx::float32;
     auto scales = array(mx::allocator::malloc(layout.bytes - layout.scales), {outputs}, dtype);
     std::memcpy(scales.data<std::uint8_t>(), blob.data() + layout.scales, scales.nbytes());
 
@@ -254,8 +254,8 @@ array MlxChannelFp8Weight::embedding(const array& rows, Dtype dtype) const {
 }
 
 namespace {
-using StorageList = std::vector<std::shared_ptr<tyloi::TensorStorage>>;
-void append_backings(StorageList& result, const tyloi::Tensor& value) {
+using StorageList = std::vector<std::shared_ptr<tensor::TensorStorage>>;
+void append_backings(StorageList& result, const tensor::Tensor& value) {
     auto items = value.backings();
     result.insert(result.end(), items.begin(), items.end());
 }
@@ -265,17 +265,17 @@ void append_backings(StorageList& result, const array& value) {
 }
 } // namespace
 
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxLinear::backings() const {
+std::vector<std::shared_ptr<tensor::TensorStorage>> MlxLinear::backings() const {
     return std::visit([](const auto& weight) { return weight.backings(); }, weight_);
 }
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxTqWeight::backings() const {
+std::vector<std::shared_ptr<tensor::TensorStorage>> MlxTqWeight::backings() const {
     StorageList result;
     append_backings(result, words_);
     append_backings(result, descriptors_);
     append_backings(result, scales_);
     return result;
 }
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxGgufWeight::backings() const {
+std::vector<std::shared_ptr<tensor::TensorStorage>> MlxGgufWeight::backings() const {
     StorageList result;
     append_backings(result, bytes_);
     if (planes_)
@@ -290,7 +290,7 @@ std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxGgufWeight::backings() con
         append_backings(result, rotation_->signs);
     return result;
 }
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxAffineWeight::backings() const {
+std::vector<std::shared_ptr<tensor::TensorStorage>> MlxAffineWeight::backings() const {
     StorageList result;
     append_backings(result, values_);
     append_backings(result, scales_);
@@ -317,7 +317,7 @@ MlxLinear::MlxLinear(MlxChannelFp8Weight weight)
     : weight_(weight), input_size_(weight.input_size()), output_size_(weight.output_size()) {}
 
 MlxLinear::MlxLinear(array weight) : weight_(tyloi::metal::tensor(std::move(weight))) {
-    const auto& dense = std::get<tyloi::Tensor>(weight_);
+    const auto& dense = std::get<tensor::Tensor>(weight_);
     if (dense.dim() != 2) {
         throw std::runtime_error("dense linear weight must have rank two");
     }
@@ -355,7 +355,7 @@ array MlxLinear::operator()(const array& input) const {
                    : result;
     }
     return tyloi::metal::as_array(
-        tyloi::metal::ops::dense_project(tyloi::metal::tensor(input), std::get<tyloi::Tensor>(weight_)));
+        tyloi::metal::ops::dense_project(tyloi::metal::tensor(input), std::get<tensor::Tensor>(weight_)));
 }
 
 array MlxLinear::moe_shared(const array& input, const array& routed_pairs, const array& route_weights,
@@ -387,7 +387,7 @@ array MlxLinear::grouped_row_matmul(const array& input, int group_count) const {
     if (const auto* packed = std::get_if<MlxMxWeight>(&weight_); packed != nullptr && packed->bits() == 8) {
         return packed->grouped_row_matmul(input, group_count);
     }
-    if (const auto* weight = std::get_if<tyloi::Tensor>(&weight_)) {
+    if (const auto* weight = std::get_if<tensor::Tensor>(&weight_)) {
         const auto* dense = &tyloi::metal::as_array(*weight);
         auto source = input;
         if (source.dtype() != dense->dtype()) {
@@ -457,7 +457,7 @@ std::optional<MlxGroupedLinearWeightRef> MlxLinear::grouped_weight_ref() const n
     if (const auto* packed = std::get_if<MlxMxWeight>(&weight_)) {
         return MlxGroupedLinearWeightRef{packed};
     }
-    if (const auto* dense = std::get_if<tyloi::Tensor>(&weight_)) {
+    if (const auto* dense = std::get_if<tensor::Tensor>(&weight_)) {
         return MlxGroupedLinearWeightRef{&tyloi::metal::as_array(*dense)};
     }
     return std::nullopt;
@@ -481,7 +481,7 @@ const MlxChannelFp8Weight* MlxLinear::channel_fp8_weight_ref() const noexcept {
 }
 
 const array* MlxLinear::dense_weight_ref() const noexcept {
-    const auto* dense = std::get_if<tyloi::Tensor>(&weight_);
+    const auto* dense = std::get_if<tensor::Tensor>(&weight_);
     return dense ? &tyloi::metal::as_array(*dense) : nullptr;
 }
 
@@ -494,12 +494,12 @@ void MlxLinear::materialize_fp16() {
         return;
     if (std::holds_alternative<MlxTqWeight>(weight_))
         return;
-    if (const auto* dense = std::get_if<tyloi::Tensor>(&weight_);
+    if (const auto* dense = std::get_if<tensor::Tensor>(&weight_);
         dense && (!g_fp16_weight_scopes || tyloi::metal::as_array(*dense).dtype() == mlx::core::float16))
         return;
     auto dense = materialize_weight_fp16(weight_, output_size_);
     weight_ = tyloi::metal::tensor(std::move(dense));
-    tyloi::weights::observe_weight(std::get<tyloi::Tensor>(weight_));
+    tyloi::weights::observe_weight(std::get<tensor::Tensor>(weight_));
 }
 
 MlxEmbedding::MlxEmbedding(MlxTqWeight weight)
@@ -513,7 +513,7 @@ MlxEmbedding::MlxEmbedding(MlxMxWeight weight)
     : vocabulary_size_(weight.output_size()), hidden_size_(weight.input_size()), weight_(std::move(weight)) {}
 
 MlxEmbedding::MlxEmbedding(array weight) : weight_(tyloi::metal::tensor(std::move(weight))) {
-    const auto& dense = std::get<tyloi::Tensor>(weight_);
+    const auto& dense = std::get<tensor::Tensor>(weight_);
     if (dense.dim() != 2) {
         throw std::runtime_error("dense embedding weight must have rank two");
     }
@@ -528,12 +528,12 @@ void MlxEmbedding::materialize_fp16() {
         return;
     if (std::holds_alternative<MlxTqWeight>(weight_))
         return;
-    if (const auto* dense = std::get_if<tyloi::Tensor>(&weight_);
+    if (const auto* dense = std::get_if<tensor::Tensor>(&weight_);
         dense && (!g_fp16_weight_scopes || tyloi::metal::as_array(*dense).dtype() == mlx::core::float16))
         return;
     auto dense = materialize_weight_fp16(weight_, vocabulary_size_);
     weight_ = tyloi::metal::tensor(std::move(dense));
-    tyloi::weights::observe_weight(std::get<tyloi::Tensor>(weight_));
+    tyloi::weights::observe_weight(std::get<tensor::Tensor>(weight_));
 }
 
 Dtype MlxEmbedding::preferred_activation_dtype() const noexcept {
@@ -566,7 +566,7 @@ array MlxEmbedding::operator()(const array& token_ids, Dtype dtype) const {
         ids = mlx::core::astype(ids, mlx::core::int32);
     }
     auto result = tyloi::metal::as_array(
-        tyloi::metal::ops::dense_embedding(tyloi::metal::tensor(std::move(ids)), std::get<tyloi::Tensor>(weight_)));
+        tyloi::metal::ops::dense_embedding(tyloi::metal::tensor(std::move(ids)), std::get<tensor::Tensor>(weight_)));
     return result.dtype() == dtype ? result : mlx::core::astype(result, dtype);
 }
 
@@ -584,7 +584,7 @@ array MlxEmbedding::project(const array& input) const {
         return packed->matmul(input);
     }
     return tyloi::metal::as_array(
-        tyloi::metal::ops::dense_project(tyloi::metal::tensor(input), std::get<tyloi::Tensor>(weight_)));
+        tyloi::metal::ops::dense_project(tyloi::metal::tensor(input), std::get<tensor::Tensor>(weight_)));
 }
 
 } // namespace tyloi::metal

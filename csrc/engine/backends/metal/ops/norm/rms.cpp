@@ -76,13 +76,15 @@ const mlx::core::fast::CustomKernelFunction& fused_fp16_rms_norm_kernel() {
 
 } // namespace
 
-Tensor rms_norm(const Tensor& input, const Tensor& weight, double eps, double offset, ScalarType output_type) {
-    const Device device{DeviceType::metal, 0};
+tensor::Tensor rms_norm(const tensor::Tensor& input, const tensor::Tensor& weight, double eps, double offset,
+                        tensor::ScalarType output_type) {
+    const tensor::Device device{tensor::DeviceType::metal, 0};
     if (!input.defined() || !weight.defined() || input.is_encoded() || weight.is_encoded() ||
         input.device() != device || weight.device() != device || input.dim() == 0 || weight.dim() == 0 ||
         input.size(-1) <= 0 || weight.numel() != input.size(-1) || weight.size(-1) != input.size(-1))
         throw std::invalid_argument("rms_norm input and weight are incompatible");
-    if (output_type != ScalarType::float16 && output_type != ScalarType::bfloat16 && output_type != ScalarType::float32)
+    if (output_type != tensor::ScalarType::float16 && output_type != tensor::ScalarType::bfloat16 &&
+        output_type != tensor::ScalarType::float32)
         throw std::invalid_argument("unsupported rms_norm output type");
     const float epsilon = static_cast<float>(eps), weight_offset = static_cast<float>(offset);
     if (!std::isfinite(eps) || !std::isfinite(epsilon) || epsilon <= 0 || !std::isfinite(offset) ||
@@ -103,8 +105,8 @@ Tensor rms_norm(const Tensor& input, const Tensor& weight, double eps, double of
         source = mlx::core::astype(source, mlx::core::float16, stream);
     const auto result_dtype = metal::dtype(output_type);
     const auto rows = source.size() / std::size_t(width);
-    if (source.dtype() == mlx::core::float16 && result_dtype != mlx::core::float32 && width >= 1024 &&
-        width <= 8192 && width % 128 == 0 && rows >= 1 && rows <= 8) {
+    if (source.dtype() == mlx::core::float16 && result_dtype != mlx::core::float32 && width >= 1024 && width <= 8192 &&
+        width % 128 == 0 && rows >= 1 && rows <= 8) {
         const int threads = std::min(width / 4, 1024);
         auto contiguous =
             mlx::core::contiguous(mlx::core::reshape(source, Shape{int(rows), width}, stream), false, stream);

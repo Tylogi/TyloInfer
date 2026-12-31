@@ -6,14 +6,14 @@
 
 namespace tyloi::cuda::ops {
 
-std::array<::tyloi::DenseTensor, 2> residual_norm(::tyloi::DenseTensor residual, ::tyloi::DenseTensor value,
-                                                  const ::tyloi::Tensor& weight, double eps, double offset, bool bf16);
+std::array<tensor::DenseTensor, 2> residual_norm(tensor::DenseTensor residual, tensor::DenseTensor value,
+                                                 const tensor::Tensor& weight, double eps, double offset, bool bf16);
 
-std::array<::tyloi::DenseTensor, 2> recurrent_norm(::tyloi::DenseTensor residual, ::tyloi::DenseTensor value,
-                                                   const ::tyloi::Tensor& weight, double eps, double offset);
+std::array<tensor::DenseTensor, 2> recurrent_norm(tensor::DenseTensor residual, tensor::DenseTensor value,
+                                                  const tensor::Tensor& weight, double eps, double offset);
 
-::tyloi::DenseTensor residual_add(::tyloi::DenseTensor residual, ::tyloi::DenseTensor value);
+tensor::DenseTensor residual_add(tensor::DenseTensor residual, tensor::DenseTensor value);
 
-::tyloi::DenseTensor recurrent_add(::tyloi::DenseTensor residual, ::tyloi::DenseTensor value);
+tensor::DenseTensor recurrent_add(tensor::DenseTensor residual, tensor::DenseTensor value);
 
 } // namespace tyloi::cuda::ops

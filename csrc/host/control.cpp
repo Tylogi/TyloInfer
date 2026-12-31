@@ -95,25 +95,23 @@ int run(int argc, char** argv) {
 #endif
     }
     host::Ledger ledger;
-    rpc::Server server(
-        options.listen, options.endpoint_file,
-        {host::sample_hardware, host::refresh_hardware, host::model::inspect_model, host::model::decode_tokens,
-         host::model::planning_metadata,
-         [&](planning::Request request, const std::string& id, const rpc::HardwareInfo& sample) {
-             return ledger.plan(std::move(request), id, sample);
-         },
-         [&](const std::string& id, const rpc::DeviceBytes& bytes, std::uint64_t ram) {
-             ledger.calibrate(id, bytes, ram);
-         },
-         [&](const std::string& id, const rpc::HardwareInfo& sample, std::uint64_t gpu, std::uint64_t ram) {
-             return ledger.reserve_budget(id, sample, gpu, ram);
-         },
-         [&](const std::string& id) { ledger.rollback_budget(id); },
-         [&](const std::string& id) { ledger.release(id); },
-         [&](const std::string& devices) {
-             return std::make_unique<host::Process>(options.worker_bin, devices, options.log_level);
-         },
-         stop});
+    rpc::Server server(options.listen, options.endpoint_file,
+                       {host::sample_hardware, host::refresh_hardware, host::inspect_model, host::decode_tokens,
+                        host::planning_metadata,
+                        [&](planning::Request request, const std::string& id, const rpc::HardwareInfo& sample) {
+                            return ledger.plan(std::move(request), id, sample);
+                        },
+                        [&](const std::string& id, const rpc::DeviceBytes& bytes, std::uint64_t ram) {
+                            ledger.calibrate(id, bytes, ram);
+                        },
+                        [&](const std::string& id, const rpc::HardwareInfo& sample, std::uint64_t gpu,
+                            std::uint64_t ram) { return ledger.reserve_budget(id, sample, gpu, ram); },
+                        [&](const std::string& id) { ledger.rollback_budget(id); },
+                        [&](const std::string& id) { ledger.release(id); },
+                        [&](const std::string& devices) {
+                            return std::make_unique<host::Process>(options.worker_bin, devices, options.log_level);
+                        },
+                        stop});
     if (options.log_level == "debug")
         std::clog << "Host control service listening on " << options.listen << '\n';
 #ifdef __linux__

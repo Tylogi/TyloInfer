@@ -27,8 +27,8 @@ std::string_view PackageSource::architecture() const noexcept { return "qwen4"; 
 std::optional<ModelGraph> PackageSource::model_graph() const { return {}; }
 const std::vector<std::filesystem::path>& PackageSource::source_paths() const noexcept { return paths; }
 const std::unordered_map<std::string, std::string>& PackageSource::metadata() const noexcept { return properties; }
-const std::vector<TensorMetadata>& PackageSource::tensors() const noexcept { return records; }
-const TensorMetadata* PackageSource::find_tensor(std::string_view) const noexcept { return nullptr; }
+const std::vector<tyloi::weights::TensorMetadata>& PackageSource::tensors() const noexcept { return records; }
+const tyloi::weights::TensorMetadata* PackageSource::find_tensor(std::string_view) const noexcept { return nullptr; }
 void PackageSource::read_range_into(std::string_view, std::uint64_t, std::byte*, std::size_t) const {
     throw std::logic_error("package selection fixture has no tensor bytes");
 }
@@ -36,12 +36,13 @@ const std::vector<std::string>& PackageSource::assets() const noexcept { return 
 bool PackageSource::has_asset(std::string_view) const noexcept { return false; }
 std::vector<std::byte> PackageSource::read_asset(std::string_view) const { return {}; }
 
-Tensor values(std::vector<int64_t> shape, ScalarType dtype) {
-    auto host = cuda::empty(shape, TensorOptions{}.device(kCPU).dtype(kFloat32));
+tyloi::tensor::Tensor values(std::vector<int64_t> shape, tyloi::tensor::ScalarType dtype) {
+    auto host =
+        cuda::empty(shape, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (int64_t i = 0; i < host.numel(); ++i)
         host.data_ptr<float>()[i] = std::sin(float(i) * .123f) * 3.7f;
     auto typed = host.to(dtype);
-    if (dtype == kFloat16 && typed.numel() >= 5) {
+    if (dtype == tyloi::tensor::kFloat16 && typed.numel() >= 5) {
         auto* bits = static_cast<std::uint16_t*>(typed.data_ptr());
         bits[0] = 0x8000;
         bits[1] = 0x0001;
@@ -49,10 +50,10 @@ Tensor values(std::vector<int64_t> shape, ScalarType dtype) {
         bits[3] = 0x7e15;
         bits[4] = 0xfe29;
     }
-    return typed.to(kCUDA);
+    return typed.to(tyloi::tensor::kCUDA);
 }
 
-void same(const Tensor& actual, const Tensor& expected) {
+void same(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected) {
     auto a = actual.dense().cpu(), b = expected.dense().cpu();
     require(a.sizes() == b.sizes() && a.scalar_type() == b.scalar_type(), "operator output changed shape or dtype");
     require(a.nbytes() == b.nbytes() && (!a.nbytes() || !std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes())),
@@ -60,9 +61,9 @@ void same(const Tensor& actual, const Tensor& expected) {
 }
 
 void reference_routed_q8(ggml_type type, const uint64_t* addresses, uint64_t stride, int experts, int rows, int columns,
-                         const DenseTensor& ids, const DenseTensor& groups, int tokens, int routes,
-                         const DenseTensor& input, bool routed_input, DenseTensor& output, cudaStream_t stream,
-                         bool preserve_missing) {
+                         const tyloi::tensor::DenseTensor& ids, const tyloi::tensor::DenseTensor& groups, int tokens,
+                         int routes, const tyloi::tensor::DenseTensor& input, bool routed_input,
+                         tyloi::tensor::DenseTensor& output, cudaStream_t stream, bool preserve_missing) {
     if (tokens <= 8) {
         cuda::gguf::grouped_routed_matvec_q8(type, addresses, stride, experts, rows, columns, ids.data_ptr<int64_t>(),
                                              groups.data_ptr<cuda::RouteGroup>(), tokens, routes, input.data_ptr(),
@@ -85,7 +86,7 @@ void reference_routed_q8(ggml_type type, const uint64_t* addresses, uint64_t str
         const auto offset = int64_t(start) * input_stride;
         const void* activation = static_cast<const uint8_t*>(input.data_ptr()) + offset;
         auto* destination = output.data_ptr<float>() + int64_t(start) * routes * rows;
-        DenseTensor padded_ids, padded_input, padded_output;
+        tyloi::tensor::DenseTensor padded_ids, padded_input, padded_output;
         // Inactive rows keep the eight-row reduction tree at a ragged tail.
         // A singleton uses a different Q6 tree even with identical weights.
         if (count < 8) {
@@ -121,17 +122,18 @@ void reference_routed_q8(ggml_type type, const uint64_t* addresses, uint64_t str
                 "wide routed projection exceeds FP32 reduction rounding error");
 }
 
-Tensor random_values(std::vector<int64_t> shape, ScalarType dtype, unsigned seed) {
-    auto host = cuda::empty(shape, TensorOptions{}.device(kCPU).dtype(kFloat32));
+tyloi::tensor::Tensor random_values(std::vector<int64_t> shape, tyloi::tensor::ScalarType dtype, unsigned seed) {
+    auto host =
+        cuda::empty(shape, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     std::mt19937 generator(seed);
     std::normal_distribution<float> distribution(0, .2f);
     for (int64_t i = 0; i < host.numel(); ++i)
         host.data_ptr<float>()[i] = distribution(generator);
-    return host.to(dtype).to(kCUDA);
+    return host.to(dtype).to(tyloi::tensor::kCUDA);
 }
 
-void close(const Tensor& actual, const Tensor& expected) {
-    auto a = actual.dense().to(kFloat32).cpu(), b = expected.dense().to(kFloat32).cpu();
+void close(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected) {
+    auto a = actual.dense().to(tyloi::tensor::kFloat32).cpu(), b = expected.dense().to(tyloi::tensor::kFloat32).cpu();
     require(a.sizes() == b.sizes(), "router output shape changed");
     for (int64_t i = 0; i < a.numel(); ++i) {
         const float x = a.data_ptr<float>()[i], y = b.data_ptr<float>()[i];
@@ -140,10 +142,10 @@ void close(const Tensor& actual, const Tensor& expected) {
     }
 }
 
-Tensor quantized_residual_weight(int rows, int columns, ggml_type type, unsigned seed) {
-    auto source = random_values({rows, columns}, kFloat32, rows + columns + seed).dense().cpu();
+tyloi::tensor::Tensor quantized_residual_weight(int rows, int columns, ggml_type type, unsigned seed) {
+    auto source = random_values({rows, columns}, tyloi::tensor::kFloat32, rows + columns + seed).dense().cpu();
     const auto stride = columns / ggml_blck_size(type) * ggml_type_size(type);
-    auto host = cuda::empty({int64_t(rows * stride)}, source.options().dtype(kUInt8));
+    auto host = cuda::empty({int64_t(rows * stride)}, source.options().dtype(tyloi::tensor::kUInt8));
     if (type == GGML_TYPE_Q8_0)
         quantize_row_q8_0_ref(source.data_ptr<float>(), static_cast<block_q8_0*>(host.data_ptr()), source.numel());
     else if (type == GGML_TYPE_Q4_K)
@@ -154,8 +156,8 @@ Tensor quantized_residual_weight(int rows, int columns, ggml_type type, unsigned
         quantize_row_iq4_xs_ref(source.data_ptr<float>(), static_cast<block_iq4_xs*>(host.data_ptr()), source.numel());
     else
         quantize_row_q5_K_ref(source.data_ptr<float>(), static_cast<block_q5_K*>(host.data_ptr()), source.numel());
-    auto encoded = std::make_shared<GgmlQuantizedTensor>();
-    encoded->packed = host.to(kCUDA);
+    auto encoded = std::make_shared<tyloi::encoding::GgmlQuantizedTensor>();
+    encoded->packed = host.to(tyloi::tensor::kCUDA);
     encoded->out = rows;
     encoded->neuron_len = columns;
     encoded->row_bytes = stride;
@@ -163,9 +165,10 @@ Tensor quantized_residual_weight(int rows, int columns, ggml_type type, unsigned
     return encoded;
 }
 
-void close_affine_projection(const Tensor& actual, const Tensor& expected) {
+void close_affine_projection(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected) {
     auto a = actual.dense().cpu(), b = expected.dense().cpu();
-    require(a.sizes() == b.sizes() && a.scalar_type() == kFloat32 && b.scalar_type() == kFloat32,
+    require(a.sizes() == b.sizes() && a.scalar_type() == tyloi::tensor::kFloat32 &&
+                b.scalar_type() == tyloi::tensor::kFloat32,
             "affine projection shape or dtype changed");
     double error = 0, energy = 0;
     for (int64_t i = 0; i < a.numel(); ++i) {
@@ -178,10 +181,10 @@ void close_affine_projection(const Tensor& actual, const Tensor& expected) {
     require(error <= 1e-12 * std::max(energy, 1e-20), "affine projection error is excessive");
 }
 
-void close_gate_hidden(const Tensor& actual, const Tensor& expected) {
+void close_gate_hidden(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected) {
     auto a = actual.dense().cpu(), b = expected.dense().cpu();
-    require(a.sizes() == b.sizes() && a.scalar_type() == kUInt8 && b.scalar_type() == kUInt8 &&
-                a.nbytes() % sizeof(block_q8_1) == 0,
+    require(a.sizes() == b.sizes() && a.scalar_type() == tyloi::tensor::kUInt8 &&
+                b.scalar_type() == tyloi::tensor::kUInt8 && a.nbytes() % sizeof(block_q8_1) == 0,
             "Gate/Up hidden packet layout changed");
     const auto* x = static_cast<const block_q8_1*>(a.data_ptr());
     const auto* y = static_cast<const block_q8_1*>(b.data_ptr());

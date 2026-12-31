@@ -51,7 +51,7 @@ template <class Base> class PlannedVerificationBatch : public Base {
     }
 
   protected:
-    StepSequence<std::vector<Decoded>> verify_fallback(std::vector<BatchState*> states, std::vector<Tensor> ids,
+    StepSequence<std::vector<Decoded>> verify_fallback(std::vector<BatchState*> states, std::vector<tensor::Tensor> ids,
                                                        std::span<const VerificationRow> verification) {
         if (planned_) {
             if (states.size() != ids.size() || states.size() != verification.size())

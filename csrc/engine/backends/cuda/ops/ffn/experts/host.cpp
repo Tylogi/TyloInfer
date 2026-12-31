@@ -52,14 +52,14 @@ std::size_t HostExpertMath::Plan::workspace_bytes(std::size_t rows, std::size_t 
     return bytes;
 }
 
-std::optional<HostExpertMath::Plan> HostExpertMath::plan(std::span<const Tensor> weights, ScalarType input,
-                                                         HostExpertActivation activation) {
+std::optional<HostExpertMath::Plan> HostExpertMath::plan(std::span<const tensor::Tensor> weights,
+                                                         tensor::ScalarType input, HostExpertActivation activation) {
     // The current public route exporter preserves F16 input as FP32 values.
     // A caller-provided activation callback alone is not a host math contract.
     const bool supported_activation = activation.rounding == HostExpertRounding::staged_f16
                                           ? activation.expression == SwiGluExpression::sigmoid_product
                                           : activation.expression == SwiGluExpression::silu_product;
-    if (weights.size() < 2 || weights.size() > 3 || input != kFloat16 ||
+    if (weights.size() < 2 || weights.size() > 3 || input != tensor::kFloat16 ||
         activation.kind != ::tyloi::ops::MlpActivation::silu_gated || !supported_activation ||
         !std::isfinite(activation.limit) || activation.limit < 0)
         return std::nullopt;
@@ -106,22 +106,22 @@ struct HostExpertMath::Impl {
     std::vector<Job> jobs;
     std::vector<int> source_rows;
     std::array<HostProjectionInput, 3> inputs;
-    DenseTensor gate_up, hidden, values;
+    tensor::DenseTensor gate_up, hidden, values;
 
     void clear_jobs() noexcept { jobs.clear(); }
 
-    static DenseTensor image_view(const std::shared_ptr<const std::byte>& owner, std::size_t bytes) {
+    static tensor::DenseTensor image_view(const std::shared_ptr<const std::byte>& owner, std::size_t bytes) {
         if (!owner || bytes > std::size_t(INT64_MAX))
             throw std::invalid_argument("invalid retained host expert image");
         auto view = cuda::from_blob(const_cast<std::byte*>(owner.get()), {std::int64_t(bytes)},
-                                    TensorOptions{}.device(kCPU).dtype(kUInt8));
+                                    tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8));
         view.storage()->owner = std::const_pointer_cast<std::byte>(owner);
         return view;
     }
 
-    static void resize(DenseTensor& value, int rows, int columns) {
+    static void resize(tensor::DenseTensor& value, int rows, int columns) {
         if (!value.defined() || value.size(0) < rows || value.size(1) != columns)
-            value = cuda::zeros({rows, columns}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+            value = cuda::zeros({rows, columns}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32));
     }
 };
 
@@ -151,8 +151,9 @@ struct HostGraphPlan {
     HostExpertMath::Plan math;
 };
 
-std::optional<HostGraphPlan> prepare_host_graph(std::span<const Tensor> projections, weights::RoutedBanks banks,
-                                                std::int64_t rows, ScalarType dtype, HostExpertActivation activation) {
+std::optional<HostGraphPlan> prepare_host_graph(std::span<const tensor::Tensor> projections, weights::RoutedBanks banks,
+                                                std::int64_t rows, tensor::ScalarType dtype,
+                                                HostExpertActivation activation) {
     if (banks.empty() || !banks.front() || !banks.front()->cache ||
         std::ranges::any_of(banks, [&](auto* bank) { return !bank || bank->cache != banks.front()->cache; }) ||
         std::ranges::all_of(banks, [](auto* bank) { return bank->resident_addresses.defined(); }))
@@ -164,8 +165,8 @@ std::optional<HostGraphPlan> prepare_host_graph(std::span<const Tensor> projecti
 }
 } // namespace
 
-void HostExpertMath::graph_requirements(std::span<const Tensor> projections, Device device, std::int64_t rows,
-                                        std::int64_t routes, std::size_t tiles, bool overlap,
+void HostExpertMath::graph_requirements(std::span<const tensor::Tensor> projections, tensor::Device device,
+                                        std::int64_t rows, std::int64_t routes, std::size_t tiles, bool overlap,
                                         HostExpertActivation activation, RoutedGraphRequirements& result) {
     std::array<const weights::RoutedExpertBank*, 3> banks{};
     if (!overlap || projections.size() < 2 || projections.size() > banks.size())
@@ -173,13 +174,13 @@ void HostExpertMath::graph_requirements(std::span<const Tensor> projections, Dev
     for (std::size_t role = 0; role < projections.size(); ++role)
         banks[role] = weights::expert_images(projections[role], device);
     const auto selected = std::span{banks}.first(projections.size());
-    const auto prepared = prepare_host_graph(projections, selected, rows, kFloat16, activation);
+    const auto prepared = prepare_host_graph(projections, selected, rows, tensor::kFloat16, activation);
     if (!prepared)
         return;
     const auto placement_words = host_workspace_add(1, host_workspace_mul(rows, host_workspace_add(routes, 31) / 32));
     result.add(device, host_workspace_mul(placement_words, sizeof(std::uint32_t)), tiles);
-    result.add(Device(kCPU), host_workspace_add(prepared->math.workspace_bytes(rows, routes), sizeof(std::uint32_t)),
-               tiles);
+    result.add(tensor::Device(tensor::kCPU),
+               host_workspace_add(prepared->math.workspace_bytes(rows, routes), sizeof(std::uint32_t)), tiles);
     const auto input = std::size_t(prepared->math.projections[0].columns);
     const auto output = std::size_t(prepared->math.projections[prepared->math.count - 1].outputs);
     const auto pinned = host_workspace_add(
@@ -188,7 +189,7 @@ void HostExpertMath::graph_requirements(std::span<const Tensor> projections, Dev
                            sizeof(float)),
         host_workspace_mul(placement_words, sizeof(std::uint32_t)));
     add_graph_pinned_growth(&result.pinned_growth, device, pinned, tiles);
-    std::vector<std::pair<Device, std::size_t>> old_pinned, new_pinned;
+    std::vector<std::pair<tensor::Device, std::size_t>> old_pinned, new_pinned;
     const auto existing = DecodeWindow::fixed_growth(device, false, false, 2, &old_pinned);
     for (const auto& [target, bytes] : DecodeWindow::fixed_growth(device, false, false, 3, &new_pinned)) {
         const auto before = std::ranges::find_if(existing, [&](const auto& entry) { return entry.first == target; });
@@ -197,14 +198,14 @@ void HostExpertMath::graph_requirements(std::span<const Tensor> projections, Dev
             result.add(target, bytes - base, tiles);
     }
     for (const auto& [target, bytes] : new_pinned) {
-        const auto before = std::ranges::find(old_pinned, target, &std::pair<Device, std::size_t>::first);
+        const auto before = std::ranges::find(old_pinned, target, &std::pair<tensor::Device, std::size_t>::first);
         const auto base = before == old_pinned.end() ? 0 : before->second;
         if (bytes > base)
             add_graph_pinned_growth(&result.pinned_growth, target, bytes - base, tiles);
     }
 }
 
-void HostExpertMath::attach(RoutedGraphStage& stage, DecodeWindow& window, const DenseTensor& input,
+void HostExpertMath::attach(RoutedGraphStage& stage, DecodeWindow& window, const tensor::DenseTensor& input,
                             HostExpertActivation activation) {
     if (!stage.uses_staging() || !stage.resident_table || !input.is_contiguous() || input.numel() > INT_MAX)
         return;
@@ -222,21 +223,22 @@ void HostExpertMath::attach(RoutedGraphStage& stage, DecodeWindow& window, const
         stage.cpu_experts = std::move(work);
         stage.cpu_ready = std::move(ready);
         stage.pcie_fraction = std::nullopt;
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
     }
 }
 
-void HostExpertMath::publish_routes(RoutedGraphStage& stage, const DenseTensor& ids, const DenseTensor* input,
-                                    const std::function<void()>& publish_indexed) {
+void HostExpertMath::publish_routes(RoutedGraphStage& stage, const tensor::DenseTensor& ids,
+                                    const tensor::DenseTensor* input, const std::function<void()>& publish_indexed) {
     const auto* host = stage.cpu_experts ? &stage.cpu_experts->buffers : nullptr;
     if (host && !input)
         throw std::logic_error("routed host math has no input to publish");
-    const auto exported = host ? stage.cpu_experts->prepare_input_export(*input) : DenseTensor{};
+    const auto exported = host ? stage.cpu_experts->prepare_input_export(*input) : tensor::DenseTensor{};
     // Warmup must reserve the same prepared input as capture. Host consumers
     // run only during replay, but their input preparation owns graph scratch.
     const bool copy_input = stage.capturing && host && !exported.defined();
     if (publish_indexed && stage.capturing && stage.resident_table && !copy_input &&
-        (ids.scalar_type() == kInt32 || ids.scalar_type() == kInt64) && ids.is_contiguous() && ids.numel() <= 1024) {
+        (ids.scalar_type() == tensor::kInt32 || ids.scalar_type() == tensor::kInt64) && ids.is_contiguous() &&
+        ids.numel() <= 1024) {
         publish_indexed();
         return;
     }
@@ -251,28 +253,30 @@ const RoutedHostBuffers* HostExpertMath::join(const RoutedGraphStage& stage, cud
     return &stage.cpu_experts->buffers;
 }
 
-void HostExpertMath::merge(const RoutedGraphStage& stage, DenseTensor& pairs) {
+void HostExpertMath::merge(const RoutedGraphStage& stage, tensor::DenseTensor& pairs) {
     if (!stage.capturing || !stage.cpu_experts)
         return;
     (void)join(stage, current_stream(pairs.get_device()).stream());
     stage.cpu_experts->merge_pairs(pairs);
 }
 
-DenseTensor HostExpertMath::prepare_input_export(const DenseTensor& input) const {
+tensor::DenseTensor HostExpertMath::prepare_input_export(const tensor::DenseTensor& input) const {
     const auto& export_input = data_->plan.projections[0].export_input;
-    return export_input ? export_input(input, buffers.mapped_input) : DenseTensor{};
+    return export_input ? export_input(input, buffers.mapped_input) : tensor::DenseTensor{};
 }
 
-void HostExpertMath::merge_pairs(DenseTensor& pairs) const {
+void HostExpertMath::merge_pairs(tensor::DenseTensor& pairs) const {
     if (!pairs.defined() || !pairs.is_cuda() || !pairs.is_contiguous() || pairs.dim() != 3 ||
         pairs.size(0) != buffers.input.size(0) || pairs.size(1) != buffers.routes ||
-        pairs.size(2) != buffers.values.size(1) || (pairs.scalar_type() != kFloat16 && pairs.scalar_type() != kFloat32))
+        pairs.size(2) != buffers.values.size(1) ||
+        (pairs.scalar_type() != tensor::kFloat16 && pairs.scalar_type() != tensor::kFloat32))
         throw std::invalid_argument("host pair merge geometry differs");
     const auto stream = current_stream(pairs.get_device());
     pairs.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
     moe_raw::merge_host_pairs(pairs.data_ptr(), buffers.mapped_values, buffers.joined_masks(), int(pairs.size(0)),
                               buffers.routes, int(pairs.size(2)),
-                              pairs.scalar_type() == kFloat16 ? NumericType::f16 : NumericType::f32, stream.stream());
+                              pairs.scalar_type() == tensor::kFloat16 ? NumericType::f16 : NumericType::f32,
+                              stream.stream());
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
 }
 
@@ -421,7 +425,7 @@ void HostExpertMath::run() {
     };
     auto& workers = cpu::expert_pool();
     auto* profile = routed_replay_profile;
-    HostParallelProfile gate_up_profile{}, down_profile{};
+    memory::HostParallelProfile gate_up_profile{}, down_profile{};
     workers.rows(std::int64_t(state.jobs.size()) * width, gate_up, profile ? &gate_up_profile : nullptr, false);
     plan.projections[down].prepare(state.hidden.narrow(0, 0, pairs), {}, state.inputs[down]);
     workers.rows(std::int64_t(state.jobs.size()) * output, project_down, profile ? &down_profile : nullptr, false);

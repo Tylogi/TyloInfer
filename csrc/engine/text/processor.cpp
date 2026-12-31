@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace tyloi::engine {
+namespace tyloi::text {
 
 struct TextProcessor::Impl {
     Impl(std::unique_ptr<Tokenizer> input_tokenizer, std::int32_t expected_vocabulary)
@@ -19,7 +19,7 @@ struct TextProcessor::Impl {
         }
         const auto source = tokenizer->chat_template();
         if (!source.empty())
-            templates = load_chat_templates(*tokenizer);
+            templates = chat::load_chat_templates(*tokenizer);
         capabilities.thinking = source.find("enable_thinking") != std::string::npos;
         if (source.find("reasoning_effort") != std::string::npos) {
             const auto accepts = [&](const char* value) {
@@ -50,8 +50,8 @@ struct TextProcessor::Impl {
     }
 
     std::unique_ptr<Tokenizer> tokenizer;
-    std::shared_ptr<ChatTemplates> templates;
-    ChatTemplateCapabilities capabilities;
+    std::shared_ptr<chat::ChatTemplates> templates;
+    engine::ChatTemplateCapabilities capabilities;
     std::string disabled_effort;
 };
 
@@ -65,13 +65,13 @@ TextProcessor::~TextProcessor() = default;
 
 std::int32_t TextProcessor::vocab_size() const { return impl_->tokenizer->vocab_size(); }
 
-ChatTemplateCapabilities TextProcessor::chat_template_capabilities() const { return impl_->capabilities; }
+engine::ChatTemplateCapabilities TextProcessor::chat_template_capabilities() const { return impl_->capabilities; }
 
 bool TextProcessor::has_chat_template() const noexcept { return bool(impl_->templates); }
 
-InferenceRequest TextProcessor::prepare(InferenceInput input, std::int64_t max_context, std::string* rendered,
-                                        bool capture_system) const {
-    InferenceRequest work;
+engine::InferenceRequest TextProcessor::prepare(engine::InferenceInput input, std::int64_t max_context,
+                                                std::string* rendered, bool capture_system) const {
+    engine::InferenceRequest work;
     work.chat = input.chat;
     work.stream = input.stream;
     work.include_usage = input.include_usage;
@@ -85,27 +85,30 @@ InferenceRequest TextProcessor::prepare(InferenceInput input, std::int64_t max_c
     bool parse_special = false;
     if (input.chat) {
         if (!input.chat_input) {
-            throw InferenceInputError(InferenceInputErrorCode::Invalid, "chat input is missing", "messages");
+            throw engine::InferenceInputError(engine::InferenceInputErrorCode::Invalid, "chat input is missing",
+                                              "messages");
         }
         auto& chat = *input.chat_input;
         if (!impl_->disabled_effort.empty() && !chat.template_inputs.enable_thinking)
             chat.template_inputs.chat_template_kwargs.try_emplace("reasoning_effort", impl_->disabled_effort);
         const bool capture =
             capture_system && input.prefix_cache_enabled && !input.media && !input.benchmark_prompt_tokens;
-        prompt = render_chat(impl_->templates.get(), *impl_->tokenizer, chat, work, capture, system_prefix);
+        prompt = chat::render_chat(impl_->templates.get(), *impl_->tokenizer, chat, work, capture, system_prefix);
         parse_special = true;
     }
 
     work.prompt = impl_->tokenizer->tokenize(prompt, parse_special);
     if (work.prompt.empty()) {
-        throw InferenceInputError(InferenceInputErrorCode::Invalid, "prompt tokenized to an empty sequence", "prompt");
+        throw engine::InferenceInputError(engine::InferenceInputErrorCode::Invalid,
+                                          "prompt tokenized to an empty sequence", "prompt");
     }
     if (input.benchmark_prompt_tokens) {
         const auto count = *input.benchmark_prompt_tokens;
         if (count > static_cast<std::size_t>(max_context) ||
             (!input.default_output_limit && count + work.sampling.max_tokens > static_cast<std::size_t>(max_context))) {
-            throw InferenceInputError(InferenceInputErrorCode::Invalid,
-                                      "benchmark prompt and output exceed the loaded context capacity", "prompt");
+            throw engine::InferenceInputError(engine::InferenceInputErrorCode::Invalid,
+                                              "benchmark prompt and output exceed the loaded context capacity",
+                                              "prompt");
         }
         const auto source = work.prompt;
         work.prompt.resize(count);
@@ -137,8 +140,9 @@ InferenceRequest TextProcessor::prepare(InferenceInput input, std::int64_t max_c
                 work.sampling.max_tokens, max_context - static_cast<std::int64_t>(work.prompt.size())));
         }
         if (max_context > 0 && static_cast<std::int64_t>(work.prompt.size()) + work.sampling.max_tokens > max_context) {
-            throw InferenceInputError(InferenceInputErrorCode::ContextLength,
-                                      "prompt tokens plus max_tokens exceed the model context window", "max_tokens");
+            throw engine::InferenceInputError(engine::InferenceInputErrorCode::ContextLength,
+                                              "prompt tokens plus max_tokens exceed the model context window",
+                                              "max_tokens");
         }
     }
 
@@ -178,4 +182,4 @@ std::string TextProcessor::decode_tokens(const std::vector<std::int64_t>& tokens
     return result;
 }
 
-} // namespace tyloi::engine
+} // namespace tyloi::text

@@ -63,7 +63,7 @@ constexpr std::string_view kHashDomain = "mfq-paged-prefix";
 constexpr std::uint64_t kDiskSafeDenominator = 10;
 
 std::int64_t file_seconds(const std::filesystem::path& path, std::error_code& error) {
-    const auto moment = std::filesystem::last_write_time(tyloi::native_path(path), error);
+    const auto moment = std::filesystem::last_write_time(tyloi::io::native_path(path), error);
     if (error)
         return 0;
     const auto system = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
@@ -75,21 +75,22 @@ class PrefixFileLease : public std::enable_shared_from_this<PrefixFileLease> {
   public:
     PrefixFileLease(const std::filesystem::path& path, std::shared_ptr<const void> directory_lease)
         : directory_lease_(std::move(directory_lease)),
-          file_(std::make_shared<tyloi::FileRangeReader>(path, tyloi::FileReadMode::Buffered)), bytes_(file_->size()) {}
+          file_(std::make_shared<tyloi::io::FileRangeReader>(path, tyloi::io::FileReadMode::Buffered)),
+          bytes_(file_->size()) {}
     std::uint64_t size() const { return bytes_; }
-    std::shared_ptr<const tyloi::FileRangeReader> reader() const {
-        return std::shared_ptr<const tyloi::FileRangeReader>(shared_from_this(), file_.get());
+    std::shared_ptr<const tyloi::io::FileRangeReader> reader() const {
+        return std::shared_ptr<const tyloi::io::FileRangeReader>(shared_from_this(), file_.get());
     }
     void read(std::uint64_t offset, void* destination, std::size_t bytes) {
         if (offset > bytes_ || bytes > bytes_ - offset)
             throw std::out_of_range("borrowed SSD prefix byte range");
-        if (tyloinfer::ScopedFileReadWindow::read(
+        if (tyloi::io::ScopedFileReadWindow::read(
                 identity_, bytes_, offset, destination, bytes,
                 [this](auto at, auto* output, auto count) { read_uncached(at, output, count); }))
             return;
         read_uncached(offset, destination, bytes);
     }
-    void read_batch(const std::vector<tyloi::ReadSpan>& spans) {
+    void read_batch(const std::vector<encoding::ReadSpan>& spans) {
         if (spans.size() == 1)
             file_->read(spans[0].offset, spans[0].destination, spans[0].size);
         else
@@ -101,13 +102,13 @@ class PrefixFileLease : public std::enable_shared_from_this<PrefixFileLease> {
         file_->read(offset, static_cast<std::byte*>(destination), bytes);
     }
     std::shared_ptr<const void> directory_lease_;
-    std::shared_ptr<tyloi::FileRangeReader> file_;
+    std::shared_ptr<tyloi::io::FileRangeReader> file_;
     std::uint64_t bytes_ = 0;
     inline static std::atomic<std::uint64_t> next_identity_{1};
     const std::uint64_t identity_ = next_identity_.fetch_add(1, std::memory_order_relaxed);
 };
 
-template <typename T> void hash_little_endian(tyloi::Sha256& state, T value) {
+template <typename T> void hash_little_endian(tyloi::io::Sha256& state, T value) {
     std::array<std::uint8_t, sizeof(T)> bytes{};
     using Unsigned = std::make_unsigned_t<T>;
     const auto converted = static_cast<Unsigned>(value);
@@ -159,7 +160,7 @@ std::uint64_t monotonic_tick() {
 
 bool sync_regular_file(const std::filesystem::path& path) {
 #if defined(_WIN32)
-    const int descriptor = _wopen(tyloi::native_path(path).c_str(), _O_RDWR | _O_BINARY);
+    const int descriptor = _wopen(tyloi::io::native_path(path).c_str(), _O_RDWR | _O_BINARY);
     if (descriptor < 0)
         return false;
     const bool synced = _commit(descriptor) == 0;
@@ -434,7 +435,7 @@ struct RawTextRecord {
 RawTextRecord read_text_record(const std::filesystem::path& block, std::string_view space, std::string_view digest,
                                bool include_tokens) {
     RawTextRecord result;
-    auto side = tyloi::native_path(block);
+    auto side = tyloi::io::native_path(block);
     side += ".tokens";
     std::ifstream input(side, std::ios::binary);
     if (!input)
@@ -447,7 +448,7 @@ RawTextRecord read_text_record(const std::filesystem::path& block, std::string_v
     const auto header_hex = [&](std::size_t offset) {
         BlockHash bytes{};
         std::memcpy(bytes.data(), header.data() + offset, bytes.size());
-        return tyloi::sha256_hex(bytes);
+        return tyloi::io::sha256_hex(bytes);
     };
     const auto total = std::filesystem::file_size(side, error);
     if (error || total < kTextHeaderBytes || total > (64u << 20) || std::memcmp(header.data(), "MFQTXT\0\0", 8) != 0 ||
@@ -467,7 +468,7 @@ RawTextRecord read_text_record(const std::filesystem::path& block, std::string_v
         result.tokens.clear();
         return result;
     }
-    const auto checksum = sha256(payload.data(), payload.size());
+    const auto checksum = io::sha256(payload.data(), payload.size());
     if (std::memcmp(checksum.data(), header.data() + 76, 32) != 0) {
         result.tokens.clear();
         return result;
@@ -489,7 +490,7 @@ PrefixIdentity read_identity(const std::filesystem::path& directory, std::string
     PrefixIdentity result;
     if (!hex_digest(space))
         return result;
-    const auto physical_directory = tyloi::native_path(directory);
+    const auto physical_directory = tyloi::io::native_path(directory);
     std::ifstream input(physical_directory / std::string(space) / "identity.txt", std::ios::binary);
     if (!input)
         return result;
@@ -572,7 +573,7 @@ template <class Visit> void visit_prefix_blocks(const std::filesystem::path& spa
 
 std::optional<ScannedPrefixBlock> inspect_block(const std::filesystem::path& path, std::string_view space,
                                                 std::string_view bucket, bool include_tokens) {
-    const auto physical_path = tyloi::native_path(path);
+    const auto physical_path = tyloi::io::native_path(path);
     if (!prefix_block_path(physical_path, bucket))
         return {};
     std::error_code error;
@@ -616,11 +617,11 @@ bool compatible_legacy_prefix(const PrefixBlockStoreConfig& config, const std::f
     const auto space = block_hash_hex(*config.legacy_namespace);
     const auto old = read_identity(config.cache_dir, space);
     if (!old.model_path || old.model_path->empty() ||
-        canonical_directory(tyloi::path_from_utf8(*old.model_path)) != canonical_directory(config.model_path))
+        canonical_directory(tyloi::io::path_from_utf8(*old.model_path)) != canonical_directory(config.model_path))
         return false;
     // Older identities lack the page size. Check an actual page before allowing
     // recovery to treat a different page layout as a corrupt cache.
-    const auto directory = tyloi::native_path(config.cache_dir) / space;
+    const auto directory = tyloi::io::native_path(config.cache_dir) / space;
     if (!std::filesystem::is_directory(std::filesystem::symlink_status(directory, error)))
         return false;
     for (std::filesystem::recursive_directory_iterator
@@ -659,7 +660,7 @@ bool prefix_temporary(std::string_view name) {
 
 std::vector<ScannedPrefixBlock> scan_directory(const std::filesystem::path& directory) {
     std::vector<ScannedPrefixBlock> result;
-    const auto physical_directory = tyloi::native_path(directory);
+    const auto physical_directory = tyloi::io::native_path(directory);
     std::error_code ignored;
     if (!std::filesystem::is_directory(physical_directory, ignored)) {
         if (ignored && ignored != std::errc::no_such_file_or_directory)
@@ -680,18 +681,18 @@ std::vector<ScannedPrefixBlock> scan_directory(const std::filesystem::path& dire
 
 } // namespace
 
-BlockHash sha256(const void* data, std::size_t size) { return tyloi::sha256(data, size); }
+BlockHash sha256(const void* data, std::size_t size) { return tyloi::io::sha256(data, size); }
 
-BlockHash sha256(std::string_view value) { return tyloi::sha256(value); }
+BlockHash sha256(std::string_view value) { return tyloi::io::sha256(value); }
 
-std::string block_hash_hex(const BlockHash& hash) { return tyloi::sha256_hex(hash); }
+std::string block_hash_hex(const BlockHash& hash) { return tyloi::io::sha256_hex(hash); }
 
 BlockHash prefix_block_hash(const BlockHash& compatibility_hash, std::size_t block_size_tokens, const BlockHash& parent,
                             const std::int64_t* token_ids, std::size_t token_count, std::string_view extra_key) {
     if (token_ids == nullptr || token_count == 0 || token_count > block_size_tokens) {
         throw std::invalid_argument("invalid paged prefix token block");
     }
-    tyloi::Sha256 state;
+    tyloi::io::Sha256 state;
     state.update(kHashDomain.data(), kHashDomain.size());
     state.update(compatibility_hash.data(), compatibility_hash.size());
     state.update(parent.data(), parent.size());
@@ -756,7 +757,7 @@ class PrefixBlockStore::Implementation {
 
   public:
     explicit Implementation(PrefixBlockStoreConfig config)
-        : config_(std::move(config)), compatibility_hash_(sha256(config_.compatibility_key)) {
+        : config_(std::move(config)), compatibility_hash_(io::sha256(config_.compatibility_key)) {
         if (config_.cache_dir.empty()) {
             throw std::invalid_argument("paged prefix cache directory is empty");
         }
@@ -775,10 +776,10 @@ class PrefixBlockStore::Implementation {
         }
         directory_ = directory_coordinator(config_.cache_dir);
         const auto scan_lease = acquire_directory_read(directory_);
-        namespace_dir_ = tyloi::native_path(config_.cache_dir) / block_hash_hex(compatibility_hash_);
+        namespace_dir_ = tyloi::io::native_path(config_.cache_dir) / block_hash_hex(compatibility_hash_);
         if (compatible_legacy_prefix(config_, namespace_dir_)) {
             compatibility_hash_ = *config_.legacy_namespace;
-            namespace_dir_ = tyloi::native_path(config_.cache_dir) / block_hash_hex(compatibility_hash_);
+            namespace_dir_ = tyloi::io::native_path(config_.cache_dir) / block_hash_hex(compatibility_hash_);
         }
         if (config_.max_disk_bytes) {
             std::unique_lock lock(mutex_);
@@ -1047,7 +1048,7 @@ class PrefixBlockStore::Implementation {
                 header.payload_bytes > std::numeric_limits<std::size_t>::max() || file->size() < kHeaderBytes ||
                 header.payload_bytes != file->size() - kHeaderBytes)
                 return {};
-            tyloi::Sha256 checksum;
+            tyloi::io::Sha256 checksum;
             std::array<std::uint8_t, 64 * 1024> buffer;
             for (std::uint64_t at = 0; at < header.payload_bytes;) {
                 const auto count = std::size_t(std::min<std::uint64_t>(buffer.size(), header.payload_bytes - at));
@@ -1077,8 +1078,9 @@ class PrefixBlockStore::Implementation {
                     if (count)
                         file->read(kHeaderBytes + offset, destination, count);
                 };
-            result->read_ranges_into = [file, size = result->payload_bytes](const std::vector<tyloi::ReadSpan>& spans) {
-                std::vector<tyloi::ReadSpan> absolute;
+            result->read_ranges_into = [file,
+                                        size = result->payload_bytes](const std::vector<encoding::ReadSpan>& spans) {
+                std::vector<encoding::ReadSpan> absolute;
                 absolute.reserve(spans.size());
                 for (const auto& span : spans) {
                     if (span.offset > size || span.size > size - span.offset)
@@ -1581,7 +1583,7 @@ class PrefixBlockStore::Implementation {
     }
 
     static void remove_text(const std::filesystem::path& block) {
-        auto side = tyloi::native_path(block);
+        auto side = tyloi::io::native_path(block);
         side += ".tokens";
         std::error_code error;
         std::filesystem::remove(side, error);
@@ -1593,7 +1595,7 @@ class PrefixBlockStore::Implementation {
         DiskWriteGuard space_guard(namespace_dir_, 108 + request.tokens.size() * 8, config_.min_disk_free_bytes);
         if (!space_guard.allowed())
             return;
-        auto target = tyloi::native_path(path_for(request.hash));
+        auto target = tyloi::io::native_path(path_for(request.hash));
         target += ".tokens";
         auto temporary = target;
         temporary += ".tmp." + std::to_string(monotonic_tick());
@@ -1602,7 +1604,7 @@ class PrefixBlockStore::Implementation {
         for (const auto token : request.tokens)
             for (std::size_t i = 0; i < 8; ++i)
                 bytes.push_back(static_cast<std::uint8_t>(static_cast<std::uint64_t>(token) >> (i * 8)));
-        const auto checksum = sha256(bytes.data(), bytes.size());
+        const auto checksum = io::sha256(bytes.data(), bytes.size());
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         if (!output)
             return;
@@ -1632,13 +1634,13 @@ class PrefixBlockStore::Implementation {
     }
 
     bool read_header(const std::filesystem::path& path, ParsedHeader& header) const {
-        std::ifstream input(tyloi::native_path(path), std::ios::binary);
+        std::ifstream input(tyloi::io::native_path(path), std::ios::binary);
         return input && read_header(input, header);
     }
 
     std::optional<std::vector<std::uint8_t>> read_payload(const std::filesystem::path& path,
                                                           const BlockHash& expected_hash) const {
-        std::ifstream input(tyloi::native_path(path), std::ios::binary);
+        std::ifstream input(tyloi::io::native_path(path), std::ios::binary);
         if (!input)
             return std::nullopt;
         ParsedHeader header;
@@ -1658,7 +1660,7 @@ class PrefixBlockStore::Implementation {
             return std::nullopt;
         std::vector<std::uint8_t> payload(static_cast<std::size_t>(header.payload_bytes));
         input.read(reinterpret_cast<char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
-        if (!input || sha256(payload.data(), payload.size()) != header.payload_hash) {
+        if (!input || io::sha256(payload.data(), payload.size()) != header.payload_hash) {
             return std::nullopt;
         }
         return payload;
@@ -1688,7 +1690,7 @@ class PrefixBlockStore::Implementation {
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         if (!output)
             return false;
-        const auto payload_hash = sha256(request.payload->data(), request.payload->size());
+        const auto payload_hash = io::sha256(request.payload->data(), request.payload->size());
         output.write(reinterpret_cast<const char*>(kMagic.data()), static_cast<std::streamsize>(kMagic.size()));
         output.write(reinterpret_cast<const char*>(compatibility_hash_.data()), 32);
         output.write(reinterpret_cast<const char*>(request.hash.data()), 32);
@@ -2473,7 +2475,7 @@ PrefixText PrefixBlockStore::read_text_tokens(const std::filesystem::path& direc
     PrefixText result;
     if (!hex_digest(space) || !hex_digest(block))
         return result;
-    const auto physical_directory = tyloi::native_path(directory);
+    const auto physical_directory = tyloi::io::native_path(directory);
     const auto namespace_dir = physical_directory / std::string(space);
     const auto bucket = std::string(block.substr(0, 2));
     const auto bucket_dir = namespace_dir / bucket;

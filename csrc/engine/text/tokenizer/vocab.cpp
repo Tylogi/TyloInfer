@@ -24,7 +24,7 @@
 #include <set>
 #include <unordered_map>
 
-namespace tyloi::engine {
+namespace tyloi::text {
 
 //
 // helpers
@@ -3602,4 +3602,4 @@ std::string Vocab::token_to_piece(TokenId token, bool special) const { return im
 
 const std::string& Vocab::cached_piece(TokenId token) const { return impl_->cached_piece(token); }
 
-} // namespace tyloi::engine
+} // namespace tyloi::text

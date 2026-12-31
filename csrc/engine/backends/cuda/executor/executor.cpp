@@ -29,7 +29,7 @@
 
 namespace tyloi::cuda {
 
-std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const tyloi::Device> devices) const {
+std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const tensor::Device> devices) const {
     std::vector<tyloi::Executor::Memory> result;
     result.reserve(devices.size());
     for (const auto device : devices) {
@@ -49,14 +49,14 @@ std::vector<tyloi::Executor::Memory> Executor::memory(std::span<const tyloi::Dev
     return result;
 }
 
-std::vector<tyloi::Executor::Memory> Executor::resource_memory(std::span<const tyloi::Device> devices) const {
+std::vector<tyloi::Executor::Memory> Executor::resource_memory(std::span<const tensor::Device> devices) const {
     auto result = memory(devices);
     for (auto& snapshot : result)
         snapshot.owner_resident = default_context(snapshot.device.index)->owned_memory_usage();
     return result;
 }
 
-void Executor::reclaim(tyloi::Device device) {
+void Executor::reclaim(tensor::Device device) {
     if (!device.is_cuda() || device.index < 0)
         throw std::invalid_argument("CUDA executor requires CUDA devices with nonnegative indices");
     MfqCudaGuard guard(device.index);
@@ -65,7 +65,7 @@ void Executor::reclaim(tyloi::Device device) {
     default_context(device.index)->reclaim_idle_memory();
 }
 
-void Executor::set_memory_limit(tyloi::Device device, std::size_t bytes) {
+void Executor::set_memory_limit(tensor::Device device, std::size_t bytes) {
     if (!device.is_cuda() || device.index < 0)
         throw std::invalid_argument("CUDA executor requires CUDA devices with nonnegative indices");
     MfqCudaGuard guard(device.index);
@@ -75,7 +75,7 @@ void Executor::set_memory_limit(tyloi::Device device, std::size_t bytes) {
 const MoeRoutePlan& MlaScratch::head_route(int64_t rows, int heads) {
     const int64_t key = rows * 4096 + heads;
     const auto build = [&] {
-        auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt32);
+        auto options = tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt32);
         auto ids =
             ::tyloi::cuda::remainder(::tyloi::cuda::arange(rows, options), heads).reshape({rows, 1}).contiguous();
         return build_moe_route_plan(ids, heads);
@@ -96,45 +96,45 @@ const MoeRoutePlan& MlaScratch::head_route(int64_t rows, int heads) {
 void MlaScratch::ensure_meta() {
     constexpr int64_t kMetaFloats = 8 * 1024 * 1024;
     if (!attention_meta.defined() || attention_meta.numel() < kMetaFloats)
-        attention_meta = ::tyloi::cuda::empty({kMetaFloats},
-                                              ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32));
+        attention_meta =
+            ::tyloi::cuda::empty({kMetaFloats}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kFloat32));
 }
 
 void MlaScratch::ensure_compressed() {
     ensure_meta();
     if (!hadamard_signs.defined())
-        hadamard_signs =
-            ::tyloi::cuda::ones({128}, ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt8));
+        hadamard_signs = ::tyloi::cuda::ones({128}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt8));
 }
 
 void MlaScratch::ensure_dense_workspace(int64_t B, int64_t M, int64_t logical_len) {
     const int64_t stride = (logical_len + 63) / 64 * 64;
-    auto cuda = ::tyloi::TensorOptions().device(::tyloi::kCUDA);
+    auto cuda = tensor::TensorOptions().device(tensor::kCUDA);
     if (!dense_mask.defined() || dense_mask.size(0) < M || dense_mask.size(1) < stride)
-        dense_mask = ::tyloi::cuda::empty({M, stride}, cuda.dtype(::tyloi::kFloat16));
+        dense_mask = ::tyloi::cuda::empty({M, stride}, cuda.dtype(tensor::kFloat16));
     if (!kv_max.defined() || kv_max.numel() < B * M)
-        kv_max = ::tyloi::cuda::empty({B * M}, cuda.dtype(::tyloi::kInt32));
+        kv_max = ::tyloi::cuda::empty({B * M}, cuda.dtype(tensor::kInt32));
     ensure_meta();
 }
 
 void MlaScratch::ensure_decode_workspace(int64_t B, int64_t planned_len) {
     const int64_t stride = (planned_len + 63) / 64 * 64;
-    auto cuda = ::tyloi::TensorOptions().device(::tyloi::kCUDA);
+    auto cuda = tensor::TensorOptions().device(tensor::kCUDA);
     if (!decode_mask.defined() || decode_mask.size(0) != B || decode_mask.size(1) < stride)
-        decode_mask = ::tyloi::cuda::empty({B, stride}, cuda.dtype(::tyloi::kFloat16));
+        decode_mask = ::tyloi::cuda::empty({B, stride}, cuda.dtype(tensor::kFloat16));
     if (!kv_max.defined() || kv_max.numel() < B)
-        kv_max = ::tyloi::cuda::empty({B}, cuda.dtype(::tyloi::kInt32));
+        kv_max = ::tyloi::cuda::empty({B}, cuda.dtype(tensor::kInt32));
     ensure_meta();
 }
 
-std::vector<::tyloi::Tensor> Executor::storage() const {
-    std::vector<::tyloi::Tensor> result;
-    visit_storage([&](const DenseTensor& tensor) { result.push_back(std::make_shared<DenseTensor>(tensor)); });
+std::vector<tensor::Tensor> Executor::storage() const {
+    std::vector<tensor::Tensor> result;
+    visit_storage(
+        [&](const tensor::DenseTensor& tensor) { result.push_back(std::make_shared<tensor::DenseTensor>(tensor)); });
     return result;
 }
 
-void Executor::visit_storage(const std::function<void(const DenseTensor&)>& visitor) const {
-    const auto append = [&](const DenseTensor& tensor) {
+void Executor::visit_storage(const std::function<void(const tensor::DenseTensor&)>& visitor) const {
+    const auto append = [&](const tensor::DenseTensor& tensor) {
         if (tensor.defined())
             visitor(tensor);
     };
@@ -239,8 +239,8 @@ Executor::Executor(Options options, int primary)
       profiler_(*owned_profiler_), owned_mmq_(std::make_unique<KlMmqState>()), mmq_(*owned_mmq_),
       tq_(std::make_shared<TqExec>()), owned_branches_(std::make_unique<Branches>()), branches_(*owned_branches_),
       owned_collectives_(std::make_unique<Collectives>()), collectives_(*owned_collectives_),
-      owned_routes_(std::make_unique<RouteStats>("", false)),
-      routes_(*owned_routes_), budget_(std::make_shared<BudgetLink>()), primary_(primary) {
+      owned_routes_(std::make_unique<RouteStats>("", false)), routes_(*owned_routes_),
+      budget_(std::make_shared<BudgetLink>()), primary_(primary) {
     profiler_.filter = options_.profile_filter;
     mode_.linear.shared_input = options_.projection.grouped && options_.tensor_parallel_shared_linear_attention_input;
     mode_.linear.fused_conv = options_.linear_conv_prefill_fused;
@@ -315,7 +315,8 @@ void Executor::drain() {
             if (auto offload = kv_offload())
                 offload->flush();
         } catch (...) {
-            if (!failure) failure = std::current_exception();
+            if (!failure)
+                failure = std::current_exception();
         }
     }
     try {
@@ -398,16 +399,16 @@ void Executor::release_transient_storage() {
         context->reclaim_idle_memory();
 }
 
-std::unique_ptr<tyloi::Executor::MemoryLoan> Executor::lend(Device device, std::size_t bytes,
+std::unique_ptr<tyloi::Executor::MemoryLoan> Executor::lend(tensor::Device device, std::size_t bytes,
                                                             std::size_t contiguous_bytes) {
     if (!device.is_cuda() || !contexts_.contains(device.index))
         return {};
     struct Lending final : tyloi::Executor::MemoryLoan {
         Executor& lender;
-        Device device;
+        tensor::Device device;
         weights::Loan loan;
         bool finished = false;
-        Lending(Executor& owner, Device target, Residency& weights)
+        Lending(Executor& owner, tensor::Device target, Residency& weights)
             : lender(owner), device(target), loan(weights) {}
         ~Lending() {
             if (!finished)
@@ -493,7 +494,7 @@ void Executor::configure_kv(std::shared_ptr<KvMemoryManager> memory, std::shared
     kv_offload_ = offload;
 }
 
-void Executor::init_kv(const engine::KvOptions& policy, bool explicit_policy) {
+void Executor::init_kv(const memory::KvOptions& policy, bool explicit_policy) {
     if (!owned_contexts_)
         throw std::logic_error("KV initialization requires the root CUDA executor");
     (void)explicit_policy;
@@ -516,7 +517,7 @@ void Executor::bind_budget(tyloi::engine::Budget* budget) {
         memory->bind_budget(budget);
         if (budget)
             budget->bind_indexer_spill(
-                [owner = std::weak_ptr<KvMemoryManager>(memory)](Device device, std::size_t bytes) {
+                [owner = std::weak_ptr<KvMemoryManager>(memory)](tensor::Device device, std::size_t bytes) {
                     const auto memory = owner.lock();
                     return memory ? memory->spill_compact_indexes(device, bytes) : 0;
                 });
@@ -533,7 +534,7 @@ tyloi::engine::Metrics Executor::metrics() const {
         auto values = offload->metrics();
         result.insert(result.end(), values.begin(), values.end());
     }
-    tyloi::engine::memory_timing::append_metrics(result);
+    tyloi::memory::append_timing_metrics(result);
     return result;
 }
 
@@ -568,7 +569,7 @@ AttentionScratch& Executor::attention_scratch(std::size_t index) {
     return scratch_[index];
 }
 
-AttentionScratch& Executor::attention_scratch(tyloi::Device device, AttentionGeometry geometry) {
+AttentionScratch& Executor::attention_scratch(tensor::Device device, AttentionGeometry geometry) {
     const auto stream = device.is_cuda() ? reinterpret_cast<std::uintptr_t>(current_stream(device.index).stream()) : 0;
     std::lock_guard lock(attention_scratch_mutex_);
     return attention_scratch_[{device.is_cuda() ? device.index : -1, stream}][geometry];
@@ -733,10 +734,10 @@ void Executor::prepare(std::int64_t vocabulary) {
     const auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
     const auto before = context->local_memory_usage();
     {
-        const auto gpu = ::tyloi::TensorOptions().device(::tyloi::kCUDA);
-        auto random = ::tyloi::cuda::full({1}, .37, gpu.dtype(::tyloi::kFloat32));
-        auto counts = ::tyloi::cuda::zeros({vocabulary}, gpu.dtype(::tyloi::kInt32));
-        for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32}) {
+        const auto gpu = tensor::TensorOptions().device(tensor::kCUDA);
+        auto random = ::tyloi::cuda::full({1}, .37, gpu.dtype(tensor::kFloat32));
+        auto counts = ::tyloi::cuda::zeros({vocabulary}, gpu.dtype(tensor::kInt32));
+        for (auto dtype : {tensor::kFloat16, tensor::kFloat32}) {
             auto logits = ::tyloi::cuda::zeros({1, vocabulary}, gpu.dtype(dtype));
             // Lazy CUDA modules and sampler workspaces must be charged before
             // expert arenas consume the remaining device budget. Exercise both

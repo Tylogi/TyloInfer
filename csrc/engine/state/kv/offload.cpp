@@ -74,7 +74,7 @@ struct Slots {
 
 namespace {
 struct RamSlab {
-    Tensor arena;
+    tensor::Tensor arena;
     Slots slots;
     std::size_t used = 0;
 };
@@ -83,9 +83,9 @@ struct RamSlab {
 struct KvOffloadStore::Block {
     std::uint64_t id = 0;
     std::size_t bytes = 0;
-    ::tyloi::Tensor gpu;
-    ::tyloi::Tensor unfinished;
-    ::tyloi::TensorOptions options;
+    tensor::Tensor gpu;
+    tensor::Tensor unfinished;
+    tensor::TensorOptions options;
     int64_t rows = 0, width = 0;
     cache::QsaKvStore::BlockPtr cold;
     std::size_t gpu_offset = no_offset, ram_offset = no_offset;
@@ -95,7 +95,7 @@ struct KvOffloadStore::Block {
 
 struct KvOffloadStore::Impl {
     tyloi::engine::Budget* budget = nullptr;
-    explicit Impl(state::KvOffloadConfig value, ::tyloi::Executor* owner) : config(std::move(value)), executor(owner) {
+    explicit Impl(memory::KvOffloadConfig value, ::tyloi::Executor* owner) : config(std::move(value)), executor(owner) {
         if ((!config.device.is_cuda() || config.device.index < 0) &&
             (!config.device.is_metal() || config.device.index != 0))
             throw std::invalid_argument("KV offload requires CUDA or Metal 0");
@@ -113,10 +113,12 @@ struct KvOffloadStore::Impl {
             throw std::invalid_argument("CUDA KV budget cannot hold its I/O staging buffer");
         if (config.preallocate) {
             weights::Resident resident;
-            gpu_arena = ops::empty({int64_t(hot_limit())}, TensorOptions().device(config.device).dtype(kUInt8));
+            gpu_arena =
+                ops::empty({int64_t(hot_limit())}, tensor::TensorOptions().device(config.device).dtype(tensor::kUInt8));
             gpu_slots = Slots(hot_limit());
             if (config.ram_preallocated && config.ram_budget_bytes)
-                ram_arena = ops::empty({int64_t(config.ram_budget_bytes)}, TensorOptions().device(kCPU).dtype(kUInt8));
+                ram_arena = ops::empty({int64_t(config.ram_budget_bytes)},
+                                       tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kUInt8));
             ram_slots = Slots(config.ram_preallocated ? config.ram_budget_bytes : 0);
             if (!config.ram_preallocated)
                 initialize_disk();
@@ -162,7 +164,7 @@ struct KvOffloadStore::Impl {
         block.ram_offset = no_offset;
         block.ram_slab = nullptr;
     }
-    Tensor ram_view(const Block& block) const {
+    tensor::Tensor ram_view(const Block& block) const {
         const auto& arena = block.ram_slab ? block.ram_slab->arena : ram_arena;
         return ops::storage_view(arena, block.ram_offset, {block.rows, block.width}, block.options.scalar_type());
     }
@@ -179,12 +181,12 @@ struct KvOffloadStore::Impl {
         for (auto& slab : elastic_ram)
             if (auto offset = slab.slots.take(bytes); offset != no_offset)
                 return {&slab, offset};
-        const auto available = engine::admit_kv_ram_growth(bytes, budget);
+        const auto available = memory::admit_kv_ram_growth(bytes, budget);
         if (available < bytes)
             throw std::runtime_error("kv_memory_insufficient: available RAM cannot hold the active KV cache");
         const auto capacity = std::min(available, std::max(bytes, config.buffer_bytes));
         const weights::Resident resident;
-        const auto options = TensorOptions().device(kCPU).dtype(kUInt8);
+        const auto options = tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kUInt8);
         elastic_ram.push_back({ops::empty({static_cast<std::int64_t>(capacity)}, options), Slots(capacity), 0});
         elastic_ram_bytes = checked_add(elastic_ram_bytes, capacity);
         auto& slab = elastic_ram.back();
@@ -202,7 +204,7 @@ struct KvOffloadStore::Impl {
         }
         release_ram(block);
     }
-    void store_cold(const BlockPtr& block, const Tensor& host = {}) {
+    void store_cold(const BlockPtr& block, const tensor::Tensor& host = {}) {
         if (block->ram_offset != no_offset || block->cold)
             return;
         if (config.preallocate && config.ram_preallocated &&
@@ -229,7 +231,8 @@ struct KvOffloadStore::Impl {
             initialize_disk();
             if (budget)
                 budget->reserve_ram(host ? block->bytes : checked_multiply(block->bytes, 2));
-            const auto cpu = host ? host : ops::contiguous(block->gpu.relocated(Device{DeviceType::cpu, 0}));
+            const auto cpu =
+                host ? host : ops::contiguous(block->gpu.relocated(tensor::Device{tensor::DeviceType::cpu, 0}));
             std::vector<std::uint8_t> payload(block->bytes);
             std::memcpy(payload.data(), cpu.dense().data_ptr(), payload.size());
             block->cold = ram->write(std::move(payload));
@@ -237,7 +240,7 @@ struct KvOffloadStore::Impl {
         if (!host)
             d2h_bytes += block->bytes;
     }
-    BlockPtr make_block(const Tensor& rows, const std::shared_ptr<Impl>& owner) {
+    BlockPtr make_block(const tensor::Tensor& rows, const std::shared_ptr<Impl>& owner) {
         std::weak_ptr<Impl> weak = owner;
         auto block = BlockPtr(new Block, [weak](Block* value) {
             if (auto impl = weak.lock())
@@ -270,7 +273,7 @@ struct KvOffloadStore::Impl {
         }
         return false;
     }
-    Tensor allocate_gpu(const BlockPtr& block) {
+    tensor::Tensor allocate_gpu(const BlockPtr& block) {
         auto offset = gpu_slots.take(block->bytes);
         while (offset == no_offset && evict_one())
             offset = gpu_slots.take(block->bytes);
@@ -305,7 +308,8 @@ struct KvOffloadStore::Impl {
                 if (!block->cold) {
                     if (budget)
                         budget->reserve_ram(block->bytes * 2);
-                    Tensor cpu = ops::contiguous(block->gpu.relocated(Device{DeviceType::cpu, 0}));
+                    tensor::Tensor cpu =
+                        ops::contiguous(block->gpu.relocated(tensor::Device{tensor::DeviceType::cpu, 0}));
                     std::vector<std::uint8_t> payload(block->bytes);
                     std::memcpy(payload.data(), cpu.dense().data_ptr(), payload.size());
                     block->cold = ram->write(std::move(payload));
@@ -336,12 +340,12 @@ struct KvOffloadStore::Impl {
         std::weak_ptr<Block> block;
         std::list<std::uint64_t>::iterator order;
     };
-    state::KvOffloadConfig config;
+    memory::KvOffloadConfig config;
     ::tyloi::Executor* executor = nullptr;
     std::shared_ptr<cache::QsaKvStore> ram;
-    Tensor gpu_arena;
+    tensor::Tensor gpu_arena;
     ::tyloi::weights::KvRegion loan_region;
-    Tensor ram_arena;
+    tensor::Tensor ram_arena;
     Slots gpu_slots, ram_slots;
     std::list<RamSlab> elastic_ram;
     std::size_t elastic_ram_bytes = 0;
@@ -359,13 +363,13 @@ struct KvOffloadStore::Impl {
     std::uint64_t next_id = 0, hits = 0, h2d_bytes = 0, d2h_bytes = 0, evictions = 0;
 };
 
-KvOffloadStore::KvOffloadStore(state::KvOffloadConfig config, ::tyloi::Executor* executor)
+KvOffloadStore::KvOffloadStore(memory::KvOffloadConfig config, ::tyloi::Executor* executor)
     : impl_(std::make_shared<Impl>(std::move(config), executor)) {}
 KvOffloadStore::~KvOffloadStore() = default;
-KvOffloadStore::GatherLayout KvOffloadStore::gather_layout(int64_t rows, int64_t width, ::tyloi::ScalarType dtype,
+KvOffloadStore::GatherLayout KvOffloadStore::gather_layout(int64_t rows, int64_t width, tensor::ScalarType dtype,
                                                            int64_t heads, int64_t key_width) {
-    if (rows <= 0 || width <= 0 || (dtype != kFloat16 && dtype != kInt16 && dtype != kInt32) || heads <= 0 ||
-        width % heads || key_width < 0 || (key_width && key_width >= width / heads))
+    if (rows <= 0 || width <= 0 || (dtype != tensor::kFloat16 && dtype != tensor::kInt16 && dtype != tensor::kInt32) ||
+        heads <= 0 || width % heads || key_width < 0 || (key_width && key_width >= width / heads))
         throw std::invalid_argument("invalid CUDA KV gather geometry");
     constexpr auto max_descriptors = (std::numeric_limits<int64_t>::max() - 4) / 4;
     if (rows > std::numeric_limits<int64_t>::max() / width || rows > max_descriptors ||
@@ -376,17 +380,19 @@ KvOffloadStore::GatherLayout KvOffloadStore::gather_layout(int64_t rows, int64_t
     return layout;
 }
 std::size_t KvOffloadStore::GatherLayout::host_bytes() const {
-    const auto payload = checked_multiply(checked_multiply(std::size_t(rows), std::size_t(width)), scalar_size(dtype));
+    const auto payload =
+        checked_multiply(checked_multiply(std::size_t(rows), std::size_t(width)), tensor::scalar_size(dtype));
     return checked_add(payload, checked_multiply(std::size_t(descriptors), sizeof(std::int64_t)));
 }
 
 std::size_t KvOffloadStore::GatherLayout::gpu_bytes() const {
-    const auto payload = checked_multiply(checked_multiply(std::size_t(rows), std::size_t(width)), scalar_size(dtype));
+    const auto payload =
+        checked_multiply(checked_multiply(std::size_t(rows), std::size_t(width)), tensor::scalar_size(dtype));
     return checked_add(host_bytes(), payload);
 }
-std::shared_ptr<ops::KvGatherWorkspace> KvOffloadStore::gather_workspace(int64_t rows, int64_t width, ScalarType dtype,
-                                                                         int64_t heads, int64_t key_width,
-                                                                         std::uintptr_t stream) {
+std::shared_ptr<ops::KvGatherWorkspace> KvOffloadStore::gather_workspace(int64_t rows, int64_t width,
+                                                                         tensor::ScalarType dtype, int64_t heads,
+                                                                         int64_t key_width, std::uintptr_t stream) {
     if (impl_->config.device.is_metal())
         throw std::runtime_error("Metal KV fixed gather is unsupported");
     const auto plan = gather_layout(rows, width, dtype, heads, key_width);
@@ -400,15 +406,15 @@ std::shared_ptr<ops::KvGatherWorkspace> KvOffloadStore::gather_workspace(int64_t
         auto fresh = std::make_shared<ops::KvGatherWorkspace>();
         fresh->heads = heads;
         fresh->key_width = key_width;
-        const auto gpu = TensorOptions().device(impl_->config.device).dtype(dtype);
-        const auto host = TensorOptions().device(kCPU).dtype(dtype).pinned_memory(true);
+        const auto gpu = tensor::TensorOptions().device(impl_->config.device).dtype(dtype);
+        const auto host = tensor::TensorOptions().device(tensor::kCPU).dtype(dtype).pinned_memory(true);
         fresh->rows = ops::zeros({plan.rows, plan.width}, gpu);
         fresh->upload = ops::empty({plan.rows, plan.width}, gpu);
         fresh->host = ops::empty({plan.rows, plan.width}, host);
-        fresh->descriptors =
-            ops::zeros({plan.descriptors}, TensorOptions().device(kCPU).dtype(kInt64).pinned_memory(true));
+        fresh->descriptors = ops::zeros(
+            {plan.descriptors}, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kInt64).pinned_memory(true));
         fresh->device_descriptors =
-            ops::zeros({plan.descriptors}, TensorOptions().device(impl_->config.device).dtype(kInt64));
+            ops::zeros({plan.descriptors}, tensor::TensorOptions().device(impl_->config.device).dtype(tensor::kInt64));
         return impl_->gather_workspaces.insert_or_assign(key, std::move(fresh)).first->second;
     }
     return found->second;
@@ -436,15 +442,15 @@ std::size_t KvOffloadStore::graph_workspace_bytes() const {
         bytes += work->rows.nbytes() + work->upload.nbytes() + work->device_descriptors.nbytes();
     return bytes;
 }
-const state::KvOffloadConfig& KvOffloadStore::config() const { return impl_->config; }
+const memory::KvOffloadConfig& KvOffloadStore::config() const { return impl_->config; }
 
-KvOffloadStore::BlockPtr KvOffloadStore::write(const ::tyloi::Tensor& input) {
+KvOffloadStore::BlockPtr KvOffloadStore::write(const tensor::Tensor& input) {
     const bool metal = impl_->config.device.is_metal();
     const auto type = input.scalar_type();
     const bool valid_type =
-        type == kFloat16 ||
-        (metal ? (type == ScalarType::bfloat16 || type == ScalarType::float32 || type == ScalarType::uint32)
-               : (type == kInt16 || type == kInt32));
+        type == tensor::kFloat16 || (metal ? (type == tensor::ScalarType::bfloat16 ||
+                                              type == tensor::ScalarType::float32 || type == tensor::ScalarType::uint32)
+                                           : (type == tensor::kInt16 || type == tensor::kInt32));
     if (input.device() != impl_->config.device || input.is_encoded() || input.dim() != 2 || !input.numel() ||
         !valid_type)
         throw std::invalid_argument("KV microblock must contain nonempty supported GPU rows");
@@ -457,7 +463,7 @@ KvOffloadStore::BlockPtr KvOffloadStore::write(const ::tyloi::Tensor& input) {
         if (impl_->budget)
             impl_->budget->reserve_kv(impl_->config.device, bytes);
         block->gpu = ::tyloi::ops::clone(input);
-        impl_->executor->submit(std::span<const Tensor>(&block->gpu, 1));
+        impl_->executor->submit(std::span<const tensor::Tensor>(&block->gpu, 1));
     } else {
         auto rows = ops::contiguous(input);
         if (impl_->config.preallocate && bytes > impl_->hot_limit()) {
@@ -480,7 +486,7 @@ KvOffloadStore::BlockPtr KvOffloadStore::write(const ::tyloi::Tensor& input) {
     return block;
 }
 
-Tensor KvOffloadStore::read(const BlockPtr& block) {
+tensor::Tensor KvOffloadStore::read(const BlockPtr& block) {
     if (!block)
         throw std::invalid_argument("missing CUDA KV block");
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
@@ -488,7 +494,7 @@ Tensor KvOffloadStore::read(const BlockPtr& block) {
         ++impl_->hits;
         impl_->touch(block);
         if (!impl_->config.device.is_metal())
-            return Tensor{block->gpu.dense()};
+            return tensor::Tensor{block->gpu.dense()};
         return block->gpu;
     }
     if (block->unfinished) {
@@ -507,7 +513,7 @@ Tensor KvOffloadStore::read(const BlockPtr& block) {
                 throw std::runtime_error("missing spilled KV block");
             auto payload = impl_->ram->read(block->cold);
             auto cpu_options = block->options;
-            cpu_options.device(kCPU).pinned_memory(false);
+            cpu_options.device(tensor::kCPU).pinned_memory(false);
             auto source =
                 ops::from_blob(const_cast<uint8_t*>(payload->data()), {block->rows, block->width}, cpu_options);
             ops::copy_into(result, source);
@@ -521,14 +527,14 @@ Tensor KvOffloadStore::read(const BlockPtr& block) {
     if (impl_->config.device.is_metal() && impl_->budget)
         impl_->budget->reserve_kv(impl_->config.device, block->bytes);
     auto cpu_options = block->options;
-    cpu_options.device(kCPU);
+    cpu_options.device(tensor::kCPU);
     auto cpu = ops::empty({block->rows, block->width}, cpu_options);
     std::memcpy(cpu.dense().data_ptr(), payload->data(), block->bytes);
     const weights::Resident resident;
     auto gpu = cpu.relocated(impl_->config.device);
     impl_->h2d_bytes += block->bytes;
     if (block->bytes <= impl_->hot_limit()) {
-        block->gpu = impl_->config.device.is_metal() ? gpu : Tensor{gpu.dense()};
+        block->gpu = impl_->config.device.is_metal() ? gpu : tensor::Tensor{gpu.dense()};
         impl_->touch(block);
         impl_->evict();
     }
@@ -583,14 +589,14 @@ bool KvOffloadSequence::host_only() const {
     return config.device.is_cuda() && config.preallocate && !config.gpu_hot_bytes();
 }
 
-void KvOffloadSequence::append_host_only(const Tensor& source, bool from_device) {
+void KvOffloadSequence::append_host_only(const tensor::Tensor& source, bool from_device) {
     auto& impl = *store_->impl_;
     std::lock_guard lock(impl.mutex);
     if (from_device)
         impl.d2h_bytes += source.nbytes();
-    Tensor rows = source;
+    tensor::Tensor rows = source;
     if (const auto tail = position_ % block_rows_; tail) {
-        const std::array<Tensor, 2> parts{range_host(position_ - tail, tail), rows};
+        const std::array<tensor::Tensor, 2> parts{range_host(position_ - tail, tail), rows};
         rows = ops::cat(parts, 0);
     }
     std::vector<KvOffloadStore::BlockPtr> appended;
@@ -635,13 +641,13 @@ bool KvOffloadSequence::truncate_host(int64_t position) {
     return true;
 }
 
-Tensor KvOffloadSequence::range_host(int64_t start, int64_t count) const {
+tensor::Tensor KvOffloadSequence::range_host(int64_t start, int64_t count) const {
     if (start < 0 || count <= 0 || start > position_ || count > position_ - start)
         throw std::out_of_range("host KV range exceeds its sequence");
     auto& impl = *store_->impl_;
     std::lock_guard lock(impl.mutex);
-    auto output = ops::empty({count, width_}, options_.device(kCPU).pinned_memory(false));
-    const auto stride = std::size_t(width_) * scalar_size(dtype_);
+    auto output = ops::empty({count, width_}, options_.device(tensor::kCPU).pinned_memory(false));
+    const auto stride = std::size_t(width_) * tensor::scalar_size(dtype_);
     std::vector<cache::QsaKvStore::ReadRequest> reads;
     auto* dest = output.dense().data_ptr<std::uint8_t>();
     for (int64_t written = 0; written < count;) {
@@ -680,8 +686,10 @@ std::size_t KvOffloadSequence::gather_row_limit(std::size_t output_row_bytes) co
     return (store_->config().buffer_bytes - header_bytes) / checked_add(row_bytes, output_row_bytes);
 }
 
-std::pair<Tensor, Tensor> KvOffloadSequence::materialize_selection(Tensor remapped, const std::vector<int64_t>& unique,
-                                                                   std::uintptr_t stream, std::size_t limit) const {
+std::pair<tensor::Tensor, tensor::Tensor> KvOffloadSequence::materialize_selection(tensor::Tensor remapped,
+                                                                                   const std::vector<int64_t>& unique,
+                                                                                   std::uintptr_t stream,
+                                                                                   std::size_t limit) const {
     const auto out = remapped.relocated(store_->config().device);
     if (unique.empty())
         return {ops::zeros({1, width_}, options_), out};
@@ -693,13 +701,15 @@ std::pair<Tensor, Tensor> KvOffloadSequence::materialize_selection(Tensor remapp
     return {ops::slice(workspace->rows, 0, 0, int64_t(unique.size())), out};
 }
 
-std::pair<Tensor, Tensor> KvOffloadSequence::gather_selected(const Tensor& selections, std::uintptr_t stream,
-                                                             std::size_t output_row_bytes) const {
+std::pair<tensor::Tensor, tensor::Tensor> KvOffloadSequence::gather_selected(const tensor::Tensor& selections,
+                                                                             std::uintptr_t stream,
+                                                                             std::size_t output_row_bytes) const {
     const auto device = store_->config().device;
-    if (!device.is_cuda() || selections.device() != device || selections.scalar_type() != kInt32 || !selections.numel())
+    if (!device.is_cuda() || selections.device() != device || selections.scalar_type() != tensor::kInt32 ||
+        !selections.numel())
         throw std::invalid_argument("invalid streamed KV selection");
     // The blocking read also orders reuse of this stream's pinned gather workspace.
-    auto mapped = ops::contiguous(selections).relocated(Device{kCPU, 0});
+    auto mapped = ops::contiguous(selections).relocated(tensor::Device{tensor::kCPU, 0});
     auto* ids = mapped.dense().data_ptr<std::int32_t>();
     const auto count = std::min(selections.numel(), position_);
     std::vector<std::int64_t> unique;
@@ -720,15 +730,15 @@ std::pair<Tensor, Tensor> KvOffloadSequence::gather_selected(const Tensor& selec
     return materialize_selection(std::move(mapped), unique, stream, gather_row_limit(output_row_bytes));
 }
 
-void KvOffloadSequence::gather_selected_windows(const Tensor& selections, std::uintptr_t stream,
-                                                std::size_t output_row_bytes,
-                                                const std::function<void(Tensor, Tensor, int64_t)>& consume) const {
+void KvOffloadSequence::gather_selected_windows(
+    const tensor::Tensor& selections, std::uintptr_t stream, std::size_t output_row_bytes,
+    const std::function<void(tensor::Tensor, tensor::Tensor, int64_t)>& consume) const {
     const auto device = store_->config().device;
-    if (selections.device() != device || !device.is_cuda() || selections.scalar_type() != kInt32 ||
+    if (selections.device() != device || !device.is_cuda() || selections.scalar_type() != tensor::kInt32 ||
         selections.dim() != 3 || selections.size(0) != 1 || !selections.numel())
         throw std::invalid_argument("invalid streamed KV query windows");
     const auto limit = gather_row_limit(output_row_bytes);
-    auto mapped = ops::contiguous(selections).relocated(Device{kCPU, 0});
+    auto mapped = ops::contiguous(selections).relocated(tensor::Device{tensor::kCPU, 0});
     auto* ids = mapped.dense().data_ptr<std::int32_t>();
     const auto queries = selections.size(1), columns = selections.size(2);
     const auto max_unique = std::min<std::size_t>({limit, std::size_t(selections.numel()), std::size_t(position_)});
@@ -803,7 +813,7 @@ void KvOffloadSequence::gather_into(std::span<const GatherSlice> slices, const o
     std::vector<ops::KvGatherRow> gather_rows;
     gather_rows.reserve(count);
     std::vector<std::shared_ptr<const std::vector<uint8_t>>> payloads;
-    const auto source_for = [&](const auto& block) -> Tensor {
+    const auto source_for = [&](const auto& block) -> tensor::Tensor {
         if (block->gpu.defined()) {
             impl.touch(block);
             ++impl.hits;
@@ -820,7 +830,7 @@ void KvOffloadSequence::gather_into(std::span<const GatherSlice> slices, const o
             throw std::runtime_error("missing spilled KV block");
         auto payload = impl.ram->read(block->cold);
         auto cpu_options = block->options;
-        cpu_options.device(kCPU).pinned_memory(false);
+        cpu_options.device(tensor::kCPU).pinned_memory(false);
         auto source = ops::from_blob(const_cast<uint8_t*>(payload->data()), {block->rows, block->width}, cpu_options);
         payloads.push_back(std::move(payload));
         return source;
@@ -830,8 +840,8 @@ void KvOffloadSequence::gather_into(std::span<const GatherSlice> slices, const o
         if (mapped_host && !impl.config.ssd_enabled) {
             // Mapped RAM can preserve selection order, so adjacent output
             // rows can share one upload descriptor even across input blocks.
-            std::unordered_map<std::int64_t, Tensor> sources;
-            const Tensor* source = nullptr;
+            std::unordered_map<std::int64_t, tensor::Tensor> sources;
+            const tensor::Tensor* source = nullptr;
             std::int64_t previous = -1;
             for (std::size_t i = 0; i < slice.rows.size(); ++i) {
                 const auto row = slice.rows[i];

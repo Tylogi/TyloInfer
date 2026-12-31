@@ -135,9 +135,9 @@ __global__ void mxfp4_e4m3_scale_sim_kernel(const half* __restrict__ input, half
     }
 }
 
-void require_input(const ::tyloi::DenseTensor& input, std::int64_t group, const char* operation) {
-    if (!(input.is_cuda() && input.is_contiguous() && input.scalar_type() == ::tyloi::kFloat16 && input.dim() >= 1 &&
-          input.numel() > 0 && input.size(-1) % group == 0))
+void require_input(const tyloi::tensor::DenseTensor& input, std::int64_t group, const char* operation) {
+    if (!(input.is_cuda() && input.is_contiguous() && input.scalar_type() == tyloi::tensor::kFloat16 &&
+          input.dim() >= 1 && input.numel() > 0 && input.size(-1) % group == 0))
         throw std::runtime_error(std::string(operation) +
                                  ": expected contiguous CUDA f16 with a grouped last dimension");
     if (!(input.numel() / group <= std::numeric_limits<int>::max()))
@@ -146,22 +146,24 @@ void require_input(const ::tyloi::DenseTensor& input, std::int64_t group, const 
 
 } // namespace
 
-static std::vector<::tyloi::DenseTensor> hc_prepare_impl(::tyloi::DenseTensor residual,
-                                                         ::tyloi::DenseTensor previous_pre, ::tyloi::DenseTensor norm,
-                                                         double epsilon, bool projection) {
-    if (!(residual.is_cuda() && residual.is_contiguous() && residual.scalar_type() == ::tyloi::kFloat16 &&
+static std::vector<tyloi::tensor::DenseTensor> hc_prepare_impl(tyloi::tensor::DenseTensor residual,
+                                                               tyloi::tensor::DenseTensor previous_pre,
+                                                               tyloi::tensor::DenseTensor norm, double epsilon,
+                                                               bool projection) {
+    if (!(residual.is_cuda() && residual.is_contiguous() && residual.scalar_type() == tyloi::tensor::kFloat16 &&
           residual.dim() == 4 && residual.size(2) == 4 && residual.size(3) > 0 && residual.size(3) <= INT_MAX))
         throw std::runtime_error("deepseek_v41_hc_prepare: expected CUDA f16 [B,T,4,H]");
-    if (!(previous_pre.is_cuda() && previous_pre.is_contiguous() && previous_pre.scalar_type() == ::tyloi::kFloat32 &&
-          previous_pre.dim() == 3 && previous_pre.size(0) == residual.size(0) &&
-          previous_pre.size(1) == residual.size(1) && previous_pre.size(2) == 4 && norm.is_cuda() &&
-          norm.is_contiguous() && norm.scalar_type() == ::tyloi::kFloat32 && norm.numel() == residual.size(3) &&
-          std::isfinite(epsilon) && epsilon > 0))
+    if (!(previous_pre.is_cuda() && previous_pre.is_contiguous() &&
+          previous_pre.scalar_type() == tyloi::tensor::kFloat32 && previous_pre.dim() == 3 &&
+          previous_pre.size(0) == residual.size(0) && previous_pre.size(1) == residual.size(1) &&
+          previous_pre.size(2) == 4 && norm.is_cuda() && norm.is_contiguous() &&
+          norm.scalar_type() == tyloi::tensor::kFloat32 && norm.numel() == residual.size(3) && std::isfinite(epsilon) &&
+          epsilon > 0))
         throw std::runtime_error("deepseek_v41_hc_prepare: invalid previous weights, norm, or epsilon");
     const auto rows = residual.size(0) * residual.size(1), hidden = residual.size(3);
     if (!(rows > 0 && rows <= INT_MAX))
         throw std::runtime_error("deepseek_v41_hc_prepare: row count is out of range");
-    ::tyloi::DenseTensor normalized;
+    tyloi::tensor::DenseTensor normalized;
     if (projection)
         normalized = ::tyloi::cuda::empty({residual.size(0), residual.size(1), 4 * hidden}, previous_pre.options());
     auto branch = ::tyloi::cuda::empty({residual.size(0), residual.size(1), hidden}, residual.options());
@@ -180,18 +182,19 @@ static std::vector<::tyloi::DenseTensor> hc_prepare_impl(::tyloi::DenseTensor re
     return {normalized, branch};
 }
 
-std::vector<::tyloi::DenseTensor> deepseek_v41_hc_prepare_cuda(::tyloi::DenseTensor residual,
-                                                               ::tyloi::DenseTensor previous_pre,
-                                                               ::tyloi::DenseTensor norm, double epsilon) {
+std::vector<tyloi::tensor::DenseTensor> deepseek_v41_hc_prepare_cuda(tyloi::tensor::DenseTensor residual,
+                                                                     tyloi::tensor::DenseTensor previous_pre,
+                                                                     tyloi::tensor::DenseTensor norm, double epsilon) {
     return hc_prepare_impl(residual, previous_pre, norm, epsilon, true);
 }
 
-::tyloi::DenseTensor deepseek_v41_hc_input_cuda(::tyloi::DenseTensor residual, ::tyloi::DenseTensor previous_pre,
-                                                ::tyloi::DenseTensor norm, double epsilon) {
+tyloi::tensor::DenseTensor deepseek_v41_hc_input_cuda(tyloi::tensor::DenseTensor residual,
+                                                      tyloi::tensor::DenseTensor previous_pre,
+                                                      tyloi::tensor::DenseTensor norm, double epsilon) {
     return hc_prepare_impl(residual, previous_pre, norm, epsilon, false).at(1);
 }
 
-::tyloi::DenseTensor deepseek_v41_mxfp8_e4m3_sim_cuda(::tyloi::DenseTensor input) {
+tyloi::tensor::DenseTensor deepseek_v41_mxfp8_e4m3_sim_cuda(tyloi::tensor::DenseTensor input) {
     require_input(input, 32, "deepseek_v41_mxfp8_e4m3_sim");
     auto output = ::tyloi::cuda::empty_like(input);
     mxfp8_sim_kernel<<<static_cast<int>(input.numel() / 32), 32, 0, mfq_current_cuda_stream()>>>(
@@ -201,7 +204,7 @@ std::vector<::tyloi::DenseTensor> deepseek_v41_hc_prepare_cuda(::tyloi::DenseTen
     return output;
 }
 
-::tyloi::DenseTensor deepseek_v41_mxfp4_e4m3_scale_sim_cuda(::tyloi::DenseTensor input) {
+tyloi::tensor::DenseTensor deepseek_v41_mxfp4_e4m3_scale_sim_cuda(tyloi::tensor::DenseTensor input) {
     require_input(input, 16, "deepseek_v41_mxfp4_e4m3_scale_sim");
     auto output = ::tyloi::cuda::empty_like(input);
     mxfp4_e4m3_scale_sim_kernel<<<static_cast<int>(input.numel() / 16), 32, 0, mfq_current_cuda_stream()>>>(
@@ -280,17 +283,17 @@ __global__ void engram_gate_add_kernel(const half* source, const Projected* proj
 }
 } // namespace
 
-::tyloi::DenseTensor deepseek_v41_engram_rows_cuda(::tyloi::DenseTensor packed, ::tyloi::DenseTensor inverse,
-                                                   int64_t width) {
-    if (!(packed.is_cuda() && packed.is_contiguous() && packed.scalar_type() == ::tyloi::kUInt8 && packed.dim() == 2 &&
-          packed.size(0) > 0 && width > 0 && width <= INT_MAX && width % 32 == 0 &&
+tyloi::tensor::DenseTensor deepseek_v41_engram_rows_cuda(tyloi::tensor::DenseTensor packed,
+                                                         tyloi::tensor::DenseTensor inverse, int64_t width) {
+    if (!(packed.is_cuda() && packed.is_contiguous() && packed.scalar_type() == tyloi::tensor::kUInt8 &&
+          packed.dim() == 2 && packed.size(0) > 0 && width > 0 && width <= INT_MAX && width % 32 == 0 &&
           packed.size(1) == width + width / 32 && inverse.is_cuda() && inverse.is_contiguous() &&
-          inverse.scalar_type() == ::tyloi::kInt64 && inverse.dim() == 1 && inverse.numel() > 0 &&
+          inverse.scalar_type() == tyloi::tensor::kInt64 && inverse.dim() == 1 && inverse.numel() > 0 &&
           packed.device() == inverse.device()))
         throw std::runtime_error("invalid Engram MXFP8 row packet");
     if (!(inverse.numel() <= int64_t(INT_MAX) * 256 / width))
         throw std::runtime_error("Engram row output exceeds launch bounds");
-    auto output = ::tyloi::cuda::empty({inverse.numel(), width}, packed.options().dtype(::tyloi::kFloat16));
+    auto output = ::tyloi::cuda::empty({inverse.numel(), width}, packed.options().dtype(tyloi::tensor::kFloat16));
     engram_rows_kernel<<<int((output.numel() + 255) / 256), 256, 0, mfq_current_cuda_stream()>>>(
         packed.data_ptr<uint8_t>(), inverse.data_ptr<int64_t>(), reinterpret_cast<half*>(output.data_ptr<mfq_half>()),
         int(width), output.numel());
@@ -298,15 +301,17 @@ __global__ void engram_gate_add_kernel(const half* source, const Projected* proj
     return output;
 }
 
-::tyloi::DenseTensor deepseek_v41_engram_gate_add_cuda(::tyloi::DenseTensor hidden, ::tyloi::DenseTensor projected,
-                                                       ::tyloi::DenseTensor query_key_weight, double epsilon) {
-    if (!(hidden.is_cuda() && hidden.is_contiguous() && hidden.scalar_type() == ::tyloi::kFloat16 &&
+tyloi::tensor::DenseTensor deepseek_v41_engram_gate_add_cuda(tyloi::tensor::DenseTensor hidden,
+                                                             tyloi::tensor::DenseTensor projected,
+                                                             tyloi::tensor::DenseTensor query_key_weight,
+                                                             double epsilon) {
+    if (!(hidden.is_cuda() && hidden.is_contiguous() && hidden.scalar_type() == tyloi::tensor::kFloat16 &&
           hidden.dim() == 4 && hidden.size(2) > 0 && hidden.size(3) > 0 && hidden.size(3) <= INT_MAX &&
           projected.is_cuda() && projected.is_contiguous() && projected.dim() == 3 &&
-          (projected.scalar_type() == ::tyloi::kFloat16 || projected.scalar_type() == ::tyloi::kFloat32) &&
+          (projected.scalar_type() == tyloi::tensor::kFloat16 || projected.scalar_type() == tyloi::tensor::kFloat32) &&
           projected.size(0) == hidden.size(0) && projected.size(1) == hidden.size(1) &&
           projected.size(2) == (hidden.size(2) + 1) * hidden.size(3) && query_key_weight.is_cuda() &&
-          query_key_weight.is_contiguous() && query_key_weight.scalar_type() == ::tyloi::kFloat32 &&
+          query_key_weight.is_contiguous() && query_key_weight.scalar_type() == tyloi::tensor::kFloat32 &&
           query_key_weight.numel() == hidden.size(2) * hidden.size(3) && hidden.device() == projected.device() &&
           hidden.device() == query_key_weight.device() && std::isfinite(epsilon) && epsilon > 0))
         throw std::runtime_error("invalid Engram gate/add tensors");
@@ -314,7 +319,7 @@ __global__ void engram_gate_add_kernel(const half* source, const Projected* proj
     if (!(rows > 0 && rows <= INT_MAX))
         throw std::runtime_error("Engram gate/add launch exceeds bounds");
     auto output = ::tyloi::cuda::empty_like(hidden);
-    if (projected.scalar_type() == ::tyloi::kFloat16)
+    if (projected.scalar_type() == tyloi::tensor::kFloat16)
         engram_gate_add_kernel<<<int(rows), 256, 0, mfq_current_cuda_stream()>>>(
             reinterpret_cast<const half*>(hidden.data_ptr<mfq_half>()),
             reinterpret_cast<const half*>(projected.data_ptr<mfq_half>()), query_key_weight.data_ptr<float>(),
@@ -372,14 +377,15 @@ __global__ void hc_project_partial_kernel(const half* residual, const float* pre
 }
 } // namespace
 
-::tyloi::DenseTensor deepseek_v41_hc_project_cuda(::tyloi::DenseTensor residual, ::tyloi::DenseTensor previous,
-                                                  ::tyloi::DenseTensor function) {
-    if (!(residual.is_cuda() && residual.is_contiguous() && residual.scalar_type() == ::tyloi::kFloat16 &&
+tyloi::tensor::DenseTensor deepseek_v41_hc_project_cuda(tyloi::tensor::DenseTensor residual,
+                                                        tyloi::tensor::DenseTensor previous,
+                                                        tyloi::tensor::DenseTensor function) {
+    if (!(residual.is_cuda() && residual.is_contiguous() && residual.scalar_type() == tyloi::tensor::kFloat16 &&
           residual.dim() == 4 && residual.size(2) == 4 && residual.size(3) > 0 && residual.size(3) <= INT_MAX / 4 &&
-          previous.is_cuda() && previous.is_contiguous() && previous.scalar_type() == ::tyloi::kFloat32 &&
+          previous.is_cuda() && previous.is_contiguous() && previous.scalar_type() == tyloi::tensor::kFloat32 &&
           previous.dim() == 3 && previous.size(0) == residual.size(0) && previous.size(1) == residual.size(1) &&
           previous.size(2) == 4 && function.is_cuda() && function.is_contiguous() &&
-          function.scalar_type() == ::tyloi::kFloat32 && function.dim() == 2 && function.size(0) == 24 &&
+          function.scalar_type() == tyloi::tensor::kFloat32 && function.dim() == 2 && function.size(0) == 24 &&
           function.size(1) == 4 * residual.size(3) && residual.device() == function.device() &&
           residual.device() == previous.device()))
         throw std::runtime_error("invalid mHC split projection tensors");

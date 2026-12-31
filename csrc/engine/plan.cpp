@@ -19,7 +19,7 @@
 
 namespace tyloi::planning {
 namespace {
-using Metadata = tyloi::Metadata;
+using Metadata = tyloi::weights::Metadata;
 constexpr Bytes max_safe_integer = (Bytes{1} << 53) - 1;
 
 Bytes add(Bytes a, Bytes b) {
@@ -34,17 +34,17 @@ Bytes multiply(Bytes a, Bytes b) {
     return a * b;
 }
 
-const Metadata* field(const Metadata& value, std::string_view name) {
+const weights::Metadata* field(const weights::Metadata& value, std::string_view name) {
     const auto* result = value.find(name);
     return result && result->is_object() ? result : nullptr;
 }
 
-Metadata config_for(const Model& model) {
-    const auto result = Metadata::try_parse(model.config_json.empty() ? "{}" : model.config_json);
-    return result.is_object() ? result : Metadata::object();
+weights::Metadata config_for(const Model& model) {
+    const auto result = weights::Metadata::try_parse(model.config_json.empty() ? "{}" : model.config_json);
+    return result.is_object() ? result : weights::Metadata::object();
 }
 
-const Metadata& text_for(const Metadata& config) {
+const weights::Metadata& text_for(const weights::Metadata& config) {
     if (const auto* text = field(config, "text_config"))
         return *text;
     if (const auto* text = field(config, "language_config"))
@@ -52,7 +52,7 @@ const Metadata& text_for(const Metadata& config) {
     return config;
 }
 
-std::string kind_for(const Metadata& config) {
+std::string kind_for(const weights::Metadata& config) {
     const auto& text = text_for(config);
     if (const auto* kind = text.find("model_type"); kind && kind->is_string())
         return kind->get<std::string>();
@@ -169,12 +169,12 @@ Bytes reserve(Bytes value, int percent) {
 std::optional<Bytes> host_available(const Hardware& hardware) {
     if (!hardware.available_ram_bytes && !hardware.commit_available_bytes)
         return {};
-    HostMemorySample sample;
+    memory::HostMemorySample sample;
     const auto available = hardware.available_ram_bytes.value_or(hardware.commit_available_bytes.value_or(0));
     sample.total_bytes = available;
     sample.available_bytes = available;
     sample.commit_available_bytes = hardware.commit_available_bytes;
-    return host_memory_headroom(sample);
+    return memory::host_memory_headroom(sample);
 }
 
 std::optional<Bytes> subtract(std::optional<Bytes> value, Bytes amount) {
@@ -247,7 +247,7 @@ std::vector<Breakdown> distribute(const std::vector<DeviceView>& devices, const 
     } else {
         std::vector<int> ranks(devices.size());
         std::iota(ranks.begin(), ranks.end(), 0);
-        for (const auto& slice : plan_tensor_parallel_slices(weights, 1, ranks, settings.split_ratios))
+        for (const auto& slice : weights::plan_tensor_parallel_slices(weights, 1, ranks, settings.split_ratios))
             result[slice.device].weight_bytes = slice.size();
     }
     // Attention state and the workspace live on the primary rank.
@@ -472,7 +472,7 @@ struct Planner {
         else if (!request.hardware.unified && !host && (ram + reserved > 0 || cold > 0))
             result.reason = "host_memory_unavailable";
         else if (!stream_experts &&
-                 !moe_preload_fits_host(cold, std::min(host_free, settings.expert_host_limit.value_or(cold))))
+                 !weights::moe_preload_fits_host(cold, std::min(host_free, settings.expert_host_limit.value_or(cold))))
             result.reason = "memory_limit";
         else if (ram > cap || reserved > host_free)
             result.reason = "kv_memory_insufficient";

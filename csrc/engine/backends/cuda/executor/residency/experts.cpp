@@ -58,7 +58,7 @@ bool tyloi::MfeTensor::defined() const noexcept {
 }
 
 std::int64_t tyloi::MfeTensor::numel() const {
-    TensorView view;
+    tyloi::tensor::TensorView view;
     view.rank = 3;
     view.sizes[0] = n_experts;
     view.sizes[1] = out_per_expert;
@@ -73,7 +73,7 @@ std::size_t tyloi::MfeTensor::nbytes() const {
     return static_cast<std::size_t>(elements) * 2;
 }
 
-std::size_t tyloi::MfeTensor::backing_nbytes() const { return backing_bytes(buffers()); }
+std::size_t tyloi::MfeTensor::backing_nbytes() const { return tyloi::tensor::backing_bytes(buffers()); }
 
 std::int64_t tyloi::MfeTensor::size(std::int64_t dimension) const {
     if (dimension < 0)
@@ -90,7 +90,7 @@ std::int64_t tyloi::MfeTensor::size(std::int64_t dimension) const {
     }
 }
 
-const tyloi::Device& tyloi::MfeTensor::device() const noexcept {
+const tyloi::tensor::Device& tyloi::MfeTensor::device() const noexcept {
     if (routed_bank)
         return routed_bank->target;
     if (cached_source)
@@ -106,12 +106,12 @@ const tyloi::Device& tyloi::MfeTensor::device() const noexcept {
         if (!payload && pool.nepq.indices_packed.defined())
             return pool.nepq.indices_packed.device();
     }
-    static const Device unprepared{};
+    static const tyloi::tensor::Device unprepared{};
     return unprepared;
 }
 
-std::vector<const tyloi::DenseTensor*> tyloi::MfeTensor::buffers() const {
-    std::vector<const DenseTensor*> result;
+std::vector<const tyloi::tensor::DenseTensor*> tyloi::MfeTensor::buffers() const {
+    std::vector<const tyloi::tensor::DenseTensor*> result;
     if (routed_bank) {
         if (routed_bank->resident.defined())
             result.push_back(&routed_bank->resident);
@@ -170,7 +170,7 @@ void tyloi::MfeTensor::record_stream(std::uintptr_t stream, std::shared_ptr<void
             buffer->record_stream(stream, lifetime);
 }
 
-std::shared_ptr<::tyloi::TensorImpl> tyloi::MfeTensor::relocated(Device target) const {
+std::shared_ptr<tyloi::tensor::TensorImpl> tyloi::MfeTensor::relocated(tyloi::tensor::Device target) const {
     if (!defined())
         throw std::invalid_argument("MFE relocation before preparation is unsupported");
     auto moved = std::make_shared<MfeTensor>(*this);
@@ -181,7 +181,7 @@ std::shared_ptr<::tyloi::TensorImpl> tyloi::MfeTensor::relocated(Device target) 
     if (compact)
         moved->compact = std::make_shared<std::vector<MfePoolWeight>>(*compact);
     for (const auto* buffer : moved->buffers()) {
-        auto& writable = const_cast<DenseTensor&>(*buffer);
+        auto& writable = const_cast<tyloi::tensor::DenseTensor&>(*buffer);
         if (writable.defined() && writable.device() != target)
             writable = writable.to(target);
     }
@@ -190,7 +190,7 @@ std::shared_ptr<::tyloi::TensorImpl> tyloi::MfeTensor::relocated(Device target) 
 
 namespace tyloi::weights {
 
-void prepare_experts(std::span<const ::tyloi::Tensor> gate_up, const ::tyloi::Tensor& down, std::int64_t top_k,
+void prepare_experts(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, std::int64_t top_k,
                      double limit) {
     // This preparation API does not carry activation semantics. A single
     // projection may be joined Gate/Up or ungated Up; its caller validates it.
@@ -253,7 +253,7 @@ void ExpertRows::build_indices() const {
         throw std::logic_error("routed index map requires a host routing plan");
     const cuda::DeviceGuard guard(index_device.index);
     const auto count = host_ids.numel();
-    auto host = cuda::empty({2, count}, TensorOptions{}.device(kCPU).dtype(kInt64));
+    auto host = cuda::empty({2, count}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64));
     auto* inputs = host.data_ptr<std::int64_t>();
     auto* slots = inputs + count;
     std::vector<std::int64_t> cursor(static_cast<std::size_t>(experts));
@@ -269,7 +269,7 @@ void ExpertRows::build_indices() const {
             }
         }
     };
-    if (host_ids.scalar_type() == kInt32)
+    if (host_ids.scalar_type() == tensor::kInt32)
         scatter(host_ids.data_ptr<std::int32_t>());
     else
         scatter(host_ids.data_ptr<std::int64_t>());
@@ -277,10 +277,10 @@ void ExpertRows::build_indices() const {
     grouped = {packed.select(0, 0), packed.select(0, 1)};
 }
 
-ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool device_resident,
+ExpertRows group_expert_rows(const tensor::DenseTensor& ids, std::int64_t experts, bool device_resident,
                              const ExpertRouteStage* stage, const ExpertAddressSnapshot* snapshot) {
     if (!ids.is_cuda() || ids.dim() != 2 || ids.size(1) <= 0 || experts <= 0 ||
-        (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64))
+        (ids.scalar_type() != tensor::kInt32 && ids.scalar_type() != tensor::kInt64))
         throw std::invalid_argument("invalid routed expert IDs");
     const auto device = ids.device();
     const cuda::DeviceGuard guard(device.index);
@@ -294,11 +294,11 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
         cuda::RouteGroup* groups = nullptr;
         if (result.tokens > 1) {
             const auto bytes = (slots + 1) * static_cast<std::int64_t>(sizeof(cuda::RouteGroup));
-            result.device_groups = cuda::empty({bytes}, ids.options().dtype(kUInt8));
+            result.device_groups = cuda::empty({bytes}, ids.options().dtype(tensor::kUInt8));
             groups = result.device_groups.data_ptr<cuda::RouteGroup>();
         }
-        if (snapshot && ids.scalar_type() == kInt32 && ids.is_contiguous() && slots <= 1024) {
-            result.device_ids = cuda::empty(ids.sizes(), ids.options().dtype(kInt64));
+        if (snapshot && ids.scalar_type() == tensor::kInt32 && ids.is_contiguous() && slots <= 1024) {
+            result.device_ids = cuda::empty(ids.sizes(), ids.options().dtype(tensor::kInt64));
             if (cuda::try_prepare_resident_routes(
                     snapshot->mapped, snapshot->device, ids.data_ptr<std::int32_t>(),
                     result.device_ids.data_ptr<std::int64_t>(), slots, experts,
@@ -313,23 +313,23 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
                 TYLOINFER_CUDA_KERNEL_LAUNCH_CHECK();
             }
         }
-        if (!snapshot && groups && ids.scalar_type() == kInt32 && ids.is_contiguous()) {
-            result.device_ids = cuda::empty(ids.sizes(), ids.options().dtype(kInt64));
+        if (!snapshot && groups && ids.scalar_type() == tensor::kInt32 && ids.is_contiguous()) {
+            result.device_ids = cuda::empty(ids.sizes(), ids.options().dtype(tensor::kInt64));
             cuda::prepare_route_groups(ids.data_ptr<std::int32_t>(), result.device_ids.data_ptr<std::int64_t>(), slots,
                                        static_cast<int>(result.tokens), groups, stream.stream());
             return result;
         }
-        result.device_ids = ids.to(kInt64).contiguous();
+        result.device_ids = ids.to(tensor::kInt64).contiguous();
         const auto* selected = result.device_ids.data_ptr<std::int64_t>();
         if (snapshot) {
-            if (cuda::try_prepare_resident_routes_cached(snapshot->mapped, snapshot->device, selected, slots, experts,
-                                                         cuda::route_group_capacity(static_cast<int>(result.tokens)),
-                                                         groups, stream.stream(), snapshot->upload_ready,
-                                                         snapshot->generation, snapshot->cached_generations,
-                                                         {snapshot->publish_ids, snapshot->publish_ready,
-                                                          snapshot->publish_clock, ids.scalar_type() == kInt64}))
+            if (cuda::try_prepare_resident_routes_cached(
+                    snapshot->mapped, snapshot->device, selected, slots, experts,
+                    cuda::route_group_capacity(static_cast<int>(result.tokens)), groups, stream.stream(),
+                    snapshot->upload_ready, snapshot->generation, snapshot->cached_generations,
+                    {snapshot->publish_ids, snapshot->publish_ready, snapshot->publish_clock,
+                     ids.scalar_type() == tensor::kInt64}))
                 return result;
-            if (snapshot->publish_ready && ids.scalar_type() == kInt64) {
+            if (snapshot->publish_ready && ids.scalar_type() == tensor::kInt64) {
                 cuda::moe_publish_routes(nullptr, reinterpret_cast<const std::int32_t*>(selected), nullptr,
                                          snapshot->publish_ids, snapshot->publish_ready, 0, static_cast<int>(slots * 2),
                                          stream.stream(), snapshot->publish_clock);
@@ -350,7 +350,7 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
         return result;
     if (stage && (!stage->host_ids.is_cpu() || stage->host_ids.sizes() != ids.sizes() ||
                   stage->host_ids.scalar_type() != ids.scalar_type() || !stage->host_ids.is_contiguous() ||
-                  !stage->host_indices.is_cpu() || stage->host_indices.scalar_type() != kInt64 ||
+                  !stage->host_indices.is_cpu() || stage->host_indices.scalar_type() != tensor::kInt64 ||
                   stage->host_indices.dim() != 2 || stage->host_indices.size(0) != 2 ||
                   stage->host_indices.size(1) < ids.numel() || !stage->host_indices.options().pinned()))
         throw std::invalid_argument("invalid routed staging buffers");
@@ -368,7 +368,7 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
     // never touches the staging scratch after its upload fence is recorded.
     if (experts <= host_ids.numel()) {
         result.index_device = device;
-        if (host_ids.scalar_type() == kInt32)
+        if (host_ids.scalar_type() == tensor::kInt32)
             count_expert_rows(result, host_ids.data_ptr<std::int32_t>());
         else
             count_expert_rows(result, host_ids.data_ptr<std::int64_t>());
@@ -381,7 +381,7 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
     // Widen I32 into ordinary vector storage, never another pinned tensor.
     std::vector<std::int64_t> widened;
     const std::int64_t* group_ids;
-    if (host_ids.scalar_type() == kInt32) {
+    if (host_ids.scalar_type() == tensor::kInt32) {
         const auto* begin = host_ids.data_ptr<std::int32_t>();
         widened.assign(begin, begin + host_ids.numel());
         group_ids = widened.data();
@@ -403,12 +403,13 @@ ExpertRows group_expert_rows(const DenseTensor& ids, std::int64_t experts, bool 
         const auto count = static_cast<std::int64_t>(values.size());
         if (stage) {
             auto host = stage->host_indices.select(0, index).narrow(0, 0, count);
-            auto target = cuda::empty({count}, ids.options().dtype(kInt64));
+            auto target = cuda::empty({count}, ids.options().dtype(tensor::kInt64));
             std::copy(values.begin(), values.end(), host.data_ptr<std::int64_t>());
             cuda::copy_into(target, host, true);
             return target;
         }
-        return cuda::from_blob(values.data(), {count}, TensorOptions{}.device(kCPU).dtype(kInt64))
+        return cuda::from_blob(values.data(), {count},
+                               tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64))
             .to(device, false, false);
     };
     result.grouped.inputs = upload(inputs, 0);
@@ -450,9 +451,9 @@ PreparedExperts prepare_indexed_projection(const GgmlExpertBank& bank, std::span
     return result;
 }
 
-void observe_expert_routes(std::span<const Tensor> gate_up, const Tensor& down, Device device,
-                           const DenseTensor& host_ids, int row_offset, int row_total, bool prefill, std::int64_t visit,
-                           std::int64_t visits) {
+void observe_expert_routes(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, tensor::Device device,
+                           const tensor::DenseTensor& host_ids, int row_offset, int row_total, bool prefill,
+                           std::int64_t visit, std::int64_t visits) {
     if (!host_ids.defined() || gate_up.empty() || gate_up.size() > 2)
         return;
     const auto* output = expert_images(down, device);
@@ -460,13 +461,13 @@ void observe_expert_routes(std::span<const Tensor> gate_up, const Tensor& down, 
         return;
     const std::array banks{expert_images(gate_up.front(), device),
                            gate_up.size() == 2 ? expert_images(gate_up.back(), device) : output, output};
-    output->cache->observe_routes(std::span{banks}.first(gate_up.size() + 1), host_ids.to(kInt32), row_offset,
+    output->cache->observe_routes(std::span{banks}.first(gate_up.size() + 1), host_ids.to(tensor::kInt32), row_offset,
                                   row_total, prefill, visit, visits);
 }
 
-bool cached(const ::tyloi::Tensor&) { return false; }
+bool cached(const tensor::Tensor&) { return false; }
 
-bool expert_parallel(const ::tyloi::Tensor& gate_up, const ::tyloi::Tensor& down) {
+bool expert_parallel(const tensor::Tensor& gate_up, const tensor::Tensor& down) {
     (void)gate_up;
     (void)down;
     return false;

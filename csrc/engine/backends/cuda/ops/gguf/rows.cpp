@@ -22,7 +22,7 @@ struct Layout {
     std::size_t stride = 0, offset = 0, bytes = 0, payload = 0, output = 0;
 };
 
-Layout layout(const Tables& tables, std::int64_t rows, const std::vector<std::int64_t>& shape, Device device) {
+Layout layout(const Tables& tables, std::int64_t rows, const std::vector<std::int64_t>& shape, tensor::Device device) {
     if (tables.empty() || !tables.front() || rows <= 0 || (!device.is_cpu() && !device.is_cuda()))
         throw std::invalid_argument("invalid GGUF row stage");
     Layout result;
@@ -54,8 +54,9 @@ Layout layout(const Tables& tables, std::int64_t rows, const std::vector<std::in
     result.bytes = result.offset + result.payload;
     auto output_shape = shape;
     output_shape.push_back(result.width);
-    result.output =
-        make_contiguous_view(nullptr, output_shape, device.is_cuda() ? kFloat16 : kFloat32, device).nbytes();
+    result.output = tensor::make_contiguous_view(nullptr, output_shape,
+                                                 device.is_cuda() ? tensor::kFloat16 : tensor::kFloat32, device)
+                        .nbytes();
     if (device.is_cuda() && result.count > (INT64_MAX - 255) / result.width)
         throw std::overflow_error("GGUF row stage kernel geometry exceeds bounds");
     return result;
@@ -71,7 +72,7 @@ void validate_ids(const Tables& tables, std::int64_t rows, const Layout& prepare
     }
 }
 
-bool mapped_packet(const Layout& prepared, Device device) {
+bool mapped_packet(const Layout& prepared, tensor::Device device) {
     int can_map = 0;
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, device.index));
     return can_map && prepared.bytes <= 16 * 1024;
@@ -81,8 +82,8 @@ void fill_packet(void* destination, const Tables& tables, std::int64_t rows, con
                  weights::GgufRead& read, const std::vector<std::int64_t>& ids,
                  const std::vector<std::int64_t>& shape) {
     auto payload = read.collect(ids, shape);
-    if (!payload.is_cpu() || payload.scalar_type() != kUInt8 || !payload.is_contiguous() || payload.dim() != 2 ||
-        payload.size(0) != layout.count || payload.size(1) != std::int64_t(layout.stride))
+    if (!payload.is_cpu() || payload.scalar_type() != tensor::kUInt8 || !payload.is_contiguous() ||
+        payload.dim() != 2 || payload.size(0) != layout.count || payload.size(1) != std::int64_t(layout.stride))
         throw std::runtime_error("GGUF row reader returned invalid payload");
     auto* descriptors = static_cast<StagedRow*>(destination);
     for (std::size_t i = 0; i < ids.size(); ++i) {
@@ -92,19 +93,19 @@ void fill_packet(void* destination, const Tables& tables, std::int64_t rows, con
     std::memcpy(static_cast<std::byte*>(destination) + layout.offset, payload.data_ptr(), layout.payload);
 }
 
-class GgufRowStage final : public RowStage {
+class GgufRowStage final : public weights::RowStage {
     Tables tables_;
     std::shared_ptr<weights::GgufRead> read_;
     std::vector<std::int64_t> shape_;
     std::int64_t rows_;
     Layout layout_;
-    Device device_;
+    tensor::Device device_;
     std::shared_ptr<Context> context_;
     std::vector<StreamHandle> streams_;
     RowStageFence fence_;
     std::unique_ptr<RowStageStorage> host_;
-    DenseTensor packet_;
-    Tensor output_;
+    tensor::DenseTensor packet_;
+    tensor::Tensor output_;
     void* packet_address_ = nullptr;
     bool mapped_ = false;
 
@@ -123,7 +124,7 @@ class GgufRowStage final : public RowStage {
     }
 
   public:
-    GgufRowStage(Tables tables, std::int64_t rows, std::vector<std::int64_t> shape, Device device,
+    GgufRowStage(Tables tables, std::int64_t rows, std::vector<std::int64_t> shape, tensor::Device device,
                  std::shared_ptr<weights::GgufRead> read)
         : tables_(std::move(tables)), read_(std::move(read)), shape_(std::move(shape)), rows_(rows),
           layout_(layout(tables_, rows_, shape_, device)), device_(device) {
@@ -141,12 +142,13 @@ class GgufRowStage final : public RowStage {
         if (mapped_)
             TYLOINFER_CUDA_CHECK(cudaHostGetDevicePointer(&packet_address_, host_->data(), 0));
         else {
-            packet_ = cuda::empty({std::int64_t(layout_.bytes)}, TensorOptions().device(device_).dtype(kUInt8));
+            packet_ = cuda::empty({std::int64_t(layout_.bytes)},
+                                  tensor::TensorOptions().device(device_).dtype(tensor::kUInt8));
             packet_address_ = packet_.data_ptr();
         }
         auto output_shape = shape_;
         output_shape.push_back(layout_.width);
-        output_ = cuda::empty(output_shape, TensorOptions().device(device_).dtype(kFloat16));
+        output_ = cuda::empty(output_shape, tensor::TensorOptions().device(device_).dtype(tensor::kFloat16));
         std::memset(host_->data(), 0, layout_.bytes);
         auto* descriptors = static_cast<StagedRow*>(host_->data());
         for (std::int64_t i = 0; i < layout_.count; ++i)
@@ -165,7 +167,7 @@ class GgufRowStage final : public RowStage {
         }
     }
     ~GgufRowStage() override { RowStageStorage::retire_streams(*context_, host_, output_, packet_, fence_, streams_); }
-    const Tensor& output() const override { return output_; }
+    const tensor::Tensor& output() const override { return output_; }
     bool mapped_rows() const override { return mapped_; }
     void upload(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) override {
         const MfqCudaGuard guard(device_);
@@ -203,10 +205,11 @@ class GgufRowStage final : public RowStage {
 
 struct EagerRowPacket::Impl {
     struct Slot {
-        Slot(std::size_t bytes, Device device, StreamHandle stream)
+        Slot(std::size_t bytes, tensor::Device device, StreamHandle stream)
             : bytes(bytes), device(device), stream(std::move(stream)), context(default_context(device.index)),
               host(std::make_unique<RowStageStorage>(bytes)),
-              packet(cuda::empty({std::int64_t(bytes)}, TensorOptions().device(device).dtype(kUInt8))) {}
+              packet(cuda::empty({std::int64_t(bytes)}, tensor::TensorOptions().device(device).dtype(tensor::kUInt8))) {
+        }
         ~Slot() {
             if (pending) {
                 try {
@@ -224,18 +227,18 @@ struct EagerRowPacket::Impl {
         }
 
         std::size_t bytes;
-        Device device;
+        tensor::Device device;
         StreamHandle stream;
         std::shared_ptr<Context> context;
         std::unique_ptr<RowStageStorage> host;
-        DenseTensor packet;
+        tensor::DenseTensor packet;
         Event uploaded;
         bool pending = false;
     };
 
-    Tensor decode(const Tables& tables, std::int64_t rows, const Layout& layout, const std::vector<std::int64_t>& ids,
-                  const std::vector<std::int64_t>& shape, Device device,
-                  const std::shared_ptr<weights::GgufRead>& read) {
+    tensor::Tensor decode(const Tables& tables, std::int64_t rows, const Layout& layout,
+                          const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape,
+                          tensor::Device device, const std::shared_ptr<weights::GgufRead>& read) {
         const MfqCudaGuard guard(device);
         const auto stream = current_stream(device.index);
         if (!slot || slot->bytes < layout.bytes || slot->device != device || slot->stream.stream() != stream.stream()) {
@@ -257,7 +260,7 @@ struct EagerRowPacket::Impl {
         fill_packet(slot->host->data(), tables, rows, layout, *read, ids, shape);
         auto output_shape = shape;
         output_shape.push_back(layout.width);
-        auto output = cuda::empty(output_shape, TensorOptions().device(device).dtype(kFloat16));
+        auto output = cuda::empty(output_shape, tensor::TensorOptions().device(device).dtype(tensor::kFloat16));
         slot->packet.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
         try {
             TYLOINFER_CUDA_CHECK(cudaMemcpyAsync(slot->packet.data_ptr(), slot->host->data(), layout.bytes,
@@ -281,14 +284,14 @@ struct EagerRowPacket::Impl {
 EagerRowPacket::EagerRowPacket() : impl_(std::make_unique<Impl>()) {}
 EagerRowPacket::~EagerRowPacket() = default;
 
-std::shared_ptr<RowStage> make_row_stage(const Tables& tables, std::int64_t rows,
-                                         const std::vector<std::int64_t>& shape, Device device,
-                                         std::shared_ptr<weights::GgufRead> read) {
+std::shared_ptr<weights::RowStage> make_row_stage(const Tables& tables, std::int64_t rows,
+                                                  const std::vector<std::int64_t>& shape, tensor::Device device,
+                                                  std::shared_ptr<weights::GgufRead> read) {
     return std::make_shared<GgufRowStage>(tables, rows, shape, device, std::move(read));
 }
 
 std::pair<std::size_t, std::size_t> row_stage_growth(const Tables& tables, std::int64_t rows,
-                                                     const std::vector<std::int64_t>& shape, Device device,
+                                                     const std::vector<std::int64_t>& shape, tensor::Device device,
                                                      std::size_t* pinned_bytes) {
     const auto prepared = layout(tables, rows, shape, device);
     if (device.is_cpu()) {
@@ -304,9 +307,9 @@ std::pair<std::size_t, std::size_t> row_stage_growth(const Tables& tables, std::
     return {prepared.bytes + prepared.payload, packet + prepared.output};
 }
 
-Tensor lookup_rows(const Tables& tables, std::int64_t rows, const std::vector<std::int64_t>& ids,
-                   const std::vector<std::int64_t>& shape, Device device, std::shared_ptr<weights::GgufRead> read,
-                   EagerRowPacket* packet) {
+tensor::Tensor lookup_rows(const Tables& tables, std::int64_t rows, const std::vector<std::int64_t>& ids,
+                           const std::vector<std::int64_t>& shape, tensor::Device device,
+                           std::shared_ptr<weights::GgufRead> read, EagerRowPacket* packet) {
     if (std::find(shape.begin(), shape.end(), 0) != shape.end()) {
         if (std::any_of(shape.begin(), shape.end(), [](auto extent) { return extent < 0; }) || !ids.empty())
             throw std::invalid_argument("GGUF row lookup shape differs");
@@ -315,7 +318,8 @@ Tensor lookup_rows(const Tables& tables, std::int64_t rows, const std::vector<st
             read->clear();
         auto output_shape = shape;
         output_shape.push_back(prepared.width);
-        return cuda::empty(output_shape, TensorOptions().device(device).dtype(device.is_cuda() ? kFloat16 : kFloat32));
+        return cuda::empty(output_shape, tensor::TensorOptions().device(device).dtype(
+                                             device.is_cuda() ? tensor::kFloat16 : tensor::kFloat32));
     }
     const auto prepared = layout(tables, rows, shape, device);
     validate_ids(tables, rows, prepared, ids);
@@ -324,7 +328,7 @@ Tensor lookup_rows(const Tables& tables, std::int64_t rows, const std::vector<st
             read->clear();
         auto output_shape = shape;
         output_shape.push_back(prepared.width);
-        auto output = cuda::empty(output_shape, TensorOptions().device(device).dtype(kFloat32));
+        auto output = cuda::empty(output_shape, tensor::TensorOptions().device(device).dtype(tensor::kFloat32));
         for (std::size_t i = 0; i < ids.size(); ++i)
             tables[std::size_t(ids[i] / rows)]->decode_row(ids[i] % rows,
                                                            output.data_ptr<float>() + i * std::size_t(prepared.width));

@@ -1,7 +1,7 @@
 #include "engine/executor.h"
 
 namespace tyloi {
-void Executor::submit(std::span<const Tensor> outputs) {
+void Executor::submit(std::span<const tensor::Tensor> outputs) {
     for (const auto& output : outputs)
         if (output.defined() && output.device().is_metal())
             throw std::invalid_argument("executor cannot submit lazy Metal tensors");

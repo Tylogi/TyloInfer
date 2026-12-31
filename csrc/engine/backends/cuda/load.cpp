@@ -51,7 +51,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
 } // namespace
 
 std::unique_ptr<engine::Engine> load(tyloi::engine::EngineOptions options) {
-    const auto path = native_path(path_from_utf8(options.model_path));
+    const auto path = io::native_path(io::path_from_utf8(options.model_path));
     if (models::lfm3::d1::has_model_config(path))
         return models::lfm3::d1::load_decision_engine(path, options.context_size,
                                                       !options.jev_full_vram.value_or(false), options.device.index);
@@ -114,7 +114,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 auto scope = root->enter(load.layer_placement.primary_device());
                 const auto& block_draft = options.dflash2_draft_path;
                 const bool native_predictor = block_draft.empty() && options.native_mtp.value_or(true);
-                source = tyloi::open_model_source(path_from_utf8(options.model_path), options.gguf_companions);
+                source = tyloi::open_model_source(io::path_from_utf8(options.model_path), options.gguf_companions);
                 auto definition = models::config_json(*source, options.config_path);
                 if (!options.context_size)
                     options.context_size = models::context_defaults(definition).context_size;
@@ -142,7 +142,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 if (kv_policy.qsa_directory.empty() && !kv_policy.directory.empty())
                     kv_policy.qsa_directory = (std::filesystem::path(kv_policy.directory) / "qsa-kv").string();
                 const auto backbone = models::graph(*source).backbone;
-                const auto model_config = tyloi::Metadata::parse(definition);
+                const auto model_config = tyloi::weights::Metadata::parse(definition);
                 const auto& text_config =
                     model_config.contains("text_config") ? model_config.at("text_config") : model_config;
                 const auto width = text_config.value("head_dim", 0);
@@ -152,8 +152,8 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 load.weights.mirror_attention_kv = true;
                 auto loader =
                     tyloi::weights::Loader(*source, root->residency(), load.weights,
-                                           {Device(kCUDA, load.layer_placement.primary_device()), load.drop_file_cache,
-                                            load.tensor_parallel, moe_parallel_config(load)});
+                                           {tensor::Device(tensor::kCUDA, load.layer_placement.primary_device()),
+                                            load.drop_file_cache, load.tensor_parallel, moe_parallel_config(load)});
                 loader.progress = options.load_progress;
                 auto policy = model_options(load, options.context_size, true, root->mode().transposed);
                 policy.kv_quantization = quantization;
@@ -200,7 +200,7 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
                 root->finalize_kv();
                 std::size_t pending_kv = 0;
                 if (config.preallocate_kv) {
-                    const Device primary(kCUDA, load.layer_placement.primary_device());
+                    const tensor::Device primary(tensor::kCUDA, load.layer_placement.primary_device());
                     for (const auto& [device, bytes] : state->preallocate_growth()) {
                         if (device != primary)
                             continue;
@@ -238,17 +238,17 @@ std::unique_ptr<engine::Engine> load_native_engine(tyloi::engine::EngineOptions 
             sessions =
                 models::make_sessions(*source, config.session_cache, config.prefix_cache, model->info().max_context,
                                       state->supports_text_session_state(), state->supports_paged_text_session_state(),
-                                      Device(kCUDA, load.layer_placement.primary_device()), separate, kv_key,
-                                      state->supports_host_text_session_state());
+                                      tensor::Device(tensor::kCUDA, load.layer_placement.primary_device()), separate,
+                                      kv_key, state->supports_host_text_session_state());
         }
         root->mode().ffn.independent |= model->info().separate_projections;
         const auto mode = root->forward_mode(load.layer_placement.primary_device());
-        config.device = Device(kCUDA, load.layer_placement.primary_device());
+        config.device = tensor::Device(tensor::kCUDA, load.layer_placement.primary_device());
         configure_generation(config, load, *root, root->residency(), model->info());
         config.continuous_batch.preallocate = config.preallocate_kv;
         const auto model_info = model->info();
         const auto vocab_size = static_cast<std::int32_t>(model_info.vocab_size);
-        auto text = engine::TextProcessor::load(*source, options.tokenizer_model, vocab_size);
+        auto text = text::TextProcessor::load(*source, options.tokenizer_model, vocab_size);
         config.stop_token_ids = models::stop_token_ids(models::config_json(*source, options.config_path), vocab_size);
         models::ForwardOptions forward{mode.kv_capacity, mode.trace, mode.trace_layer, mode.primary,
                                        mode.ffn.batch_serial};

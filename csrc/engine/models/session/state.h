@@ -18,14 +18,14 @@ struct TextSessionState;
 enum class TextSessionStateKind : int;
 
 struct KvSnapshot {
-    ::tyloi::Tensor k;
-    ::tyloi::Tensor v;
+    tyloi::tensor::Tensor k;
+    tyloi::tensor::Tensor v;
     int64_t capacity = 0;
     bool ring = false;
     // Disk snapshots retain their destination while their tensors stay on the host.
-    std::optional<::tyloi::Device> destination;
+    std::optional<tyloi::tensor::Device> destination;
 
-    ::tyloi::Device target_device() const { return destination.value_or(k.device()); }
+    tyloi::tensor::Device target_device() const { return destination.value_or(k.device()); }
 
     template <class Visit> void tensors(const Visit& visit) const {
         if (k)
@@ -36,13 +36,13 @@ struct KvSnapshot {
 };
 
 /** Check that key and value tensors have compatible session geometry. */
-inline bool session_kv_geometry_matches(const ::tyloi::Tensor& k, const ::tyloi::Tensor& v) {
+inline bool session_kv_geometry_matches(const tyloi::tensor::Tensor& k, const tyloi::tensor::Tensor& v) {
     if (!k.defined() || !v.defined() || k.dim() != 4 || v.dim() != 4 || k.scalar_type() != v.scalar_type())
         return false;
     for (int axis = 0; axis < 3; ++axis)
         if (k.size(axis) != v.size(axis))
             return false;
-    return k.scalar_type() == ::tyloi::kInt32 || k.scalar_type() == ::tyloi::ScalarType::uint32 ||
+    return k.scalar_type() == tyloi::tensor::kInt32 || k.scalar_type() == tyloi::tensor::ScalarType::uint32 ||
            k.size(3) == v.size(3);
 }
 
@@ -57,10 +57,10 @@ enum class HybridBlockSessionStateKind {
 struct HybridBlockSessionState {
     HybridBlockSessionStateKind kind = HybridBlockSessionStateKind::FullAttention;
     KvSnapshot full_attention;
-    ::tyloi::Tensor convolution;
-    ::tyloi::Tensor recurrent;
+    tyloi::tensor::Tensor convolution;
+    tyloi::tensor::Tensor recurrent;
     bool transposed = true;
-    std::optional<::tyloi::Device> recurrent_destination;
+    std::optional<tyloi::tensor::Device> recurrent_destination;
 
     template <class Visit> void tensors(const Visit& visit) const {
         full_attention.tensors(visit);
@@ -73,9 +73,9 @@ struct HybridBlockSessionState {
 
 struct DecodedSessionBlockLayer {
     int64_t capacity = 0;
-    ::tyloi::Device device{::tyloi::DeviceType::cpu, 0};
-    ::tyloi::Tensor k;
-    ::tyloi::Tensor v;
+    tyloi::tensor::Device device{tyloi::tensor::DeviceType::cpu, 0};
+    tyloi::tensor::Tensor k;
+    tyloi::tensor::Tensor v;
 };
 
 struct DecodedSessionBlock {
@@ -85,7 +85,8 @@ struct DecodedSessionBlock {
 };
 
 /** Join host snapshot fragments without allocating accelerator storage. */
-::tyloi::Tensor concatenate_session_tensors(std::span<const ::tyloi::Tensor> tensors, std::int64_t dimension);
+tyloi::tensor::Tensor concatenate_session_tensors(std::span<const tyloi::tensor::Tensor> tensors,
+                                                  std::int64_t dimension);
 
 /** Encode a bounded range of blocks, including a possible short final block. */
 std::vector<SessionBlockPayload> encode_paged_session(const TextSessionState& state, size_t block_size,
@@ -108,46 +109,47 @@ TextSessionState decode_hybrid_paged_session(const std::vector<SessionBlockPaylo
 bool hybrid_paged_exact(const SessionBlockPayload& payload, bool predictor = false);
 
 /** Return the logical bytes held by a defined session tensor. */
-size_t session_tensor_bytes(const ::tyloi::Tensor& tensor);
+size_t session_tensor_bytes(const tyloi::tensor::Tensor& tensor);
 
 /** Compare tensor shape, dtype and device for backing reuse. */
-bool session_tensor_layout_matches(const ::tyloi::Tensor& target, const ::tyloi::Tensor& source);
+bool session_tensor_layout_matches(const tyloi::tensor::Tensor& target, const tyloi::tensor::Tensor& source);
 
 /** Return the new backing bytes needed to restore a complete tensor. */
-std::size_t restore_tensor_bytes(const ::tyloi::Tensor& target, const ::tyloi::Tensor& source);
+std::size_t restore_tensor_bytes(const tyloi::tensor::Tensor& target, const tyloi::tensor::Tensor& source);
 /** Return the new backing bytes needed to restore a prefix at the given capacity. */
-std::size_t restore_prefix_bytes(const ::tyloi::Tensor& target, const ::tyloi::Tensor& source, std::int64_t dimension,
-                                 std::int64_t capacity);
+std::size_t restore_prefix_bytes(const tyloi::tensor::Tensor& target, const tyloi::tensor::Tensor& source,
+                                 std::int64_t dimension, std::int64_t capacity);
 
 /** Add the device backing and any host staging needed by a fresh KV restore. */
-void add_kv_restore_growth(std::vector<std::pair<::tyloi::Device, std::size_t>>& growth, const KvSnapshot& state);
+void add_kv_restore_growth(std::vector<std::pair<tyloi::tensor::Device, std::size_t>>& growth, const KvSnapshot& state);
 
 /** Restore a tensor into compatible backing or newly allocated storage. */
-::tyloi::Tensor restore_session_tensor(::tyloi::Tensor target, const ::tyloi::Tensor& source);
+tyloi::tensor::Tensor restore_session_tensor(tyloi::tensor::Tensor target, const tyloi::tensor::Tensor& source);
 
 /** Restore a prefix into compatible or newly allocated capacity. */
-::tyloi::Tensor restore_session_prefix_tensor(::tyloi::Tensor target, const ::tyloi::Tensor& source, int64_t dimension,
-                                              int64_t capacity);
+tyloi::tensor::Tensor restore_session_prefix_tensor(tyloi::tensor::Tensor target, const tyloi::tensor::Tensor& source,
+                                                    int64_t dimension, int64_t capacity);
 
 /** Capture the committed KV prefix and add its logical bytes to the total. */
 KvSnapshot capture_kv(const tyloi::state::KvView& cache, int64_t cache_pos, size_t& bytes, bool host = false);
 
-::tyloi::Tensor capture_session_tensor(const ::tyloi::Tensor& tensor, bool host,
-                                       std::optional<::tyloi::Device>* destination = nullptr);
+tyloi::tensor::Tensor capture_session_tensor(const tyloi::tensor::Tensor& tensor, bool host,
+                                             std::optional<tyloi::tensor::Device>* destination = nullptr);
 
 // Draft attention keeps rows before heads, while session blocks store heads before rows.
-::tyloi::Tensor capture_token_major_kv(const ::tyloi::DenseTensor& tensor, std::int64_t rows,
-                                       ::tyloi::Device placement);
-::tyloi::DenseTensor stage_token_major_kv(const ::tyloi::Tensor& source, std::int64_t capacity, ::tyloi::Device device,
-                                          ::tyloi::ScalarType dtype, std::vector<::tyloi::Tensor>& staging);
+tyloi::tensor::Tensor capture_token_major_kv(const tyloi::tensor::DenseTensor& tensor, std::int64_t rows,
+                                             tyloi::tensor::Device placement);
+tyloi::tensor::DenseTensor stage_token_major_kv(const tyloi::tensor::Tensor& source, std::int64_t capacity,
+                                                tyloi::tensor::Device device, tyloi::tensor::ScalarType dtype,
+                                                std::vector<tyloi::tensor::Tensor>& staging);
 
 /** Reject a KV snapshot whose layout cannot be restored. */
 void validate_kv(const KvSnapshot& state);
 
 /** Restore validated KV backing and cache metadata. */
-void restore_kv(tyloi::state::KvView& cache, const KvSnapshot& state, int64_t head_dim, ::tyloi::ScalarType dtype,
+void restore_kv(tyloi::state::KvView& cache, const KvSnapshot& state, int64_t head_dim, tyloi::tensor::ScalarType dtype,
                 tyloi::state::KvQuantization quantization);
 
 /** Stage KV into independent targets retained before any asynchronous copy. */
-void stage_kv(tyloi::state::KvView& cache, const KvSnapshot& state, int64_t head_dim, ::tyloi::ScalarType dtype,
+void stage_kv(tyloi::state::KvView& cache, const KvSnapshot& state, int64_t head_dim, tyloi::tensor::ScalarType dtype,
               tyloi::state::KvQuantization quantization, bool pinned = false);

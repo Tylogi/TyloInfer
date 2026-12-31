@@ -160,17 +160,18 @@ __global__ __launch_bounds__(256, 2) void gr_bf16_prefill_mix_kernel(const uint1
     }
 #endif
 }
-::tyloi::DenseTensor try_gr_bf16_prefill_mix(const ::tyloi::DenseTensor& input, const ::tyloi::DenseTensor& normalized,
-                                             const ::tyloi::DenseTensor& weight, int64_t streams,
-                                             const ::tyloi::DenseTensor& norm_weight = {},
-                                             const ::tyloi::DenseTensor& rms = {}) {
+tyloi::tensor::DenseTensor try_gr_bf16_prefill_mix(const tyloi::tensor::DenseTensor& input,
+                                                   const tyloi::tensor::DenseTensor& normalized,
+                                                   const tyloi::tensor::DenseTensor& weight, int64_t streams,
+                                                   const tyloi::tensor::DenseTensor& norm_weight = {},
+                                                   const tyloi::tensor::DenseTensor& rms = {}) {
 
     if (!input.defined() || !weight.defined() || !normalized.defined() || input.dim() < 1 || streams < 1 ||
         streams > INT_MAX - gr_mix_streams || !input.is_cuda() || !weight.is_cuda() || !normalized.is_cuda() ||
         input.device() != weight.device() || input.device() != normalized.device() ||
-        (input.scalar_type() != ::tyloi::kFloat32 && input.scalar_type() != ::tyloi::kBFloat16) ||
-        (normalized.scalar_type() != ::tyloi::kFloat32 && normalized.scalar_type() != ::tyloi::kFloat16) ||
-        weight.scalar_type() != ::tyloi::kBFloat16 || weight.dim() != 2 || input.size(-1) <= 0 ||
+        (input.scalar_type() != tyloi::tensor::kFloat32 && input.scalar_type() != tyloi::tensor::kBFloat16) ||
+        (normalized.scalar_type() != tyloi::tensor::kFloat32 && normalized.scalar_type() != tyloi::tensor::kFloat16) ||
+        weight.scalar_type() != tyloi::tensor::kBFloat16 || weight.dim() != 2 || input.size(-1) <= 0 ||
         input.size(-1) > INT_MAX - gr_mix_kc || weight.size(1) != input.size(-1) || weight.size(0) < streams ||
         weight.size(0) < 16 || weight.size(0) > INT_MAX || weight.size(0) % streams)
         return {};
@@ -185,8 +186,8 @@ __global__ __launch_bounds__(256, 2) void gr_bf16_prefill_mix_kernel(const uint1
         return {};
     if (norm_weight.defined() &&
         (!rms.defined() || !norm_weight.is_cuda() || !rms.is_cuda() || norm_weight.device() != input.device() ||
-         rms.device() != input.device() || norm_weight.scalar_type() != ::tyloi::kFloat32 ||
-         rms.scalar_type() != ::tyloi::kFloat32 || norm_weight.numel() != weight.size(0) ||
+         rms.device() != input.device() || norm_weight.scalar_type() != tyloi::tensor::kFloat32 ||
+         rms.scalar_type() != tyloi::tensor::kFloat32 || norm_weight.numel() != weight.size(0) ||
          rms.numel() != rows * streams))
         return {};
     const MfqCudaGuard guard(input.get_device());
@@ -195,12 +196,12 @@ __global__ __launch_bounds__(256, 2) void gr_bf16_prefill_mix_kernel(const uint1
     // cp.async, ldmatrix and native BF16 MMA require compute capability 8.0.
     if (major < 8)
         return {};
-    auto x = input.to(::tyloi::kBFloat16).contiguous(), w = weight.contiguous(), norm = normalized.contiguous();
-    auto scale = norm_weight.defined() ? norm_weight.contiguous() : ::tyloi::DenseTensor{};
-    auto inverse = rms.defined() ? rms.contiguous() : ::tyloi::DenseTensor{};
+    auto x = input.to(tyloi::tensor::kBFloat16).contiguous(), w = weight.contiguous(), norm = normalized.contiguous();
+    auto scale = norm_weight.defined() ? norm_weight.contiguous() : tyloi::tensor::DenseTensor{};
+    auto inverse = rms.defined() ? rms.contiguous() : tyloi::tensor::DenseTensor{};
     auto shape = input.sizes().vec();
     shape.back() = weight.size(0) / streams;
-    auto output = ::tyloi::cuda::empty(shape, input.options().dtype(::tyloi::kFloat32));
+    auto output = ::tyloi::cuda::empty(shape, input.options().dtype(tyloi::tensor::kFloat32));
     const auto stream_handle = mfq_get_current_cuda_stream(input.get_device());
     const auto stream = stream_handle.stream();
     for (const auto& tensor : {x, w, norm, output, scale, inverse})
@@ -215,10 +216,9 @@ __global__ __launch_bounds__(256, 2) void gr_bf16_prefill_mix_kernel(const uint1
                                  norm.data_ptr<Value>(), output.data_ptr<float>(), int(rows), int(weight.size(1)),
                                  int(shape.back()), int(streams), scale.defined() ? scale.data_ptr<float>() : nullptr,
                                  inverse.defined() ? inverse.data_ptr<float>() : nullptr);
-
     };
     const auto types = [&](auto reconstruct) {
-        if (norm.scalar_type() == ::tyloi::kFloat16)
+        if (norm.scalar_type() == tyloi::tensor::kFloat16)
             launch(__half{}, reconstruct);
         else
             launch(float{}, reconstruct);

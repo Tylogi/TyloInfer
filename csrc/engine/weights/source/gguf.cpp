@@ -21,7 +21,7 @@
 #include <unordered_map>
 #include <utility>
 
-namespace tyloi {
+namespace tyloi::weights {
 namespace {
 
 std::vector<std::filesystem::path> raw_part_paths(const std::filesystem::path& path) {
@@ -40,7 +40,7 @@ std::vector<std::filesystem::path> raw_part_paths(const std::filesystem::path& p
     const auto part_path = [&](int i, int width) {
         std::ostringstream name;
         name << stem << std::setfill('0') << std::setw(width) << i << suffix;
-        return path.parent_path() / path_from_utf8(name.str());
+        return path.parent_path() / io::path_from_utf8(name.str());
     };
     auto width = static_cast<int>(match[2].length());
     std::error_code error;
@@ -58,7 +58,7 @@ std::vector<std::filesystem::path> raw_part_paths(const std::filesystem::path& p
 
 bool is_gguf_file(const std::filesystem::path& requested) {
     try {
-        const auto path = native_path(requested);
+        const auto path = io::native_path(requested);
         const auto parts = raw_part_paths(path);
         if (!parts.empty() && !std::filesystem::is_regular_file(path))
             return false;
@@ -89,7 +89,9 @@ bool is_gguf_file(const std::filesystem::path& requested) {
     }
 }
 
-namespace gguf {
+} // namespace tyloi::weights
+
+namespace tyloi::weights::gguf {
 
 using Gguf = std::unique_ptr<gguf_context, decltype(&gguf_free)>;
 using Ggml = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
@@ -103,12 +105,12 @@ bool sparse_row_table(std::string_view name) {
 
 class File {
   public:
-    File(std::vector<std::filesystem::path> paths, FileReadMode mode) : paths_(std::move(paths)) {
+    File(std::vector<std::filesystem::path> paths, io::FileReadMode mode) : paths_(std::move(paths)) {
         parts_.reserve(paths_.size());
         for (const auto& path : paths_) {
             if (!std::filesystem::is_regular_file(path))
-                throw std::runtime_error("missing GGUF file part: " + path_to_utf8(path.filename()));
-            auto reader = std::make_unique<FileRangeReader>(path, mode);
+                throw std::runtime_error("missing GGUF file part: " + io::path_to_utf8(path.filename()));
+            auto reader = std::make_unique<io::FileRangeReader>(path, mode);
             const auto bytes = reader->size();
             if (!bytes || bytes > std::numeric_limits<std::uint64_t>::max() - size_)
                 throw std::runtime_error("invalid GGUF file part size");
@@ -119,10 +121,10 @@ class File {
 
     const auto& paths() const noexcept { return paths_; }
     std::uint64_t size() const noexcept { return size_; }
-    FileReadStats stats() const noexcept {
-        FileReadStats result;
+    io::FileReadStats stats() const noexcept {
+        io::FileReadStats result;
         for (const auto& part : parts_)
-            add_file_read_stats(result, part.reader->stats());
+            io::add_file_read_stats(result, part.reader->stats());
         return result;
     }
 
@@ -131,14 +133,14 @@ class File {
             parts_.front().reader->read(offset, destination, size);
             return;
         }
-        visit({offset, destination, size}, [](const auto& reader, const ReadSpan& piece) {
+        visit({offset, destination, size}, [](const auto& reader, const encoding::ReadSpan& piece) {
             reader.read(piece.offset, piece.destination, piece.size);
         });
     }
 
     enum class SpanMode { contiguous, coalesced, independent };
-    void read_spans(const std::vector<ReadSpan>& spans, SpanMode mode) const {
-        const auto read = [mode](const FileRangeReader& reader, const std::vector<ReadSpan>& group) {
+    void read_spans(const std::vector<encoding::ReadSpan>& spans, SpanMode mode) const {
+        const auto read = [mode](const io::FileRangeReader& reader, const std::vector<encoding::ReadSpan>& group) {
             switch (mode) {
             case SpanMode::contiguous:
                 reader.read_contiguous(group);
@@ -155,10 +157,10 @@ class File {
             read(*parts_.front().reader, spans);
             return;
         }
-        const FileRangeReader* previous = nullptr;
-        std::vector<ReadSpan> group;
+        const io::FileRangeReader* previous = nullptr;
+        std::vector<encoding::ReadSpan> group;
         for (const auto& span : spans)
-            visit(span, [&](const FileRangeReader& reader, const ReadSpan& piece) {
+            visit(span, [&](const io::FileRangeReader& reader, const encoding::ReadSpan& piece) {
                 if (previous != &reader && !group.empty()) {
                     read(*previous, group);
                     group.clear();
@@ -209,10 +211,10 @@ class File {
   private:
     struct Part {
         std::uint64_t begin;
-        std::unique_ptr<FileRangeReader> reader;
+        std::unique_ptr<io::FileRangeReader> reader;
     };
 
-    template <typename Apply> void visit(ReadSpan span, Apply apply) const {
+    template <typename Apply> void visit(encoding::ReadSpan span, Apply apply) const {
         if (span.offset > size_ || span.size > size_ - span.offset)
             throw std::out_of_range("GGUF part read exceeds file size");
         if (!span.size)
@@ -226,7 +228,7 @@ class File {
             const auto local = span.offset - part->begin;
             const auto size =
                 static_cast<std::size_t>(std::min<std::uint64_t>(span.size, part->reader->size() - local));
-            apply(*part->reader, ReadSpan{local, span.destination, size});
+            apply(*part->reader, encoding::ReadSpan{local, span.destination, size});
             span.offset += size;
             span.destination += size;
             span.size -= size;
@@ -241,7 +243,7 @@ class File {
 
 namespace {
 
-template <class Read> void visit_pieces(const Record& record, ReadSpan span, Read read) {
+template <class Read> void visit_pieces(const Record& record, encoding::ReadSpan span, Read read) {
     if (!span.size)
         return;
     auto piece = std::upper_bound(record.pieces.begin(), record.pieces.end(), span.offset,
@@ -250,7 +252,7 @@ template <class Read> void visit_pieces(const Record& record, ReadSpan span, Rea
     while (span.size) {
         const auto within = span.offset - piece->begin;
         const auto bytes = static_cast<std::size_t>(std::min<std::uint64_t>(span.size, piece->nbytes - within));
-        read(*piece->file, ReadSpan{piece->offset + within, span.destination, bytes});
+        read(*piece->file, encoding::ReadSpan{piece->offset + within, span.destination, bytes});
         span.offset += bytes;
         span.destination += bytes;
         span.size -= bytes;
@@ -258,7 +260,7 @@ template <class Read> void visit_pieces(const Record& record, ReadSpan span, Rea
     }
 }
 
-bool disjoint_destinations(const std::vector<ReadSpan>& spans) {
+bool disjoint_destinations(const std::vector<encoding::ReadSpan>& spans) {
     std::uintptr_t previous_end = 0;
     bool ordered = true;
     for (const auto& span : spans)
@@ -295,8 +297,9 @@ void Record::read(std::uint64_t relative_offset, std::byte* destination, std::si
     if (!destination)
         throw std::invalid_argument("GGUF tensor destination is null");
     if (!pieces.empty()) {
-        visit_pieces(*this, {relative_offset, destination, size},
-                     [](const File& file, ReadSpan range) { file.read(range.offset, range.destination, range.size); });
+        visit_pieces(*this, {relative_offset, destination, size}, [](const File& file, encoding::ReadSpan range) {
+            file.read(range.offset, range.destination, range.size);
+        });
         return;
     }
     if (!inline_bytes.empty()) {
@@ -314,7 +317,7 @@ void Record::read(std::uint64_t relative_offset, std::byte* destination, std::si
         file->read(offset + relative_offset - prefix.size(), destination, size);
 }
 
-void Record::read(const std::vector<ReadSpan>& spans) const {
+void Record::read(const std::vector<encoding::ReadSpan>& spans) const {
     for (const auto& span : spans) {
         if (span.offset > tensor.nbytes || span.size > tensor.nbytes - span.offset)
             throw std::out_of_range("GGUF tensor read exceeds its byte range");
@@ -330,15 +333,16 @@ void Record::read(const std::vector<ReadSpan>& spans) const {
         return;
     }
     if (!pieces.empty()) {
-        std::unordered_map<const File*, std::vector<ReadSpan>> files;
+        std::unordered_map<const File*, std::vector<encoding::ReadSpan>> files;
         for (const auto& span : spans)
-            visit_pieces(*this, span, [&](const File& source, ReadSpan range) { files[&source].push_back(range); });
+            visit_pieces(*this, span,
+                         [&](const File& source, encoding::ReadSpan range) { files[&source].push_back(range); });
         for (auto& [source, ranges] : files)
             source->read_spans(ranges, File::SpanMode::independent);
         return;
     }
     if (parallel_read) {
-        std::vector<ReadSpan> ranges = spans;
+        std::vector<encoding::ReadSpan> ranges = spans;
         for (auto& range : ranges)
             range.offset += offset;
         // Expert selections are large independent ranges. Submit the whole
@@ -349,7 +353,7 @@ void Record::read(const std::vector<ReadSpan>& spans) const {
         file->read_spans(ranges, sparse ? File::SpanMode::coalesced : File::SpanMode::independent);
         return;
     }
-    std::vector<ReadSpan> destinations;
+    std::vector<encoding::ReadSpan> destinations;
     for (std::size_t begin = 0; begin < spans.size();) {
         destinations.clear();
         auto end = begin;
@@ -473,17 +477,17 @@ std::vector<std::filesystem::path> physical_paths(const std::filesystem::path& p
 }
 
 Shard::Shard(const std::filesystem::path& path, int split_count, std::size_t split_no,
-             std::optional<source::ModelReadPolicy> requested) {
+             std::optional<ModelReadPolicy> requested) {
     auto parts = raw_part_paths(path);
-    const auto policy = requested ? *requested : source::ModelReadPolicy{FileReadMode::Buffered};
+    const auto policy = requested ? *requested : ModelReadPolicy{io::FileReadMode::Buffered};
     auto mode = policy.mode;
     const auto open = [&] {
         try {
             return std::make_shared<File>(parts, mode);
         } catch (const std::runtime_error&) {
-            if (!policy.buffered_fallback || mode != FileReadMode::Direct)
+            if (!policy.buffered_fallback || mode != io::FileReadMode::Direct)
                 throw;
-            mode = FileReadMode::Buffered;
+            mode = io::FileReadMode::Buffered;
             return std::make_shared<File>(parts, mode);
         }
     };
@@ -494,10 +498,10 @@ Shard::Shard(const std::filesystem::path& path, int split_count, std::size_t spl
         parts.push_back(std::filesystem::absolute(path));
     ggml_context* raw = nullptr;
     auto context =
-        file ? file->parse(&raw) : Gguf(gguf_init_from_file(path_to_utf8(path).c_str(), {true, &raw}), gguf_free);
+        file ? file->parse(&raw) : Gguf(gguf_init_from_file(io::path_to_utf8(path).c_str(), {true, &raw}), gguf_free);
     Ggml tensors(raw, ggml_free);
     if (!context)
-        throw std::runtime_error("invalid GGUF file: " + path_to_utf8(path.filename()));
+        throw std::runtime_error("invalid GGUF file: " + io::path_to_utf8(path.filename()));
     if (gguf_get_n_tensors(context.get()) > (1 << 20))
         throw std::runtime_error("GGUF has too many tensor records");
     const auto split_count_key = gguf_find_key(context.get(), "split.count");
@@ -514,7 +518,7 @@ Shard::Shard(const std::filesystem::path& path, int split_count, std::size_t spl
     if (standalone_rows && !requested) {
         // Standalone sparse tables issue independent, coalesced sector reads.
         try {
-            file = std::make_shared<File>(parts, FileReadMode::Direct);
+            file = std::make_shared<File>(parts, io::FileReadMode::Direct);
         } catch (const std::runtime_error&) {
             // Keep buffered I/O on filesystems without direct read support.
         }
@@ -595,14 +599,14 @@ ShardTensorInfo Shard::tensor(std::int64_t index) const {
 const std::vector<std::filesystem::path>& Shard::source_paths() const noexcept { return impl_->file->paths(); }
 std::shared_ptr<const File> Shard::retain_file() const noexcept { return impl_->file; }
 
-FileReadStats file_read_stats(const File& file) noexcept { return file.stats(); }
+io::FileReadStats file_read_stats(const File& file) noexcept { return file.stats(); }
 
 int splits(const std::filesystem::path& path) {
     if (!raw_part_paths(path).empty())
         return 1;
-    Gguf context(gguf_init_from_file(path_to_utf8(path).c_str(), {true, nullptr}), gguf_free);
+    Gguf context(gguf_init_from_file(io::path_to_utf8(path).c_str(), {true, nullptr}), gguf_free);
     if (!context)
-        throw std::runtime_error("invalid GGUF file: " + path_to_utf8(path.filename()));
+        throw std::runtime_error("invalid GGUF file: " + io::path_to_utf8(path.filename()));
     const auto key = gguf_find_key(context.get(), "split.count");
     return key < 0 ? 1 : scalar_value(context.get(), key).get<int>();
 }
@@ -612,7 +616,7 @@ std::vector<std::filesystem::path> paths(const std::filesystem::path& path, int 
         throw std::runtime_error("invalid GGUF split count");
     std::vector<std::filesystem::path> result;
     if (splits > 1) {
-        const auto filename = path_to_utf8(path.filename());
+        const auto filename = io::path_to_utf8(path.filename());
         const auto marker = filename.rfind("-of-");
         if (marker == std::string::npos || marker < 6 || filename.substr(filename.size() - 5) != ".gguf")
             throw std::runtime_error("split GGUF requires a -00001-of-000NN.gguf filename");
@@ -621,7 +625,7 @@ std::vector<std::filesystem::path> paths(const std::filesystem::path& path, int 
             std::ostringstream name;
             name << stem << '-' << std::setfill('0') << std::setw(5) << i << "-of-" << std::setw(5) << splits
                  << ".gguf";
-            const auto shard = path.parent_path() / path_from_utf8(name.str());
+            const auto shard = path.parent_path() / io::path_from_utf8(name.str());
             if (!std::filesystem::is_regular_file(shard))
                 throw std::runtime_error("missing GGUF shard: " + name.str());
             result.push_back(std::filesystem::absolute(shard));
@@ -631,10 +635,9 @@ std::vector<std::filesystem::path> paths(const std::filesystem::path& path, int 
     return result;
 }
 
-} // namespace gguf
-} // namespace tyloi
+} // namespace tyloi::weights::gguf
 
-namespace tyloi::gguf {
+namespace tyloi::weights::gguf {
 namespace {
 
 std::vector<std::byte> read_record(const Record& record) {
@@ -680,7 +683,7 @@ Record prepare(const ShardTensorInfo& tensor, std::string name, std::vector<std:
         throw std::runtime_error("unsupported GGUF tensor type: " + std::string(ggml_type_name(type)));
     std::transform(dtype.begin(), dtype.end(), dtype.begin(), [](unsigned char c) { return std::toupper(c); });
     if (!engram_rows && !ggml_is_quantized(type) && type != GGML_TYPE_F8_E4M3)
-        record.prefix = dense::prefix(shape);
+        record.prefix = encoding::dense::prefix(shape);
     record.tensor = {std::move(name), dtype, dtype, std::move(shape), tensor.nbytes + record.prefix.size()};
     return record;
 }
@@ -691,7 +694,7 @@ void normalize(Record& record, const ShardTensorInfo& tensor, bool decay_log) {
         throw std::runtime_error("GGUF normalization requires floating-point tensors: " + record.tensor.name);
     std::vector<std::byte> raw(static_cast<std::size_t>(tensor.nbytes));
     record.read(record.prefix.size(), raw.data(), raw.size());
-    record.inline_bytes = dense::prefix(*record.tensor.shape);
+    record.inline_bytes = encoding::dense::prefix(*record.tensor.shape);
     const auto begin = record.inline_bytes.size();
     record.inline_bytes.resize(begin + tensor.elements * sizeof(float));
     for (std::int64_t j = 0; j < tensor.elements; ++j) {
@@ -730,7 +733,7 @@ Record join(std::string name, const Record& query, const Record& key) {
     const std::vector<std::int64_t> shape{query_tensor.shape->front() + key_tensor.shape->front(),
                                           query_tensor.shape->back()};
     Record result;
-    result.inline_bytes = dense::prefix(shape);
+    result.inline_bytes = encoding::dense::prefix(shape);
     for (const auto* record : {&query, &key}) {
         const auto bytes = read_record(*record);
         result.inline_bytes.insert(result.inline_bytes.end(), bytes.begin() + record->prefix.size(), bytes.end());
@@ -758,7 +761,7 @@ std::array<Record, 2> split_fusion(const Record& packed, int type, std::int64_t 
     for (std::size_t part = 0; part < result.size(); ++part) {
         auto& output = result[part];
         if (!packed.prefix.empty())
-            output.inline_bytes = dense::prefix(shape);
+            output.inline_bytes = encoding::dense::prefix(shape);
         const auto start = output.inline_bytes.size();
         output.inline_bytes.resize(start + rows * row_bytes);
         for (std::size_t row = 0; row < rows; ++row)
@@ -851,7 +854,7 @@ Record join_experts(std::string name, const std::string& bank_prefix, const Reco
 Record integers(std::string name, const std::vector<std::int64_t>& values) {
     Record record;
     const std::vector<std::int64_t> shape{static_cast<std::int64_t>(values.size())};
-    record.inline_bytes = dense::prefix(shape);
+    record.inline_bytes = encoding::dense::prefix(shape);
     const auto start = record.inline_bytes.size();
     record.inline_bytes.resize(start + values.size() * sizeof(std::int64_t));
     std::memcpy(record.inline_bytes.data() + start, values.data(), values.size() * sizeof(std::int64_t));
@@ -859,4 +862,4 @@ Record integers(std::string name, const std::vector<std::int64_t>& values) {
     return record;
 }
 
-} // namespace tyloi::gguf
+} // namespace tyloi::weights::gguf

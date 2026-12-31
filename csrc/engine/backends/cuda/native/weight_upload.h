@@ -40,11 +40,11 @@ class WeightUploadStaging {
             return;
         const DeviceGuard guard(device_);
         const auto size = static_cast<std::int64_t>(std::min(maximum, chunk_bytes));
-        const auto options = TensorOptions{}.device(kCPU).dtype(kUInt8);
+        const auto options = tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8);
         try {
             for (auto& slot : slots_)
                 slot.bytes = cuda::empty({size}, options.pinned_memory(true));
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             for (auto& slot : slots_)
                 slot.bytes = {};
             slots_.front().bytes = cuda::empty({size}, options);
@@ -103,7 +103,7 @@ class WeightUploadStaging {
 
   private:
     struct Slot {
-        DenseTensor bytes;
+        tensor::DenseTensor bytes;
         std::optional<Event> copied;
         bool pending = false;
     };

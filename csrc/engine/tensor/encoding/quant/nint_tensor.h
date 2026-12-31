@@ -6,23 +6,23 @@
 #include <memory>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::encoding {
 
 // NINT: integer codes with per-row bit widths and sub-group/neuron scales.
 class NintTensor final : public EncodedTensor {
     std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<NintTensor>(*this); }
 
   public:
-    DenseTensor q_packed;
-    DenseTensor row_q_bits;
-    DenseTensor row_q_bit_offsets;
-    DenseTensor q8_zero_scale;
-    DenseTensor sub_scale;
-    DenseTensor sub_min;
-    DenseTensor neuron_scale;
-    DenseTensor neuron_min;
+    tensor::DenseTensor q_packed;
+    tensor::DenseTensor row_q_bits;
+    tensor::DenseTensor row_q_bit_offsets;
+    tensor::DenseTensor q8_zero_scale;
+    tensor::DenseTensor sub_scale;
+    tensor::DenseTensor sub_min;
+    tensor::DenseTensor neuron_scale;
+    tensor::DenseTensor neuron_min;
     // Experimental routed row records; populated only by the comparison bench.
-    DenseTensor route_metadata;
+    tensor::DenseTensor route_metadata;
     int64_t out = 0;
     int64_t ng = 0;
     int64_t gs = 0;
@@ -42,17 +42,17 @@ class NintTensor final : public EncodedTensor {
     // payload and its zero-point scale are required.
 
     // payload and its zero-point scale are required.
-    std::vector<const DenseTensor*> buffers() const override {
+    std::vector<const tensor::DenseTensor*> buffers() const override {
         if (q8_zero)
             return {&q_packed, &q8_zero_scale};
         return {&q_packed, &row_q_bits, &row_q_bit_offsets, &sub_scale, &sub_min, &neuron_scale, &neuron_min};
     }
 
   protected:
-    const DenseTensor& primary() const override { return q_packed; }
+    const tensor::DenseTensor& primary() const override { return q_packed; }
     // With q8_zero the row/sub-group streams are absent; only the packed
     std::int64_t logical_rows() const override { return out; }
     std::int64_t logical_columns() const override { return neuron_len; }
 };
 
-} // namespace tyloi
+} // namespace tyloi::encoding

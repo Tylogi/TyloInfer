@@ -15,10 +15,10 @@ namespace tyloi::cuda {
 using AttentionInput = tyloi::ops::AttentionInput;
 using AttentionResult = tyloi::ops::AttentionResult;
 
-inline ::tyloi::DenseTensor dense_kv_buffer(const ::tyloi::Tensor& tensor) {
+inline tensor::DenseTensor dense_kv_buffer(const tensor::Tensor& tensor) {
     if (!tensor || !tensor.defined())
         return {};
-    const auto* dense = tensor.representation<::tyloi::DenseTensor>();
+    const auto* dense = tensor.representation<tensor::DenseTensor>();
     if (!dense)
         throw std::invalid_argument("attention requires dense tensors");
     return *dense;
@@ -60,22 +60,20 @@ struct AttentionConfig {
 
 namespace ops {
 std::int64_t attention_parts(std::int64_t planned_len);
-::tyloi::DenseTensor select_pooled_blocks(const ::tyloi::DenseTensor& scores, std::int64_t query_offset,
-                                          std::int64_t logical_length, std::int64_t pool, std::int64_t budget,
-                                          bool include_tail);
+tensor::DenseTensor select_pooled_blocks(const tensor::DenseTensor& scores, std::int64_t query_offset,
+                                         std::int64_t logical_length, std::int64_t pool, std::int64_t budget,
+                                         bool include_tail);
 tyloi::ops::AttentionResult attention(const tyloi::ops::AttentionInput&, const tyloi::state::KvView&,
                                       const tyloi::ops::AttentionConfig&);
-::tyloi::DenseTensor sparse_attention(::tyloi::DenseTensor query, ::tyloi::DenseTensor cache,
-                                      ::tyloi::DenseTensor indices, ::tyloi::DenseTensor mask,
-                                      ::tyloi::DenseTensor sinks, double scale);
-::tyloi::DenseTensor mla_attention(::tyloi::DenseTensor query, ::tyloi::DenseTensor cache, ::tyloi::DenseTensor lengths,
-                                   ::tyloi::DenseTensor indices, std::int64_t length, std::int64_t planned,
-                                   double scale);
-std::optional<tyloi::DenseTensor> norm_rope_kv(const tyloi::ops::AttentionInput&, const tyloi::state::KvView&,
-                                               const tyloi::ops::RopeTable&, const tyloi::DenseTensor&,
-                                               const tyloi::DenseTensor&, double, double);
-std::optional<tyloi::DenseTensor> rope_kv(const tyloi::ops::AttentionInput&, const tyloi::state::KvView&,
-                                          const tyloi::ops::RopeTable&);
+tensor::DenseTensor sparse_attention(tensor::DenseTensor query, tensor::DenseTensor cache, tensor::DenseTensor indices,
+                                     tensor::DenseTensor mask, tensor::DenseTensor sinks, double scale);
+tensor::DenseTensor mla_attention(tensor::DenseTensor query, tensor::DenseTensor cache, tensor::DenseTensor lengths,
+                                  tensor::DenseTensor indices, std::int64_t length, std::int64_t planned, double scale);
+std::optional<tensor::DenseTensor> norm_rope_kv(const tyloi::ops::AttentionInput&, const tyloi::state::KvView&,
+                                                const tyloi::ops::RopeTable&, const tensor::DenseTensor&,
+                                                const tensor::DenseTensor&, double, double);
+std::optional<tensor::DenseTensor> rope_kv(const tyloi::ops::AttentionInput&, const tyloi::state::KvView&,
+                                           const tyloi::ops::RopeTable&);
 } // namespace ops
 
 } // namespace tyloi::cuda

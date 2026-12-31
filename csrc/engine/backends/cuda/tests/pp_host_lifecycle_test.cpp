@@ -133,8 +133,8 @@ int main(int argc, char** argv) try {
         return 77;
     cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
-    const Device device(kCUDA, 0);
-    const auto host = TensorOptions{}.device(kCPU);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
+    const auto host = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU);
     constexpr int tokens = 4096, routes = 8, experts = 17, width = 256;
     auto cache = std::make_shared<weights::RoutedExpertCache>(32 << 20, 32 << 20, 0);
     const auto bank = [&](double phase) {
@@ -147,7 +147,7 @@ int main(int argc, char** argv) try {
         w.out = w.neuron_len = width;
         w.row_bytes = ggml_row_size(w.type, width);
         b->expert_bytes = width * w.row_bytes;
-        auto p = cuda::empty({experts * b->expert_bytes}, host.dtype(kUInt8));
+        auto p = cuda::empty({experts * b->expert_bytes}, host.dtype(tyloi::tensor::kUInt8));
         float row[width];
         for (int i = 0; i < experts * width; ++i) {
             for (int j = 0; j < width; ++j)
@@ -160,19 +160,19 @@ int main(int argc, char** argv) try {
         return b;
     };
     auto g = bank(.1), u = bank(.3), d = bank(.7);
-    auto x = cuda::empty({tokens, width}, host.dtype(kFloat32));
+    auto x = cuda::empty({tokens, width}, host.dtype(tyloi::tensor::kFloat32));
     for (int i = 0; i < x.numel(); ++i)
         x.data_ptr<float>()[i] = .2f * std::sin(i * .17);
-    x = x.to(kFloat16).to(device);
+    x = x.to(tyloi::tensor::kFloat16).to(device);
     std::vector<std::byte> expected;
     std::ofstream output;
     if (argc > 1)
         output.open(argv[1], std::ios::binary);
-    for (auto type : {kInt64, kInt32}) {
+    for (auto type : {tyloi::tensor::kInt64, tyloi::tensor::kInt32}) {
         auto ids = cuda::empty({tokens, routes}, host.dtype(type));
         for (int i = 0; i < tokens * routes; ++i) {
             int v = (i * 7 + i / 11) % experts;
-            if (type == kInt64)
+            if (type == tyloi::tensor::kInt64)
                 ids.data_ptr<int64_t>()[i] = v;
             else
                 ids.data_ptr<int32_t>()[i] = v;
@@ -196,11 +196,12 @@ int main(int argc, char** argv) try {
     }
     // A packed consumer needs counts only. Subsequent gather consumers
     // must see the original slot order even after a staging lease ends.
-    for (auto type : {kInt32, kInt64}) {
+    for (auto type : {tyloi::tensor::kInt32, tyloi::tensor::kInt64}) {
         const std::vector<int32_t> selection{4, 1, 3, 3, 2, 4, 3, 4, 1};
-        auto cpu = cuda::tensor(selection, host.dtype(kInt32)).to(type).reshape({3, 3});
+        auto cpu = cuda::tensor(selection, host.dtype(tyloi::tensor::kInt32)).to(type).reshape({3, 3});
         auto ids = cpu.to(device);
-        weights::ExpertRouteStage stage{cpu, cuda::empty({2, 16}, host.dtype(kInt64).pinned_memory(true))};
+        weights::ExpertRouteStage stage{cpu,
+                                        cuda::empty({2, 16}, host.dtype(tyloi::tensor::kInt64).pinned_memory(true))};
         for (bool staged : {false, true}) {
             auto rows = weights::group_expert_rows(ids, 5, false, staged ? &stage : nullptr);
             if (rows.grouped.slots.defined() || rows.groups.size() != 4 || rows.groups[0].expert != 4 ||
@@ -217,7 +218,7 @@ int main(int argc, char** argv) try {
     }
     // A surviving CPU reader must keep its readback immutable while another
     // route is submitted. Cancellation must not retain a partial route plan.
-    for (auto type : {kInt32, kInt64}) {
+    for (auto type : {tyloi::tensor::kInt32, tyloi::tensor::kInt64}) {
         auto ids = cuda::ones({33, 2}, host.dtype(type)).to(device);
         auto saved = weights::group_expert_rows(ids, experts);
         auto reference = saved.host_ids.clone();

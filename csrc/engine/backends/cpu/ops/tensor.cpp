@@ -11,13 +11,15 @@
 
 namespace tyloi::cpu::ops {
 namespace {
-const DenseTensor& checked(const Tensor& tensor) {
-    const auto* dense = tensor.representation<DenseTensor>();
-    if (!tensor.defined() || !dense || tensor.is_encoded() || tensor.device() != Device{DeviceType::cpu, 0})
+const tensor::DenseTensor& checked(const tensor::Tensor& tensor) {
+    const auto* dense = tensor.representation<tensor::DenseTensor>();
+    if (!tensor.defined() || !dense || tensor.is_encoded() ||
+        tensor.device() != tensor::Device{tensor::DeviceType::cpu, 0})
         throw std::invalid_argument("CPU storage requires a dense CPU:0 tensor");
     const auto& view = dense->view_descriptor();
-    const auto width = scalar_size(view.scalar_type);
-    if (!width || view.rank > kMaximumTensorRank || !dense->storage() || dense->storage()->device != view.device)
+    const auto width = tensor::scalar_size(view.scalar_type);
+    if (!width || view.rank > tensor::kMaximumTensorRank || !dense->storage() ||
+        dense->storage()->device != view.device)
         throw std::invalid_argument("invalid CPU tensor storage");
     const auto count = view.numel();
     std::size_t max_offset = 0;
@@ -40,14 +42,14 @@ const DenseTensor& checked(const Tensor& tensor) {
     return *dense;
 }
 
-std::size_t element_offset(const TensorView& view, std::int64_t index) {
+std::size_t element_offset(const tensor::TensorView& view, std::int64_t index) {
     std::size_t offset = 0;
     for (std::size_t i = view.rank; i > 0; --i) {
         const auto dim = i - 1;
         offset += static_cast<std::size_t>(index % view.sizes[dim]) * static_cast<std::size_t>(view.strides[dim]);
         index /= view.sizes[dim];
     }
-    return offset * scalar_size(view.scalar_type);
+    return offset * tensor::scalar_size(view.scalar_type);
 }
 
 std::uint16_t encode_float16(float value) {
@@ -117,39 +119,39 @@ template <class Output, class Input> Output convert(Input value) {
     return static_cast<Output>(value);
 }
 
-template <class T> void store_cast(std::byte* out, ScalarType type, T value) {
+template <class T> void store_cast(std::byte* out, tensor::ScalarType type, T value) {
     switch (type) {
-    case ScalarType::boolean:
+    case tensor::ScalarType::boolean:
         *reinterpret_cast<bool*>(out) = value != 0;
         break;
-    case ScalarType::uint8:
+    case tensor::ScalarType::uint8:
         *reinterpret_cast<std::uint8_t*>(out) = convert<std::uint8_t>(value);
         break;
-    case ScalarType::uint16:
+    case tensor::ScalarType::uint16:
         *reinterpret_cast<std::uint16_t*>(out) = convert<std::uint16_t>(value);
         break;
-    case ScalarType::uint32:
+    case tensor::ScalarType::uint32:
         *reinterpret_cast<std::uint32_t*>(out) = convert<std::uint32_t>(value);
         break;
-    case ScalarType::uint64:
+    case tensor::ScalarType::uint64:
         *reinterpret_cast<std::uint64_t*>(out) = convert<std::uint64_t>(value);
         break;
-    case ScalarType::int8:
+    case tensor::ScalarType::int8:
         *reinterpret_cast<std::int8_t*>(out) = convert<std::int8_t>(value);
         break;
-    case ScalarType::int16:
+    case tensor::ScalarType::int16:
         *reinterpret_cast<std::int16_t*>(out) = convert<std::int16_t>(value);
         break;
-    case ScalarType::int32:
+    case tensor::ScalarType::int32:
         *reinterpret_cast<std::int32_t*>(out) = convert<std::int32_t>(value);
         break;
-    case ScalarType::int64:
+    case tensor::ScalarType::int64:
         *reinterpret_cast<std::int64_t*>(out) = convert<std::int64_t>(value);
         break;
-    case ScalarType::float16:
+    case tensor::ScalarType::float16:
         *reinterpret_cast<std::uint16_t*>(out) = encode_float16(static_cast<float>(value));
         break;
-    case ScalarType::bfloat16: {
+    case tensor::ScalarType::bfloat16: {
         auto bits = std::bit_cast<std::uint32_t>(static_cast<float>(value));
         if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu))
             bits |= 0x00400000u;
@@ -158,10 +160,10 @@ template <class T> void store_cast(std::byte* out, ScalarType type, T value) {
         *reinterpret_cast<std::uint16_t*>(out) = static_cast<std::uint16_t>(bits >> 16);
         break;
     }
-    case ScalarType::float32:
+    case tensor::ScalarType::float32:
         *reinterpret_cast<float*>(out) = static_cast<float>(value);
         break;
-    case ScalarType::float64:
+    case tensor::ScalarType::float64:
         *reinterpret_cast<double*>(out) = static_cast<double>(value);
         break;
     default:
@@ -170,91 +172,92 @@ template <class T> void store_cast(std::byte* out, ScalarType type, T value) {
 }
 } // namespace
 
-Tensor empty(std::span<const std::int64_t> shape, const TensorOptions& options) {
-    if (options.target_device() != Device{DeviceType::cpu, 0} || options.pinned() ||
-        !scalar_size(options.scalar_type()))
+tensor::Tensor empty(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
+    if (options.target_device() != tensor::Device{tensor::DeviceType::cpu, 0} || options.pinned() ||
+        !tensor::scalar_size(options.scalar_type()))
         throw std::invalid_argument("CPU allocation requires a valid dtype and unpinned CPU:0");
     // A non-null sentinel makes a rank-zero view count as one element.
-    auto view = make_contiguous_view(reinterpret_cast<void*>(1), shape, options.scalar_type(), options.target_device());
+    auto view =
+        tensor::make_contiguous_view(reinterpret_cast<void*>(1), shape, options.scalar_type(), options.target_device());
     const auto bytes = view.nbytes();
     auto owner =
         std::shared_ptr<void>(::operator new(std::max<std::size_t>(bytes, 1)), [](void* p) { ::operator delete(p); });
-    auto storage = std::make_shared<TensorStorage>();
+    auto storage = std::make_shared<tensor::TensorStorage>();
     storage->owner = owner;
     storage->base = owner.get();
     storage->bytes = bytes;
     storage->device = options.target_device();
     view.data = storage->base;
-    return DenseTensor(std::move(storage), view);
+    return tensor::DenseTensor(std::move(storage), view);
 }
 
-Tensor zeros(std::span<const std::int64_t> shape, const TensorOptions& options) {
+tensor::Tensor zeros(std::span<const std::int64_t> shape, const tensor::TensorOptions& options) {
     auto result = empty(shape, options);
     fill(result, 0.0);
     return result;
 }
 
-Tensor clone(const Tensor& source) {
+tensor::Tensor clone(const tensor::Tensor& source) {
     const auto& input = checked(source);
     auto result = ::tyloi::ops::empty(input.sizes(), input.options());
     copy_into(result, source);
     return result;
 }
 
-Tensor cast(const Tensor& source, ScalarType type) {
+tensor::Tensor cast(const tensor::Tensor& source, tensor::ScalarType type) {
     const auto& input = checked(source);
-    if (!scalar_size(type))
+    if (!tensor::scalar_size(type))
         throw std::invalid_argument("unsupported CPU cast dtype");
     if (input.scalar_type() == type)
         return source;
-    if (input.scalar_type() == ScalarType::float8_e4m3fn || type == ScalarType::float8_e4m3fn)
+    if (input.scalar_type() == tensor::ScalarType::float8_e4m3fn || type == tensor::ScalarType::float8_e4m3fn)
         throw std::invalid_argument("CPU FP8 conversion is format-specific");
     auto result = ::tyloi::ops::empty(input.sizes(), input.options().dtype(type));
     auto* out = static_cast<std::byte*>(result.dense().data_ptr());
     const auto* in = static_cast<const std::byte*>(input.data_ptr());
-    const auto width = scalar_size(type);
+    const auto width = tensor::scalar_size(type);
     for (std::int64_t i = 0; i < input.numel(); ++i) {
         const auto* p = in + element_offset(input.view_descriptor(), i);
         auto* dst = out + static_cast<std::size_t>(i) * width;
         switch (input.scalar_type()) {
-        case ScalarType::boolean:
+        case tensor::ScalarType::boolean:
             store_cast(dst, type, *reinterpret_cast<const bool*>(p));
             break;
-        case ScalarType::uint8:
+        case tensor::ScalarType::uint8:
             store_cast(dst, type, *reinterpret_cast<const std::uint8_t*>(p));
             break;
-        case ScalarType::uint16:
+        case tensor::ScalarType::uint16:
             store_cast(dst, type, *reinterpret_cast<const std::uint16_t*>(p));
             break;
-        case ScalarType::uint32:
+        case tensor::ScalarType::uint32:
             store_cast(dst, type, *reinterpret_cast<const std::uint32_t*>(p));
             break;
-        case ScalarType::uint64:
+        case tensor::ScalarType::uint64:
             store_cast(dst, type, *reinterpret_cast<const std::uint64_t*>(p));
             break;
-        case ScalarType::int8:
+        case tensor::ScalarType::int8:
             store_cast(dst, type, *reinterpret_cast<const std::int8_t*>(p));
             break;
-        case ScalarType::int16:
+        case tensor::ScalarType::int16:
             store_cast(dst, type, *reinterpret_cast<const std::int16_t*>(p));
             break;
-        case ScalarType::int32:
+        case tensor::ScalarType::int32:
             store_cast(dst, type, *reinterpret_cast<const std::int32_t*>(p));
             break;
-        case ScalarType::int64:
+        case tensor::ScalarType::int64:
             store_cast(dst, type, *reinterpret_cast<const std::int64_t*>(p));
             break;
-        case ScalarType::float16:
+        case tensor::ScalarType::float16:
             store_cast(dst, type, decode_float16(*reinterpret_cast<const std::uint16_t*>(p)));
             break;
-        case ScalarType::bfloat16:
+        case tensor::ScalarType::bfloat16:
             store_cast(dst, type,
                        std::bit_cast<float>(std::uint32_t(*reinterpret_cast<const std::uint16_t*>(p)) << 16));
             break;
-        case ScalarType::float32:
+        case tensor::ScalarType::float32:
             store_cast(dst, type, *reinterpret_cast<const float*>(p));
             break;
-        case ScalarType::float64:
+        case tensor::ScalarType::float64:
             store_cast(dst, type, *reinterpret_cast<const double*>(p));
             break;
         default:
@@ -264,7 +267,7 @@ Tensor cast(const Tensor& source, ScalarType type) {
     return result;
 }
 
-Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
+tensor::Tensor cat(std::span<const tensor::Tensor> values, std::int64_t dim) {
     if (values.empty())
         throw std::invalid_argument("cat requires at least one tensor");
     const auto& first = checked(values.front());
@@ -291,7 +294,7 @@ Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
     for (const auto& value : values) {
         const auto count = value.size(dim);
         if (count) {
-            auto target = tyloi::slice(result.dense(), dim, offset, offset + count, 1);
+            auto target = tensor::slice(result.dense(), dim, offset, offset + count, 1);
             copy_into(target, value);
         }
         offset += count;
@@ -299,7 +302,7 @@ Tensor cat(std::span<const Tensor> values, std::int64_t dim) {
     return result;
 }
 
-void copy_into(Tensor destination, const Tensor& source) {
+void copy_into(tensor::Tensor destination, const tensor::Tensor& source) {
     const auto& dst = checked(destination);
     const auto& src = checked(source);
     if (dst.sizes() != src.sizes() || dst.scalar_type() != src.scalar_type())
@@ -340,7 +343,7 @@ void copy_into(Tensor destination, const Tensor& source) {
                     scratch.data() + static_cast<std::size_t>(i) * width, width);
 }
 
-void fill(Tensor& value, double fill_value) {
+void fill(tensor::Tensor& value, double fill_value) {
     const auto& dense = checked(value);
     if (!dense.is_contiguous())
         throw std::invalid_argument("CPU fill requires a contiguous tensor");
@@ -352,37 +355,37 @@ void fill(Tensor& value, double fill_value) {
     }
     const auto count = dense.numel();
     switch (dense.scalar_type()) {
-    case ScalarType::boolean:
+    case tensor::ScalarType::boolean:
         std::fill_n(dense.data_ptr<bool>(), count, fill_value != 0.0);
         break;
-    case ScalarType::uint8:
+    case tensor::ScalarType::uint8:
         std::fill_n(dense.data_ptr<std::uint8_t>(), count, static_cast<std::uint8_t>(fill_value));
         break;
-    case ScalarType::int8:
+    case tensor::ScalarType::int8:
         std::fill_n(dense.data_ptr<std::int8_t>(), count, static_cast<std::int8_t>(fill_value));
         break;
-    case ScalarType::int16:
+    case tensor::ScalarType::int16:
         std::fill_n(dense.data_ptr<std::int16_t>(), count, static_cast<std::int16_t>(fill_value));
         break;
-    case ScalarType::int32:
+    case tensor::ScalarType::int32:
         std::fill_n(dense.data_ptr<std::int32_t>(), count, static_cast<std::int32_t>(fill_value));
         break;
-    case ScalarType::int64:
+    case tensor::ScalarType::int64:
         std::fill_n(dense.data_ptr<std::int64_t>(), count, static_cast<std::int64_t>(fill_value));
         break;
-    case ScalarType::float16:
+    case tensor::ScalarType::float16:
         std::fill_n(dense.data_ptr<std::uint16_t>(), count, encode_float16(static_cast<float>(fill_value)));
         break;
-    case ScalarType::bfloat16: {
+    case tensor::ScalarType::bfloat16: {
         auto bits = std::bit_cast<std::uint32_t>(static_cast<float>(fill_value));
         bits += 0x7fffu + ((bits >> 16) & 1u);
         std::fill_n(dense.data_ptr<std::uint16_t>(), count, static_cast<std::uint16_t>(bits >> 16));
         break;
     }
-    case ScalarType::float32:
+    case tensor::ScalarType::float32:
         std::fill_n(dense.data_ptr<float>(), count, static_cast<float>(fill_value));
         break;
-    case ScalarType::float64:
+    case tensor::ScalarType::float64:
         std::fill_n(dense.data_ptr<double>(), count, fill_value);
         break;
     default:

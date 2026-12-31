@@ -25,22 +25,22 @@
 
 namespace tyloi::cuda::deepseek_v41_runtime {
 
-static std::pair<DenseTensor, DenseTensor>
-dspark_full_attention_plan(std::int64_t batch, std::int64_t queries, std::int64_t keys, const ::tyloi::Device& device) {
+static std::pair<tensor::DenseTensor, tensor::DenseTensor>
+dspark_full_attention_plan(std::int64_t batch, std::int64_t queries, std::int64_t keys, const tensor::Device& device) {
     if (!(batch > 0 && queries > 0 && keys > 0))
         throw std::runtime_error("invalid DeepSeek-V4.1 DSpark attention plan geometry");
     const auto selected = ((keys + 31) / 32) * 32;
-    auto integer = ::tyloi::TensorOptions().device(device).dtype(::tyloi::kInt64);
+    auto integer = tensor::TensorOptions().device(device).dtype(tensor::kInt64);
     auto positions = ::tyloi::cuda::arange(selected, integer);
     auto valid = positions < static_cast<double>(keys);
     auto indices = ::tyloi::cuda::where(valid, positions, 0.0)
-                       .to(::tyloi::kInt32)
+                       .to(tensor::kInt32)
                        .reshape({1, 1, selected})
                        .expand({batch, queries, selected})
                        .contiguous();
-    auto mask = ::tyloi::cuda::where(valid, ::tyloi::cuda::zeros({selected}, integer.dtype(::tyloi::kFloat16)),
+    auto mask = ::tyloi::cuda::where(valid, ::tyloi::cuda::zeros({selected}, integer.dtype(tensor::kFloat16)),
                                      ::tyloi::cuda::full({selected}, -std::numeric_limits<float>::infinity(),
-                                                         integer.dtype(::tyloi::kFloat16)))
+                                                         integer.dtype(tensor::kFloat16)))
                     .reshape({1, 1, selected})
                     .expand({batch, queries, selected})
                     .contiguous();
@@ -53,32 +53,32 @@ struct DsState final : tyloi::models::MtpState {
 
     std::int64_t position() const noexcept override { return position_; }
 
-    std::vector<::tyloi::Tensor> rings;
+    std::vector<tensor::Tensor> rings;
     std::int64_t batch = 0;
     std::int64_t position_ = 0;
 };
 
 struct Stage {
-    tyloi::Tensor query_a, query_b, key_value, output_a, output_b;
-    tyloi::Tensor query_a_norm, key_value_norm, sinks;
-    tyloi::Tensor attention_norm, mlp_norm;
-    tyloi::Tensor attention_mhc_function, attention_mhc_scale, attention_mhc_base;
-    tyloi::Tensor mlp_mhc_function, mlp_mhc_scale, mlp_mhc_base;
+    tensor::Tensor query_a, query_b, key_value, output_a, output_b;
+    tensor::Tensor query_a_norm, key_value_norm, sinks;
+    tensor::Tensor attention_norm, mlp_norm;
+    tensor::Tensor attention_mhc_function, attention_mhc_scale, attention_mhc_base;
+    tensor::Tensor mlp_mhc_function, mlp_mhc_scale, mlp_mhc_base;
     tyloi::ops::TailRopeTable rope;
     tyloi::models::Moe mlp;
 };
 
 struct DeepseekV41Dspark final : tyloi::models::Mtp {
-    ::tyloi::Tensor embedding, output;
+    tensor::Tensor embedding, output;
     double softcap = 0;
     int primary = 0;
     CommonConfig config;
-    ::tyloi::Tensor main_projection;
+    tensor::Tensor main_projection;
     Parameter main_norm;
     Parameter output_norm;
-    ::tyloi::Tensor markov_embedding;
-    ::tyloi::Tensor markov_output;
-    ::tyloi::Tensor confidence_projection;
+    tensor::Tensor markov_embedding;
+    tensor::Tensor markov_output;
+    tensor::Tensor confidence_projection;
     std::vector<std::unique_ptr<Stage>> stages;
 
     std::unique_ptr<tyloi::models::MtpState> make_state() const override { return std::make_unique<DsState>(*this); }
@@ -87,26 +87,26 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
                                              std::int64_t stage) {
         const auto prefix = "predictor.stage." + std::to_string(stage) + ".";
         auto result = std::make_unique<Stage>();
-        result->attention_norm = std::make_shared<DenseTensor>(
-            weights.tensor(prefix + "attention.norm.weight").dense().to(::tyloi::kFloat32).contiguous());
-        result->mlp_norm = std::make_shared<DenseTensor>(
-            weights.tensor(prefix + "mlp.norm.weight").dense().to(::tyloi::kFloat32).contiguous());
+        result->attention_norm = std::make_shared<tensor::DenseTensor>(
+            weights.tensor(prefix + "attention.norm.weight").dense().to(tensor::kFloat32).contiguous());
+        result->mlp_norm = std::make_shared<tensor::DenseTensor>(
+            weights.tensor(prefix + "mlp.norm.weight").dense().to(tensor::kFloat32).contiguous());
         result->query_a_norm = weights.tensor(prefix + "attention.query_a_norm.weight");
         result->key_value_norm = weights.tensor(prefix + "attention.key_value_norm.weight");
-        result->sinks = std::make_shared<DenseTensor>(
-            weights.tensor(prefix + "attention.sink").dense().to(::tyloi::kFloat32).contiguous());
-        result->attention_mhc_function = std::make_shared<DenseTensor>(
-            weights.tensor(prefix + "attention.mhc.pre.function").dense().to(::tyloi::kFloat32).contiguous());
-        result->attention_mhc_scale = std::make_shared<DenseTensor>(
-            weights.tensor(prefix + "attention.mhc.pre.scale").dense().to(::tyloi::kFloat32).contiguous());
-        result->attention_mhc_base = std::make_shared<DenseTensor>(
-            weights.tensor(prefix + "attention.mhc.pre.base").dense().to(::tyloi::kFloat32).contiguous());
-        result->mlp_mhc_function = std::make_shared<DenseTensor>(
-            weights.tensor(prefix + "mlp.mhc.pre.function").dense().to(::tyloi::kFloat32).contiguous());
-        result->mlp_mhc_scale = std::make_shared<DenseTensor>(
-            weights.tensor(prefix + "mlp.mhc.pre.scale").dense().to(::tyloi::kFloat32).contiguous());
-        result->mlp_mhc_base = std::make_shared<DenseTensor>(
-            weights.tensor(prefix + "mlp.mhc.pre.base").dense().to(::tyloi::kFloat32).contiguous());
+        result->sinks = std::make_shared<tensor::DenseTensor>(
+            weights.tensor(prefix + "attention.sink").dense().to(tensor::kFloat32).contiguous());
+        result->attention_mhc_function = std::make_shared<tensor::DenseTensor>(
+            weights.tensor(prefix + "attention.mhc.pre.function").dense().to(tensor::kFloat32).contiguous());
+        result->attention_mhc_scale = std::make_shared<tensor::DenseTensor>(
+            weights.tensor(prefix + "attention.mhc.pre.scale").dense().to(tensor::kFloat32).contiguous());
+        result->attention_mhc_base = std::make_shared<tensor::DenseTensor>(
+            weights.tensor(prefix + "attention.mhc.pre.base").dense().to(tensor::kFloat32).contiguous());
+        result->mlp_mhc_function = std::make_shared<tensor::DenseTensor>(
+            weights.tensor(prefix + "mlp.mhc.pre.function").dense().to(tensor::kFloat32).contiguous());
+        result->mlp_mhc_scale = std::make_shared<tensor::DenseTensor>(
+            weights.tensor(prefix + "mlp.mhc.pre.scale").dense().to(tensor::kFloat32).contiguous());
+        result->mlp_mhc_base = std::make_shared<tensor::DenseTensor>(
+            weights.tensor(prefix + "mlp.mhc.pre.base").dense().to(tensor::kFloat32).contiguous());
         result->query_a = weights.weight(prefix + "attention.query_a.weight");
         result->query_b = weights.weight(prefix + "attention.query_b.weight");
         result->key_value = weights.weight(prefix + "attention.key_value.weight");
@@ -116,7 +116,7 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
         // residency updates also run when ordinary decoding skips DSpark.
         result->mlp = load_moe_at(weights, config, prefix + "mlp.", -1 - stage, config.dspark_top_k);
         result->rope = ::tyloi::ops::tail_rope_table(config.max_position_embeddings, config.rope_theta, 0,
-                                                     ::tyloi::Device(::tyloi::kCUDA, weights.placement.target.index));
+                                                     tensor::Device(tensor::kCUDA, weights.placement.target.index));
 
         const auto function_width = config.hc_mult * config.hidden;
         const auto valid_mhc = [&](const Parameter& function, const Parameter& scale, const Parameter& base,
@@ -147,8 +147,8 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
     }
 
     static std::optional<DeepseekV41Dspark> load_if_present(const tyloi::weights::Loader& weights,
-                                                            const CommonConfig& config, ::tyloi::Tensor embedding,
-                                                            ::tyloi::Tensor output, double softcap) {
+                                                            const CommonConfig& config, tensor::Tensor embedding,
+                                                            tensor::Tensor output, double softcap) {
         const bool root = weights.has("predictor.stage.0.main_projection.weight");
         const bool any = root || weights.has("predictor.stage.0.attention.query_a.weight") ||
                          weights.has("predictor.stage.0.mlp.router.weight") ||
@@ -200,7 +200,7 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
             throw std::runtime_error("DeepSeek-V4.1 DSpark batch must be positive");
         state.rings.resize(stages.size());
         const auto options =
-            ::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA, primary)).dtype(::tyloi::kFloat16);
+            tensor::TensorOptions().device(tensor::Device(tensor::kCUDA, primary)).dtype(tensor::kFloat16);
         for (auto& ring : state.rings) {
             if (!compatible_ring(ring, next_batch))
                 ring = tyloi::ops::empty({next_batch, config.sliding_window, config.head_dim}, options);
@@ -211,8 +211,8 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
     }
 
     /** Estimate new ring backing required to reset the predictor for a batch. */
-    std::vector<std::pair<::tyloi::Device, std::size_t>> reset_growth(const tyloi::models::MtpState& value,
-                                                                      std::int64_t next_batch) const override {
+    std::vector<std::pair<tensor::Device, std::size_t>> reset_growth(const tyloi::models::MtpState& value,
+                                                                     std::int64_t next_batch) const override {
         const auto& state = this->state<DsState>(value);
         if (!(next_batch > 0 && config.sliding_window > 0 && config.head_dim > 0))
             throw std::runtime_error("DeepSeek-V4.1 DSpark batch or ring geometry is invalid");
@@ -228,21 +228,21 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
                 ++count;
         if (count && bytes > std::numeric_limits<std::size_t>::max() / count)
             throw std::overflow_error("DeepSeek-V4.1 DSpark ring size overflow");
-        return count ? std::vector<std::pair<::tyloi::Device, std::size_t>>{{::tyloi::Device(::tyloi::kCUDA, primary),
-                                                                             bytes * count}}
-                     : std::vector<std::pair<::tyloi::Device, std::size_t>>{};
+        return count ? std::vector<std::pair<tensor::Device, std::size_t>>{{tensor::Device(tensor::kCUDA, primary),
+                                                                            bytes * count}}
+                     : std::vector<std::pair<tensor::Device, std::size_t>>{};
     }
 
     /** Report whether an existing ring can be reused for this batch. */
-    bool compatible_ring(const ::tyloi::Tensor& ring, std::int64_t batch) const {
-        return ring.defined() && ring.representation<DenseTensor>() && ring.dim() == 3 && ring.size(0) == batch &&
-               ring.size(1) == config.sliding_window && ring.size(2) == config.head_dim &&
-               ring.scalar_type() == ::tyloi::kFloat16 && ring.device() == ::tyloi::Device(::tyloi::kCUDA, primary) &&
+    bool compatible_ring(const tensor::Tensor& ring, std::int64_t batch) const {
+        return ring.defined() && ring.representation<tensor::DenseTensor>() && ring.dim() == 3 &&
+               ring.size(0) == batch && ring.size(1) == config.sliding_window && ring.size(2) == config.head_dim &&
+               ring.scalar_type() == tensor::kFloat16 && ring.device() == tensor::Device(tensor::kCUDA, primary) &&
                ring.is_contiguous();
     }
 
-    tyloi::models::MtpStep step(tyloi::models::MtpState&, const tyloi::Tensor&, const tyloi::Tensor&,
-                                const tyloi::Tensor& = {}, const tyloi::models::ForwardOptions& = {}) const override {
+    tyloi::models::MtpStep step(tyloi::models::MtpState&, const tensor::Tensor&, const tensor::Tensor&,
+                                const tensor::Tensor& = {}, const tyloi::models::ForwardOptions& = {}) const override {
         throw std::runtime_error("DeepSeek-V4.1 DSpark uses blockwise drafting");
     }
 
@@ -254,7 +254,7 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
     }
 
     MtpSessionState capture_session_state(const tyloi::models::MtpState& value, int64_t cache_pos,
-                                          const tyloi::Tensor& input_hidden) const override {
+                                          const tensor::Tensor& input_hidden) const override {
         const auto& state = this->state<DsState>(value);
         const auto& hidden = input_hidden.dense();
         const auto width = config.hidden * int64_t(config.dspark_target_layer_ids.size());
@@ -285,19 +285,19 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
             const DeepseekV41Dspark& model;
             DsState& state;
             MtpSessionState saved;
-            std::vector<::tyloi::Tensor> rings;
-            ::tyloi::Tensor hidden;
+            std::vector<tensor::Tensor> rings;
+            tensor::Tensor hidden;
 
             Candidate(const DeepseekV41Dspark& model, DsState& state, const MtpSessionState& snapshot)
                 : model(model), state(state), saved(snapshot) {
                 const auto* payload = std::get_if<tyloi::models::deepseek_v41::MtpSnapshot>(&saved.payload);
-                const auto* hidden = saved.last_target_hidden.representation<DenseTensor>();
+                const auto* hidden = saved.last_target_hidden.representation<tensor::DenseTensor>();
                 const auto width = model.config.hidden * std::int64_t(model.config.dspark_target_layer_ids.size());
-                const auto device = ::tyloi::Device(::tyloi::kCUDA, model.primary);
-                const auto on_source_device = [&](const ::tyloi::Tensor& tensor, int original) {
+                const auto device = tensor::Device(tensor::kCUDA, model.primary);
+                const auto on_source_device = [&](const tensor::Tensor& tensor, int original) {
                     return original == -1
                                ? tensor.device() == device
-                               : original == model.primary && tensor.device() == ::tyloi::Device(::tyloi::kCPU);
+                               : original == model.primary && tensor.device() == tensor::Device(tensor::kCPU);
                 };
                 if (saved.cache_pos <= 0 || saved.cache_pos > model.config.max_position_embeddings || !payload ||
                     payload->rings.size() != model.stages.size() || !hidden || !hidden->defined() ||
@@ -306,20 +306,20 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
                     (!payload->ring_devices.empty() && payload->ring_devices.size() != payload->rings.size()) ||
                     hidden->dim() != 3 || hidden->size(0) != 1 || hidden->size(1) <= 0 || hidden->size(2) != width ||
                     !on_source_device(saved.last_target_hidden, payload->hidden_device) ||
-                    (hidden->scalar_type() != ::tyloi::kFloat16 && hidden->scalar_type() != ::tyloi::kBFloat16 &&
-                     hidden->scalar_type() != ::tyloi::kFloat32))
+                    (hidden->scalar_type() != tensor::kFloat16 && hidden->scalar_type() != tensor::kBFloat16 &&
+                     hidden->scalar_type() != tensor::kFloat32))
                     throw CudaSessionStateError("DeepSeek-V4.1 DSpark session state is incompatible");
                 for (std::size_t i = 0; i < payload->rings.size(); ++i) {
                     const auto& ring = payload->rings[i];
                     const auto original = payload->ring_devices.empty() ? -1 : payload->ring_devices[i];
-                    if (!ring.defined() || ring.is_encoded() || !ring.representation<DenseTensor>() ||
+                    if (!ring.defined() || ring.is_encoded() || !ring.representation<tensor::DenseTensor>() ||
                         ring.dim() != 3 || ring.size(0) != 1 || ring.size(1) != model.config.sliding_window ||
-                        ring.size(2) != model.config.head_dim || ring.scalar_type() != ::tyloi::kFloat16 ||
+                        ring.size(2) != model.config.head_dim || ring.scalar_type() != tensor::kFloat16 ||
                         !ring.is_contiguous() || !on_source_device(ring, original))
                         throw CudaSessionStateError("DeepSeek-V4.1 DSpark saved ring geometry is incompatible");
                 }
             }
-            std::vector<std::pair<::tyloi::Device, std::size_t>> growth() const override {
+            std::vector<std::pair<tensor::Device, std::size_t>> growth() const override {
                 const auto& payload = std::get<tyloi::models::deepseek_v41::MtpSnapshot>(saved.payload);
                 std::size_t bytes = 0;
                 const auto add = [&](std::size_t added) {
@@ -331,37 +331,36 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
                     add(session_tensor_bytes(source));
                 if (payload.hidden_device >= 0)
                     add(session_tensor_bytes(saved.last_target_hidden));
-                return bytes ? std::vector<std::pair<::tyloi::Device, std::size_t>>{{::tyloi::Device(::tyloi::kCUDA,
-                                                                                                     model.primary),
-                                                                                     bytes}}
-                             : std::vector<std::pair<::tyloi::Device, std::size_t>>{};
+                return bytes ? std::vector<std::pair<tensor::Device, std::size_t>>{{tensor::Device(tensor::kCUDA,
+                                                                                                   model.primary),
+                                                                                    bytes}}
+                             : std::vector<std::pair<tensor::Device, std::size_t>>{};
             }
             void stage() override {
                 const auto& payload = std::get<tyloi::models::deepseek_v41::MtpSnapshot>(saved.payload);
                 const auto& source = payload.rings;
-                const auto device = ::tyloi::Device(::tyloi::kCUDA, model.primary);
+                const auto device = tensor::Device(tensor::kCUDA, model.primary);
                 rings.resize(source.size());
                 for (std::size_t i = 0; i < rings.size(); ++i) {
-                    rings[i] =
-                        tyloi::ops::empty(source[i].dense().sizes(),
-                                          ::tyloi::TensorOptions().device(device).dtype(source[i].scalar_type()));
+                    rings[i] = tyloi::ops::empty(source[i].dense().sizes(),
+                                                 tensor::TensorOptions().device(device).dtype(source[i].scalar_type()));
                     tyloi::ops::copy_into(rings[i], source[i]);
                 }
                 if (payload.hidden_device >= 0) {
                     hidden = tyloi::ops::empty(
                         saved.last_target_hidden.dense().sizes(),
-                        ::tyloi::TensorOptions().device(device).dtype(saved.last_target_hidden.scalar_type()));
+                        tensor::TensorOptions().device(device).dtype(saved.last_target_hidden.scalar_type()));
                     tyloi::ops::copy_into(hidden, saved.last_target_hidden);
                 } else
                     hidden = saved.last_target_hidden;
             }
-            std::vector<::tyloi::Tensor> storage() const override {
+            std::vector<tensor::Tensor> storage() const override {
                 auto result = rings;
                 if (hidden)
                     result.push_back(hidden);
                 return result;
             }
-            ::tyloi::Tensor target_hidden() const override { return hidden; }
+            tensor::Tensor target_hidden() const override { return hidden; }
             void publish() noexcept override {
                 state.rings.swap(rings);
                 state.position_ = saved.cache_pos;
@@ -398,7 +397,7 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
 
     int maximum_draft_depth() const noexcept override { return static_cast<int>(config.dspark_block_size); }
 
-    void seed_target_context(tyloi::models::MtpState& value, const tyloi::Tensor& input_hidden,
+    void seed_target_context(tyloi::models::MtpState& value, const tensor::Tensor& input_hidden,
                              std::int64_t tokens) const override {
         auto& state = this->state<DsState>(value);
         const auto& hidden = input_hidden.dense();
@@ -409,7 +408,7 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
         append_target_context(value, hidden, state.position_);
     }
 
-    void append_target_context(tyloi::models::MtpState& value, const tyloi::Tensor& input_hidden,
+    void append_target_context(tyloi::models::MtpState& value, const tensor::Tensor& input_hidden,
                                std::int64_t start_position) const override {
         auto& state = this->state<DsState>(value);
         auto target_hidden = input_hidden.dense();
@@ -425,19 +424,19 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
         target_hidden = target_hidden.narrow(1, tokens - retained, retained).contiguous();
         auto positions = ::tyloi::cuda::arange(
             start_position + tokens - retained, start_position + tokens,
-            ::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA, primary)).dtype(::tyloi::kInt64));
-        auto slots = positions.remainder(static_cast<double>(config.sliding_window)).to(::tyloi::kInt64).contiguous();
+            tensor::TensorOptions().device(tensor::Device(tensor::kCUDA, primary)).dtype(tensor::kInt64));
+        auto slots = positions.remainder(static_cast<double>(config.sliding_window)).to(tensor::kInt64).contiguous();
         auto next_position = start_position;
         tyloi::models::deepseek_v41::dspark_context(
             next_position, tokens, stages.size(),
             [&] {
-                auto floating = target_hidden.to(::tyloi::kFloat32);
+                auto floating = target_hidden.to(tensor::kFloat32);
                 auto scale = (floating.abs().amax(-1, true) / 64.0).clamp_min(1.0);
                 return weighted_rms(
-                    tyloi::ops::project((floating / scale).to(::tyloi::kFloat16).contiguous(), main_projection).dense(),
+                    tyloi::ops::project((floating / scale).to(tensor::kFloat16).contiguous(), main_projection).dense(),
                     main_norm, config.rms_eps);
             },
-            [&](size_t index, const DenseTensor& main_x) {
+            [&](size_t index, const tensor::DenseTensor& main_x) {
                 auto key_value = weighted_rms(tyloi::ops::project(main_x, stages[index]->key_value).dense(),
                                               stages[index]->key_value_norm, config.rms_eps);
                 key_value = rotate_token_major_tail(key_value,
@@ -447,16 +446,18 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
                 key_value = deepseek_v41_mxfp8_e4m3_sim_cuda(key_value.contiguous());
                 return key_value;
             },
-            [&](size_t index, DenseTensor key_value) { state.rings[index].dense().index_copy_(1, slots, key_value); });
+            [&](size_t index, tensor::DenseTensor key_value) {
+                state.rings[index].dense().index_copy_(1, slots, key_value);
+            });
         state.position_ = next_position;
     }
 
-    DenseTensor attention(const DsState& state, const DenseTensor& input, const Stage& stage,
-                          const DenseTensor& ring) const {
+    tensor::DenseTensor attention(const DsState& state, const tensor::DenseTensor& input, const Stage& stage,
+                                  const tensor::DenseTensor& ring) const {
         const auto tokens = input.size(1);
         auto positions = ::tyloi::cuda::arange(
             state.position_, state.position_ + tokens,
-            ::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA, primary)).dtype(::tyloi::kInt64));
+            tensor::TensorOptions().device(tensor::Device(tensor::kCUDA, primary)).dtype(tensor::kInt64));
         const auto active = std::min(state.position_, config.sliding_window);
         return tyloi::models::deepseek_v41::dspark_attention(
             active,
@@ -468,7 +469,7 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
                                  .reshape({state.batch, tokens, config.n_heads, config.head_dim})
                                  .transpose(1, 2)
                                  .contiguous()
-                                 .to(::tyloi::kFloat32);
+                                 .to(tensor::kFloat32);
                 auto rotated = ::tyloi::ops::tail_rope(query, positions, stage.rope);
                 query = rotated.dense();
                 return query;
@@ -480,31 +481,31 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
                 current_keys = deepseek_v41_mxfp8_e4m3_sim_cuda(current_keys.contiguous());
                 return current_keys;
             },
-            [&](DenseTensor current_keys) {
+            [&](tensor::DenseTensor current_keys) {
                 return ::tyloi::cuda::cat({ring.narrow(1, 0, active), current_keys}, 1).contiguous();
             },
-            [&](const DenseTensor& keys) {
+            [&](const tensor::DenseTensor& keys) {
                 return dspark_full_attention_plan(state.batch, tokens, keys.size(1), input.device());
             },
-            [&](DenseTensor query, DenseTensor keys, const auto& plan) {
+            [&](tensor::DenseTensor query, tensor::DenseTensor keys, const auto& plan) {
                 return tyloi::ops::sparse_attention(query, keys, plan.first, plan.second, stage.sinks,
                                                     1.0 / std::sqrt(static_cast<double>(config.head_dim)))
                     .dense();
             },
-            [&](DenseTensor attended) {
+            [&](tensor::DenseTensor attended) {
                 auto value = attended.transpose(1, 2).contiguous();
                 auto rotated = ::tyloi::ops::tail_rope(value, positions, stage.rope, true);
                 return rotated.dense().transpose(1, 2).contiguous();
             },
-            [&](DenseTensor attended) {
+            [&](tensor::DenseTensor attended) {
                 return tyloi::ops::low_rank(attended, stage.output_a, stage.output_b, config.o_groups, true, false)
                     .dense();
             });
     }
 
-    ::tyloi::StepSequence<::tyloi::Tensor> draft_block(tyloi::models::MtpState& value, const tyloi::Tensor& input_ids,
-                                                       int requested, bool,
-                                                       const tyloi::Tensor& context) const override {
+    ::tyloi::StepSequence<tensor::Tensor> draft_block(tyloi::models::MtpState& value, const tensor::Tensor& input_ids,
+                                                      int requested, bool,
+                                                      const tensor::Tensor& context) const override {
         if (context)
             append_target_context(value, context, value.position());
         const auto& state = this->state<DsState>(value);
@@ -515,7 +516,7 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
               anchor_ids.size(1) == 1 && requested > 0 && requested <= config.dspark_block_size &&
               requested <= physical_width && state.position_ > 0 && state.rings.size() == stages.size()))
             throw std::runtime_error("invalid DeepSeek-V4.1 DSpark draft input");
-        anchor_ids = anchor_ids.to(::tyloi::Device(::tyloi::kCUDA, primary), ::tyloi::kInt64).contiguous();
+        anchor_ids = anchor_ids.to(tensor::Device(tensor::kCUDA, primary), tensor::kInt64).contiguous();
         auto draft_ids = anchor_ids;
         if (physical_width > 1) {
             draft_ids = ::tyloi::cuda::cat(
@@ -524,26 +525,26 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
                             1)
                             .contiguous();
         }
-        co_yield ::tyloi::Tensor{tyloi::models::deepseek_v41::dspark_draft(
+        co_yield tensor::Tensor{tyloi::models::deepseek_v41::dspark_draft(
             physical_width, requested, stages.size(),
             [&](int64_t) {
-                auto local_ids = tyloi::ops::copy(draft_ids, ::tyloi::Device(::tyloi::kCUDA, primary));
+                auto local_ids = tyloi::ops::copy(draft_ids, tensor::Device(tensor::kCUDA, primary));
                 return tyloi::ops::measure("model.embed", [&] {
-                    return tyloi::ops::embedding(local_ids, embedding).dense().to(::tyloi::kFloat16);
+                    return tyloi::ops::embedding(local_ids, embedding).dense().to(tensor::kFloat16);
                 });
             },
-            [&](DenseTensor embedded) {
+            [&](tensor::DenseTensor embedded) {
                 return embedded.unsqueeze(2)
                     .expand({state.batch, physical_width, config.hc_mult, config.hidden})
                     .contiguous();
             },
-            [&](DenseTensor embedded) {
+            [&](tensor::DenseTensor embedded) {
                 auto previous_pre = ::tyloi::cuda::zeros({state.batch, physical_width, config.hc_mult},
-                                                         embedded.options().dtype(::tyloi::kFloat32));
+                                                         embedded.options().dtype(tensor::kFloat32));
                 previous_pre.narrow(2, 0, 1).fill_(1.0);
                 return previous_pre;
             },
-            [&](size_t index, DenseTensor hidden, DenseTensor& previous_pre, int64_t output_rows) {
+            [&](size_t index, tensor::DenseTensor hidden, tensor::DenseTensor& previous_pre, int64_t output_rows) {
                 const auto& stage = *stages[index];
                 // Keep the two MHC branches explicit here. Attention consumes
                 // the complete physical block, while the following FFN only
@@ -577,38 +578,38 @@ struct DeepseekV41Dspark final : tyloi::models::Mtp {
                 previous_pre = std::move(mlp_mix.next_pre.dense());
                 return result;
             },
-            [&](DenseTensor hidden, const DenseTensor& previous_pre) {
-                return (previous_pre.to(::tyloi::kFloat32).unsqueeze(-1) * hidden.to(::tyloi::kFloat32))
+            [&](tensor::DenseTensor hidden, const tensor::DenseTensor& previous_pre) {
+                return (previous_pre.to(tensor::kFloat32).unsqueeze(-1) * hidden.to(tensor::kFloat32))
                     .sum(2)
-                    .to(::tyloi::kFloat16)
+                    .to(tensor::kFloat16)
                     .contiguous();
             },
-            [&](DenseTensor head_hidden) {
+            [&](tensor::DenseTensor head_hidden) {
                 auto normalized = weighted_rms(head_hidden, output_norm, config.rms_eps);
                 auto logits = tyloi::ops::measure("model.lm_head",
                                                   [&] { return tyloi::ops::project(normalized, output).dense(); });
                 if (softcap > 0.0)
                     logits = ::tyloi::cuda::tanh(logits / softcap) * softcap;
-                return logits.to(::tyloi::kFloat32).contiguous();
+                return logits.to(tensor::kFloat32).contiguous();
             },
-            [](DenseTensor logits, int64_t count) { return logits.narrow(1, 0, count); })};
+            [](tensor::DenseTensor logits, int64_t count) { return logits.narrow(1, 0, count); })};
     }
 
-    ::tyloi::Tensor draft_next(tyloi::models::MtpState&, const tyloi::Tensor& input_logits,
-                               const tyloi::Tensor& input_previous) const override {
+    tensor::Tensor draft_next(tyloi::models::MtpState&, const tensor::Tensor& input_logits,
+                              const tensor::Tensor& input_previous) const override {
         const auto& logits = input_logits.dense();
         const auto& previous = input_previous.dense();
         auto markov = tyloi::ops::embedding(previous, markov_embedding);
-        auto projected = tyloi::ops::project(markov.dense().to(::tyloi::kFloat16).contiguous(), markov_output)
+        auto projected = tyloi::ops::project(markov.dense().to(tensor::kFloat16).contiguous(), markov_output)
                              .dense()
-                             .to(::tyloi::kFloat32);
-        return ::tyloi::Tensor{logits + projected};
+                             .to(tensor::kFloat32);
+        return tensor::Tensor{logits + projected};
     }
 };
 
 std::unique_ptr<tyloi::models::Mtp> load_dspark_if_present(const tyloi::weights::Loader& weights,
-                                                           const CommonConfig& config, ::tyloi::Tensor embedding,
-                                                           ::tyloi::Tensor output, double softcap) {
+                                                           const CommonConfig& config, tensor::Tensor embedding,
+                                                           tensor::Tensor output, double softcap) {
     auto predictor =
         DeepseekV41Dspark::load_if_present(weights, config, std::move(embedding), std::move(output), softcap);
     return predictor ? std::make_unique<DeepseekV41Dspark>(std::move(*predictor)) : nullptr;

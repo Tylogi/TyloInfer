@@ -14,7 +14,7 @@ namespace tyloi::cuda::deepseek_v41_runtime {
 namespace vision = tyloi::models::vision;
 namespace {
 
-::tyloi::Tensor vector_weight(const tyloi::weights::Loader& weights, const std::string& name, int64_t width) {
+tensor::Tensor vector_weight(const tyloi::weights::Loader& weights, const std::string& name, int64_t width) {
     auto value = weights.tensor(name);
     if (!(value.dim() == 1 && value.size(0) == width))
         throw std::runtime_error("DeepSeek-V4.1 vision vector shape mismatch: " + name);
@@ -28,11 +28,11 @@ std::vector<Span> validate_media(const CommonConfig& config, const std::vector<i
                                  const engine::MultimodalInput& media) {
     const auto count = media.image_bounds.size() / 4;
     const auto patch_width = 3 * config.vision.patch_size * config.vision.patch_size;
-    if (media.processor != engine::MultimodalProcessor::deepseek_v41 || media.processor_name != "deepseek_v41" || !count ||
-        media.image_bounds.size() % 4 || media.vision_grid.size() != count * 4 || media.pixel_shape.size() != 3 ||
-        media.pixel_shape[0] != int64_t(count) || media.pixel_shape[1] <= 0 || media.pixel_shape[2] != patch_width ||
-        media.vision_grid_shape != std::vector<int64_t>{int64_t(count), 4} || !media.video_grid.empty() ||
-        tokens.empty())
+    if (media.processor != engine::MultimodalProcessor::deepseek_v41 || media.processor_name != "deepseek_v41" ||
+        !count || media.image_bounds.size() % 4 || media.vision_grid.size() != count * 4 ||
+        media.pixel_shape.size() != 3 || media.pixel_shape[0] != int64_t(count) || media.pixel_shape[1] <= 0 ||
+        media.pixel_shape[2] != patch_width || media.vision_grid_shape != std::vector<int64_t>{int64_t(count), 4} ||
+        !media.video_grid.empty() || tokens.empty())
         throw std::invalid_argument("DeepSeek-V4.1 vision payload geometry is invalid");
     const auto maximum = uint64_t(media.pixel_shape[1]);
     if (maximum > SIZE_MAX / uint64_t(patch_width) / count ||
@@ -85,14 +85,14 @@ Vision Vision::load(std::shared_ptr<const tyloi::ModelSource> source, tyloi::wei
         throw std::runtime_error("invalid DeepSeek-V4.1 CUDA vision config");
     for (const auto* name :
          {"vision.special_token.start", "vision.special_token.newline", "vision.special_token.end"}) {
-        if (!has_tensor(*source, name))
+        if (!weights::has_tensor(*source, name))
             throw std::runtime_error(std::string("DeepSeek-V4.1 vision tensor missing: ") + name);
     }
     return Vision(std::move(source), std::move(weights), config);
 }
 
-tyloi::StepSequence<::tyloi::Tensor> Vision::encode(std::span<const float> pixels, int height, int width,
-                                                    Device device) const {
+tyloi::StepSequence<tensor::Tensor> Vision::encode(std::span<const float> pixels, int height, int width,
+                                                   tensor::Device device) const {
     auto patches = tyloi::ops::reshape(tyloi::ops::tensor(pixels, device), {int64_t(height) * width, -1});
     auto steps = encoder_.encode(std::move(patches), height, width);
     while (auto step = steps.next())
@@ -104,7 +104,7 @@ tyloi::StepSequence<tyloi::models::Prepared> Vision::prepare(const deepseek_v41:
                                                              const std::vector<int64_t>& tokens,
                                                              const engine::MultimodalInput& media) const {
     auto spans = validate_media(config_, tokens, media);
-    const tyloi::Device device{tyloi::DeviceType::cuda, language.primary_device};
+    const tensor::Device device{tensor::DeviceType::cuda, language.primary_device};
     auto prepared = vision::embed(language, tokens, device);
     std::vector<uint8_t> mask(tokens.size(), 0);
     std::string request_key = "deepseek_v41|";
@@ -113,20 +113,20 @@ tyloi::StepSequence<tyloi::models::Prepared> Vision::prepare(const deepseek_v41:
         const auto patch_width = media.pixel_shape[2];
         const auto* first = media.pixel_values.data() + int64_t(i) * media.pixel_shape[1] * patch_width;
         const std::span<const float> pixels(first, span.height * span.width * patch_width);
-        auto key = tyloi::sha256_hex(tyloi::sha256(pixels.data(), pixels.size_bytes()));
+        auto key = tyloi::io::sha256_hex(tyloi::io::sha256(pixels.data(), pixels.size_bytes()));
         key += "|" + std::to_string(span.height) + "|" + std::to_string(span.width);
-        Tensor visual;
+        tensor::Tensor visual;
         auto encoding = vision::encode_cached(encode(pixels, int(span.height), int(span.width), device), images, key,
                                               span.rows * span.columns, config_.hidden, visual);
         while (auto step = encoding.next())
             co_yield std::move(step);
-        const auto host = weights_.for_layer(Device(kCPU));
+        const auto host = weights_.for_layer(tensor::Device(tensor::kCPU));
         const auto marker = [&](const char* name) {
             auto weight = vector_weight(host, name, config_.hidden);
             return tyloi::ops::reshape(tyloi::ops::cast(weight, visual.scalar_type(), device), {1, -1});
         };
         auto newline = marker("vision.special_token.newline");
-        std::vector<Tensor> rows{marker("vision.special_token.start")};
+        std::vector<tensor::Tensor> rows{marker("vision.special_token.start")};
         for (int64_t row = 0; row < span.rows; ++row) {
             rows.push_back(tyloi::ops::slice(visual, 0, row * span.columns, (row + 1) * span.columns));
             rows.push_back(newline);
@@ -138,7 +138,7 @@ tyloi::StepSequence<tyloi::models::Prepared> Vision::prepare(const deepseek_v41:
         co_yield tyloi::StepState::advanced;
     }
     prepared.cache_key = std::move(request_key);
-    auto mask_tensor = tyloi::ops::tensor(mask, tyloi::Device{tyloi::DeviceType::cpu, 0});
+    auto mask_tensor = tyloi::ops::tensor(mask, tensor::Device{tensor::DeviceType::cpu, 0});
     prepared.image_mask = tyloi::ops::reshape(mask_tensor, {1, -1});
     static std::atomic_flag reported = ATOMIC_FLAG_INIT;
     if (!reported.test_and_set())

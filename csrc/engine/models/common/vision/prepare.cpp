@@ -8,12 +8,12 @@
 namespace tyloi::models::vision {
 namespace {
 
-void validate(const Tensor& features, std::int64_t rows, std::int64_t width) {
+void validate(const tensor::Tensor& features, std::int64_t rows, std::int64_t width) {
     if (!features || features.dim() != 2 || features.size(0) != rows || features.size(1) != width)
         throw std::invalid_argument("vision features do not match the placeholder count or embedding width");
 }
 
-Tensor as_embeddings(const Prepared& prompt, const Tensor& features, std::int64_t rows) {
+tensor::Tensor as_embeddings(const Prepared& prompt, const tensor::Tensor& features, std::int64_t rows) {
     const auto& target = prompt.embeddings;
     if (!target || target.dim() != 3 || target.size(0) != 1 || target.size(1) != std::int64_t(prompt.token_ids.size()))
         throw std::invalid_argument("media requires one embedding per prompt token");
@@ -23,8 +23,9 @@ Tensor as_embeddings(const Prepared& prompt, const Tensor& features, std::int64_
 
 } // namespace
 
-StepSequence<Prepared> encode_cached(StepSequence<Tensor> encoder, cache::Media& images, std::string key,
-                                     std::int64_t rows, std::int64_t width, Tensor& features, bool multi_media) {
+StepSequence<Prepared> encode_cached(StepSequence<tensor::Tensor> encoder, cache::Media& images, std::string key,
+                                     std::int64_t rows, std::int64_t width, tensor::Tensor& features,
+                                     bool multi_media) {
     if (!multi_media) {
         const std::array<std::string, 1> current{key};
         images.retain(current);
@@ -34,7 +35,7 @@ StepSequence<Prepared> encode_cached(StepSequence<Tensor> encoder, cache::Media&
         validate(features, rows, width);
         co_return;
     }
-    Tensor result;
+    tensor::Tensor result;
     while (auto step = encoder.next()) {
         if (step.layer || step.graph)
             throw std::logic_error("vision encoding does not support layer or graph events");
@@ -50,7 +51,7 @@ StepSequence<Prepared> encode_cached(StepSequence<Tensor> encoder, cache::Media&
     features = std::move(result);
 }
 
-Prepared embed(const CausalModel& model, const std::vector<std::int64_t>& tokens, Device device) {
+Prepared embed(const CausalModel& model, const std::vector<std::int64_t>& tokens, tensor::Device device) {
     Prepared prompt;
     prompt.token_ids = tokens;
     auto ids = ops::reshape(ops::tensor(std::span(tokens), device), {1, -1});
@@ -58,7 +59,7 @@ Prepared embed(const CausalModel& model, const std::vector<std::int64_t>& tokens
     return prompt;
 }
 
-void inject(Prepared& prompt, const Tensor& features, std::span<const std::int64_t> indices) {
+void inject(Prepared& prompt, const tensor::Tensor& features, std::span<const std::int64_t> indices) {
     auto source = as_embeddings(prompt, features, std::int64_t(indices.size()));
     std::int64_t previous = -1;
     for (auto index : indices) {
@@ -70,7 +71,7 @@ void inject(Prepared& prompt, const Tensor& features, std::span<const std::int64
     ops::index_copy(prompt.embeddings, 1, index, source);
 }
 
-void inject(Prepared& prompt, const Tensor& features, std::int64_t begin, std::int64_t end) {
+void inject(Prepared& prompt, const tensor::Tensor& features, std::int64_t begin, std::int64_t end) {
     if (begin < 0 || end <= begin || end > std::int64_t(prompt.token_ids.size()))
         throw std::invalid_argument("media placeholder interval is outside the prompt");
     auto source = as_embeddings(prompt, features, end - begin);

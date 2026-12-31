@@ -6,6 +6,8 @@
 
 #include <nlohmann/json.hpp>
 
+namespace tyloi::text::chat {
+
 using ordered_json = nlohmann::ordered_json;
 
 static std::string_view trim_trailing_space(std::string_view sv, int max = -1) {
@@ -1023,3 +1025,5 @@ template common_peg_parser common_chat_peg_builder::standard_json_tools(const st
                                                                         const std::string&, const std::string&, bool,
                                                                         bool, const std::string&, const std::string&,
                                                                         const std::vector<std::string>&, bool);
+
+} // namespace tyloi::text::chat

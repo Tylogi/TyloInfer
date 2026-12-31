@@ -7,7 +7,7 @@
 #include <string>
 #include <stdexcept>
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 // parse from a list of tokens into an AST (program)
 // may throw parser_exception on error
@@ -18,4 +18,4 @@ struct parser_exception : public std::runtime_error {
         : std::runtime_error(fmt_error_with_source("parser", msg, source, pos)) {}
 };
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

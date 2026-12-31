@@ -104,7 +104,7 @@ class RoutedStartup {
         for (std::size_t i = 0; i < ranks.size(); ++i)
             if (ranks[i] < ranks.size())
                 prior_heat_[i] =
-                    engine::expert_replacement_margin + float(ranks.size() - ranks[i]) / float(ranks.size());
+                    weights::expert_replacement_margin + float(ranks.size() - ranks[i]) / float(ranks.size());
         for (std::size_t group = 0; group < groups_.size(); ++group) {
             auto& layout = groups_[group];
             if (layout.profile_layer) {
@@ -123,7 +123,7 @@ class RoutedStartup {
     }
 
     template <class DeviceRoom, class HostRoom, class PinnedRoom, class Warm, class Reclaim>
-    void warm(Device device, std::size_t device_room, DeviceRoom physical_room, HostRoom host_room,
+    void warm(tensor::Device device, std::size_t device_room, DeviceRoom physical_room, HostRoom host_room,
               PinnedRoom pinned_room, const Warm& materialize, std::size_t workspace, Reclaim reclaim_mirrors) {
         run(device, RoutedStartupTier::device, std::min(device_room, physical_room()), physical_room, materialize);
         auto initial = host_room();
@@ -204,7 +204,7 @@ class RoutedStartup {
         std::size_t group, expert, priority;
     };
 
-    void apply_profile(const MoeCacheProfile& profile, const std::unordered_map<int, int>* registered_layers) {
+    void apply_profile(const weights::MoeCacheProfile& profile, const std::unordered_map<int, int>* registered_layers) {
         std::unordered_map<int, int> counts;
         std::vector<int> layers(groups_.size(), -1);
         for (std::size_t index = 0; index < groups_.size(); ++index) {
@@ -238,7 +238,7 @@ class RoutedStartup {
                 const auto rank = found == ranks.end() ? ranks.size() : found->second;
                 if (rank < ranks.size())
                     group.heat[expert] =
-                        engine::expert_replacement_margin + float(ranks.size() - rank) / float(ranks.size());
+                        weights::expert_replacement_margin + float(ranks.size() - rank) / float(ranks.size());
                 order_.push_back({index, expert, rank});
             }
         }
@@ -258,13 +258,13 @@ class RoutedStartup {
     }
 
     template <class DeviceRoom, class Warm>
-    void run(Device device, RoutedStartupTier tier, std::size_t room, const DeviceRoom& physical_room,
+    void run(tensor::Device device, RoutedStartupTier tier, std::size_t room, const DeviceRoom& physical_room,
              const Warm& materialize) {
         if (!room)
             return;
         struct Batch {
             std::vector<std::int64_t> experts;
-            std::vector<DenseTensor> targets;
+            std::vector<tensor::DenseTensor> targets;
         };
         std::vector<Batch> batches(sources_.size());
         const cuda::RoutedWeightAllocationScope resident;
@@ -274,7 +274,7 @@ class RoutedStartup {
             const auto remaining = fit(item, tier, room);
             if (!remaining)
                 continue;
-            DenseTensor slot;
+            tensor::DenseTensor slot;
             const auto bytes = room - *remaining;
             if (!bytes)
                 continue;
@@ -288,7 +288,7 @@ class RoutedStartup {
                     slot = backing.allocate(device, bytes,
                                             std::min(limit, RoutedAllocationBatch::segment_bytes) &
                                                 ~(RoutedAllocationBatch::alignment - 1));
-                } catch (const ResourceExhausted&) {
+                } catch (const engine::ResourceExhausted&) {
                     break;
                 }
             }
@@ -309,7 +309,7 @@ class RoutedStartup {
         for (std::size_t i = 0; i < batches.size(); ++i)
             if (!batches[i].experts.empty())
                 materialize(tier, sources_[i].id, std::span<const std::int64_t>{batches[i].experts},
-                            std::span<const DenseTensor>{batches[i].targets});
+                            std::span<const tensor::DenseTensor>{batches[i].targets});
     }
 
     static std::optional<std::size_t> profile_layer(std::string_view name, std::size_t count,

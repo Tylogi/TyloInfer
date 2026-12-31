@@ -30,13 +30,13 @@ namespace {
 void prefill_resource(cudaError_t status) {
     if (status == cudaErrorMemoryAllocation) {
         (void)cudaGetLastError();
-        throw tyloi::ResourceExhausted("TQ parallel prefill CUDA resource allocation failed");
+        throw tyloi::engine::ResourceExhausted("TQ parallel prefill CUDA resource allocation failed");
     }
     TYLOINFER_NATIVE_CUDA_CHECK(status);
 }
 void prefill_resource(cublasStatus_t status) {
     if (status == CUBLAS_STATUS_ALLOC_FAILED)
-        throw tyloi::ResourceExhausted("TQ parallel prefill cuBLAS allocation failed");
+        throw tyloi::engine::ResourceExhausted("TQ parallel prefill cuBLAS allocation failed");
     TYLOINFER_NATIVE_CUDA_CHECK(status);
 }
 } // namespace
@@ -94,7 +94,7 @@ std::shared_ptr<TqParallelPrefill> TqGemmResources::parallel_prefill() {
     if (!parallel_prefill_) {
         try {
             parallel_prefill_ = std::make_shared<TqParallelPrefill>(device_);
-        } catch (const tyloi::ResourceExhausted&) {
+        } catch (const tyloi::engine::ResourceExhausted&) {
             parallel_prefill_unavailable_ = true;
             return {};
         }
@@ -159,11 +159,13 @@ std::shared_ptr<TqPrefillPlan> TqGemmResources::prefill_plan(std::int64_t bytes)
     const auto rounded = std::bit_ceil(static_cast<std::uint64_t>(bytes));
     const auto capacity =
         rounded <= std::uint64_t(std::numeric_limits<std::int64_t>::max()) ? static_cast<std::int64_t>(rounded) : bytes;
-    plan->host = ::tyloi::cuda::empty({capacity}, ::tyloi::TensorOptions().dtype(::tyloi::kUInt8).pinned_memory(true));
+    plan->host = ::tyloi::cuda::empty({capacity},
+                                      tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kUInt8).pinned_memory(true));
     // The executor keeps the plan after the request returns its workspace.
     const tyloi::cuda::ResidentAllocationScope resident;
-    plan->device = ::tyloi::cuda::empty(
-        {capacity}, ::tyloi::TensorOptions().dtype(::tyloi::kUInt8).device(::tyloi::Device(::tyloi::kCUDA, device_)));
+    plan->device = ::tyloi::cuda::empty({capacity}, tyloi::tensor::TensorOptions()
+                                                        .dtype(tyloi::tensor::kUInt8)
+                                                        .device(tyloi::tensor::Device(tyloi::tensor::kCUDA, device_)));
     prefill_plans_.push_back(plan);
     return plan;
 }

@@ -16,14 +16,14 @@ namespace {
 namespace mx = mlx::core;
 using namespace tyloi;
 using ops::Qsa;
-Tensor data(mx::Shape shape, float phase) {
+tyloi::tensor::Tensor data(mx::Shape shape, float phase) {
     std::vector<float> values(std::accumulate(shape.begin(), shape.end(), std::size_t{1}, std::multiplies<>()));
     for (std::size_t i = 0; i < values.size(); ++i)
         values[i] = .05f * std::sin(float(i) * .13f + phase);
     return metal::tensor(mx::array(values.data(), shape));
 }
-Tensor duplicate(const Tensor& value) { return ops::cat(std::array{value, value}, 0); }
-void compare(const Tensor& actual, const Tensor& expected, const char* message) {
+tyloi::tensor::Tensor duplicate(const tyloi::tensor::Tensor& value) { return ops::cat(std::array{value, value}, 0); }
+void compare(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected, const char* message) {
     auto a = mx::contiguous(mx::astype(metal::as_array(actual), mx::float32));
     auto b = mx::contiguous(mx::astype(metal::as_array(expected), mx::float32));
     if (a.shape() != b.shape())
@@ -116,7 +116,7 @@ void check(int index_width) {
     weights.index_key_norm = data({index_width}, .9f);
     ops::QsaConfig config{heads, kv, width, index_heads, index_width,
                           4,     16, 128,   1e-6,        32,
-                          10000, {}, false, {},          Device{DeviceType::metal}};
+                          10000, {}, false, {},          tyloi::tensor::Device{tyloi::tensor::DeviceType::metal}};
     metal::MlxKernelPreparation preparation(32, 17);
     Qsa model(weights, config);
     if (!preparation.size())
@@ -187,7 +187,7 @@ void check(int index_width) {
                                      ops::cast(ops::full(std::array<std::int64_t, 3>{3, 1, 41}, 3, positions.device()),
                                                positions.scalar_type()))},
                  1);
-    std::vector<Tensor> expected;
+    std::vector<tyloi::tensor::Tensor> expected;
     for (int lane = 0; lane < 2; ++lane) {
         Qsa::State independent(grid_model);
         auto p = ops::slice(spatial, 1, lane, lane + 1);
@@ -217,9 +217,21 @@ void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, in
     weights.index_query_norm = data({index_width}, .8f);
     weights.index_key_norm = data({index_width}, .9f);
     const bool long_prefix = prefix_size >= 128;
-    ops::QsaConfig config{
-        heads, kv,     width, index_heads, index_width, 4,  long_prefix ? 2048 : 128, long_prefix ? 4096 : 256,
-        1e-6,  rotary, 10000, {},          false,       {}, Device{DeviceType::metal}};
+    ops::QsaConfig config{heads,
+                          kv,
+                          width,
+                          index_heads,
+                          index_width,
+                          4,
+                          long_prefix ? 2048 : 128,
+                          long_prefix ? 4096 : 256,
+                          1e-6,
+                          rotary,
+                          10000,
+                          {},
+                          false,
+                          {},
+                          tyloi::tensor::Device{tyloi::tensor::DeviceType::metal}};
     metal::MlxKernelPreparation preparation(32, 16);
     preparation.set_block_drafting(block_drafting);
     Qsa model(weights, config);
@@ -236,7 +248,7 @@ void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, in
         if ((sparse && lanes != 2) || (prefix_size == 1024 && lanes > 2))
             continue;
         std::vector<Qsa::State> states;
-        std::vector<Tensor> prefix, input;
+        std::vector<tyloi::tensor::Tensor> prefix, input;
         for (int lane = 0; lane < lanes; ++lane) {
             states.emplace_back(model);
             prefix.push_back(weight({1, prefix_size + lane, hidden}, float(lane)));
@@ -247,8 +259,8 @@ void trees(int heads, int width, mx::Dtype dtype, bool block_drafting = true, in
         std::vector<Qsa::TreeRow> rows;
         for (int lane = 0; lane < lanes; ++lane)
             rows.push_back({&states[lane], input[lane], {}, parents[lane]});
-        const auto packed = lanes > 1 ? model.project_inputs(ops::cat(input, 1)) : std::vector<Tensor>{};
-        Tensor packed_output;
+        const auto packed = lanes > 1 ? model.project_inputs(ops::cat(input, 1)) : std::vector<tyloi::tensor::Tensor>{};
+        tyloi::tensor::Tensor packed_output;
         if (sparse && !model.supports_tree(states.front(), 8))
             throw std::runtime_error("NAX QSA lost sparse tree support");
         const auto output = model.forward_tree_batch(rows, true, heads == 16 ? 0 : 4, packed, &packed_output);

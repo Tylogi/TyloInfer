@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace tyloi {
+namespace tyloi::encoding {
 namespace {
 
 static std::uint64_t u64(const std::vector<std::uint8_t>& data, std::size_t& offset) {
@@ -166,4 +166,4 @@ Data unpack(const std::vector<uint8_t>& blob) {
 }
 
 } // namespace mxfp4
-} // namespace tyloi
+} // namespace tyloi::encoding

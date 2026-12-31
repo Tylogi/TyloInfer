@@ -29,16 +29,16 @@ void verify_compact_moe() {
         source.full_compact_codes("down", down_type);
         Layer banks(source);
         for (int rows : {1, 2, 4})
-            for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32}) {
+            for (auto dtype : {tensor::kFloat16, tensor::kFloat32}) {
                 auto x = input(rows, 3, false).to(dtype), ids = routes(rows, 0);
-                auto weights = ::tyloi::cuda::full({rows, 3}, .13, x.options().dtype(::tyloi::kFloat32));
+                auto weights = ::tyloi::cuda::full({rows, 3}, .13, x.options().dtype(tensor::kFloat32));
                 check_moe(banks.forward(x, ids, weights, .2f), banks, x, ids, weights, .2f);
                 ++cases;
             }
-        for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32}) {
+        for (auto dtype : {tensor::kFloat16, tensor::kFloat32}) {
             auto x = input(4, 3, false).to(dtype), ids = routes(4, 0);
-            auto weights = ::tyloi::cuda::full({4, 3}, .13, x.options().dtype(::tyloi::kFloat32));
-            ::tyloi::DenseTensor actual;
+            auto weights = ::tyloi::cuda::full({4, 3}, .13, x.options().dtype(tensor::kFloat32));
+            tensor::DenseTensor actual;
             tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
             gguf_storage_test::capture_window(
                 graph, [&] { actual = banks.forward(x, ids, weights, .2f); }, [&] { actual = {}; });
@@ -53,18 +53,18 @@ void verify_compact_moe() {
             }
         }
         {
-            auto x = input(4, 3, false).to(::tyloi::kFloat16), ids = routes(4, 0);
-            auto scores = ::tyloi::cuda::full({4, 3}, .13, x.options().dtype(::tyloi::kFloat32));
-            const Tensor zero(::tyloi::cuda::zeros({256, 256}, x.options()));
-            const std::array<Tensor, 2> shared{zero, zero};
-            const Tensor scalar(::tyloi::cuda::zeros({1, 256}, x.options()));
-            ::tyloi::DenseTensor actual;
+            auto x = input(4, 3, false).to(tensor::kFloat16), ids = routes(4, 0);
+            auto scores = ::tyloi::cuda::full({4, 3}, .13, x.options().dtype(tensor::kFloat32));
+            const tensor::Tensor zero(::tyloi::cuda::zeros({256, 256}, x.options()));
+            const std::array<tensor::Tensor, 2> shared{zero, zero};
+            const tensor::Tensor scalar(::tyloi::cuda::zeros({1, 256}, x.options()));
+            tensor::DenseTensor actual;
             tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
             const auto forward = [&] {
-                weights::ExpertBatch batch(banks.gate_up, banks.down, Tensor(ids.to(kInt32)), 0, 4,
+                weights::ExpertBatch batch(banks.gate_up, banks.down, tensor::Tensor(ids.to(tensor::kInt32)), 0, 4,
                                            ::tyloi::ops::MlpActivation::silu_gated, false);
-                actual = ::tyloi::ops::Ffn::routed_shared(Tensor(x), Tensor(scores), batch, shared, zero, Tensor(x),
-                                                          scalar, {})
+                actual = ::tyloi::ops::Ffn::routed_shared(tensor::Tensor(x), tensor::Tensor(scores), batch, shared,
+                                                          zero, tensor::Tensor(x), scalar, {})
                              .dense();
             };
             gguf_storage_test::capture_window(graph, forward, [&] { actual = {}; });
@@ -111,9 +111,9 @@ void verify_hadamard_moe() {
                 require(gg::same_input_basis(banks.image(0), banks.image(1)) == (basis == 0 || basis == 3),
                         "Rotation fixture did not exercise the requested input bases");
                 for (int rows : {1, 2, 4})
-                    for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32, ::tyloi::kBFloat16}) {
+                    for (auto dtype : {tensor::kFloat16, tensor::kFloat32, tensor::kBFloat16}) {
                         auto x = input(rows, 3, false).to(dtype), ids = routes(rows, 0);
-                        auto weights = ::tyloi::cuda::full({rows, 3}, .13, x.options().dtype(::tyloi::kFloat32));
+                        auto weights = ::tyloi::cuda::full({rows, 3}, .13, x.options().dtype(tensor::kFloat32));
                         try {
                             check_moe(banks.forward(x, ids, weights, .2f), banks, x, ids, weights, .2f);
                             ++cases;
@@ -124,9 +124,9 @@ void verify_hadamard_moe() {
                             throw;
                         }
                     }
-                auto x = input(4, 3, false).to(::tyloi::kFloat16), ids = routes(4, 0);
-                auto weights = ::tyloi::cuda::full({4, 3}, .13, x.options().dtype(::tyloi::kFloat32));
-                ::tyloi::DenseTensor actual;
+                auto x = input(4, 3, false).to(tensor::kFloat16), ids = routes(4, 0);
+                auto weights = ::tyloi::cuda::full({4, 3}, .13, x.options().dtype(tensor::kFloat32));
+                tensor::DenseTensor actual;
                 tyloi::cuda::DecodeWindow graph(mfq_current_cuda_stream());
                 gguf_storage_test::capture_window(
                     graph, [&] { actual = banks.forward(x, ids, weights, .2f); }, [&] { actual = {}; });
@@ -139,8 +139,8 @@ void verify_hadamard_moe() {
                     check_moe(actual, banks, x, ids, weights, .2f);
                     ++cases;
                 }
-                auto px = input(64, 3, false).to(::tyloi::kFloat16), pi = routes(64, 0);
-                auto pw = ::tyloi::cuda::full({64, 3}, .13, px.options().dtype(::tyloi::kFloat32));
+                auto px = input(64, 3, false).to(tensor::kFloat16), pi = routes(64, 0);
+                auto pw = ::tyloi::cuda::full({64, 3}, .13, px.options().dtype(tensor::kFloat32));
                 const auto result = banks.forward(px, pi, pw, .2f);
                 if (kind < 2)
                     check_moe(result, banks, px, pi, pw, .2f);
@@ -152,18 +152,19 @@ void verify_hadamard_moe() {
                     namespace mmq = tyloi::cuda::gguf::mmq;
                     const auto stream = mfq_current_cuda_stream();
                     const auto project = [&](const std::string& name, ggml_type type, int expert,
-                                             ::tyloi::DenseTensor x) {
+                                             tensor::DenseTensor x) {
                         const auto raw = source.read(prefix + name);
-                        const auto bytes = 256 * tyloi::gguf::row_bytes(type, 256), guard = 128 * ggml_type_size(type);
+                        const auto bytes = 256 * encoding::ggml::row_bytes(type, 256),
+                                   guard = 128 * ggml_type_size(type);
                         auto host =
                             ::tyloi::cuda::zeros({int64_t(bytes + guard)},
-                                                 ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kUInt8));
+                                                 tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kUInt8));
                         std::memcpy(host.data_ptr(), raw.data() + expert * bytes, bytes);
-                        auto packed = host.to(::tyloi::kCUDA);
+                        auto packed = host.to(tensor::kCUDA);
                         auto activation =
                             ::tyloi::cuda::empty({int64_t(mmq::activation_bytes(64, 256))}, packed.options());
-                        auto result = ::tyloi::cuda::empty({64, 256}, x.options().dtype(::tyloi::kFloat32));
-                        mmq::quantize(x.to(::tyloi::kFloat32).data_ptr<float>(), nullptr, activation.data_ptr(),
+                        auto result = ::tyloi::cuda::empty({64, 256}, x.options().dtype(tensor::kFloat32));
+                        mmq::quantize(x.to(tensor::kFloat32).data_ptr<float>(), nullptr, activation.data_ptr(),
                                       int(type), 256, 64, stream);
                         mmq::Context context;
                         context.run({packed.data_ptr(), int(type), 256, 256, bytes, 1, activation.data_ptr(), nullptr,
@@ -173,17 +174,17 @@ void verify_hadamard_moe() {
                     };
                     auto gx = banks.image(0).rotation ? gg::apply_rotation(*banks.image(0).rotation, px) : px;
                     const auto ux = gg::apply_rotation(*banks.image(1).rotation, px);
-                    auto expected = ::tyloi::cuda::zeros({64, 256}, px.options().dtype(::tyloi::kFloat32));
+                    auto expected = ::tyloi::cuda::zeros({64, 256}, px.options().dtype(tensor::kFloat32));
                     for (int e = 0; e < 3; ++e) {
                         auto g = project("gate", gate_type, e, gx), u = project("up", up_type, e, ux);
                         auto gu = ::tyloi::cuda::cat({g, u}, -1), hidden = ::tyloi::cuda::empty_like(g);
                         mmq::swiglu(gu.data_ptr<float>(), hidden.data_ptr<float>(), 64, 256, .2f, stream);
                         gg::apply_rotation_inplace(*banks.image(2).rotation, hidden);
-                        auto y = project("down", down_type, e, hidden).to(::tyloi::kFloat16).to(::tyloi::kFloat32);
-                        expected = expected + y * ((pi == e).to(::tyloi::kFloat32) * pw).sum(1, true);
+                        auto y = project("down", down_type, e, hidden).to(tensor::kFloat16).to(tensor::kFloat32);
+                        expected = expected + y * ((pi == e).to(tensor::kFloat32) * pw).sum(1, true);
                     }
                     const auto error =
-                        (result.to(::tyloi::kFloat32) - expected.to(::tyloi::kFloat16).to(::tyloi::kFloat32)).abs();
+                        (result.to(tensor::kFloat32) - expected.to(tensor::kFloat16).to(tensor::kFloat32)).abs();
                     const auto normalized = (error / (expected.abs() * .001f + 1e-6f)).max().item<float>();
                     if (!(std::isfinite(normalized) && normalized <= 1.f))
                         std::cerr << "Rotated PP kind=" << kind << " basis=" << basis << " resident=" << resident

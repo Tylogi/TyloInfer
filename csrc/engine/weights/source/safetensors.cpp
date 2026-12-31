@@ -17,7 +17,7 @@
 #include <unistd.h>
 #endif
 
-namespace tyloi {
+namespace tyloi::weights {
 namespace {
 
 constexpr std::uint64_t kMaxSafetensorsHeaderBytes = 100'000'000;
@@ -70,10 +70,10 @@ bool inside(const std::filesystem::path& root, const std::filesystem::path& path
 
 std::filesystem::path shard_path(const std::filesystem::path& root, const std::string& name) {
     std::error_code error;
-    const auto resolved = std::filesystem::weakly_canonical(root / path_from_utf8(name), error);
+    const auto resolved = std::filesystem::weakly_canonical(root / io::path_from_utf8(name), error);
     if (error)
         throw std::runtime_error("invalid Safetensors shard path: " + name);
-    const auto path = native_path(resolved);
+    const auto path = io::native_path(resolved);
     if (!inside(root, path) || !std::filesystem::is_regular_file(path, error) || error) {
         throw std::runtime_error("invalid Safetensors shard path: " + name);
     }
@@ -182,7 +182,7 @@ struct Safetensors::Impl {
 Safetensors::Safetensors(std::filesystem::path requested_root, std::string source_prefix)
     : impl_(std::make_unique<Impl>()) {
     std::error_code error;
-    impl_->root = canonical_native_path(requested_root, error);
+    impl_->root = io::canonical_native_path(requested_root, error);
     if (error || !std::filesystem::is_directory(impl_->root, error) || error) {
         throw std::runtime_error("cannot open HF model directory: " + impl_->root.string());
     }
@@ -191,7 +191,7 @@ Safetensors::Safetensors(std::filesystem::path requested_root, std::string sourc
     std::unordered_map<std::string, std::vector<std::string>> names_by_shard;
     std::vector<std::string> shard_names;
     if (std::filesystem::is_regular_file(index_path)) {
-        const auto index = source::parse_json(source::read_text(index_path), index_path);
+        const auto index = parse_json(read_text(index_path), index_path);
         const auto* weight_map = index.find("weight_map");
         if (weight_map == nullptr || !weight_map->is_object() || weight_map->fields().empty()) {
             throw std::runtime_error("Safetensors index requires a non-empty object weight_map: " +
@@ -215,7 +215,7 @@ Safetensors::Safetensors(std::filesystem::path requested_root, std::string sourc
         for (const auto& entry : std::filesystem::directory_iterator(impl_->root)) {
             if (entry.is_regular_file() && entry.path().extension() == ".safetensors" &&
                 !(decision_sidecar && entry.path().filename() == "readout.safetensors")) {
-                shard_names.push_back(path_to_utf8(entry.path().filename()));
+                shard_names.push_back(io::path_to_utf8(entry.path().filename()));
             }
         }
         if (shard_names.empty()) {
@@ -246,7 +246,7 @@ Safetensors::Safetensors(std::filesystem::path requested_root, std::string sourc
         if (!stream && !header.empty()) {
             throw std::runtime_error("cannot read Safetensors header: " + path.string());
         }
-        const auto metadata = source::parse_json(header, path);
+        const auto metadata = parse_json(header, path);
         const auto shard_index = impl_->source_paths.size();
         impl_->source_paths.push_back(path);
         impl_->readers.push_back(std::make_unique<Impl::ShardReader>(path, size));
@@ -334,4 +334,4 @@ void Safetensors::drop_file_cache() const noexcept {
 #endif
 }
 
-} // namespace tyloi
+} // namespace tyloi::weights

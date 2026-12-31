@@ -15,7 +15,7 @@
 
 namespace tyloi::cuda::test {
 
-void verify_routed_ssd_policy(Device device, const source::Source& source) {
+void verify_routed_ssd_policy(tensor::Device device, const weights::Source& source) {
     const auto& tensor = source.tensors().front();
     const auto& shape = tensor.shape.value();
     const auto verify = [&](bool fits_in_ram) {
@@ -43,7 +43,7 @@ void verify_routed_ssd_policy(Device device, const source::Source& source) {
         bool rejected = false;
         try {
             cache.prepare(Residency::Stage::loaded, device, nullptr);
-        } catch (const ResourceExhausted& error) {
+        } catch (const engine::ResourceExhausted& error) {
             if (std::string_view(error.what()).find("routed expert residency required") == std::string_view::npos)
                 throw;
             rejected = true;

@@ -18,7 +18,7 @@
 namespace tyloi::planning {
 namespace {
 
-using Metadata = tyloi::Metadata;
+using Metadata = tyloi::weights::Metadata;
 
 // Product APIs expose byte counts as JavaScript numbers.
 constexpr Bytes kSafeInteger = (Bytes{1} << 53) - 1;

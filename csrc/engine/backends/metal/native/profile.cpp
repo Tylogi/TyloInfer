@@ -12,15 +12,16 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-void materialize(Stream& stream, std::initializer_list<Tensor> roots) {
+void materialize(Stream& stream, std::initializer_list<tensor::Tensor> roots) {
     std::vector<mlx::core::array> arrays;
     arrays.reserve(roots.size());
     for (const auto& root : roots) {
         if (!root.defined())
             continue;
-        if (root.device() == Device{DeviceType::cpu, 0} && !root.is_encoded() && root.representation<DenseTensor>())
+        if (root.device() == tensor::Device{tensor::DeviceType::cpu, 0} && !root.is_encoded() &&
+            root.representation<tensor::DenseTensor>())
             continue;
-        if (root.device() != Device{DeviceType::metal, 0} || root.is_encoded())
+        if (root.device() != tensor::Device{tensor::DeviceType::metal, 0} || root.is_encoded())
             throw std::invalid_argument("profiling root must be a dense Metal 0 array");
         arrays.push_back(metal::as_array(root));
     }
@@ -41,7 +42,7 @@ class Timer final : public tyloi::Executor::Timer {
     }
 
     void stop() override { stop({}); }
-    void stop(std::initializer_list<Tensor> roots) override {
+    void stop(std::initializer_list<tensor::Tensor> roots) override {
         if (stopped_)
             return;
         materialize(*stream_, roots);
@@ -76,7 +77,7 @@ class Profile final : public tyloi::Executor::Profile {
     }
 
     void finish() override { finish({}); }
-    void finish(std::initializer_list<Tensor> roots) override {
+    void finish(std::initializer_list<tensor::Tensor> roots) override {
         if (finished_)
             return;
         try {

@@ -12,7 +12,7 @@ namespace tyloi::cuda {
 struct RoutedCopyStream {
     StreamHandle owner;
     std::shared_ptr<void> pool;
-    DenseTensor plan;
+    tensor::DenseTensor plan;
     int blocks = 0, threads = 0;
 
     void initialize(int device) {
@@ -28,25 +28,25 @@ struct RoutedCopyStream {
         threads = std::min(threads, 128);
     }
 
-    void reserve_plan(const DenseTensor& ids, std::size_t descriptors) {
+    void reserve_plan(const tensor::DenseTensor& ids, std::size_t descriptors) {
         if (!owner.stream())
             return;
         const auto words = static_cast<std::int64_t>(moe_staged_copy_plan_bytes(descriptors) / sizeof(std::uint64_t));
         if (!plan.defined() || plan.numel() < words)
-            plan = cuda::empty({words}, ids.options().dtype(kInt64));
+            plan = cuda::empty({words}, ids.options().dtype(tensor::kInt64));
     }
 };
 
 struct RoutedCopyPacket {
     std::size_t capacity;
-    DenseTensor packet, device_plan;
+    tensor::DenseTensor packet, device_plan;
     const std::uint64_t* mapped = nullptr;
     Event done;
     std::vector<DmaCopy> copies;
 
-    RoutedCopyPacket(const TensorOptions& options, std::size_t descriptors) : capacity(descriptors) {
+    RoutedCopyPacket(const tensor::TensorOptions& options, std::size_t descriptors) : capacity(descriptors) {
         const auto words = static_cast<std::int64_t>(moe_copy_packet_bytes(capacity) / sizeof(std::uint64_t));
-        packet = cuda::empty({words}, options.dtype(kInt64));
+        packet = cuda::empty({words}, options.dtype(tensor::kInt64));
         void* device_pointer = nullptr;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&device_pointer, packet.data_ptr(), 0));
         mapped = static_cast<const std::uint64_t*>(device_pointer);

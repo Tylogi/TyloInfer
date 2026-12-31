@@ -12,14 +12,14 @@
 namespace tyloi::models {
 
 struct AttentionStep {
-    ::tyloi::Tensor positions;
-    ::tyloi::Tensor sequence_lengths;
-    ::tyloi::Tensor cache_positions;
+    tensor::Tensor positions;
+    tensor::Tensor sequence_lengths;
+    tensor::Tensor cache_positions;
     std::int64_t cache_position = 0;
     std::int64_t planned_kv_length = 0;
     std::int64_t decode_attention_parts = 0;
     /** Optional key-validity mask covering the visible cache. */
-    ::tyloi::Tensor attention_mask;
+    tensor::Tensor attention_mask;
     // Positions are the contiguous tail ending at each length, which must be in [tokens, capacity].
     bool contiguous_tail = false;
     std::int64_t bidirectional_prefix = 0;
@@ -40,9 +40,9 @@ struct AttentionRow {
 class AttentionRowBatch {
     friend struct FullAttention;
     struct Metadata {
-        Device device;
-        std::vector<std::array<Tensor, 4>> sources;
-        std::array<Tensor, 4> joined;
+        tensor::Device device;
+        std::vector<std::array<tensor::Tensor, 4>> sources;
+        std::array<tensor::Tensor, 4> joined;
     };
     std::optional<AttentionRow> join_paged_decode_rows(std::span<const AttentionRow> rows, std::int64_t tokens);
     std::vector<Metadata> metadata_;
@@ -65,32 +65,32 @@ struct FullAttention {
     // NoPE GQA: skip rotary operations while keeping the KV cache normal.
     bool no_rope = false;
     tyloi::ops::RopeTable attention_rope;
-    ::tyloi::Tensor attn_norm, q_norm, k_norm, v_norm;
-    std::vector<::tyloi::Tensor> qkv;
+    tensor::Tensor attn_norm, q_norm, k_norm, v_norm;
+    std::vector<tensor::Tensor> qkv;
     bool attention_output_gate = false;
     bool split_q_kv_projections = false;
-    ::tyloi::Tensor q_projection, k_projection, v_projection, o;
+    tensor::Tensor q_projection, k_projection, v_projection, o;
     tyloi::state::KvQuantization kv_quantization;
-    std::array<::tyloi::Tensor, 2> forward(const tyloi::Tensor& input, const AttentionStep& step,
-                                           tyloi::state::KvView cache, const tyloi::ops::RopeTable& rope,
-                                           tyloi::ops::Trace* trace = nullptr, bool history_only = false) const;
-    std::array<Tensor, 2> forward_rows(const Tensor& input, std::span<const AttentionRow> rows,
-                                       const ops::RopeTable& rope, AttentionRowBatch& batch,
-                                       ops::Trace* trace = nullptr) const;
+    std::array<tensor::Tensor, 2> forward(const tensor::Tensor& input, const AttentionStep& step,
+                                          tyloi::state::KvView cache, const tyloi::ops::RopeTable& rope,
+                                          tyloi::ops::Trace* trace = nullptr, bool history_only = false) const;
+    std::array<tensor::Tensor, 2> forward_rows(const tensor::Tensor& input, std::span<const AttentionRow> rows,
+                                               const ops::RopeTable& rope, AttentionRowBatch& batch,
+                                               ops::Trace* trace = nullptr) const;
     /** Apply attention to packed [1, total, hidden] input with one cache per offset range. */
-    std::array<Tensor, 2> forward_packed(const Tensor& input, std::span<const AttentionRow> rows,
-                                         std::span<const std::int64_t> offsets, const ops::RopeTable& rope,
-                                         AttentionRowBatch& batch, ops::Trace* trace = nullptr) const;
+    std::array<tensor::Tensor, 2> forward_packed(const tensor::Tensor& input, std::span<const AttentionRow> rows,
+                                                 std::span<const std::int64_t> offsets, const ops::RopeTable& rope,
+                                                 AttentionRowBatch& batch, ops::Trace* trace = nullptr) const;
 
   private:
     struct Heads {
-        Tensor residual, query, key, value, gate;
+        tensor::Tensor residual, query, key, value, gate;
     };
     enum class Projection { all, query, kv };
-    Heads project_heads(const Tensor& input, ops::Trace* trace, Projection selection = Projection::all) const;
-    Tensor attend(const Heads& heads, const AttentionStep& step, state::KvView cache, const ops::RopeTable& rope,
-                  ops::Trace* trace, bool history_only) const;
-    Tensor project_output(const Tensor& values, const Tensor& gate, ops::Trace* trace) const;
+    Heads project_heads(const tensor::Tensor& input, ops::Trace* trace, Projection selection = Projection::all) const;
+    tensor::Tensor attend(const Heads& heads, const AttentionStep& step, state::KvView cache,
+                          const ops::RopeTable& rope, ops::Trace* trace, bool history_only) const;
+    tensor::Tensor project_output(const tensor::Tensor& values, const tensor::Tensor& gate, ops::Trace* trace) const;
 };
 
 } // namespace tyloi::models

@@ -30,7 +30,7 @@ struct LayerLoader : tyloi::weights::Loader {
             values.norm = norm(root + (final ? ".output_norm.weight" : ".norm.weight"), c.hidden);
         } else {
             const auto prefix = root + ".mhc.pre.";
-            values.norm = ops::contiguous(ops::cast(dense(prefix + "norm.weight"), kFloat32));
+            values.norm = ops::contiguous(ops::cast(dense(prefix + "norm.weight"), tyloi::tensor::kFloat32));
             values.down = weight(prefix + "down.weight");
             values.up = weight(prefix + "up.weight");
             if (!final) values.injection = weight(root + ".mhc.post.inject.weight");
@@ -93,7 +93,7 @@ struct LayerLoader : tyloi::weights::Loader {
             std::move(w.input_projection), options.grouped, placement.target.is_cpu());
         for (auto* norm : {&w.query_norm, &w.key_norm, &w.index_query_norm, &w.index_key_norm,
                            &w.index_pre_key_norm})
-            if (norm->defined()) *norm = tyloi::ops::contiguous(tyloi::ops::cast(*norm, tyloi::kFloat32));
+            if (norm->defined()) *norm = tyloi::ops::contiguous(tyloi::ops::cast(*norm, tyloi::tensor::kFloat32));
         tyloi::ops::QsaConfig geometry{c.heads, c.kv_heads, c.width, c.index_heads, c.index_width,
             c.pool, c.budget, c.maximum, c.eps, c.rotary, c.rope_base, c.sections, c.interleaved,
             yarn, placement.target, kv_quantization};
@@ -104,7 +104,7 @@ struct LayerLoader : tyloi::weights::Loader {
         if (!c.experts) {
             const weights::Resident resident(weights::Resident::Kind::dense_weight);
             Mlp result;
-            result.down() = weight(root + ".down.weight", TensorParallelAxis::Input);
+            result.down() = weight(root + ".down.weight", tyloi::weights::TensorParallelAxis::Input);
             if (!(result.down().dim() == 2 && result.down().size(0) == c.hidden &&
                 result.down().size(1) == c.moe_width))
                 throw std::runtime_error("dense Qwen4 FFN down projection disagrees with its config");
@@ -141,7 +141,7 @@ struct LayerLoader : tyloi::weights::Loader {
         return f;
     }
     std::vector<int64_t> integers(const std::string &name) const {
-        const auto &type = require_tensor(source, name).dtype;
+        const auto &type = tyloi::weights::require_tensor(source, name).dtype;
         if (type != "I64" && type != "I32")
             throw std::runtime_error("Qwen4 PLE metadata must be a dense integer array: " + name);
         auto value = host(name);
@@ -150,7 +150,7 @@ struct LayerLoader : tyloi::weights::Loader {
         return tyloi::ops::read_integers(value);
     }
     std::unique_ptr<Ple> ple(const std::string& root, const Config& c) const {
-        std::vector<Tensor> shards;
+        std::vector<tyloi::tensor::Tensor> shards;
         const auto width = c.hidden / ((c.ngram - 1) * c.ngram_heads);
         std::int64_t row_count = 0;
         for (std::int64_t i = 0; i < c.shards; ++i) {
@@ -196,7 +196,7 @@ std::size_t add_predictor_bytes(std::size_t total, std::uint64_t bytes) {
     return total + static_cast<std::size_t>(bytes);
 }
 
-bool predictor_tensor_shape(const TensorMetadata& tensor, std::span<const std::int64_t> expected) {
+bool predictor_tensor_shape(const tyloi::weights::TensorMetadata& tensor, std::span<const std::int64_t> expected) {
     const auto& shape = *tensor.shape;
     if (std::ranges::equal(shape, expected)) return true;
     if (tensor.dtype != "TQ" || expected.size() != 3 || (shape.size() != 2 && shape.size() != 3) ||
@@ -213,8 +213,8 @@ std::size_t predictor_weight_bytes(const LayerLoader& loader, const Config& c) {
     std::unordered_map<std::string_view, std::size_t> routed_resident;
 
     const auto require = [&](const std::string& name,
-            std::initializer_list<std::int64_t> shape = {}) -> const TensorMetadata& {
-        const auto& tensor = require_tensor(loader.source, name);
+            std::initializer_list<std::int64_t> shape = {}) -> const tyloi::weights::TensorMetadata& {
+        const auto& tensor = tyloi::weights::require_tensor(loader.source, name);
         if (!shape.size()) return tensor;
         if (tensor.shape) {
             if (!predictor_tensor_shape(tensor, {shape.begin(), shape.size()}))
@@ -224,7 +224,7 @@ std::size_t predictor_weight_bytes(const LayerLoader& loader, const Config& c) {
             std::vector<std::uint8_t> prefix(sizeof(std::uint32_t) + shape.size() * sizeof(std::int64_t));
             loader.source.read_range_into(name, 0, reinterpret_cast<std::byte*>(prefix.data()), prefix.size());
             const auto item_size = tensor.dtype == "F32" ? sizeof(float) : sizeof(std::uint16_t);
-            dense::parse(prefix, item_size, std::vector<std::int64_t>(shape),
+            tyloi::encoding::dense::parse(prefix, item_size, std::vector<std::int64_t>(shape),
                 add_predictor_bytes(0, tensor.nbytes));
         }
         return tensor;
@@ -304,18 +304,18 @@ std::size_t predictor_weight_bytes(const LayerLoader& loader, const Config& c) {
     return add_predictor_bytes(bytes, conversion);
 }
 
-Tensor predictor_vocabulary(const LayerLoader& loader, const Config& c) {
+tyloi::tensor::Tensor predictor_vocabulary(const LayerLoader& loader, const Config& c) {
     constexpr auto head = "predictor.output.weight";
     constexpr auto tokens = "predictor.output.token_ids";
     const bool has_head = loader.has(head), has_tokens = loader.has(tokens);
     if (has_head != has_tokens)
         throw std::runtime_error("MTP draft output requires both weights and vocabulary IDs");
     if (!has_head) return {};
-    const auto& metadata = require_tensor(loader.source, tokens);
+    const auto& metadata = tyloi::weights::require_tensor(loader.source, tokens);
     if (!(metadata.dtype == "I64" || metadata.dtype == "I32"))
         throw std::runtime_error("MTP draft vocabulary IDs must be integers");
     auto ids = loader.host(tokens);
-    const auto& weight = require_tensor(loader.source, head);
+    const auto& weight = tyloi::weights::require_tensor(loader.source, head);
     if (!(ids.dim() == 1 && ids.numel() > 0 && weight.shape &&
         *weight.shape == std::vector<int64_t>({ids.numel(), c.hidden})))
         throw std::runtime_error("MTP draft output geometry differs from target");
@@ -332,7 +332,7 @@ Tensor predictor_vocabulary(const LayerLoader& loader, const Config& c) {
 std::optional<Predictor> Predictor::load_if_present(const tyloi::weights::Loader& weights,
                                                       const tyloi::models::LoadOptions& options,
                                                       const family::Config &main,
-                                                      ::tyloi::Tensor embedding, ::tyloi::Tensor output,
+                                                      tyloi::tensor::Tensor embedding, tyloi::tensor::Tensor output,
                                                       double softcap, LayerFactory factory) {
     Predictor result;
     result.embedding = std::move(embedding);
@@ -351,7 +351,7 @@ std::optional<Predictor> Predictor::load_if_present(const tyloi::weights::Loader
     const auto ids = predictor_vocabulary(loader, main);
     if (options.defer_predictor_weights) {
         auto bytes = predictor_weight_bytes(loader, main);
-        if (ids && ids.scalar_type() == kInt32)
+        if (ids && ids.scalar_type() == tyloi::tensor::kInt32)
             bytes = add_predictor_bytes(bytes, ids.nbytes());
         auto eager = options;
         eager.defer_predictor_weights = false;
@@ -374,9 +374,9 @@ std::optional<Predictor> Predictor::load_if_present(const tyloi::weights::Loader
     for (std::int64_t i = 0; i < main.predictor_layers; ++i)
         result.layers.push_back(loader.layer(main, static_cast<int>(i), true));
     if (ids) {
-        result.draft_output = loader.weight("predictor.output.weight", TensorParallelAxis::Mirrored);
+        result.draft_output = loader.weight("predictor.output.weight", tyloi::weights::TensorParallelAxis::Mirrored);
         result.draft_token_ids = tyloi::ops::contiguous(tyloi::ops::copy(
-            tyloi::ops::cast(ids, tyloi::kInt64), result.device));
+            tyloi::ops::cast(ids, tyloi::tensor::kInt64), result.device));
         tyloi::weights::observe_weight(result.draft_token_ids);
     }
     return result;
@@ -418,7 +418,7 @@ void read(Model& model, std::shared_ptr<const tyloi::ModelSource> model_source,
     }
 }
 
-void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementConfig& placement,
+void load(Model& model, const tyloi::weights::Loader& tensors, tyloi::weights::LayerPlacementConfig& placement,
           const tyloi::models::LoadOptions& options, bool load_layers) {
     tyloi::models::validate_native_placement(tensors.placement.tensor, placement, options.gpu_layers);
     if (placement.devices.empty()) placement.devices = {tensors.placement.target.index};
@@ -441,7 +441,7 @@ void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementCon
         throw std::runtime_error("CUDA grid-Vision currently requires GPU-resident text layers");
     model.device = tensors.placement.target;
     model.activation_type = model.device.is_metal() && tensors.source.metadata().contains("gguf_metadata")
-        ? kBFloat16 : kFloat16;
+        ? tyloi::tensor::kBFloat16 : tyloi::tensor::kFloat16;
     constexpr auto embedding = "model.token_embedding.weight";
     constexpr auto output = "model.output.weight";
     const bool independent = !model.tie_word_embeddings() && tensors.has(output);
@@ -452,20 +452,20 @@ void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementCon
     std::cerr << "model_optimization=" << (model.optimization_package().empty()
         ? "generic" : model.optimization_package()) << std::endl;
     model.final_mixer = std::make_unique<ops::Residual>(loader.residual("model", model.config, true));
-    model.lm_head = independent ? tensors.weight(output, TensorParallelAxis::Output)
-        : tensors.placement.tensor.enabled() ? tensors.weight(embedding, TensorParallelAxis::Output)
+    model.lm_head = independent ? tensors.weight(output, tyloi::weights::TensorParallelAxis::Output)
+        : tensors.placement.tensor.enabled() ? tensors.weight(embedding, tyloi::weights::TensorParallelAxis::Output)
                                               : model.embed;
     if (load_layers) {
         model.layers.reserve(static_cast<std::size_t>(model.num_hidden_layers()));
         for (int layer = 0; layer < model.num_hidden_layers(); ++layer) {
             const auto progress = tensors.track_layer(layer, model.num_hidden_layers());
-            const Device device(tensors.placement.target.type, placement.device_for_layer(layer));
+            const tyloi::tensor::Device device(tensors.placement.target.type, placement.device_for_layer(layer));
             const bool cpu = layer < dense_cpu_layer_count;
-            tyloi::ops::DeviceScope layer_guard(cpu ? Device(kCPU) : device);
+            tyloi::ops::DeviceScope layer_guard(cpu ? tyloi::tensor::Device(tyloi::tensor::kCPU) : device);
             std::cerr << "loading layer " << layer << ' '
                       << model.metadata.layer_types.at(static_cast<std::size_t>(layer)) << ' '
                       << (cpu ? "CPU" : device.is_cuda() ? "CUDA" : "Metal") << std::endl;
-            LayerLoader placed{tensors.for_layer(cpu ? Device(kCPU) : device), options.yarn,
+            LayerLoader placed{tensors.for_layer(cpu ? tyloi::tensor::Device(tyloi::tensor::kCPU) : device), options.yarn,
                 options.kv_quantization, loader.factory};
             model.layers.push_back(placed.layer(model.config, layer, false));
         }
@@ -474,7 +474,7 @@ void load(Model& model, const tyloi::weights::Loader& tensors, LayerPlacementCon
 
 void load(std::unique_ptr<tyloi::models::CausalModel>& owner,
           std::shared_ptr<const tyloi::ModelSource> source, std::string_view definition,
-          const tyloi::weights::Loader& weights, LayerPlacementConfig& placement,
+          const tyloi::weights::Loader& weights, tyloi::weights::LayerPlacementConfig& placement,
           const tyloi::models::LoadOptions& options) {
     if (!options.cpu_offload_layers.empty())
         throw std::invalid_argument("Qwen4 does not support --cpu-offload-layers");

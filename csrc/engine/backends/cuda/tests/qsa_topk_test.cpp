@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 using namespace tyloi::cuda;
-using Tensor = ::tyloi::DenseTensor;
+using Tensor = tyloi::tensor::DenseTensor;
 namespace {
 Tensor data(std::vector<int64_t> shape, int salt, float scale) {
     int64_t count = 1;
@@ -20,7 +20,7 @@ Tensor data(std::vector<int64_t> shape, int salt, float scale) {
     std::vector<float> values(count);
     for (int64_t i = 0; i < count; ++i)
         values[i] = std::sin(float(i) * .173f + salt) * scale;
-    return ::tyloi::cuda::tensor(values).reshape(shape).to(::tyloi::kCUDA);
+    return ::tyloi::cuda::tensor(values).reshape(shape).to(tyloi::tensor::kCUDA);
 }
 void topk_block_reference() {
     // Exercise the threshold path (block masks), including multiple reduction
@@ -29,7 +29,7 @@ void topk_block_reference() {
     int cases = 0;
     const auto run = [&](int pools, int rows, int pool, int count) {
         auto scores = data({1, rows, pools}, 737, .7f);
-        auto positions = ::tyloi::cuda::zeros({rows}, scores.options().dtype(::tyloi::kInt64));
+        auto positions = ::tyloi::cuda::zeros({rows}, scores.options().dtype(tyloi::tensor::kInt64));
         Tensor output, tokens;
         Graph graph;
         const auto compute = [&] {
@@ -60,11 +60,11 @@ void topk_block_reference() {
                     if (mode == 3)
                         values[i] = (i % 3) ? INFINITY : -INFINITY;
                 }
-                scores.copy_(host.to(::tyloi::kCUDA));
+                scores.copy_(host.to(tyloi::tensor::kCUDA));
                 std::vector<int64_t> live(rows);
                 for (int row = 0; row < rows; ++row)
                     live[row] = std::min(int64_t(pools) * pool - 1, std::max(int64_t(-1), start + row));
-                positions.copy_(::tyloi::cuda::tensor(live).to(::tyloi::kCUDA));
+                positions.copy_(::tyloi::cuda::tensor(live).to(tyloi::tensor::kCUDA));
                 output.fill_(-123456);
                 graph.replay();
                 auto actual = output.cpu().contiguous();

@@ -18,7 +18,7 @@ inline std::unique_ptr<models::qwen35::Model> qwen35_model(int hidden = 32, int 
     namespace qwen = models::qwen35;
     constexpr int maximum = 128;
     const int channels = 3 * hidden;
-    const Device device{DeviceType::metal, 0};
+    const tensor::Device device{tensor::DeviceType::metal, 0};
     const auto weights = [](mx::Shape shape, float phase, float scale = .04f) {
         const auto size = std::accumulate(shape.begin(), shape.end(), std::size_t{1},
                                           [](auto count, int width) { return count * std::size_t(width); });

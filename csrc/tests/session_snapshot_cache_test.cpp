@@ -41,15 +41,15 @@ class PrefixIdentitySource final : public tyloi::ModelSource {
     std::optional<tyloi::ModelGraph> graph;
     std::vector<std::filesystem::path> paths;
     const std::unordered_map<std::string, std::string> properties;
-    const std::vector<tyloi::TensorMetadata> records;
+    const std::vector<tyloi::weights::TensorMetadata> records;
     const std::vector<std::string> blobs;
 
     std::string_view architecture() const noexcept override { return identity; }
     std::optional<tyloi::ModelGraph> model_graph() const override { return graph; }
     const std::vector<std::filesystem::path>& source_paths() const noexcept override { return paths; }
     const std::unordered_map<std::string, std::string>& metadata() const noexcept override { return properties; }
-    const std::vector<tyloi::TensorMetadata>& tensors() const noexcept override { return records; }
-    const tyloi::TensorMetadata* find_tensor(std::string_view) const noexcept override { return nullptr; }
+    const std::vector<tyloi::weights::TensorMetadata>& tensors() const noexcept override { return records; }
+    const tyloi::weights::TensorMetadata* find_tensor(std::string_view) const noexcept override { return nullptr; }
     void read_range_into(std::string_view, std::uint64_t, std::byte*, std::size_t) const override {
         throw std::runtime_error("identity fixture has no tensor data");
     }
@@ -77,8 +77,8 @@ void test_prefix_identity_survives_backbone_aliases() {
              {"qwen4_moe", "qwen4_moe", "qwen4-session"}}) {
         PrefixIdentitySource source;
         source.identity = architecture;
-        for (const auto device :
-             {tyloi::Device{tyloi::DeviceType::cuda, 0}, tyloi::Device{tyloi::DeviceType::metal, 0}}) {
+        for (const auto device : {tyloi::tensor::Device{tyloi::tensor::DeviceType::cuda, 0},
+                                  tyloi::tensor::Device{tyloi::tensor::DeviceType::metal, 0}}) {
             const std::string backend = device.is_cuda() ? "cuda" : "metal";
             const auto expected = "mfq-" + backend + "-prefix\ncodec=" + backend + '-' + codec +
                                   "\ncontext=32768\narchitecture=" + architecture + "\nkv=int8\n";
@@ -120,7 +120,7 @@ void test_prefix_model_switch() {
     config.directory = root / "cache";
     config.hot_bytes = 0;
     config.disk_bytes = 4096;
-    const tyloi::Device device{tyloi::DeviceType::cuda, 0};
+    const tyloi::tensor::Device device{tyloi::tensor::DeviceType::cuda, 0};
     const auto open = [&](const fs::path& path, std::size_t block) {
         config.block_tokens = block;
         source.paths = {path};
@@ -190,14 +190,14 @@ const auto same_snapshot = [](const State& left, const State& right) {
 void test_full_checkpoint_growth() {
     using namespace tyloi;
     using models::SessionOps;
-    const auto opts = TensorOptions{}.device(kCPU).dtype(kFloat32);
+    const auto opts = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
     TextSessionState state;
     state.tokens = {1, 2, 3, 4, 5};
     state.cache_pos = 5;
     auto& layer = state.payload.emplace<std::vector<KvSnapshot>>(1).front();
     layer.k = ops::zeros({1, 1, 5, 1}, opts);
     layer.v = ops::zeros({1, 1, 5, 1}, opts);
-    layer.destination = Device{kCUDA, 0};
+    layer.destination = tyloi::tensor::Device{tyloi::tensor::kCUDA, 0};
     layer.k.dense().data_ptr<float>()[2] = 3;
     layer.v.dense().data_ptr<float>()[4] = 5;
     layer.capacity = 8;
@@ -227,8 +227,8 @@ void test_full_checkpoint_growth() {
 void test_hybrid_checkpoint_pages(bool recurrent, bool predictor = false) {
     using namespace tyloi;
     using models::SessionOps;
-    const auto opts = TensorOptions{}.device(kCPU).dtype(kFloat32);
-    const auto device = Device{kCUDA, 0};
+    const auto opts = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
+    const auto device = tyloi::tensor::Device{tyloi::tensor::kCUDA, 0};
     TextSessionState state;
     state.tokens = {5, 7, 11, 13, 17};
     state.cache_pos = 5;
@@ -345,41 +345,42 @@ void test_hybrid_checkpoint_pages(bool recurrent, bool predictor = false) {
 void test_latent_checkpoint_pages(bool metal) {
     using namespace tyloi;
     using models::SessionOps;
-    const auto cpu = TensorOptions{}.device(kCPU);
+    const auto cpu = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU);
     TextSessionState state;
     state.tokens = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29};
     state.cache_pos = static_cast<std::int64_t>(state.tokens.size());
     state.decode_position_delta = 2;
     auto& snapshot = state.payload.emplace<models::hy4_flash::Snapshot>();
-    snapshot.device = Device{metal ? DeviceType::metal : DeviceType::cuda, 0};
+    snapshot.device =
+        tyloi::tensor::Device{metal ? tyloi::tensor::DeviceType::metal : tyloi::tensor::DeviceType::cuda, 0};
     snapshot.engram_context = {19, 23};
     snapshot.layers.resize(2);
     auto& indexed = snapshot.layers[0];
     indexed.kv_capacity = 10;
     indexed.kv_bits = metal ? 0 : 4;
-    indexed.kv = ops::zeros({1, 10, 1}, cpu.dtype(metal ? kFloat16 : kInt32));
+    indexed.kv = ops::zeros({1, 10, 1}, cpu.dtype(metal ? tyloi::tensor::kFloat16 : tyloi::tensor::kInt32));
     indexed.index_capacity = 8;
     indexed.index_group_size = 4;
-    indexed.records = ops::zeros({1, 2, 1}, cpu.dtype(metal ? kFloat16 : kInt16));
+    indexed.records = ops::zeros({1, 2, 1}, cpu.dtype(metal ? tyloi::tensor::kFloat16 : tyloi::tensor::kInt16));
     if (metal)
         reinterpret_cast<std::uint16_t*>(indexed.kv.dense().data_ptr())[7] = 0x3c00;
     else
         indexed.kv.dense().data_ptr<std::int32_t>()[7] = 321;
     reinterpret_cast<std::int16_t*>(indexed.records.dense().data_ptr())[0] = 37;
     reinterpret_cast<std::int16_t*>(indexed.records.dense().data_ptr())[1] = 41;
-    indexed.pending_values = ops::zeros({1, 4, 1}, cpu.dtype(kFloat32));
+    indexed.pending_values = ops::zeros({1, 4, 1}, cpu.dtype(tyloi::tensor::kFloat32));
     indexed.pending_logits = ops::clone(indexed.pending_values);
     indexed.pending_values.dense().data_ptr<float>()[0] = 5;
-    indexed.selection = ops::zeros({1, 1, 1}, cpu.dtype(kInt32));
+    indexed.selection = ops::zeros({1, 1, 1}, cpu.dtype(tyloi::tensor::kInt32));
     indexed.selection.dense().data_ptr<std::int32_t>()[0] = 3;
     auto& ring = snapshot.layers[1];
     ring.ring = true;
     ring.kv_capacity = 4;
-    ring.kv = ops::zeros({1, 4, 1}, cpu.dtype(kFloat16));
+    ring.kv = ops::zeros({1, 4, 1}, cpu.dtype(tyloi::tensor::kFloat16));
     const auto tail_without_draft = SessionOps::encode(state, 3, 3);
     auto& draft = state.mtp.emplace();
     draft.cache_pos = state.cache_pos;
-    draft.last_target_hidden = ops::zeros({1, 1, 3}, cpu.dtype(kFloat32));
+    draft.last_target_hidden = ops::zeros({1, 1, 3}, cpu.dtype(tyloi::tensor::kFloat32));
     draft.last_target_hidden.dense().data_ptr<float>()[0] = 17;
     const auto first = SessionOps::encode(state, 3, 0);
     const auto second = SessionOps::encode(state, 3, 1);
@@ -425,13 +426,16 @@ void test_host_snapshots() {
         auto& blocks = saved.payload.emplace<std::vector<HybridBlockSessionState>>();
         auto& block = blocks.emplace_back();
         block.kind = HybridBlockSessionStateKind::Recurrent;
-        block.convolution = ops::zeros({1, 2}, TensorOptions().device(kCPU).dtype(kFloat32));
-        block.recurrent = ops::zeros({1, 2, 2}, TensorOptions().device(kCPU).dtype(kFloat32));
+        block.convolution = ops::zeros(
+            {1, 2}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
+        block.recurrent = ops::zeros(
+            {1, 2, 2}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
         saved.bytes = block.convolution.nbytes() + block.recurrent.nbytes();
         if (with_predictor) {
             saved.mtp.emplace();
             auto& predictor = *saved.mtp;
-            predictor.last_target_hidden = ops::zeros({1, 1, 2}, TensorOptions().device(kCPU).dtype(kFloat32));
+            predictor.last_target_hidden = ops::zeros(
+                {1, 1, 2}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
             predictor.bytes = predictor.last_target_hidden.nbytes();
             saved.bytes += predictor.bytes;
         }
@@ -459,7 +463,7 @@ void test_host_snapshots() {
     budget.ram_bytes = 32;
     require(cache.control(budget).count == 24 && metric("prefix_cache_ram_bytes") == 32.0,
             "RAM budget did not evict the oldest checkpoint");
-    struct UnrelatedCache final : HostCache {
+    struct UnrelatedCache final : memory::HostCache {
         std::size_t reclaim(std::size_t) override {
             ++calls;
             return 0;
@@ -467,7 +471,7 @@ void test_host_snapshots() {
         int calls = 0;
     };
     auto unrelated = std::make_shared<UnrelatedCache>();
-    register_host_cache(unrelated);
+    memory::register_host_cache(unrelated);
     cache.reserve_ram(std::numeric_limits<std::uint64_t>::max());
     require(metric("prefix_cache_ram_bytes") == 0 && unrelated->calls == 0,
             "evicting a RAM prefix reclaimed unrelated host caches");
@@ -631,7 +635,7 @@ int main() try {
                 "ordinary state reused a speculative continuation");
         live.predictor = predictor;
         live.predictor_position = 2;
-        live.last_hidden = tyloi::ops::zeros({1, 1, 2}, tyloi::TensorOptions().device(tyloi::kCPU));
+        live.last_hidden = tyloi::ops::zeros({1, 1, 2}, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU));
         require(live.matches(3, prompt, 3, "conversation", "media-key", 7, predictor, 2),
                 "speculative continuation was not reusable");
         require(!live.matches(3, prompt, 3, "conversation", "media-key", 7, predictor, 3),

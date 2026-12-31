@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::engine {
+namespace tyloi::text {
 
 using TokenId = std::int32_t;
 inline constexpr TokenId kNullToken = -1;
@@ -165,4 +165,4 @@ class Vocab {
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace tyloi::engine
+} // namespace tyloi::text

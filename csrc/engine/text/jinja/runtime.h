@@ -18,7 +18,7 @@
 
 extern bool g_jinja_debug;
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 struct statement;
 using statement_ptr = std::unique_ptr<statement>;
@@ -673,4 +673,4 @@ struct runtime {
     static std::string debug_dump_program(const program& prog, const std::string& src);
 };
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

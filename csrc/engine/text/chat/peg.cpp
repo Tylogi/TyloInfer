@@ -16,6 +16,8 @@ using tyloi::util::utf8_step;
 #include <set>
 #include <stdexcept>
 
+namespace tyloi::text::chat {
+
 struct common_peg_schema {
     nlohmann::ordered_json value;
     explicit common_peg_schema(nlohmann::ordered_json schema) : value(std::move(schema)) {}
@@ -1476,7 +1478,7 @@ static std::string gbnf_char_class(const std::vector<uint32_t>& chars, bool nega
 }
 
 static std::string gbnf_ac_grammar(
-    const common_grammar_builder& builder, const std::string& prefix, const std::vector<std::string>& strings,
+    const grammar::common_grammar_builder& builder, const std::string& prefix, const std::vector<std::string>& strings,
     const std::function<std::string(const std::vector<uint32_t>&, const std::map<size_t, std::vector<uint32_t>>&,
                                     const std::vector<uint32_t>&, const std::function<std::string(size_t)>&)>&
         build_rule) {
@@ -1527,7 +1529,7 @@ static std::string gbnf_ac_grammar(
 // the start state rule name.
 //
 // ref: https://github.com/ggml-org/llama.cpp/pull/24839
-static std::string gbnf_excluding_grammar(const common_grammar_builder& builder, const std::string& prefix,
+static std::string gbnf_excluding_grammar(const grammar::common_grammar_builder& builder, const std::string& prefix,
                                           const std::vector<std::string>& strings) {
     return gbnf_ac_grammar(
         builder, prefix, strings,
@@ -1547,7 +1549,7 @@ static std::string gbnf_excluding_grammar(const common_grammar_builder& builder,
 // GBNF grammar matching everything up to and including the first occurrence of
 // any string in `strings`. Emits the Aho-Corasick automaton DFA and returns
 // the start state rule name.
-static std::string gbnf_including_grammar(const common_grammar_builder& builder, const std::string& prefix,
+static std::string gbnf_including_grammar(const grammar::common_grammar_builder& builder, const std::string& prefix,
                                           const std::vector<std::string>& strings) {
     return gbnf_ac_grammar(
         builder, prefix, strings,
@@ -1624,7 +1626,7 @@ static std::set<std::string> collect_reachable_rules(const common_peg_arena& are
 }
 
 // GBNF generation implementation
-void common_peg_arena::build_grammar(const common_grammar_builder& builder, bool lazy) const {
+void common_peg_arena::build_grammar(const grammar::common_grammar_builder& builder, bool lazy) const {
     auto schema_delegates = [](const common_peg_schema_parser& s) -> bool {
         if (!s.schema) {
             return true;
@@ -1683,7 +1685,7 @@ void common_peg_arena::build_grammar(const common_grammar_builder& builder, bool
                               std::is_same_v<T, common_peg_start_parser> || std::is_same_v<T, common_peg_end_parser>) {
                     return "";
                 } else if constexpr (std::is_same_v<T, common_peg_literal_parser>) {
-                    return gbnf_format_literal(p.literal);
+                    return grammar::gbnf_format_literal(p.literal);
                 } else if constexpr (std::is_same_v<T, common_peg_sequence_parser>) {
                     std::string s;
                     for (const auto& child : p.children) {
@@ -2135,3 +2137,5 @@ common_peg_arena build_peg_parser(const std::function<common_peg_parser(common_p
     builder.set_root(fn(builder));
     return builder.build();
 }
+
+} // namespace tyloi::text::chat

@@ -11,9 +11,9 @@
 #include <limits>
 #include <stdexcept>
 
-static double close(const ::tyloi::DenseTensor& actual, const ::tyloi::DenseTensor& reference) {
-    auto a = actual.to(::tyloi::kFloat32).contiguous().to(::tyloi::kCPU);
-    auto b = reference.to(::tyloi::kFloat32).contiguous().to(::tyloi::kCPU);
+static double close(const tyloi::tensor::DenseTensor& actual, const tyloi::tensor::DenseTensor& reference) {
+    auto a = actual.to(tyloi::tensor::kFloat32).contiguous().to(tyloi::tensor::kCPU);
+    auto b = reference.to(tyloi::tensor::kFloat32).contiguous().to(tyloi::tensor::kCPU);
     if (a.sizes() != b.sizes())
         throw std::runtime_error("verification attention shape changed");
     double worst = 0;
@@ -36,11 +36,11 @@ int main() try {
     TYLOINFER_NATIVE_CUDA_CHECK(
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, mfq_current_cuda_device()));
     if (major < 7)
-        return test_check::skip_test("FP16 MMA requires Volta or newer");
+        return tyloi::test::skip_test("FP16 MMA requires Volta or newer");
     tyloi::cuda::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
     const auto stream = mfq_current_cuda_stream();
-    const auto cpu = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
+    const auto cpu = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
     int cases = 0, active = 0;
     double worst = 0;
     const auto run = [&](int width, int ratio, int tokens, int capacity, bool dynamic, bool poison_tail = false) {
@@ -58,12 +58,13 @@ int main() try {
             if (poison_tail && token >= 64 + batch_row)
                 hk.data_ptr<float>()[i] = hv.data_ptr<float>()[i] = std::numeric_limits<float>::quiet_NaN();
         }
-        auto q = hq.to(::tyloi::kCUDA).to(::tyloi::kFloat16);
-        auto k = hk.to(::tyloi::kCUDA).to(::tyloi::kFloat16);
-        auto v = hv.to(::tyloi::kCUDA).to(::tyloi::kFloat16);
-        auto lens = ::tyloi::cuda::tensor(std::vector<int64_t>{64, 65}, cpu.dtype(::tyloi::kInt64)).to(::tyloi::kCUDA);
+        auto q = hq.to(tyloi::tensor::kCUDA).to(tyloi::tensor::kFloat16);
+        auto k = hk.to(tyloi::tensor::kCUDA).to(tyloi::tensor::kFloat16);
+        auto v = hv.to(tyloi::tensor::kCUDA).to(tyloi::tensor::kFloat16);
+        auto lens = ::tyloi::cuda::tensor(std::vector<int64_t>{64, 65}, cpu.dtype(tyloi::tensor::kInt64))
+                        .to(tyloi::tensor::kCUDA);
         const double scale = 1. / std::sqrt(double(width));
-        ::tyloi::DenseTensor output;
+        tyloi::tensor::DenseTensor output;
         bool used_mma = false;
         const auto body = [&] {
             output = try_attention_mma_verify_cuda(q, k, v, lens, scale, capacity);
@@ -103,7 +104,7 @@ int main() try {
             recording->complete();
             for (const auto& lengths : std::vector<std::vector<int64_t>>{
                      {0, 1}, {tokens - 1, tokens}, {32, 33}, {64, 65}, {65, 64}, {127, 128}, {129, capacity}}) {
-                lens.copy_(::tyloi::cuda::tensor(lengths, cpu.dtype(::tyloi::kInt64)).to(::tyloi::kCUDA));
+                lens.copy_(::tyloi::cuda::tensor(lengths, cpu.dtype(tyloi::tensor::kInt64)).to(tyloi::tensor::kCUDA));
                 graph.run();
                 check();
             }

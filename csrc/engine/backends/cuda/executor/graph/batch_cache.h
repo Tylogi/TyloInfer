@@ -26,7 +26,7 @@ template <class Buffers, class Request, class Checkpoint> class BatchGraphCache 
     std::vector<int> signature;
     std::vector<Request*> requests;
     std::vector<std::int64_t> capacities;
-    std::vector<DenseTensor> position_storage;
+    std::vector<tensor::DenseTensor> position_storage;
     std::vector<std::vector<Checkpoint>> shared_checkpoints;
 
     DecodeWindow* find(const std::vector<int>& key) const {
@@ -156,9 +156,7 @@ template <class Buffers, class Request, class Checkpoint> class BatchGraphCache 
     explicit BatchGraphCache(bool timings) : timings_(timings) {}
 
   private:
-    void trace(const char* action) const {
-        (void)action;
-    }
+    void trace(const char* action) const { (void)action; }
     struct Group {
         Buffers buffers;
         std::unique_ptr<DecodeWindow> window;
@@ -166,7 +164,7 @@ template <class Buffers, class Request, class Checkpoint> class BatchGraphCache 
         std::vector<int> signature;
         std::vector<Request*> requests;
         std::vector<std::int64_t> capacities;
-        std::vector<DenseTensor> position_storage;
+        std::vector<tensor::DenseTensor> position_storage;
         std::vector<std::vector<Checkpoint>> checkpoints;
         std::uint64_t used;
     };

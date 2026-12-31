@@ -14,7 +14,7 @@
 
 #define FILENAME "jinja-value"
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 // func_args method implementations
 
@@ -1694,4 +1694,4 @@ void value_t::stats_t::mark_used(value& val, bool deep) {
     }
 }
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

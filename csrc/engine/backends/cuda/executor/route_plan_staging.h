@@ -12,7 +12,7 @@ namespace tyloi::cuda {
 
 // Both live views and in-flight copies prevent reuse or pressure reclamation.
 // Physical bytes stay charged by the tensor.
-class RoutePlanStaging final : public HostCache {
+class RoutePlanStaging final : public memory::HostCache {
   public:
     static constexpr std::size_t byte_limit = 1u << 20;
     explicit RoutePlanStaging(int device) : device_(device) {}
@@ -25,10 +25,10 @@ class RoutePlanStaging final : public HostCache {
         }
     }
 
-    DenseTensor acquire(std::int64_t elements) {
+    tensor::DenseTensor acquire(std::int64_t elements) {
         if (elements < 0 || std::uint64_t(elements) > std::uint64_t(INT64_MAX) / sizeof(std::int32_t))
             throw std::invalid_argument("route plan size overflows");
-        const auto options = TensorOptions{}.device(kCPU).dtype(kInt32);
+        const auto options = tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32);
         if (!elements || std::uint64_t(elements) > byte_limit / sizeof(std::int32_t))
             return cuda::empty({elements}, options);
         {
@@ -42,10 +42,10 @@ class RoutePlanStaging final : public HostCache {
         // Allocation may invoke pressure callbacks. Never hold our mutex here.
         const DeviceGuard guard(device_);
         const auto capacity = (elements + 1023) / 1024 * 1024;
-        DenseTensor next;
+        tensor::DenseTensor next;
         try {
             next = cuda::empty({capacity}, options.pinned_memory(true));
-        } catch (const ResourceExhausted&) {
+        } catch (const engine::ResourceExhausted&) {
             // Pinning is optional for a blocking upload. Do not turn a small
             // routing workspace into a request failure under host pressure.
             return cuda::empty({elements}, options);
@@ -61,12 +61,12 @@ class RoutePlanStaging final : public HostCache {
 
     // The pool owns just one pinned block. A separate concurrent lease, an
     // oversized plan or a pageable allocation keeps the blocking copy path.
-    DenseTensor upload(const DenseTensor& host) {
-        const Device device(kCUDA, device_);
+    tensor::DenseTensor upload(const tensor::DenseTensor& host) {
+        const tensor::Device device(tensor::kCUDA, device_);
         if (!host.is_pinned())
             return host.to(device);
         const DeviceGuard guard(device_);
-        auto target = cuda::empty(host.sizes(), TensorOptions{}.device(device).dtype(kInt32));
+        auto target = cuda::empty(host.sizes(), tensor::TensorOptions{}.device(device).dtype(tensor::kInt32));
         const auto stream = current_stream(device_);
         std::unique_lock lock(mutex_);
         if (!host_.defined() || host_.data_ptr() != host.data_ptr() || (copied_ && !copied_->ready())) {
@@ -89,7 +89,7 @@ class RoutePlanStaging final : public HostCache {
     std::size_t reclaim(std::size_t bytes) override {
         if (!bytes)
             return 0;
-        DenseTensor retired;
+        tensor::DenseTensor retired;
         {
             std::lock_guard lock(mutex_);
             if (!idle())
@@ -108,7 +108,7 @@ class RoutePlanStaging final : public HostCache {
     }
     int device_;
     std::mutex mutex_;
-    DenseTensor host_;
+    tensor::DenseTensor host_;
     std::optional<Event> copied_;
 };
 

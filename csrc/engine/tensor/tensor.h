@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::tensor {
 
 class TensorIndex;
 class DenseTensor;
@@ -297,4 +297,4 @@ DenseTensor operator==(const DenseTensor&, double);
 DenseTensor operator!=(const DenseTensor&, const DenseTensor&);
 DenseTensor operator!=(const DenseTensor&, double);
 
-} // namespace tyloi
+} // namespace tyloi::tensor

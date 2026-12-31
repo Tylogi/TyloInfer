@@ -7,7 +7,7 @@
 
 namespace tyloi::models {
 
-void engram_shards(archive::Shards& parts);
-void check_engram(const std::filesystem::path& path, const std::vector<archive::Record>& records);
+void engram_shards(weights::archive::Shards& parts);
+void check_engram(const std::filesystem::path& path, const std::vector<weights::archive::Record>& records);
 
 } // namespace tyloi::models

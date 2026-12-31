@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-namespace tyloi::engine {
+namespace tyloi::text {
 
 class Vocab;
 
@@ -62,4 +62,4 @@ class Tokenizer {
     std::string tool_use_template_;
 };
 
-} // namespace tyloi::engine
+} // namespace tyloi::text

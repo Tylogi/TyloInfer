@@ -45,7 +45,7 @@ void check_draft_inputs() {
     const auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
     const auto stream = mfq_current_cuda_stream();
     const auto lease = tyloi::cuda::GraphPoolLease::acquire(context, stream);
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kInt64);
     int cases = 0, replays = 0;
     for (int rows : {1, 3, 8, 33, 257})
         for (int64_t start : {int64_t(-2), int64_t(4096), int64_t(1) << 33}) {
@@ -80,25 +80,25 @@ void check_draft_inputs() {
         }
     for (int rows : {1, 3, 8, 17})
         for (int width : {1, 31, 32, 257, 5120})
-            for (auto type : {::tyloi::kFloat32, ::tyloi::kFloat16, ::tyloi::kBFloat16})
+            for (auto type : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16})
                 for (bool masked : {false, true}) {
-                    auto host =
-                        ::tyloi::cuda::empty({masked ? 1 : rows, width},
-                                             ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+                    auto host = ::tyloi::cuda::empty(
+                        {masked ? 1 : rows, width},
+                        tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
                     for (int64_t i = 0; i < host.numel(); ++i)
                         host.data_ptr<float>()[i] = .31f * std::sin(float(i) * .017f);
-                    auto input = host.to(::tyloi::kCUDA, type), saved = input.clone();
+                    auto input = host.to(tyloi::tensor::kCUDA, type), saved = input.clone();
                     auto mask = ::tyloi::cuda::empty({width}, host.options());
                     for (int i = 0; i < width; ++i)
                         mask.data_ptr<float>()[i] = .17f * std::cos(float(i) * .021f);
-                    mask = mask.to(::tyloi::kCUDA);
+                    mask = mask.to(tyloi::tensor::kCUDA);
                     auto expected = ::tyloi::cuda::empty({rows, width}, mask.options());
                     auto storage = ::tyloi::cuda::full({int64_t(rows) * width + 2}, -12345.f, mask.options());
-                    const auto kind = type == ::tyloi::kFloat32   ? df::DraftEmbeddingType::Float32
-                                      : type == ::tyloi::kFloat16 ? df::DraftEmbeddingType::Float16
-                                                                  : df::DraftEmbeddingType::BFloat16;
+                    const auto kind = type == tyloi::tensor::kFloat32   ? df::DraftEmbeddingType::Float32
+                                      : type == tyloi::tensor::kFloat16 ? df::DraftEmbeddingType::Float16
+                                                                        : df::DraftEmbeddingType::BFloat16;
                     const auto run = [&] {
-                        auto rounded = input.to(::tyloi::kBFloat16).to(::tyloi::kFloat32);
+                        auto rounded = input.to(tyloi::tensor::kBFloat16).to(tyloi::tensor::kFloat32);
                         if (masked) {
                             expected.narrow(0, 0, 1).copy_(rounded);
                             if (rows > 1)
@@ -143,28 +143,28 @@ void check_draft_inputs() {
 }
 void check_dense_target_hidden() {
     using tyloi::models::TargetTaps;
-    const tyloi::Device device(tyloi::kCUDA, mfq_current_cuda_device());
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, mfq_current_cuda_device());
     const std::array<std::int64_t, 3> layers{1, 4, 7};
     int cases = 0;
     for (int rows : {1, 3, 17})
-        for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32}) {
-            const auto options = ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat32);
+        for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
+            const auto options = tyloi::tensor::TensorOptions().device(device).dtype(tyloi::tensor::kFloat32);
             auto hidden = ::tyloi::cuda::arange(rows * 32, options).reshape({1, rows, 32}).to(dtype);
             require(TargetTaps({}, 1, device).finish(hidden).dense().data_ptr() == hidden.data_ptr(),
                     "Dense target without external draft changed its raw hidden state");
             for (int pass = 0; pass < 2; ++pass) {
                 TargetTaps taps(layers, 1, device);
-                std::vector<::tyloi::DenseTensor> expected;
+                std::vector<tyloi::tensor::DenseTensor> expected;
                 for (int layer = 0; layer < 8; ++layer) {
-                    auto value = (hidden.to(::tyloi::kFloat32) + float(layer + pass * 10)).to(dtype);
+                    auto value = (hidden.to(tyloi::tensor::kFloat32) + float(layer + pass * 10)).to(dtype);
                     taps.capture(layer, value);
                     if (layer == 1 || layer == 4 || layer == 7)
-                        expected.push_back(value.to(::tyloi::kFloat32));
+                        expected.push_back(value.to(tyloi::tensor::kFloat32));
                 }
                 const auto actual = taps.finish(hidden).dense(), reference = ::tyloi::cuda::cat(expected, -1);
                 const auto actual_host = actual.cpu(), reference_host = reference.cpu();
                 require(actual.sizes().vec() == std::vector<int64_t>({1, rows, 96}) &&
-                            actual.scalar_type() == ::tyloi::kFloat32 &&
+                            actual.scalar_type() == tyloi::tensor::kFloat32 &&
                             !std::memcmp(actual_host.data_ptr(), reference_host.data_ptr(), actual.nbytes()),
                         "Dense DFlash2 taps changed layer order, dtype, token rows or request contents");
                 ++cases;
@@ -180,7 +180,7 @@ void check_dense_target_hidden() {
             require(rejected, "Dense DFlash2 accepted missing target layers");
             ++cases;
         }
-    const auto options = tyloi::TensorOptions().device(device).dtype(tyloi::kFloat32);
+    const auto options = tyloi::tensor::TensorOptions().device(device).dtype(tyloi::tensor::kFloat32);
     const std::array<std::int64_t, 4> offsets{0, 6, 8, 13};
     const std::array<std::uint8_t, 3> selected{1, 0, 1};
     const auto hidden = tyloi::cuda::arange(13 * 16, options).reshape({1, 13, 16});
@@ -199,7 +199,7 @@ void check_dense_target_hidden() {
             const auto count = tail ? std::min(tail, end - offsets[lane]) : end - offsets[lane];
             auto view = hidden.narrow(1, end - count, count).reshape({1, count, 2, 8});
             const auto average = (view.select(2, 0) + view.select(2, 1)) * 0.5;
-            std::vector<tyloi::DenseTensor> expected;
+            std::vector<tyloi::tensor::DenseTensor> expected;
             for (const auto layer : layers)
                 expected.push_back(average + float(layer));
             const auto reference = tyloi::cuda::cat(expected, -1);
@@ -212,19 +212,20 @@ void check_dense_target_hidden() {
               << " PASS\n";
 }
 void check_weight_quantization() {
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
     int checked = 0;
     const int threads = mfq_get_num_threads();
     for (int columns : {32, 96, 512, 1536})
         for (int rows : {1, 7, 33, 129})
-            for (auto dtype : {::tyloi::kFloat32, ::tyloi::kFloat16, ::tyloi::kBFloat16}) {
+            for (auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16}) {
                 auto raw = ::tyloi::cuda::empty({rows, columns}, options);
                 for (int i = 0; i < raw.numel(); ++i)
                     raw.data_ptr<float>()[i] = i % 37 == 0 ? 0.f : std::sin(i * .17f) * .2f;
                 auto input = raw.to(dtype);
-                const auto reference = input.to(::tyloi::kFloat32).contiguous();
-                auto expected = ::tyloi::cuda::empty({rows * int64_t(tyloi::gguf::row_bytes(GGML_TYPE_Q8_0, columns))},
-                                                     options.dtype(::tyloi::kUInt8));
+                const auto reference = input.to(tyloi::tensor::kFloat32).contiguous();
+                auto expected =
+                    ::tyloi::cuda::empty({rows * int64_t(tyloi::encoding::ggml::row_bytes(GGML_TYPE_Q8_0, columns))},
+                                         options.dtype(tyloi::tensor::kUInt8));
                 quantize_row_q8_0_ref(reference.data_ptr<float>(), static_cast<block_q8_0*>(expected.data_ptr()),
                                       rows * columns);
                 for (int count : {1, threads}) {
@@ -245,8 +246,8 @@ void check_device_enqueue() {
     const auto context = default_context();
     const auto stream = mfq_current_cuda_stream();
     const auto lease = GraphPoolLease::acquire(context, stream);
-    auto input = ::tyloi::cuda::full({32}, 1, ::tyloi::TensorOptions().device(::tyloi::kCUDA));
-    ::tyloi::DenseTensor output;
+    auto input = ::tyloi::cuda::full({32}, 1, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA));
+    tyloi::tensor::DenseTensor output;
     DecodeWindow pure(stream);
     capture_window(pure, [&] { output = input + 2; }, [&] { output = {}; });
     for (int value : {1, 3, 7}) {

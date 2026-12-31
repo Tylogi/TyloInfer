@@ -11,8 +11,9 @@
 
 namespace tyloi::cuda::ops {
 
-inline DenseTensor vision_attention(const DenseTensor& query, const DenseTensor& key, const DenseTensor& value,
-                                    const DenseTensor* mask, double scale) {
+inline tensor::DenseTensor vision_attention(const tensor::DenseTensor& query, const tensor::DenseTensor& key,
+                                            const tensor::DenseTensor& value, const tensor::DenseTensor* mask,
+                                            double scale) {
     auto scores = cuda::matmul(query, key.transpose(-2, -1)) * scale;
     if (mask)
         scores = scores + mask->to(scores.scalar_type());
@@ -20,7 +21,8 @@ inline DenseTensor vision_attention(const DenseTensor& query, const DenseTensor&
     return cuda::matmul(probabilities, value).contiguous();
 }
 
-inline DenseTensor axial_rope(const DenseTensor& input, const std::vector<std::int32_t>& positions, double theta) {
+inline tensor::DenseTensor axial_rope(const tensor::DenseTensor& input, const std::vector<std::int32_t>& positions,
+                                      double theta) {
     if (input.dim() != 3 || input.size(0) <= 0 || input.size(2) <= 0 || input.size(2) % 4 != 0 ||
         positions.size() != static_cast<std::size_t>(input.size(0) * 2)) {
         throw std::runtime_error("vision axial RoPE geometry mismatch");
@@ -48,18 +50,19 @@ inline DenseTensor axial_rope(const DenseTensor& input, const std::vector<std::i
             }
         }
     }
-    const auto cpu = ::tyloi::TensorOptions().dtype(::tyloi::kFloat32).device(::tyloi::kCPU);
+    const auto cpu = tensor::TensorOptions().dtype(tensor::kFloat32).device(tensor::kCPU);
     auto cos = ::tyloi::cuda::tensor(cosine, cpu).reshape({tokens, 1, head_dim}).to(input.device());
     auto sin = ::tyloi::cuda::tensor(sine, cpu).reshape({tokens, 1, head_dim}).to(input.device());
-    auto source = input.to(::tyloi::kFloat32);
+    auto source = input.to(tensor::kFloat32);
     auto first = source.narrow(-1, 0, half);
     auto second = source.narrow(-1, half, half);
     auto rotated = ::tyloi::cuda::cat({-second, first}, -1);
     return (source * cos + rotated * sin).to(input.scalar_type()).contiguous();
 }
 
-inline DenseTensor segmented_attention(const DenseTensor& query, const DenseTensor& key, const DenseTensor& value,
-                                       const std::vector<std::int32_t>& lengths, bool mma_prefill) {
+inline tensor::DenseTensor segmented_attention(const tensor::DenseTensor& query, const tensor::DenseTensor& key,
+                                               const tensor::DenseTensor& value,
+                                               const std::vector<std::int32_t>& lengths, bool mma_prefill) {
     if (query.dim() != 3 || query.sizes() != key.sizes() || query.sizes() != value.sizes() || query.size(1) <= 0 ||
         query.size(2) <= 0)
         throw std::invalid_argument("vision attention requires matching [patches, heads, width] tensors");
@@ -80,23 +83,23 @@ inline DenseTensor segmented_attention(const DenseTensor& query, const DenseTens
     if (mma_prefill && tile)
         TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, query.get_device()));
     const bool mma = major >= 7;
-    std::vector<DenseTensor> outputs;
+    std::vector<tensor::DenseTensor> outputs;
     outputs.reserve(lengths.size());
     std::int64_t offset = 0;
     for (const auto length : lengths) {
-        const auto segment = [&](const DenseTensor& input) {
+        const auto segment = [&](const tensor::DenseTensor& input) {
             auto view = input.narrow(0, offset, length).transpose(0, 1).unsqueeze(0);
             if (!mma || tile == width)
-                return view.contiguous().to(kFloat16);
-            auto padded = cuda::zeros({1, query.size(1), length, tile}, input.options().dtype(kFloat16));
-            padded.narrow(-1, 0, width).copy_(view.to(kFloat16));
+                return view.contiguous().to(tensor::kFloat16);
+            auto padded = cuda::zeros({1, query.size(1), length, tile}, input.options().dtype(tensor::kFloat16));
+            padded.narrow(-1, 0, width).copy_(view.to(tensor::kFloat16));
             return padded;
         };
         auto q = segment(query), k = segment(key), v = segment(value);
         if (mma) {
             // The kernel returns token-major output. Padding must not change the attention scale.
-            auto output = attention_mma_bidirectional_cuda(q.to(kFloat32), k, v, scale);
-            outputs.push_back(output.index({0}).narrow(-1, 0, width).to(kFloat16).contiguous());
+            auto output = attention_mma_bidirectional_cuda(q.to(tensor::kFloat32), k, v, scale);
+            outputs.push_back(output.index({0}).narrow(-1, 0, width).to(tensor::kFloat16).contiguous());
         } else {
             auto attended = attention_cuda_supports_width(width) ? attention_cuda(q, k, v, scale, false)
                                                                  : vision_attention(q, k, v, nullptr, scale);

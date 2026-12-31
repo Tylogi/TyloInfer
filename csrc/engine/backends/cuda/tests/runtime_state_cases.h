@@ -21,7 +21,7 @@ void check_captured_cat();
 void check_sampling_fallback();
 void check_sampling_storage();
 void check_tts_sampling();
-void check_gemma_composition(tyloi::Device device);
+void check_gemma_composition(tensor::Device device);
 void check_ffn_branches(TestExecution& execution);
 void check_tq_parallel(TestExecution& execution, int devices);
 void check_kv_memory(TestExecution& execution);
@@ -49,5 +49,5 @@ namespace tyloi::cuda::test::runtime_transfer_copy {
 void check_transfer_copy();
 }
 namespace tyloi::cuda::test::runtime_inline_tensor {
-void check_inline_tensors(tyloi::Device device);
+void check_inline_tensors(tensor::Device device);
 }

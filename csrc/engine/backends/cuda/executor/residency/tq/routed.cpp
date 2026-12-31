@@ -4,7 +4,7 @@
 #include <stdexcept>
 
 std::int64_t tyloi::TqBank::numel() const {
-    TensorView view;
+    tyloi::tensor::TensorView view;
     view.rank = 3;
     view.sizes[0] = experts;
     view.sizes[1] = out;
@@ -34,6 +34,6 @@ std::int64_t tyloi::TqBank::size(std::int64_t dimension) const {
     }
 }
 
-std::shared_ptr<::tyloi::TensorImpl> tyloi::TqBank::relocated(Device) const {
+std::shared_ptr<tyloi::tensor::TensorImpl> tyloi::TqBank::relocated(tyloi::tensor::Device) const {
     throw std::invalid_argument("TQ source relocation is unsupported");
 }

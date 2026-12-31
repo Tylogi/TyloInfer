@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+namespace tyloi::text {
+
 size_t unicode_len_utf8(char src) {
     const size_t lookup[] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4};
     uint8_t highbits = static_cast<uint8_t>(src) >> 4;
@@ -1583,3 +1585,5 @@ std::vector<std::string> unicode_regex_split(const std::string& text, const std:
 
     return bpe_words;
 }
+
+} // namespace tyloi::text

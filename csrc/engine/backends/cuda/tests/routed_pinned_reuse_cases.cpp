@@ -67,7 +67,7 @@ void verify_routed_pinned_publication() {
                 ++copy_calls;
                 copying.set_value();
                 allowed.wait();
-                copy_host_ranges(copies);
+                memory::copy_host_ranges(copies);
             });
     });
     copying.get_future().wait();
@@ -93,7 +93,7 @@ void verify_routed_pinned_publication() {
     try {
         failed.complete([&](const auto&) { ++failed_publications; },
                         [&](const auto& copies) {
-                            copy_host_range(copies.front());
+                            memory::copy_host_range(copies.front());
                             throw std::bad_alloc();
                         });
     } catch (const std::bad_alloc&) {
@@ -104,7 +104,7 @@ void verify_routed_pinned_publication() {
             "partial pin copy failure published an incomplete cache replacement");
 }
 
-void verify_routed_pinned_reuse(Device device) {
+void verify_routed_pinned_reuse(tensor::Device device) {
     using routed_evacuation_detail::metric;
     using routed_evacuation_detail::require;
     verify_routed_pinned_publication();
@@ -213,8 +213,8 @@ void verify_routed_pinned_reuse(Device device) {
         cache->require_resident(device);
         const auto reads = metric(*cache, "ssd_expert_read_count");
         weights::RoutedUploadPacket packet;
-        packet.reserve(bytes, TensorOptions{}.device(device));
-        const auto check_payload = [&](const DenseTensor& image, std::int64_t expert) {
+        packet.reserve(bytes, tensor::TensorOptions{}.device(device));
+        const auto check_payload = [&](const tensor::DenseTensor& image, std::int64_t expert) {
             const auto buffer = image.cpu();
             require(buffer.nbytes() == bank->bytes(expert), "pinned reuse reported the wrong payload size");
             for (std::size_t i = 0; i < buffer.nbytes(); ++i)
@@ -223,7 +223,7 @@ void verify_routed_pinned_reuse(Device device) {
         };
         const auto stage = [&](std::int64_t expert, const std::byte* mapped_source) {
             std::array<std::uint64_t, 3> addresses{};
-            std::vector<HostCopy> packing;
+            std::vector<memory::HostCopy> packing;
             const weights::RoutedUpload upload{{packet.host.data_ptr<std::byte>(), bytes},
                                                {packet.device.data_ptr<std::byte>(), bytes},
                                                std::span{addresses}.first(bank->experts),
@@ -238,7 +238,7 @@ void verify_routed_pinned_reuse(Device device) {
                             (mapped_source ? mapped_source : packet.host.data_ptr<std::byte>()) &&
                         images.graph_copies[0].bytes == bank->bytes(expert),
                     "pinned reuse selected the wrong source or overwrote an active lease");
-            copy_host_ranges(packing);
+            memory::copy_host_ranges(packing);
             const auto& copy = images.graph_copies.front();
             const auto stream = current_stream(device.index);
             TYLOINFER_NATIVE_CUDA_CHECK(
@@ -256,7 +256,7 @@ void verify_routed_pinned_reuse(Device device) {
         if (trims_donor) {
             const std::array<std::int64_t, 2> selected{target, tail};
             std::array<std::uint64_t, 3> addresses{};
-            std::vector<HostCopy> packing;
+            std::vector<memory::HostCopy> packing;
             const weights::RoutedUpload upload{{packet.host.data_ptr<std::byte>(), bytes},
                                                {packet.device.data_ptr<std::byte>(), bytes},
                                                std::span{addresses}.first(bank->experts),
@@ -365,9 +365,9 @@ void verify_routed_pinned_reuse(Device device) {
         const auto reads = metric(*cache, "ssd_expert_read_count");
         const auto packed = metric(*cache, "gguf_graph_pageable_pack_bytes");
         weights::RoutedUploadPacket packet;
-        packet.reserve(bytes, TensorOptions{}.device(device));
+        packet.reserve(bytes, tensor::TensorOptions{}.device(device));
         std::array<std::uint64_t, 4> addresses{};
-        std::vector<HostCopy> packing;
+        std::vector<memory::HostCopy> packing;
         const weights::RoutedUpload upload{{packet.host.data_ptr<std::byte>(), bytes},
                                            {packet.device.data_ptr<std::byte>(), bytes},
                                            addresses,
@@ -426,7 +426,7 @@ void verify_routed_pinned_reuse(Device device) {
             TYLOINFER_NATIVE_CUDA_CHECK(
                 cudaMemcpyAsync(copy.destination, copy.source, copy.bytes, cudaMemcpyHostToDevice, stream.stream()));
         TYLOINFER_NATIVE_CUDA_CHECK(cudaStreamSynchronize(stream.stream()));
-        const auto check_payload = [&](const DenseTensor& image, std::int64_t id) {
+        const auto check_payload = [&](const tensor::DenseTensor& image, std::int64_t id) {
             const auto payload = image.cpu();
             require(payload.nbytes() == bank->bytes(id), "batch matched payload has the wrong length");
             for (std::size_t i = 0; i < payload.nbytes(); ++i)

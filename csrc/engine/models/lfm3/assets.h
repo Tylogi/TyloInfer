@@ -9,7 +9,7 @@
 
 namespace tyloi::models::lfm3::d1 {
 inline std::filesystem::path assets(const std::filesystem::path& path) {
-    const auto root = native_path(path);
+    const auto root = io::native_path(path);
     return std::filesystem::is_directory(root) ? root : root.parent_path();
 }
 

@@ -20,11 +20,11 @@
 
 namespace {
 
-using tyloi::engine::Grammar;
 using tyloi::engine::ReasoningFormat;
 using tyloi::engine::TemplateInputs;
-using tyloi::engine::Tokenizer;
-using tyloi::engine::TokenType;
+using tyloi::text::Tokenizer;
+using tyloi::text::TokenType;
+using tyloi::text::grammar::Grammar;
 
 void require(bool condition, const char* message) {
     if (!condition)
@@ -33,9 +33,11 @@ void require(bool condition, const char* message) {
 
 void test_jinja_template_arguments() {
     const auto render = [](const std::string& source) {
-        jinja::context context(source);
-        const auto program = jinja::parse_from_tokens(jinja::lexer().tokenize(source));
-        return jinja::runtime::gather_string_parts(jinja::runtime(context).execute(program))->as_string().str();
+        tyloi::text::jinja::context context(source);
+        const auto program = tyloi::text::jinja::parse_from_tokens(tyloi::text::jinja::lexer().tokenize(source));
+        return tyloi::text::jinja::runtime::gather_string_parts(tyloi::text::jinja::runtime(context).execute(program))
+            ->as_string()
+            .str();
     };
     require(render("{% set key='b' %}{% set d={'a':1} %}{{ dict(d, **{key:2}, c=3)|tojson }}{{ d|tojson }}") ==
                 "{\"a\": 1, \"b\": 2, \"c\": 3}{\"a\": 1}",
@@ -64,10 +66,13 @@ void test_jinja_template_arguments() {
 
 void test_jinja_string_format() {
     const std::string source = "{{ 'L{{{}}}.{}'.format(payload, 7) }}";
-    jinja::context context(source);
-    context.set_val("payload", jinja::mk_val<jinja::value_string>(jinja::string("<data>", true)));
-    const auto program = jinja::parse_from_tokens(jinja::lexer().tokenize(source));
-    const auto output = jinja::runtime::gather_string_parts(jinja::runtime(context).execute(program))->as_string();
+    tyloi::text::jinja::context context(source);
+    context.set_val("payload", tyloi::text::jinja::mk_val<tyloi::text::jinja::value_string>(
+                                   tyloi::text::jinja::string("<data>", true)));
+    const auto program = tyloi::text::jinja::parse_from_tokens(tyloi::text::jinja::lexer().tokenize(source));
+    const auto output =
+        tyloi::text::jinja::runtime::gather_string_parts(tyloi::text::jinja::runtime(context).execute(program))
+            ->as_string();
     require(output.str() == "L{<data>}.7", "Jinja string format did not expand fields and escaped braces");
     std::string user_input;
     for (const auto& part : output.parts)
@@ -80,7 +85,7 @@ constexpr const char* kTekkenRegex =
     R"([^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+)";
 
 void require_tekken_parts(const std::string& text, const std::vector<std::string>& expected) {
-    const auto actual = unicode_regex_split(text, {kTekkenRegex}, false);
+    const auto actual = tyloi::text::unicode_regex_split(text, {kTekkenRegex}, false);
     require(actual == expected, "Tekken regex split mismatch");
 }
 
@@ -111,7 +116,7 @@ void test_tekken_regex_split() {
         "ATGTACCCATACGATGTTCCAGATTACGCCAAATGACTCTGGAAGAAGTCCGCGGCCAGGACACAGTTCCGGAAAGCACAGCCAGGATGCAGGGTGCCGGGAA";
     for (int repeat = 0; repeat < 40; ++repeat)
         dna += codon;
-    const auto pieces = unicode_regex_split(dna, {kTekkenRegex}, false);
+    const auto pieces = tyloi::text::unicode_regex_split(dna, {kTekkenRegex}, false);
     std::string joined;
     for (const auto& piece : pieces)
         joined += piece;
@@ -122,7 +127,7 @@ void test_tekken_regex_split() {
     std::string alternating;
     for (int repeat = 0; repeat < 16384; ++repeat)
         alternating += "aB";
-    const auto mixed = unicode_regex_split(alternating, {kTekkenRegex}, false);
+    const auto mixed = tyloi::text::unicode_regex_split(alternating, {kTekkenRegex}, false);
     require(mixed.size() == 16385, "Tekken alternating-case boundaries changed");
     require(mixed.front() == "a" && mixed.back() == "B", "Tekken alternating-case edge tokens changed");
     for (size_t i = 1; i + 1 < mixed.size(); ++i)
@@ -134,13 +139,13 @@ void test_qwen4_pre_tokenizer() {
     std::vector<std::string> merges;
     std::unordered_map<std::string, std::int64_t> ids;
     for (int byte = 0; byte < 256; ++byte) {
-        tokens.push_back(unicode_byte_to_utf8(static_cast<uint8_t>(byte)));
+        tokens.push_back(tyloi::text::unicode_byte_to_utf8(static_cast<uint8_t>(byte)));
         ids.emplace(std::string(1, static_cast<char>(byte)), byte);
     }
     const auto add_word = [&](const std::string& word) {
-        std::string encoded = unicode_byte_to_utf8(static_cast<uint8_t>(word.front()));
+        std::string encoded = tyloi::text::unicode_byte_to_utf8(static_cast<uint8_t>(word.front()));
         for (size_t i = 1; i < word.size(); ++i) {
-            const auto next = unicode_byte_to_utf8(static_cast<uint8_t>(word[i]));
+            const auto next = tyloi::text::unicode_byte_to_utf8(static_cast<uint8_t>(word[i]));
             const auto raw = word.substr(0, i + 1);
             if (ids.find(raw) == ids.end()) {
                 merges.push_back(encoded + " " + next);
@@ -241,10 +246,10 @@ std::filesystem::path write_tokenizer_fixture() {
 void render_embedded_template(const char* path) {
     const Tokenizer tokenizer{std::string(path)};
     require(!tokenizer.chat_template().empty(), "tokenizer has no embedded chat template");
-    auto templates = common_chat_templates_init(tokenizer);
+    auto templates = tyloi::text::chat::common_chat_templates_init(tokenizer);
     TemplateInputs inputs;
     inputs.messages = {{"user", "Suggest a short checklist for a library opening in the morning."}};
-    const auto applied = common_chat_templates_apply(templates.get(), inputs);
+    const auto applied = tyloi::text::chat::common_chat_templates_apply(templates.get(), inputs);
     require(!applied.prompt.empty(), "embedded chat template rendered an empty prompt");
     std::printf("rendered_prompt_bytes=%zu generation_prompt_bytes=%zu\n", applied.prompt.size(),
                 applied.generation_prompt.size());
@@ -275,17 +280,17 @@ int main(int argc, char** argv) try {
     require(spm_tokens.size() == 1 && spm_tokens[0] == 107, "SPM tokenization mismatch");
 
     require(!tokenizer.chat_template().empty(), "missing chat template");
-    auto templates = common_chat_templates_init(tokenizer);
+    auto templates = tyloi::text::chat::common_chat_templates_init(tokenizer);
     TemplateInputs inputs;
     inputs.messages.push_back({"user", "hello"});
-    const auto applied = common_chat_templates_apply(templates.get(), inputs);
+    const auto applied = tyloi::text::chat::common_chat_templates_apply(templates.get(), inputs);
     require(applied.prompt == "user: hello\nassistant: ", "chat template output mismatch");
     TemplateInputs flexible_inputs;
     flexible_inputs.messages = {
         {"user", "first"},
         {"system", "late but supported"},
     };
-    const auto flexible_applied = common_chat_templates_apply(templates.get(), flexible_inputs);
+    const auto flexible_applied = tyloi::text::chat::common_chat_templates_apply(templates.get(), flexible_inputs);
     require(flexible_applied.prompt == "user: first\nsystem: late but supported\nassistant: ",
             "supported non-leading system message was reordered");
 
@@ -296,15 +301,16 @@ int main(int argc, char** argv) try {
                                         "{{ message['role'] + ': ' + message['content'] + '\\n' }}"
                                         "{% endfor %}"
                                         "{% if add_generation_prompt %}assistant: {% endif %}";
-    auto strict_templates = common_chat_templates_init(tokenizer, strict_template);
-    const auto strict_caps = common_chat_templates_get_caps(strict_templates.get());
+    auto strict_templates = tyloi::text::chat::common_chat_templates_init(tokenizer, strict_template);
+    const auto strict_caps = tyloi::text::chat::common_chat_templates_get_caps(strict_templates.get());
     require(!strict_caps.at("supports_non_leading_system") && !strict_caps.at("supports_multiple_system_messages"),
             "strict system-message capabilities were not detected");
     TemplateInputs late_system_inputs;
     late_system_inputs.messages = {
         {"system", "base"}, {"user", "first"}, {"assistant", "reply"}, {"system", "late"}, {"user", "second"},
     };
-    const auto late_system_applied = common_chat_templates_apply(strict_templates.get(), late_system_inputs);
+    const auto late_system_applied =
+        tyloi::text::chat::common_chat_templates_apply(strict_templates.get(), late_system_inputs);
     require(late_system_applied.prompt == "system: base\n\nlate\nuser: first\nassistant: reply\n"
                                           "user: second\nassistant: ",
             "late system-message fallback mismatch");
@@ -316,7 +322,8 @@ int main(int argc, char** argv) try {
         {"developer", "application policy"},
         {"user", "second"},
     };
-    const auto distinct_role_applied = common_chat_templates_apply(strict_templates.get(), distinct_role_inputs);
+    const auto distinct_role_applied =
+        tyloi::text::chat::common_chat_templates_apply(strict_templates.get(), distinct_role_inputs);
     require(distinct_role_applied.prompt == "system: System instructions (higher priority):\nroot policy\n\n"
                                             "Developer instructions:\napplication policy\nuser: first\n"
                                             "user: second\nassistant: ",
@@ -331,14 +338,15 @@ int main(int argc, char** argv) try {
                                            "{{ message['role'] + ': ' + message['content'] + '\\n' }}"
                                            "{% endfor %}"
                                            "{% if add_generation_prompt %}assistant: {% endif %}";
-    auto developer_templates = common_chat_templates_init(tokenizer, developer_template);
+    auto developer_templates = tyloi::text::chat::common_chat_templates_init(tokenizer, developer_template);
     TemplateInputs developer_inputs;
     developer_inputs.messages = {
         {"system", "root policy"},
         {"developer", "application policy"},
         {"user", "hello"},
     };
-    const auto developer_applied = common_chat_templates_apply(developer_templates.get(), developer_inputs);
+    const auto developer_applied =
+        tyloi::text::chat::common_chat_templates_apply(developer_templates.get(), developer_inputs);
     require(developer_applied.prompt == "system: root policy\ndeveloper: application policy\n"
                                         "user: hello\nassistant: ",
             "native developer role was collapsed");
@@ -349,7 +357,7 @@ int main(int argc, char** argv) try {
         {"system", "late root policy"}, {"user", "second"},
     };
     const auto late_system_with_developer_applied =
-        common_chat_templates_apply(developer_templates.get(), late_system_with_developer_inputs);
+        tyloi::text::chat::common_chat_templates_apply(developer_templates.get(), late_system_with_developer_inputs);
     require(late_system_with_developer_applied.prompt == "system: root policy\n\nlate root policy\nuser: first\n"
                                                          "developer: application policy\nuser: second\nassistant: ",
             "native developer role changed during system fallback");
@@ -366,21 +374,23 @@ int main(int argc, char** argv) try {
                                                       "{% if enable_thinking %}{{ '<think>' }}"
                                                       "{% else %}{{ '</think>' }}{% endif %}"
                                                       "{% endif %}";
-    auto deepseek_templates = common_chat_templates_init(tokenizer, deepseek_single_turn_template);
+    auto deepseek_templates = tyloi::text::chat::common_chat_templates_init(tokenizer, deepseek_single_turn_template);
     TemplateInputs deepseek_inputs;
     deepseek_inputs.messages = {{"user", "hello"}};
     deepseek_inputs.reasoning_format = ReasoningFormat::Auto;
     deepseek_inputs.enable_thinking = true;
-    const auto deepseek_applied = common_chat_templates_apply(deepseek_templates.get(), deepseek_inputs);
+    const auto deepseek_applied =
+        tyloi::text::chat::common_chat_templates_apply(deepseek_templates.get(), deepseek_inputs);
     require(deepseek_applied.generation_prompt == "<｜Assistant｜><think>",
             "DeepSeek single-turn generation prompt mismatch");
-    common_chat_parser_params deepseek_parser(deepseek_applied);
+    tyloi::text::chat::common_chat_parser_params deepseek_parser(deepseek_applied);
     deepseek_parser.reasoning_format = ReasoningFormat::Auto;
     deepseek_parser.parser.load(deepseek_applied.parser);
-    const auto deepseek_partial = common_chat_parse("analysis", true, deepseek_parser);
+    const auto deepseek_partial = tyloi::text::chat::common_chat_parse("analysis", true, deepseek_parser);
     require(deepseek_partial.reasoning_content == "analysis" && deepseek_partial.content.empty(),
             "DeepSeek partial reasoning leaked into content");
-    const auto deepseek_complete = common_chat_parse("analysis</think>answer", false, deepseek_parser);
+    const auto deepseek_complete =
+        tyloi::text::chat::common_chat_parse("analysis</think>answer", false, deepseek_parser);
     require(deepseek_complete.reasoning_content == "analysis" && deepseek_complete.content == "answer",
             "DeepSeek single-turn close marker was not parsed");
     deepseek_templates.reset();
@@ -388,8 +398,8 @@ int main(int argc, char** argv) try {
     tyloi::engine::Message previous, parsed;
     previous.tool_calls = {{"lookup", "{", "stable"}};
     parsed.tool_calls = {{"lookup", "{}", ""}, {"save", "{}", "provided"}, {"close", "{}", ""}};
-    set_tool_call_ids(parsed, previous, "test");
-    const auto diffs = compute_diffs(previous, parsed);
+    tyloi::text::chat::set_tool_call_ids(parsed, previous, "test");
+    const auto diffs = tyloi::text::chat::compute_diffs(previous, parsed);
     require(parsed.tool_calls[0].id == "stable" && diffs.size() == 3 && diffs[0].tool_call_delta.arguments == "}" &&
                 diffs[0].tool_call_delta.id.empty() && diffs[1].tool_call_delta.id == "provided" &&
                 diffs[2].tool_call_delta.id == "call_test_2",

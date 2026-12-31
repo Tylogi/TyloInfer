@@ -8,13 +8,13 @@ namespace {
 
 /** Reuse host loads across disjoint output tiles while retaining each dot
  * product's K order. */
-template <ScalarType Type, typename Value>
-void multiply(const DenseTensor& left, const DenseTensor& right, DenseTensor& output,
+template <tensor::ScalarType Type, typename Value>
+void multiply(const tensor::DenseTensor& left, const tensor::DenseTensor& right, tensor::DenseTensor& output,
               const std::vector<std::int64_t>& batch, std::int64_t rows, std::int64_t columns,
               std::int64_t contraction) {
     const auto a = left.view_descriptor(), b = right.view_descriptor(), dst = output.view_descriptor();
     constexpr std::int64_t tile_rows = 4, tile_columns = 8;
-    constexpr auto element_size = static_cast<std::int64_t>(scalar_size(Type));
+    constexpr auto element_size = static_cast<std::int64_t>(tensor::scalar_size(Type));
     const auto row_tiles = 1 + (rows - 1) / tile_rows;
     const auto column_tiles = 1 + (columns - 1) / tile_columns;
     const auto batches = output.numel() / rows / columns;
@@ -22,7 +22,7 @@ void multiply(const DenseTensor& left, const DenseTensor& right, DenseTensor& ou
     const auto* left_data = static_cast<const std::byte*>(a.data);
     const auto* right_data = static_cast<const std::byte*>(b.data);
     const auto threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
-    ::tyloi::host_parallel_for(0, tiles, 1, threads, [&](auto begin, auto end) {
+    ::tyloi::memory::host_parallel_for(0, tiles, 1, threads, [&](auto begin, auto end) {
         for (auto tile = begin; tile < end; ++tile) {
             const auto column = (tile % column_tiles) * tile_columns;
             const auto row = ((tile / column_tiles) % row_tiles) * tile_rows;
@@ -65,7 +65,7 @@ void multiply(const DenseTensor& left, const DenseTensor& right, DenseTensor& ou
 }
 } // namespace
 
-DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_source) {
+tensor::DenseTensor matmul(const tensor::DenseTensor& left_source, const tensor::DenseTensor& right_source) {
     left_source.require_dense();
     right_source.require_dense();
     if (!left_source.is_cpu() || !right_source.is_cpu() || left_source.device() != right_source.device()) {
@@ -100,17 +100,17 @@ DenseTensor matmul(const DenseTensor& left_source, const DenseTensor& right_sour
     auto output = empty(shape, left.options());
     if (output.numel() != 0) {
         switch (left.scalar_type()) {
-        case kFloat16:
-            multiply<kFloat16, float>(left, right, output, batch, rows, columns, contraction);
+        case tensor::kFloat16:
+            multiply<tensor::kFloat16, float>(left, right, output, batch, rows, columns, contraction);
             break;
-        case kBFloat16:
-            multiply<kBFloat16, float>(left, right, output, batch, rows, columns, contraction);
+        case tensor::kBFloat16:
+            multiply<tensor::kBFloat16, float>(left, right, output, batch, rows, columns, contraction);
             break;
-        case kFloat32:
-            multiply<kFloat32, float>(left, right, output, batch, rows, columns, contraction);
+        case tensor::kFloat32:
+            multiply<tensor::kFloat32, float>(left, right, output, batch, rows, columns, contraction);
             break;
-        case kFloat64:
-            multiply<kFloat64, double>(left, right, output, batch, rows, columns, contraction);
+        case tensor::kFloat64:
+            multiply<tensor::kFloat64, double>(left, right, output, batch, rows, columns, contraction);
             break;
         default:
             throw std::invalid_argument("unsupported host matmul dtype");

@@ -19,10 +19,10 @@
 #include <iostream>
 #include <stdexcept>
 
-using tyloi::DenseTensor;
-using tyloi::GgmlQuantizedTensor;
-using tyloi::Tensor;
 using tyloi::cuda::gguf::GgufPrefillInputScope;
+using tyloi::encoding::GgmlQuantizedTensor;
+using tyloi::tensor::DenseTensor;
+using tyloi::tensor::Tensor;
 
 namespace gguf_prefill {
 void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
@@ -30,8 +30,9 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
     for (int rows : {17, 33, 128})
         for (int tokens : {3, 17, 512}) {
             const int columns = 128, stride = rows + 7;
-            auto host = ::tyloi::cuda::empty({tokens, columns},
-                                             ::tyloi::TensorOptions{}.dtype(::tyloi::kFloat32).device(::tyloi::kCPU));
+            auto host = ::tyloi::cuda::empty(
+                {tokens, columns},
+                tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCPU));
             auto weights = ::tyloi::cuda::empty({rows, columns}, host.options()),
                  residual = ::tyloi::cuda::empty({tokens, stride}, host.options());
             for (int64_t i = 0; i < host.numel(); ++i)
@@ -40,9 +41,9 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
                 weights.data_ptr<float>()[i] = float(std::cos(i * .13) * .08);
             for (int64_t i = 0; i < residual.numel(); ++i)
                 residual.data_ptr<float>()[i] = float(std::sin(i * .07) * .3);
-            auto x = host.to(::tyloi::kFloat16).to(::tyloi::kCUDA),
-                 w = weights.to(::tyloi::kFloat16).to(::tyloi::kCUDA),
-                 r = residual.to(::tyloi::kFloat16).to(::tyloi::kCUDA);
+            auto x = host.to(tyloi::tensor::kFloat16).to(tyloi::tensor::kCUDA),
+                 w = weights.to(tyloi::tensor::kFloat16).to(tyloi::tensor::kCUDA),
+                 r = residual.to(tyloi::tensor::kFloat16).to(tyloi::tensor::kCUDA);
             auto output = ::tyloi::cuda::empty_like(r);
             output.fill_(.4375);
             auto dot = ::tyloi::cuda::empty_like(r);
@@ -52,25 +53,27 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
                                                       nullptr, nullptr, tokens, rows, columns, stride, blas.get(),
                                                       stream.stream());
             auto baseline = acc_cuda(dot.narrow(1, 0, rows).contiguous(), r.narrow(1, 0, rows).contiguous())
-                                .to(::tyloi::kCPU, ::tyloi::kFloat32);
+                                .to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
             auto plan = tyloi::cuda::gguf::prepare_prefill_residual_gemm(x.data_ptr(), w.data_ptr(), r.data_ptr(),
                                                                          output.data_ptr(), tokens, rows, columns,
                                                                          stride, stream.stream());
-            ::tyloi::DenseTensor workspace;
+            tyloi::tensor::DenseTensor workspace;
             if (plan.workspace_bytes)
-                workspace = ::tyloi::cuda::empty({int64_t(plan.workspace_bytes)}, x.options().dtype(::tyloi::kUInt8));
+                workspace =
+                    ::tyloi::cuda::empty({int64_t(plan.workspace_bytes)}, x.options().dtype(tyloi::tensor::kUInt8));
             tyloi::cuda::gguf::prefill_gemm_f16_residual(
                 x.data_ptr(), w.data_ptr(), r.data_ptr(), output.data_ptr(), tokens, rows, columns, stride, plan,
                 workspace.defined() ? workspace.data_ptr() : nullptr, workspace.defined() ? workspace.nbytes() : 0,
                 blas.get(), stream.stream());
-            auto actual = output.to(::tyloi::kCPU, ::tyloi::kFloat32), original = r.to(::tyloi::kCPU),
-                 expected_original = residual.to(::tyloi::kFloat16);
+            auto actual = output.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32), original = r.to(tyloi::tensor::kCPU),
+                 expected_original = residual.to(tyloi::tensor::kFloat16);
             require(original.data_ptr() && expected_original.data_ptr() &&
                         original.nbytes() == expected_original.nbytes() &&
                         std::memcmp(original.data_ptr(), expected_original.data_ptr(), original.nbytes()) == 0,
                     "residual GEMM changed its immutable C input");
-            auto hx = x.to(::tyloi::kCPU, ::tyloi::kFloat32), hw = w.to(::tyloi::kCPU, ::tyloi::kFloat32),
-                 hr = r.to(::tyloi::kCPU, ::tyloi::kFloat32);
+            auto hx = x.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32),
+                 hw = w.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32),
+                 hr = r.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
             double old_sse = 0, new_sse = 0, energy = 0;
             for (int t = 0; t < tokens; ++t)
                 for (int row = 0; row < stride; ++row) {
@@ -96,7 +99,7 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
             tyloi::cuda::gguf::prefill_gemm_f16_residual(x.data_ptr(), w.data_ptr(), r.data_ptr(), output.data_ptr(),
                                                          tokens, rows, columns, stride, {}, nullptr, 0, blas.get(),
                                                          stream.stream());
-            auto fallback = output.to(::tyloi::kCPU, ::tyloi::kFloat32);
+            auto fallback = output.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
             for (int t = 0; t < tokens; ++t)
                 for (int row = 0; row < stride; ++row)
                     require(fallback.data_ptr<float>()[t * stride + row] ==
@@ -127,12 +130,14 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
     {
         const int input_width = 64, hidden = 128, tokens = 512;
         auto make_weight = [&](int rows, int columns, int seed, ggml_type type = GGML_TYPE_Q8_0) {
-            auto host = ::tyloi::cuda::empty({rows, columns},
-                                             ::tyloi::TensorOptions{}.dtype(::tyloi::kFloat32).device(::tyloi::kCPU));
+            auto host = ::tyloi::cuda::empty(
+                {rows, columns},
+                tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCPU));
             for (int64_t i = 0; i < host.numel(); ++i)
                 host.data_ptr<float>()[i] = float(std::sin(i * .031 + seed) * .03);
             const auto row_bytes = ggml_row_size(type, columns);
-            auto packed = ::tyloi::cuda::empty({int64_t(rows * row_bytes)}, host.options().dtype(::tyloi::kUInt8));
+            auto packed =
+                ::tyloi::cuda::empty({int64_t(rows * row_bytes)}, host.options().dtype(tyloi::tensor::kUInt8));
             for (int row = 0; row < rows; ++row) {
                 const auto* values = host.data_ptr<float>() + row * columns;
                 auto* bytes = packed.data_ptr<uint8_t>() + row * row_bytes;
@@ -141,32 +146,34 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
                 else
                     quantize_row_q8_0_ref(values, reinterpret_cast<block_q8_0*>(bytes), columns);
             }
-            auto result = std::make_shared<GgmlQuantizedTensor>();
+            auto result = std::make_shared<tyloi::encoding::GgmlQuantizedTensor>();
             result->type = type;
             result->out = rows;
             result->neuron_len = columns;
             result->row_bytes = row_bytes;
-            result->packed = packed.to(::tyloi::kCUDA);
+            result->packed = packed.to(tyloi::tensor::kCUDA);
             return result;
         };
-        const std::array<Tensor, 2> gate_up{make_weight(hidden, input_width, 1), make_weight(hidden, input_width, 2)};
+        const std::array<tyloi::tensor::Tensor, 2> gate_up{make_weight(hidden, input_width, 1),
+                                                           make_weight(hidden, input_width, 2)};
         const auto down = make_weight(input_width, hidden, 3);
         constexpr auto activation = tyloi::ops::MlpActivation::silu_gated;
-        auto input = ::tyloi::cuda::empty({tokens, input_width},
-                                          ::tyloi::TensorOptions{}.dtype(::tyloi::kFloat32).device(::tyloi::kCPU));
+        auto input = ::tyloi::cuda::empty(
+            {tokens, input_width},
+            tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCPU));
         for (int64_t i = 0; i < input.numel(); ++i)
             input.data_ptr<float>()[i] = float(std::sin(i * .047) * .4);
-        auto gpu = input.to(::tyloi::kFloat16).to(::tyloi::kCUDA),
-             residual = (input.to(::tyloi::kCUDA) * .25).to(::tyloi::kFloat16);
-        const auto fused = [&](const DenseTensor& x, const DenseTensor& skip) {
+        auto gpu = input.to(tyloi::tensor::kFloat16).to(tyloi::tensor::kCUDA),
+             residual = (input.to(tyloi::tensor::kCUDA) * .25).to(tyloi::tensor::kFloat16);
+        const auto fused = [&](const tyloi::tensor::DenseTensor& x, const tyloi::tensor::DenseTensor& skip) {
             return tyloi::ops::Ffn::residual(x, skip, gate_up, down, activation, 0);
         };
         auto expected = acc_cuda(residual, tyloi::ops::Ffn::dense(gpu, gate_up, down, activation, 0).dense())
-                            .to(::tyloi::kCPU, ::tyloi::kFloat32);
+                            .to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
         auto result = fused(gpu, residual);
         if (!result)
             throw std::runtime_error("FFN did not select the residual prefill path");
-        auto actual = result->dense().to(::tyloi::kCPU, ::tyloi::kFloat32);
+        auto actual = result->dense().to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
         double error = 0, energy = 0;
         for (int64_t i = 0; i < actual.numel(); ++i) {
             const double a = actual.data_ptr<float>()[i], r = expected.data_ptr<float>()[i];
@@ -203,35 +210,36 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
                         "residual FFN graph kept stale inputs or residuals");
             }
         }
-        auto corrected = std::make_shared<GgmlQuantizedTensor>(*down);
+        auto corrected = std::make_shared<tyloi::encoding::GgmlQuantizedTensor>(*down);
         corrected->correction.emplace();
         require(!tyloi::ops::Ffn::residual(gpu, residual, gate_up, corrected, activation, 0),
                 "projection correction was applied in the wrong residual order");
 
         const int decode_hidden = 256;
-        const std::array<Tensor, 2> decode_gate_up{make_weight(decode_hidden, input_width, 4),
-                                                   make_weight(decode_hidden, input_width, 5)};
-        const Tensor decode_down = make_weight(input_width, decode_hidden, 6, GGML_TYPE_Q4_K);
+        const std::array<tyloi::tensor::Tensor, 2> decode_gate_up{make_weight(decode_hidden, input_width, 4),
+                                                                  make_weight(decode_hidden, input_width, 5)};
+        const tyloi::tensor::Tensor decode_down = make_weight(input_width, decode_hidden, 6, GGML_TYPE_Q4_K);
         auto skip = residual.narrow(0, 0, 1).reshape({1, 1, input_width});
-        auto norm = ::tyloi::cuda::empty({input_width}, gpu.options().dtype(::tyloi::kFloat32));
+        auto norm = ::tyloi::cuda::empty({input_width}, gpu.options().dtype(tyloi::tensor::kFloat32));
         norm.fill_(.75);
-        const auto decode_rms = [&](const DenseTensor& added, const std::array<Tensor, 2>& weights, double offset) {
+        const auto decode_rms = [&](const tyloi::tensor::DenseTensor& added,
+                                    const std::array<tyloi::tensor::Tensor, 2>& weights, double offset) {
             return tyloi::ops::Ffn::residual_rms(skip, added, norm, 1e-5, offset, weights, decode_down, activation, 0);
         };
-        const auto reference_rms = [&](const DenseTensor& added, double offset) {
+        const auto reference_rms = [&](const tyloi::tensor::DenseTensor& added, double offset) {
             const auto parts = tyloi::ops::residual_norm(skip, added, norm, 1e-5, offset, false);
             return tyloi::ops::Ffn::residual(tyloi::ops::reshape(parts[1], {1, input_width}),
                                              tyloi::ops::reshape(parts[0], {1, input_width}), decode_gate_up,
                                              decode_down, activation, 0);
         };
-        const auto same_rms = [&](const Tensor& fused, const Tensor& separate) {
+        const auto same_rms = [&](const tyloi::tensor::Tensor& fused, const tyloi::tensor::Tensor& separate) {
             const auto actual = fused.dense().cpu();
             const auto expected = separate.dense().cpu();
             require(actual.nbytes() == expected.nbytes() &&
                         std::memcmp(actual.data_ptr(), expected.data_ptr(), actual.nbytes()) == 0,
                     "fused FFN residual RMS changed the rounded result");
         };
-        for (auto dtype : {::tyloi::kFloat16, ::tyloi::kFloat32})
+        for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32})
             for (double offset : {0., 1.}) {
                 auto added = gpu.narrow(0, 0, 1).reshape({1, 1, input_width}).to(dtype);
                 const auto fused = decode_rms(added, decode_gate_up, offset);
@@ -240,10 +248,10 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
                     throw std::runtime_error("single-row FFN residual RMS did not dispatch");
                 same_rms(*fused, *separate);
             }
-        auto correction =
-            std::make_shared<GgmlQuantizedTensor>(*decode_gate_up[0].representation<GgmlQuantizedTensor>());
+        auto correction = std::make_shared<tyloi::encoding::GgmlQuantizedTensor>(
+            *decode_gate_up[0].representation<tyloi::encoding::GgmlQuantizedTensor>());
         correction->correction.emplace();
-        require(!decode_rms(skip, {Tensor(correction), decode_gate_up[1]}, 0),
+        require(!decode_rms(skip, {tyloi::tensor::Tensor(correction), decode_gate_up[1]}, 0),
                 "fused FFN residual RMS bypassed the original-input weight correction");
         {
             tyloi::cuda::StreamGuard use(side);
@@ -274,20 +282,21 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
         << "; immutable input, output tails, scratch fallback, FFN Graph replay and correction/small-M fallback PASS"
         << std::endl;
     int input_cases = 0;
-    for (const auto dtype : {::tyloi::kFloat32, ::tyloi::kFloat16, ::tyloi::kBFloat16})
+    for (const auto dtype : {tyloi::tensor::kFloat32, tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16})
         for (int width : {17, 257, 2048, 4097, 5120})
             for (double offset : {0., 1.}) {
                 const char* phase = "fused RMS preparation";
                 try {
                     auto host = ::tyloi::cuda::empty(
-                        {2, 257, width}, ::tyloi::TensorOptions{}.dtype(::tyloi::kFloat32).device(::tyloi::kCPU));
+                        {2, 257, width},
+                        tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCPU));
                     auto weight = ::tyloi::cuda::empty({width}, host.options());
                     for (int64_t i = 0; i < host.numel(); ++i)
                         host.data_ptr<float>()[i] = float(std::sin(i * .013) * 3. + std::cos(i * .017));
                     for (int i = 0; i < width; ++i)
                         weight.data_ptr<float>()[i] = float(.7 + .3 * std::cos(i * .037));
-                    auto input = host.to(dtype).to(::tyloi::kCUDA), norm = weight.to(::tyloi::kCUDA);
-                    ::tyloi::DenseTensor normalized, packed, exponents;
+                    auto input = host.to(dtype).to(tyloi::tensor::kCUDA), norm = weight.to(tyloi::tensor::kCUDA);
+                    tyloi::tensor::DenseTensor normalized, packed, exponents;
                     auto scope = GgufPrefillInputScope::prepare_rms(input, norm, 1e-6, offset, normalized);
                     if (!tyloi::cuda::gguf::rms_prefill_available(514, width, 0)) {
                         require(!scope && !normalized.defined(), "RMS resource fallback materialized an unused input");
@@ -306,7 +315,7 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
                                                             stream.stream());
                     for (auto pair : {std::pair{normalized, reference}, std::pair{packed, expected_pack},
                                       std::pair{exponents, expected_exp}}) {
-                        auto a = pair.first.to(::tyloi::kCPU), r = pair.second.to(::tyloi::kCPU);
+                        auto a = pair.first.to(tyloi::tensor::kCPU), r = pair.second.to(tyloi::tensor::kCPU);
                         require(a.nbytes() == r.nbytes() && std::memcmp(a.data_ptr(), r.data_ptr(), a.nbytes()) == 0,
                                 "fused RMS/scaled-F16 packet changed ordinary arithmetic");
                     }
@@ -314,10 +323,10 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
                     auto branch = tyloi::cuda::stream_from_pool(false, 0);
                     {
                         tyloi::cuda::StreamGuard use(branch);
-                        ::tyloi::DenseTensor shared, scales;
+                        tyloi::tensor::DenseTensor shared, scales;
                         require(GgufPrefillInputScope::lookup(normalized, shared, scales),
                                 "fused RMS packet could not cross streams");
-                        auto a = shared.to(::tyloi::kCPU), r = expected_pack.to(::tyloi::kCPU);
+                        auto a = shared.to(tyloi::tensor::kCPU), r = expected_pack.to(tyloi::tensor::kCPU);
                         require(std::memcmp(a.data_ptr(), r.data_ptr(), a.nbytes()) == 0,
                                 "cross-stream RMS packet raced its producer");
                     }
@@ -332,15 +341,15 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
                 }
             }
     {
-        auto input =
-            ::tyloi::cuda::ones({3, 2048}, ::tyloi::TensorOptions{}.dtype(::tyloi::kFloat16).device(::tyloi::kCUDA));
-        auto weight = ::tyloi::cuda::ones({2048}, input.options().dtype(::tyloi::kFloat32));
-        ::tyloi::DenseTensor normalized;
+        auto input = ::tyloi::cuda::ones(
+            {3, 2048}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat16).device(tyloi::tensor::kCUDA));
+        auto weight = ::tyloi::cuda::ones({2048}, input.options().dtype(tyloi::tensor::kFloat32));
+        tyloi::tensor::DenseTensor normalized;
         require(!GgufPrefillInputScope::prepare_rms(input, weight, 1e-6, 0, normalized) && !normalized.defined(),
                 "small-M path prepared an unused prefill packet");
-        const std::array<Tensor, 1> dense{::tyloi::cuda::ones({3, 2048}, input.options())};
+        const std::array<tyloi::tensor::Tensor, 1> dense{::tyloi::cuda::ones({3, 2048}, input.options())};
         auto large = ::tyloi::cuda::ones({512, 2048}, input.options());
-        Tensor normalized_group;
+        tyloi::tensor::Tensor normalized_group;
         require(tyloi::ops::project_group_rms(large, weight, dense, 1e-6, 0, normalized_group).empty() &&
                     !normalized_group,
                 "dense projection prepared an unused GGUF packet");
@@ -350,10 +359,10 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
     {
         auto graph_stream = tyloi::cuda::stream_from_pool(false, 0);
         tyloi::cuda::StreamGuard use(graph_stream);
-        auto input =
-            ::tyloi::cuda::ones({512, 257}, ::tyloi::TensorOptions{}.dtype(::tyloi::kFloat32).device(::tyloi::kCUDA));
+        auto input = ::tyloi::cuda::ones(
+            {512, 257}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCUDA));
         auto weight = ::tyloi::cuda::ones({257}, input.options());
-        ::tyloi::DenseTensor normalized, packed, exponents;
+        tyloi::tensor::DenseTensor normalized, packed, exponents;
         tyloi::cuda::Graph graph;
         graph.prepare_memory();
         {
@@ -384,7 +393,7 @@ void test_residual_inputs(const tyloi::cuda::StreamHandle& stream) {
                                                     expected_exp.data_ptr<int32_t>(), 512, 257, graph_stream.stream());
             for (auto pair : {std::pair{normalized, reference}, std::pair{packed, expected_pack},
                               std::pair{exponents, expected_exp}}) {
-                auto a = pair.first.to(::tyloi::kCPU), r = pair.second.to(::tyloi::kCPU);
+                auto a = pair.first.to(tyloi::tensor::kCPU), r = pair.second.to(tyloi::tensor::kCPU);
                 require(std::memcmp(a.data_ptr(), r.data_ptr(), a.nbytes()) == 0,
                         "RMS Graph replay kept stale input data or scales");
             }

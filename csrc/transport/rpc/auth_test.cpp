@@ -28,7 +28,7 @@ using namespace tyloi;
 
 class Fixture final : public HostControlService::Service {
   public:
-    explicit Fixture(const rpc::internal::BearerAuth* auth = nullptr) : auth_(auth) {}
+    explicit Fixture(const rpc::BearerAuth* auth = nullptr) : auth_(auth) {}
 
     grpc::Status PlanModel(grpc::ServerContext* context, const PlanModelRequest*, PlanResult*) override {
         if (auth_ != nullptr) {
@@ -48,13 +48,13 @@ class Fixture final : public HostControlService::Service {
     std::atomic<int> calls = 0;
 
   private:
-    const rpc::internal::BearerAuth* const auth_;
+    const rpc::BearerAuth* const auth_;
 };
 
 void check_native_bearer_rejection() {
     auto lease = rpc::EndpointLease::prepare_loopback();
     const auto token = lease.bearer_token();
-    rpc::internal::BearerAuth auth(token);
+    rpc::BearerAuth auth(token);
     Fixture fixture(&auth);
     grpc::ServerBuilder builder;
     int port = 0;

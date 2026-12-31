@@ -11,7 +11,7 @@ void require(bool value, const char* message) {
         throw std::runtime_error(message);
 }
 
-struct CacheProbe : tyloi::HostCache {
+struct CacheProbe : tyloi::memory::HostCache {
     std::size_t reclaim(std::size_t) override {
         ++general_calls;
         return 0;
@@ -32,7 +32,7 @@ struct DuplicateProbe : CacheProbe {
 
 int main() {
     try {
-        using MemorySample = tyloi::HostMemorySample;
+        using MemorySample = tyloi::memory::HostMemorySample;
         const MemorySample physical{1000, 8ull << 30};
         require(physical.available_host_bytes() == (8ull << 30),
                 "platforms without commit accounting must keep physical headroom");
@@ -45,19 +45,19 @@ int main() {
         const MemorySample exhausted_commit{1000, 8ull << 30, 0};
         require(exhausted_commit.available_host_bytes() == 0,
                 "zero commit headroom must prevent additional host allocations");
-        require(moe_preload_fits_host(10ull << 30, 10ull << 30),
+        require(tyloi::weights::moe_preload_fits_host(10ull << 30, 10ull << 30),
                 "preload must fit the complete routed expert set in host RAM");
-        require(!moe_preload_fits_host(10ull << 30, 9ull << 30),
+        require(!tyloi::weights::moe_preload_fits_host(10ull << 30, 9ull << 30),
                 "preload must not assume only cold experts occupy host RAM");
 
         const auto ordinary = std::make_shared<CacheProbe>();
         const auto duplicate = std::make_shared<DuplicateProbe>();
-        tyloi::register_host_cache(ordinary);
-        tyloi::register_host_cache(duplicate);
-        tyloi::register_host_cache(duplicate);
-        require(tyloi::reclaim_host_duplicates(0) == 0 && duplicate->duplicate_calls == 0,
+        tyloi::memory::register_host_cache(ordinary);
+        tyloi::memory::register_host_cache(duplicate);
+        tyloi::memory::register_host_cache(duplicate);
+        require(tyloi::memory::reclaim_host_duplicates(0) == 0 && duplicate->duplicate_calls == 0,
                 "no host pressure must leave registered caches alone");
-        const auto released = tyloi::reclaim_host_duplicates(std::numeric_limits<std::size_t>::max());
+        const auto released = tyloi::memory::reclaim_host_duplicates(std::numeric_limits<std::size_t>::max());
         require(released == DuplicateProbe::released_bytes && duplicate->duplicate_calls == 1,
                 "duplicate reclamation must count only released backing once");
         require(!ordinary->general_calls && !duplicate->general_calls,

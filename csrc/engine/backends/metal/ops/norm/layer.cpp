@@ -7,15 +7,17 @@
 
 namespace tyloi::metal::ops {
 
-Tensor layer_norm(const Tensor& input, const Tensor& weight, const Tensor& bias, double epsilon) {
-    const Device device{DeviceType::metal, 0};
+tensor::Tensor layer_norm(const tensor::Tensor& input, const tensor::Tensor& weight, const tensor::Tensor& bias,
+                          double epsilon) {
+    const tensor::Device device{tensor::DeviceType::metal, 0};
     if (!input.defined() || !weight.defined() || !bias.defined() || input.is_encoded() || weight.is_encoded() ||
         bias.is_encoded() || input.device() != device || weight.device() != device || bias.device() != device ||
         input.dim() == 0 || weight.dim() != 1 || bias.dim() != 1 || input.size(-1) <= 0 ||
         weight.size(0) != input.size(-1) || bias.size(0) != input.size(-1))
         throw std::invalid_argument("layer_norm input and weights are incompatible");
-    const auto floating = [](ScalarType type) {
-        return type == ScalarType::float16 || type == ScalarType::bfloat16 || type == ScalarType::float32;
+    const auto floating = [](tensor::ScalarType type) {
+        return type == tensor::ScalarType::float16 || type == tensor::ScalarType::bfloat16 ||
+               type == tensor::ScalarType::float32;
     };
     if (!floating(input.scalar_type()) || !floating(weight.scalar_type()) || !floating(bias.scalar_type()))
         throw std::invalid_argument("layer_norm requires floating tensors");

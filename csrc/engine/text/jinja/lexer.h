@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 struct token {
     enum type {
@@ -111,4 +111,4 @@ struct lexer_exception : public std::runtime_error {
         : std::runtime_error(fmt_error_with_source("lexer", msg, source, pos)) {}
 };
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

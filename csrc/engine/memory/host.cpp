@@ -31,10 +31,11 @@
 #include <sys/sysctl.h>
 #endif
 
+namespace tyloi::memory {
 namespace {
 struct Registry {
     std::mutex mutex;
-    std::vector<std::weak_ptr<tyloi::HostCache>> caches;
+    std::vector<std::weak_ptr<HostCache>> caches;
 };
 Registry& registry() {
     static Registry instance;
@@ -50,7 +51,7 @@ std::uint64_t bytes(std::uint64_t count, std::uint64_t size) {
 #endif
 } // namespace
 
-void tyloi::register_host_cache(const std::shared_ptr<HostCache>& cache) {
+void register_host_cache(const std::shared_ptr<HostCache>& cache) {
     if (!cache)
         throw std::invalid_argument("cannot register an absent host cache");
     auto& state = registry();
@@ -65,14 +66,14 @@ void tyloi::register_host_cache(const std::shared_ptr<HostCache>& cache) {
 }
 
 namespace {
-using HostReclaimer = std::size_t (tyloi::HostCache::*)(std::size_t);
+using HostReclaimer = std::size_t (HostCache::*)(std::size_t);
 
 std::size_t reclaim_caches(std::size_t bytes, HostReclaimer reclaim) noexcept {
     if (!bytes)
         return 0;
     std::size_t released = 0;
     try {
-        std::vector<std::shared_ptr<tyloi::HostCache>> caches;
+        std::vector<std::shared_ptr<HostCache>> caches;
         {
             auto& state = registry();
             std::lock_guard lock(state.mutex);
@@ -100,7 +101,7 @@ std::size_t reclaim_caches(std::size_t bytes, HostReclaimer reclaim) noexcept {
 }
 
 std::size_t trim_allocator_storage() noexcept {
-    const auto released = reclaim_caches(std::numeric_limits<std::size_t>::max(), &tyloi::HostCache::reclaim_unused);
+    const auto released = reclaim_caches(std::numeric_limits<std::size_t>::max(), &HostCache::reclaim_unused);
 #if defined(__GLIBC__)
     (void)malloc_trim(0);
 #elif defined(__APPLE__)
@@ -113,11 +114,11 @@ std::size_t reclaim_pressure(std::size_t bytes, std::uint64_t process_limit, Hos
     if (!bytes)
         return 0;
     try {
-        auto available = tyloi::sample_host_memory().headroom(process_limit);
+        auto available = sample_host_memory().headroom(process_limit);
         if (available >= bytes)
             return 0;
         const auto unused = trim_allocator_storage();
-        available = tyloi::sample_host_memory().headroom(process_limit);
+        available = sample_host_memory().headroom(process_limit);
         if (available >= bytes)
             return unused;
         const auto reclaimed = reclaim_caches(bytes - available, reclaim);
@@ -131,7 +132,7 @@ std::size_t reclaim_pressure(std::size_t bytes, std::uint64_t process_limit, Hos
 }
 } // namespace
 
-std::size_t tyloi::reclaim_host_caches(std::size_t bytes) noexcept {
+std::size_t reclaim_host_caches(std::size_t bytes) noexcept {
     if (!bytes)
         return 0;
     const auto unused = trim_allocator_storage();
@@ -140,15 +141,15 @@ std::size_t tyloi::reclaim_host_caches(std::size_t bytes) noexcept {
     return unused + std::min(reclaimed, std::numeric_limits<std::size_t>::max() - unused);
 }
 
-std::size_t tyloi::reclaim_host(std::size_t bytes, std::uint64_t process_limit) noexcept {
+std::size_t reclaim_host(std::size_t bytes, std::uint64_t process_limit) noexcept {
     return reclaim_pressure(bytes, process_limit, &HostCache::reclaim);
 }
 
-std::size_t tyloi::reclaim_host_duplicates(std::size_t bytes) noexcept {
+std::size_t reclaim_host_duplicates(std::size_t bytes) noexcept {
     return reclaim_pressure(bytes, 0, &HostCache::reclaim_duplicates);
 }
 
-void tyloi::restore_host_cache_margin() noexcept {
+void restore_host_cache_margin() noexcept {
     try {
         const auto sample = sample_host_memory();
         const auto target = optional_host_cache_reserve(sample, 0, 0);
@@ -161,7 +162,7 @@ void tyloi::restore_host_cache_margin() noexcept {
     }
 }
 
-tyloi::HostMemorySample tyloi::sample_host_memory() {
+HostMemorySample sample_host_memory() {
 #if defined(_WIN32)
     PROCESS_MEMORY_COUNTERS process{};
     process.cb = sizeof(process);
@@ -230,9 +231,9 @@ tyloi::HostMemorySample tyloi::sample_host_memory() {
 #endif
 }
 
-std::size_t tyloi::trim_host_cache() noexcept { return trim_allocator_storage(); }
-std::size_t tyloi::cuda_managed_kv_bytes() noexcept { return memory::managed_kv_bytes; }
-std::size_t tyloi::cuda_staging_bytes() noexcept { return memory::staging_bytes; }
+std::size_t trim_host_cache() noexcept { return trim_allocator_storage(); }
+std::size_t cuda_managed_kv_bytes() noexcept { return managed_kv_bytes; }
+std::size_t cuda_staging_bytes() noexcept { return staging_bytes; }
 
 #if defined(_WIN32)
 namespace {
@@ -248,8 +249,7 @@ bool read_working_set_settings(WorkingSetSettings& settings) noexcept {
            FALSE;
 }
 bool write_working_set_settings(const WorkingSetSettings& settings) noexcept {
-    return SetProcessWorkingSetSizeEx(GetCurrentProcess(), settings.minimum, settings.maximum, settings.flags) !=
-           FALSE;
+    return SetProcessWorkingSetSizeEx(GetCurrentProcess(), settings.minimum, settings.maximum, settings.flags) != FALSE;
 }
 bool add_working_set_bytes(SIZE_T first, SIZE_T second, SIZE_T& result) noexcept {
     if (second > std::numeric_limits<SIZE_T>::max() - first)
@@ -369,7 +369,7 @@ struct WorkingSetLease {
 };
 } // namespace
 
-std::shared_ptr<void> tyloi::retain_host_working_set(void* allocation, std::size_t bytes) noexcept {
+std::shared_ptr<void> retain_host_working_set(void* allocation, std::size_t bytes) noexcept {
     if (!allocation || !bytes)
         return {};
     try {
@@ -421,5 +421,6 @@ std::shared_ptr<void> tyloi::retain_host_working_set(void* allocation, std::size
     }
 }
 #else
-std::shared_ptr<void> tyloi::retain_host_working_set(void*, std::size_t) noexcept { return {}; }
+std::shared_ptr<void> retain_host_working_set(void*, std::size_t) noexcept { return {}; }
 #endif
+} // namespace tyloi::memory

@@ -14,7 +14,7 @@ namespace tyloi {
 class ModelSource;
 }
 
-namespace tyloi::engine {
+namespace tyloi::text {
 
 class Tokenizer;
 
@@ -31,10 +31,10 @@ class TextProcessor {
     TextProcessor& operator=(const TextProcessor&) = delete;
 
     std::int32_t vocab_size() const;
-    ChatTemplateCapabilities chat_template_capabilities() const;
+    engine::ChatTemplateCapabilities chat_template_capabilities() const;
     bool has_chat_template() const noexcept;
-    InferenceRequest prepare(InferenceInput input, std::int64_t max_context, std::string* rendered = nullptr,
-                             bool capture_system = false) const;
+    engine::InferenceRequest prepare(engine::InferenceInput input, std::int64_t max_context,
+                                     std::string* rendered = nullptr, bool capture_system = false) const;
     const Tokenizer& tokenizer() const;
     std::size_t count_tokens(const std::string& prompt) const;
 
@@ -47,4 +47,4 @@ class TextProcessor {
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace tyloi::engine
+} // namespace tyloi::text

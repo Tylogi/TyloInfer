@@ -21,25 +21,26 @@ struct AdaptiveCache::Impl {
         BlockPrecisionHistory history;
         tyloi::cache::QsaKvStore::BlockPtr canonical;
         std::uint64_t serial = 0;
-        std::shared_ptr<const MicroblockImage> resident;
+        std::shared_ptr<const tyloi::encoding::qsa::MicroblockImage> resident;
     };
     explicit Impl(AdaptiveCacheConfig value, ReencodeBatch encoder, Publish publisher)
         : config(std::move(value)), encode(std::move(encoder)), publish(std::move(publisher)) {
         config.policy.validate();
         if (!config.rows_per_kind || config.rows_per_kind % 4 ||
             config.rows_per_kind > std::numeric_limits<std::size_t>::max() / 520 ||
-            (config.canonical_tag != affine8_tag && config.canonical_tag != 8) || config.tq_state_bits < 8 ||
-            config.tq_state_bits > 16 || config.io_buffer_bytes < 4096 ||
+            (config.canonical_tag != tyloi::encoding::qsa::affine8_tag && config.canonical_tag != 8) ||
+            config.tq_state_bits < 8 || config.tq_state_bits > 16 || config.io_buffer_bytes < 4096 ||
             (config.ssd_cache && config.directory.empty()) || !encode || !publish)
             throw std::invalid_argument("invalid adaptive QSA cache configuration");
         for (std::size_t tier = 0; tier < precisions.size(); ++tier) {
             const auto p = precisions[tier];
             costs[tier] =
                 32 * config.rows_per_kind * (p.key_bits + p.value_bits) +
-                2 * metadata(config.rows_per_kind, tier < 5 && config.row_allocation == RowPrecisionAllocation::Energy);
+                2 * metadata(config.rows_per_kind,
+                             tier < 5 && config.row_allocation == tyloi::encoding::qsa::RowPrecisionAllocation::Energy);
             distortion[tier] = tier == 5 ? 0 : .5 * (std::exp2(-2. * p.key_bits) + std::exp2(-2. * p.value_bits));
         }
-        if (config.canonical_tag == affine8_tag)
+        if (config.canonical_tag == tyloi::encoding::qsa::affine8_tag)
             costs.back() = 2 * ((3 * config.rows_per_kind + 3) & ~std::size_t(3)) + 512 * config.rows_per_kind;
         if (costs.back() > config.io_buffer_bytes / 4)
             throw std::invalid_argument("adaptive QSA I/O buffer cannot hold a canonical microblock");
@@ -66,7 +67,7 @@ struct AdaptiveCache::Impl {
         if (error)
             std::rethrow_exception(error);
     }
-    void validate(const MicroblockImage& image, std::uint8_t tier, bool canonical = false) const {
+    void validate(const tyloi::encoding::qsa::MicroblockImage& image, std::uint8_t tier, bool canonical = false) const {
         if (tier >= precisions.size() || image.key.empty() || image.value.empty() ||
             image.key.size() + image.value.size() > costs[tier])
             throw std::invalid_argument("invalid adaptive QSA encoded microblock size");
@@ -75,12 +76,13 @@ struct AdaptiveCache::Impl {
         if (image.key_state_bits != expected_state_bits || image.value_state_bits != expected_state_bits)
             throw std::invalid_argument("adaptive QSA trellis profile mismatch");
         const auto check_kind = [&](const std::vector<std::uint8_t>& bytes, std::uint8_t bits, int expected) {
-            if (expected == 8 && bits == config.canonical_tag && bits == affine8_tag) {
+            if (expected == 8 && bits == config.canonical_tag && bits == tyloi::encoding::qsa::affine8_tag) {
                 if (bytes.size() != ((3 * config.rows_per_kind + 3) & ~std::size_t(3)) + 256 * config.rows_per_kind)
                     throw std::invalid_argument("invalid canonical QSA Affine8 image size");
                 return;
             }
-            const bool mixed = bits == 255 && expected < 8 && config.row_allocation == RowPrecisionAllocation::Energy;
+            const bool mixed = bits == 255 && expected < 8 &&
+                               config.row_allocation == tyloi::encoding::qsa::RowPrecisionAllocation::Energy;
             if (!mixed && bits != expected)
                 throw std::invalid_argument("adaptive QSA precision tag mismatch");
             const auto rows = config.rows_per_kind;
@@ -108,12 +110,12 @@ struct AdaptiveCache::Impl {
                           image.key.size() + image.value.size() != costs.back()))
             throw std::invalid_argument("adaptive QSA canonical image encoding mismatch");
     }
-    MicroblockImage read(const tyloi::cache::QsaKvStore::BlockPtr& block) {
+    tyloi::encoding::qsa::MicroblockImage read(const tyloi::cache::QsaKvStore::BlockPtr& block) {
         const auto bytes = store->read(block);
         if (bytes->size() != costs.back())
             throw std::runtime_error("invalid canonical QSA image");
         const auto split = bytes->size() / 2;
-        MicroblockImage result;
+        tyloi::encoding::qsa::MicroblockImage result;
         result.key_bits = result.value_bits = config.canonical_tag;
         result.key.assign(bytes->begin(), bytes->begin() + split);
         result.value.assign(bytes->begin() + split, bytes->end());
@@ -176,20 +178,20 @@ struct AdaptiveCache::Impl {
                 // batches so a large plan cannot retain a full RAM KV replica.
                 for (int direction = 0; direction < 2; ++direction) {
                     std::vector<std::size_t> ids;
-                    std::vector<MicroblockImage> source;
-                    std::vector<Precision> targets;
+                    std::vector<tyloi::encoding::qsa::MicroblockImage> source;
+                    std::vector<tyloi::encoding::qsa::Precision> targets;
                     std::vector<std::uint8_t> tiers;
                     std::size_t batch_bytes = 0;
                     const auto commit = [&] {
                         if (ids.empty())
                             return;
                         std::vector<BlockReplacement> batch;
-                        std::vector<MicroblockImage> images;
+                        std::vector<tyloi::encoding::qsa::MicroblockImage> images;
                         // Canonical promotions never pass through a fitter,
                         // including batches that also contain lower tiers.
                         images.resize(ids.size());
-                        std::vector<MicroblockImage> fit_source;
-                        std::vector<Precision> fit_target;
+                        std::vector<tyloi::encoding::qsa::MicroblockImage> fit_source;
+                        std::vector<tyloi::encoding::qsa::Precision> fit_target;
                         std::vector<std::size_t> fit_ids;
                         for (std::size_t i = 0; i < ids.size(); ++i) {
                             if (tiers[i] == 5)
@@ -210,7 +212,8 @@ struct AdaptiveCache::Impl {
                         for (std::size_t i = 0; i < ids.size(); ++i) {
                             validate(images[i], tiers[i]);
                             batch.push_back(
-                                {ids[i], tiers[i], std::make_shared<MicroblockImage>(std::move(images[i]))});
+                                {ids[i], tiers[i],
+                                 std::make_shared<tyloi::encoding::qsa::MicroblockImage>(std::move(images[i]))});
                         }
                         std::lock_guard<std::mutex> lock(mutex);
                         std::vector<BlockReplacement> live;
@@ -310,23 +313,24 @@ struct AdaptiveCache::Impl {
 };
 
 AdaptiveCache::AdaptiveCache(AdaptiveCacheConfig config, Reencode encode, Publish publish)
-    : AdaptiveCache(std::move(config),
-                    ReencodeBatch([encode = std::move(encode)](const std::vector<MicroblockImage>& source,
-                                                               const std::vector<Precision>& targets) {
-                        std::vector<MicroblockImage> result;
-                        result.reserve(source.size());
-                        for (std::size_t i = 0; i < source.size(); ++i)
-                            result.push_back(targets[i].key_bits == 8 && targets[i].value_bits == 8
-                                                 ? source[i]
-                                                 : encode(source[i], targets[i]));
-                        return result;
-                    }),
-                    std::move(publish)) {}
+    : AdaptiveCache(
+          std::move(config),
+          ReencodeBatch([encode = std::move(encode)](const std::vector<tyloi::encoding::qsa::MicroblockImage>& source,
+                                                     const std::vector<tyloi::encoding::qsa::Precision>& targets) {
+              std::vector<tyloi::encoding::qsa::MicroblockImage> result;
+              result.reserve(source.size());
+              for (std::size_t i = 0; i < source.size(); ++i)
+                  result.push_back(targets[i].key_bits == 8 && targets[i].value_bits == 8
+                                       ? source[i]
+                                       : encode(source[i], targets[i]));
+              return result;
+          }),
+          std::move(publish)) {}
 AdaptiveCache::AdaptiveCache(AdaptiveCacheConfig config, ReencodeBatch encode, Publish publish)
     : impl_(std::make_unique<Impl>(std::move(config), std::move(encode), std::move(publish))) {}
 AdaptiveCache::~AdaptiveCache() = default;
 std::array<std::size_t, 6> AdaptiveCache::tier_bytes() const { return impl_->costs; }
-std::size_t AdaptiveCache::append(MicroblockImage image, std::uint64_t token_begin) {
+std::size_t AdaptiveCache::append(tyloi::encoding::qsa::MicroblockImage image, std::uint64_t token_begin) {
     impl_->validate(image, 5, true);
     tyloi::cache::QsaKvStore::BlockPtr canonical;
     if (impl_->store) {
@@ -336,7 +340,7 @@ std::size_t AdaptiveCache::append(MicroblockImage image, std::uint64_t token_beg
         payload.insert(payload.end(), image.value.begin(), image.value.end());
         canonical = impl_->store->write(std::move(payload));
     }
-    auto shared = std::make_shared<MicroblockImage>(std::move(image));
+    auto shared = std::make_shared<tyloi::encoding::qsa::MicroblockImage>(std::move(image));
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->check();
     if (token_begin % 4 || (!impl_->blocks.empty() && token_begin <= impl_->blocks.back().history.token_begin))
@@ -352,14 +356,15 @@ std::size_t AdaptiveCache::append(MicroblockImage image, std::uint64_t token_beg
     impl_->live_tokens = token_begin + 4;
     return id;
 }
-std::size_t AdaptiveCache::append_batch(std::vector<MicroblockImage> images, std::uint64_t token_begin) {
+std::size_t AdaptiveCache::append_batch(std::vector<tyloi::encoding::qsa::MicroblockImage> images,
+                                        std::uint64_t token_begin) {
     if (!images.empty() &&
         (token_begin % 4 || images.size() > (std::numeric_limits<std::uint64_t>::max() - token_begin) / 4))
         throw std::invalid_argument("invalid adaptive QSA microblock batch positions");
     for (const auto& image : images)
         impl_->validate(image, 5, true);
     std::vector<tyloi::cache::QsaKvStore::BlockPtr> canonical(images.size());
-    std::vector<std::shared_ptr<const MicroblockImage>> shared;
+    std::vector<std::shared_ptr<const tyloi::encoding::qsa::MicroblockImage>> shared;
     shared.reserve(images.size());
     for (std::size_t i = 0; i < images.size(); ++i) {
         auto& image = images[i];
@@ -370,7 +375,7 @@ std::size_t AdaptiveCache::append_batch(std::vector<MicroblockImage> images, std
             payload.insert(payload.end(), image.value.begin(), image.value.end());
             canonical[i] = impl_->store->write(std::move(payload));
         }
-        shared.push_back(std::make_shared<MicroblockImage>(std::move(image)));
+        shared.push_back(std::make_shared<tyloi::encoding::qsa::MicroblockImage>(std::move(image)));
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->check();
@@ -495,7 +500,7 @@ AdaptiveCacheStats AdaptiveCache::stats() const {
         stats.canonical = impl_->store->stats();
     return stats;
 }
-MicroblockImage AdaptiveCache::canonical_image(std::size_t id) const {
+tyloi::encoding::qsa::MicroblockImage AdaptiveCache::canonical_image(std::size_t id) const {
     if (!impl_->config.ssd_cache)
         throw std::logic_error("QSA original precision is unavailable with SSD cache disabled");
     tyloi::cache::QsaKvStore::BlockPtr source;
@@ -508,7 +513,7 @@ MicroblockImage AdaptiveCache::canonical_image(std::size_t id) const {
     }
     return impl_->read(source);
 }
-MicroblockImage AdaptiveCache::reconstruction_image(std::size_t id) const {
+tyloi::encoding::qsa::MicroblockImage AdaptiveCache::reconstruction_image(std::size_t id) const {
     if (impl_->config.ssd_cache)
         return canonical_image(id);
     std::lock_guard<std::mutex> lock(impl_->mutex);

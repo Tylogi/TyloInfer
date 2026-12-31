@@ -13,34 +13,34 @@
 namespace tyloi::ops {
 #if TYLOINFER_HAS_CUDA
 namespace {
-const DenseTensor& dense(const Tensor& value) {
-    const auto* result = value.representation<DenseTensor>();
+const tensor::DenseTensor& dense(const tensor::Tensor& value) {
+    const auto* result = value.representation<tensor::DenseTensor>();
     if (!result || result->is_encoded())
         throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-Tensor owner(DenseTensor value) { return std::make_shared<DenseTensor>(std::move(value)); }
-std::vector<Tensor> owners(std::vector<DenseTensor> values) {
-    std::vector<Tensor> result;
+tensor::Tensor owner(tensor::DenseTensor value) { return std::make_shared<tensor::DenseTensor>(std::move(value)); }
+std::vector<tensor::Tensor> owners(std::vector<tensor::DenseTensor> values) {
+    std::vector<tensor::Tensor> result;
     result.reserve(values.size());
     for (auto& value : values)
         result.push_back(owner(std::move(value)));
     return result;
 }
-void device(Device value) {
+void device(tensor::Device value) {
     if (!value.is_cpu() && !value.is_cuda())
         throw std::invalid_argument("unsupported tensor device");
     if (value.is_cuda())
         (void)cuda::Executor::current();
 }
-void input(const Tensor& value_tensor) {
+void input(const tensor::Tensor& value_tensor) {
     const auto& value = dense(value_tensor);
     if (!value.defined())
         throw std::invalid_argument("undefined tensor");
     value.require_dense();
     device(value.device());
 }
-void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
+void compatible(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
     const auto& left = ::tyloi::ops::dense(left_tensor);
     const auto& right = ::tyloi::ops::dense(right_tensor);
     input(left);
@@ -48,7 +48,7 @@ void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
     if (left.device() != right.device())
         throw std::invalid_argument("tensor devices do not match");
 }
-void require_cuda(const Tensor& value_tensor) {
+void require_cuda(const tensor::Tensor& value_tensor) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     if (!value.device().is_cuda())
         throw std::invalid_argument("operation requires a CUDA tensor");
@@ -56,10 +56,11 @@ void require_cuda(const Tensor& value_tensor) {
 } // namespace
 #endif
 
-Tensor embedding(const Tensor& ids_tensor, const ::tyloi::Tensor& weight, std::optional<ScalarType> dtype) {
+tensor::Tensor embedding(const tensor::Tensor& ids_tensor, const tensor::Tensor& weight,
+                         std::optional<tensor::ScalarType> dtype) {
 #if TYLOINFER_HAS_METAL
     if ((ids_tensor.defined() && ids_tensor.device().is_metal()) || (weight.defined() && weight.device().is_metal()))
-        return metal::ops::embedding(ids_tensor, weight, dtype.value_or(kFloat16));
+        return metal::ops::embedding(ids_tensor, weight, dtype.value_or(tensor::kFloat16));
 #endif
 #if TYLOINFER_HAS_CUDA
     const auto& ids = ::tyloi::ops::dense(ids_tensor);
@@ -71,7 +72,7 @@ Tensor embedding(const Tensor& ids_tensor, const ::tyloi::Tensor& weight, std::o
 #endif
 }
 
-Tensor project(const Tensor& value_tensor, const ::tyloi::Tensor& weight) {
+tensor::Tensor project(const tensor::Tensor& value_tensor, const tensor::Tensor& weight) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (weight.defined() && weight.device().is_metal()))
@@ -86,7 +87,7 @@ Tensor project(const Tensor& value_tensor, const ::tyloi::Tensor& weight) {
 #endif
 }
 
-Tensor head_project(const Tensor& value, const Tensor& weight) {
+tensor::Tensor head_project(const tensor::Tensor& value, const tensor::Tensor& weight) {
 #if TYLOINFER_HAS_METAL
     if ((value.defined() && value.device().is_metal()) || (weight.defined() && weight.device().is_metal()))
         return metal::ops::head_project(value, weight);
@@ -104,7 +105,7 @@ Tensor head_project(const Tensor& value, const Tensor& weight) {
 #endif
 }
 
-Tensor project(const Tensor& value, const Tensor& weight, const Tensor& ids) {
+tensor::Tensor project(const tensor::Tensor& value, const tensor::Tensor& weight, const tensor::Tensor& ids) {
 #if TYLOINFER_HAS_METAL
     if ((value.defined() && value.device().is_metal()) || (weight.defined() && weight.device().is_metal()) ||
         (ids.defined() && ids.device().is_metal()))
@@ -118,7 +119,7 @@ Tensor project(const Tensor& value, const Tensor& weight, const Tensor& ids) {
 #endif
 }
 
-Tensor linear(const Tensor& value_tensor, const ::tyloi::Tensor& weight, const Tensor& bias) {
+tensor::Tensor linear(const tensor::Tensor& value_tensor, const tensor::Tensor& weight, const tensor::Tensor& bias) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (weight.defined() && weight.device().is_metal()) || (bias.defined() && bias.device().is_metal()))
@@ -136,7 +137,7 @@ Tensor linear(const Tensor& value_tensor, const ::tyloi::Tensor& weight, const T
 #endif
 }
 
-Tensor affine(const Tensor& value_tensor, const ::tyloi::Tensor& weight, const Tensor& bias) {
+tensor::Tensor affine(const tensor::Tensor& value_tensor, const tensor::Tensor& weight, const tensor::Tensor& bias) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (weight.defined() && weight.device().is_metal()) || (bias.defined() && bias.device().is_metal()))
@@ -154,11 +155,11 @@ Tensor affine(const Tensor& value_tensor, const ::tyloi::Tensor& weight, const T
 #endif
 }
 
-std::vector<Tensor> project_group(const Tensor& value_tensor, std::span<const Tensor> group) {
+std::vector<tensor::Tensor> project_group(const tensor::Tensor& value_tensor, std::span<const tensor::Tensor> group) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         std::any_of(group.begin(), group.end(),
-                    [](const Tensor& weight) { return weight.defined() && weight.device().is_metal(); }))
+                    [](const tensor::Tensor& weight) { return weight.defined() && weight.device().is_metal(); }))
         return metal::ops::project_group(value_tensor, group);
 #endif
 #if TYLOINFER_HAS_CUDA
@@ -170,10 +171,10 @@ std::vector<Tensor> project_group(const Tensor& value_tensor, std::span<const Te
 #endif
 }
 
-bool grouped(std::span<const Tensor> weights) {
+bool grouped(std::span<const tensor::Tensor> weights) {
 #if TYLOINFER_HAS_METAL
     if (std::any_of(weights.begin(), weights.end(),
-                    [](const Tensor& weight) { return weight.defined() && weight.device().is_metal(); }))
+                    [](const tensor::Tensor& weight) { return weight.defined() && weight.device().is_metal(); }))
         return metal::ops::grouped(weights);
 #endif
 #if TYLOINFER_HAS_CUDA
@@ -183,11 +184,12 @@ bool grouped(std::span<const Tensor> weights) {
 #endif
 }
 
-std::vector<Tensor> project_group(const Tensor& value_tensor, std::span<const Tensor> weights, std::size_t prefix) {
+std::vector<tensor::Tensor> project_group(const tensor::Tensor& value_tensor, std::span<const tensor::Tensor> weights,
+                                          std::size_t prefix) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         std::any_of(weights.begin(), weights.end(),
-                    [](const Tensor& weight) { return weight.defined() && weight.device().is_metal(); }))
+                    [](const tensor::Tensor& weight) { return weight.defined() && weight.device().is_metal(); }))
         return metal::ops::project_group(value_tensor, weights, prefix);
 #endif
 #if TYLOINFER_HAS_CUDA

@@ -98,14 +98,15 @@ void windows_checks() {
     const std::size_t page = info.dwPageSize;
     require(page != 0, "invalid system page size");
     const auto original = settings();
-    require(!tyloi::retain_host_working_set(nullptr, page), "null allocation obtained a lease");
-    require(!tyloi::retain_host_working_set(reinterpret_cast<void*>(page), 0), "zero bytes obtained a lease");
-    require(!tyloi::retain_host_working_set(reinterpret_cast<void*>(std::numeric_limits<std::uintptr_t>::max() - 1), 4),
+    require(!tyloi::memory::retain_host_working_set(nullptr, page), "null allocation obtained a lease");
+    require(!tyloi::memory::retain_host_working_set(reinterpret_cast<void*>(page), 0), "zero bytes obtained a lease");
+    require(!tyloi::memory::retain_host_working_set(
+                reinterpret_cast<void*>(std::numeric_limits<std::uintptr_t>::max() - 1), 4),
             "wrapping allocation obtained a lease");
     require(settings() == original, "invalid ranges changed process working-set policy");
     {
         Allocation reserved(page, false);
-        require(!tyloi::retain_host_working_set(reserved.value, page), "uncommitted storage was locked");
+        require(!tyloi::memory::retain_host_working_set(reserved.value, page), "uncommitted storage was locked");
         idle(original);
     }
     // Keep a small unrelated, unlocked source resident before growing the
@@ -118,7 +119,7 @@ void windows_checks() {
         source_data[i] = 91;
     const auto source_before = resident_pages(source, source_bytes, page);
     const auto working_set_before = working_set_bytes();
-    auto first_lease = tyloi::retain_host_working_set(first.value, page + 1);
+    auto first_lease = tyloi::memory::retain_host_working_set(first.value, page + 1);
     if (!first_lease) {
         idle(original);
         std::cout
@@ -136,9 +137,10 @@ void windows_checks() {
     growth(original, 2 * page);
     locked(first.value);
     const auto first_settings = settings();
-    require(!tyloi::retain_host_working_set(first.value, page + 1), "overlapping covered pages obtained another lease");
+    require(!tyloi::memory::retain_host_working_set(first.value, page + 1),
+            "overlapping covered pages obtained another lease");
     require(settings() == first_settings, "overlap rejection changed working-set settings");
-    auto second_lease = tyloi::retain_host_working_set(second.value, 3 * page);
+    auto second_lease = tyloi::memory::retain_host_working_set(second.value, 3 * page);
     if (!second_lease) {
         const auto failed_settings = settings();
         require(failed_settings.flags == first_settings.flags && failed_settings.minimum >= first_settings.minimum &&
@@ -159,20 +161,20 @@ void windows_checks() {
     locked(second.value);
     {
         Allocation reserved(page, false);
-        require(!tyloi::retain_host_working_set(reserved.value, page),
+        require(!tyloi::memory::retain_host_working_set(reserved.value, page),
                 "uncommitted storage was locked with live leases");
         require(settings() == peak_settings, "failed lock within the high-water quota rewrote its settings");
     }
     // Acquire again within the existing high-water quota: no growth or shrink
     // is required, and the other allocation remains locked throughout.
-    first_lease = tyloi::retain_host_working_set(first.value, page + 1);
+    first_lease = tyloi::memory::retain_host_working_set(first.value, page + 1);
     require(bool(first_lease), "a released allocation could not reuse the live locking quota");
     require(settings() == peak_settings, "reusing the high-water quota rewrote its settings");
     first_lease.reset();
     {
         Allocation reserved(4 * page, false);
         const auto before_failure = settings();
-        require(!tyloi::retain_host_working_set(reserved.value, 4 * page), "uncommitted growth was locked");
+        require(!tyloi::memory::retain_host_working_set(reserved.value, 4 * page), "uncommitted growth was locked");
         const auto after_failure = settings();
         require(after_failure.flags == before_failure.flags && after_failure.minimum >= before_failure.minimum &&
                     after_failure.maximum >= before_failure.maximum,
@@ -200,7 +202,7 @@ void windows_checks() {
                 (void)apply(original);
         }
     } restore{original, {}};
-    auto external_lease = tyloi::retain_host_working_set(first.value, page + 1);
+    auto external_lease = tyloi::memory::retain_host_working_set(first.value, page + 1);
     require(bool(external_lease), "small previously successful lease stopped working");
     growth(original, 2 * page);
     auto external = settings();
@@ -217,7 +219,7 @@ void windows_checks() {
         restore.expected = settings();
         restore.armed = true;
         require(!(restore.expected == before_external), "external-policy fixture did not change a setting");
-        auto another = tyloi::retain_host_working_set(second.value, 3 * page);
+        auto another = tyloi::memory::retain_host_working_set(second.value, 3 * page);
         require(settings() == restore.expected, "new lease overwrote an independent working-set policy");
         another.reset();
         external_lease.reset();
@@ -235,8 +237,10 @@ int main() {
         windows_checks();
 #else
         unsigned char memory[32]{};
-        require(!tyloi::retain_host_working_set(memory, sizeof(memory)), "unsupported platform changed residency");
-        require(!tyloi::retain_host_working_set(nullptr, 0), "empty unsupported-platform allocation obtained a lease");
+        require(!tyloi::memory::retain_host_working_set(memory, sizeof(memory)),
+                "unsupported platform changed residency");
+        require(!tyloi::memory::retain_host_working_set(nullptr, 0),
+                "empty unsupported-platform allocation obtained a lease");
         std::cout << "Host working set: optional mechanism unavailable on this platform; empty leases PASS\n";
 #endif
         return 0;

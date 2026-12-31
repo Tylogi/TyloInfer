@@ -33,7 +33,7 @@ void check_ordinary_prefill_workspace_loan() {
     auto reference = make_model(execution), candidate = make_model(execution);
     candidate.model->config.causal_encoder_layers = 0;
     const auto prompt = ids(17);
-    Tensor expected_raw, raw;
+    tensor::Tensor expected_raw, raw;
     models::Input::Trace expected_trace, trace{prompt};
     const auto expected = reference.model->forward(
         {
@@ -46,7 +46,7 @@ void check_ordinary_prefill_workspace_loan() {
 
     tyloi::cuda::test::RoutedLoaderSource source;
     constexpr std::int64_t width = 256, rows = 8192;
-    const auto bytes = rows * tyloi::gguf::row_bytes(GGML_TYPE_Q4_K, width);
+    const auto bytes = rows * encoding::ggml::row_bytes(GGML_TYPE_Q4_K, width);
     source.add("workspace.experts.gate.weight", "GGUF_Q4_K", {1, rows, width},
                tyloi::cuda::test::RoutedLoaderSource::Bytes(bytes));
     auto& weights = execution.weights;
@@ -97,20 +97,20 @@ void check_ordinary_prefill_workspace_loan() {
     require(context->workspace_loan_active() && !context->workspace_touched_regions().empty(),
             "DeepSeek ordinary prefill did not consume its borrowed storage");
     for (const auto& value : candidate.state().storage()) {
-        const auto* dense = value.representation<DenseTensor>();
+        const auto* dense = value.representation<tensor::DenseTensor>();
         require(!dense || !dense->storage() || !context->owns_workspace_allocation(dense->storage()->base),
                 "DeepSeek ordinary prefill retained a borrowed state allocation");
     }
     require(trace.size() == expected_trace.size() + 1 && trace.front().dense().data_ptr() == prompt.data_ptr(),
             "DeepSeek ordinary prefill changed the preexisting trace entry");
-    std::vector<Tensor*> outputs{&result.hidden, &result.raw};
+    std::vector<tensor::Tensor*> outputs{&result.hidden, &result.raw};
     for (std::size_t i = 1; i < trace.size(); ++i)
         outputs.push_back(&trace[i]);
     loan.detach(outputs);
     raw = result.raw;
     loan.finish();
     require(!context->workspace_loan_active(), "DeepSeek ordinary prefill could not return its workspace loan");
-    const auto same = [](const Tensor& result, const Tensor& expected, const char* message) {
+    const auto same = [](const tensor::Tensor& result, const tensor::Tensor& expected, const char* message) {
         require(result.dense().sizes() == expected.dense().sizes(), message);
         if (result.numel() == 0)
             return;
@@ -272,7 +272,7 @@ void check_paged_sessions() {
                     "DeepSeek-V4.1 prefix crossed image identities");
             auto& mtp = state.mtp.emplace();
             mtp.cache_pos = length;
-            mtp.last_target_hidden = tb::ones({1, 1, 128}, fp32({1}).options().dtype(tyloi::kFloat16));
+            mtp.last_target_hidden = tb::ones({1, 1, 128}, fp32({1}).options().dtype(tensor::kFloat16));
             auto& predictor = mtp.payload.emplace<codec::MtpSnapshot>();
             predictor.rings = {tb::ones({1, 128, 512}, mtp.last_target_hidden.dense().options())};
             mtp.bytes = session_tensor_bytes(mtp.last_target_hidden) + session_tensor_bytes(predictor.rings.front());
@@ -363,7 +363,7 @@ void check_exact_short() {
     model.state().reset(1);
     auto actual = model.prefill(input, 17);
     require(actual.sizes() == expected.sizes(), "CED short prompt geometry changed");
-    const auto error = (actual.to(tyloi::kFloat32) - expected.to(tyloi::kFloat32)).abs().max().item<double>();
+    const auto error = (actual.to(tensor::kFloat32) - expected.to(tensor::kFloat32)).abs().max().item<double>();
     std::cerr << "CED short maximum error=" << error << '\n';
     require(std::isfinite(error) && error < .003, "CED short prompt differs from complete forward");
     check_positions(model, 17);
@@ -383,18 +383,18 @@ void check_short_prefill_tiles() {
         auto prompt = ids(context), suffix = ids(tokens);
         reference.forward(prompt);
         candidate.forward(prompt);
-        std::vector<DenseTensor> hidden, raw, expected, expected_raw;
+        std::vector<tensor::DenseTensor> hidden, raw, expected, expected_raw;
         for (int offset = 0; offset < tokens; offset += tile_tokens) {
             auto tile = suffix.narrow(1, offset, std::min(tile_tokens, tokens - offset));
-            DenseTensor wanted_raw, tile_raw;
+            tensor::DenseTensor wanted_raw, tile_raw;
             expected.push_back(reference.forward(tile, &wanted_raw));
             expected_raw.push_back(std::move(wanted_raw));
             hidden.push_back(candidate.prefill(tile, tile_tokens, &tile_raw));
             raw.push_back(std::move(tile_raw));
         }
-        const auto same = [](const DenseTensor& actual, const DenseTensor& wanted) {
+        const auto same = [](const tensor::DenseTensor& actual, const tensor::DenseTensor& wanted) {
             require(actual.sizes() == wanted.sizes(), "retained short-prefill geometry differs from ordinary tiles");
-            const auto error = (actual.to(tyloi::kFloat32) - wanted.to(tyloi::kFloat32)).abs().max().item<double>();
+            const auto error = (actual.to(tensor::kFloat32) - wanted.to(tensor::kFloat32)).abs().max().item<double>();
             require(std::isfinite(error) && error < .003,
                     "retained short-prefill differs from ordinary causal forward or DSpark history");
         };
@@ -412,11 +412,11 @@ void check_short_prefill_tiles() {
 void check_long_and_cancel() {
     TestExecution execution;
     auto model = make_model(execution);
-    DenseTensor raw;
+    tensor::DenseTensor raw;
     auto result = model.prefill(ids(257), 64, &raw);
-    require(raw.sizes() == IntArrayRef({1, 128, 2 * 64}), "CED DSpark target tail geometry changed");
+    require(raw.sizes() == tensor::IntArrayRef({1, 128, 2 * 64}), "CED DSpark target tail geometry changed");
     require(result.size(1) == 128, "CED did not limit Decoder replay to the local window");
-    require(std::isfinite(result.to(tyloi::kFloat32).abs().max().item<double>()), "CED output is not finite");
+    require(std::isfinite(result.to(tensor::kFloat32).abs().max().item<double>()), "CED output is not finite");
     check_positions(model, 257);
     model.forward(ids(1));
     check_positions(model, 258);
@@ -429,8 +429,8 @@ void check_long_and_cancel() {
 void check_retained_prefix() {
     TestExecution execution;
     int cases = 0;
-    const auto same = [](const DenseTensor& a, const DenseTensor& b, const char* message) {
-        const auto error = (a.to(tyloi::kFloat32) - b.to(tyloi::kFloat32)).abs().max().item<double>();
+    const auto same = [](const tensor::DenseTensor& a, const tensor::DenseTensor& b, const char* message) {
+        const auto error = (a.to(tensor::kFloat32) - b.to(tensor::kFloat32)).abs().max().item<double>();
         require(std::isfinite(error) && error < .005, message);
     };
     // Reuse the seeded weights, resetting both requests before each rollback.
@@ -449,7 +449,7 @@ void check_retained_prefix() {
             auto prompt = ids(context), draft = ids(3 + confirmed);
             reference.forward(prompt);
             candidate.forward(prompt);
-            DenseTensor expected, pending, verified;
+            tensor::DenseTensor expected, pending, verified;
             if (joint)
                 pending = reference.forward(draft.narrow(1, 0, 1));
             if (kept)
@@ -473,9 +473,9 @@ void check_retained_prefix() {
                 const auto& actual = candidate.state().shared->layers.at(layer);
                 const auto& wanted = reference.state().shared->layers.at(layer);
                 const int64_t end = context + confirmed + kept, begin = std::max<int64_t>(0, end - 128);
-                auto slots = tb::arange(begin, end, actual.local_kv.options().dtype(tyloi::kInt64))
+                auto slots = tb::arange(begin, end, actual.local_kv.options().dtype(tensor::kInt64))
                                  .remainder(128.)
-                                 .to(tyloi::kInt64);
+                                 .to(tensor::kInt64);
                 same(actual.local_kv.index_select(1, slots), wanted.local_kv.index_select(1, slots),
                      "retained local KV ring changed accepted rows");
                 if (candidate.model->blocks[layer]->kv_source()) {

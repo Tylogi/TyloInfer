@@ -12,7 +12,7 @@
 #include <intrin.h>
 #endif
 
-namespace tyloi {
+namespace tyloi::memory {
 
 // Optional observations of one synchronous dispatch. Work sums span parallel
 // participants; wake delays overlap compute and must not be added to wall time.
@@ -49,7 +49,6 @@ class HostParallelPool {
 void host_parallel_for(std::int64_t begin, std::int64_t end, std::int64_t grain, int threads,
                        const std::function<void(std::int64_t, std::int64_t)>& function);
 
-namespace cpu {
 enum class PoolAffinity { Auto, PCores, All };
 enum class HostCore { First, Last };
 struct CpuTopology {
@@ -111,13 +110,11 @@ class HostMemoryCopyBatch {
     }
     HostMemoryCopyBatch(const HostMemoryCopyBatch&) = delete;
     HostMemoryCopyBatch& operator=(const HostMemoryCopyBatch&) = delete;
-    void copy(void* destination, const void* source, std::size_t bytes) const noexcept { copy_(destination, source, bytes); }
+    void copy(void* destination, const void* source, std::size_t bytes) const noexcept {
+        copy_(destination, source, bytes);
+    }
 };
-} // namespace cpu
 
-} // namespace tyloi
-
-namespace tyloi {
 struct HostCopy {
     void* destination;
     const void* source;
@@ -180,4 +177,4 @@ struct HostCopyProfile {
 // propagates the original exception. The one-argument API does no new probes.
 void copy_host_ranges_profiled(const std::vector<HostCopy>& copies, HostCopyProfile& profile);
 
-} // namespace tyloi
+} // namespace tyloi::memory

@@ -16,8 +16,8 @@
 namespace tyloi::cuda::glm5_next {
 using attention_ops::rms_norm;
 
-using Linear = ::tyloi::Tensor;
-using Parameter = ::tyloi::Tensor;
+using Linear = tensor::Tensor;
+using Parameter = tensor::Tensor;
 
 struct KdaWeights {
     Linear query, key, value, beta, gate_a, gate_b, output;
@@ -31,7 +31,8 @@ class Kda {
         if (!(heads > 0 && width > 0 && kernel > 1 && std::isfinite(lower_bound) && std::isfinite(eps) && eps > 0))
             throw std::runtime_error("invalid GLM KDA configuration");
     }
-    DenseTensor forward(KdaState& state, const DenseTensor& hidden, bool use_cache, int64_t confirmed = 0) const {
+    tensor::DenseTensor forward(KdaState& state, const tensor::DenseTensor& hidden, bool use_cache,
+                                int64_t confirmed = 0) const {
         if (!(hidden.is_cuda() && hidden.dim() == 3 && hidden.size(0) > 0))
             throw std::runtime_error("recurrent attention requires nonempty [B,T,H] input");
         const auto tokens = hidden.size(1);
@@ -52,32 +53,32 @@ class Kda {
             throw;
         }
     }
-    DenseTensor forward_chunk(KdaState& state, const DenseTensor& hidden, bool use_cache) const {
+    tensor::DenseTensor forward_chunk(KdaState& state, const tensor::DenseTensor& hidden, bool use_cache) const {
         const auto b = hidden.size(0), t = hidden.size(1), channels = heads_ * width_;
-        const auto options = hidden.options().dtype(::tyloi::kFloat32);
+        const auto options = hidden.options().dtype(tensor::kFloat32);
         if (!(!use_cache || !state.conv.defined() ||
               (state.conv.size(0) == b && state.conv.device() == hidden.device())))
             throw std::runtime_error("reset GLM KDA before changing batch/device");
         auto previous = use_cache && state.conv.defined()
                             ? state.conv
                             : ::tyloi::cuda::zeros({b, kernel_ - 1, 3 * channels}, options);
-        DenseTensor q, k, v, next_conv;
+        tensor::DenseTensor q, k, v, next_conv;
         {
             auto projected = ::tyloi::cuda::cat({::tyloi::ops::project(hidden, w_.query).dense(),
                                                  ::tyloi::ops::project(hidden, w_.key).dense(),
                                                  ::tyloi::ops::project(hidden, w_.value).dense()},
                                                 -1)
-                                 .to(::tyloi::kFloat32);
+                                 .to(tensor::kFloat32);
             if (!(projected.sizes().vec() == std::vector<int64_t>({b, t, 3 * channels})))
                 throw std::runtime_error("GLM KDA projection shape mismatch");
             auto joined = ::tyloi::cuda::cat({previous, projected}, 1).contiguous();
-            auto convolved = ssm_conv_silu_cuda(joined, w_.conv.dense().to(::tyloi::kFloat32).contiguous(),
+            auto convolved = ssm_conv_silu_cuda(joined, w_.conv.dense().to(tensor::kFloat32).contiguous(),
                                                 ::tyloi::cuda::empty({0}, options), t);
             next_conv = joined.narrow(1, t, kernel_ - 1).contiguous();
             const auto heads = [&](int64_t begin) {
                 return convolved.narrow(-1, begin, channels).reshape({b, t, heads_, width_}).permute({0, 2, 1, 3});
             };
-            const auto normalize = [&](const DenseTensor& x) {
+            const auto normalize = [&](const tensor::DenseTensor& x) {
                 return (x / ::tyloi::cuda::clamp_min((x * x).sum(-1, true).sqrt(), 1e-6)).contiguous();
             };
             q = normalize(heads(0));
@@ -89,15 +90,15 @@ class Kda {
                                                      w_.dt_bias.dense(), w_.a_log.dense(), heads_, width_, lower_bound_)
                           .permute({0, 2, 1, 3})
                           .contiguous();
-        auto beta = ::tyloi::cuda::sigmoid(::tyloi::ops::project(hidden, w_.beta).dense().to(::tyloi::kFloat32))
+        auto beta = ::tyloi::cuda::sigmoid(::tyloi::ops::project(hidden, w_.beta).dense().to(tensor::kFloat32))
                         .transpose(1, 2)
                         .contiguous();
-        DenseTensor attended, next_recurrent;
+        tensor::DenseTensor attended, next_recurrent;
         {
-            auto initial = use_cache && state.recurrent.defined() ? state.recurrent : DenseTensor{};
+            auto initial = use_cache && state.recurrent.defined() ? state.recurrent : tensor::DenseTensor{};
             if (width_ == 32 || width_ == 64 || width_ == 128) {
                 auto result = gdn_cuda(q, k, v, forget, beta,
-                                       initial.defined() ? MfqOptional<DenseTensor>(initial) : mfq_nullopt);
+                                       initial.defined() ? MfqOptional<tensor::DenseTensor>(initial) : mfq_nullopt);
                 attended = result[0];
                 next_recurrent = result[1];
             } else {
@@ -105,7 +106,7 @@ class Kda {
                 // recurrence available for small independent architecture fixtures.
                 next_recurrent =
                     initial.defined() ? initial : ::tyloi::cuda::zeros({b, heads_, width_, width_}, options);
-                std::vector<DenseTensor> steps;
+                std::vector<tensor::DenseTensor> steps;
                 for (int64_t i = 0; i < t; ++i) {
                     auto ki = k.select(2, i);
                     next_recurrent = next_recurrent * forget.select(2, i).exp().unsqueeze(-1);
@@ -119,20 +120,20 @@ class Kda {
                 attended = ::tyloi::cuda::cat(steps, 2);
             }
         }
-        q = DenseTensor();
-        k = DenseTensor();
-        v = DenseTensor();
-        forget = DenseTensor();
-        beta = DenseTensor();
-        DenseTensor result;
+        q = tensor::DenseTensor();
+        k = tensor::DenseTensor();
+        v = tensor::DenseTensor();
+        forget = tensor::DenseTensor();
+        beta = tensor::DenseTensor();
+        tensor::DenseTensor result;
         {
             auto gate = ::tyloi::ops::project(::tyloi::ops::project(hidden, w_.gate_a), w_.gate_b)
                             .dense()
                             .reshape({b, t, heads_, width_})
                             .permute({0, 2, 1, 3});
             auto normalized =
-                rms_norm(attended, w_.output_norm.dense(), eps_) * ::tyloi::cuda::sigmoid(gate.to(::tyloi::kFloat32));
-            attended = DenseTensor();
+                rms_norm(attended, w_.output_norm.dense(), eps_) * ::tyloi::cuda::sigmoid(gate.to(tensor::kFloat32));
+            attended = tensor::DenseTensor();
             result = ::tyloi::ops::project(
                          normalized.permute({0, 2, 1, 3}).reshape({b, t, channels}).to(hidden.scalar_type()), w_.output)
                          .dense();
@@ -170,7 +171,7 @@ class SparseMla {
               c_.budget % c_.pool == 0))
             throw std::runtime_error("invalid Flash-Next MLA configuration");
     }
-    DenseTensor forward(MlaState& state, const DenseTensor& hidden, bool use_cache) const {
+    tensor::DenseTensor forward(MlaState& state, const tensor::DenseTensor& hidden, bool use_cache) const {
         if (!(hidden.is_cuda() && hidden.dim() == 3 && hidden.size(0) > 0 && hidden.size(1) > 0))
             throw std::runtime_error("GLM MLA requires nonempty [B,T,H] input");
         const auto b = hidden.size(0), t = hidden.size(1), offset = use_cache ? state.position() : 0;
@@ -181,17 +182,17 @@ class SparseMla {
         auto query = ::tyloi::ops::project(rank, w_.query_b).dense().reshape({b, t, c_.heads, c_.nope});
         auto latent = rms_norm(::tyloi::ops::project(hidden, w_.key_value_a).dense().narrow(-1, 0, c_.latent),
                                w_.latent_norm.dense(), c_.eps);
-        DenseTensor index;
+        tensor::DenseTensor index;
         {
             // Metal's indexer LayerNorm explicitly casts the source/output to F16.
-            auto ik = ::tyloi::ops::project(hidden, w_.index_key).dense().to(::tyloi::kFloat16).to(::tyloi::kFloat32);
+            auto ik = ::tyloi::ops::project(hidden, w_.index_key).dense().to(tensor::kFloat16).to(tensor::kFloat32);
             auto centered = ik - ik.mean(-1, true);
             ik = (centered * ::tyloi::cuda::rsqrt((centered * centered).mean(-1, true) + 1e-6) *
-                      w_.index_norm.dense().to(::tyloi::kFloat32) +
-                  w_.index_bias.dense().to(::tyloi::kFloat32))
-                     .to(::tyloi::kFloat16);
+                      w_.index_norm.dense().to(tensor::kFloat32) +
+                  w_.index_bias.dense().to(tensor::kFloat32))
+                     .to(tensor::kFloat16);
             auto gate_dtype =
-                hidden.scalar_type() == w_.index_gate.scalar_type() ? hidden.scalar_type() : ::tyloi::kFloat32;
+                hidden.scalar_type() == w_.index_gate.scalar_type() ? hidden.scalar_type() : tensor::kFloat32;
             auto gates =
                 ::tyloi::cuda::matmul(hidden.to(gate_dtype), w_.index_gate.dense().to(gate_dtype).transpose(-1, -2));
             index = ::tyloi::cuda::cat({ik.to(gates.scalar_type()), gates}, -1);
@@ -202,29 +203,29 @@ class SparseMla {
                 latent = state.latent.append(latent).dense();
                 index = state.index.append(index).dense();
             }
-            DenseTensor absorbed_query;
+            tensor::DenseTensor absorbed_query;
             {
                 if (!(query.dim() == 4 && query.size(2) == c_.heads))
                     throw std::runtime_error("GLM head-wise projection shape mismatch");
                 const auto query_batch = query.size(0), query_tokens = query.size(1);
                 const auto query_rows = query_batch * query_tokens * c_.heads;
-                auto ids = ::tyloi::cuda::arange(query_rows, query.options().dtype(::tyloi::kInt32))
+                auto ids = ::tyloi::cuda::arange(query_rows, query.options().dtype(tensor::kInt32))
                                .remainder(c_.heads)
                                .reshape({query_rows, 1});
                 absorbed_query = ::tyloi::ops::project(query.reshape({query_rows, query.size(-1)}), w_.embed_query, ids)
                                      .dense()
                                      .reshape({query_batch, query_tokens, c_.heads, c_.latent})
                                      .permute({0, 2, 1, 3})
-                                     .to(::tyloi::kFloat32);
+                                     .to(tensor::kFloat32);
             }
 
-            DenseTensor attended;
+            tensor::DenseTensor attended;
             if (offset + t <= c_.budget) {
                 attended = mfq_glm5_next::dense_mla_attention(absorbed_query, latent, offset, scale);
             } else {
-                DenseTensor selected;
+                tensor::DenseTensor selected;
                 {
-                    DenseTensor scores;
+                    tensor::DenseTensor scores;
                     {
                         auto pooled = mfq_glm5_next::kpool_states(index.narrow(-1, 0, c_.index_width),
                                                                   index.narrow(-1, c_.index_width, c_.index_width),
@@ -241,14 +242,14 @@ class SparseMla {
                 attended = mfq_glm5_next::sparse_mla_attention(absorbed_query, latent, selected, scale);
             }
 
-            DenseTensor unembedded;
+            tensor::DenseTensor unembedded;
             {
-                auto value = attended.to(::tyloi::kFloat16);
+                auto value = attended.to(tensor::kFloat16);
                 if (!(value.dim() == 4 && value.size(2) == c_.heads))
                     throw std::runtime_error("GLM head-wise projection shape mismatch");
                 const auto value_batch = value.size(0), value_tokens = value.size(1);
                 const auto value_rows = value_batch * value_tokens * c_.heads;
-                auto value_ids = ::tyloi::cuda::arange(value_rows, value.options().dtype(::tyloi::kInt32))
+                auto value_ids = ::tyloi::cuda::arange(value_rows, value.options().dtype(tensor::kInt32))
                                      .remainder(c_.heads)
                                      .reshape({value_rows, 1});
                 unembedded =
@@ -256,7 +257,7 @@ class SparseMla {
                         .dense()
                         .reshape({value_batch, value_tokens, c_.heads, c_.value_width});
             }
-            attended = DenseTensor();
+            attended = tensor::DenseTensor();
             return ::tyloi::ops::project(unembedded.reshape({b, t, c_.heads * c_.value_width}), w_.output).dense();
         } catch (...) {
             if (use_cache) {
@@ -274,7 +275,8 @@ class SparseMla {
 
 struct Mhc {
     Parameter function, base, scale;
-    std::vector<DenseTensor> pre(const DenseTensor& x, const tyloi::models::glm5_next::Config& c) const {
+    std::vector<tensor::DenseTensor> pre(const tensor::DenseTensor& x,
+                                         const tyloi::models::glm5_next::Config& c) const {
         return mfq_glm5_next::mhc_pre(x, function.dense(), base.dense(), scale.dense(), c.sinkhorn, c.hc_eps, c.eps);
     }
 };
@@ -296,21 +298,21 @@ struct Model : tyloi::models::CausalModel {
     models::ModelCapabilities capabilities() const override;
     tyloi::engine::Metrics metrics() const override;
     std::unique_ptr<tyloi::models::State> make_state() const override;
-    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&,
-                                                         tyloi::models::State&) const override;
-    ::tyloi::Tensor embedding(const ::tyloi::Tensor&, int primary = 0) const override;
-    ::tyloi::Tensor normalize(const ::tyloi::Tensor&, std::int64_t, std::int64_t) const override;
-    ::tyloi::Tensor softcap(const ::tyloi::Tensor&) const override;
-    ::tyloi::Tensor
-    logits(const ::tyloi::Tensor&, bool capped = true,
+    tyloi::StepSequence<tyloi::models::Prepared>
+    prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&, tyloi::models::State&) const override;
+    tensor::Tensor embedding(const tensor::Tensor&, int primary = 0) const override;
+    tensor::Tensor normalize(const tensor::Tensor&, std::int64_t, std::int64_t) const override;
+    tensor::Tensor softcap(const tensor::Tensor&) const override;
+    tensor::Tensor
+    logits(const tensor::Tensor&, bool capped = true,
            tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
-    ::tyloi::Tensor forward(tyloi::models::Input, tyloi::models::State&,
-                            const tyloi::models::ForwardOptions& = {}) const override;
+    tensor::Tensor forward(tyloi::models::Input, tyloi::models::State&,
+                           const tyloi::models::ForwardOptions& = {}) const override;
     std::shared_ptr<const tyloi::ModelSource> source;
     tyloi::ModelGraph graph;
     tyloi::models::glm5_next::Config config;
     tyloi::models::CausalLmMetadata metadata;
-    ::tyloi::Tensor embed, lm_head;
+    tensor::Tensor embed, lm_head;
     Parameter output_norm;
     std::vector<Layer> layers;
     std::unique_ptr<tyloi::models::Mtp> mtp;

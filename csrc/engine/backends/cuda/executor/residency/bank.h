@@ -28,7 +28,7 @@ inline std::size_t routed_upload_stride(std::size_t bytes) {
 // supplied by the weight representation, outside the residency manager.
 struct RoutedExpertBank {
     std::shared_ptr<RoutedExpertCache> cache;
-    Device target;
+    tensor::Device target;
     std::string name;
     int layer = -1;
     std::uint32_t source_id = 0;
@@ -36,7 +36,7 @@ struct RoutedExpertBank {
     std::int64_t experts = 0;
     std::int64_t expert_bytes = 0;
     std::vector<std::uint64_t> image_offsets;
-    DenseTensor resident, resident_addresses;
+    tensor::DenseTensor resident, resident_addresses;
 
     bool host_only() const noexcept { return placement == RoutedSourcePlacement::host_only; }
 
@@ -83,7 +83,7 @@ struct RoutedExpertBank {
                     throw std::invalid_argument("expert images must have positive byte extents");
         }
         if (resident.defined() &&
-            (resident.device() != target || resident.scalar_type() != kUInt8 || resident.dim() != 1 ||
+            (resident.device() != target || resident.scalar_type() != tensor::kUInt8 || resident.dim() != 1 ||
              !resident.is_contiguous() || resident.nbytes() != total_bytes()))
             throw std::invalid_argument("invalid resident expert image storage");
     }

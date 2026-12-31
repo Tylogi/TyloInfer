@@ -17,7 +17,7 @@ using mlx::core::CompileOptions;
 using mlx::core::MathMode;
 using mlx::core::Shape;
 
-const Device gpu{DeviceType::metal, 0};
+const tensor::Device gpu{tensor::DeviceType::metal, 0};
 const auto stream = [] { return mlx::core::default_stream(mlx::core::Device::gpu); };
 
 // Decode verification presents two through six hidden states at once.  MLX's
@@ -325,9 +325,10 @@ array moe_dense_router_logits(const array& input, const array& weight) {
 
 } // namespace
 
-Tensor dense_project(const Tensor& input, const Tensor& weight) {
-    const auto floating = [](ScalarType type) {
-        return type == ScalarType::float16 || type == ScalarType::bfloat16 || type == ScalarType::float32;
+tensor::Tensor dense_project(const tensor::Tensor& input, const tensor::Tensor& weight) {
+    const auto floating = [](tensor::ScalarType type) {
+        return type == tensor::ScalarType::float16 || type == tensor::ScalarType::bfloat16 ||
+               type == tensor::ScalarType::float32;
     };
     if (!input.defined() || input.is_encoded() || input.device() != gpu || input.dim() == 0 || !weight.defined() ||
         weight.is_encoded() || weight.device() != gpu || weight.dim() != 2 || weight.size(0) <= 0 ||
@@ -353,11 +354,11 @@ Tensor dense_project(const Tensor& input, const Tensor& weight) {
     return metal::tensor(mlx::core::matmul(source, mlx::core::transpose(dense, {1, 0}, stream()), stream()));
 }
 
-Tensor dense_embedding(const Tensor& ids, const Tensor& weight) {
+tensor::Tensor dense_embedding(const tensor::Tensor& ids, const tensor::Tensor& weight) {
     if (!ids.defined() || ids.is_encoded() || (ids.device() != gpu && !ids.is_cpu()) ||
-        (ids.scalar_type() != ScalarType::int32 && ids.scalar_type() != ScalarType::int64) || !weight.defined() ||
-        weight.is_encoded() || weight.device() != gpu || weight.dim() != 2 || weight.size(0) <= 0 ||
-        weight.size(1) <= 0)
+        (ids.scalar_type() != tensor::ScalarType::int32 && ids.scalar_type() != tensor::ScalarType::int64) ||
+        !weight.defined() || weight.is_encoded() || weight.device() != gpu || weight.dim() != 2 ||
+        weight.size(0) <= 0 || weight.size(1) <= 0)
         throw std::invalid_argument("invalid Metal dense embedding input");
     const auto selected = ids.device() == gpu ? ids : metal::copy(ids, gpu);
     return metal::tensor(mlx::core::take(metal::as_array(weight), metal::as_array(selected), 0, stream()));

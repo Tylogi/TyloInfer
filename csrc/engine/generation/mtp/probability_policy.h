@@ -49,7 +49,8 @@ class ProbabilityDepthPolicy {
         double reach = 1., expected = 1., best_value = 0.;
         int kept = 0;
     };
-    explicit ProbabilityDepthPolicy(int maximum) : maximum_(std::clamp(maximum, 1, kMaximumReportedDraftDepth)) {}
+    explicit ProbabilityDepthPolicy(int maximum)
+        : maximum_(std::clamp(maximum, 1, memory::kMaximumReportedDraftDepth)) {}
     double cost(int depth) const {
         if (depth < 0 || depth > maximum_)
             throw std::out_of_range("MTP cost depth is outside the request cap");
@@ -121,7 +122,7 @@ class ProbabilityDepthPolicy {
 
   private:
     int maximum_;
-    std::array<double, kMaximumReportedDraftDepth + 1> costs_{}, samples_{};
+    std::array<double, memory::kMaximumReportedDraftDepth + 1> costs_{}, samples_{};
     std::array<double, 8> accepted_{}, reached_{};
 };
 } // namespace tyloi::engine::mtp

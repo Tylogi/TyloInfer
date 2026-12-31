@@ -8,8 +8,12 @@
 #include <thread>
 
 namespace tyloi {
+namespace tensor {
 struct Device;
+}
+namespace tensor {
 class DenseTensor;
+}
 namespace weights {
 class RoutedBackupHostCopy;
 }
@@ -47,18 +51,18 @@ class WorkerGate {
     bool opened_ = false;
 };
 
-DenseTensor host(std::size_t bytes, int value, bool pinned = false);
-bool all(const DenseTensor& tensor, std::uint8_t value);
+tensor::DenseTensor host(std::size_t bytes, int value, bool pinned = false);
+bool all(const tensor::DenseTensor& tensor, std::uint8_t value);
 
-void readable_before_gpu_retirement(Device device, bool staged);
-void cpu_lease_after_backup(Device device);
-void role_slot_permutation(Device device, unsigned backed, bool identity, bool fail_publish);
-void prefill_nonmonotonic_slots(Device device, bool overlap);
-void idle_packet_admission(Device device);
-void reclaim_completed_upload_source(Device device, bool mapped);
-void idle_packet_completion(Device device);
-void idle_packet_small_then_large(Device device);
+void readable_before_gpu_retirement(tensor::Device device, bool staged);
+void cpu_lease_after_backup(tensor::Device device);
+void role_slot_permutation(tensor::Device device, unsigned backed, bool identity, bool fail_publish);
+void prefill_nonmonotonic_slots(tensor::Device device, bool overlap);
+void idle_packet_admission(tensor::Device device);
+void reclaim_completed_upload_source(tensor::Device device, bool mapped);
+void idle_packet_completion(tensor::Device device);
+void idle_packet_small_then_large(tensor::Device device);
 enum class BackupTarget : std::uint8_t { pageable, pinned, padded };
-void backup_packet_capacity(Device device, BackupTarget kind, bool enough_room);
+void backup_packet_capacity(tensor::Device device, BackupTarget kind, bool enough_room);
 } // namespace cuda::test::routed_backup_detail
 } // namespace tyloi

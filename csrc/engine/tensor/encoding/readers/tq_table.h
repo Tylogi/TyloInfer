@@ -7,7 +7,7 @@
 #include <memory>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::encoding {
 
 struct TqOrigin {
     TqRead read;
@@ -57,4 +57,4 @@ class TqTable {
     const TqRows& segment(std::size_t index) const { return *segments_.at(index); }
 };
 
-} // namespace tyloi
+} // namespace tyloi::encoding

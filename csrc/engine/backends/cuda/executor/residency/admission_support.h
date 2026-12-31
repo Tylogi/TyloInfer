@@ -114,12 +114,11 @@ bool RoutedAdmission::update(History& history, std::span<ExpertRetention> items,
     }
     select_expert_retention(items, budget, rebuild);
     if (windows_)
-        history.decay(retention_.value_or(engine::expert_usage_decay(windows_)));
+        history.decay(retention_.value_or(weights::expert_usage_decay(windows_)));
     windows_ = 0;
     forced_ = false;
     budget_ = budget;
     return true;
 }
-
 
 } // namespace tyloi::weights

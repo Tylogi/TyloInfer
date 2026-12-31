@@ -16,9 +16,9 @@ RecurrentLayout recurrent_layout(std::int64_t batch, std::int64_t channels, std:
                            {batch, heads, transposed ? value_dim : key_dim, transposed ? key_dim : value_dim},
                            0};
     const auto bytes = [](const auto& shape) {
-        TensorView view;
+        tensor::TensorView view;
         view.rank = static_cast<std::uint8_t>(shape.size());
-        view.scalar_type = kFloat32;
+        view.scalar_type = tensor::kFloat32;
         std::copy(shape.begin(), shape.end(), view.sizes.begin());
         return view.nbytes();
     };

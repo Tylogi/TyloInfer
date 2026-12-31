@@ -1568,9 +1568,9 @@ bool gated_hc_float_dtype(mlx::core::Dtype dtype) noexcept {
 }
 
 bool can_fuse_grouped_rms_affine(const array& value, const array& weight, int group_size) {
-    return gated_hc_float_dtype(value.dtype()) &&
-           gated_hc_float_dtype(weight.dtype()) && value.ndim() >= 1 && group_size > 0 && group_size <= 4096 &&
-           value.shape(-1) % group_size == 0 && weight.ndim() == 1 && weight.shape(0) == value.shape(-1);
+    return gated_hc_float_dtype(value.dtype()) && gated_hc_float_dtype(weight.dtype()) && value.ndim() >= 1 &&
+           group_size > 0 && group_size <= 4096 && value.shape(-1) % group_size == 0 && weight.ndim() == 1 &&
+           weight.shape(0) == value.shape(-1);
 }
 
 array fused_grouped_rms_affine(const array& value, const array& weight, int group_size, float eps,
@@ -1611,11 +1611,11 @@ struct GatedHcWriteNorm {
 
 bool can_fuse_grouped_rms_affine_write(const array& branch, const array& residual, const array& injection,
                                        const array& weight, int group_size, int hc_count) {
-    if (!gated_hc_float_dtype(branch.dtype()) ||
-        !gated_hc_float_dtype(residual.dtype()) || !gated_hc_float_dtype(injection.dtype()) ||
-        !gated_hc_float_dtype(weight.dtype()) || branch.ndim() < 2 || residual.ndim() != branch.ndim() ||
-        injection.ndim() != branch.ndim() || group_size <= 0 || group_size > 4096 || hc_count <= 1 ||
-        residual.shape(-1) != group_size * hc_count || weight.shape() != Shape{group_size * hc_count}) {
+    if (!gated_hc_float_dtype(branch.dtype()) || !gated_hc_float_dtype(residual.dtype()) ||
+        !gated_hc_float_dtype(injection.dtype()) || !gated_hc_float_dtype(weight.dtype()) || branch.ndim() < 2 ||
+        residual.ndim() != branch.ndim() || injection.ndim() != branch.ndim() || group_size <= 0 || group_size > 4096 ||
+        hc_count <= 1 || residual.shape(-1) != group_size * hc_count ||
+        weight.shape() != Shape{group_size * hc_count}) {
         return false;
     }
     auto branch_shape = residual.shape();
@@ -1666,10 +1666,10 @@ GatedHcWriteNorm fused_grouped_rms_affine_write(const array& branch, const array
 
 bool can_fuse_gated_hc_projections(const array& normalized, const array& down_weight, const array& injection_weight,
                                    int hc_count) {
-    if (!gated_hc_float_dtype(normalized.dtype()) || normalized.ndim() != 3 ||
-        normalized.shape(0) != 1 || normalized.shape(1) != 1 || down_weight.ndim() != 2 ||
-        injection_weight.ndim() != 2 || !gated_hc_float_dtype(down_weight.dtype()) ||
-        !gated_hc_float_dtype(injection_weight.dtype()) || hc_count != 4) {
+    if (!gated_hc_float_dtype(normalized.dtype()) || normalized.ndim() != 3 || normalized.shape(0) != 1 ||
+        normalized.shape(1) != 1 || down_weight.ndim() != 2 || injection_weight.ndim() != 2 ||
+        !gated_hc_float_dtype(down_weight.dtype()) || !gated_hc_float_dtype(injection_weight.dtype()) ||
+        hc_count != 4) {
         return false;
     }
     const int width = normalized.shape(2);
@@ -1712,10 +1712,9 @@ GatedHcProjections fused_gated_hc_projections(const array& normalized, const arr
 
 bool can_fuse_gated_hc_up_collapse(const array& down_projection, const array& up_weight, const array& normalized,
                                    int hidden_size, int hc_count) {
-    return gated_hc_float_dtype(normalized.dtype()) &&
-           gated_hc_float_dtype(down_projection.dtype()) && gated_hc_float_dtype(up_weight.dtype()) &&
-           normalized.ndim() == 3 && normalized.shape(0) == 1 && normalized.shape(1) == 1 &&
-           normalized.shape(2) == hidden_size * hc_count && down_projection.ndim() == 3 &&
+    return gated_hc_float_dtype(normalized.dtype()) && gated_hc_float_dtype(down_projection.dtype()) &&
+           gated_hc_float_dtype(up_weight.dtype()) && normalized.ndim() == 3 && normalized.shape(0) == 1 &&
+           normalized.shape(1) == 1 && normalized.shape(2) == hidden_size * hc_count && down_projection.ndim() == 3 &&
            down_projection.shape(0) == 1 && down_projection.shape(1) == 1 && down_projection.shape(2) == 320 &&
            up_weight.ndim() == 2 && up_weight.shape(0) == hidden_size * hc_count &&
            up_weight.shape(1) == down_projection.shape(2) && hc_count == 4;
@@ -1745,9 +1744,8 @@ bool can_fuse_gated_hc_two_stage(const array& input, const array& norm_weight, c
     if (!down_weight.dense_weight_ref() || !up_weight.dense_weight_ref() ||
         (injection_weight && !injection_weight->dense_weight_ref()))
         return false;
-    if (hidden_size != 2560 || hc_count != 4 || input.ndim() != 3 ||
-        input.shape(0) < 1 || input.shape(1) < 1 || input.shape(2) != 10240 || input.size() / 10240 > 8 ||
-        norm_weight.shape() != Shape{10240} ||
+    if (hidden_size != 2560 || hc_count != 4 || input.ndim() != 3 || input.shape(0) < 1 || input.shape(1) < 1 ||
+        input.shape(2) != 10240 || input.size() / 10240 > 8 || norm_weight.shape() != Shape{10240} ||
         (down_weight.output_size() != 320 || down_weight.input_size() != 10240) ||
         (up_weight.output_size() != 10240 || up_weight.input_size() != 320) || !gated_hc_float_dtype(input.dtype()) ||
         !gated_hc_float_dtype(norm_weight.dtype()) || !gated_hc_float_dtype(hc_weight_dtype(down_weight)) ||
@@ -2068,8 +2066,7 @@ MlxQwen4GatedResidualPre gated_hc_from_normalized(array normalized, array residu
                        std::nullopt, false, {})
                 .front();
         }
-        if (rows >= 64 && gated_hc_float_dtype(logits.dtype()) &&
-            gated_hc_float_dtype(normalized.dtype()) &&
+        if (rows >= 64 && gated_hc_float_dtype(logits.dtype()) && gated_hc_float_dtype(normalized.dtype()) &&
             elements <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
             auto shape = residual.shape();
             shape.back() = hidden_size;
@@ -2123,7 +2120,7 @@ void require_rank(const array& value, int rank, const char* name) {
 array qwen4_stream_mean(const array& streams, int hidden, int count) {
     if (streams.ndim() != 3 || hidden <= 0 || count <= 0 || std::int64_t(hidden) * count != streams.shape(2))
         throw std::invalid_argument("invalid Qwen4 stream capture geometry");
-    return as_array(ops::mean_groups(tensor(streams), count, kBFloat16));
+    return as_array(ops::mean_groups(tensor(streams), count, tensor::kBFloat16));
 }
 
 array qwen4_grouped_rms_norm(const array& value, const array& weight, int group_size, float eps) {
@@ -2252,8 +2249,8 @@ array qwen4_gated_residual_post(const array& branch, const array& residual, cons
     if (injection.shape() != expected) {
         throw std::invalid_argument("Qwen4 gated-residual gate mismatch");
     }
-    if (gated_hc_float_dtype(branch.dtype()) &&
-        gated_hc_float_dtype(residual.dtype()) && gated_hc_float_dtype(injection.dtype()) &&
+    if (gated_hc_float_dtype(branch.dtype()) && gated_hc_float_dtype(residual.dtype()) &&
+        gated_hc_float_dtype(injection.dtype()) &&
         residual.size() == branch.size() * static_cast<std::size_t>(hc_count) && residual.size() > 0 &&
         residual.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         const auto update_dtype = mlx::core::promote_types(branch.dtype(), injection.dtype());

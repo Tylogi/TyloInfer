@@ -28,22 +28,23 @@ struct Model : tyloi::models::CausalModel {
     models::ModelCapabilities capabilities() const override;
     tyloi::engine::Metrics metrics() const override;
     std::unique_ptr<tyloi::models::State> make_state() const override;
-    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&,
-                                                         tyloi::models::State&) const override;
-    Tensor embedding(const Tensor&, int primary = 0) const override;
-    Tensor normalize(const Tensor&, std::int64_t batch, std::int64_t tokens) const override;
-    Tensor softcap(const Tensor&) const override;
-    Tensor logits(const Tensor&, bool capped = true,
-                  tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
-    Tensor forward(tyloi::models::Input, tyloi::models::State&,
-                   const tyloi::models::ForwardOptions& = {}) const override;
+    tyloi::StepSequence<tyloi::models::Prepared>
+    prepare(const std::vector<std::int64_t>&, const engine::MultimodalInput&, tyloi::models::State&) const override;
+    tensor::Tensor embedding(const tensor::Tensor&, int primary = 0) const override;
+    tensor::Tensor normalize(const tensor::Tensor&, std::int64_t batch, std::int64_t tokens) const override;
+    tensor::Tensor softcap(const tensor::Tensor&) const override;
+    tensor::Tensor
+    logits(const tensor::Tensor&, bool capped = true,
+           tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
+    tensor::Tensor forward(tyloi::models::Input, tyloi::models::State&,
+                           const tyloi::models::ForwardOptions& = {}) const override;
     std::shared_ptr<const tyloi::ModelSource> source;
     tyloi::ModelGraph graph;
     Config config;
     tyloi::models::CausalLmMetadata metadata;
     int primary = 0;
-    ::tyloi::Tensor embed, lm_head;
-    ::tyloi::Tensor output_norm;
+    tensor::Tensor embed, lm_head;
+    tensor::Tensor output_norm;
     tyloi::ops::RopeTable rope, cpu_rope;
     std::unordered_map<int, tyloi::ops::RopeTable> device_ropes;
     std::vector<Layer> layers;

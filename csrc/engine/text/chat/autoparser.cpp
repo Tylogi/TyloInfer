@@ -11,6 +11,8 @@
 #include <stdexcept>
 #include <string>
 
+namespace tyloi::text::chat {
+
 using json = nlohmann::ordered_json;
 
 // Helper to iterate over tools/functions
@@ -22,8 +24,6 @@ static void foreach_function(const json& tools, const std::function<void(const j
         fn(tool);
     }
 }
-
-namespace autoparser {
 
 using tyloi::engine::Continuation;
 using tyloi::engine::ReasoningFormat;
@@ -100,7 +100,7 @@ common_chat_params peg_generator::generate_parser(const common_chat_template& tm
 
     if (include_grammar) {
         data.grammar_lazy = !has_response_format && inputs.tool_choice == ToolChoice::Auto;
-        data.grammar = build_grammar([&](const common_grammar_builder& builder) {
+        data.grammar = grammar::build_grammar([&](const grammar::common_grammar_builder& builder) {
             foreach_function(inputs.tools, [&](const json& tool) {
                 const auto& function = tool.at("function");
                 auto schema = function.contains("parameters") ? function.at("parameters") : json::object();
@@ -115,10 +115,10 @@ common_chat_params peg_generator::generate_parser(const common_chat_template& tm
 
         // Set grammar triggers based on tool section markers (fall back to per-call markers)
         if (data.grammar_lazy) {
-            data.grammar_triggers = {{tyloi::engine::GrammarTriggerKind::word, trigger_marker}};
+            data.grammar_triggers = {{grammar::GrammarTriggerKind::word, trigger_marker}};
             if (autoparser.tools.format.openai_wrapper_trigger) {
                 // model emits the OpenAI function wrapper, trigger on it
-                data.grammar_triggers.push_back({tyloi::engine::GrammarTriggerKind::word, "{\"type\": \"function\","});
+                data.grammar_triggers.push_back({grammar::GrammarTriggerKind::word, "{\"type\": \"function\","});
             }
         }
     }
@@ -401,7 +401,7 @@ common_peg_parser analyze_tools::build_tool_parser_tag_tagged(parser_build_conte
             params.at("required").get_to(required);
         }
 
-        auto schema_info = common_schema_info();
+        auto schema_info = grammar::common_schema_info();
         schema_info.resolve_refs(params);
 
         // Build parser for each argument, separating required and optional
@@ -521,4 +521,4 @@ template common_chat_params peg_generator::generate_parser<json>(const common_ch
                                                                  const generation_params<json>&, const autoparser&);
 template common_peg_arena autoparser::build_parser<json>(const generation_params<json>&, const std::string&) const;
 
-} // namespace autoparser
+} // namespace tyloi::text::chat

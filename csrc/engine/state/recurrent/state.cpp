@@ -10,7 +10,7 @@
 namespace tyloi::state {
 
 namespace {
-::tyloi::Tensor storage(const ::tyloi::Tensor& target, const ::tyloi::Tensor& source) {
+tensor::Tensor storage(const tensor::Tensor& target, const tensor::Tensor& source) {
     if (target.defined() && target.dim() == source.dim() && target.scalar_type() == source.scalar_type() &&
         target.device() == source.device()) {
         bool reuse = true;
@@ -86,7 +86,7 @@ void Recurrent::begin(int64_t start, int64_t confirmed, int64_t tokens, State ch
         throw std::runtime_error("invalid recurrent verification window");
     if (!(defined() && !pending()))
         throw std::runtime_error("recurrent snapshot requires confirmed state");
-    const auto matches = [](const Tensor& live, const Tensor& saved) {
+    const auto matches = [](const tensor::Tensor& live, const tensor::Tensor& saved) {
         if (!live.defined() || !saved.defined() || live.is_encoded() || saved.is_encoded() ||
             live.dim() != saved.dim() || live.scalar_type() != saved.scalar_type() || live.device() != saved.device())
             return false;

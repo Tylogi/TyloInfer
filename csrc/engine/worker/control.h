@@ -72,7 +72,7 @@ class WorkerControl final : public WorkerControlService::Service {
     bool last_shutdown_drained_ = false;
     std::function<void()> request_stop_;
     std::unordered_set<grpc::ServerContext*> streams_;
-    std::optional<rpc::internal::BearerAuth> auth_;
+    std::optional<rpc::BearerAuth> auth_;
 };
 
 } // namespace tyloi::worker

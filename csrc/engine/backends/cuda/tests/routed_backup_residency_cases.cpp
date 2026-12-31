@@ -16,10 +16,10 @@
 namespace tyloi::cuda::test::routed_backup_detail {
 using Admission = weights::RoutedAdmission;
 
-void readable_before_gpu_retirement(Device device, bool staged) {
+void readable_before_gpu_retirement(tensor::Device device, bool staged) {
     constexpr std::size_t bytes = 4096;
-    auto payload = cuda::full({std::int64_t(bytes)}, 53, TensorOptions{}.device(device).dtype(kUInt8));
-    auto owner = std::make_shared<DenseTensor>(host(bytes, 0xa5, !staged));
+    auto payload = cuda::full({std::int64_t(bytes)}, 53, tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8));
+    auto owner = std::make_shared<tensor::DenseTensor>(host(bytes, 0xa5, !staged));
     auto staging = staged ? host(bytes, 0xa5, true) : *owner;
     auto packet = staged ? staging : host(bytes, 0, true);
     auto signals = std::make_shared<weights::RoutedResidentSignals>(device, 1);
@@ -33,7 +33,7 @@ void readable_before_gpu_retirement(Device device, bool staged) {
     stream.wait(initialized);
     // Open the gate before releasing any event owner, including on failure.
     struct Gate {
-        DenseTensor flag;
+        tensor::DenseTensor flag;
         Stream& stream;
         ~Gate() { finish(); }
         void open() noexcept { publish_mapped_flag(static_cast<std::uint32_t*>(flag.data_ptr())); }
@@ -59,7 +59,7 @@ void readable_before_gpu_retirement(Device device, bool staged) {
     require(!ready->ready(), "backup transaction event passed its closed gate");
 
     struct Slot {
-        DenseTensor packet;
+        tensor::DenseTensor packet;
         std::shared_ptr<const weights::RoutedLayerUpload> ready;
         std::shared_ptr<weights::RoutedBackupHostCopy> host_copy;
         std::vector<std::shared_ptr<const void>> owners;
@@ -137,7 +137,7 @@ void readable_before_gpu_retirement(Device device, bool staged) {
             "completed transaction retained its event or failed to release its packet");
 }
 
-void cpu_lease_after_backup(Device device) {
+void cpu_lease_after_backup(tensor::Device device) {
     constexpr std::size_t bytes = 4096;
     const std::array<std::int64_t, 1> outgoing{0}, incoming{1};
     auto cache = std::make_shared<weights::RoutedExpertCache>(2 * bytes, 4u << 20, 0, 0);
@@ -183,7 +183,7 @@ void cpu_lease_after_backup(Device device) {
             "CPU backup lease requires both incoming roles already in RAM");
     const std::array roles{banks[0].get(), banks[1].get()};
     const std::array<std::uint64_t, 2> sources{banks[0]->source_id, banks[1]->source_id};
-    auto sample = cuda::full({16, 1}, 1, TensorOptions{}.device(kCPU).dtype(kInt32));
+    auto sample = cuda::full({16, 1}, 1, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32));
     cache->observe_routes(roles, sample, 0, 16, false, 0, 1);
 
     weights::RoutedResidentSnapshot snapshot;
@@ -251,7 +251,7 @@ void cpu_lease_after_backup(Device device) {
     }
 }
 
-void role_slot_permutation(Device device, unsigned backed, bool identity, bool fail_publish) {
+void role_slot_permutation(tensor::Device device, unsigned backed, bool identity, bool fail_publish) {
     Admission admission;
     constexpr std::array<std::size_t, 3> capacities{512, 1024, 768};
     constexpr std::array<std::size_t, 3> old_bytes{257, 901, 603};
@@ -260,15 +260,15 @@ void role_slot_permutation(Device device, unsigned backed, bool identity, bool f
         identity ? std::array<std::size_t, 3>{451, 777, 699} : std::array<std::size_t, 3>{1001, 451, 699};
     const std::array<std::size_t, 3> expected =
         identity ? std::array<std::size_t, 3>{0, 1, 2} : std::array<std::size_t, 3>{1, 0, 2};
-    std::array<DenseTensor, 3> slots, backups;
-    std::array<std::shared_ptr<DenseTensor>, 3> incoming;
+    std::array<tensor::DenseTensor, 3> slots, backups;
+    std::array<std::shared_ptr<tensor::DenseTensor>, 3> incoming;
     std::array<Admission::Candidate, 2> candidates;
     candidates[0] = {0, 1, 20.f, true, {}};
     candidates[1] = {0, 0, 0.f, false, {}};
     for (std::size_t role = 0; role < 3; ++role) {
         slots[role] = cuda::full({static_cast<std::int64_t>(capacities[role])}, int(31 + role * 17),
-                                 TensorOptions{}.device(device).dtype(kUInt8));
-        incoming[role] = std::make_shared<DenseTensor>(host(new_bytes[role], int(119 + role * 23)));
+                                 tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8));
+        incoming[role] = std::make_shared<tensor::DenseTensor>(host(new_bytes[role], int(119 + role * 23)));
         candidates[0].images.push_back(
             {200 + role, new_bytes[role], weights::routed_upload_stride(new_bytes[role]), true, false});
         Admission::Image old{100 + role, old_bytes[role], capacities[role], bool(backed & (1u << role)), false, true,
@@ -289,7 +289,7 @@ void role_slot_permutation(Device device, unsigned backed, bool identity, bool f
         require(old < 3 && image.bytes == old_bytes[old] && !(backed & (1u << old)),
                 "role-slot backup lost its original victim role/extent");
         ++backup_calls;
-        auto owner = std::make_shared<DenseTensor>(host(image.bytes, 0xa5));
+        auto owner = std::make_shared<tensor::DenseTensor>(host(image.bytes, 0xa5));
         backups[old] = *owner;
         return Admission::Backup{image.key, *owner, owner, {}, false};
     };
@@ -333,7 +333,8 @@ void role_slot_permutation(Device device, unsigned backed, bool identity, bool f
             require(!admission.backup_source(100 + old, nullptr),
                     "failed role-slot publication retained an unpublished backup");
         } else if (!(backed & (1u << old))) {
-            const auto owner = std::static_pointer_cast<const DenseTensor>(admission.backup_source(100 + old, nullptr));
+            const auto owner =
+                std::static_pointer_cast<const tensor::DenseTensor>(admission.backup_source(100 + old, nullptr));
             require(owner && owner->nbytes() == old_bytes[old] && all(*owner, std::uint8_t(31 + old * 17)),
                     "role-slot exchange backed up a new address or the wrong old projection bytes");
         }
@@ -349,15 +350,15 @@ void role_slot_permutation(Device device, unsigned backed, bool identity, bool f
             "role-slot exchange duplicated existing RAM backups");
 }
 
-void prefill_nonmonotonic_slots(Device device, bool overlap) {
+void prefill_nonmonotonic_slots(tensor::Device device, bool overlap) {
     Admission admission;
     constexpr std::array<std::size_t, 3> capacities{512, 1024, 768};
     constexpr std::array<std::size_t, 3> lengths{451, 777, 699};
     // A prior role permutation preserves whole slots but reverses address order.
     const std::array<std::size_t, 3> offsets{overlap ? 512u : 1024u, 0, 1536};
-    auto backing = cuda::zeros({2304}, TensorOptions{}.device(device).dtype(kUInt8));
-    std::array<DenseTensor, 3> slots;
-    std::array<std::shared_ptr<DenseTensor>, 3> sources;
+    auto backing = cuda::zeros({2304}, tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8));
+    std::array<tensor::DenseTensor, 3> slots;
+    std::array<std::shared_ptr<tensor::DenseTensor>, 3> sources;
     std::array<const std::byte*, 3> mapped{};
     std::array<Admission::Candidate, 2> candidates;
     candidates[0] = {0, 0, 10.f, true, {}};
@@ -365,7 +366,7 @@ void prefill_nonmonotonic_slots(Device device, bool overlap) {
     for (std::size_t role = 0; role < 3; ++role) {
         slots[role] =
             backing.narrow(0, static_cast<std::int64_t>(offsets[role]), static_cast<std::int64_t>(capacities[role]));
-        sources[role] = std::make_shared<DenseTensor>(host(lengths[role], int(61 + role * 13), true));
+        sources[role] = std::make_shared<tensor::DenseTensor>(host(lengths[role], int(61 + role * 13), true));
         void* alias = nullptr;
         TYLOINFER_NATIVE_CUDA_CHECK(cudaHostGetDevicePointer(&alias, sources[role]->data_ptr(), 0));
         mapped[role] = static_cast<const std::byte*>(alias);

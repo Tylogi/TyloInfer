@@ -58,7 +58,7 @@ class MlxMxWeight {
     int scale_row_block_size() const noexcept { return mxfp8_scale_row_block_size_; }
     int scale_column_block_size() const noexcept { return mxfp8_scale_column_block_size_; }
     std::size_t packed_nbytes() const noexcept;
-    std::vector<std::shared_ptr<tyloi::TensorStorage>> backings() const;
+    std::vector<std::shared_ptr<tensor::TensorStorage>> backings() const;
 
     // Read-only packed storage used by fused/grouped Metal kernels.
     const mlx::core::array& packed_values() const noexcept { return values_; }

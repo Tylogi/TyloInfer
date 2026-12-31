@@ -7,14 +7,15 @@
 #include <utility>
 
 tyloi::state::KvView tyloi::state::allocate_kv(int64_t B, int64_t H, int64_t max_seq, int64_t D, bool ring,
-                                               tyloi::Device device, tyloi::ScalarType dtype,
+                                               tyloi::tensor::Device device, tyloi::tensor::ScalarType dtype,
                                                KvQuantization quantization, bool pinned) {
     if (max_seq < 0 || (max_seq == 0 && !device.is_metal()))
         throw std::invalid_argument("invalid KV tensor dimensions");
     const auto layout = kv_layout(B, H, max_seq, D, ring, dtype, quantization);
     // Metal TurboQuant kernels interpret packed words as unsigned integers.
-    const auto storage_dtype = device.is_metal() && quantization.enabled() ? ScalarType::uint32 : layout.storage_dtype;
-    auto opts = ::tyloi::TensorOptions().device(device).dtype(storage_dtype).pinned_memory(pinned);
+    const auto storage_dtype =
+        device.is_metal() && quantization.enabled() ? tyloi::tensor::ScalarType::uint32 : layout.storage_dtype;
+    auto opts = tyloi::tensor::TensorOptions().device(device).dtype(storage_dtype).pinned_memory(pinned);
     KvView result;
     result.physical_key = tyloi::ops::zeros({B, H, max_seq, layout.key_width}, opts);
     result.physical_value = tyloi::ops::zeros({B, H, max_seq, layout.value_width}, opts);
@@ -27,8 +28,9 @@ tyloi::state::KvView tyloi::state::allocate_kv(int64_t B, int64_t H, int64_t max
     return result;
 }
 
-tyloi::Tensor tyloi::state::copy_ring_rows(Tensor destination, const Tensor& source, std::int64_t axis,
-                                           std::int64_t end, std::int64_t keep) {
+tyloi::tensor::Tensor tyloi::state::copy_ring_rows(tyloi::tensor::Tensor destination,
+                                                   const tyloi::tensor::Tensor& source, std::int64_t axis,
+                                                   std::int64_t end, std::int64_t keep) {
     const auto from_capacity = source.size(axis), to_capacity = destination.size(axis);
     if (from_capacity <= 0 || to_capacity <= 0 || keep < 0 || end < keep || keep > std::min(from_capacity, to_capacity))
         throw std::invalid_argument("invalid KV ring copy");
@@ -78,8 +80,9 @@ tyloi::state::KvView tyloi::state::grow_kv(const KvView& cache, std::int64_t cap
     const auto old_capacity = key.size(2);
     const auto layout =
         kv_layout(cache.batch, cache.heads, old_capacity, cache.head_dim, false, cache.dtype, cache.quantization);
-    const auto storage_dtype =
-        key.device().is_metal() && cache.quantization.enabled() ? ScalarType::uint32 : layout.storage_dtype;
+    const auto storage_dtype = key.device().is_metal() && cache.quantization.enabled()
+                                   ? tyloi::tensor::ScalarType::uint32
+                                   : layout.storage_dtype;
     if (key.size(3) != layout.key_width || value.size(3) != layout.value_width || key.scalar_type() != storage_dtype ||
         value.scalar_type() != storage_dtype || capacity <= old_capacity || keep < 0 || keep > old_capacity)
         throw std::invalid_argument("invalid KV cache growth");
@@ -103,7 +106,7 @@ void tyloi::state::RingKvAppend::preserve(KvView& cache, std::int64_t window) {
 void tyloi::state::RingKvAppend::finish(std::int64_t end) {
     for (auto& entry : entries_) {
         const auto& current = *entry.current;
-        const auto unchanged = [](const Tensor& value, const Tensor& original) {
+        const auto unchanged = [](const tyloi::tensor::Tensor& value, const tyloi::tensor::Tensor& original) {
             return value.device().is_metal() ? value.same_view(original)
                                              : value.dense().data_ptr() == original.dense().data_ptr();
         };

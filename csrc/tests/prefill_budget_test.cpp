@@ -9,11 +9,13 @@
 #include <array>
 #include <limits>
 
-using test_check::require;
+using tyloi::test::require;
 
 namespace {
 
-std::vector<std::pair<tyloi::Device, std::size_t>> graph_growth() { return {{tyloi::Device{tyloi::kCPU}, 4096}}; }
+std::vector<std::pair<tyloi::tensor::Device, std::size_t>> graph_growth() {
+    return {{tyloi::tensor::Device{tyloi::tensor::kCPU}, 4096}};
+}
 
 tyloi::StepSequence<int> graph_step() {
     co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, graph_growth()};

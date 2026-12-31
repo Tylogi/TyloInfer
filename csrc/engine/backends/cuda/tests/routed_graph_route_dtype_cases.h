@@ -10,5 +10,5 @@ using resident_overlap_detail::require;
 using resident_overlap_detail::routes;
 using resident_overlap_detail::width;
 } // namespace routed_graph_route_dtype_detail
-void verify_routed_graph_route_dtypes(const std::shared_ptr<TqTable>& table, Executor& executor);
+void verify_routed_graph_route_dtypes(const std::shared_ptr<encoding::TqTable>& table, Executor& executor);
 } // namespace tyloi::cuda::test

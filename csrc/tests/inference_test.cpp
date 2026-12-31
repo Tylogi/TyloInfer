@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <utility>
 
-using test_check::require;
+using tyloi::test::require;
 int main() {
     using namespace tyloi::engine;
     using tyloi::models::stop_token_ids;
@@ -88,7 +88,7 @@ int main() {
     gguf_set_val_bool(metadata.get(), "tokenizer.ggml.add_bos_token", false);
     std::vector<uint8_t> bytes(gguf_get_meta_size(metadata.get()));
     gguf_get_meta_data(metadata.get(), bytes.data());
-    Tokenizer tokenizer(bytes);
+    tyloi::text::Tokenizer tokenizer(bytes);
     require(tokenizer.is_eog(5));
     require(tokenizer.is_eog(7));
     InferenceRequest text;
@@ -139,12 +139,12 @@ int main() {
     chat.chat_parser = tyloi::test::content_parser();
     check_stream(chat);
     try {
-        ChatStream invalid(nullptr);
+        tyloi::text::ChatStream invalid(nullptr);
         require(false);
     } catch (const std::invalid_argument&) {
     }
     {
-        ChatStream stream(chat.chat_parser);
+        tyloi::text::ChatStream stream(chat.chat_parser);
         InferenceResult result;
         TokenOutput output;
         stream.parse("a", true, "retry", result, output);

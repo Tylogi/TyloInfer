@@ -25,23 +25,24 @@
 #include <iostream>
 #include <stdexcept>
 
-using tyloi::DenseTensor;
-using tyloi::GgmlQuantizedTensor;
-using tyloi::Tensor;
+using tyloi::encoding::GgmlQuantizedTensor;
+using tyloi::tensor::DenseTensor;
+using tyloi::tensor::Tensor;
 
 namespace gguf_prefill {
 void test_prefill_uploads() {
     using namespace tyloi;
-    const Device device(kCUDA, 0);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
     constexpr std::size_t image_bytes = 4096;
     weights::PrefillExpertUploads transfers(cuda::current_stream(device.index));
-    const auto waves =
-        transfers.reserve_waves(5, 4, image_bytes, 4 * image_bytes, TensorOptions{}.device(device).dtype(kUInt8));
+    const auto waves = transfers.reserve_waves(
+        5, 4, image_bytes, 4 * image_bytes, tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kUInt8));
     require(waves.buffers == 2 && waves.experts == 2,
             "prefill upload blocked overlap despite room for two smaller waves");
     weights::PrefillExpertUploads near_limit(cuda::current_stream(device.index));
     const auto fitted =
-        near_limit.reserve_waves(9, 8, image_bytes, 14 * image_bytes, TensorOptions{}.device(device).dtype(kUInt8));
+        near_limit.reserve_waves(9, 8, image_bytes, 14 * image_bytes,
+                                 tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kUInt8));
     require(fitted.buffers == 2 && fitted.experts == 7,
             "prefill upload halved a wave when both buffers could fit seven experts");
     weights::PrefillHostPackets packets;
@@ -56,7 +57,7 @@ void test_prefill_uploads() {
     const auto ready = first->upload(target, 6, transfers.stream());
     require(packets.reclaim(6) == 0, "a leased prefill host packet was reclaimed");
     ready->synchronize();
-    const auto actual = target.narrow(0, 0, 6).to(kCPU);
+    const auto actual = target.narrow(0, 0, 6).to(tyloi::tensor::kCPU);
     const std::array expected{std::byte{1}, std::byte{2}, std::byte{0}, std::byte{0}, std::byte{3}, std::byte{4}};
     require(std::equal(expected.begin(), expected.end(), actual.data_ptr<std::byte>()),
             "an asynchronous prefill upload changed packet bytes");
@@ -95,14 +96,14 @@ void test_pinned_startup_priority() {
     std::size_t room = 12 * 128;
     int passes = 0, pinned_roles = 0;
     plan.warm(
-        Device(kCUDA, 0), 0, [] { return std::size_t{0}; },
+        tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), 0, [] { return std::size_t{0}; },
         [&] {
             ++passes;
             return RoutedStartupHostSpace{room, 0};
         },
         [] { return std::size_t{3 * 128}; },
         [&](RoutedStartupTier tier, std::uint64_t bank, std::span<const std::int64_t> experts,
-            std::span<const DenseTensor>) {
+            std::span<const tyloi::tensor::DenseTensor>) {
             require(tier == RoutedStartupTier::host, "zero device budget loaded a device expert");
             for (auto expert : experts) {
                 auto& image = sources[bank - 1].images[expert];
@@ -126,7 +127,7 @@ void test_pinned_startup_priority() {
         std::size_t freed = 0;
         bool loaded = false;
         startup.warm(
-            Device(kCUDA, 0), 0, [] { return std::size_t{0}; },
+            tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), 0, [] { return std::size_t{0}; },
             [&] { return RoutedStartupHostSpace{384 + freed, 0, 512 - freed, spare + freed}; },
             [&] {
                 require(freed == std::min(256u, 384u - spare), "pinned growth ran before mirror release");
@@ -154,10 +155,10 @@ void test_pinned_startup_priority() {
         std::size_t reclaimed = 0;
         room = 0;
         plan.warm(
-            Device(kCUDA, 0), 0, [] { return std::size_t{0}; },
+            tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), 0, [] { return std::size_t{0}; },
             [&] { return RoutedStartupHostSpace{room, reclaimed ? 0u : 128u}; }, [] { return std::size_t{0}; },
             [&](RoutedStartupTier tier, std::uint64_t bank, std::span<const std::int64_t> experts,
-                std::span<const DenseTensor>) {
+                std::span<const tyloi::tensor::DenseTensor>) {
                 require(tier == RoutedStartupTier::host && bank >= 4, "startup moved a resident expert");
                 for (auto expert : experts) {
                     auto& image = sources[bank - 1].images[expert];
@@ -194,10 +195,10 @@ void test_pinned_startup_priority() {
         std::size_t reclaimed = 0, loaded = 0;
         room = 0;
         late_plan.warm(
-            Device(kCUDA, 0), 0, [] { return std::size_t{0}; },
+            tyloi::tensor::Device(tyloi::tensor::kCUDA, 0), 0, [] { return std::size_t{0}; },
             [&] { return RoutedStartupHostSpace{room, reclaimed ? 0u : 128u, 768}; }, [] { return std::size_t{0}; },
             [&](RoutedStartupTier tier, std::uint64_t bank, std::span<const std::int64_t> experts,
-                std::span<const DenseTensor> slots) {
+                std::span<const tyloi::tensor::DenseTensor> slots) {
                 require(tier == RoutedStartupTier::host && slots.empty(),
                         "late source reclamation allocated device storage");
                 for (const auto expert : experts) {
@@ -229,7 +230,7 @@ void test_expert_staging_reclaim(int device_index) {
 
     auto bank = std::make_shared<GgmlExpertBank>();
     bank->cache = cache;
-    bank->target = Device(kCUDA, device_index);
+    bank->target = tyloi::tensor::Device(tyloi::tensor::kCUDA, device_index);
     bank->experts = 1;
     bank->image.type = GGML_TYPE_Q8_0;
     bank->image.out = 32;
@@ -271,16 +272,17 @@ void test_expert_staging_reclaim(int device_index) {
 void test_mixed_projection_inputs(tyloi::cuda::Executor& executor) {
     using namespace tyloi;
     constexpr std::int64_t columns = 256, rows = 32;
-    const Device device(kCUDA, 0);
-    const auto cpu = TensorOptions{}.device(kCPU);
-    const auto gpu = TensorOptions{}.device(device).dtype(kFloat16);
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
+    const auto cpu = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU);
+    const auto gpu = tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kFloat16);
     const auto encoded = [&](float phase) {
-        auto weight = std::make_shared<GgmlQuantizedTensor>();
+        auto weight = std::make_shared<tyloi::encoding::GgmlQuantizedTensor>();
         weight->type = GGML_TYPE_Q4_K;
         weight->out = rows;
         weight->neuron_len = columns;
         weight->row_bytes = ggml_row_size(weight->type, columns);
-        auto bytes = cuda::empty({rows * static_cast<std::int64_t>(weight->row_bytes)}, cpu.dtype(kUInt8));
+        auto bytes =
+            cuda::empty({rows * static_cast<std::int64_t>(weight->row_bytes)}, cpu.dtype(tyloi::tensor::kUInt8));
         std::array<float, columns> values{};
         for (std::int64_t row = 0; row < rows; ++row) {
             for (std::int64_t column = 0; column < columns; ++column)
@@ -290,10 +292,10 @@ void test_mixed_projection_inputs(tyloi::cuda::Executor& executor) {
                                   columns);
         }
         weight->packed = bytes.to(device);
-        return Tensor(weight);
+        return tyloi::tensor::Tensor(weight);
     };
     const auto first = encoded(.3f), second = encoded(1.7f);
-    const Tensor dense = cuda::full({7, columns}, .0625, gpu);
+    const tyloi::tensor::Tensor dense = cuda::full({7, columns}, .0625, gpu);
     const auto input = cuda::full({1, 1, columns}, .125, gpu);
     const std::array weights{dense, first, second};
     auto project = executor.projector(cuda::Executor::current_ffn());
@@ -303,18 +305,18 @@ void test_mixed_projection_inputs(tyloi::cuda::Executor& executor) {
             "mixed projection order or joined prefix changed");
     const std::array values{output[0].narrow(-1, 0, 7), output[0].narrow(-1, 7, rows), output[1]};
     for (std::size_t i = 0; i < weights.size(); ++i) {
-        const auto expected = project.run(weights[i], input).to(kCPU, kFloat32);
-        const auto actual = values[i].to(kCPU, kFloat32);
+        const auto expected = project.run(weights[i], input).to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
+        const auto actual = values[i].to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
         require(actual.sizes() == expected.sizes(), "mixed projection shape differs");
         for (std::int64_t item = 0; item < actual.numel(); ++item)
             require(std::abs(actual.data_ptr<float>()[item] - expected.data_ptr<float>()[item]) < 1e-3f,
                     "mixed projection differs from the independent projections");
     }
-    const std::vector encoded_pair{*first.representation<GgmlQuantizedTensor>(),
-                                   *second.representation<GgmlQuantizedTensor>()};
-    for (const auto dtype : {kFloat16, kFloat32}) {
+    const std::vector encoded_pair{*first.representation<tyloi::encoding::GgmlQuantizedTensor>(),
+                                   *second.representation<tyloi::encoding::GgmlQuantizedTensor>()};
+    for (const auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
         const auto typed_input = input.to(dtype);
-        DenseTensor joined;
+        tyloi::tensor::DenseTensor joined;
         const auto packed_parts = cuda::gguf::project_group(encoded_pair, typed_input, &joined);
         const auto reference_parts = cuda::gguf::project_group(encoded_pair, typed_input);
         require(joined.defined() && joined.size(-1) == 2 * rows && joined.scalar_type() == dtype,
@@ -322,8 +324,8 @@ void test_mixed_projection_inputs(tyloi::cuda::Executor& executor) {
         require(packed_parts[0].data_ptr() == joined.data_ptr() &&
                     packed_parts[1].data_ptr() == joined.narrow(-1, rows, rows).data_ptr(),
                 "projection outputs do not alias their slices of the joined output");
-        const auto actual = joined.to(kCPU, kFloat32);
-        const auto expected = cuda::cat(reference_parts, -1).to(kCPU, kFloat32);
+        const auto actual = joined.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
+        const auto expected = cuda::cat(reference_parts, -1).to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
         require(
             std::equal(actual.data_ptr<float>(), actual.data_ptr<float>() + actual.numel(), expected.data_ptr<float>()),
             "joined projection changed numerical results");
@@ -337,26 +339,29 @@ void test_mixed_projection_inputs(tyloi::cuda::Executor& executor) {
     rotated.rotation.emplace();
     require(!shared.accepts_indexed_input(rotated, matrix, 1), "shared expert accepted a different input basis");
     const auto packet = cuda::gguf::prepare_indexed_input(encoded_pair[0], matrix);
-    const auto reused = shared.forward(project, matrix, 1, packet).to(kCPU, kFloat32);
-    const auto reference = shared.forward(project, matrix, 1).to(kCPU, kFloat32);
+    const auto reused = shared.forward(project, matrix, 1, packet).to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
+    const auto reference = shared.forward(project, matrix, 1).to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
     require(
         std::equal(reused.data_ptr<float>(), reused.data_ptr<float>() + reused.numel(), reference.data_ptr<float>()),
         "shared expert output changed when reusing the routed packet");
     for (const int tokens : {1, 2, 3, 4, 5, 8, 32}) {
-        auto host = cuda::empty({tokens, 2 * columns}, cpu.dtype(kFloat32));
+        auto host = cuda::empty({tokens, 2 * columns}, cpu.dtype(tyloi::tensor::kFloat32));
         for (std::int64_t i = 0; i < host.numel(); ++i)
             host.data_ptr<float>()[i] = float(.5 * std::sin(i * .031));
-        const auto gate_up = host.to(device, kFloat16);
+        const auto gate_up = host.to(device, tyloi::tensor::kFloat16);
         const auto gate = gate_up.narrow(-1, 0, columns);
         const auto up = gate_up.narrow(-1, columns, columns);
-        const auto expected = project.run(first, (gate * cuda::sigmoid(gate)) * up).to(kCPU, kFloat32);
+        const auto expected =
+            project.run(first, (gate * cuda::sigmoid(gate)) * up).to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
         const auto actual =
-            cuda::gguf::project_swiglu(*first.representation<GgmlQuantizedTensor>(), gate_up).to(kCPU, kFloat32);
+            cuda::gguf::project_swiglu(*first.representation<tyloi::encoding::GgmlQuantizedTensor>(), gate_up)
+                .to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
         for (const bool separate : {false, true}) {
             const auto g = separate ? gate.contiguous() : gate;
             const auto u = separate ? up.contiguous() : up;
             const auto split =
-                cuda::gguf::project_swiglu(*first.representation<GgmlQuantizedTensor>(), g, u).to(kCPU, kFloat32);
+                cuda::gguf::project_swiglu(*first.representation<tyloi::encoding::GgmlQuantizedTensor>(), g, u)
+                    .to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
             require(std::memcmp(split.data_ptr(), actual.data_ptr(), actual.nbytes()) == 0,
                     "split or strided SwiGLU changed the joined projection result");
         }

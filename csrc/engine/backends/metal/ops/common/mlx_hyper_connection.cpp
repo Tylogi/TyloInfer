@@ -12,7 +12,7 @@ using namespace mlx::core;
 
 namespace {
 array sinkhorn(array logits, int iterations) {
-    if (logits.shape(-1) == 2 && default_device() == Device::gpu) {
+    if (logits.shape(-1) == 2 && default_device() == tensor::Device::gpu) {
         static const auto kernel = fast::metal_kernel("hyper_connection_sinkhorn2", {"logits"}, {"result"}, R"METAL(
             const uint row = thread_position_in_grid.x;
             if (row >= uint(logits_shape[0])) return;
@@ -73,7 +73,7 @@ std::optional<DecodeProjection> decode_projection(const array& residual, const a
         residual.shape(1) <= 0 || residual.shape(2) <= 0 ||
         residual.shape(0) > (epilogue ? hy4_packed_decode_rows : 6) / residual.shape(1) || !std::isfinite(epsilon) ||
         epsilon <= 0 || (residual.dtype() != float16 && residual.dtype() != bfloat16) ||
-        default_device() != Device::gpu)
+        default_device() != tensor::Device::gpu)
         return std::nullopt;
     const int width = weight.shape(1), outputs = weight.shape(0);
     if (width <= 0 || width % 1024 || width / residual.shape(2) != residual.shape(3) || width % residual.shape(2) ||
@@ -266,7 +266,7 @@ array collapse_branch(const array& residual, const array& pre, float scale, cons
                       bool packed_decode) {
     if (branch_norm && compact_hy4_residual(residual, packed_decode) &&
         pre.shape() == Shape{residual.shape(0), residual.shape(1), 4} && branch_norm->width() == 3072 && scale == 1.f &&
-        default_device() == Device::gpu)
+        default_device() == tensor::Device::gpu)
         return decode_collapse_norm(residual, pre, *branch_norm);
     auto branch = squeeze(matmul(expand_dims(astype(pre, residual.dtype()), -2), residual), -2);
     if (scale != 1.f)
@@ -375,7 +375,7 @@ MlxHyperConnection::expand_and_collapse(const array& residual, const array& bran
 
 array MlxHyperConnection::expand(const array& residual, const array& branch, const MlxHyperConnectionState& state) {
     if (state.combination && residual.ndim() == 4 && residual.size() > 0 &&
-        residual.size() <= std::size_t(std::numeric_limits<int>::max()) && default_device() == Device::gpu &&
+        residual.size() <= std::size_t(std::numeric_limits<int>::max()) && default_device() == tensor::Device::gpu &&
         residual.dtype() == branch.dtype() && (residual.dtype() == float16 || residual.dtype() == bfloat16) &&
         state.combination->shape() ==
             Shape{residual.shape(0), residual.shape(1), residual.shape(2), residual.shape(2)} &&

@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+namespace tyloi::text {
+
 // TODO: reimplement this structure in endian-independent way
 struct unicode_cpt_flags {
     enum {
@@ -109,3 +111,5 @@ bool unicode_cpt_is_han(uint32_t cpt);
 
 std::vector<std::string> unicode_regex_split(const std::string& text, const std::vector<std::string>& regex_exprs,
                                              bool byte_encode = true);
+
+} // namespace tyloi::text

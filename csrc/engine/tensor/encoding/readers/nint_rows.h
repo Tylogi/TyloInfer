@@ -7,12 +7,8 @@
 #include <vector>
 #include "engine/tensor/encoding/readers/span.h"
 
-namespace tyloi {
-namespace detail {
-class PackedRowRead;
-}
-
-// Portable selected-row wire protocol shared by Metal and CUDA. Six uint32
+namespace tyloi::encoding {
+class PackedRowRead; // Portable selected-row wire protocol shared by Metal and CUDA. Six uint32
 // words per row: q/scale/min byte offsets, q/k widths and bit shifts, group
 // size, and two raw FP16 neuron anchors. Each copied stream has a guard byte.
 class NintRowBatch {
@@ -60,7 +56,7 @@ class NintRows {
     // q/k cohort as a contiguous range, rather than issuing I/O per neuron.
     // Adaptive selectors and the original quantization profile are preserved.
     std::vector<std::uint8_t> slice_rows_blob(std::int64_t begin, std::int64_t end) const;
-    detail::PackedRowRead prepare_rows_blob(std::int64_t begin, std::int64_t end) const;
+    PackedRowRead prepare_rows_blob(std::int64_t begin, std::int64_t end) const;
     std::size_t row_range_nbytes(std::int64_t begin, std::int64_t end) const;
     std::uint64_t row_values_bits(std::int64_t begin, std::int64_t end) const;
 
@@ -87,4 +83,4 @@ class NintRows {
     bool adaptive_ = false;
     bool parallel_reads_ = false;
 };
-} // namespace tyloi
+} // namespace tyloi::encoding

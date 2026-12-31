@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+namespace tyloi::text::chat {
+
 class common_chat_peg_builder;
 
 // ============================================================================
@@ -40,8 +42,6 @@ struct compare_variants_result {
     std::string output_A;
     std::string output_B;
 };
-
-namespace autoparser {
 
 // ============================================================================
 // High-level params for parser generation
@@ -404,8 +404,6 @@ class peg_generator {
                                               const autoparser& autoparser);
 };
 
-} // namespace autoparser
-
 enum segment_type { TEXT, MARKER };
 
 inline std::ostream& operator<<(std::ostream& os, const segment_type& type) {
@@ -429,3 +427,5 @@ struct segment {
 
     bool operator!=(const segment& other) const { return !(*this == other); }
 };
+
+} // namespace tyloi::text::chat

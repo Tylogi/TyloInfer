@@ -15,7 +15,7 @@
 #include <vector>
 #include <unordered_map>
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 struct value_t;
 using value = std::shared_ptr<value_t>;
@@ -733,4 +733,4 @@ struct value_kwarg_t : public value_t {
 };
 using value_kwarg = std::shared_ptr<value_kwarg_t>;
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

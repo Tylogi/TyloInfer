@@ -7,17 +7,17 @@
 
 const std::vector<std::filesystem::path>& MemoryTensorSource::source_paths() const noexcept { return paths; }
 const std::unordered_map<std::string, std::string>& MemoryTensorSource::metadata() const noexcept { return meta; }
-const std::vector<tyloi::TensorMetadata>& MemoryTensorSource::tensors() const noexcept { return records; }
-std::shared_ptr<const tyloi::RowResidualFile> MemoryTensorSource::row_residual(std::string_view name) const {
+const std::vector<tyloi::weights::TensorMetadata>& MemoryTensorSource::tensors() const noexcept { return records; }
+std::shared_ptr<const tyloi::weights::RowResidualFile> MemoryTensorSource::row_residual(std::string_view name) const {
     return find_tensor(name) ? residual : nullptr;
 }
-const tyloi::TensorMetadata* MemoryTensorSource::find_tensor(std::string_view name) const noexcept {
+const tyloi::weights::TensorMetadata* MemoryTensorSource::find_tensor(std::string_view name) const noexcept {
     for (const auto& record : records)
         if (record.name == name)
             return &record;
     return nullptr;
 }
-tyloi::source::Source::TensorReader MemoryTensorSource::tensor_reader(std::string_view name) const {
+tyloi::weights::Source::TensorReader MemoryTensorSource::tensor_reader(std::string_view name) const {
     if (!find_tensor(name))
         throw std::out_of_range("memory fixture tensor");
     auto image = std::make_shared<const std::vector<uint8_t>>(bytes);

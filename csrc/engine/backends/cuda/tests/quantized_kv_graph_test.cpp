@@ -25,14 +25,16 @@ void require(bool value, const char* message) {
         throw std::runtime_error(message);
 }
 
-Tensor values(std::initializer_list<std::int64_t> shape, int seed, Device device, ScalarType dtype = kFloat32) {
-    auto host = gpu::empty(shape, TensorOptions{}.device(kCPU).dtype(kFloat32));
+tyloi::tensor::Tensor values(std::initializer_list<std::int64_t> shape, int seed, tyloi::tensor::Device device,
+                             tyloi::tensor::ScalarType dtype = tyloi::tensor::kFloat32) {
+    auto host =
+        gpu::empty(shape, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (std::int64_t i = 0; i < host.numel(); ++i)
         host.data_ptr<float>()[i] = .3f * std::sin(float(i + 13 * seed) * .173f);
     return host.to(device).to(dtype);
 }
 
-void exact(const Tensor& left, const Tensor& right, const char* message) {
+void exact(const tyloi::tensor::Tensor& left, const tyloi::tensor::Tensor& right, const char* message) {
     const auto a = left.dense().contiguous().cpu(), b = right.dense().contiguous().cpu();
     require(a.sizes() == b.sizes() && a.scalar_type() == b.scalar_type() &&
                 std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()) == 0,
@@ -41,18 +43,18 @@ void exact(const Tensor& left, const Tensor& right, const char* message) {
 
 // Codec quality is tested separately. This independent softmax reference uses
 // the decoded packed rows and the actual per-request causal positions.
-void oracle(const Tensor& result, const Tensor& query, const state::KvView& cache,
+void oracle(const tyloi::tensor::Tensor& result, const tyloi::tensor::Tensor& query, const state::KvView& cache,
             const std::vector<std::int64_t>& positions, const std::vector<std::int64_t>& lengths) {
-    const auto q = query.dense().to(kFloat32).cpu().contiguous();
+    const auto q = query.dense().to(tyloi::tensor::kFloat32).cpu().contiguous();
     const auto k = gpu::cuda_kv_decode(cache.physical_key.dense(), int(cache.head_dim), cache.quantization.key_bits(),
-                                       false, kFloat32)
+                                       false, tyloi::tensor::kFloat32)
                        .cpu()
                        .contiguous();
     const auto v = gpu::cuda_kv_decode(cache.physical_value.dense(), int(cache.head_dim),
-                                       cache.quantization.value_bits(), true, kFloat32)
+                                       cache.quantization.value_bits(), true, tyloi::tensor::kFloat32)
                        .cpu()
                        .contiguous();
-    const auto output = result.dense().to(kFloat32).cpu().contiguous();
+    const auto output = result.dense().to(tyloi::tensor::kFloat32).cpu().contiguous();
     const int batch = int(q.size(0)), heads = int(q.size(1)), tokens = int(q.size(2));
     const int width = int(q.size(3)), kv_heads = int(cache.heads), capacity = int(k.size(2));
     for (int b = 0; b < batch; ++b)
@@ -88,8 +90,8 @@ void oracle(const Tensor& result, const Tensor& query, const state::KvView& cach
             }
 }
 
-void check_layout(Device device) {
-    for (const auto dtype : {kFloat16, kBFloat16})
+void check_layout(tyloi::tensor::Device device) {
+    for (const auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kBFloat16})
         for (double bits : {0., 3.5, 8.}) {
             auto cache = state::allocate_kv(1, 2, 32, 64, false, device, dtype, {bits});
             require(gpu::supports_contiguous_kv_graph(cache, device), "Valid KV graph layout declined");
@@ -109,21 +111,21 @@ void check_layout(Device device) {
             bad.physical_value = ops::slice(bad.physical_value, 3, 0, bad.physical_value.size(3) - 1);
             require(!gpu::supports_contiguous_kv_graph(bad, device), "Truncated value rows accepted");
         }
-    const auto dense = state::allocate_kv(1, 1, 8, 513, false, device, kFloat16);
+    const auto dense = state::allocate_kv(1, 1, 8, 513, false, device, tyloi::tensor::kFloat16);
     require(!gpu::supports_contiguous_kv_graph(dense, device), "Dense graph width limit changed");
 }
 
-void check_packed_rope_write(Device device) {
+void check_packed_rope_write(tyloi::tensor::Device device) {
     // This is the BF16 fusion geometry. A packed cache must decline the dense
     // writer without modifying even one word, then use rope + packed append.
     constexpr int capacity = 16, width = 128, heads = 32, kv_heads = 8;
     require(gpu::Executor::current().attention_options().fused_rope_kv,
             "Packed rope regression requires the dense rope fusion enabled");
-    auto cache = state::allocate_kv(1, kv_heads, capacity, width, false, device, kBFloat16, {8.});
-    auto reference = state::allocate_kv(1, kv_heads, capacity, width, false, device, kBFloat16, {8.});
-    const auto q = values({1, heads, 1, width}, 51, device, kBFloat16);
-    const auto k = values({1, kv_heads, 1, width}, 52, device, kBFloat16);
-    const auto v = values({1, kv_heads, 1, width}, 53, device, kBFloat16);
+    auto cache = state::allocate_kv(1, kv_heads, capacity, width, false, device, tyloi::tensor::kBFloat16, {8.});
+    auto reference = state::allocate_kv(1, kv_heads, capacity, width, false, device, tyloi::tensor::kBFloat16, {8.});
+    const auto q = values({1, heads, 1, width}, 51, device, tyloi::tensor::kBFloat16);
+    const auto k = values({1, kv_heads, 1, width}, 52, device, tyloi::tensor::kBFloat16);
+    const auto v = values({1, kv_heads, 1, width}, 53, device, tyloi::tensor::kBFloat16);
     const auto position = ops::arange(3, 4, device);
     const auto length = ops::arange(4, 5, device);
     const auto rope = ops::make_rope(capacity, width, 10000., device, {}, false, true);
@@ -140,7 +142,7 @@ void check_packed_rope_write(Device device) {
         }
         return ops::attention({query, k, v, position, position, length, {}, 3, capacity}, cache, {.bf16 = true}).value;
     };
-    Tensor output;
+    tyloi::tensor::Tensor output;
     gpu::DecodeWindow window(mfq_current_cuda_stream());
     auto recording = window.begin_capture();
     while (recording->next()) {
@@ -176,8 +178,8 @@ void check_packed_rope_write(Device device) {
     }
 }
 
-void run(Device device, int batch, int width, int tokens, double bits, ScalarType dtype, int capacity = 64,
-         int prefix = 16) {
+void run(tyloi::tensor::Device device, int batch, int width, int tokens, double bits, tyloi::tensor::ScalarType dtype,
+         int capacity = 64, int prefix = 16) {
     constexpr int kv_heads = 2, heads = 6;
     auto cache = state::allocate_kv(batch, kv_heads, capacity, width, false, device, dtype, {bits});
     auto reference = state::allocate_kv(batch, kv_heads, capacity, width, false, device, dtype, {bits});
@@ -191,8 +193,10 @@ void run(Device device, int batch, int width, int tokens, double bits, ScalarTyp
     ops::append_kv(reference, initial_k, initial_v, initial_positions, 0);
     ops::copy_into(cache.physical_key, reference.physical_key);
     ops::copy_into(cache.physical_value, reference.physical_value);
-    const auto positions = ops::zeros({batch, tokens}, TensorOptions{}.device(device).dtype(kInt64));
-    const auto lengths = ops::zeros({batch}, TensorOptions{}.device(device).dtype(kInt64));
+    const auto positions =
+        ops::zeros({batch, tokens}, tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kInt64));
+    const auto lengths =
+        ops::zeros({batch}, tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kInt64));
     std::vector<std::int64_t> host_positions(batch * tokens), host_lengths(batch);
     const auto set_positions = [&](int start) {
         for (int b = 0; b < batch; ++b) {
@@ -206,12 +210,12 @@ void run(Device device, int batch, int width, int tokens, double bits, ScalarTyp
     const auto evaluate = [&](state::KvView target) {
         ops::append_kv(target, k, v, positions, prefix);
         auto output = ops::attention({q, k, v, positions, positions, lengths, {}, prefix, capacity}, target,
-                                     {.bf16 = dtype == kBFloat16});
+                                     {.bf16 = dtype == tyloi::tensor::kBFloat16});
         require(output.token_major, "Packed KV output layout changed");
         return output.value;
     };
     set_positions(prefix);
-    Tensor output;
+    tyloi::tensor::Tensor output;
     gpu::DecodeWindow window(mfq_current_cuda_stream());
     auto recording = window.begin_capture();
     while (recording->next()) {
@@ -268,17 +272,17 @@ void run(Device device, int batch, int width, int tokens, double bits, ScalarTyp
         exact(output, after_restore, "Packed session restore changed continuation");
     }
 }
-void check_paged_prefill(Device device) {
+void check_paged_prefill(tyloi::tensor::Device device) {
     constexpr int batch = 2, heads = 6, kv_heads = 2, length = 73, page_size = 16, chunk_pages = 4;
     constexpr int logical_pages = (length + page_size - 1) / page_size;
     for (double bits : {3.5, 8.})
         for (int width : {64, 256, 384}) {
             const state::KvQuantization quant{bits};
-            const auto k = values({batch, kv_heads, length, width}, 41, device, kFloat16);
-            const auto v = values({batch, kv_heads, length, width}, 42, device, kFloat16);
+            const auto k = values({batch, kv_heads, length, width}, 41, device, tyloi::tensor::kFloat16);
+            const auto v = values({batch, kv_heads, length, width}, 42, device, tyloi::tensor::kFloat16);
             const auto pk = gpu::cuda_kv_encode(k.dense(), quant.key_bits(), false);
             const auto pv = gpu::cuda_kv_encode(v.dense(), quant.value_bits(), true);
-            std::vector<Tensor> key_chunks, value_chunks;
+            std::vector<tyloi::tensor::Tensor> key_chunks, value_chunks;
             std::vector<std::int64_t> key_addresses, value_addresses;
             for (int chunk = 0; chunk < (batch * logical_pages + chunk_pages - 1) / chunk_pages; ++chunk) {
                 key_chunks.push_back(ops::zeros({chunk_pages, kv_heads, page_size, pk.size(-1)}, pk.options()));
@@ -286,7 +290,9 @@ void check_paged_prefill(Device device) {
                 key_addresses.push_back(reinterpret_cast<std::int64_t>(key_chunks.back().dense().data_ptr()));
                 value_addresses.push_back(reinterpret_cast<std::int64_t>(value_chunks.back().dense().data_ptr()));
             }
-            auto host_table = gpu::empty({batch, logical_pages}, TensorOptions{}.device(kCPU).dtype(kInt32));
+            auto host_table =
+                gpu::empty({batch, logical_pages},
+                           tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt32));
             for (int b = 0; b < batch; ++b)
                 for (int page = 0; page < logical_pages; ++page)
                     host_table.data_ptr<std::int32_t>()[b * logical_pages + page] = batch * page + (1 - b);
@@ -297,7 +303,7 @@ void check_paged_prefill(Device device) {
                                         chunk_pages,
                                         kv_heads};
             gpu::cuda_kv_write_paged(pages, pk, pv, ops::arange(0, length, device).dense());
-            for (auto dtype : {kFloat16, kFloat32}) {
+            for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
                 exact(gpu::cuda_kv_decode_paged(pages, batch, length, width, quant.key_bits(), false, dtype),
                       gpu::cuda_kv_decode(pk, width, quant.key_bits(), false, dtype), "Paged K prefix decode differs");
                 exact(gpu::cuda_kv_decode_paged(pages, batch, length, width, quant.value_bits(), true, dtype),
@@ -305,7 +311,8 @@ void check_paged_prefill(Device device) {
             }
             if (width != 256)
                 continue;
-            auto contiguous = state::allocate_kv(batch, kv_heads, length, width, false, device, kFloat16, quant);
+            auto contiguous =
+                state::allocate_kv(batch, kv_heads, length, width, false, device, tyloi::tensor::kFloat16, quant);
             ops::copy_into(contiguous.physical_key, pk);
             ops::copy_into(contiguous.physical_value, pv);
             auto paged = contiguous;
@@ -347,7 +354,7 @@ int main() try {
         return 77;
     gpu::Executor executor({}, mfq_current_cuda_device());
     auto scope = executor.enter();
-    const Device device{kCUDA, mfq_current_cuda_device()};
+    const tyloi::tensor::Device device{tyloi::tensor::kCUDA, mfq_current_cuda_device()};
     check_layout(device);
     check_packed_rope_write(device);
     check_paged_prefill(device);
@@ -355,24 +362,24 @@ int main() try {
     int cases = 0;
     for (double bits : {2.5, 8.})
         for (int width : {1, 2, 4, 8, 16}) {
-            run(device, 1, width, 3, bits, kFloat16);
+            run(device, 1, width, 3, bits, tyloi::tensor::kFloat16);
             ++cases;
         }
     for (double bits : {3.5, 8.})
         for (int batch : {1, 2})
             for (int width : {64, 384, 1024})
                 for (int tokens : {1, 3, 4, 8}) {
-                    run(device, batch, width, tokens, bits, kFloat16);
+                    run(device, batch, width, tokens, bits, tyloi::tensor::kFloat16);
                     ++cases;
                 }
     for (double bits : {3.5, 8.}) {
         // Replays activate and then empty partitions within the same graph.
-        run(device, 2, 64, 8, bits, kFloat16, 512, 1);
+        run(device, 2, 64, 8, bits, tyloi::tensor::kFloat16, 512, 1);
         ++cases;
-        run(device, 2, 256, 4, bits, kFloat16, 8192, 4091);
+        run(device, 2, 256, 4, bits, tyloi::tensor::kFloat16, 8192, 4091);
         ++cases;
     }
-    run(device, 1, 128, 3, 8., kBFloat16);
+    run(device, 1, 128, 3, 8., tyloi::tensor::kBFloat16);
     ++cases;
     std::cout << "PASS: packed KV graph " << cases
               << " cases, dynamic positions, suffix overwrite, causal oracle, host snapshot continuation\n";

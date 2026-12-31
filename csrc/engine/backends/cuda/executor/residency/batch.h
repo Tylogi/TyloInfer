@@ -14,12 +14,12 @@ namespace tyloi::weights {
 
 struct ExpertBatch::Impl {
     ~Impl();
-    std::vector<Tensor> gate_up_weights;
-    Tensor down_weight, ids;
+    std::vector<tensor::Tensor> gate_up_weights;
+    tensor::Tensor down_weight, ids;
     TqMoeBanks tq;
     std::shared_ptr<const MfeTensor> gate, up, gate_up, down;
     std::shared_ptr<const MfeTensor> cpu_gate, cpu_up, cpu_gate_up, cpu_down;
-    std::shared_ptr<const DenseTensor> dense_gate, dense_up, dense_gate_up, dense_down;
+    std::shared_ptr<const tensor::DenseTensor> dense_gate, dense_up, dense_gate_up, dense_down;
     MoeRoutePlan route;
     std::optional<ExpertRows> indexed_rows;
     std::shared_ptr<cuda::RouteReadback> route_readback;

@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi::detail {
+namespace tyloi::encoding {
 inline void rebase_packed_range(std::span<std::uint8_t> output, std::span<const std::uint8_t> source, unsigned shift,
                                 unsigned tail) {
     if (shift)
@@ -96,4 +96,4 @@ void append_packed_range(std::vector<std::uint8_t>& output, const Read& read, st
     if (count & 7)
         output.back() &= static_cast<std::uint8_t>((1u << (count & 7)) - 1);
 }
-} // namespace tyloi::detail
+} // namespace tyloi::encoding

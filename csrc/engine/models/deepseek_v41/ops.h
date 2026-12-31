@@ -37,28 +37,28 @@ namespace tyloi::cuda::deepseek_v41_runtime {
 
 class Vision;
 
-using DenseTensor = ::tyloi::DenseTensor;
+using DenseTensor = tensor::DenseTensor;
 using CommonConfig = tyloi::models::deepseek_v41::Config;
-using Parameter = ::tyloi::Tensor;
+using Parameter = tensor::Tensor;
 
 // Per-request, per-layer runtime: the KV ring, checkpoints and layer flags.
 struct LayerState {
-    DenseTensor local_kv;
-    DenseTensor compressed_kv;
-    DenseTensor index_k;
-    DenseTensor partial_kv;
-    DenseTensor partial_score;
+    tensor::DenseTensor local_kv;
+    tensor::DenseTensor compressed_kv;
+    tensor::DenseTensor index_k;
+    tensor::DenseTensor partial_kv;
+    tensor::DenseTensor partial_score;
     std::int64_t position = 0;
     std::int64_t compressed_length = 0;
     std::int64_t partial_length = 0;
 
-    DenseTensor speculative_local_slots;
-    DenseTensor speculative_slot_ids;
-    DenseTensor speculative_partial_kv;
-    DenseTensor speculative_partial_score;
-    DenseTensor speculative_projected_kv;
-    DenseTensor speculative_projected_score;
-    DenseTensor current_ids;
+    tensor::DenseTensor speculative_local_slots;
+    tensor::DenseTensor speculative_slot_ids;
+    tensor::DenseTensor speculative_partial_kv;
+    tensor::DenseTensor speculative_partial_score;
+    tensor::DenseTensor speculative_projected_kv;
+    tensor::DenseTensor speculative_projected_score;
+    tensor::DenseTensor current_ids;
     std::int64_t speculative_position = -1;
     std::int64_t speculative_compressed_length = 0;
     std::int64_t speculative_partial_length = 0;
@@ -77,17 +77,17 @@ struct SharedState {
     const ModelTables& tables;
     SharedState(const CommonConfig& config, const ModelTables& tables);
     std::vector<LayerState> layers;
-    DenseTensor compressed_kv;
-    DenseTensor index_k;
-    DenseTensor topk;
-    DenseTensor candidate_blocks;
-    DenseTensor previous_pre;
+    tensor::DenseTensor compressed_kv;
+    tensor::DenseTensor index_k;
+    tensor::DenseTensor topk;
+    tensor::DenseTensor candidate_blocks;
+    tensor::DenseTensor previous_pre;
     std::unique_ptr<EngramHashState> engram_hash;
     std::vector<std::unique_ptr<Engram::State>> engram_states;
     EngramHashBatch engram_hashes;
-    std::vector<DenseTensor> dspark_target_hiddens;
+    std::vector<tensor::DenseTensor> dspark_target_hiddens;
     bool capture_dspark_targets = false;
-    DenseTensor image_mask, text_rows, routing_mask;
+    tensor::DenseTensor image_mask, text_rows, routing_mask;
     std::vector<int64_t> text_row_ids;
     std::int64_t compressed_length = 0;
     std::int64_t ratio = 0;
@@ -96,7 +96,7 @@ struct SharedState {
     std::int64_t tokens = 0;
     std::int64_t next_layer = 0;
 
-    void capture_dspark_target(std::int64_t layer, const CommonConfig& config, const DenseTensor& hidden) {
+    void capture_dspark_target(std::int64_t layer, const CommonConfig& config, const tensor::DenseTensor& hidden) {
         if (!capture_dspark_targets)
             return;
         const auto found =
@@ -110,21 +110,21 @@ struct SharedState {
         dspark_target_hiddens[slot] = hidden.mean(2).contiguous();
     }
 
-    DenseTensor dspark_target_hidden() const {
+    tensor::DenseTensor dspark_target_hidden() const {
         if (!(capture_dspark_targets && !dspark_target_hiddens.empty() &&
               std::all_of(dspark_target_hiddens.begin(), dspark_target_hiddens.end(),
-                          [](const DenseTensor& value) { return value.defined(); })))
+                          [](const tensor::DenseTensor& value) { return value.defined(); })))
             throw std::runtime_error("DeepSeek-V4.1 DSpark target layers were not fully captured");
         return dspark_target_hiddens.size() == 1 ? dspark_target_hiddens.front()
                                                  : ::tyloi::cuda::cat(dspark_target_hiddens, -1).contiguous();
     }
 
     void reset_session(std::int64_t current_batch) {
-        compressed_kv = DenseTensor();
-        index_k = DenseTensor();
-        topk = DenseTensor();
-        candidate_blocks = DenseTensor();
-        previous_pre = DenseTensor();
+        compressed_kv = tensor::DenseTensor();
+        index_k = tensor::DenseTensor();
+        topk = tensor::DenseTensor();
+        candidate_blocks = tensor::DenseTensor();
+        previous_pre = tensor::DenseTensor();
         engram_hashes = {};
         dspark_target_hiddens.clear();
         capture_dspark_targets = false;
@@ -140,13 +140,13 @@ struct SharedState {
     }
 
     void enter_layer(std::int64_t layer, std::int64_t layer_count, std::int64_t current_batch,
-                     std::int64_t current_tokens, std::int64_t current_position, const ::tyloi::Device& device,
-                     const DenseTensor& token_ids) {
+                     std::int64_t current_tokens, std::int64_t current_position, const tensor::Device& device,
+                     const tensor::DenseTensor& token_ids) {
         if (layer == 0) {
-            compressed_kv = DenseTensor();
-            index_k = DenseTensor();
-            topk = DenseTensor();
-            candidate_blocks = DenseTensor();
+            compressed_kv = tensor::DenseTensor();
+            index_k = tensor::DenseTensor();
+            topk = tensor::DenseTensor();
+            candidate_blocks = tensor::DenseTensor();
             compressed_length = 0;
             ratio = 0;
             cache_position = current_position;
@@ -154,7 +154,7 @@ struct SharedState {
             tokens = current_tokens;
             next_layer = 0;
             previous_pre = ::tyloi::cuda::zeros({current_batch, current_tokens, 4},
-                                                ::tyloi::TensorOptions().device(device).dtype(::tyloi::kFloat32));
+                                                tensor::TensorOptions().device(device).dtype(tensor::kFloat32));
             previous_pre.narrow(2, 0, 1).fill_(1.0);
             if (!(engram_hash && token_ids.dim() == 2 && token_ids.size(0) == current_batch &&
                   token_ids.size(1) == current_tokens))
@@ -185,40 +185,41 @@ struct SharedState {
         ++next_layer;
     }
 
-    DenseTensor final_collapse(const DenseTensor& hidden, std::int64_t layer_count) const {
+    tensor::DenseTensor final_collapse(const tensor::DenseTensor& hidden, std::int64_t layer_count) const {
         if (!(hidden.dim() == 4 && hidden.size(2) == 4 && previous_pre.defined() &&
               previous_pre.sizes() == hidden.sizes().slice(0, 3) && next_layer == layer_count))
             throw std::runtime_error("DeepSeek-V4.1 final Mega-mHC state is incomplete");
-        return (previous_pre.to(::tyloi::kFloat32).unsqueeze(-1) * hidden.to(::tyloi::kFloat32))
+        return (previous_pre.to(tensor::kFloat32).unsqueeze(-1) * hidden.to(tensor::kFloat32))
             .sum(2)
-            .to(::tyloi::kFloat16)
+            .to(tensor::kFloat16)
             .contiguous();
     }
 };
 
 struct AttentionState {
-    DenseTensor local_kv;
-    DenseTensor compressed_kv;
-    DenseTensor index_k;
-    DenseTensor partial_kv;
-    DenseTensor partial_score;
+    tensor::DenseTensor local_kv;
+    tensor::DenseTensor compressed_kv;
+    tensor::DenseTensor index_k;
+    tensor::DenseTensor partial_kv;
+    tensor::DenseTensor partial_score;
     std::int64_t position = 0;
     std::int64_t compressed_length = 0;
     std::int64_t partial_length = 0;
 };
 
-inline DenseTensor weighted_rms(const DenseTensor& input, const ::tyloi::Tensor& weight, double epsilon) {
+inline tensor::DenseTensor weighted_rms(const tensor::DenseTensor& input, const tensor::Tensor& weight,
+                                        double epsilon) {
     const auto shape = input.sizes().vec();
     if (!(!shape.empty() && weight.numel() == shape.back()))
         throw std::runtime_error("DeepSeek-V4.1 weighted RMS geometry mismatch");
-    return rms_norm_cuda(input.reshape({-1, shape.back()}).to(::tyloi::kFloat32), weight.dense(), epsilon)
+    return rms_norm_cuda(input.reshape({-1, shape.back()}).to(tensor::kFloat32), weight.dense(), epsilon)
         .reshape(shape)
-        .to(::tyloi::kFloat16)
+        .to(tensor::kFloat16)
         .contiguous();
 }
 
-inline DenseTensor rotate_token_major_tail(DenseTensor input, const DenseTensor& positions,
-                                           const ::tyloi::ops::TailRopeTable& rope, bool inverse = false) {
+inline tensor::DenseTensor rotate_token_major_tail(tensor::DenseTensor input, const tensor::DenseTensor& positions,
+                                                   const ::tyloi::ops::TailRopeTable& rope, bool inverse = false) {
     if (!(input.dim() == 3))
         throw std::runtime_error("DeepSeek-V4.1 RoPE input must be [B,T,D]");
     auto value = input.unsqueeze(1).contiguous();
@@ -226,56 +227,59 @@ inline DenseTensor rotate_token_major_tail(DenseTensor input, const DenseTensor&
     return rotated.dense().squeeze(1).contiguous();
 }
 
-inline DenseTensor empty_topk(std::int64_t batch, std::int64_t tokens, const ::tyloi::Device& device) {
-    return ::tyloi::cuda::empty({batch, tokens, 0}, ::tyloi::TensorOptions().device(device).dtype(::tyloi::kInt32));
+inline tensor::DenseTensor empty_topk(std::int64_t batch, std::int64_t tokens, const tensor::Device& device) {
+    return ::tyloi::cuda::empty({batch, tokens, 0}, tensor::TensorOptions().device(device).dtype(tensor::kInt32));
 }
 
-inline DenseTensor normalize_topk(DenseTensor selected, const DenseTensor& values, std::int64_t pool_length) {
-    selected = selected.to(::tyloi::kInt64).contiguous();
+inline tensor::DenseTensor normalize_topk(tensor::DenseTensor selected, const tensor::DenseTensor& values,
+                                          std::int64_t pool_length) {
+    selected = selected.to(tensor::kInt64).contiguous();
     auto valid = (selected >= 0.0) & (selected < static_cast<double>(pool_length));
     valid = valid & ::tyloi::cuda::isneginf(values).logical_not();
     auto masked = ::tyloi::cuda::where(valid, selected, static_cast<double>(pool_length));
     auto ordered = std::get<0>(::tyloi::cuda::sort(masked, -1, false));
     return ::tyloi::cuda::where(ordered < static_cast<double>(pool_length), ordered, -1.0)
-        .to(::tyloi::kInt32)
+        .to(tensor::kInt32)
         .contiguous();
 }
 
-inline DenseTensor select_topk(const DenseTensor& scores, std::int64_t requested, std::int64_t pool_length,
-                               const std::optional<DenseTensor>& source_indices = std::nullopt) {
+inline tensor::DenseTensor select_topk(const tensor::DenseTensor& scores, std::int64_t requested,
+                                       std::int64_t pool_length,
+                                       const std::optional<tensor::DenseTensor>& source_indices = std::nullopt) {
     const auto width = scores.size(-1);
     const auto count = std::min(requested, width);
     if (count <= 0) {
         return empty_topk(scores.size(0), scores.size(1), scores.device());
     }
-    DenseTensor relative;
-    DenseTensor values;
+    tensor::DenseTensor relative;
+    tensor::DenseTensor values;
     if (count == width) {
-        relative = ::tyloi::cuda::arange(width, scores.options().dtype(::tyloi::kInt64))
+        relative = ::tyloi::cuda::arange(width, scores.options().dtype(tensor::kInt64))
                        .reshape({1, 1, width})
                        .expand({scores.size(0), scores.size(1), width})
                        .contiguous();
         values = scores;
-    } else if (count == 512 && scores.scalar_type() == ::tyloi::kFloat16) {
-        relative = dsv4_topk512_cuda(scores.contiguous()).to(::tyloi::kInt64).contiguous();
+    } else if (count == 512 && scores.scalar_type() == tensor::kFloat16) {
+        relative = dsv4_topk512_cuda(scores.contiguous()).to(tensor::kInt64).contiguous();
         values = scores.gather(-1, relative);
     } else {
         auto result = ::tyloi::cuda::topk(scores, count, -1, true, false);
         values = std::get<0>(result);
         relative = std::get<1>(result);
     }
-    auto selected = source_indices ? source_indices->to(::tyloi::kInt64).gather(-1, relative) : relative;
+    auto selected = source_indices ? source_indices->to(tensor::kInt64).gather(-1, relative) : relative;
     return normalize_topk(selected, values, pool_length);
 }
 
-inline DenseTensor candidate_blocks_from_scores(const DenseTensor& scores, std::int64_t ratio, std::int64_t position,
-                                                std::int64_t requested_blocks, std::int64_t block_size) {
+inline tensor::DenseTensor candidate_blocks_from_scores(const tensor::DenseTensor& scores, std::int64_t ratio,
+                                                        std::int64_t position, std::int64_t requested_blocks,
+                                                        std::int64_t block_size) {
     const auto batch = scores.size(0);
     const auto tokens = scores.size(1);
     const auto width = scores.size(2);
     const auto blocks = (width + block_size - 1) / block_size;
     const auto padded = blocks * block_size;
-    DenseTensor padded_scores = scores;
+    tensor::DenseTensor padded_scores = scores;
     if (padded != width) {
         padded_scores =
             ::tyloi::cuda::cat({scores, ::tyloi::cuda::full({batch, tokens, padded - width},
@@ -283,7 +287,7 @@ inline DenseTensor candidate_blocks_from_scores(const DenseTensor& scores, std::
                                -1);
     }
     auto block_scores = padded_scores.reshape({batch, tokens, blocks, block_size}).amax(-1);
-    auto int_options = scores.options().dtype(::tyloi::kInt64);
+    auto int_options = scores.options().dtype(tensor::kInt64);
     auto visible = (::tyloi::cuda::arange(position + 1, position + tokens + 1, int_options).reshape({1, tokens, 1}) /
                     static_cast<double>(ratio));
     auto last = ::tyloi::cuda::where(visible > 0.0, (visible - 1.0) / static_cast<double>(block_size), -1.0);
@@ -294,26 +298,27 @@ inline DenseTensor candidate_blocks_from_scores(const DenseTensor& scores, std::
     auto values = std::get<0>(result);
     auto selected = std::get<1>(result);
     return ::tyloi::cuda::where(::tyloi::cuda::isneginf(values).logical_not(), selected, -1.0)
-        .to(::tyloi::kInt32)
+        .to(tensor::kInt32)
         .contiguous();
 }
 
-inline DenseTensor candidate_positions(const DenseTensor& blocks, std::int64_t block_size, std::int64_t pool_length) {
+inline tensor::DenseTensor candidate_positions(const tensor::DenseTensor& blocks, std::int64_t block_size,
+                                               std::int64_t pool_length) {
     const auto count = blocks.size(-1);
-    auto block64 = blocks.to(::tyloi::kInt64);
+    auto block64 = blocks.to(tensor::kInt64);
     auto within =
-        ::tyloi::cuda::arange(block_size, blocks.options().dtype(::tyloi::kInt64)).reshape({1, 1, 1, block_size});
+        ::tyloi::cuda::arange(block_size, blocks.options().dtype(tensor::kInt64)).reshape({1, 1, 1, block_size});
     auto expanded = (block64.unsqueeze(-1) * static_cast<double>(block_size) + within)
                         .reshape({blocks.size(0), blocks.size(1), count * block_size});
     auto valid = (expanded >= 0.0) & (expanded < static_cast<double>(pool_length));
-    return ::tyloi::cuda::where(valid, expanded, -1.0).to(::tyloi::kInt64).contiguous();
+    return ::tyloi::cuda::where(valid, expanded, -1.0).to(tensor::kInt64).contiguous();
 }
 
 struct MhcResult {
-    DenseTensor branch;
-    DenseTensor next_pre;
-    DenseTensor post;
-    DenseTensor combination;
+    tensor::DenseTensor branch;
+    tensor::DenseTensor next_pre;
+    tensor::DenseTensor post;
+    tensor::DenseTensor combination;
 };
 
 struct Block final {
@@ -339,16 +344,16 @@ struct Block final {
     Parameter compressor_norm;
     Parameter index_key_norm;
 
-    ::tyloi::Tensor query_a;
-    ::tyloi::Tensor query_b;
-    ::tyloi::Tensor key_value;
-    ::tyloi::Tensor output_a;
-    ::tyloi::Tensor output_b;
-    ::tyloi::Tensor compressor_key_value;
-    ::tyloi::Tensor compressor_gate;
-    ::tyloi::Tensor index_query;
-    ::tyloi::Tensor index_key;
-    ::tyloi::Tensor index_score;
+    tensor::Tensor query_a;
+    tensor::Tensor query_b;
+    tensor::Tensor key_value;
+    tensor::Tensor output_a;
+    tensor::Tensor output_b;
+    tensor::Tensor compressor_key_value;
+    tensor::Tensor compressor_gate;
+    tensor::Tensor index_query;
+    tensor::Tensor index_key;
+    tensor::Tensor index_score;
     tyloi::models::Moe mlp;
     Parameter vision_router_bias;
     ::tyloi::ops::TailRopeTable rope;
@@ -361,15 +366,15 @@ struct Block final {
     void reset(SharedState& shared, std::int64_t batch) {
         auto& layer_state = shared.layers.at(static_cast<std::size_t>(layer));
         const auto half =
-            ::tyloi::TensorOptions().device(::tyloi::Device(::tyloi::kCUDA, cuda_device)).dtype(::tyloi::kFloat16);
+            tensor::TensorOptions().device(tensor::Device(tensor::kCUDA, cuda_device)).dtype(tensor::kFloat16);
         auto local_kv = ::tyloi::cuda::zeros({batch, config.sliding_window, config.head_dim}, half);
-        DenseTensor compressed_kv, index_k, partial_kv, partial_score;
+        tensor::DenseTensor compressed_kv, index_k, partial_kv, partial_score;
         if (kv_source()) {
             const auto capacity = std::max<std::int64_t>(1, max_context / ratio);
             compressed_kv = ::tyloi::cuda::zeros({batch, capacity, config.head_dim}, half);
             index_k = ::tyloi::cuda::zeros({batch, capacity, config.index_head_dim}, half);
             if (ratio > 1) {
-                const auto fp32 = half.dtype(::tyloi::kFloat32);
+                const auto fp32 = half.dtype(tensor::kFloat32);
                 partial_kv = ::tyloi::cuda::zeros({batch, ratio, config.head_dim}, fp32);
                 partial_score =
                     ::tyloi::cuda::full({batch, ratio, config.head_dim}, -std::numeric_limits<float>::infinity(), fp32);
@@ -383,12 +388,12 @@ struct Block final {
         layer_state.position = 0;
         layer_state.compressed_length = 0;
         layer_state.partial_length = 0;
-        layer_state.speculative_local_slots = DenseTensor();
-        layer_state.speculative_slot_ids = DenseTensor();
-        layer_state.speculative_partial_kv = DenseTensor();
-        layer_state.speculative_partial_score = DenseTensor();
-        layer_state.speculative_projected_kv = DenseTensor();
-        layer_state.speculative_projected_score = DenseTensor();
+        layer_state.speculative_local_slots = tensor::DenseTensor();
+        layer_state.speculative_slot_ids = tensor::DenseTensor();
+        layer_state.speculative_partial_kv = tensor::DenseTensor();
+        layer_state.speculative_partial_score = tensor::DenseTensor();
+        layer_state.speculative_projected_kv = tensor::DenseTensor();
+        layer_state.speculative_projected_score = tensor::DenseTensor();
         layer_state.speculative_position = -1;
         layer_state.speculative_pending = false;
         layer_state.prefilled_global_end = -1;
@@ -407,9 +412,9 @@ struct Block final {
         layer_state.speculative_partial_length = layer_state.partial_length;
         layer_state.speculative_slot_ids =
             ::tyloi::cuda::arange(layer_state.position, layer_state.position + draft_tokens,
-                                  layer_state.local_kv.options().dtype(::tyloi::kInt64))
+                                  layer_state.local_kv.options().dtype(tensor::kInt64))
                 .remainder(static_cast<double>(config.sliding_window))
-                .to(::tyloi::kInt64)
+                .to(tensor::kInt64)
                 .contiguous();
         layer_state.speculative_local_slots =
             layer_state.local_kv.index_select(1, layer_state.speculative_slot_ids).clone();
@@ -423,12 +428,12 @@ struct Block final {
     void commit_speculative(SharedState& shared) {
         auto& layer_state = shared.layers.at(static_cast<std::size_t>(layer));
         layer_state.speculative_pending = false;
-        layer_state.speculative_local_slots = DenseTensor();
-        layer_state.speculative_slot_ids = DenseTensor();
-        layer_state.speculative_partial_kv = DenseTensor();
-        layer_state.speculative_partial_score = DenseTensor();
-        layer_state.speculative_projected_kv = DenseTensor();
-        layer_state.speculative_projected_score = DenseTensor();
+        layer_state.speculative_local_slots = tensor::DenseTensor();
+        layer_state.speculative_slot_ids = tensor::DenseTensor();
+        layer_state.speculative_partial_kv = tensor::DenseTensor();
+        layer_state.speculative_partial_score = tensor::DenseTensor();
+        layer_state.speculative_projected_kv = tensor::DenseTensor();
+        layer_state.speculative_projected_score = tensor::DenseTensor();
         layer_state.speculative_position = -1;
     }
 
@@ -475,15 +480,15 @@ struct Block final {
         commit_speculative(shared);
     }
 
-    void set_token_ids(SharedState& shared, const DenseTensor& ids) {
+    void set_token_ids(SharedState& shared, const tensor::DenseTensor& ids) {
         shared.layers.at(static_cast<std::size_t>(layer)).current_ids = ids;
     }
     // No dense warmup state: the recurrent cache lives in AttentionState.
-    std::vector<DenseTensor*> graph_warmup_state() { return {}; }
+    std::vector<tensor::DenseTensor*> graph_warmup_state() { return {}; }
 
-    MhcResult collapse(const DenseTensor& residual, const DenseTensor& previous_pre,
-                       const ::tyloi::Tensor& function_tensor, const ::tyloi::Tensor& scale_tensor,
-                       const ::tyloi::Tensor& base_tensor, const ::tyloi::Tensor& norm_tensor,
+    MhcResult collapse(const tensor::DenseTensor& residual, const tensor::DenseTensor& previous_pre,
+                       const tensor::Tensor& function_tensor, const tensor::Tensor& scale_tensor,
+                       const tensor::Tensor& base_tensor, const tensor::Tensor& norm_tensor,
                        const char* profile) const {
         return tyloi::ops::measure(profile, [&]() {
             const auto& function = function_tensor.dense();
@@ -506,31 +511,31 @@ struct Block final {
         });
     }
 
-    DenseTensor expand(const DenseTensor& branch, const DenseTensor& residual, const MhcResult& mix,
-                       const char* profile) const {
+    tensor::DenseTensor expand(const tensor::DenseTensor& branch, const tensor::DenseTensor& residual,
+                               const MhcResult& mix, const char* profile) const {
         return tyloi::ops::measure(profile, [&]() {
             return dsv4_hc_post_cuda(branch.contiguous(), residual.contiguous(), mix.post.contiguous(),
                                      mix.combination.contiguous());
         });
     }
 
-    DenseTensor output_projection(DenseTensor attention) const {
+    tensor::DenseTensor output_projection(tensor::DenseTensor attention) const {
         return tyloi::ops::low_rank(attention, output_a, output_b, config.o_groups, true, false).dense();
     }
 
-    std::optional<DenseTensor> update_compressed_source(SharedState& shared, const DenseTensor& input,
-                                                        std::int64_t position) {
+    std::optional<tensor::DenseTensor> update_compressed_source(SharedState& shared, const tensor::DenseTensor& input,
+                                                                std::int64_t position) {
         auto& layer_state = shared.layers.at(static_cast<std::size_t>(layer));
         const auto batch = input.size(0);
         const auto tokens = input.size(1);
-        DenseTensor projected_kv, projected_score;
+        tensor::DenseTensor projected_kv, projected_score;
         const auto direct = [&] {
             return weighted_rms(tyloi::ops::project(input, compressor_key_value).dense(), compressor_norm,
                                 config.rms_eps);
         };
         const auto project = [&] {
-            projected_kv = tyloi::ops::project(input, compressor_key_value).dense().to(::tyloi::kFloat32).contiguous();
-            projected_score = tyloi::ops::project(input, compressor_gate).dense().to(::tyloi::kFloat32).contiguous();
+            projected_kv = tyloi::ops::project(input, compressor_key_value).dense().to(tensor::kFloat32).contiguous();
+            projected_score = tyloi::ops::project(input, compressor_gate).dense().to(tensor::kFloat32).contiguous();
             if (layer_state.speculative_pending) {
                 layer_state.speculative_projected_kv = projected_kv;
                 layer_state.speculative_projected_score = projected_score;
@@ -540,7 +545,7 @@ struct Block final {
             auto kv_groups = projected_kv.narrow(1, 0, cutoff).reshape({batch, complete, ratio, config.head_dim});
             auto score_groups = projected_score.narrow(1, 0, cutoff).reshape({batch, complete, ratio, config.head_dim});
             auto pooled = (kv_groups * ::tyloi::cuda::softmax(score_groups, 2)).sum(2);
-            return weighted_rms(pooled.to(::tyloi::kFloat16), compressor_norm, config.rms_eps);
+            return weighted_rms(pooled.to(tensor::kFloat16), compressor_norm, config.rms_eps);
         };
         const auto save = [&](int64_t cutoff, int64_t remainder) {
             layer_state.partial_kv.narrow(1, 0, remainder).copy_(projected_kv.narrow(1, cutoff, remainder));
@@ -552,15 +557,15 @@ struct Block final {
         };
         const auto partial_pool = [&] {
             auto pooled = (layer_state.partial_kv * ::tyloi::cuda::softmax(layer_state.partial_score, 1)).sum(1, true);
-            return weighted_rms(pooled.to(::tyloi::kFloat16), compressor_norm, config.rms_eps);
+            return weighted_rms(pooled.to(tensor::kFloat16), compressor_norm, config.rms_eps);
         };
         const auto concat = [](const auto& emitted) { return ::tyloi::cuda::cat(emitted, 1).contiguous(); };
         if (!(ratio > 0))
             throw std::runtime_error("invalid compression ratio");
         if (ratio == 1)
-            return std::optional<DenseTensor>(direct());
+            return std::optional<tensor::DenseTensor>(direct());
         project();
-        std::vector<DenseTensor> emitted;
+        std::vector<tensor::DenseTensor> emitted;
         if (layer_state.partial_length == 0 && position % ratio == 0) {
             const auto complete = tokens / ratio, cutoff = complete * ratio;
             if (complete > 0)
@@ -579,13 +584,13 @@ struct Block final {
             layer_state.partial_length = (position + tokens) % ratio;
         }
         if (emitted.empty())
-            return std::optional<DenseTensor>{};
-        return std::optional<DenseTensor>(emitted.size() == 1 ? std::move(emitted.front()) : concat(emitted));
+            return std::optional<tensor::DenseTensor>{};
+        return std::optional<tensor::DenseTensor>(emitted.size() == 1 ? std::move(emitted.front()) : concat(emitted));
     }
 
-    void publish_compressed_source(SharedState& shared, const DenseTensor& input, std::int64_t position) {
+    void publish_compressed_source(SharedState& shared, const tensor::DenseTensor& input, std::int64_t position) {
         auto& layer_state = shared.layers.at(static_cast<std::size_t>(layer));
-        std::optional<DenseTensor> latent;
+        std::optional<tensor::DenseTensor> latent;
         if (layer_state.prefilled_global_end == position + input.size(1))
             layer_state.prefilled_global_end = -1;
         else
@@ -596,14 +601,14 @@ struct Block final {
             if (!(begin + count <= layer_state.compressed_kv.size(1)))
                 throw std::runtime_error("DeepSeek-V4.1 compressed cache capacity exceeded");
             auto group_positions = ::tyloi::cuda::arange(begin * ratio, (begin + count) * ratio, ratio,
-                                                         latent->options().dtype(::tyloi::kInt64));
+                                                         latent->options().dtype(tensor::kInt64));
             auto index_values =
                 weighted_rms(tyloi::ops::project(*latent, index_key).dense(), index_key_norm, config.rms_eps);
             index_values = rotate_token_major_tail(index_values, group_positions, rope);
             index_values = dsv4_fp4_sim_cuda(index_values.contiguous());
             auto compressed = rotate_token_major_tail(*latent, group_positions, rope);
             compressed = deepseek_v41_mxfp4_e4m3_scale_sim_cuda(compressed.contiguous());
-            auto rows = ::tyloi::cuda::arange(begin, begin + count, latent->options().dtype(::tyloi::kInt64));
+            auto rows = ::tyloi::cuda::arange(begin, begin + count, latent->options().dtype(tensor::kInt64));
             layer_state.index_k.index_copy_(1, rows, index_values);
             layer_state.compressed_kv.index_copy_(1, rows, compressed);
             layer_state.compressed_length += count;
@@ -614,12 +619,13 @@ struct Block final {
         shared.ratio = ratio;
     }
 
-    DenseTensor compute_topk(SharedState& shared, const DenseTensor& input, const DenseTensor& q_rank,
-                             const DenseTensor& positions, std::int64_t position) {
+    tensor::DenseTensor compute_topk(SharedState& shared, const tensor::DenseTensor& input,
+                                     const tensor::DenseTensor& q_rank, const tensor::DenseTensor& positions,
+                                     std::int64_t position) {
         const auto batch = input.size(0);
         const auto tokens = input.size(1);
         const auto pool_length = shared.compressed_length;
-        DenseTensor candidates;
+        tensor::DenseTensor candidates;
         // Restrict scoring only when the candidate budget excludes some KV.
         // An all-inclusive list adds scattered loads without reducing work.
         const bool restricted = pool_length > config.candidate_topk_blocks * config.candidate_block_size;
@@ -637,11 +643,11 @@ struct Block final {
                              .contiguous();
             auto rotated = ::tyloi::ops::tail_rope(query, positions, rope);
             query = rotated.dense().transpose(1, 2).contiguous();
-            query = dsv4_fp4_sim_cuda(query.to(::tyloi::kFloat16).contiguous());
+            query = dsv4_fp4_sim_cuda(query.to(tensor::kFloat16).contiguous());
             auto weights = tyloi::ops::project(input, index_score)
                                .dense()
                                .reshape({batch, tokens, config.index_n_heads})
-                               .to(::tyloi::kFloat16)
+                               .to(tensor::kFloat16)
                                .contiguous();
             auto keys = shared.index_k.narrow(1, 0, pool_length).contiguous();
             if (layer > config.candidate_source_layer && restricted) {
@@ -655,20 +661,22 @@ struct Block final {
             return tyloi::ops::measure("deepseek_v41.indexer.full_scores",
                                        [&] { return dsv4_indexer_scores_cuda(query, keys, weights, position, ratio); });
         };
-        const auto candidates_stage = [&](DenseTensor scores) {
+        const auto candidates_stage = [&](tensor::DenseTensor scores) {
             if (restricted)
                 shared.candidate_blocks = candidate_blocks_from_scores(
                     scores, ratio, position, config.candidate_topk_blocks, config.candidate_block_size);
         };
-        const auto select_candidates = [&](DenseTensor scores) {
+        const auto select_candidates = [&](tensor::DenseTensor scores) {
             if (!restricted)
                 return select_topk(scores, config.index_topk, pool_length);
             if (!candidates.defined())
                 throw std::runtime_error("DeepSeek-V4.1 candidate scores are unavailable");
             return select_topk(scores, config.index_topk, pool_length, candidates);
         };
-        const auto select = [&](DenseTensor scores) { return select_topk(scores, config.index_topk, pool_length); };
-        const auto publish = [&](DenseTensor topk) { shared.topk = std::move(topk); };
+        const auto select = [&](tensor::DenseTensor scores) {
+            return select_topk(scores, config.index_topk, pool_length);
+        };
+        const auto publish = [&](tensor::DenseTensor topk) { shared.topk = std::move(topk); };
         if (ratio == 0)
             return empty();
         if (!index_source())
@@ -684,9 +692,10 @@ struct Block final {
         return selected;
     }
 
-    DenseTensor attention_forward(SharedState& shared, const DenseTensor& input, const DenseTensor& positions,
-                                  std::int64_t position, const MfqOptional<DenseTensor>& sequence_lengths,
-                                  bool truncated_local = false) {
+    tensor::DenseTensor attention_forward(SharedState& shared, const tensor::DenseTensor& input,
+                                          const tensor::DenseTensor& positions, std::int64_t position,
+                                          const MfqOptional<tensor::DenseTensor>& sequence_lengths,
+                                          bool truncated_local = false) {
         auto& layer_state = shared.layers.at(static_cast<std::size_t>(layer));
         const auto batch = input.size(0);
         const auto tokens = input.size(1);
@@ -694,13 +703,13 @@ struct Block final {
         const auto rank = [&] {
             return weighted_rms(tyloi::ops::project(input, query_a).dense(), query_a_norm, config.rms_eps);
         };
-        const auto query_stage = [&](DenseTensor q_rank) {
+        const auto query_stage = [&](tensor::DenseTensor q_rank) {
             auto query = tyloi::ops::project(q_rank, query_b)
                              .dense()
                              .reshape({batch, tokens, config.n_heads, config.head_dim})
                              .transpose(1, 2)
                              .contiguous()
-                             .to(::tyloi::kFloat32);
+                             .to(tensor::kFloat32);
             auto rotated = ::tyloi::ops::tail_rope(query, positions, rope);
             return rotated.dense();
         };
@@ -715,24 +724,24 @@ struct Block final {
             if (!(shared.compressed_kv.defined() && shared.index_k.defined() && shared.ratio == ratio))
                 throw std::runtime_error("DeepSeek-V4.1 CSA2 consumer ran before its source layer");
         };
-        const auto index_stage = [&](DenseTensor q_rank) {
+        const auto index_stage = [&](tensor::DenseTensor q_rank) {
             return compute_topk(shared, input, q_rank, positions, position);
         };
-        const auto cache_stage = [&](DenseTensor local) {
-            DenseTensor local_for_attention;
+        const auto cache_stage = [&](tensor::DenseTensor local) {
+            tensor::DenseTensor local_for_attention;
             if (tokens == 1) {
                 auto slot = ::tyloi::cuda::full({1}, position % config.sliding_window,
-                                                positions.options().dtype(::tyloi::kInt64));
+                                                positions.options().dtype(tensor::kInt64));
                 layer_state.local_kv.index_copy_(1, slot, local);
                 local_for_attention = layer_state.local_kv;
             } else {
                 const auto history = local_history;
-                std::vector<DenseTensor> local_parts;
+                std::vector<tensor::DenseTensor> local_parts;
                 if (history > 0) {
                     auto slots =
-                        ::tyloi::cuda::arange(position - history, position, positions.options().dtype(::tyloi::kInt64))
+                        ::tyloi::cuda::arange(position - history, position, positions.options().dtype(tensor::kInt64))
                             .remainder(static_cast<double>(config.sliding_window))
-                            .to(::tyloi::kInt64)
+                            .to(tensor::kInt64)
                             .contiguous();
                     local_parts.push_back(layer_state.local_kv.index_select(1, slots));
                 }
@@ -741,9 +750,9 @@ struct Block final {
                     local_parts.size() == 1 ? local_parts.front() : ::tyloi::cuda::cat(local_parts, 1).contiguous();
                 const auto recent = std::min(tokens, config.sliding_window);
                 auto recent_slots = ::tyloi::cuda::arange(position + tokens - recent, position + tokens,
-                                                          positions.options().dtype(::tyloi::kInt64))
+                                                          positions.options().dtype(tensor::kInt64))
                                         .remainder(static_cast<double>(config.sliding_window))
-                                        .to(::tyloi::kInt64)
+                                        .to(tensor::kInt64)
                                         .contiguous();
                 layer_state.local_kv.index_copy_(1, recent_slots, local.narrow(1, tokens - recent, recent));
             }
@@ -754,14 +763,14 @@ struct Block final {
                              .contiguous()
                        : local_for_attention.contiguous();
         };
-        const auto plan_stage = [&](DenseTensor topk) {
+        const auto plan_stage = [&](tensor::DenseTensor topk) {
             const auto pool_length = ratio > 0 ? shared.compressed_length : 0;
-            std::vector<DenseTensor> plan;
+            std::vector<tensor::DenseTensor> plan;
             if (tokens == 1) {
                 auto lengths =
                     sequence_lengths.has_value()
-                        ? sequence_lengths.value().to(input.device(), ::tyloi::kInt64).contiguous()
-                        : ::tyloi::cuda::full({batch}, position + 1, positions.options().dtype(::tyloi::kInt64));
+                        ? sequence_lengths.value().to(input.device(), tensor::kInt64).contiguous()
+                        : ::tyloi::cuda::full({batch}, position + 1, positions.options().dtype(tensor::kInt64));
                 plan = dsv4_build_decode_plan_cuda(topk, lengths, pool_length, ratio > 0 ? ratio : 1,
                                                    config.sliding_window);
             } else {
@@ -773,12 +782,12 @@ struct Block final {
             }
             return plan;
         };
-        const auto attend = [&](DenseTensor query, DenseTensor cache, const auto& plan) {
+        const auto attend = [&](tensor::DenseTensor query, tensor::DenseTensor cache, const auto& plan) {
             return tyloi::ops::sparse_attention(query, cache, plan.at(0), plan.at(1), sinks,
                                                 1.0 / std::sqrt(static_cast<double>(config.head_dim)))
                 .dense();
         };
-        const auto inverse = [&](DenseTensor attended) {
+        const auto inverse = [&](tensor::DenseTensor attended) {
             auto value = attended.transpose(1, 2).contiguous();
             auto rotated = ::tyloi::ops::tail_rope(value, positions, rope, true);
             return rotated.dense().transpose(1, 2).contiguous();
@@ -800,10 +809,10 @@ struct Block final {
         return output_projection(std::move(hidden));
     }
 
-    DenseTensor forward(SharedState& shared, DenseTensor hidden, DenseTensor positions, std::int64_t cache_position,
-                        const MfqOptional<DenseTensor>& sequence_lengths,
-                        const MfqOptional<DenseTensor>& cache_positions = mfq_nullopt,
-                        std::int64_t confirmed_prefix = 0) {
+    tensor::DenseTensor forward(SharedState& shared, tensor::DenseTensor hidden, tensor::DenseTensor positions,
+                                std::int64_t cache_position, const MfqOptional<tensor::DenseTensor>& sequence_lengths,
+                                const MfqOptional<tensor::DenseTensor>& cache_positions = mfq_nullopt,
+                                std::int64_t confirmed_prefix = 0) {
         if (confirmed_prefix > 0) {
             // A joint pass writes pending and draft rows. Protect their whole
             // physical window; rollback retains the confirmed prefix as well.
@@ -853,7 +862,7 @@ struct Block final {
                     ::tyloi::cuda::where(shared.routing_mask, vision_router_bias.dense(), mlp.router_bias.dense())
                         .contiguous();
                 return tyloi::models::moe(mlp, value.reshape({-1, config.hidden}), false, layer_state.current_ids,
-                                          ::tyloi::Tensor(bias))
+                                          tensor::Tensor(bias))
                     .dense()
                     .reshape({batch, tokens, config.hidden});
             }
@@ -872,13 +881,13 @@ tyloi::models::Moe load_moe_at(const tyloi::weights::Loader& weights, const Comm
 
 std::unique_ptr<Block> load_block(const tyloi::weights::Loader& weights, std::int64_t layer, const CommonConfig& config,
                                   ModelTables& tables, std::size_t engram_cache_rows);
-DenseTensor finalize_hidden(const SharedState& state, const DenseTensor& hidden);
+tensor::DenseTensor finalize_hidden(const SharedState& state, const tensor::DenseTensor& hidden);
 
 inline int run_self_check() {
     EngramHashState::self_check();
-    auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt32);
+    auto options = tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt32);
     auto blocks = ::tyloi::cuda::tensor(std::vector<std::int32_t>{0, 2, -1}, options).reshape({1, 1, 3});
-    auto positions = candidate_positions(blocks, 2, 5).to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
+    auto positions = candidate_positions(blocks, 2, 5).to(tensor::kCPU, tensor::kInt64).contiguous();
     const std::vector<std::int64_t> expected{0, 1, 4, -1, -1, -1};
     const auto* values = positions.data_ptr<std::int64_t>();
     if (!(positions.numel() == static_cast<std::int64_t>(expected.size()) &&
@@ -889,17 +898,13 @@ inline int run_self_check() {
 }
 
 } // namespace tyloi::cuda::deepseek_v41_runtime
-
 namespace tyloi::cuda {
-
 namespace deepseek_v41 {
-
 // The model record: weights, placement and load-time state. Request data
 // lives in State and is passed explicitly to each block.
 struct Model : tyloi::models::CausalModel {
     using CausalConfig = tyloi::models::deepseek_v41::Config;
     static bool accepts_backbone(std::string_view backbone) { return backbone == "deepseek_v41"; }
-
     // ---- tyloi::models::CausalModel
     tyloi::models::Info info() const override;
     models::ModelCapabilities capabilities() const override;
@@ -909,51 +914,48 @@ struct Model : tyloi::models::CausalModel {
     tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>& tokens,
                                                          const engine::MultimodalInput& media,
                                                          tyloi::models::State& state) const override;
-    ::tyloi::Tensor embedding(const tyloi::Tensor& ids, int primary = 0) const override;
-    ::tyloi::Tensor normalize(const tyloi::Tensor& hidden, std::int64_t batch, std::int64_t tokens) const override;
-    ::tyloi::Tensor softcap(const tyloi::Tensor& logits) const override;
-    ::tyloi::Tensor
-    logits(const tyloi::Tensor& hidden, bool capped = true,
+    tensor::Tensor embedding(const tensor::Tensor& ids, int primary = 0) const override;
+    tensor::Tensor normalize(const tensor::Tensor& hidden, std::int64_t batch, std::int64_t tokens) const override;
+    tensor::Tensor softcap(const tensor::Tensor& logits) const override;
+    tensor::Tensor
+    logits(const tensor::Tensor& hidden, bool capped = true,
            tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
-    ::tyloi::Tensor forward(tyloi::models::Input input, tyloi::models::State& state,
-                            const tyloi::models::ForwardOptions& options = {}) const override;
+    tensor::Tensor forward(tyloi::models::Input input, tyloi::models::State& state,
+                           const tyloi::models::ForwardOptions& options = {}) const override;
     tyloi::models::PrefillPlan prefill_plan(const tyloi::models::State&,
                                             const tyloi::models::PrefillOptions&) const override;
     tyloi::StepSequence<tyloi::models::Prefill> prefill(tyloi::models::Input, tyloi::models::State&,
                                                         const tyloi::models::ForwardOptions&,
                                                         const tyloi::models::PrefillOptions&) const override;
     std::unique_ptr<tyloi::models::Batch> make_batch(const tyloi::models::BatchConfig&) const override;
-
     // ---- speculative contract used by the MTP sequence
     bool supports_speculation() const override;
     bool supports_suffix_speculation() const noexcept override { return true; }
-    bool prefetch_token_rows(State& state, const ::tyloi::Tensor& ids) const;
-
+    bool prefetch_token_rows(State& state, const tensor::Tensor& ids) const;
     // ---- weights and load-time state
     tyloi::models::CausalLmMetadata metadata;
     int primary_device = 0;
     bool needs_host_tokens = false;
     std::shared_ptr<const tyloi::ModelSource> source;
     tyloi::ModelGraph graph;
-    ::tyloi::Tensor embed;
-    ::tyloi::Tensor output_norm;
-    ::tyloi::Tensor lm_head;
+    tensor::Tensor embed;
+    tensor::Tensor output_norm;
+    tensor::Tensor lm_head;
     CausalConfig config;
     std::vector<std::unique_ptr<deepseek_v41_runtime::Block>> blocks;
     deepseek_v41_runtime::ModelTables tables;
     std::unique_ptr<deepseek_v41_runtime::Vision> vision;
     std::unique_ptr<tyloi::models::Mtp> mtp;
-
     // ---- helpers absorbed from the retired CausalLm plumbing
-    ::tyloi::DenseTensor device_ids(::tyloi::DenseTensor ids) const {
-        auto converted = tyloi::ops::cast(ids, ::tyloi::kInt64);
-        return tyloi::ops::contiguous(tyloi::ops::copy(converted, ::tyloi::Device(::tyloi::kCUDA, primary_device)))
+    tensor::DenseTensor device_ids(tensor::DenseTensor ids) const {
+        auto converted = tyloi::ops::cast(ids, tensor::kInt64);
+        return tyloi::ops::contiguous(tyloi::ops::copy(converted, tensor::Device(tensor::kCUDA, primary_device)))
             .dense();
     }
-    ::tyloi::DenseTensor embed_tokens(::tyloi::DenseTensor ids) const {
+    tensor::DenseTensor embed_tokens(tensor::DenseTensor ids) const {
         return tyloi::ops::measure("model.embed", [&] { return tyloi::ops::embedding(ids, embed).dense(); });
     }
-    static ::tyloi::DenseTensor softcap_apply(::tyloi::DenseTensor logits, double cap) {
+    static tensor::DenseTensor softcap_apply(tensor::DenseTensor logits, double cap) {
         return ::tyloi::cuda::tanh(logits / cap) * cap;
     }
     std::int64_t hidden_size() const noexcept { return metadata.hidden_size; }
@@ -961,17 +963,15 @@ struct Model : tyloi::models::CausalModel {
     std::int64_t num_hidden_layers() const noexcept { return config.n_layers; }
     bool tie_word_embeddings() const noexcept { return metadata.tie_word_embeddings; }
     void load_config(std::string_view payload);
-
     // ---- family adapters (implementations in ops.cpp)
-    ::tyloi::DenseTensor normalize_hidden(::tyloi::DenseTensor hidden, const ::tyloi::Tensor& output_norm,
-                                          std::int64_t batch, std::int64_t tokens) const;
-    ::tyloi::DenseTensor prepare_hidden(::tyloi::DenseTensor hidden, std::int64_t batch, std::int64_t tokens) const;
-    ::tyloi::DenseTensor finalize_hidden(State& state, ::tyloi::DenseTensor hidden, std::int64_t batch,
-                                         std::int64_t tokens) const;
+    tensor::DenseTensor normalize_hidden(tensor::DenseTensor hidden, const tensor::Tensor& output_norm,
+                                         std::int64_t batch, std::int64_t tokens) const;
+    tensor::DenseTensor prepare_hidden(tensor::DenseTensor hidden, std::int64_t batch, std::int64_t tokens) const;
+    tensor::DenseTensor finalize_hidden(State& state, tensor::DenseTensor hidden, std::int64_t batch,
+                                        std::int64_t tokens) const;
     void validate_forward(std::int64_t, std::int64_t tokens, std::int64_t cache_position, bool has_position_override,
                           bool has_cache_position_override) const;
 };
-
 void read(Model& model, std::shared_ptr<const tyloi::ModelSource> source, std::string_view definition,
           std::int64_t context_size);
 } // namespace deepseek_v41

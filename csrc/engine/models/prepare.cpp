@@ -15,7 +15,7 @@ bool captures_system_prefix(std::string_view model_type) noexcept {
     return model_type == "qwen4_exp" || model_type == "qwen4" || model_type == "qwen4_moe";
 }
 
-void prepare_prompt(std::string_view model_type, const engine::Tokenizer& tokenizer, std::int32_t vocabulary,
+void prepare_prompt(std::string_view model_type, const text::Tokenizer& tokenizer, std::int32_t vocabulary,
                     std::int64_t max_context, bool chat, bool add_generation_prompt, bool default_output_limit,
                     engine::InferenceRequest& work) {
     deepseek::prepare_prefix(model_type, tokenizer, chat, add_generation_prompt, work);
@@ -48,7 +48,7 @@ void prepare_prompt(std::string_view model_type, const engine::Tokenizer& tokeni
     }
 }
 
-DecisionSpec configure_decision(const engine::TextProcessor& text, const DecisionSpec& decision) {
+DecisionSpec configure_decision(const text::TextProcessor& text, const DecisionSpec& decision) {
     auto spec = decision;
     const auto& tokenizer = text.tokenizer();
     if (spec.vocabulary_readout) {
@@ -88,7 +88,7 @@ DecisionSpec configure_decision(const engine::TextProcessor& text, const Decisio
     return spec;
 }
 
-engine::DecisionTokens prepare_decisions(const engine::TextProcessor& text, const DecisionSpec* spec,
+engine::DecisionTokens prepare_decisions(const text::TextProcessor& text, const DecisionSpec* spec,
                                          const engine::DecisionText& input, std::int64_t max_context,
                                          std::string_view media_prompt) {
     if (input.reads.empty() || input.reads.size() > 64)
@@ -201,7 +201,7 @@ std::unordered_set<std::int64_t> stop_token_ids(std::string_view config, std::in
     std::unordered_set<std::int64_t> result;
     if (vocabulary <= 0)
         return result;
-    const auto root = tyloi::Metadata::try_parse(config);
+    const auto root = tyloi::weights::Metadata::try_parse(config);
     if (!root.is_object())
         return result;
     const auto* text = &root;

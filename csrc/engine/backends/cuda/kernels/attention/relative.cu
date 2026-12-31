@@ -191,8 +191,8 @@ __global__ void append(Caches caches, Caches staged, const __half* keys, const _
 }
 
 template <class Cache>
-void write_cache(Cache cache, const DenseTensor& key, const DenseTensor& value, const DenseTensor& lengths, bool int8,
-                 const Cache* mirror = nullptr) {
+void write_cache(Cache cache, const tensor::DenseTensor& key, const tensor::DenseTensor& value,
+                 const tensor::DenseTensor& lengths, bool int8, const Cache* mirror = nullptr) {
     constexpr int threads = 128;
     const auto heads = int(key.size(1)), tokens = int(key.size(2)), width = int(key.size(3));
     const dim3 grid{unsigned((std::int64_t(heads) * tokens + 3) / 4), unsigned(key.size(0))};
@@ -450,28 +450,29 @@ __global__ void combine_attention(const float* partial, const float* maxima, con
     output[std::int64_t(blockIdx.x) * width + column] = __float2half_rn(value * denominator);
 }
 
-bool half_on(const DenseTensor& tensor, const DenseTensor& owner) {
-    return tensor.device() == owner.device() && tensor.is_contiguous() && tensor.scalar_type() == kFloat16;
+bool half_on(const tensor::DenseTensor& tensor, const tensor::DenseTensor& owner) {
+    return tensor.device() == owner.device() && tensor.is_contiguous() && tensor.scalar_type() == tensor::kFloat16;
 }
 
-bool vector_aligned(const DenseTensor& tensor) {
+bool vector_aligned(const tensor::DenseTensor& tensor) {
     return reinterpret_cast<std::uintptr_t>(tensor.data_ptr()) % alignof(uint4) == 0;
 }
 
 template <class Cache>
-DenseTensor launch_attention(const DenseTensor& q, Cache caches, int kv_heads, const DenseTensor& lengths,
-                             const DenseTensor& bias, const DenseTensor& sink, std::int64_t window, bool aligned_cache,
-                             bool int8) {
+tensor::DenseTensor launch_attention(const tensor::DenseTensor& q, Cache caches, int kv_heads,
+                                     const tensor::DenseTensor& lengths, const tensor::DenseTensor& bias,
+                                     const tensor::DenseTensor& sink, std::int64_t window, bool aligned_cache,
+                                     bool int8) {
     if (!q.is_cuda() || !half_on(q, q) || q.dim() != 4 || q.size(1) <= 0 || kv_heads <= 0 || q.size(1) % kv_heads ||
         q.size(3) <= 0 || q.size(3) > 512 || window <= 0 || !lengths.is_contiguous() ||
-        lengths.scalar_type() != kInt64 || lengths.numel() != q.size(0) || lengths.device() != q.device() ||
+        lengths.scalar_type() != tensor::kInt64 || lengths.numel() != q.size(0) || lengths.device() != q.device() ||
         bias.device() != q.device() || sink.device() != q.device())
         throw std::invalid_argument("invalid relative attention geometry");
     const auto rows = q.numel() / q.size(3), extent = bias.size(-1);
     if (rows <= 0 || rows > INT_MAX || extent <= 0 || extent > INT_MAX || bias.dim() != 4 || bias.stride(3) != 1 ||
         bias.size(0) != q.size(0) || bias.size(1) != q.size(1) || bias.size(2) != q.size(2) ||
-        bias.scalar_type() != kFloat32 || bias.numel() != rows * extent || !sink.is_contiguous() ||
-        sink.scalar_type() != kFloat32 || sink.numel() != rows)
+        bias.scalar_type() != tensor::kFloat32 || bias.numel() != rows * extent || !sink.is_contiguous() ||
+        sink.scalar_type() != tensor::kFloat32 || sink.numel() != rows)
         throw std::invalid_argument("invalid relative attention bias or sinks");
     const auto output = empty_like(q);
     const BiasView biases{bias.data_ptr<float>(), bias.stride(0), bias.stride(1), bias.stride(2)};
@@ -526,9 +527,9 @@ DenseTensor launch_attention(const DenseTensor& q, Cache caches, int kv_heads, c
                        : grouped   ? int(std::min((window + 31) / 32, std::int64_t{max_grouped_parts}))
                        : split     ? int(std::min((window + span - 1) / span, std::int64_t{max_parts}))
                                    : 1;
-    DenseTensor partial, maximum, denominator;
+    tensor::DenseTensor partial, maximum, denominator;
     if (parts > 1) {
-        const auto options = q.options().dtype(kFloat32);
+        const auto options = q.options().dtype(tensor::kFloat32);
         partial = empty({rows, parts, width}, options);
         maximum = empty({rows, parts}, options);
         denominator = empty({rows, parts}, options);
@@ -624,9 +625,9 @@ DenseTensor launch_attention(const DenseTensor& q, Cache caches, int kv_heads, c
 
 } // namespace
 
-DenseTensor apply_attention_gate(const DenseTensor& attention, const DenseTensor& gate) {
+tensor::DenseTensor apply_attention_gate(const tensor::DenseTensor& attention, const tensor::DenseTensor& gate) {
     if (!attention.is_cuda() || !half_on(attention, attention) || attention.dim() != 4 || !gate.is_contiguous() ||
-        gate.device() != attention.device() || gate.scalar_type() != kFloat32 || gate.dim() != 3 ||
+        gate.device() != attention.device() || gate.scalar_type() != tensor::kFloat32 || gate.dim() != 3 ||
         gate.size(0) != attention.size(0) || gate.size(1) != attention.size(2) ||
         gate.size(2) != attention.size(1) * attention.size(3))
         return {};
@@ -642,9 +643,9 @@ DenseTensor apply_attention_gate(const DenseTensor& attention, const DenseTensor
     return output;
 }
 
-std::array<DenseTensor, 4> normalize_attention_projections(std::span<const ProjectionNormalization> projections,
-                                                           const DenseTensor& positions, float position_floor,
-                                                           float position_alpha) {
+std::array<tensor::DenseTensor, 4> normalize_attention_projections(std::span<const ProjectionNormalization> projections,
+                                                                   const tensor::DenseTensor& positions,
+                                                                   float position_floor, float position_alpha) {
     if (projections.empty() || projections.size() > 4)
         return {};
     const auto& first = projections.front().input;
@@ -653,25 +654,27 @@ std::array<DenseTensor, 4> normalize_attention_projections(std::span<const Proje
     const auto batches = first.size(0), tokens = first.size(1);
     if (batches <= 0 || tokens <= 0 || batches * tokens > INT_MAX)
         return {};
-    std::array<DenseTensor, 4> outputs{};
+    std::array<tensor::DenseTensor, 4> outputs{};
     ProjectionNormBatch views{};
     int64_t rows = 0;
     bool scale = false;
     for (std::size_t i = 0; i < projections.size(); ++i) {
         const auto& [input, weight, limit, clip, half, scaled] = projections[i];
-        if (input.device() != first.device() || !input.is_contiguous() || input.scalar_type() != kFloat32 ||
+        if (input.device() != first.device() || !input.is_contiguous() || input.scalar_type() != tensor::kFloat32 ||
             input.dim() != 4 || input.size(0) != batches || input.size(1) != tokens || input.size(2) <= 0 ||
             input.size(2) > INT_MAX || input.size(3) <= 0 || input.size(3) > INT_MAX)
             return {};
         const auto heads = input.size(2), width = input.size(3);
         int stride = 0;
         if (weight.defined()) {
-            if (weight.device() != first.device() || !weight.is_contiguous() || weight.scalar_type() != kFloat32 ||
+            if (weight.device() != first.device() || !weight.is_contiguous() ||
+                weight.scalar_type() != tensor::kFloat32 ||
                 (weight.dim() != 1 && (weight.dim() != 2 || weight.size(0) != heads)) || weight.size(-1) != width)
                 return {};
             stride = weight.dim() == 2 ? int(width) : 0;
         }
-        outputs[i] = half ? empty({batches, heads, tokens, width}, input.options().dtype(kFloat16)) : empty_like(input);
+        outputs[i] =
+            half ? empty({batches, heads, tokens, width}, input.options().dtype(tensor::kFloat16)) : empty_like(input);
         views.tasks[i] = {input.data_ptr<float>(),
                           weight.defined() ? weight.data_ptr<float>() : nullptr,
                           outputs[i].data_ptr(),
@@ -685,9 +688,9 @@ std::array<DenseTensor, 4> normalize_attention_projections(std::span<const Proje
         rows = std::max(rows, input.numel() / width);
         scale = scale || scaled;
     }
-    if (rows > INT_MAX ||
-        (scale && (positions.device() != first.device() || !positions.is_contiguous() ||
-                   positions.scalar_type() != kInt64 || positions.numel() != batches * tokens || position_floor <= 0)))
+    if (rows > INT_MAX || (scale && (positions.device() != first.device() || !positions.is_contiguous() ||
+                                     positions.scalar_type() != tensor::kInt64 ||
+                                     positions.numel() != batches * tokens || position_floor <= 0)))
         return {};
     const auto stream = current_stream(first.get_device()).stream();
     constexpr int threads = 128, warps = threads / 32;
@@ -698,15 +701,16 @@ std::array<DenseTensor, 4> normalize_attention_projections(std::span<const Proje
     return outputs;
 }
 
-int relative_kv_width(int head_width, ScalarType storage) {
-    if (head_width <= 0 || head_width > 512 || (storage != kFloat16 && storage != kUInt8) ||
-        (storage == kUInt8 && head_width % 16 != 0))
+int relative_kv_width(int head_width, tensor::ScalarType storage) {
+    if (head_width <= 0 || head_width > 512 || (storage != tensor::kFloat16 && storage != tensor::kUInt8) ||
+        (storage == tensor::kUInt8 && head_width % 16 != 0))
         throw std::invalid_argument("invalid relative KV storage geometry");
-    return storage == kUInt8 ? head_width + 16 : head_width;
+    return storage == tensor::kUInt8 ? head_width + 16 : head_width;
 }
 
 namespace {
-bool valid_storage(const DenseTensor& key, const DenseTensor& value, const DenseTensor& owner, int width) {
+bool valid_storage(const tensor::DenseTensor& key, const tensor::DenseTensor& value, const tensor::DenseTensor& owner,
+                   int width) {
     if (!key.defined() || !value.defined() || key.dim() != 4 || key.sizes() != value.sizes() ||
         key.scalar_type() != value.scalar_type() || key.device() != value.device() || !key.is_contiguous() ||
         !value.is_contiguous() || key.size(2) <= 0 || key.size(2) > INT_MAX)
@@ -717,7 +721,7 @@ bool valid_storage(const DenseTensor& key, const DenseTensor& value, const Dense
     return key.size(3) == relative_kv_width(width, key.scalar_type());
 }
 
-unsigned char* cache_pointer(const DenseTensor& tensor) {
+unsigned char* cache_pointer(const tensor::DenseTensor& tensor) {
     auto* data = const_cast<void*>(static_cast<const void*>(tensor.data_ptr()));
     if (tensor.device().is_cpu()) {
         void* mapped = nullptr;
@@ -727,7 +731,7 @@ unsigned char* cache_pointer(const DenseTensor& tensor) {
     return static_cast<unsigned char*>(data);
 }
 
-RelativeCache stage_relative_cache(const RelativeCache& source, Device device) {
+RelativeCache stage_relative_cache(const RelativeCache& source, tensor::Device device) {
     if (!source.key.device().is_cpu())
         return source;
     const auto options = source.key.options().device(device).pinned_memory(false);
@@ -735,7 +739,7 @@ RelativeCache stage_relative_cache(const RelativeCache& source, Device device) {
     try {
         staging.key = empty(source.key.sizes(), options);
         staging.value = empty(source.value.sizes(), options);
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         return source;
     }
     copy_into(staging.key, source.key, true);
@@ -743,21 +747,24 @@ RelativeCache stage_relative_cache(const RelativeCache& source, Device device) {
     return staging;
 }
 
-SharedCache shared_cache(const DenseTensor& key, const DenseTensor& value, int window) {
-    return {cache_pointer(key),         cache_pointer(value),
-            int(key.size(2)),           window,
-            int(key.size(1)),           int(key.size(3) * key.element_size()),
-            key.scalar_type() == kUInt8};
+SharedCache shared_cache(const tensor::DenseTensor& key, const tensor::DenseTensor& value, int window) {
+    return {cache_pointer(key),
+            cache_pointer(value),
+            int(key.size(2)),
+            window,
+            int(key.size(1)),
+            int(key.size(3) * key.element_size()),
+            key.scalar_type() == tensor::kUInt8};
 }
 
-bool cache_lengths(const DenseTensor& lengths, const DenseTensor& source) {
-    return lengths.device() == source.device() && lengths.is_contiguous() && lengths.scalar_type() == kInt64 &&
+bool cache_lengths(const tensor::DenseTensor& lengths, const tensor::DenseTensor& source) {
+    return lengths.device() == source.device() && lengths.is_contiguous() && lengths.scalar_type() == tensor::kInt64 &&
            lengths.numel() == source.size(0);
 }
 } // namespace
 
-void append_relative_kv(const DenseTensor& key, const DenseTensor& value, const DenseTensor& lengths,
-                        const RelativeCache& cache) {
+void append_relative_kv(const tensor::DenseTensor& key, const tensor::DenseTensor& value,
+                        const tensor::DenseTensor& lengths, const RelativeCache& cache) {
     if (!key.is_cuda() || key.dim() != 4 || key.sizes() != value.sizes() || !half_on(key, key) ||
         !half_on(value, key) || !valid_storage(cache.key, cache.value, key, int(key.size(3))) ||
         cache.key.size(0) != key.size(0) || cache.key.size(1) != key.size(1) || key.size(2) <= 0 ||
@@ -768,9 +775,10 @@ void append_relative_kv(const DenseTensor& key, const DenseTensor& value, const 
     write_cache(storage, key, value, lengths, storage.int8);
 }
 
-DenseTensor relative_attention(const DenseTensor& q, const DenseTensor& k, const DenseTensor& v,
-                               const DenseTensor& lengths, const DenseTensor& bias, const DenseTensor& sink,
-                               std::int64_t window) {
+tensor::DenseTensor relative_attention(const tensor::DenseTensor& q, const tensor::DenseTensor& k,
+                                       const tensor::DenseTensor& v, const tensor::DenseTensor& lengths,
+                                       const tensor::DenseTensor& bias, const tensor::DenseTensor& sink,
+                                       std::int64_t window) {
     if (!q.is_cuda() || q.dim() != 4 || q.size(3) <= 0 || q.size(3) > 512 || !valid_storage(k, v, q, int(q.size(3))) ||
         k.size(0) != q.size(0) || window <= 0 || window > k.size(2) || k.size(1) <= 0 || k.size(1) > INT_MAX)
         throw std::invalid_argument("invalid relative attention cache geometry");
@@ -784,9 +792,10 @@ DenseTensor relative_attention(const DenseTensor& q, const DenseTensor& k, const
                             vector_aligned(backing.key) && vector_aligned(backing.value), storage.int8);
 }
 
-DenseTensor relative_decode(const DenseTensor& query, const DenseTensor& key, const DenseTensor& value,
-                            const DenseTensor& lengths, const DenseTensor& bias, const DenseTensor& sink,
-                            std::span<const RelativeCache> caches, std::span<const RelativeCache> staged) {
+tensor::DenseTensor relative_decode(const tensor::DenseTensor& query, const tensor::DenseTensor& key,
+                                    const tensor::DenseTensor& value, const tensor::DenseTensor& lengths,
+                                    const tensor::DenseTensor& bias, const tensor::DenseTensor& sink,
+                                    std::span<const RelativeCache> caches, std::span<const RelativeCache> staged) {
     if (!query.is_cuda() || query.dim() != 4 || key.dim() != 4 || key.size(2) <= 0 || key.size(2) > 65535 ||
         query.size(2) != key.size(2) || query.size(0) != key.size(0) || query.size(3) != key.size(3) ||
         key.sizes() != value.sizes() || !half_on(key, query) || !half_on(value, query) || caches.empty() ||
@@ -809,7 +818,7 @@ DenseTensor relative_decode(const DenseTensor& query, const DenseTensor& key, co
         aligned_cache = aligned_cache && vector_aligned(cache.key) && vector_aligned(cache.value);
     }
     IndependentCaches mirror{};
-    const bool int8 = type == kUInt8;
+    const bool int8 = type == tensor::kUInt8;
     if (!staged.empty()) {
         if (staged.size() != caches.size())
             throw std::invalid_argument("relative KV staging row count differs");

@@ -122,7 +122,9 @@ std::size_t allocation_bound(std::size_t bytes) {
         throw std::overflow_error("QSA cache size overflow");
     return (bound + page - 1) / page * page;
 }
-Tensor on_device(const Tensor& value, Device device) { return value.device() == device ? value : copy(value, device); }
+tensor::Tensor on_device(const tensor::Tensor& value, tensor::Device device) {
+    return value.device() == device ? value : copy(value, device);
+}
 mx::array select_blocks(const mx::array& scores, int offset, int pool, int budget) {
     const int batch = scores.shape(0), tokens = scores.shape(1), count = scores.shape(2);
     const int selected = std::min(budget / pool, count);
@@ -183,9 +185,9 @@ struct Qsa::Impl {
     QsaConfig config;
     RopeTable rotary;
     int key_width, value_width;
-    ScalarType cache_type;
+    tensor::ScalarType cache_type;
     bool block_drafting = false;
-    std::array<Tensor, 4> norm_weights;
+    std::array<tensor::Tensor, 4> norm_weights;
     Impl(QsaWeights value, QsaConfig geometry)
         : weights(std::move(value)), config(std::move(geometry)),
           rotary(make_rope(config.maximum, config.rotary, config.rope_base, config.device, config.sections,
@@ -196,7 +198,7 @@ struct Qsa::Impl {
           value_width(config.quantization.enabled()
                           ? tyloi::state::kv_packed_width(int(config.width), config.quantization.value_bits())
                           : int(config.width)),
-          cache_type(config.quantization.enabled() ? ScalarType::uint32 : kFloat16) {
+          cache_type(config.quantization.enabled() ? tensor::ScalarType::uint32 : tensor::kFloat16) {
         if (!config.device.is_metal() || config.heads <= 0 || config.kv_heads <= 0 || config.heads % config.kv_heads ||
             config.width <= 0 || config.index_heads <= 0 || config.index_width <= 0 || config.pool <= 0 ||
             config.budget <= 0 || config.budget % config.pool || config.maximum <= 0 ||
@@ -204,8 +206,8 @@ struct Qsa::Impl {
             throw std::invalid_argument("invalid Metal QSA configuration");
         if (const auto* preparation = metal::MlxKernelPreparation::current())
             block_drafting = preparation->block_drafting();
-        std::array<Tensor, 4> source{weights.query_norm, weights.key_norm, weights.index_query_norm,
-                                     weights.index_key_norm};
+        std::array<tensor::Tensor, 4> source{weights.query_norm, weights.key_norm, weights.index_query_norm,
+                                             weights.index_key_norm};
         for (std::size_t i = 0; i < source.size(); ++i) {
             auto value = mx::astype(as_array(source[i]), mx::float32) + mx::array(1.f);
             value.eval();
@@ -218,7 +220,7 @@ struct Qsa::State::Impl {
     tyloi::state::Sequence keys, values, index, pooled;
     struct Tree {
         std::vector<int> parents;
-        Tensor keys, values, index;
+        tensor::Tensor keys, values, index;
     };
     std::optional<Tree> tree;
     explicit Impl(const Qsa::Impl& model)
@@ -226,7 +228,7 @@ struct Qsa::State::Impl {
           values(model.config.maximum, model.config.kv_heads * model.value_width, model.cache_type),
           index(model.config.maximum, model.config.index_width),
           pooled(std::max<std::int64_t>(1, model.config.maximum / model.config.pool), model.config.index_width,
-                 kFloat32) {}
+                 tensor::kFloat32) {}
 };
 struct Qsa::HostLoan::Impl {};
 Qsa::HostLoan::HostLoan(std::span<State* const>, std::size_t base_bytes, std::int64_t, std::int64_t)
@@ -342,11 +344,11 @@ state::KvQuantization Qsa::kv_quantization() const noexcept { return impl_->conf
 std::int64_t Qsa::position(const State& state) const { return state.impl_->keys.position(); }
 bool Qsa::managed_memory(const State&) const { return false; }
 std::int64_t Qsa::graph_capacity(const State&) const { return 0; }
-std::vector<Tensor*> Qsa::graph_state(State&) const { return {}; }
+std::vector<tensor::Tensor*> Qsa::graph_state(State&) const { return {}; }
 void Qsa::activate_memory(State&) const {}
 
 std::size_t Qsa::allocation_bytes(const State& state, std::int64_t batch, std::int64_t tokens, bool reset) const {
-    auto measure = [&](const tyloi::state::Sequence& current, std::int64_t width, ScalarType dtype,
+    auto measure = [&](const tyloi::state::Sequence& current, std::int64_t width, tensor::ScalarType dtype,
                        std::int64_t count) {
         tyloi::state::Sequence fresh(impl_->config.maximum, width, dtype);
         const auto& sequence = reset ? fresh : current;
@@ -359,11 +361,11 @@ std::size_t Qsa::allocation_bytes(const State& state, std::int64_t batch, std::i
     auto result = add_bytes(
         add_bytes(measure(state.impl_->keys, impl_->config.kv_heads * impl_->key_width, impl_->cache_type, tokens),
                   measure(state.impl_->values, impl_->config.kv_heads * impl_->value_width, impl_->cache_type, tokens)),
-        measure(state.impl_->index, impl_->config.index_width, kFloat16, tokens));
+        measure(state.impl_->index, impl_->config.index_width, tensor::kFloat16, tokens));
     const auto end = (reset ? 0 : position(state)) + tokens;
     const auto pooled = end / impl_->config.pool - (reset ? 0 : state.impl_->pooled.position());
     if (end > impl_->config.budget && pooled > 0)
-        result = add_bytes(result, measure(state.impl_->pooled, impl_->config.index_width, kFloat32, pooled));
+        result = add_bytes(result, measure(state.impl_->pooled, impl_->config.index_width, tensor::kFloat32, pooled));
     return result;
 }
 engine::PrefillWorkspaceBytes Qsa::prefill_workspace_bytes(const State&, std::int64_t) const { return {}; }
@@ -378,15 +380,15 @@ std::size_t Qsa::graph_growth_bytes(const State&, std::int64_t) const {
 }
 std::size_t Qsa::verification_workspace_bytes(const State&, std::int64_t) const { return 0; }
 bool Qsa::supports_session(const State&) const { return true; }
-void Qsa::validate_session(const State&, const Snapshot& snapshot, std::int64_t count, Device device) const {
-    const auto check = [&](const Tensor& value, std::int64_t width, ScalarType type) {
+void Qsa::validate_session(const State&, const Snapshot& snapshot, std::int64_t count, tensor::Device device) const {
+    const auto check = [&](const tensor::Tensor& value, std::int64_t width, tensor::ScalarType type) {
         return value.defined() && !value.is_encoded() && value.device() == device && value.scalar_type() == type &&
                value.dim() == 3 && value.size(0) == 1 && value.size(1) == count && value.size(2) == width;
     };
     if (snapshot.ram || count <= 0 || count > impl_->config.maximum ||
         !check(snapshot.keys, impl_->config.kv_heads * impl_->key_width, impl_->cache_type) ||
         !check(snapshot.values, impl_->config.kv_heads * impl_->value_width, impl_->cache_type) ||
-        !check(snapshot.index, impl_->config.index_width, kFloat16))
+        !check(snapshot.index, impl_->config.index_width, tensor::kFloat16))
         throw std::invalid_argument("incompatible Metal QSA session state");
 }
 std::shared_ptr<void> Qsa::reserve_session(State&, const tyloi::state::qsa::Session&) const {
@@ -396,16 +398,16 @@ std::size_t Qsa::fresh_session_growth(const State& state, std::int64_t count) co
     auto result = allocation_bytes(state, 1, count, true);
     const auto rows = std::size_t(count);
     const auto key = multiply_bytes(multiply_bytes(rows, std::size_t(impl_->config.kv_heads * impl_->key_width)),
-                                    scalar_size(impl_->cache_type));
+                                    tensor::scalar_size(impl_->cache_type));
     const auto value = multiply_bytes(multiply_bytes(rows, std::size_t(impl_->config.kv_heads * impl_->value_width)),
-                                      scalar_size(impl_->cache_type));
-    const auto index =
-        multiply_bytes(multiply_bytes(rows, std::size_t(impl_->config.index_width)), scalar_size(kFloat16));
+                                      tensor::scalar_size(impl_->cache_type));
+    const auto index = multiply_bytes(multiply_bytes(rows, std::size_t(impl_->config.index_width)),
+                                      tensor::scalar_size(tensor::kFloat16));
     result = add_bytes(result, allocation_bound(key));
     result = add_bytes(result, allocation_bound(value));
     return add_bytes(result, allocation_bound(index));
 }
-void Qsa::stage_session(State& state, const Snapshot& saved, std::int64_t count, Device device) const {
+void Qsa::stage_session(State& state, const Snapshot& saved, std::int64_t count, tensor::Device device) const {
     if (device != impl_->config.device)
         throw std::invalid_argument("QSA restore target differs from layer device");
     validate_session(state, saved, count, saved.keys.device());
@@ -419,7 +421,7 @@ std::size_t Qsa::session_bytes(const State&, std::int64_t count) const {
     if (count <= 0)
         return 0;
     auto kv = multiply_bytes(std::size_t(impl_->config.kv_heads), std::size_t(impl_->key_width + impl_->value_width));
-    kv = multiply_bytes(kv, scalar_size(impl_->cache_type));
+    kv = multiply_bytes(kv, tensor::scalar_size(impl_->cache_type));
     return multiply_bytes(std::size_t(count), add_bytes(kv, multiply_bytes(std::size_t(impl_->config.index_width), 2)));
 }
 void Qsa::capture_session(const State& state, Snapshot& snapshot, std::int64_t count, std::size_t& bytes,
@@ -436,14 +438,14 @@ void Qsa::capture_session(const State& state, Snapshot& snapshot, std::int64_t c
 void Qsa::restore_session(State& state, const Snapshot& saved, std::int64_t count) const {
     stage_session(state, saved, count, impl_->config.device);
 }
-std::vector<Tensor> Qsa::resident_cache_tensors(const State& state) const {
-    std::vector<Tensor> result{state.impl_->keys.storage(), state.impl_->values.storage(),
-                               state.impl_->index.storage()};
+std::vector<tensor::Tensor> Qsa::resident_cache_tensors(const State& state) const {
+    std::vector<tensor::Tensor> result{state.impl_->keys.storage(), state.impl_->values.storage(),
+                                       state.impl_->index.storage()};
     if (state.impl_->pooled.storage())
         result.push_back(state.impl_->pooled.storage());
     return result;
 }
-std::vector<Tensor> Qsa::storage(const State& state) const {
+std::vector<tensor::Tensor> Qsa::storage(const State& state) const {
     auto result = resident_cache_tensors(state);
     if (const auto& tree = state.impl_->tree) {
         result.push_back(tree->keys);
@@ -460,20 +462,20 @@ void Qsa::truncate(State& state, std::int64_t keep) const {
     state.impl_->index.truncate(keep);
     state.impl_->pooled.truncate(std::min(state.impl_->pooled.position(), keep / impl_->config.pool));
 }
-void Qsa::prepare_graph(State&, const Tensor&, std::int64_t, std::int64_t, int) const {
+void Qsa::prepare_graph(State&, const tensor::Tensor&, std::int64_t, std::int64_t, int) const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
 bool Qsa::advance_graph(State&, std::int64_t, std::int64_t) const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
-std::vector<Tensor> Qsa::project_inputs(const Tensor& input) const {
+std::vector<tensor::Tensor> Qsa::project_inputs(const tensor::Tensor& input) const {
     const auto& w = impl_->weights;
     auto result = project_group(input, w.input_projection);
     for (auto& value : result)
         value = cast(value, input.scalar_type());
     if (w.has_gate) {
         auto b = input.size(0), t = input.size(1), h = impl_->config.heads, d = impl_->config.width;
-        std::array<Tensor, 2> pair{reshape(result[0], {b, t, h, d}), reshape(result.back(), {b, t, h, d})};
+        std::array<tensor::Tensor, 2> pair{reshape(result[0], {b, t, h, d}), reshape(result.back(), {b, t, h, d})};
         result[0] = reshape(cat(pair, -1), {b, t, 2 * h * d});
         result.pop_back();
     }
@@ -481,10 +483,11 @@ std::vector<Tensor> Qsa::project_inputs(const Tensor& input) const {
         result.push_back(w.project_indexer(input));
     return result;
 }
-Tensor Qsa::project_output(const Tensor& input) const { return project(input, impl_->weights.output); }
-Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions, const Tensor& full_positions,
-                    bool use_cache, std::vector<Tensor>* selection_trace, std::vector<Tensor> projections,
-                    bool project_result, bool history_only) const {
+tensor::Tensor Qsa::project_output(const tensor::Tensor& input) const { return project(input, impl_->weights.output); }
+tensor::Tensor Qsa::forward(State& state, const tensor::Tensor& hidden, const tensor::Tensor& positions,
+                            const tensor::Tensor& full_positions, bool use_cache,
+                            std::vector<tensor::Tensor>* selection_trace, std::vector<tensor::Tensor> projections,
+                            bool project_result, bool history_only) const {
     if (state.impl_->tree)
         throw std::logic_error("resolve the QSA tree before forwarding");
     const auto& c = impl_->config;
@@ -496,7 +499,7 @@ Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions,
     if (offset > c.maximum || t > c.maximum - offset || full_positions.size(-1) != offset + t ||
         (use_cache && (state.impl_->values.position() != offset || state.impl_->index.position() != offset)))
         throw std::invalid_argument("QSA cache and position geometry mismatch");
-    const auto normalize_positions = [&](const Tensor& value, std::int64_t tokens) {
+    const auto normalize_positions = [&](const tensor::Tensor& value, std::int64_t tokens) {
         auto result = on_device(value, c.device);
         if (result.dim() == 3) {
             if ((result.size(0) != 3 && result.size(0) != 4) || (result.size(1) != 1 && result.size(1) != b) ||
@@ -517,10 +520,10 @@ Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions,
     auto pos = normalize_positions(positions, t);
     auto all_positions = normalize_positions(full_positions, offset + t);
     const bool grid = !c.sections.empty() && pos.dim() >= 2 && pos.size(0) == 3;
-    auto normalized = [&](const Tensor& value, const Tensor& weight) {
+    auto normalized = [&](const tensor::Tensor& value, const tensor::Tensor& weight) {
         return rms_norm(value, weight, c.eps, 1.0, value.scalar_type());
     };
-    auto rotate = [&](const Tensor& value, const Tensor& selected, bool multi_axis) {
+    auto rotate = [&](const tensor::Tensor& value, const tensor::Tensor& selected, bool multi_axis) {
         return rope(value, selected, impl_->rotary, false, multi_axis);
     };
     if (projections.empty()) {
@@ -555,15 +558,15 @@ Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions,
     const auto index_query_width = c.index_heads * c.index_width;
     auto raw = projections[3].defined() ? w.index_key(projections[3], index_query_width, c.index_width, c.eps)
                                         : w.project_index_key(hidden, index_query_width, c.index_width, c.eps);
-    auto encode = [&](const Tensor& input, int bits, bool is_value) {
+    auto encode = [&](const tensor::Tensor& input, int bits, bool is_value) {
         return c.quantization.enabled() ? tensor(metal::mlx_kv_encode(as_array(input), bits, is_value))
-                                        : cast(input, kFloat16);
+                                        : cast(input, tensor::kFloat16);
     };
     auto encoded_key = encode(key, c.quantization.key_bits(), false);
     auto encoded_value = encode(value, c.quantization.value_bits(), true);
-    Tensor keys = reshape(encoded_key, {b, t, c.kv_heads * impl_->key_width});
-    Tensor values = reshape(encoded_value, {b, t, c.kv_heads * impl_->value_width});
-    Tensor raw_index = raw;
+    tensor::Tensor keys = reshape(encoded_key, {b, t, c.kv_heads * impl_->key_width});
+    tensor::Tensor values = reshape(encoded_value, {b, t, c.kv_heads * impl_->value_width});
+    tensor::Tensor raw_index = raw;
     try {
         if (use_cache) {
             keys = state.impl_->keys.append(keys);
@@ -594,7 +597,7 @@ Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions,
         if (length > c.budget) {
             const auto pools = length / c.pool;
             const auto first = use_cache ? state.impl_->pooled.position() : 0;
-            Tensor pooled;
+            tensor::Tensor pooled;
             if (pools > first) {
                 if (!c.yarn.enabled() && c.pool == 4 && c.index_width == 128 && c.rotary <= 128 &&
                     all_positions.dim() == 1) {
@@ -620,7 +623,7 @@ Tensor Qsa::forward(State& state, const Tensor& hidden, const Tensor& positions,
                     pooled = state.impl_->pooled.append(pooled);
             } else
                 pooled = state.impl_->pooled.view();
-            Tensor scores;
+            tensor::Tensor scores;
             if (!selection_trace && c.budget / c.pool == 512 && pools <= 32768) {
                 blocks = metal::qwen4_qsa_select_blocks(as_array(iq), as_array(pooled), int(offset), int(c.pool));
             } else {
@@ -675,13 +678,14 @@ bool Qsa::supports_tree(const State& state, std::int64_t maximum_path) const noe
            c.rotary <= std::min(c.width, c.index_width);
 }
 
-std::vector<Tensor> Qsa::forward_tree_batch(std::span<const TreeRow> rows, bool project_result, int tuned_width,
-                                            std::span<const Tensor> packed_projections, Tensor* packed_output) const {
+std::vector<tensor::Tensor> Qsa::forward_tree_batch(std::span<const TreeRow> rows, bool project_result, int tuned_width,
+                                                    std::span<const tensor::Tensor> packed_projections,
+                                                    tensor::Tensor* packed_output) const {
     if (rows.empty())
         return {};
     const auto& c = impl_->config;
     std::set<State*> owners;
-    std::vector<std::vector<Tensor>> projected;
+    std::vector<std::vector<tensor::Tensor>> projected;
     std::vector<int> offsets{0}, positions;
     for (const auto& row : rows) {
         const auto depths = tree_depths(row.parents, 16, 8);
@@ -849,7 +853,7 @@ std::vector<Tensor> Qsa::forward_tree_batch(std::span<const TreeRow> rows, bool 
         output = project_output(output);
     if (packed_output)
         *packed_output = output;
-    std::vector<Tensor> result;
+    std::vector<tensor::Tensor> result;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         result.push_back(slice(output, 1, offsets[i], offsets[i + 1]));
         rows[i].state->impl_->tree.emplace(std::move(tapes[i]));
@@ -878,11 +882,11 @@ void Qsa::resolve_tree(State& state, int node) const {
     state.impl_->tree.reset();
 }
 
-Tensor Qsa::forward_graph(State&, const Tensor&, const Tensor&, const Tensor&, std::vector<Tensor>, bool, bool, bool,
-                          const Tensor&) const {
+tensor::Tensor Qsa::forward_graph(State&, const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&,
+                                  std::vector<tensor::Tensor>, bool, bool, bool, const tensor::Tensor&) const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
-Tensor Qsa::forward_independent_graph(const Tensor&, std::span<const GraphRow>) const {
+tensor::Tensor Qsa::forward_independent_graph(const tensor::Tensor&, std::span<const GraphRow>) const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
 
@@ -905,12 +909,15 @@ void Qsa::Graph::select_reserved_staging(bool) {}
 bool Qsa::Graph::staging_rebind_required() const { return false; }
 int Qsa::Graph::pending_kind() const { return 0; }
 bool Qsa::Graph::history_requires_completion() const { return false; }
-std::pair<int, std::vector<const DenseTensor*>> Qsa::Graph::pending(std::int64_t, std::int64_t) const { return {}; }
-std::vector<std::pair<Device, std::size_t>> Qsa::Graph::growth(std::vector<std::pair<Device, std::size_t>>*) const {
+std::pair<int, std::vector<const tensor::DenseTensor*>> Qsa::Graph::pending(std::int64_t, std::int64_t) const {
+    return {};
+}
+std::vector<std::pair<tensor::Device, std::size_t>>
+Qsa::Graph::growth(std::vector<std::pair<tensor::Device, std::size_t>>*) const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
-void Qsa::Graph::add_indexer_capture_growth(std::vector<std::pair<Device, std::size_t>>&,
-                                            std::vector<std::pair<Device, std::size_t>>&, bool) const {
+void Qsa::Graph::add_indexer_capture_growth(std::vector<std::pair<tensor::Device, std::size_t>>&,
+                                            std::vector<std::pair<tensor::Device, std::size_t>>&, bool) const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
 void Qsa::Graph::materialize() { throw std::logic_error("Metal QSA does not support graphs"); }
@@ -919,11 +926,11 @@ void Qsa::Graph::layout() { throw std::logic_error("Metal QSA does not support g
 const std::vector<Qsa::Graph::Row>& Qsa::Graph::rows() const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
-std::vector<const DenseTensor*> Qsa::Graph::storage() const { return {}; }
-void Qsa::Graph::prepare(std::size_t, std::size_t, const Tensor&) const {
+std::vector<const tensor::DenseTensor*> Qsa::Graph::storage() const { return {}; }
+void Qsa::Graph::prepare(std::size_t, std::size_t, const tensor::Tensor&) const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
-void Qsa::Graph::prepare(std::size_t, const Tensor&) const {
+void Qsa::Graph::prepare(std::size_t, const tensor::Tensor&) const {
     throw std::logic_error("Metal QSA does not support graphs");
 }
 } // namespace tyloi::ops

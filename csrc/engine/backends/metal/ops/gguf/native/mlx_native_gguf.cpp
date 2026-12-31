@@ -31,7 +31,7 @@ using splash::metal::MetalBuffer;
 using namespace splash::ops;
 
 array row_major_view(const array& input) {
-    return tyloi::metal::row_contiguous_view(input, default_stream(Device::gpu));
+    return tyloi::metal::row_contiguous_view(input, default_stream(tensor::Device::gpu));
 }
 
 const char* source_for(const std::string& name) {
@@ -261,9 +261,8 @@ template <typename Build> std::shared_ptr<Graph> cached_graph(GraphKey key, bool
 }
 
 GraphKey graph_key(std::uint64_t kind, std::uint64_t rows, std::span<const MlxNativeGgufWeight> weights) {
-    auto& gpu = mlx::core::metal::device(Device::gpu);
-    GraphKey key{kind, rows,
-                 std::uint64_t(gpu.mtl_device()->supportsFamily(MTL::GPUFamilyApple10)),
+    auto& gpu = mlx::core::metal::device(tensor::Device::gpu);
+    GraphKey key{kind, rows, std::uint64_t(gpu.mtl_device()->supportsFamily(MTL::GPUFamilyApple10)),
                  std::uint64_t(metal_apple_gpu_core_count())};
     for (const auto& weight : weights) {
         key.insert(key.end(), {std::uint64_t(weight.format), std::uint64_t(weight.width), std::uint64_t(weight.outputs),
@@ -451,13 +450,14 @@ class NativeGraph final : public Primitive, public tyloi::metal::PreparableKerne
 
 array execute(std::shared_ptr<Graph> graph, std::vector<array> inputs, Shape shape, Dtype dtype) {
     graph->finish();
-    return array(std::move(shape), dtype, std::make_shared<NativeGraph>(default_stream(Device::gpu), std::move(graph)),
+    return array(std::move(shape), dtype,
+                 std::make_shared<NativeGraph>(default_stream(tensor::Device::gpu), std::move(graph)),
                  std::move(inputs));
 }
 
 splash::DeviceCapabilities capabilities() {
     splash::DeviceCapabilities device;
-    auto& gpu = mlx::core::metal::device(Device::gpu);
+    auto& gpu = mlx::core::metal::device(tensor::Device::gpu);
     device.appleGpuFamily = gpu.mtl_device()->supportsFamily(MTL::GPUFamilyApple10) ? 10 : 9;
     device.gpuCoreCount = metal_apple_gpu_core_count();
     return device;
@@ -1558,8 +1558,9 @@ array mlx_native_gguf_moe(const MlxNativeGgufMoe& weights, const array& input, b
         if (!selected_experts)
             return execute(graph, std::move(inputs), {rows, width}, bfloat16);
         graph->finish();
-        auto outputs = array::make_arrays({{rows, width}, {rows, weights.top_k + 1}}, {bfloat16, uint32},
-                                          std::make_shared<NativeGraph>(default_stream(Device::gpu), graph), inputs);
+        auto outputs =
+            array::make_arrays({{rows, width}, {rows, weights.top_k + 1}}, {bfloat16, uint32},
+                               std::make_shared<NativeGraph>(default_stream(tensor::Device::gpu), graph), inputs);
         *selected_experts = std::move(outputs[1]);
         return std::move(outputs[0]);
     }();

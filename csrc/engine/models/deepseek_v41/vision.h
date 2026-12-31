@@ -24,8 +24,8 @@ class Vision {
 
   private:
     Vision(std::shared_ptr<const tyloi::ModelSource> source, tyloi::weights::Loader weights, CommonConfig config);
-    tyloi::StepSequence<::tyloi::Tensor> encode(std::span<const float> pixels, int height, int width,
-                                                Device device) const;
+    tyloi::StepSequence<tensor::Tensor> encode(std::span<const float> pixels, int height, int width,
+                                               tensor::Device device) const;
     std::shared_ptr<const tyloi::ModelSource> source_;
     tyloi::weights::Loader weights_;
     CommonConfig config_;

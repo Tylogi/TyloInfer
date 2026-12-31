@@ -20,26 +20,26 @@ struct DenseOptions {
 
 namespace tyloi::cuda::ops {
 
-tyloi::DenseTensor mlp(tyloi::DenseTensor input, std::span<const ::tyloi::Tensor> gate_up, const ::tyloi::Tensor& down,
-                       tyloi::ops::MlpActivation activation, double swiglu_limit);
+tensor::DenseTensor mlp(tensor::DenseTensor input, std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
+                        tyloi::ops::MlpActivation activation, double swiglu_limit);
 
-tyloi::DenseTensor bf16_mlp(tyloi::DenseTensor input, std::span<const ::tyloi::Tensor> gate_up,
-                            const ::tyloi::Tensor& down, tyloi::ops::MlpActivation activation, double swiglu_limit);
+tensor::DenseTensor bf16_mlp(tensor::DenseTensor input, std::span<const tensor::Tensor> gate_up,
+                             const tensor::Tensor& down, tyloi::ops::MlpActivation activation, double swiglu_limit);
 
-tyloi::DenseTensor additive_mlp(tyloi::DenseTensor input, std::span<const ::tyloi::Tensor> gate_up,
-                                const ::tyloi::Tensor& down, tyloi::ops::MlpActivation activation, double swiglu_limit,
-                                std::span<const ::tyloi::Tensor> extra_gate_up, const ::tyloi::Tensor& extra_down,
-                                tyloi::ops::MlpActivation extra_activation, double extra_limit);
+tensor::DenseTensor additive_mlp(tensor::DenseTensor input, std::span<const tensor::Tensor> gate_up,
+                                 const tensor::Tensor& down, tyloi::ops::MlpActivation activation, double swiglu_limit,
+                                 std::span<const tensor::Tensor> extra_gate_up, const tensor::Tensor& extra_down,
+                                 tyloi::ops::MlpActivation extra_activation, double extra_limit);
 
-std::optional<tyloi::DenseTensor> mlp_residual(tyloi::DenseTensor input, tyloi::DenseTensor residual,
-                                               std::span<const ::tyloi::Tensor> gate_up, const ::tyloi::Tensor& down,
-                                               tyloi::ops::MlpActivation activation, double swiglu_limit,
-                                               bool recurrent);
+std::optional<tensor::DenseTensor> mlp_residual(tensor::DenseTensor input, tensor::DenseTensor residual,
+                                                std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
+                                                tyloi::ops::MlpActivation activation, double swiglu_limit,
+                                                bool recurrent);
 
-std::optional<tyloi::DenseTensor> mlp_residual_rms(const DenseTensor& residual, const DenseTensor& value,
-                                                   const DenseTensor& norm, double eps, double offset,
-                                                   std::span<const ::tyloi::Tensor> gate_up,
-                                                   const ::tyloi::Tensor& down, tyloi::ops::MlpActivation activation,
-                                                   double limit);
+std::optional<tensor::DenseTensor> mlp_residual_rms(const tensor::DenseTensor& residual,
+                                                    const tensor::DenseTensor& value, const tensor::DenseTensor& norm,
+                                                    double eps, double offset, std::span<const tensor::Tensor> gate_up,
+                                                    const tensor::Tensor& down, tyloi::ops::MlpActivation activation,
+                                                    double limit);
 
 } // namespace tyloi::cuda::ops

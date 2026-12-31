@@ -30,13 +30,13 @@ class State : public tyloi::models::State {
     int64_t position() const noexcept { return cache_pos; }
     void advance(int64_t tokens) noexcept { cache_pos += tokens; }
     void set_position_delta(int64_t delta) noexcept { decode_position_delta = delta; }
-    std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override;
-    std::vector<std::pair<tyloi::Device, std::size_t>>
+    std::vector<std::pair<tensor::Device, std::size_t>> preallocate_growth() const override;
+    std::vector<std::pair<tensor::Device, std::size_t>>
     growth(const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const override;
     std::unique_ptr<tyloi::models::Restore>
     prepare_restore(const TextSessionState&, const tyloi::models::Mtp* predictor_model = nullptr) override;
-    std::vector<::tyloi::Tensor> storage() const;
-    std::vector<::tyloi::Tensor*> graph_state() { return {}; }
+    std::vector<tensor::Tensor> storage() const;
+    std::vector<tensor::Tensor*> graph_state() { return {}; }
 
     TextSessionStateKind text_session_state_kind() const;
     bool supports_text_session_state() const;

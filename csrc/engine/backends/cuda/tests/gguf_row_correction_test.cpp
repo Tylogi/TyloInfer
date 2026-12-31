@@ -38,9 +38,9 @@ void require(bool ok, const char* message) {
     if (!ok)
         throw std::runtime_error(message);
 }
-void close(const DenseTensor& value, const DenseTensor& reference, const char* message) {
-    const auto actual = value.to(kCPU, kFloat32).contiguous();
-    const auto expected = reference.to(kCPU, kFloat32).contiguous();
+void close(const tensor::DenseTensor& value, const tensor::DenseTensor& reference, const char* message) {
+    const auto actual = value.to(tensor::kCPU, tensor::kFloat32).contiguous();
+    const auto expected = reference.to(tensor::kCPU, tensor::kFloat32).contiguous();
     require(actual.sizes() == expected.sizes(), "correction changed tensor shape");
     float error = 0, maximum = 0;
     for (std::int64_t i = 0; i < expected.numel(); ++i) {
@@ -54,7 +54,7 @@ void close(const DenseTensor& value, const DenseTensor& reference, const char* m
 }
 
 MemoryTensorSource make_source(const char* name, ggml_type type, std::vector<std::int64_t> shape,
-                               std::shared_ptr<const RowResidualFile> residual, double phase = 0,
+                               std::shared_ptr<const weights::RowResidualFile> residual, double phase = 0,
                                bool rotated = false) {
     MemoryTensorSource source;
     auto dtype = "GGUF_" + std::string(ggml_type_name(type));
@@ -94,27 +94,30 @@ MemoryTensorSource make_source(const char* name, ggml_type type, std::vector<std
     return source;
 }
 
-DenseTensor activations(std::int64_t rows, Device device) {
+tensor::DenseTensor activations(std::int64_t rows, tensor::Device device) {
     std::vector<float> values(rows * width);
     for (std::size_t i = 0; i < values.size(); ++i)
         values[i] = .1f * std::sin(float(i) * .17f);
-    return cuda::tensor(values, TensorOptions{}.device(device).dtype(kFloat32)).reshape({rows, width});
+    return cuda::tensor(values, tensor::TensorOptions{}.device(device).dtype(tensor::kFloat32)).reshape({rows, width});
 }
 
-void check_rows(const MemoryTensorSource& source, const DenseTensor& all, Device device, std::int64_t rows) {
+void check_rows(const MemoryTensorSource& source, const tensor::DenseTensor& all, tensor::Device device,
+                std::int64_t rows) {
     auto table = std::make_shared<weights::GgufRows>(source, "weight");
-    weights::RowReader reader(weights::RowReader::source({Tensor(std::make_shared<weights::Rows>(table))}, rows));
+    weights::RowReader reader(
+        weights::RowReader::source({tensor::Tensor(std::make_shared<weights::Rows>(table))}, rows));
     const std::vector<std::int64_t> shape{3}, ids{rows - 1, 0, rows / 2};
     const auto selected = [&](const auto& indices) {
-        return ::tyloi::ops::index_select(Tensor(all), 0, ::tyloi::ops::tensor(indices, device)).dense();
+        return ::tyloi::ops::index_select(tensor::Tensor(all), 0, ::tyloi::ops::tensor(indices, device)).dense();
     };
-    close(reader.collect(ids, shape, Device(kCPU)).dense(), selected(ids), "CPU row lookup omitted the correction");
-    close(reader.collect(ids, shape, device).dense(), selected(ids).to(kFloat16),
+    close(reader.collect(ids, shape, tensor::Device(tensor::kCPU)).dense(), selected(ids),
+          "CPU row lookup omitted the correction");
+    close(reader.collect(ids, shape, device).dense(), selected(ids).to(tensor::kFloat16),
           "GPU row lookup omitted the correction");
     auto stage = reader.stage(shape, device);
     stage->upload(ids, shape);
     stage->decode();
-    close(stage->output().dense(), selected(ids).to(kFloat16), "Staged decoded rows differ");
+    close(stage->output().dense(), selected(ids).to(tensor::kFloat16), "Staged decoded rows differ");
 
     if (mfq_cuda_graph_capture_supported()) {
         cuda::DecodeWindow window(mfq_current_cuda_stream());
@@ -131,11 +134,12 @@ void check_rows(const MemoryTensorSource& source, const DenseTensor& all, Device
         const std::vector<std::int64_t> replay{0, 1, rows - 1};
         stage->upload(replay, shape);
         window.run();
-        close(stage->output().dense(), selected(replay).to(kFloat16), "Graph row stage retained stale corrections");
+        close(stage->output().dense(), selected(replay).to(tensor::kFloat16),
+              "Graph row stage retained stale corrections");
     }
 }
 
-void check_dense(TestExecution& execution, std::shared_ptr<const RowResidualFile> residual) {
+void check_dense(TestExecution& execution, std::shared_ptr<const weights::RowResidualFile> residual) {
     const auto rows = static_cast<std::int64_t>(residual->row_count());
     require(rows >= 3 && residual->columns() == width, "dense GGUF correction fixture requires 256 columns");
     const auto device = execution.device;
@@ -148,23 +152,23 @@ void check_dense(TestExecution& execution, std::shared_ptr<const RowResidualFile
             const auto weight = loader.weight("weight");
             const auto auxiliary =
                 tyloi::weights::Loader(auxiliary_source, execution.weights, {}, {.target = device}).weight("auxiliary");
-            const auto* correction = weight.representation<GgmlQuantizedTensor>();
+            const auto* correction = weight.representation<encoding::GgmlQuantizedTensor>();
             require(correction && correction->correction && bool(correction->rotation) == rotation,
                     "GGUF weight loader did not attach the correction or rotation");
-            auto base = std::make_shared<GgmlQuantizedTensor>(*correction);
+            auto base = std::make_shared<encoding::GgmlQuantizedTensor>(*correction);
             base->correction.reset();
             const auto delta = gguf::dequantize_correction(*correction->correction, device.index);
             const auto dequantized = gguf::dequantize(*correction);
             close(dequantized, gguf::dequantize(*base) + delta, "GGUF corrected weights differ from base plus delta");
-            const auto cpu = loader.for_layer(Device(kCPU)).weight("weight");
-            close(gguf::dequantize(*cpu.representation<GgmlQuantizedTensor>()), dequantized,
+            const auto cpu = loader.for_layer(tensor::Device(tensor::kCPU)).weight("weight");
+            close(gguf::dequantize(*cpu.representation<encoding::GgmlQuantizedTensor>()), dequantized,
                   "CPU and CUDA corrected weights differ");
 
             for (const int tokens : {1, 2, 3, 4, 33}) {
-                for (const auto dtype : {kFloat16, kFloat32}) {
+                for (const auto dtype : {tensor::kFloat16, tensor::kFloat32}) {
                     const auto input = activations(tokens, device).to(dtype);
-                    const auto expected = (gguf::project(*base, input).to(kFloat32) +
-                                           cuda::matmul(input.to(kFloat32), delta.transpose(0, 1)))
+                    const auto expected = (gguf::project(*base, input).to(tensor::kFloat32) +
+                                           cuda::matmul(input.to(tensor::kFloat32), delta.transpose(0, 1)))
                                               .to(dtype);
                     close(::tyloi::cuda::ops::project(input, weight).dense(), expected,
                           "GGUF projection lost a row correction");
@@ -181,7 +185,7 @@ void check_dense(TestExecution& execution, std::shared_ptr<const RowResidualFile
             const std::array<std::int64_t, 3> indices{rows - 1, 0, rows / 2};
             const auto ids = ::tyloi::ops::tensor(indices, device);
             close(::tyloi::ops::embedding(ids, weight).dense(),
-                  ::tyloi::ops::index_select(Tensor(dequantized), 0, ids).dense(),
+                  ::tyloi::ops::index_select(tensor::Tensor(dequantized), 0, ids).dense(),
                   "GGUF embedding lost a row correction");
             if (!rotation)
                 check_rows(source, dequantized, device, rows);
@@ -190,7 +194,8 @@ void check_dense(TestExecution& execution, std::shared_ptr<const RowResidualFile
     }
 }
 
-void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFile> residual, bool predictor = false) {
+void check_routed(TestExecution& execution, std::shared_ptr<const weights::RowResidualFile> residual,
+                  bool predictor = false) {
     constexpr int experts = 3, routes = 3;
     require(residual->row_count() >= experts * width && residual->columns() == width,
             "routed GGUF correction fixture has the wrong shape");
@@ -204,7 +209,7 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
                     .70),
     };
     execution.weights.begin_load(false);
-    std::array<Tensor, 3> banks;
+    std::array<tensor::Tensor, 3> banks;
     for (std::size_t role = 0; role < banks.size(); ++role) {
         const auto& source = sources[role];
         auto loader = tyloi::weights::Loader(source, execution.weights, {}, {.target = device});
@@ -241,18 +246,18 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
     const auto delta = gguf::dequantize_correction(*gate->image.correction, -1).contiguous();
 
     for (const int tokens : {1, 2, 3, 4, 33}) {
-        const auto input = activations(tokens, device).to(kFloat16);
+        const auto input = activations(tokens, device).to(tensor::kFloat16);
         std::vector<std::int32_t> selected(tokens * routes);
         for (std::size_t slot = 0; slot < selected.size(); ++slot)
             selected[slot] = static_cast<std::int32_t>((slot + slot / routes) % experts);
         const auto ids = ::tyloi::ops::reshape(::tyloi::ops::tensor(selected, device), {tokens, routes});
-        const auto scores = cuda::full({tokens, routes}, .2, input.options().dtype(kFloat32));
+        const auto scores = cuda::full({tokens, routes}, .2, input.options().dtype(tensor::kFloat32));
 
         const auto grouped = weights::group_expert_rows(ids.dense(), experts);
         std::vector<std::int64_t> distinct;
         for (const auto& group : grouped.groups)
             distinct.push_back(group.expert);
-        const auto project = [&](const Tensor& bank, const DenseTensor& values) {
+        const auto project = [&](const tensor::Tensor& bank, const tensor::DenseTensor& values) {
             const auto& weight = *bank.representation<GgmlExpertBank>();
             require(weight.image.correction.has_value(), "Missing routed projection correction");
             auto prepared = weights::prepare_indexed_projection(weight, distinct);
@@ -261,9 +266,9 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
                 image.correction.reset();
             auto raw = cuda::empty({tokens * routes, width}, values.options());
             gguf::project_routed(prepared.ggml, grouped, 0, values, raw);
-            auto output = raw.to(kCPU, kFloat32).contiguous();
+            auto output = raw.to(tensor::kCPU, tensor::kFloat32).contiguous();
             prepared.retire();
-            const auto x = values.to(kCPU, kFloat32).contiguous();
+            const auto x = values.to(tensor::kCPU, tensor::kFloat32).contiguous();
             auto* projected = output.data_ptr<float>();
             for (std::size_t slot = 0; slot < selected.size(); ++slot) {
                 const auto* activation = x.data_ptr<float>() + (values.dim() == 3 ? slot : slot / routes) * width;
@@ -278,20 +283,21 @@ void check_routed(TestExecution& execution, std::shared_ptr<const RowResidualFil
             return output.to(device, input.scalar_type());
         };
 
-        auto gate_values = cuda::clamp_max(project(banks[0], input).to(kFloat32), .2);
-        auto up_values = cuda::clamp(project(banks[1], input).to(kFloat32), -.2, .2);
+        auto gate_values = cuda::clamp_max(project(banks[0], input).to(tensor::kFloat32), .2);
+        auto up_values = cuda::clamp(project(banks[1], input).to(tensor::kFloat32), -.2, .2);
         const auto hidden = ((gate_values * cuda::sigmoid(gate_values)) * up_values)
                                 .to(input.scalar_type())
                                 .reshape({tokens, routes, width});
-        const auto down = project(banks[2], hidden).reshape({tokens, routes, width}).to(kFloat32);
+        const auto down = project(banks[2], hidden).reshape({tokens, routes, width}).to(tensor::kFloat32);
         const auto expected = (down * scores.unsqueeze(-1)).sum(1).to(input.scalar_type());
 
         for (bool prefill : {false, true}) {
             const auto before = predictor ? payload_bytes() : std::array<double, 2>{};
             weights::ExpertBatch batch(std::span{banks}.first(2), banks[2], ids, 0, tokens,
                                        ::tyloi::ops::MlpActivation::silu_gated, prefill);
-            const auto fused = ::tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch, {.swiglu_limit = .2});
-            const auto result = ::tyloi::ops::Ffn::combine(fused, Tensor(scores), {}).dense();
+            const auto fused =
+                ::tyloi::ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(scores), batch, {.swiglu_limit = .2});
+            const auto result = ::tyloi::ops::Ffn::combine(fused, tensor::Tensor(scores), {}).dense();
             close(result, expected, "Routed GGUF corrections differ from independent projection corrections");
             if (predictor)
                 require(payload_bytes() == before,
@@ -306,17 +312,17 @@ void check_gguf_row_correction(int argc, char** argv) {
     using namespace tyloi::cuda::test::gguf_row_correction;
     const auto run = [](const std::filesystem::path& dense, const std::filesystem::path& routed) {
         TestExecution execution;
-        check_dense(execution, std::make_shared<const tyloi::RowResidualFile>(dense));
-        const auto correction = std::make_shared<const tyloi::RowResidualFile>(routed);
+        check_dense(execution, std::make_shared<const tyloi::weights::RowResidualFile>(dense));
+        const auto correction = std::make_shared<const tyloi::weights::RowResidualFile>(routed);
         check_routed(execution, correction);
         check_routed(execution, correction, true);
     };
     if (argc == 4) {
-        run(tyloi::path_from_utf8(argv[2]), tyloi::path_from_utf8(argv[3]));
+        run(tyloi::io::path_from_utf8(argv[2]), tyloi::io::path_from_utf8(argv[3]));
     } else {
         if (argc != 2)
             throw std::runtime_error("use --row-correction-check with zero or two residual fixtures");
-        const RowResidualFixture dense(10, width), routed(3 * width, width);
+        const tyloi::test::RowResidualFixture dense(10, width), routed(3 * width, width);
         run(dense.path(), routed.path());
     }
     std::cout << "PASS: GGUF row corrections with rotation, parallel projections, row replay and routed FFN\n";

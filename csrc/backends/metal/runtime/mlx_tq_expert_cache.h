@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::source {
+namespace tyloi::weights {
 class Source;
 }
 namespace tyloi::metal {
@@ -58,11 +58,11 @@ class MlxTqExpertCache {
         explicit Plan(std::unique_ptr<Data> data);
         std::unique_ptr<Data> data_;
     };
-    static Plan plan(const source::Source& source, const std::vector<std::string>& prefixes, int io_workers = 8);
+    static Plan plan(const weights::Source& source, const std::vector<std::string>& prefixes, int io_workers = 8);
     MlxTqExpertCache(Plan plan, std::size_t budget);
     MlxTqExpertCache(const MfqContainer& model, const std::vector<std::string>& prefixes, std::size_t budget,
                      int io_workers = 8);
-    MlxTqExpertCache(const source::Source& model, const std::vector<std::string>& prefixes, std::size_t budget,
+    MlxTqExpertCache(const weights::Source& model, const std::vector<std::string>& prefixes, std::size_t budget,
                      int io_workers = 8);
     std::size_t minimum() const;
     std::size_t maximum() const;

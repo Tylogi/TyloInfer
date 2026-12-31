@@ -17,7 +17,7 @@
 
 namespace tyloi::cuda::native_ops_detail {
 
-__device__ inline std::int64_t tensor_offset(const TensorView& view, std::int64_t linear) {
+__device__ inline std::int64_t tensor_offset(const tensor::TensorView& view, std::int64_t linear) {
     std::int64_t offset = 0;
     for (std::size_t reverse = view.rank; reverse > 0; --reverse) {
         const auto dimension = reverse - 1;
@@ -48,39 +48,39 @@ template <typename Value> __device__ Value store_number(double value) {
     }
 }
 
-template <typename Function> void dispatch_numeric(ScalarType type, Function&& function) {
+template <typename Function> void dispatch_numeric(tensor::ScalarType type, Function&& function) {
     switch (type) {
-    case kBool:
+    case tensor::kBool:
         function.template operator()<bool>();
         break;
-    case kUInt8:
+    case tensor::kUInt8:
         function.template operator()<std::uint8_t>();
         break;
-    case kInt8:
+    case tensor::kInt8:
         function.template operator()<std::int8_t>();
         break;
-    case kInt16:
+    case tensor::kInt16:
         function.template operator()<std::int16_t>();
         break;
-    case kInt32:
+    case tensor::kInt32:
         function.template operator()<std::int32_t>();
         break;
-    case kInt64:
+    case tensor::kInt64:
         function.template operator()<std::int64_t>();
         break;
-    case kFloat16:
+    case tensor::kFloat16:
         function.template operator()<__half>();
         break;
-    case kBFloat16:
+    case tensor::kBFloat16:
         function.template operator()<__nv_bfloat16>();
         break;
-    case kFloat32:
+    case tensor::kFloat32:
         function.template operator()<float>();
         break;
-    case kFloat64:
+    case tensor::kFloat64:
         function.template operator()<double>();
         break;
-    case kFloat8E4M3FN:
+    case tensor::kFloat8E4M3FN:
         throw std::invalid_argument("generic native op does not accept FP8 storage");
     }
 }

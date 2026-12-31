@@ -42,7 +42,7 @@ MlxAffineWeight MlxAffineWeight::from_arrays(array values, array scales, array b
     if (values.dtype() != uint32 || (values.ndim() != 2 && values.ndim() != 3) || bits < 1 ||
         std::int64_t(values.shape(-1)) * 32 % bits || biases.dtype() != scales.dtype())
         throw std::invalid_argument("invalid MLX affine packed/scales/biases arrays");
-    tyloi::MlxAffineLayout layout;
+    encoding::MlxAffineLayout layout;
     layout.shape.assign(values.shape().begin(), values.shape().end());
     layout.shape.back() = layout.shape.back() * 32 / bits;
     layout.bits = bits;

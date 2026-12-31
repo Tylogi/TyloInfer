@@ -173,8 +173,8 @@ void write_indexed_jobs(IndexedJobBuffers& buffers, std::span<const TrellisProje
     clear_unused_jobs<TrellisIndexedWidePairJob>(buffers.wide_gate_up);
 }
 
-void routed_projection(const std::vector<::tyloi::encoding::TqTensor>& weights, ::tyloi::DenseTensor source,
-                       ::tyloi::DenseTensor output) {
+void routed_projection(const std::vector<::tyloi::encoding::TqTensor>& weights, tyloi::tensor::DenseTensor source,
+                       tyloi::tensor::DenseTensor output) {
     source.require_dense();
     output.require_dense();
     if (source.dim() != 2 && source.dim() != 3)
@@ -197,7 +197,7 @@ void routed_projection(const std::vector<::tyloi::encoding::TqTensor>& weights, 
         views.push_back(tyloi::cuda::tq::view(weight));
     const auto bytes = static_cast<std::int64_t>(views.size() * sizeof(views[0]));
     const auto metadata =
-        ::tyloi::cuda::from_blob(views.data(), {bytes}, ::tyloi::TensorOptions().dtype(::tyloi::kUInt8))
+        ::tyloi::cuda::from_blob(views.data(), {bytes}, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kUInt8))
             .clone()
             .to(source.device(), false, false)
             .contiguous();
@@ -221,16 +221,17 @@ std::optional<std::size_t> routed_projection_scratch(std::int64_t request_rows, 
                                              sizeof(TrellisIndexedProjectionJob));
 }
 
-bool routed_projection(const ::tyloi::TqBank& bank, std::span<const ::tyloi::DenseTensor> images,
+bool routed_projection(const ::tyloi::TqBank& bank, std::span<const tyloi::tensor::DenseTensor> images,
                        std::span<const std::int64_t> experts, const ::tyloi::weights::ExpertRows& rows,
-                       std::size_t first, const ::tyloi::DenseTensor& input, ::tyloi::DenseTensor output) {
+                       std::size_t first, const tyloi::tensor::DenseTensor& input, tyloi::tensor::DenseTensor output) {
     using namespace tyloi;
     if (!routed_projection_scratch(rows.tokens, 0))
         return false;
     if (images.size() != experts.size() || first > rows.groups.size() || images.size() > rows.groups.size() - first ||
         !rows.host_ids.defined() || !rows.host_ids.device().is_cpu() ||
         rows.host_ids.numel() != rows.tokens * rows.routes ||
-        (rows.host_ids.scalar_type() != kInt32 && rows.host_ids.scalar_type() != kInt64) ||
+        (rows.host_ids.scalar_type() != tyloi::tensor::kInt32 &&
+         rows.host_ids.scalar_type() != tyloi::tensor::kInt64) ||
         (input.dim() != 2 && input.dim() != 3) || input.size(0) != rows.tokens ||
         (input.dim() == 3 && input.size(1) != rows.routes) || input.size(-1) != bank.input || !input.is_contiguous() ||
         !output.is_contiguous() || input.device() != output.device() ||
@@ -245,7 +246,7 @@ bool routed_projection(const ::tyloi::TqBank& bank, std::span<const ::tyloi::Den
     // Reuse the grouping pass's CPU IDs. No operator-owned readback, image
     // preparation, or precision grouping is needed to build byte offsets.
     for (std::int64_t slot = 0; slot < rows.host_ids.numel(); ++slot) {
-        const auto expert = rows.host_ids.scalar_type() == kInt32
+        const auto expert = rows.host_ids.scalar_type() == tyloi::tensor::kInt32
                                 ? std::int64_t(rows.host_ids.data_ptr<std::int32_t>()[slot])
                                 : rows.host_ids.data_ptr<std::int64_t>()[slot];
         if (const auto found = selected.find(expert); found != selected.end())
@@ -279,7 +280,7 @@ bool routed_projection(const ::tyloi::TqBank& bank, std::span<const ::tyloi::Den
     if (jobs.size() > INT_MAX)
         throw std::overflow_error("too many TQ routed projection jobs");
     const auto metadata = cuda::from_blob(jobs.data(), {static_cast<std::int64_t>(jobs.size() * sizeof(jobs[0]))},
-                                          TensorOptions{}.dtype(kUInt8))
+                                          tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kUInt8))
                               .clone()
                               .to(input.device(), false, false)
                               .contiguous();
@@ -296,14 +297,16 @@ bool routed_projection(const ::tyloi::TqBank& bank, std::span<const ::tyloi::Den
     return true;
 }
 
-::tyloi::DenseTensor project_indexed_images(const ::tyloi::TqBank& bank, const ::tyloi::DenseTensor& addresses,
-                                            const ::tyloi::weights::ExpertRows& rows,
-                                            const ::tyloi::DenseTensor& input) {
+tyloi::tensor::DenseTensor project_indexed_images(const ::tyloi::TqBank& bank,
+                                                  const tyloi::tensor::DenseTensor& addresses,
+                                                  const ::tyloi::weights::ExpertRows& rows,
+                                                  const tyloi::tensor::DenseTensor& input) {
     using namespace tyloi;
     if (!addresses.defined() || addresses.numel() != bank.experts ||
         addresses.element_size() != sizeof(std::uint64_t) || addresses.device() != input.device() ||
         !addresses.is_contiguous() || rows.experts != bank.experts || rows.tokens <= 0 || rows.routes <= 0 ||
-        rows.tokens > INT_MAX / rows.routes || !rows.device_ids.defined() || rows.device_ids.scalar_type() != kInt64 ||
+        rows.tokens > INT_MAX / rows.routes || !rows.device_ids.defined() ||
+        rows.device_ids.scalar_type() != tyloi::tensor::kInt64 ||
         rows.device_ids.numel() != rows.tokens * rows.routes || rows.device_ids.device() != input.device() ||
         (input.dim() != 2 && input.dim() != 3) || input.size(0) != rows.tokens || input.size(-1) != bank.input ||
         (input.dim() == 3 && input.size(1) != rows.routes) || !input.is_contiguous())
@@ -311,7 +314,7 @@ bool routed_projection(const ::tyloi::TqBank& bank, std::span<const ::tyloi::Den
     const cuda::DeviceGuard guard(input.get_device());
     const auto slots = rows.tokens * rows.routes;
     const auto jobs = cuda::empty({slots * static_cast<std::int64_t>(sizeof(TrellisIndexedProjectionJob))},
-                                  input.options().dtype(kUInt8));
+                                  input.options().dtype(tyloi::tensor::kUInt8));
     auto output = cuda::zeros({rows.tokens, rows.routes, bank.out}, input.options());
     const auto* groups = rows.device_groups.defined() ? rows.device_groups.data_ptr<cuda::RouteGroup>() : nullptr;
     const auto stream = mfq_current_cuda_stream();
@@ -326,31 +329,32 @@ bool routed_projection(const ::tyloi::TqBank& bank, std::span<const ::tyloi::Den
 
 LongExpertActivation long_gate_up(const ::tyloi::encoding::TqTensor& gate, const ::tyloi::encoding::TqTensor& up,
                                   const std::vector<std::int64_t>& slots, std::int64_t routes,
-                                  const ::tyloi::DenseTensor& source, tyloi::cuda::BlasResources* blas, float limit) {
+                                  const tyloi::tensor::DenseTensor& source, tyloi::cuda::BlasResources* blas,
+                                  float limit) {
     source.require_dense();
     std::vector<std::int64_t> token_ids;
     token_ids.reserve(slots.size());
     for (const auto slot : slots)
         token_ids.push_back(slot / routes);
     const auto token_index = ::tyloi::cuda::from_blob(token_ids.data(), {static_cast<std::int64_t>(token_ids.size())},
-                                                      ::tyloi::TensorOptions().dtype(::tyloi::kInt64))
+                                                      tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64))
                                  .clone()
                                  .to(source.device(), false, false);
     const auto slot_index =
         ::tyloi::cuda::from_blob(const_cast<std::int64_t*>(slots.data()), {static_cast<std::int64_t>(slots.size())},
-                                 ::tyloi::TensorOptions().dtype(::tyloi::kInt64))
+                                 tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kInt64))
             .clone()
             .to(source.device(), false, false);
     const auto gathered = source.index_select(0, token_index);
-    ::tyloi::DenseTensor activated;
+    tyloi::tensor::DenseTensor activated;
     if (limit > 0) {
         const auto gv = tyloi::cuda::tq::project(gate, blas, gathered);
         const auto uv = tyloi::cuda::tq::project(up, blas, gathered);
         if (tq_detail::dtype(source.scalar_type()) == 0)
             activated = clipped_silu_mul_cuda(gv, uv, limit);
         else
-            activated = (::tyloi::cuda::silu(::tyloi::cuda::clamp_max(gv.to(::tyloi::kFloat32), limit)) *
-                         ::tyloi::cuda::clamp(uv.to(::tyloi::kFloat32), -limit, limit))
+            activated = (::tyloi::cuda::silu(::tyloi::cuda::clamp_max(gv.to(tyloi::tensor::kFloat32), limit)) *
+                         ::tyloi::cuda::clamp(uv.to(tyloi::tensor::kFloat32), -limit, limit))
                             .to(source.scalar_type())
                             .contiguous();
     } else {
@@ -360,22 +364,22 @@ LongExpertActivation long_gate_up(const ::tyloi::encoding::TqTensor& gate, const
 }
 
 void long_down(const ::tyloi::encoding::TqTensor& down, const LongExpertActivation& activation,
-               ::tyloi::DenseTensor output, tyloi::cuda::BlasResources* blas) {
+               tyloi::tensor::DenseTensor output, tyloi::cuda::BlasResources* blas) {
     output.require_dense();
     output.index_copy_(0, activation.slots, tyloi::cuda::tq::project(down, blas, activation.hidden));
 }
 
 void run_long_expert(const ::tyloi::encoding::TqTensor& gate, const ::tyloi::encoding::TqTensor& up,
                      const ::tyloi::encoding::TqTensor& down, const std::vector<std::int64_t>& slots,
-                     std::int64_t routes, const ::tyloi::DenseTensor& source, ::tyloi::DenseTensor output,
+                     std::int64_t routes, const tyloi::tensor::DenseTensor& source, tyloi::tensor::DenseTensor output,
                      tyloi::cuda::BlasResources* blas, float limit) {
     long_down(down, long_gate_up(gate, up, slots, routes, source, blas, limit), output, blas);
 }
 
 void run_indexed(std::span<const ::tyloi::encoding::TqTensor> gate, std::span<const ::tyloi::encoding::TqTensor> up,
                  std::span<const ::tyloi::encoding::TqTensor> down, const std::vector<std::vector<std::int64_t>>& slots,
-                 std::size_t begin, std::int64_t routes, const ::tyloi::DenseTensor& source,
-                 ::tyloi::DenseTensor activated, ::tyloi::DenseTensor pairs, float limit, bool wide,
+                 std::size_t begin, std::int64_t routes, const tyloi::tensor::DenseTensor& source,
+                 tyloi::tensor::DenseTensor activated, tyloi::tensor::DenseTensor pairs, float limit, bool wide,
                  std::span<const std::int64_t> hidden_offsets, ::tyloi::ops::ExpertIndexedDown indexed_down,
                  ::tyloi::ops::ExpertIndexedShort indexed_short, TqGemmResources* staging) {
     source.require_dense();
@@ -413,7 +417,7 @@ void run_indexed(std::span<const ::tyloi::encoding::TqTensor> gate, std::span<co
     std::size_t plan_offset = 0;
     const auto upload_plan = [&](const auto& values) {
         if (values.empty())
-            return ::tyloi::DenseTensor{};
+            return tyloi::tensor::DenseTensor{};
         const auto bytes = static_cast<std::int64_t>(values.size() * sizeof(values[0]));
         if (staged.plan) {
             std::memcpy(staged.plan->host.data_ptr<std::uint8_t>() + plan_offset, values.data(), bytes);
@@ -422,7 +426,7 @@ void run_indexed(std::span<const ::tyloi::encoding::TqTensor> gate, std::span<co
             return result;
         }
         return ::tyloi::cuda::from_blob(const_cast<void*>(static_cast<const void*>(values.data())), {bytes},
-                                        ::tyloi::TensorOptions().dtype(::tyloi::kUInt8))
+                                        tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kUInt8))
             .clone()
             .to(source.device(), false, false)
             .contiguous();

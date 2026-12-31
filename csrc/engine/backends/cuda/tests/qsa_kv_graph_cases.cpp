@@ -49,7 +49,7 @@ void qsa_streamed_graph_case(double quantization_bits) {
                                   execution.device,
                                   {quantization_bits}};
         auto weights = qsa_offload::make_weights(hidden, cfg);
-        tyloi::engine::KvOptions policy;
+        tyloi::memory::KvOptions policy;
         policy.placement = "auto_ssd";
         policy.budget_policy = true;
         const auto layout = tyloi::cuda::test::qsa_placement::layout(cfg);
@@ -68,16 +68,16 @@ void qsa_streamed_graph_case(double quantization_bits) {
         if (!memory->offload())
             throw std::runtime_error("streamed graph oracle requires SSD overflow");
         auto inputs = data({1, maximum, hidden}, 17, .4f);
-        auto history = tb::arange(6, inputs.options().dtype(tyloi::kInt64));
-        const auto eager = [&](QsaFixture& a, QsaFixture& b, const DenseTensor& input, const DenseTensor& positions,
-                               const DenseTensor& full) {
+        auto history = tb::arange(6, inputs.options().dtype(tensor::kInt64));
+        const auto eager = [&](QsaFixture& a, QsaFixture& b, const tensor::DenseTensor& input,
+                               const tensor::DenseTensor& positions, const tensor::DenseTensor& full) {
             return b.forward(a.forward(input, positions, full, true), positions, full, true);
         };
         equal(eager(first, second, inputs.narrow(1, 0, 6), history, history),
               eager(oracle_first, oracle_second, inputs.narrow(1, 0, 6), history, history), "streamed graph prompt");
         first.prepare_graph(history, maximum);
         second.prepare_graph(history, maximum);
-        std::map<int, DenseTensor> first_outputs;
+        std::map<int, tensor::DenseTensor> first_outputs;
         std::map<int, std::unique_ptr<Cell>> cells;
         const auto run = [&](int tokens) {
             const auto start = first.position();
@@ -139,7 +139,7 @@ void qsa_tail_graph_case() {
         const tyloi::ops::QsaConfig cfg{heads, kv, width,  ih, iw,    pool, budget,           maximum,
                                         1e-6,  8,  10000., {}, false, {},   execution.device, {}};
         auto weights = qsa_offload::make_weights(hidden, cfg);
-        tyloi::engine::KvOptions policy;
+        tyloi::memory::KvOptions policy;
         const bool resident_fp16 = placement == "vram_fp16";
         policy.placement = resident_fp16 ? "vram" : placement;
         if (!resident_fp16) {
@@ -164,7 +164,7 @@ void qsa_tail_graph_case() {
         reference_execution.executor.finalize_kv();
         const auto inputs = data({1, maximum, hidden}, 17, .4f);
         const auto second_inputs = data({1, maximum, hidden}, 29, .3f);
-        auto history = tb::arange(6, inputs.options().dtype(tyloi::kInt64));
+        auto history = tb::arange(6, inputs.options().dtype(tensor::kInt64));
         for (auto* fixture : {&actual, &oracle})
             fixture->forward(inputs.narrow(1, 0, 6), history, history, true, nullptr, {}, false, true);
         for (auto* fixture : {&second, &second_oracle})
@@ -182,14 +182,14 @@ void qsa_tail_graph_case() {
             if (!plan.eligible(true))
                 throw std::runtime_error("QSA tail graph is ineligible");
             plan.admit(tokens, 0, true);
-            std::vector<std::pair<tyloi::Device, std::size_t>> pinned;
+            std::vector<std::pair<tensor::Device, std::size_t>> pinned;
             const auto growth = plan.growth(&pinned);
             execution.budget.reserve_graph(growth, false, pinned);
             plan.materialize();
             plan.prepare(0, history);
             Cell cell(tokens, hidden);
             auto second_input = tb::empty_like(cell.x);
-            DenseTensor second_output;
+            tensor::DenseTensor second_output;
             const auto evaluate = [&] {
                 const auto start = actual.position();
                 auto positions = tb::arange(start, start + tokens, history.options());
@@ -259,7 +259,7 @@ void qsa_tail_graph_case() {
             constexpr int prefix = 2 * budget;
             auto past = tb::arange(prefix, history.options());
             auto full = tb::arange(prefix + 1, history.options());
-            const auto prime = [&](QsaFixture& fixture, const DenseTensor& source) {
+            const auto prime = [&](QsaFixture& fixture, const tensor::DenseTensor& source) {
                 fixture.reset();
                 fixture.forward(source.narrow(1, 0, prefix), past, past, true, nullptr, {}, false, true);
             };
@@ -275,7 +275,7 @@ void qsa_tail_graph_case() {
             Cell cell(1, hidden);
             cell.x.copy_(inputs.narrow(1, prefix, 1));
             cell.pos.copy_(full.narrow(0, prefix, 1));
-            const auto replay = [&](const DenseTensor& source, const char* label) {
+            const auto replay = [&](const tensor::DenseTensor& source, const char* label) {
                 prime(oracle, source);
                 if (cell.window.valid() && !plan.refresh(std::array<std::int64_t, 1>{prefix}))
                     throw std::runtime_error("Resident QSA replay lost its layout");

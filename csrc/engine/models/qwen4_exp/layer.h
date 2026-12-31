@@ -18,21 +18,22 @@ struct LayerState;
 
 struct Layer {
     struct RoutingInput {
-        Tensor source, logits;
+        tensor::Tensor source, logits;
     };
     virtual ~Layer() = default;
     virtual void configure_residual(ops::ResidualConfig&) const {}
     virtual void configure_experts(ops::ExpertSpec&) const {}
-    virtual ops::SelectedExperts select_experts(const Tensor& logits, const Moe& weights) const {
+    virtual ops::SelectedExperts select_experts(const tensor::Tensor& logits, const Moe& weights) const {
         return ops::topk(logits, weights.top_k, weights.routing);
     }
-    virtual RoutingInput prepare_routing(const Tensor& input, const Moe& weights,
+    virtual RoutingInput prepare_routing(const tensor::Tensor& input, const Moe& weights,
                                          std::int64_t projection_rows = 0) const;
-    virtual Tensor router_logits(const Tensor& input, const Tensor& weight, std::int64_t projection_rows = 0) const {
+    virtual tensor::Tensor router_logits(const tensor::Tensor& input, const tensor::Tensor& weight,
+                                         std::int64_t projection_rows = 0) const {
         return ops::Ffn::project(input, weight, projection_rows);
     }
     // Placement, as the layer loop sets it for CPU-offloaded layers.
-    ::tyloi::Device device;
+    tensor::Device device;
     tyloi::models::qwen4_exp::Config config;
     tyloi::ops::Residual attention_gr, ffn_gr;
     tyloi::models::Ffn ffn;
@@ -43,22 +44,26 @@ struct Layer {
 
 using LayerFactory = std::unique_ptr<Layer> (*)();
 
-Tensor feed_forward(const Layer& weights, const Tensor& input, std::int64_t projection_rows = 0,
-                    std::int64_t prefill_offset = 0, std::int64_t prefill_rows = 0, ops::MoeExecution execution = {});
+tensor::Tensor feed_forward(const Layer& weights, const tensor::Tensor& input, std::int64_t projection_rows = 0,
+                            std::int64_t prefill_offset = 0, std::int64_t prefill_rows = 0,
+                            ops::MoeExecution execution = {});
 
-Tensor forward(const Layer& weights, LayerState& request, Tensor x, const Tensor& ids, const Tensor& positions,
-               const Tensor& full_positions, int64_t confirmed = 0, const Tensor& host_ids = {},
-               std::int64_t prefill_offset = 0, std::int64_t prefill_rows = 0, Tensor* attention_input = nullptr,
-               const ops::Residual::Result* previous = nullptr, ops::Residual::Result* deferred = nullptr);
+tensor::Tensor forward(const Layer& weights, LayerState& request, tensor::Tensor x, const tensor::Tensor& ids,
+                       const tensor::Tensor& positions, const tensor::Tensor& full_positions, int64_t confirmed = 0,
+                       const tensor::Tensor& host_ids = {}, std::int64_t prefill_offset = 0,
+                       std::int64_t prefill_rows = 0, tensor::Tensor* attention_input = nullptr,
+                       const ops::Residual::Result* previous = nullptr, ops::Residual::Result* deferred = nullptr);
 
-Tensor prefill_ple(const Layer& weights, LayerState& request, Tensor x, const Tensor& ids, const Tensor& host_ids);
+tensor::Tensor prefill_ple(const Layer& weights, LayerState& request, tensor::Tensor x, const tensor::Tensor& ids,
+                           const tensor::Tensor& host_ids);
 
-Tensor prefill_attention_core(const Layer& weights, LayerState& request, const Tensor& input, const Tensor& positions,
-                              const Tensor& full_positions);
+tensor::Tensor prefill_attention_core(const Layer& weights, LayerState& request, const tensor::Tensor& input,
+                                      const tensor::Tensor& positions, const tensor::Tensor& full_positions);
 
 /** Prepare the attention and residual inputs used by layer-major prefill. */
-tyloi::ops::Residual::Result prefill_attention(const Layer& weights, LayerState& request, Tensor x, const Tensor& ids,
-                                               const Tensor& host_ids, const Tensor& positions,
-                                               const Tensor& full_positions, Tensor* attention_input = nullptr);
+tyloi::ops::Residual::Result prefill_attention(const Layer& weights, LayerState& request, tensor::Tensor x,
+                                               const tensor::Tensor& ids, const tensor::Tensor& host_ids,
+                                               const tensor::Tensor& positions, const tensor::Tensor& full_positions,
+                                               tensor::Tensor* attention_input = nullptr);
 
 } // namespace tyloi::models::qwen4_exp

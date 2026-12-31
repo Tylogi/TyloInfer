@@ -17,65 +17,78 @@ struct ExpertRows;
 namespace tyloi::cuda::gguf {
 
 struct ProjectionInput {
-    DenseTensor native, interleaved, original;
+    tensor::DenseTensor native, interleaved, original;
     std::vector<std::int64_t> shape;
     std::int64_t tokens = 0;
-    ScalarType dtype = kFloat32;
+    tensor::ScalarType dtype = tensor::kFloat32;
     bool aligned_m1 = false;
 };
 
-DenseTensor project(const GgmlQuantizedTensor&, DenseTensor, bool allow_mmq = true);
-DenseTensor project_gated(const GgmlQuantizedTensor&, const DenseTensor& input, const DenseTensor& gate, bool silu);
-DenseTensor project_swiglu(const GgmlQuantizedTensor&, const DenseTensor& gate_up);
-DenseTensor project_swiglu(const GgmlQuantizedTensor&, const DenseTensor& gate, const DenseTensor& up);
-bool can_prefill_residual(const GgmlQuantizedTensor&, std::int64_t tokens, const DenseTensor& residual);
-DenseTensor project_prefill_residual(const GgmlQuantizedTensor&, DenseTensor, const DenseTensor& residual);
-std::optional<std::size_t> grouped_routed_scratch(const GgmlQuantizedTensor&, std::size_t rows, ScalarType type,
-                                                  int device);
-bool project_routed(std::span<const GgmlQuantizedTensor> images, const weights::ExpertRows&, std::size_t first,
-                    const DenseTensor& input, DenseTensor& output, bool grouped_only = false);
-DenseTensor project_prefill_moe(const GgmlExpertBank& gate, const GgmlExpertBank& up, const GgmlExpertBank& down,
-                                const weights::ExpertRows&, const DenseTensor& input,
-                                std::optional<double> expert_swiglu_limit = std::nullopt);
-DenseTensor project_prefill_moe(const GgmlExpertBank& joined_gate_up, const GgmlExpertBank& down,
-                                const weights::ExpertRows&, const DenseTensor& input,
-                                const std::function<DenseTensor(const DenseTensor&)>& activate);
-bool supports_indexed_routed(const GgmlQuantizedTensor&);
-DenseTensor project_indexed(const GgmlQuantizedTensor& weight, const DenseTensor& addresses,
-                            const weights::ExpertRows& rows, const DenseTensor& input);
-DenseTensor prepare_indexed_input(const GgmlQuantizedTensor&, const DenseTensor& input,
-                                  float* mapped_unrotated_input = nullptr);
-DenseTensor try_prepare_indexed_situ_input(const GgmlQuantizedTensor&, const DenseTensor& gate_up, float beta,
-                                           float linear_beta);
-DenseTensor prepare_indexed_swiglu_input(const GgmlQuantizedTensor&, const DenseTensor& gate_up);
-void project_indexed_down(const GgmlQuantizedTensor& weight, const DenseTensor& addresses,
-                          const weights::ExpertRows& rows, const DenseTensor& activation, DenseTensor& pairs,
-                          bool preserve_missing);
-DenseTensor project_indexed_gate_up(const GgmlQuantizedTensor& gate, const GgmlQuantizedTensor& up,
-                                    const GgmlQuantizedTensor& down, const DenseTensor& gate_addresses,
-                                    const DenseTensor& up_addresses, const weights::ExpertRows& rows,
-                                    const DenseTensor& gate_input, const DenseTensor& up_input);
-DenseTensor embedding(const GgmlQuantizedTensor&, DenseTensor);
-DenseTensor dequantize(const GgmlQuantizedTensor&);
-bool supports_gated_residual(const GgmlQuantizedTensor&);
-DenseTensor gated_residual(const GgmlQuantizedTensor&, const DenseTensor& gate, const DenseTensor& up,
-                           const DenseTensor& residual);
-std::vector<DenseTensor> project_group(const std::vector<GgmlQuantizedTensor>&, DenseTensor,
-                                       DenseTensor* joined = nullptr);
-bool same_input_basis(const GgmlQuantizedTensor&, const GgmlQuantizedTensor&);
-bool original_input(const GgmlQuantizedTensor&);
-DenseTensor project_q8(const GgmlQuantizedTensor&, const DenseTensor&, std::int64_t, ScalarType, bool);
-bool position_major_q8(const GgmlQuantizedTensor&, std::int64_t);
-bool tiled_native_q8_group(const std::vector<GgmlQuantizedTensor>&, std::int64_t);
-bool m1_aligned(const std::vector<GgmlQuantizedTensor>&, std::int64_t);
-DenseTensor canonical_packed(const GgmlQuantizedTensor&);
-ProjectionInput prepare_input(const std::vector<GgmlQuantizedTensor>&, DenseTensor);
-ProjectionInput prepare_rms_input(const std::vector<GgmlQuantizedTensor>&, const DenseTensor& input,
-                                  const DenseTensor& norm, double eps, double offset, DenseTensor& normalized);
-ProjectionInput prepare_acc_rms_input(const std::vector<GgmlQuantizedTensor>&, const DenseTensor& residual,
-                                      const DenseTensor& value, const DenseTensor& norm, double eps, double offset,
-                                      DenseTensor& sum);
-std::vector<DenseTensor> project_input(const ProjectionInput&, const std::vector<GgmlQuantizedTensor>&,
-                                       DenseTensor* joined = nullptr);
+tensor::DenseTensor project(const encoding::GgmlQuantizedTensor&, tensor::DenseTensor, bool allow_mmq = true);
+tensor::DenseTensor project_gated(const encoding::GgmlQuantizedTensor&, const tensor::DenseTensor& input,
+                                  const tensor::DenseTensor& gate, bool silu);
+tensor::DenseTensor project_swiglu(const encoding::GgmlQuantizedTensor&, const tensor::DenseTensor& gate_up);
+tensor::DenseTensor project_swiglu(const encoding::GgmlQuantizedTensor&, const tensor::DenseTensor& gate,
+                                   const tensor::DenseTensor& up);
+bool can_prefill_residual(const encoding::GgmlQuantizedTensor&, std::int64_t tokens,
+                          const tensor::DenseTensor& residual);
+tensor::DenseTensor project_prefill_residual(const encoding::GgmlQuantizedTensor&, tensor::DenseTensor,
+                                             const tensor::DenseTensor& residual);
+std::optional<std::size_t> grouped_routed_scratch(const encoding::GgmlQuantizedTensor&, std::size_t rows,
+                                                  tensor::ScalarType type, int device);
+bool project_routed(std::span<const encoding::GgmlQuantizedTensor> images, const weights::ExpertRows&,
+                    std::size_t first, const tensor::DenseTensor& input, tensor::DenseTensor& output,
+                    bool grouped_only = false);
+tensor::DenseTensor project_prefill_moe(const GgmlExpertBank& gate, const GgmlExpertBank& up,
+                                        const GgmlExpertBank& down, const weights::ExpertRows&,
+                                        const tensor::DenseTensor& input,
+                                        std::optional<double> expert_swiglu_limit = std::nullopt);
+tensor::DenseTensor project_prefill_moe(const GgmlExpertBank& joined_gate_up, const GgmlExpertBank& down,
+                                        const weights::ExpertRows&, const tensor::DenseTensor& input,
+                                        const std::function<tensor::DenseTensor(const tensor::DenseTensor&)>& activate);
+bool supports_indexed_routed(const encoding::GgmlQuantizedTensor&);
+tensor::DenseTensor project_indexed(const encoding::GgmlQuantizedTensor& weight, const tensor::DenseTensor& addresses,
+                                    const weights::ExpertRows& rows, const tensor::DenseTensor& input);
+tensor::DenseTensor prepare_indexed_input(const encoding::GgmlQuantizedTensor&, const tensor::DenseTensor& input,
+                                          float* mapped_unrotated_input = nullptr);
+tensor::DenseTensor try_prepare_indexed_situ_input(const encoding::GgmlQuantizedTensor&,
+                                                   const tensor::DenseTensor& gate_up, float beta, float linear_beta);
+tensor::DenseTensor prepare_indexed_swiglu_input(const encoding::GgmlQuantizedTensor&,
+                                                 const tensor::DenseTensor& gate_up);
+void project_indexed_down(const encoding::GgmlQuantizedTensor& weight, const tensor::DenseTensor& addresses,
+                          const weights::ExpertRows& rows, const tensor::DenseTensor& activation,
+                          tensor::DenseTensor& pairs, bool preserve_missing);
+tensor::DenseTensor project_indexed_gate_up(const encoding::GgmlQuantizedTensor& gate,
+                                            const encoding::GgmlQuantizedTensor& up,
+                                            const encoding::GgmlQuantizedTensor& down,
+                                            const tensor::DenseTensor& gate_addresses,
+                                            const tensor::DenseTensor& up_addresses, const weights::ExpertRows& rows,
+                                            const tensor::DenseTensor& gate_input, const tensor::DenseTensor& up_input);
+tensor::DenseTensor embedding(const encoding::GgmlQuantizedTensor&, tensor::DenseTensor);
+tensor::DenseTensor dequantize(const encoding::GgmlQuantizedTensor&);
+bool supports_gated_residual(const encoding::GgmlQuantizedTensor&);
+tensor::DenseTensor gated_residual(const encoding::GgmlQuantizedTensor&, const tensor::DenseTensor& gate,
+                                   const tensor::DenseTensor& up, const tensor::DenseTensor& residual);
+std::vector<tensor::DenseTensor> project_group(const std::vector<encoding::GgmlQuantizedTensor>&, tensor::DenseTensor,
+                                               tensor::DenseTensor* joined = nullptr);
+bool same_input_basis(const encoding::GgmlQuantizedTensor&, const encoding::GgmlQuantizedTensor&);
+bool original_input(const encoding::GgmlQuantizedTensor&);
+tensor::DenseTensor project_q8(const encoding::GgmlQuantizedTensor&, const tensor::DenseTensor&, std::int64_t,
+                               tensor::ScalarType, bool);
+bool position_major_q8(const encoding::GgmlQuantizedTensor&, std::int64_t);
+bool tiled_native_q8_group(const std::vector<encoding::GgmlQuantizedTensor>&, std::int64_t);
+bool m1_aligned(const std::vector<encoding::GgmlQuantizedTensor>&, std::int64_t);
+tensor::DenseTensor canonical_packed(const encoding::GgmlQuantizedTensor&);
+ProjectionInput prepare_input(const std::vector<encoding::GgmlQuantizedTensor>&, tensor::DenseTensor);
+ProjectionInput prepare_rms_input(const std::vector<encoding::GgmlQuantizedTensor>&, const tensor::DenseTensor& input,
+                                  const tensor::DenseTensor& norm, double eps, double offset,
+                                  tensor::DenseTensor& normalized);
+ProjectionInput prepare_acc_rms_input(const std::vector<encoding::GgmlQuantizedTensor>&,
+                                      const tensor::DenseTensor& residual, const tensor::DenseTensor& value,
+                                      const tensor::DenseTensor& norm, double eps, double offset,
+                                      tensor::DenseTensor& sum);
+std::vector<tensor::DenseTensor> project_input(const ProjectionInput&,
+                                               const std::vector<encoding::GgmlQuantizedTensor>&,
+                                               tensor::DenseTensor* joined = nullptr);
 
 } // namespace tyloi::cuda::gguf

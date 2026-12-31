@@ -1265,9 +1265,7 @@ const mlx::core::fast::CustomKernelFunction& weighted_rms_rope_mxfp8_sim_kernel(
     return kernel;
 }
 
-bool fused_mxfp8_prepare_enabled() noexcept {
-    return mlx_apple_chip_is("Apple M3 Ultra");
-}
+bool fused_mxfp8_prepare_enabled() noexcept { return mlx_apple_chip_is("Apple M3 Ultra"); }
 
 const mlx::core::fast::CustomKernelFunction& mxfp8_grouped_small_m_kernel() {
     static const auto kernel = [] {
@@ -2090,7 +2088,7 @@ array MlxMxWeight::embedding(const array& token_ids, Dtype dtype) const {
 
 std::size_t MlxMxWeight::packed_nbytes() const noexcept { return values_.nbytes() + scales_.nbytes(); }
 
-std::vector<std::shared_ptr<tyloi::TensorStorage>> MlxMxWeight::backings() const {
+std::vector<std::shared_ptr<tensor::TensorStorage>> MlxMxWeight::backings() const {
     auto result = tyloi::metal::backings(values_);
     auto scales = tyloi::metal::backings(scales_);
     result.insert(result.end(), scales.begin(), scales.end());

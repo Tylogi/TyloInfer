@@ -10,15 +10,17 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::engine {
-
+namespace tyloi::text {
 class Tokenizer;
+}
+
+namespace tyloi::engine {
 
 // Generation-phase per-request output state: tracks token streaming, stop
 // conditions, cancellation polling, metrics, and teardown errors.
 class InferenceOutput {
   public:
-    InferenceOutput(const InferenceRequest& request, const Tokenizer* tokenizer, std::string request_id);
+    InferenceOutput(const InferenceRequest& request, const text::Tokenizer* tokenizer, std::string request_id);
     ~InferenceOutput();
     InferenceOutput(InferenceOutput&&) noexcept;
     InferenceOutput& operator=(InferenceOutput&&) noexcept;

@@ -16,7 +16,9 @@
 namespace tyloi::models::qwen35 {
 namespace {
 
-void add(BatchGrowth& result, Device device, std::size_t bytes) { cuda::add_graph_growth(result, device, bytes); }
+void add(BatchGrowth& result, tensor::Device device, std::size_t bytes) {
+    cuda::add_graph_growth(result, device, bytes);
+}
 
 class CudaBatch final : public Batch {
     enum class Readout { logits, greedy, verification };
@@ -28,7 +30,7 @@ class CudaBatch final : public Batch {
     struct Row {
         State* state;
         std::span<const std::int64_t> ids;
-        Tensor* raw_output = nullptr;
+        tensor::Tensor* raw_output = nullptr;
     };
     struct Checkpoint {
         std::size_t row, layer;
@@ -36,14 +38,14 @@ class CudaBatch final : public Batch {
         models::LinearInputs projected;
     };
     struct Output {
-        Tensor readout;
+        tensor::Tensor readout;
         std::vector<Decoded> lanes;
     };
     struct Cell {
         std::unique_ptr<cuda::DecodeWindow> window;
         cuda::BatchDecodeInputs inputs;
-        std::vector<Tensor> linear_addresses;
-        std::vector<Tensor> raw;
+        std::vector<tensor::Tensor> linear_addresses;
+        std::vector<tensor::Tensor> raw;
         Output output;
         std::vector<Checkpoint> checkpoints;
     };
@@ -52,8 +54,9 @@ class CudaBatch final : public Batch {
   public:
     using Batch::Batch;
     StepSequence<std::unique_ptr<Plan>> plan(std::span<const BatchRow>, bool) override;
-    StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow>, const Tensor&, bool, const Plan&) override;
-    StepSequence<std::vector<Decoded>> verify(std::vector<models::BatchState*>, std::vector<Tensor>,
+    StepSequence<std::optional<tensor::Tensor>> capture(std::span<const BatchRow>, const tensor::Tensor&, bool,
+                                                        const Plan&) override;
+    StepSequence<std::vector<Decoded>> verify(std::vector<models::BatchState*>, std::vector<tensor::Tensor>,
                                               std::span<const VerificationRow>) override;
     bool pause_decode(models::BatchState& request) override {
         return states_.size() == 1 && states_.front() == request.target() && !cells_.empty();
@@ -112,7 +115,7 @@ BatchGrowth CudaBatch::growth(const std::vector<State*>& states, std::size_t tok
             if (const auto* linear = std::get_if<Linear>(&layer.weights);
                 linear && layer.device.is_cuda() && linear->attention.decode_window()) {
                 add(result, layer.device, addresses);
-                add(result, Device{kCPU}, addresses);
+                add(result, tensor::Device{tensor::kCPU}, addresses);
             }
     }
     // Speculative journal storage inside capture is admitted by the graph allocator.
@@ -148,8 +151,8 @@ StepSequence<std::unique_ptr<models::Batch::Plan>> CudaBatch::plan(std::span<con
     co_yield std::unique_ptr<models::Batch::Plan>(std::move(result));
 }
 
-StepSequence<std::optional<Tensor>> CudaBatch::capture(std::span<const BatchRow> rows, const Tensor&, bool greedy,
-                                                       const models::Batch::Plan& value) {
+StepSequence<std::optional<tensor::Tensor>> CudaBatch::capture(std::span<const BatchRow> rows, const tensor::Tensor&,
+                                                               bool greedy, const models::Batch::Plan& value) {
     const auto& plan = static_cast<const GraphPlan&>(value);
     if (greedy != plan.greedy)
         throw std::logic_error("batch graph readout changed before capture");
@@ -165,14 +168,15 @@ StepSequence<std::optional<Tensor>> CudaBatch::capture(std::span<const BatchRow>
         if (step.graph)
             co_yield *step.graph;
         else if (step.value) {
-            co_yield std::optional<Tensor>{std::move(step.value->readout)};
+            co_yield std::optional<tensor::Tensor>{std::move(step.value->readout)};
             co_return;
         }
     }
-    co_yield std::optional<Tensor>{};
+    co_yield std::optional<tensor::Tensor>{};
 }
 
-StepSequence<std::vector<Decoded>> CudaBatch::verify(std::vector<models::BatchState*> requests, std::vector<Tensor> ids,
+StepSequence<std::vector<Decoded>> CudaBatch::verify(std::vector<models::BatchState*> requests,
+                                                     std::vector<tensor::Tensor> ids,
                                                      std::span<const VerificationRow> verification) {
     std::vector<Row> rows;
     std::vector<State*> states;
@@ -284,7 +288,7 @@ void CudaBatch::record(Cell& cell, const std::vector<Row>& rows, const std::vect
             }
         checkpoints = cuda::snapshot_recurrent_states(mixers);
     }
-    Tensor normalized_batch;
+    tensor::Tensor normalized_batch;
     auto job = forward_batch(model_, std::move(inputs), config_.forward, false, verify, cell.linear_addresses,
                              &normalized_batch, checkpoints);
     std::vector<Decoded> output;
@@ -396,8 +400,8 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
 
         if (!cell.window->valid()) {
             struct Saved {
-                Tensor* target;
-                Tensor copy;
+                tensor::Tensor* target;
+                tensor::Tensor copy;
             };
             std::vector<Saved> saved;
             for (auto* state : states)
@@ -448,7 +452,7 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
             if (rows[i].raw_output || (verify && raw))
                 add(retained, raw.device(), raw.nbytes());
         }
-        std::vector<Tensor> owned;
+        std::vector<tensor::Tensor> owned;
         if (!retained.empty()) {
             scope.reset();
             co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(retained)};
@@ -494,10 +498,10 @@ StepSequence<CudaBatch::Output> CudaBatch::execute(std::vector<State*> states, s
                     *rows[i].raw_output = std::move(owned[i]);
             }
         co_yield std::move(output);
-    } catch (const ResourceExhausted& error) {
+    } catch (const engine::ResourceExhausted& error) {
         if (replaying)
             throw;
-        throw GraphMemoryBudgetExceeded(error.what());
+        throw engine::GraphMemoryBudgetExceeded(error.what());
     }
 }
 

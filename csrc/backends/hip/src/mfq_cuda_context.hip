@@ -32,7 +32,7 @@ struct AllocationBudget {
         do {
             if(bytes>std::numeric_limits<std::size_t>::max()-before ||
                 (limit && (before>limit || bytes>limit-before)))
-                throw tyloi::ResourceExhausted("CUDA VRAM limit exceeded: requested="+std::to_string(bytes)+
+                throw tyloi::engine::ResourceExhausted("CUDA VRAM limit exceeded: requested="+std::to_string(bytes)+
                     " allocated="+std::to_string(before)+" limit="+std::to_string(limit));
         } while(!allocated.compare_exchange_weak(before,before+bytes,std::memory_order_relaxed));
         auto maximum=peak.load(std::memory_order_relaxed);
@@ -140,7 +140,7 @@ std::shared_ptr<Context> default_context(int device) {
 void check(hipError_t status, const char* expression, const char* file, int line) {
     if (status != hipSuccess) {
         const auto message = location_message("CUDA", hipGetErrorString(status), expression, file, line);
-        if (status == hipErrorOutOfMemory) throw tyloi::ResourceExhausted(message);
+        if (status == hipErrorOutOfMemory) throw tyloi::engine::ResourceExhausted(message);
         throw Error(message);
     }
 }
@@ -580,7 +580,7 @@ void Context::check_memory_limit(std::size_t additional) const {
     if(!allocation_budget_->limit)return;
     const auto usage=local_memory_usage();
     if(usage>allocation_budget_->limit || additional>allocation_budget_->limit-usage)
-        throw tyloi::ResourceExhausted("CUDA process VRAM limit exceeded: local_usage="+std::to_string(usage)+
+        throw tyloi::engine::ResourceExhausted("CUDA process VRAM limit exceeded: local_usage="+std::to_string(usage)+
             " requested="+std::to_string(additional)+" limit="+std::to_string(allocation_budget_->limit));
 }
 

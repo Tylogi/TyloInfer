@@ -57,16 +57,17 @@ void capture_window(tyloi::cuda::DecodeWindow& window, Forward&& forward, Releas
 }
 
 struct Weight {
-    tyloi::DenseTensor canonical;
-    std::shared_ptr<tyloi::GgmlQuantizedTensor> encoded;
+    tyloi::tensor::DenseTensor canonical;
+    std::shared_ptr<tyloi::encoding::GgmlQuantizedTensor> encoded;
 };
 
 // Preserve the byte patterns of the original Source fixture, including all
 // compact code values and signed/zero Q6 block scales.
 Weight weight(ggml_type type, int rows, int columns, bool full_q6 = false) {
-    const auto stride = tyloi::gguf::row_bytes(type, columns);
-    auto bytes = tyloi::cuda::empty({std::int64_t(rows * stride)},
-                                    tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kUInt8));
+    const auto stride = tyloi::encoding::ggml::row_bytes(type, columns);
+    auto bytes =
+        tyloi::cuda::empty({std::int64_t(rows * stride)},
+                           tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8));
     auto* data = bytes.data_ptr<std::uint8_t>();
     const bool compact = type >= GGML_TYPE_PTQ1_0 && type <= GGML_TYPE_TQK4;
     for (std::size_t i = 0; i < bytes.nbytes(); ++i)
@@ -83,8 +84,8 @@ Weight weight(ggml_type type, int rows, int columns, bool full_q6 = false) {
         for (std::size_t i = 0; i < bytes.nbytes(); i += ggml_type_size(type))
             std::memcpy(data + i + (type == GGML_TYPE_PTQ1_0 ? 26 : 0), &scale, sizeof(scale));
     }
-    auto encoded = std::make_shared<tyloi::GgmlQuantizedTensor>();
-    encoded->packed = bytes.to(tyloi::Device(tyloi::kCUDA, mfq_current_cuda_device()));
+    auto encoded = std::make_shared<tyloi::encoding::GgmlQuantizedTensor>();
+    encoded->packed = bytes.to(tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device()));
     encoded->type = type;
     encoded->out = rows;
     encoded->neuron_len = columns;
@@ -92,12 +93,14 @@ Weight weight(ggml_type type, int rows, int columns, bool full_q6 = false) {
     return {std::move(bytes), std::move(encoded)};
 }
 
-tyloi::DenseTensor decode(const Weight& image) {
+tyloi::tensor::DenseTensor decode(const Weight& image) {
     const auto& weight = *image.encoded;
-    auto result = tyloi::cuda::empty({weight.out, weight.neuron_len}, image.canonical.options().dtype(tyloi::kFloat32));
+    auto result =
+        tyloi::cuda::empty({weight.out, weight.neuron_len}, image.canonical.options().dtype(tyloi::tensor::kFloat32));
     for (std::int64_t row = 0; row < weight.out; ++row)
-        tyloi::gguf::decode_row(weight.type, image.canonical.data_ptr<std::uint8_t>() + row * weight.row_bytes,
-                                result.data_ptr<float>() + row * weight.neuron_len, weight.neuron_len);
+        tyloi::encoding::ggml::decode_row(weight.type,
+                                          image.canonical.data_ptr<std::uint8_t>() + row * weight.row_bytes,
+                                          result.data_ptr<float>() + row * weight.neuron_len, weight.neuron_len);
     return result;
 }
 
@@ -111,18 +114,20 @@ void run_gguf_residual_activation() {
         for (int columns : {32, 96, 320, 544})
             for (int streams : {1, 2, 3, 5}) {
                 auto host = ::tyloi::cuda::empty(
-                    {tokens, columns}, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+                    {tokens, columns},
+                    tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
                 auto ihost = ::tyloi::cuda::empty({tokens, streams}, host.options());
                 for (int64_t i = 0; i < host.numel(); ++i)
                     host.data_ptr<float>()[i] = i % 7 == 0 ? 0.f : float(streams) * 20.f * std::sin(float(i) * .173f);
                 for (int64_t i = 0; i < ihost.numel(); ++i)
                     ihost.data_ptr<float>()[i] = float(streams) * 12.f * std::cos(float(i) * .371f);
-                auto down = host.to(::tyloi::kCUDA), injection = ihost.to(::tyloi::kCUDA);
+                auto down = host.to(tyloi::tensor::kCUDA), injection = ihost.to(tyloi::tensor::kCUDA);
                 const auto bytes = tokens * gg::q8_row_bytes(columns);
-                auto actual = ::tyloi::cuda::full({int64_t(bytes + 16)}, 165, down.options().dtype(::tyloi::kUInt8));
+                auto actual =
+                    ::tyloi::cuda::full({int64_t(bytes + 16)}, 165, down.options().dtype(tyloi::tensor::kUInt8));
                 auto gates = ::tyloi::cuda::full({int64_t(tokens * streams + 2)}, 42.5, down.options());
                 auto expected = ::tyloi::cuda::empty({int64_t(bytes)}, actual.options());
-                ::tyloi::DenseTensor low, wanted_gates;
+                tyloi::tensor::DenseTensor low, wanted_gates;
                 const auto reference = [&] {
                     low = mfq_qwen4_exp::gated_residual_bottleneck(down, streams);
                     wanted_gates = mfq_qwen4_exp::gated_residual_injection(injection, streams);
@@ -170,8 +175,8 @@ void run_gguf_residual_activation() {
                         graphs[mode].capture_end();
                     }
                     for (float factor : {0.f, .5f, -1.5f}) {
-                        down.copy_(host.to(::tyloi::kCUDA) * factor);
-                        injection.copy_(ihost.to(::tyloi::kCUDA) * factor);
+                        down.copy_(host.to(tyloi::tensor::kCUDA) * factor);
+                        injection.copy_(ihost.to(tyloi::tensor::kCUDA) * factor);
                         graphs[1].replay();
                         verify();
                         ++changed;
@@ -192,17 +197,18 @@ void run_gguf_q6_group() {
             const auto inject_image = weight(GGML_TYPE_Q6_K, 3, columns, true);
             const auto& down = *down_image.encoded;
             const auto& inject = *inject_image.encoded;
-            const ::tyloi::DenseTensor decoded[] = {decode(down_image), decode(inject_image)};
+            const tyloi::tensor::DenseTensor decoded[] = {decode(down_image), decode(inject_image)};
             for (int tokens : {1, 2, 3, 4})
                 for (bool half : {false, true}) {
-                    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-                    auto host = ::tyloi::cuda::empty({tokens, columns}, options.device(::tyloi::kCPU));
+                    const auto options =
+                        tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
+                    auto host = ::tyloi::cuda::empty({tokens, columns}, options.device(tyloi::tensor::kCPU));
                     for (int64_t i = 0; i < host.numel(); ++i)
                         host.data_ptr<float>()[i] = .3f * std::sin(float(i) * .173f);
-                    auto x = host.to(::tyloi::kCUDA),
+                    auto x = host.to(tyloi::tensor::kCUDA),
                          q = ::tyloi::cuda::empty({int64_t(tokens * gg::q8_row_bytes(columns))},
-                                                  options.dtype(::tyloi::kUInt8));
-                    const auto dtype = half ? ::tyloi::kFloat16 : ::tyloi::kFloat32;
+                                                  options.dtype(tyloi::tensor::kUInt8));
+                    const auto dtype = half ? tyloi::tensor::kFloat16 : tyloi::tensor::kFloat32;
                     auto a = ::tyloi::cuda::full({tokens * rows + 2}, -12344.f, options.dtype(dtype));
                     auto b = ::tyloi::cuda::full({tokens * 3 + 2}, -12344.f, options.dtype(dtype));
                     auto out = a.narrow(0, 1, tokens * rows), aux = b.narrow(0, 1, tokens * 3);
@@ -217,8 +223,9 @@ void run_gguf_q6_group() {
                     const auto verify = [&] {
                         const auto packed = q.cpu();
                         const auto* input = static_cast<const block_q8_1*>(packed.data_ptr());
-                        const ::tyloi::DenseTensor actual[] = {a.to(::tyloi::kCPU, ::tyloi::kFloat32),
-                                                               b.to(::tyloi::kCPU, ::tyloi::kFloat32)};
+                        const tyloi::tensor::DenseTensor actual[] = {
+                            a.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32),
+                            b.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32)};
                         for (int matrix = 0; matrix < 2; ++matrix) {
                             const int n = matrix ? 3 : rows;
                             const auto* values = actual[matrix].data_ptr<float>();
@@ -254,7 +261,7 @@ void run_gguf_q6_group() {
                         tyloi::cuda::DecodeWindow graph(stream);
                         capture_window(graph, compute);
                         for (float amplitude : {0.f, -.3f, 2.f}) {
-                            x.copy_(host.to(::tyloi::kCUDA) * amplitude);
+                            x.copy_(host.to(tyloi::tensor::kCUDA) * amplitude);
                             graph.run();
                             verify();
                             ++graphs;
@@ -286,20 +293,21 @@ void run_gguf_residual_pre_runtime() {
             const auto down = weight(type, rank, width);
             const auto up = weight(GGML_TYPE_Q8_0, width, rank);
             const auto inject = weight(GGML_TYPE_Q6_K, streams, width);
-            const tyloi::Tensor down_weight = down.encoded, up_weight = up.encoded, injection_weight = inject.encoded;
-            auto norm =
-                ::tyloi::cuda::zeros({width}, ::tyloi::TensorOptions().dtype(::tyloi::kFloat32).device(::tyloi::kCUDA));
+            const tyloi::tensor::Tensor down_weight = down.encoded, up_weight = up.encoded,
+                                        injection_weight = inject.encoded;
+            auto norm = ::tyloi::cuda::zeros(
+                {width}, tyloi::tensor::TensorOptions().dtype(tyloi::tensor::kFloat32).device(tyloi::tensor::kCUDA));
             const tyloi::ops::Residual layer({norm, down_weight, up_weight, injection_weight},
                                              {hidden, streams, 1e-6, false, norm.device()});
             for (int rows : {1, 2, 3, 4})
                 for (bool after : {false, true}) {
                     auto x = ::tyloi::cuda::full({1, rows, width}, .03125f, norm.options());
-                    auto branch =
-                        after ? ::tyloi::cuda::full({1, rows, hidden}, .125f, norm.options()) : ::tyloi::DenseTensor{};
-                    auto prior =
-                        after ? ::tyloi::cuda::full({1, rows, streams}, .75f, norm.options()) : ::tyloi::DenseTensor{};
+                    auto branch = after ? ::tyloi::cuda::full({1, rows, hidden}, .125f, norm.options())
+                                        : tyloi::tensor::DenseTensor{};
+                    auto prior = after ? ::tyloi::cuda::full({1, rows, streams}, .75f, norm.options())
+                                       : tyloi::tensor::DenseTensor{};
                     const auto reference = [&] {
-                        auto updated = x, normalized = ::tyloi::DenseTensor{};
+                        auto updated = x, normalized = tyloi::tensor::DenseTensor{};
                         if (after) {
                             auto p = mfq_qwen4_exp::gated_residual_post_norm(branch, x, prior, norm, streams, 1e-6);
                             updated = p[0];
@@ -314,13 +322,13 @@ void run_gguf_residual_pre_runtime() {
                             mfq_qwen4_exp::gated_residual_mix(project.run(up_weight, low), normalized, streams);
                         auto injection =
                             mfq_qwen4_exp::gated_residual_injection(project.run(injection_weight, normalized), streams);
-                        return std::vector<::tyloi::DenseTensor>{mixed, updated, injection};
+                        return std::vector<tyloi::tensor::DenseTensor>{mixed, updated, injection};
                     };
                     const auto compute = [&] {
                         auto result = after ? layer.pre_after(branch, x, prior) : layer.pre(x);
-                        return std::vector<::tyloi::DenseTensor>{std::move(result.mixed.dense()),
-                                                                 std::move(result.residual.dense()),
-                                                                 std::move(result.gate.dense())};
+                        return std::vector<tyloi::tensor::DenseTensor>{std::move(result.mixed.dense()),
+                                                                       std::move(result.residual.dense()),
+                                                                       std::move(result.gate.dense())};
                     };
                     const auto verify = [&](const auto& actual) {
                         const auto expected = reference();
@@ -351,7 +359,7 @@ void run_gguf_residual_pre_runtime() {
                     verify(compute());
                     ++cases;
                     if (type == GGML_TYPE_Q6_K && streams == 3 && rows == 3 && after) {
-                        std::vector<::tyloi::DenseTensor> actual;
+                        std::vector<tyloi::tensor::DenseTensor> actual;
                         tyloi::cuda::DecodeWindow graph(stream);
                         capture_window(graph, [&] { actual = compute(); }, [&] { actual.clear(); });
                         for (float value : {0.f, .0625f, -.125f}) {
@@ -362,7 +370,7 @@ void run_gguf_residual_pre_runtime() {
                             ++graphs;
                         }
                     }
-                    require(tyloi::cuda::gguf::gated_residual_pre(x.to(::tyloi::kFloat16), norm, *down.encoded,
+                    require(tyloi::cuda::gguf::gated_residual_pre(x.to(tyloi::tensor::kFloat16), norm, *down.encoded,
                                                                   *up.encoded, *inject.encoded, streams, 1e-6)
                                 .empty(),
                             "GGUF GR changed FP16 rounding path");

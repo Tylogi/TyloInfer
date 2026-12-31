@@ -18,13 +18,13 @@ namespace {
 
 Residual::Result result(metal::MlxQwen4GatedResidualPre values) {
     return {metal::tensor(std::move(values.branch)), metal::tensor(std::move(values.residual)),
-            values.injection ? metal::tensor(std::move(*values.injection)) : Tensor{}};
+            values.injection ? metal::tensor(std::move(*values.injection)) : tensor::Tensor{}};
 }
 
 } // namespace
 
 struct Residual::Impl {
-    Tensor norm;
+    tensor::Tensor norm;
     metal::MlxLinear down, up;
     std::optional<metal::MlxLinear> injection;
     std::optional<std::array<metal::MlxNativeGgufWeight, 2>> native;
@@ -141,7 +141,8 @@ Residual::Residual(ResidualWeights weights, ResidualConfig config)
                     const auto input =
                         metal::tensor(mlx::core::zeros({1, rows, int(config.hidden * config.streams)}, dtype));
                     if (config.final)
-                        preparation->add(metal::as_array(metal::ops::mean_groups(input, config.streams, kFloat32)));
+                        preparation->add(
+                            metal::as_array(metal::ops::mean_groups(input, config.streams, tensor::kFloat32)));
                     auto mixed = pre(input);
                     preparation->add(metal::as_array(mixed.mixed));
                     if (mixed.gate) {
@@ -156,14 +157,14 @@ Residual::~Residual() = default;
 Residual::Residual(Residual&&) noexcept = default;
 Residual& Residual::operator=(Residual&&) noexcept = default;
 
-Residual::Result Residual::pre(const Tensor& input, ResidualRole) const {
+Residual::Result Residual::pre(const tensor::Tensor& input, ResidualRole) const {
     if (!impl_)
         throw std::logic_error("gated-residual operator is not initialized");
     return result(impl_->pre(metal::as_array(input)));
 }
 
-Residual::Result Residual::pre_after(const Tensor& input, const Tensor& residual, const Tensor& gate,
-                                     ResidualRole) const {
+Residual::Result Residual::pre_after(const tensor::Tensor& input, const tensor::Tensor& residual,
+                                     const tensor::Tensor& gate, ResidualRole) const {
     if (!impl_)
         throw std::logic_error("gated-residual operator is not initialized");
     if (impl_->use_native(metal::as_array(residual)))
@@ -174,14 +175,15 @@ Residual::Result Residual::pre_after(const Tensor& input, const Tensor& residual
         impl_->down, impl_->up, impl_->injection, impl_->config.hidden, impl_->config.streams, impl_->config.eps)));
 }
 
-Tensor Residual::post(const Tensor& input, const Tensor& residual, const Tensor& gate, const Tensor&) const {
+tensor::Tensor Residual::post(const tensor::Tensor& input, const tensor::Tensor& residual, const tensor::Tensor& gate,
+                              const tensor::Tensor&) const {
     if (!impl_)
         throw std::logic_error("gated-residual operator is not initialized");
     return metal::tensor(metal::qwen4_gated_residual_post(metal::as_array(input), metal::as_array(residual),
                                                           metal::as_array(gate), impl_->config.streams));
 }
 
-bool Residual::can_chain(const Tensor& input) const {
+bool Residual::can_chain(const tensor::Tensor& input) const {
     return impl_ && input && input.is_metal() && input.dim() >= 2 &&
            input.size(-1) == impl_->config.hidden * impl_->config.streams;
 }

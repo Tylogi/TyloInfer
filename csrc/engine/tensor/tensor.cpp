@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
-namespace tyloi {
+namespace tyloi::tensor {
 namespace {
 
 void count_storage(const std::shared_ptr<TensorStorage>& storage, std::unordered_set<const void*>& seen,
@@ -226,4 +226,4 @@ std::size_t backing_bytes(std::span<const std::shared_ptr<TensorStorage>> storag
     return total;
 }
 
-} // namespace tyloi
+} // namespace tyloi::tensor

@@ -82,6 +82,8 @@ struct ChatTemplateCapabilities {
     std::vector<std::string> reasoning_effort_values;
 };
 
-struct ParserPlan;
-
 } // namespace tyloi::engine
+
+namespace tyloi::text::chat {
+struct ParserPlan;
+}

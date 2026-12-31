@@ -17,7 +17,7 @@ inline std::size_t aligned(std::size_t size) {
 struct LegacyPlan {
     struct Bank {
         std::string name;
-        source::Source::TensorBatchReader reader;
+        weights::Source::TensorBatchReader reader;
         std::vector<MlxMappedTqRows::PackedRows> ranges;
         std::optional<MlxTqWeight> weight;
     };

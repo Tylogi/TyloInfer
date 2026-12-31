@@ -15,7 +15,7 @@ public:
         auto* state = dynamic_cast<State*>(request.target());
         return state && graph_ && graph_->pause(*state);
     }
-    Tensor decode(std::span<const BatchRow> rows, Tensor ids, const Tensor& host_ids) override {
+    tyloi::tensor::Tensor decode(std::span<const BatchRow> rows, tyloi::tensor::Tensor ids, const tyloi::tensor::Tensor& host_ids) override {
         auto policy = cuda::Executor::current_ffn();
         policy.batch_serial = active(rows).size() > 8;
         auto scope = cuda::Executor::current().enter(policy);
@@ -27,7 +27,7 @@ public:
             auto* state = dynamic_cast<State*>(row.state->target());
             if (!state || !state->belongs_to(model_)) continue;
             const std::array<std::int64_t, 1> token{row.token};
-            const auto ids = ::tyloi::ops::reshape(::tyloi::ops::tensor(token, Device(kCPU)), {1, 1});
+            const auto ids = ::tyloi::ops::reshape(::tyloi::ops::tensor(token, tyloi::tensor::Device(tyloi::tensor::kCPU)), {1, 1});
             model_.prefetch_token_rows(*state, ids, true);
         }
     }
@@ -63,13 +63,13 @@ public:
         plan->complete_layout = [this](auto& layout) { if (graph_) graph_->completed(layout); };
         co_yield std::unique_ptr<Plan>(std::move(plan));
     }
-    StepSequence<std::optional<Tensor>> capture(std::span<const BatchRow> rows,
-            const Tensor& host_ids, bool greedy, const Plan& plan) override {
+    StepSequence<std::optional<tyloi::tensor::Tensor>> capture(std::span<const BatchRow> rows,
+            const tyloi::tensor::Tensor& host_ids, bool greedy, const Plan& plan) override {
         const auto& layout = static_cast<const GraphPlan&>(plan).layout;
         bool prepared = false;
         if (layout.rebuild) co_yield GraphRequest{GraphPhase::prepare, &prepared};
         auto requests = active(rows);
-        std::optional<Tensor> result;
+        std::optional<tyloi::tensor::Tensor> result;
         auto job = graph_->run(requests, host_ids, greedy, layout, prepared);
         for (;;) {
             StepResult<Qwen4BatchDecodeGraph::Output> step;
@@ -93,7 +93,7 @@ public:
         }
         co_yield std::move(result);
     }
-    StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*> batch, std::vector<Tensor> ids,
+    StepSequence<std::vector<Decoded>> verify(std::vector<BatchState*> batch, std::vector<tyloi::tensor::Tensor> ids,
             std::span<const VerificationRow> verification) override {
         std::vector<State*> requests;
         Qwen4BatchDecodeGraph::Plan* layout = nullptr;

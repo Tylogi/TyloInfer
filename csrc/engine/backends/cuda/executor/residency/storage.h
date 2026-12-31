@@ -63,9 +63,9 @@ std::size_t finish_routed_graph_reservation(std::size_t required, Available avai
 // Host-served variants on one serial stream reuse the packet across layers.
 // Their recorded programs take upload addresses from replay descriptors.
 struct RoutedUploadPacket {
-    DenseTensor host, device;
+    tensor::DenseTensor host, device;
 
-    bool reserve(std::size_t bytes, const TensorOptions& options);
+    bool reserve(std::size_t bytes, const tensor::TensorOptions& options);
 
     const std::byte* mapped_host();
 
@@ -86,13 +86,13 @@ bool submit_routed_copies(std::span<const cuda::DmaCopy> copies, cudaStream_t st
 }
 
 struct RoutedResidentCopy {
-    DenseTensor target;
+    tensor::DenseTensor target;
     const std::byte* source;
     const std::byte* mapped_source;
 };
 
 struct RoutedResidentBackupCopy {
-    DenseTensor source, target;
+    tensor::DenseTensor source, target;
 };
 
 inline constexpr std::size_t routed_upload_slots = 3;
@@ -110,13 +110,14 @@ class RoutedResidentSignals {
     static std::int64_t storage_words(std::size_t groups);
 
   public:
-    static DenseTensor signal_storage(std::size_t groups) {
+    static tensor::DenseTensor signal_storage(std::size_t groups) {
         const cuda::PinnedReclaimPause optional_signals;
-        return cuda::empty({storage_words(groups)}, TensorOptions{}.device(kCPU).dtype(kInt32).pinned_memory(true));
+        return cuda::empty({storage_words(groups)},
+                           tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32).pinned_memory(true));
     }
-    RoutedResidentSignals(Device device, std::size_t groups);
+    RoutedResidentSignals(tensor::Device device, std::size_t groups);
 
-    bool fits(Device device, std::size_t groups) const {
+    bool fits(tensor::Device device, std::size_t groups) const {
         return one_.device() == device && std::size_t(words_.numel()) > groups;
     }
     void reset(std::size_t groups) { std::fill_n(words_.data_ptr<std::uint32_t>(), groups, 0); }
@@ -125,7 +126,7 @@ class RoutedResidentSignals {
     void record(std::size_t group, cudaStream_t stream, RoutedResidentSubmitProfile* profile = nullptr);
 
   private:
-    DenseTensor words_, one_;
+    tensor::DenseTensor words_, one_;
     const std::uint32_t* mapped_ = nullptr;
     bool initialized_ = false;
 };
@@ -193,10 +194,10 @@ struct RoutedLayerUpload {
 class RoutedBackupHostCopy {
   public:
     struct Copy {
-        DenseTensor source, target;
+        tensor::DenseTensor source, target;
         std::shared_ptr<const void> owner;
     };
-    using Copier = void (*)(const std::vector<HostCopy>&);
+    using Copier = void (*)(const std::vector<memory::HostCopy>&);
     RoutedBackupHostCopy(std::shared_ptr<const RoutedLayerUpload> fence, std::vector<Copy> copies,
                          bool profile = false);
     bool ready() const;
@@ -209,7 +210,7 @@ class RoutedBackupHostCopy {
     // Submission failures occur before this work can be claimed by a worker.
     // Retain its leases until the enclosing GPU failure teardown has finished.
     void fail(std::exception_ptr error) noexcept;
-    void try_run(Copier copier = &copy_host_ranges) noexcept;
+    void try_run(Copier copier = &memory::copy_host_ranges) noexcept;
     void finish();
 
   private:
@@ -219,7 +220,7 @@ class RoutedBackupHostCopy {
     std::exception_ptr error_;
     std::shared_ptr<const RoutedLayerUpload> fence_;
     std::vector<Copy> copies_;
-    std::vector<HostCopy> ranges_;
+    std::vector<memory::HostCopy> ranges_;
     std::size_t bytes_ = 0, images_ = 0;
     bool profile_;
 };
@@ -230,10 +231,10 @@ void wait_routed_sources(std::span<const std::shared_ptr<const RoutedLayerUpload
 
 // Sources and the idle packet are retained by the caller until the queued
 // transfers retire. Packing itself needs no CUDA calls or device ownership.
-std::size_t pack_routed_resident_copies(std::span<const RoutedResidentCopy> copies, const DenseTensor& packet);
+std::size_t pack_routed_resident_copies(std::span<const RoutedResidentCopy> copies, const tensor::DenseTensor& packet);
 
 void queue_routed_resident_copies(std::span<const RoutedResidentCopy> copies, std::span<const std::size_t> group_ends,
-                                  const DenseTensor& packet, const cuda::StreamHandle& transfer,
+                                  const tensor::DenseTensor& packet, const cuda::StreamHandle& transfer,
                                   RoutedResidentUpload& progress,
                                   std::span<const RoutedResidentBackupCopy> backups = {},
                                   std::span<const std::size_t> backup_ends = {}, int mode = routed_dma_mode(),
@@ -241,7 +242,7 @@ void queue_routed_resident_copies(std::span<const RoutedResidentCopy> copies, st
 
 void submit_routed_resident_upload(std::shared_ptr<RoutedResidentUpload> progress,
                                    std::vector<RoutedResidentCopy> copies, std::vector<std::size_t> group_ends,
-                                   DenseTensor packet, const cuda::StreamHandle& producer,
+                                   tensor::DenseTensor packet, const cuda::StreamHandle& producer,
                                    std::shared_ptr<cuda::Stream> transfer);
 
 // A replay updates only addresses whose resident images changed or are still uploading.
@@ -325,10 +326,10 @@ class RoutedAllocationBatch {
 
     std::size_t remaining() const { return backing_.defined() ? backing_.nbytes() - used_ : 0; }
 
-    DenseTensor allocate(Device device, std::size_t bytes, std::size_t capacity);
+    tensor::DenseTensor allocate(tensor::Device device, std::size_t bytes, std::size_t capacity);
 
   private:
-    DenseTensor backing_;
+    tensor::DenseTensor backing_;
     std::size_t used_ = 0;
 };
 

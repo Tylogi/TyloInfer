@@ -33,7 +33,7 @@ auto routed_host_backup(std::size_t limit, Occupied occupied, Allocate allocate)
 
 template <class Slot> struct RoutedIdlePacket {
     Slot* slot = nullptr;
-    DenseTensor owner;
+    tensor::DenseTensor owner;
 };
 
 // The caller owns the slot writer lock and binds device outside CUDA capture.
@@ -157,7 +157,7 @@ class RoutedAdmission {
         }
     };
     struct Slot {
-        DenseTensor packet;
+        tensor::DenseTensor packet;
         std::shared_ptr<const RoutedLayerUpload> ready;
         std::shared_ptr<RoutedBackupHostCopy> host_copy;
         std::shared_ptr<RoutedResidentSignals> signals;
@@ -219,12 +219,12 @@ class RoutedAdmission {
         }
         // Resident victims are checked for a RAM backup after ranking.
         bool needs_sources() const noexcept {
-            return retained || displaced || refill_margin > 0 || heat >= engine::expert_min_admission_heat;
+            return retained || displaced || refill_margin > 0 || heat >= weights::expert_min_admission_heat;
         }
 
         bool select_for_refill(bool prompt_boundary) noexcept {
             // Use spare capacity for prompt-hot RAM images after displaced slots.
-            if (prompt_boundary && heat >= engine::expert_min_admission_heat)
+            if (prompt_boundary && heat >= weights::expert_min_admission_heat)
                 retained = true;
             return retained || displaced || (refill_margin > 0 && heat > refill_margin);
         }
@@ -246,7 +246,7 @@ class RoutedAdmission {
     };
     struct Change {
         std::uint64_t incoming = 0, outgoing = 0;
-        DenseTensor target;
+        tensor::DenseTensor target;
         std::size_t capacity = 0;
         std::shared_ptr<const void> source;
         std::shared_ptr<const RoutedLayerUpload> ready;
@@ -255,11 +255,11 @@ class RoutedAdmission {
     };
     struct Backup {
         std::uint64_t key = 0;
-        DenseTensor target;
+        tensor::DenseTensor target;
         std::shared_ptr<const void> owner;
         std::shared_ptr<const RoutedLayerUpload> ready;
         bool pinned = false;
-        mutable DenseTensor staging;
+        mutable tensor::DenseTensor staging;
         // An evacuation source already contains valid CPU bytes. Its upload
         // fence retains the lease; readers need not wait for that GPU copy.
         bool host_ready = false;
@@ -371,7 +371,7 @@ class RoutedAdmission {
 
     ~RoutedAdmission();
 
-    bool reuse_upload_packet(DenseTensor& packet);
+    bool reuse_upload_packet(tensor::DenseTensor& packet);
 
     std::size_t reclaim_idle_packets(std::size_t bytes);
 
@@ -383,7 +383,7 @@ class RoutedAdmission {
     // Publication runs before submission; rollback restores every old mapping
     // when queuing fails. Workers only copy bytes and publish completion fences.
     using Retain = std::function<Source(const Image&)>;
-    using VictimSlot = std::function<DenseTensor(const Image&)>;
+    using VictimSlot = std::function<tensor::DenseTensor(const Image&)>;
     using AllocateBackup = std::function<Backup(const Image&)>;
     using Publish = std::function<void(std::span<const Change>)>;
     using Rollback = std::function<void(std::span<const Change>)>;
@@ -391,7 +391,7 @@ class RoutedAdmission {
         std::function<std::array<std::size_t, 3>(std::size_t, const std::unordered_set<std::uint64_t>&)>;
     using InspectVictim = std::function<void(Image&)>;
 
-    std::size_t admit(std::span<Candidate> candidates, Device device, std::size_t logical_free,
+    std::size_t admit(std::span<Candidate> candidates, tensor::Device device, std::size_t logical_free,
                       std::size_t physical_free, std::size_t backup_free, std::size_t host_free, Retain retain,
                       VictimSlot victim_slot, AllocateBackup allocate_backup, Publish publish, Rollback rollback,
                       std::size_t group_limit, bool allow_exchange, std::size_t reusable_backup,
@@ -403,24 +403,24 @@ class RoutedAdmission {
     // holds the cache writer lock and excludes loaned or busy donor images.
     // Fixed slots need no new device storage, backup, budget change or host wait.
     template <class Retain, class VictimSlot, class Publish, class Rollback>
-    std::size_t exchange_prefill(std::span<Candidate> candidates, Device device,
+    std::size_t exchange_prefill(std::span<Candidate> candidates, tensor::Device device,
                                  std::span<const std::int64_t> ordered_ids, std::span<const std::size_t> route_counts,
                                  std::size_t prompt_rows, Retain retain, VictimSlot victim_slot, Publish publish,
                                  Rollback rollback);
 
     template <class Space, class Retain, class VictimSlot, class AllocateBackup, class Publish, class Rollback,
               class Consume>
-    std::size_t restore(std::vector<Candidate>& candidates, Device device, Space space, Retain retain,
+    std::size_t restore(std::vector<Candidate>& candidates, tensor::Device device, Space space, Retain retain,
                         VictimSlot victim_slot, AllocateBackup allocate_backup, Publish publish, Rollback rollback,
                         Consume consume);
 
     template <class Retain, class VictimSlot, class AllocateBackup, class Publish, class Rollback, class ReserveBackup,
               class InspectVictim>
-    std::size_t exchange_prompt_residents(std::span<Candidate> candidates, Device device, std::size_t backup_free,
-                                          std::size_t host_free, std::size_t reusable_backup, std::size_t host_capacity,
-                                          Retain retain, VictimSlot victim_slot, AllocateBackup allocate_backup,
-                                          Publish publish, Rollback rollback, ReserveBackup reserve_backup,
-                                          InspectVictim inspect_victim);
+    std::size_t exchange_prompt_residents(std::span<Candidate> candidates, tensor::Device device,
+                                          std::size_t backup_free, std::size_t host_free, std::size_t reusable_backup,
+                                          std::size_t host_capacity, Retain retain, VictimSlot victim_slot,
+                                          AllocateBackup allocate_backup, Publish publish, Rollback rollback,
+                                          ReserveBackup reserve_backup, InspectVictim inspect_victim);
 
   private:
     std::array<Slot, routed_upload_slots> slots_;
@@ -430,7 +430,7 @@ class RoutedAdmission {
     std::unordered_map<std::uint64_t, std::shared_ptr<const void>> completed_backups_;
     std::optional<std::size_t> budget_;
     std::uint64_t windows_ = 0;
-    const std::uint64_t interval_ = engine::expert_usage_interval;
+    const std::uint64_t interval_ = weights::expert_usage_interval;
     const std::optional<float> retention_ = std::nullopt;
     std::uint64_t warmup_remaining_ = interval_;
     bool sampled_ = false, forced_ = false;

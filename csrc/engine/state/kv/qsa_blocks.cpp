@@ -45,7 +45,7 @@ struct QsaKvStore::Impl {
         std::filesystem::create_directories(directory);
         if (config.budget_directory.empty())
             config.budget_directory = disk_budget_directory();
-        file = std::make_unique<TemporaryFile>(directory, "mfq-qsa-kv-");
+        file = std::make_unique<io::TemporaryFile>(directory, "mfq-qsa-kv-");
         worker = std::thread([this] { run(); });
     }
 
@@ -232,7 +232,7 @@ struct QsaKvStore::Impl {
     };
     QsaKvStoreConfig config;
     std::filesystem::path directory;
-    std::unique_ptr<TemporaryFile> file;
+    std::unique_ptr<io::TemporaryFile> file;
     mutable std::recursive_mutex mutex;
     std::condition_variable_any changed;
     std::thread worker;
@@ -378,8 +378,8 @@ void QsaKvStore::read_into_batch(const std::vector<ReadRequest>& requests) {
     }
     std::sort(disk.begin(), disk.end(),
               [](const auto* a, const auto* b) { return a->block->offset < b->block->offset; });
-    constexpr std::size_t window = tyloinfer::ScopedFileReadWindow::capacity;
-    const bool sequential = tyloinfer::ScopedFileReadWindow::read_ahead_enabled();
+    constexpr std::size_t window = tyloi::io::ScopedFileReadWindow::capacity;
+    const bool sequential = tyloi::io::ScopedFileReadWindow::read_ahead_enabled();
     std::vector<std::uint8_t> buffer;
     for (std::size_t begin = 0; begin < disk.size();) {
         auto end = begin + 1;

@@ -9,7 +9,9 @@ namespace tyloi::models {
 LinearProjection LinearProjection::slice(std::int64_t first, std::int64_t last) const {
     if (!alpha || alpha.dim() != 3 || alpha.size(0) != 1 || first < 0 || last <= first || last > alpha.size(1))
         throw std::invalid_argument("invalid packed linear projection slice");
-    const auto rows = [&](const Tensor& part) { return part ? ops::slice(part, 1, first, last) : Tensor{}; };
+    const auto rows = [&](const tensor::Tensor& part) {
+        return part ? ops::slice(part, 1, first, last) : tensor::Tensor{};
+    };
     const auto scaled_rows = [&](const ops::ScaledProjection& part) -> ops::ScaledProjection {
         if (!part)
             return {};
@@ -26,8 +28,8 @@ LinearProjection LinearProjection::slice(std::int64_t first, std::int64_t last) 
 }
 
 LinearProjection LinearProjection::windows(std::int64_t lanes, std::int64_t tokens) const {
-    const auto view = [&](const Tensor& part) {
-        return part ? ops::reshape(part, {lanes, tokens, part.size(-1)}) : Tensor{};
+    const auto view = [&](const tensor::Tensor& part) {
+        return part ? ops::reshape(part, {lanes, tokens, part.size(-1)}) : tensor::Tensor{};
     };
     return {view(qkv), view(qk), view(value), view(z), view(alpha), view(beta), {}};
 }
@@ -41,59 +43,62 @@ bool LinearAttention::verify_window(std::int64_t batch, std::int64_t tokens) con
            tokens >= 2 && tokens <= 8 && key_dim == 128 && value_dim == 128 && conv_kernel == 4;
 }
 
-LinearOutput LinearAttention::forward(const Tensor& input, LinearView state, LinearInputs* captured,
-                                      const Tensor& ffn_norm) const {
+LinearOutput LinearAttention::forward(const tensor::Tensor& input, LinearView state, LinearInputs* captured,
+                                      const tensor::Tensor& ffn_norm) const {
     return run(input, state, captured, ffn_norm, {});
 }
 
-LinearOutput LinearAttention::forward_gated(const Tensor& input, LinearView state, LinearProjection projection,
+LinearOutput LinearAttention::forward_gated(const tensor::Tensor& input, LinearView state, LinearProjection projection,
                                             LinearInputs* captured) const {
     return run_projected(input, state, std::move(projection), captured, {}, {}, false);
 }
 
-LinearOutput LinearAttention::forward_verify_rows(const Tensor& input, LinearView first, LinearProjection projection,
-                                                  LinearInputs& journal, const Tensor& addresses) const {
+LinearOutput LinearAttention::forward_verify_rows(const tensor::Tensor& input, LinearView first,
+                                                  LinearProjection projection, LinearInputs& journal,
+                                                  const tensor::Tensor& addresses) const {
     if (!addresses || addresses.dim() != 2 || input.dim() != 3 || input.size(0) != addresses.size(0) ||
         !verify_window(input.size(0), input.size(1)))
         return {};
     return run_projected(input, first, std::move(projection), &journal, {}, addresses, true);
 }
 
-Tensor LinearAttention::project_output(const Tensor& gated) const {
+tensor::Tensor LinearAttention::project_output(const tensor::Tensor& gated) const {
     return ops::project(gated, dense_out_proj ? out_proj_dense : out_proj);
 }
 
-Tensor LinearAttention::prepare_decode_rows(std::span<const LinearView> states) const {
-    if (!decode_window() || !out_proj || out_proj.representation<ShardedTensor>())
+tensor::Tensor LinearAttention::prepare_decode_rows(std::span<const LinearView> states) const {
+    if (!decode_window() || !out_proj || out_proj.representation<weights::ShardedTensor>())
         return {};
     return ops::prepare_linear_decode_rows(states, key_heads, value_heads, value_dim, conv_kernel);
 }
 
-LinearOutput LinearAttention::forward_rows(const Tensor& input, LinearView first, const Tensor& addresses) const {
+LinearOutput LinearAttention::forward_rows(const tensor::Tensor& input, LinearView first,
+                                           const tensor::Tensor& addresses) const {
     if (!addresses || input.dim() != 3 || input.size(0) < 2 || input.size(1) != 1 || input.size(0) != addresses.size(0))
         return {};
     return run(input, first, nullptr, {}, addresses);
 }
 
-LinearOutput LinearAttention::run(const Tensor& input, LinearView state, LinearInputs* captured, const Tensor& ffn_norm,
-                                  const Tensor& addresses) const {
+LinearOutput LinearAttention::run(const tensor::Tensor& input, LinearView state, LinearInputs* captured,
+                                  const tensor::Tensor& ffn_norm, const tensor::Tensor& addresses) const {
     return run_projected(input, state, project_inputs(input, captured != nullptr, ffn_norm), captured, ffn_norm,
                          addresses, true);
 }
 
-bool LinearAttention::prefill(const Tensor& input, bool capture_recurrent) const {
+bool LinearAttention::prefill(const tensor::Tensor& input, bool capture_recurrent) const {
     return input.is_cuda() && !split_in_proj && !capture_recurrent && input.size(1) > 1 && key_dim == value_dim &&
            value_dim > 0 && value_dim <= 256 && key_heads > 0 && value_heads % key_heads == 0 && conv_kernel >= 2 &&
            conv_kernel <= 8 && (!conv_bias || !conv_bias.numel());
 }
 
-bool LinearAttention::prefill_readout(const Tensor& input, bool capture_recurrent, const Tensor& ffn_norm) const {
+bool LinearAttention::prefill_readout(const tensor::Tensor& input, bool capture_recurrent,
+                                      const tensor::Tensor& ffn_norm) const {
     return input.is_cuda() && !capture_recurrent && input.size(1) >= 512 && ffn_norm &&
-           input.scalar_type() == kFloat16 && !dense_out_proj;
+           input.scalar_type() == tensor::kFloat16 && !dense_out_proj;
 }
 
-LinearProjection LinearAttention::project_inputs(const Tensor& input, bool capture_recurrent,
-                                                 const Tensor& ffn_norm) const {
+LinearProjection LinearAttention::project_inputs(const tensor::Tensor& input, bool capture_recurrent,
+                                                 const tensor::Tensor& ffn_norm) const {
     if (!dense_ab_tail && split_in_proj && !split_dense_zab && !z_proj)
         throw std::runtime_error("linear attention Z projection is missing");
     if (!dense_out_proj && !out_proj)
@@ -104,7 +109,7 @@ LinearProjection LinearAttention::project_inputs(const Tensor& input, bool captu
         ops::ProfileRange range("linear.attn_norm", input.device());
         return ops::rms_norm(input, attn_norm, rms_norm_eps, norm_weight_offset);
     };
-    Tensor xn;
+    tensor::Tensor xn;
     LinearProjection projection;
     auto& [qkv, qk, value, z, alpha, beta, scaled] = projection;
     if (split_in_proj) {
@@ -166,7 +171,7 @@ LinearProjection LinearAttention::project_inputs(const Tensor& input, bool captu
             parts = ops::project_group(xn, in_proj);
         }
         if (!scaled[0])
-            qkv = ops::cast(parts[0], kFloat32);
+            qkv = ops::cast(parts[0], tensor::kFloat32);
         z = parts[1];
         if (dense_ab_tail) {
             ops::ProfileRange range("linear.ab_proj", input.device());
@@ -181,9 +186,9 @@ LinearProjection LinearAttention::project_inputs(const Tensor& input, bool captu
     return projection;
 }
 
-LinearOutput LinearAttention::run_projected(const Tensor& input, LinearView state, LinearProjection projection,
-                                            LinearInputs* captured, const Tensor& ffn_norm, const Tensor& addresses,
-                                            bool output_projection) const {
+LinearOutput LinearAttention::run_projected(const tensor::Tensor& input, LinearView state, LinearProjection projection,
+                                            LinearInputs* captured, const tensor::Tensor& ffn_norm,
+                                            const tensor::Tensor& addresses, bool output_projection) const {
     const auto B = input.size(0), T = input.size(1), H = input.size(2);
     const auto nv = value_heads, dv = value_dim, vsz = nv * dv;
     auto& [qkv, qk, value, z, alpha, beta, scaled] = projection;
@@ -203,8 +208,8 @@ LinearOutput LinearAttention::run_projected(const Tensor& input, LinearView stat
     }
     if (addresses)
         return {};
-    std::array<Tensor, 2> gates;
-    std::array<Tensor, 3> qkv_values;
+    std::array<tensor::Tensor, 2> gates;
+    std::array<tensor::Tensor, 3> qkv_values;
     auto prepared = prefill(input, captured != nullptr)
                         ? ops::linear_prefill(state.convolution, qkv, scaled[0], ops::reshape(alpha, {B, T, nv}),
                                               ops::reshape(beta, {B, T, nv}), conv_weight, dt_bias, a_log, key_heads,
@@ -226,15 +231,15 @@ LinearOutput LinearAttention::run_projected(const Tensor& input, LinearView stat
                                       key_heads, nv, key_dim, dv, rms_norm_eps);
     }
     scaled[0] = {};
-    Tensor y;
+    tensor::Tensor y;
     {
         ops::ProfileRange range("linear.gdn", input.device());
         y = ops::linear_recur(qkv_values[0], qkv_values[1], qkv_values[2], gates[0], gates[1], state.recurrent,
                               state.transposed, tiled_v_heads);
     }
     if (prefill_readout(input, captured != nullptr, ffn_norm)) {
-        auto result = ops::linear_readout(y, z ? ops::reshape(z, {B, T, vsz}) : Tensor{}, scaled[1], linear_norm,
-                                          out_proj, input, ffn_norm, rms_norm_eps, norm_weight_offset);
+        auto result = ops::linear_readout(y, z ? ops::reshape(z, {B, T, vsz}) : tensor::Tensor{}, scaled[1],
+                                          linear_norm, out_proj, input, ffn_norm, rms_norm_eps, norm_weight_offset);
         if (result)
             return {std::move((*result)[0]), {}, std::move((*result)[1])};
     }
@@ -248,13 +253,13 @@ LinearOutput LinearAttention::run_projected(const Tensor& input, LinearView stat
     const auto& weight = dense_out_proj ? out_proj_dense : out_proj;
     z = ops::reshape(z, {B, T, vsz});
     if (!output_projection) {
-        if (!weight.is_encoded() && weight.representation<DenseTensor>() && input.is_cuda()) {
+        if (!weight.is_encoded() && weight.representation<tensor::DenseTensor>() && input.is_cuda()) {
             y = ops::cast(y, weight.scalar_type());
             z = ops::cast(z, weight.scalar_type());
         }
         return {input, ops::multiply(y, ops::silu(z)), {}};
     }
-    Tensor output;
+    tensor::Tensor output;
     {
         ops::ProfileRange range(dense_out_proj ? "linear.out_proj_gate_dense" : "linear.out_proj_gate", input.device());
         output = ops::silu_project(y, z, weight);
@@ -278,7 +283,7 @@ void LinearAttention::replay(LinearView state, const LinearInputs& inputs, std::
                                   state.transposed, tiled_v_heads))
         return;
     auto first = ops::slice(inputs.split ? inputs.qk : inputs.qkv, 1, 0, retained_tokens);
-    auto value = inputs.split ? ops::slice(inputs.value, 1, 0, retained_tokens) : Tensor{};
+    auto value = inputs.split ? ops::slice(inputs.value, 1, 0, retained_tokens) : tensor::Tensor{};
     auto qkv = ops::linear_conv(state.convolution, first, value, conv_weight, conv_bias, key_heads, value_heads,
                                 key_dim, value_dim, rms_norm_eps, true);
     ops::linear_recur(qkv[0], qkv[1], qkv[2], ops::contiguous(ops::slice(inputs.gate, 2, 0, retained_tokens)),

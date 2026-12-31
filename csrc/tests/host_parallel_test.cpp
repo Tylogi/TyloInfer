@@ -18,7 +18,7 @@ void coverage(int threads, int count) {
     std::vector<std::atomic<int>> visits(count);
     for (auto& visit : visits)
         visit.store(0);
-    tyloi::host_parallel_for(17, 17 + count, 3, threads, [&](std::int64_t begin, std::int64_t end) {
+    tyloi::memory::host_parallel_for(17, 17 + count, 3, threads, [&](std::int64_t begin, std::int64_t end) {
         for (auto i = begin; i < end; ++i)
             ++visits[i - 17];
     });
@@ -29,7 +29,7 @@ void coverage(int threads, int count) {
 void copy_checks() {
     const std::size_t width = (1u << 20) + 7;
     std::vector<std::vector<unsigned char>> inputs(4), outputs(4);
-    std::vector<tyloi::HostCopy> copies;
+    std::vector<tyloi::memory::HostCopy> copies;
     for (std::size_t i = 0; i < inputs.size(); ++i) {
         inputs[i].resize(width);
         for (std::size_t j = 0; j < width; ++j)
@@ -38,7 +38,7 @@ void copy_checks() {
         copies.push_back({outputs[i].data() + 1, inputs[i].data(), width});
     }
     for (int round = 0; round < 3; ++round) {
-        tyloi::copy_host_ranges(copies);
+        tyloi::memory::copy_host_ranges(copies);
         for (std::size_t i = 0; i < inputs.size(); ++i)
             require(outputs[i].front() == 0x5a && outputs[i].back() == 0x5a &&
                         std::equal(inputs[i].begin(), inputs[i].end(), outputs[i].begin() + 1),
@@ -54,18 +54,18 @@ void copy_checks() {
         for (const std::size_t dst : {0u, 1u, 7u, 63u})
             for (const std::size_t src : {0u, 3u, 13u, 63u}) {
                 std::vector<unsigned char> output(bytes + 192, 0x5a);
-                tyloi::copy_host_range({output.data() + 64 + dst, input.data() + src, bytes});
+                tyloi::memory::copy_host_range({output.data() + 64 + dst, input.data() + src, bytes});
                 require(
                     std::equal(input.begin() + src, input.begin() + src + bytes, output.begin() + 64 + dst) &&
                         std::all_of(output.begin(), output.begin() + 64 + dst, [](auto c) { return c == 0x5a; }) &&
                         std::all_of(output.begin() + 64 + dst + bytes, output.end(), [](auto c) { return c == 0x5a; }),
                     "host upload threshold or alignment changed bytes outside the destination");
             }
-    tyloi::copy_host_ranges({{nullptr, nullptr, 0}});
-    tyloi::copy_host_range({nullptr, nullptr, 0});
+    tyloi::memory::copy_host_ranges({{nullptr, nullptr, 0}});
+    tyloi::memory::copy_host_range({nullptr, nullptr, 0});
     bool invalid_single = false;
     try {
-        tyloi::copy_host_range({nullptr, input.data(), 1});
+        tyloi::memory::copy_host_range({nullptr, input.data(), 1});
     } catch (const std::invalid_argument&) {
         invalid_single = true;
     }
@@ -73,7 +73,7 @@ void copy_checks() {
     unsigned char guard = 0x5a;
     bool rejected = false;
     try {
-        tyloi::copy_host_ranges({{&guard, inputs[0].data(), 1}, {nullptr, inputs[1].data(), 1}});
+        tyloi::memory::copy_host_ranges({{&guard, inputs[0].data(), 1}, {nullptr, inputs[1].data(), 1}});
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
@@ -81,8 +81,8 @@ void copy_checks() {
 }
 
 void profile_checks() {
-    tyloi::HostParallelPool pool;
-    const auto check = [](const tyloi::HostParallelProfile& p, int rows, int participants) {
+    tyloi::memory::HostParallelPool pool;
+    const auto check = [](const tyloi::memory::HostParallelProfile& p, int rows, int participants) {
         require(!p.failed && p.rows == static_cast<std::uint64_t>(rows), "profile lost completed rows");
         require(p.participants == participants && p.callbacks > 0, "profile dispatch counts differ");
         require(p.work_ns >= p.caller_work_ns && p.wall_ns >= p.caller_work_ns, "profile work timing invalid");
@@ -90,16 +90,16 @@ void profile_checks() {
         require(p.worker_wake_max_ns <= p.wall_ns, "profile worker timestamp outside dispatch");
     };
     std::atomic<int> completed{0};
-    tyloi::HostParallelProfile serial;
+    tyloi::memory::HostParallelProfile serial;
     pool.run(11, 18, 1, 1, [&](auto b, auto e) { completed += static_cast<int>(e - b); }, &serial);
     check(serial, 7, 1);
     for (int i = 0; i < 100; ++i) {
-        tyloi::HostParallelProfile outer;
+        tyloi::memory::HostParallelProfile outer;
         pool.run(
             0, 37, 1, 6,
             [&](auto b, auto e) {
                 for (auto row = b; row < e; ++row) {
-                    tyloi::HostParallelProfile inner;
+                    tyloi::memory::HostParallelProfile inner;
                     pool.run(0, 7, 1, 6, [&](auto a, auto z) { completed += static_cast<int>(z - a); }, &inner);
                     check(inner, 7, 1);
                 }
@@ -111,7 +111,7 @@ void profile_checks() {
     require(completed == 7 + 100 * 37 * 7, "profile changed nested results");
     auto client = [&] {
         for (int i = 0; i < 100; ++i) {
-            tyloi::HostParallelProfile p;
+            tyloi::memory::HostParallelProfile p;
             pool.run(0, 83, 1, 6, [&](auto b, auto e) { completed += static_cast<int>(e - b); }, &p);
             check(p, 83, 6);
         }
@@ -120,7 +120,7 @@ void profile_checks() {
     first.join();
     second.join();
     require(completed == 7 + 100 * 37 * 7 + 200 * 83, "profile changed concurrent results");
-    tyloi::HostParallelProfile failed;
+    tyloi::memory::HostParallelProfile failed;
     bool rejected = false;
     try {
         pool.run(0, 640, 1, 6, [](auto, auto) { throw std::runtime_error("observed failure"); }, &failed);
@@ -128,7 +128,7 @@ void profile_checks() {
         rejected = true;
     }
     require(rejected && failed.failed && failed.wall_ns > 0, "profile swallowed callback failure");
-    tyloi::HostParallelProfile recovered;
+    tyloi::memory::HostParallelProfile recovered;
     pool.run(0, 640, 1, 6, [](auto, auto) {}, &recovered);
     check(recovered, 640, 6);
     pool.run(0, 0, 1, 6, [](auto, auto) { throw std::runtime_error("empty profile work"); }, &recovered);
@@ -138,7 +138,7 @@ void profile_checks() {
         << "Host pool profile: exact counts, nested/concurrent isolation, failure propagation and recovery PASS\n";
 }
 void callback_lifetime_checks() {
-    tyloi::HostParallelPool pool({}, false);
+    tyloi::memory::HostParallelPool pool({}, false);
     std::atomic<int> visited{0};
     int expected_visited = 0;
     for (int i = 0; i < 2000; ++i) {
@@ -147,7 +147,7 @@ void callback_lifetime_checks() {
         std::vector<std::atomic<int>> outer_visits(37);
         for (auto& visit : outer_visits)
             visit = 0;
-        tyloi::HostParallelProfile profile;
+        tyloi::memory::HostParallelProfile profile;
         pool.run(
             0, 37, 1, 6,
             [&](auto begin, auto end) {
@@ -185,7 +185,8 @@ void callback_lifetime_checks() {
     });
     for (const auto& visit : visits)
         require(visit == 1, "retired dispatch recovery duplicated rows");
-    tyloi::HostParallelPool broken([](auto) { throw std::runtime_error("retired initialization failure"); }, false);
+    tyloi::memory::HostParallelPool broken([](auto) { throw std::runtime_error("retired initialization failure"); },
+                                           false);
     rejected = false;
     try {
         broken.run(0, 640, 1, 6, [](auto, auto) {});
@@ -198,7 +199,7 @@ void callback_lifetime_checks() {
 
 void staged_checks() {
     for (bool wait_idle : {false, true}) {
-        tyloi::HostParallelPool pool({}, wait_idle);
+        tyloi::memory::HostParallelPool pool({}, wait_idle);
         const auto caller = std::this_thread::get_id();
         for (int threads : {1, 3, 8})
             for (int count : {0, 1, 3, 18, 97})
@@ -285,8 +286,8 @@ void staged_checks() {
         first.join();
         second.join();
         require(work_count == 3600 && ready_count == 200, "concurrent staged calls changed coverage");
-        tyloi::HostParallelPool broken([](auto) { throw std::runtime_error("staged initialization failure"); },
-                                       wait_idle);
+        tyloi::memory::HostParallelPool broken([](auto) { throw std::runtime_error("staged initialization failure"); },
+                                               wait_idle);
         bool initialization_failed = false;
         try {
             broken.run_staged(18, 12, 6, [](auto, auto) {}, [] {});
@@ -309,7 +310,7 @@ void staged_checks() {
 int main() {
     try {
         for (bool wait_idle : {true, false}) {
-            tyloi::HostParallelPool spinning({}, wait_idle, 1000000);
+            tyloi::memory::HostParallelPool spinning({}, wait_idle, 1000000);
             for (int threads : {2, 4, 1, 3, 2}) {
                 std::vector<std::atomic<int>> visits(137);
                 for (auto& v : visits)
@@ -347,20 +348,20 @@ int main() {
         for (auto& caller : callers)
             caller.join();
         std::atomic<int> nested{0};
-        tyloi::host_parallel_for(0, 12, 1, 12, [&](auto begin, auto end) {
+        tyloi::memory::host_parallel_for(0, 12, 1, 12, [&](auto begin, auto end) {
             for (auto i = begin; i < end; ++i)
-                tyloi::host_parallel_for(0, 7, 1, 12, [&](auto b, auto e) { nested += int(e - b); });
+                tyloi::memory::host_parallel_for(0, 7, 1, 12, [&](auto b, auto e) { nested += int(e - b); });
         });
         require(nested == 84, "nested work deadlocked or was omitted");
         bool rejected = false;
         try {
-            tyloi::host_parallel_for(0, 640, 1, 12, [](auto, auto) { throw std::runtime_error("injected"); });
+            tyloi::memory::host_parallel_for(0, 640, 1, 12, [](auto, auto) { throw std::runtime_error("injected"); });
         } catch (const std::runtime_error&) {
             rejected = true;
         }
         require(rejected, "worker error did not propagate");
         coverage(12, 640);
-        tyloi::HostParallelPool broken([](std::size_t) { throw std::runtime_error("worker init failed"); });
+        tyloi::memory::HostParallelPool broken([](std::size_t) { throw std::runtime_error("worker init failed"); });
         rejected = false;
         try {
             broken.run(0, 640, 1, 4, [](auto, auto) {});
@@ -368,7 +369,8 @@ int main() {
             rejected = std::string(error.what()) == "worker init failed";
         }
         require(rejected, "worker initialization failure did not reach the caller");
-        tyloi::host_parallel_for(0, 0, 1, 12, [](auto, auto) { throw std::runtime_error("empty work invoked"); });
+        tyloi::memory::host_parallel_for(0, 0, 1, 12,
+                                         [](auto, auto) { throw std::runtime_error("empty work invoked"); });
         copy_checks();
         std::cout << "Host pool: coverage, concurrency, nested work, copy guards and failure recovery passed\n";
         return 0;

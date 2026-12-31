@@ -8,7 +8,7 @@
 namespace tyloi::models::gemma4 {
 
 Config Config::from_json(std::string_view payload) {
-    const auto root = tyloi::Metadata::try_parse(payload);
+    const auto root = tyloi::weights::Metadata::try_parse(payload);
     if (!root.is_object()) {
         throw std::runtime_error("Gemma4 model config must be an object");
     }
@@ -16,7 +16,7 @@ Config Config::from_json(std::string_view payload) {
     if (!text.is_object()) {
         throw std::runtime_error("Gemma4 text_config must be an object");
     }
-    const auto sliding = text.value("sliding_attention", tyloi::Metadata::object());
+    const auto sliding = text.value("sliding_attention", tyloi::weights::Metadata::object());
     if (!sliding.is_object()) {
         throw std::runtime_error("Gemma4 sliding_attention must be an object");
     }

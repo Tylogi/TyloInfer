@@ -5,7 +5,7 @@
 #include <string_view>
 #include <system_error>
 
-namespace tyloi {
+namespace tyloi::io {
 std::filesystem::path path_from_utf8(std::string_view text);
 std::string path_to_utf8(const std::filesystem::path& path);
 
@@ -31,4 +31,4 @@ inline std::filesystem::path canonical_native_path(const std::filesystem::path& 
     const auto resolved = std::filesystem::canonical(native_path(path), error);
     return error ? resolved : native_path(resolved);
 }
-} // namespace tyloi
+} // namespace tyloi::io

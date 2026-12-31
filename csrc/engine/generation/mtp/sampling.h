@@ -16,7 +16,7 @@
 
 namespace tyloi::engine::mtp {
 
-bool compact_sampling(const SamplingParams& parameters, Device device) noexcept;
+bool compact_sampling(const SamplingParams& parameters, tensor::Device device) noexcept;
 
 inline void take_greedy_block(std::span<const std::int64_t> walk, std::int64_t vocabulary,
                               std::vector<std::int32_t>& tokens, bool adapt_depth) {
@@ -36,14 +36,15 @@ inline void take_greedy_block(std::span<const std::int64_t> walk, std::int64_t v
     }
 }
 
-void draw_conditional_block(const Tensor& edges, int depth, std::int64_t vocabulary,
+void draw_conditional_block(const tensor::Tensor& edges, int depth, std::int64_t vocabulary,
                             const SamplingParams& parameters, const std::function<double()>& uniform,
                             std::vector<std::int32_t>& tokens, std::vector<CompactDistribution>& proposals,
                             bool adapt_depth = false);
-std::vector<float> probabilities(const Tensor& logits, const SamplingParams& parameters);
-std::vector<CompactDistribution> compact_rows(const Tensor& logits, const SamplingParams& parameters);
+std::vector<float> probabilities(const tensor::Tensor& logits, const SamplingParams& parameters);
+std::vector<CompactDistribution> compact_rows(const tensor::Tensor& logits, const SamplingParams& parameters);
 // One parameter set per row. Read all rankings in one transfer.
-std::vector<CompactDistribution> compact_rows(const Tensor& logits, std::span<const SamplingParams> parameters);
-std::vector<CompactDistribution> compact_rows_from_packed(const Tensor& packed, const SamplingParams& parameters);
+std::vector<CompactDistribution> compact_rows(const tensor::Tensor& logits, std::span<const SamplingParams> parameters);
+std::vector<CompactDistribution> compact_rows_from_packed(const tensor::Tensor& packed,
+                                                          const SamplingParams& parameters);
 
 } // namespace tyloi::engine::mtp

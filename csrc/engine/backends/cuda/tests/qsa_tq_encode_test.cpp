@@ -85,14 +85,14 @@ void run(TqEncodeProfile profile, int rows, bool limited = false) {
                 require(bits >= 1 && bits <= 8, "invalid row precision");
                 budget += bits;
                 require(cursor + 32 * bits <= int(lengths[block]), "packed row exceeds image");
-                CpuTqRow row;
+                tyloi::encoding::qsa::CpuTqRow row;
                 row.bits = std::uint8_t(bits);
                 row.state_bits = std::uint8_t(width);
                 row.anchor = src[2 * r] | std::uint16_t(src[2 * r + 1]) << 8;
                 row.selector = (src[2 * rows + r / 2] >> ((r & 1) * 4)) & 15;
                 row.payload.assign(src + cursor, src + cursor + 32 * bits);
                 cursor += 32 * bits;
-                const auto decoded = decode_cpu_tq_row(row);
+                const auto decoded = tyloi::encoding::qsa::decode_cpu_tq_row(row);
                 std::copy(decoded.begin(), decoded.end(), expected.begin() + (block * rows + r) * 256);
             }
             require(cursor == int(lengths[block]) && budget == budgets[block], "payload budget changed");

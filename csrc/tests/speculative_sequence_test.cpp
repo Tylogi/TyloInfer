@@ -18,7 +18,7 @@ void check(bool condition, const char* message) {
 }
 
 void verify_greedy_windows() {
-    for (int depth = 1; depth <= mtp::kMaximumReportedDraftDepth; ++depth) {
+    for (int depth = 1; depth <= tyloi::memory::kMaximumReportedDraftDepth; ++depth) {
         std::vector<std::int32_t> drafts(depth);
         std::iota(drafts.begin(), drafts.end(), 1);
         auto targets = drafts;

@@ -34,50 +34,50 @@ struct DraftGraph {
 
     cuda::StreamHandle stream;
     std::shared_ptr<cuda::GraphPoolLease> pool;
-    Tensor ids, positions;
-    Tensor features, context_positions;
+    tensor::Tensor ids, positions;
+    tensor::Tensor features, context_positions;
     std::unique_ptr<Branch> branch;
-    DenseTensor hidden;
+    tensor::DenseTensor hidden;
     cuda::DecodeWindow window;
 };
 
 namespace {
 namespace raw = tyloi::cuda::dflash2;
 
-void record(cuda::StreamHandle stream, std::initializer_list<DenseTensor> tensors) {
+void record(cuda::StreamHandle stream, std::initializer_list<tensor::DenseTensor> tensors) {
     for (const auto& tensor : tensors)
         if (tensor.defined())
             tensor.record_stream(reinterpret_cast<std::uintptr_t>(stream.stream()), stream.lifetime());
 }
 
-DenseTensor empty(std::span<const std::int64_t> shape, TensorOptions options) {
+tensor::DenseTensor empty(std::span<const std::int64_t> shape, tensor::TensorOptions options) {
     return ops::empty(shape, options).dense();
 }
-DenseTensor empty(std::initializer_list<std::int64_t> shape, TensorOptions options) {
+tensor::DenseTensor empty(std::initializer_list<std::int64_t> shape, tensor::TensorOptions options) {
     return empty(std::span<const std::int64_t>(shape.begin(), shape.size()), options);
 }
 
 struct Activation {
-    DenseTensor values, codes, scales;
+    tensor::DenseTensor values, codes, scales;
 };
 
-Activation activation(DenseTensor values) {
+Activation activation(tensor::DenseTensor values) {
     Activation result{std::move(values), {}, {}};
     const auto width = result.values.size(-1), rows = result.values.numel() / width;
     if (rows >= 1 && rows <= 8 && width % 32 == 0) {
         const auto padded = (width + 511) / 512 * 512;
-        result.codes = empty({8 * padded}, result.values.options().dtype(ScalarType::uint8));
+        result.codes = empty({8 * padded}, result.values.options().dtype(tensor::ScalarType::uint8));
         result.scales = empty({8 * (padded / 32)}, result.values.options());
     }
     return result;
 }
 
-std::vector<DenseTensor> project(std::initializer_list<const Matrix*> weights, DenseTensor input,
-                                 cuda::StreamHandle stream, const Activation* prepared = nullptr) {
+std::vector<tensor::DenseTensor> project(std::initializer_list<const Matrix*> weights, tensor::DenseTensor input,
+                                         cuda::StreamHandle stream, const Activation* prepared = nullptr) {
     const auto& first = **weights.begin();
     if (input.dim() < 1 || input.size(-1) != first.columns || input.numel() < first.columns)
         throw std::invalid_argument("DFlash2 projection input differs");
-    input = input.to(ScalarType::float32).contiguous();
+    input = input.to(tensor::ScalarType::float32).contiguous();
     const auto rows = input.numel() / first.columns;
     if (rows > std::numeric_limits<int>::max() - 7)
         throw std::invalid_argument("DFlash2 projection rows overflow");
@@ -85,7 +85,7 @@ std::vector<DenseTensor> project(std::initializer_list<const Matrix*> weights, D
     const auto padded_columns = (std::int64_t(first.columns) + 511) / 512 * 512;
     auto codes = prepared && prepared->codes.defined()
                      ? prepared->codes
-                     : empty({padded_rows * padded_columns}, input.options().dtype(ScalarType::uint8));
+                     : empty({padded_rows * padded_columns}, input.options().dtype(tensor::ScalarType::uint8));
     auto scales = prepared && prepared->scales.defined()
                       ? prepared->scales
                       : empty({padded_rows * (padded_columns / 32)}, input.options());
@@ -93,7 +93,7 @@ std::vector<DenseTensor> project(std::initializer_list<const Matrix*> weights, D
     if (!prepared || !prepared->codes.defined())
         raw::q8_quantize(input.data_ptr<float>(), codes.data_ptr(), scales.data_ptr<float>(), int(rows), first.columns,
                          stream.stream());
-    std::vector<DenseTensor> outputs;
+    std::vector<tensor::DenseTensor> outputs;
     raw::Q8TiledMatrix matrices[3];
     int index = 0;
     for (const auto* weight : weights) {
@@ -115,13 +115,14 @@ std::vector<DenseTensor> project(std::initializer_list<const Matrix*> weights, D
     return outputs;
 }
 
-DenseTensor project(const Matrix& weight, DenseTensor input, cuda::StreamHandle stream,
-                    const Activation* prepared = nullptr) {
+tensor::DenseTensor project(const Matrix& weight, tensor::DenseTensor input, cuda::StreamHandle stream,
+                            const Activation* prepared = nullptr) {
     return project({&weight}, std::move(input), stream, prepared).front();
 }
 
-Activation normalize(DenseTensor input, const DenseTensor& norm, float epsilon, cuda::StreamHandle stream) {
-    input = input.to(ScalarType::float32).contiguous();
+Activation normalize(tensor::DenseTensor input, const tensor::DenseTensor& norm, float epsilon,
+                     cuda::StreamHandle stream) {
+    input = input.to(tensor::ScalarType::float32).contiguous();
     auto result = activation(empty(input.sizes(), input.options()));
     const int width = int(input.size(-1)), rows = int(input.numel() / width);
     record(stream, {input, result.values, result.codes, result.scales});
@@ -135,8 +136,9 @@ Activation normalize(DenseTensor input, const DenseTensor& norm, float epsilon, 
     return result;
 }
 
-Activation convolve(const DenseTensor& input, const DenseTensor& dynamic, const DenseTensor& base,
-                    const DenseTensor& residual, int group, bool finish, cuda::StreamHandle stream) {
+Activation convolve(const tensor::DenseTensor& input, const tensor::DenseTensor& dynamic,
+                    const tensor::DenseTensor& base, const tensor::DenseTensor& residual, int group, bool finish,
+                    cuda::StreamHandle stream) {
     auto result = finish ? Activation{empty(input.sizes(), input.options()), {}, {}}
                          : activation(empty(input.sizes(), input.options()));
     record(stream, {input, dynamic, base, residual, result.values, result.codes, result.scales});
@@ -151,16 +153,16 @@ Activation convolve(const DenseTensor& input, const DenseTensor& dynamic, const 
     return result;
 }
 
-DenseTensor table(const DenseTensor& positions, const Config& c, cuda::StreamHandle stream) {
-    auto result = empty({positions.numel(), c.dimension}, positions.options().dtype(ScalarType::float32));
+tensor::DenseTensor table(const tensor::DenseTensor& positions, const Config& c, cuda::StreamHandle stream) {
+    auto result = empty({positions.numel(), c.dimension}, positions.options().dtype(tensor::ScalarType::float32));
     record(stream, {positions, result});
     raw::rotary_table(positions.data_ptr<std::int64_t>(), result.data_ptr<float>(), int(positions.numel()), c.dimension,
                       c.theta, stream.stream());
     return result;
 }
 
-DenseTensor rotate(const DenseTensor& input, const DenseTensor& norm, const DenseTensor& rotary, int heads,
-                   const Config& c, cuda::StreamHandle stream) {
+tensor::DenseTensor rotate(const tensor::DenseTensor& input, const tensor::DenseTensor& norm,
+                           const tensor::DenseTensor& rotary, int heads, const Config& c, cuda::StreamHandle stream) {
     auto result = empty(input.sizes(), input.options());
     record(stream, {input, norm, rotary, result});
     raw::norm_rope_tabled(input.data_ptr<float>(), norm.data_ptr<float>(), rotary.data_ptr<float>(),
@@ -168,8 +170,9 @@ DenseTensor rotate(const DenseTensor& input, const DenseTensor& norm, const Dens
     return result;
 }
 
-DenseTensor block_hidden(const Draft& model, State& state, const DenseTensor& ids, const DenseTensor& positions,
-                         cuda::StreamHandle stream, const DraftGraph::Branch* branch = nullptr) {
+tensor::DenseTensor block_hidden(const Draft& model, State& state, const tensor::DenseTensor& ids,
+                                 const tensor::DenseTensor& positions, cuda::StreamHandle stream,
+                                 const DraftGraph::Branch* branch = nullptr) {
     const auto& c = model.config;
     auto embedded = ops::contiguous(model.target.embedding(model.mask_embedding.defined() ? ids.narrow(1, 0, 1) : ids,
                                                            model.device.index))
@@ -179,19 +182,19 @@ DenseTensor block_hidden(const Draft& model, State& state, const DenseTensor& id
         throw std::invalid_argument("DFlash2 target embedding shape or device differs");
     raw::DraftEmbeddingType type;
     switch (embedded.scalar_type()) {
-    case ScalarType::float32:
+    case tensor::ScalarType::float32:
         type = raw::DraftEmbeddingType::Float32;
         break;
-    case ScalarType::float16:
+    case tensor::ScalarType::float16:
         type = raw::DraftEmbeddingType::Float16;
         break;
-    case ScalarType::bfloat16:
+    case tensor::ScalarType::bfloat16:
         type = raw::DraftEmbeddingType::BFloat16;
         break;
     default:
         throw std::invalid_argument("DFlash2 target embedding type differs");
     }
-    auto hidden = empty({1, c.block, c.hidden}, embedded.options().dtype(ScalarType::float32));
+    auto hidden = empty({1, c.block, c.hidden}, embedded.options().dtype(tensor::ScalarType::float32));
     record(stream, {embedded, model.mask_embedding, hidden});
     raw::prepare_draft_hidden(embedded.data_ptr(), type,
                               model.mask_embedding.defined() ? model.mask_embedding.data_ptr<float>() : nullptr,
@@ -236,7 +239,7 @@ DenseTensor block_hidden(const Draft& model, State& state, const DenseTensor& id
     return hidden;
 }
 
-void validate_context(const Config& c, const State& s, const Tensor& hidden, std::int64_t start) {
+void validate_context(const Config& c, const State& s, const tensor::Tensor& hidden, std::int64_t start) {
     const auto expected = c.hidden * std::int64_t(c.target_layers.size());
     if (hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) < 1 || hidden.size(2) != expected)
         throw std::invalid_argument("DFlash2 target feature shape differs: rank=" + std::to_string(hidden.dim()) +
@@ -248,7 +251,7 @@ void validate_context(const Config& c, const State& s, const Tensor& hidden, std
                                     " position=" + std::to_string(s.pos) + " rows=" + std::to_string(hidden.size(1)));
 }
 
-void store_context(const Draft& model, State& s, const DenseTensor& input, const DenseTensor& positions,
+void store_context(const Draft& model, State& s, const tensor::DenseTensor& input, const tensor::DenseTensor& positions,
                    cuda::StreamHandle stream, DraftGraph::Branch* branch = nullptr) {
     const auto& c = model.config;
     auto projected = project(model.context_projection, input, stream);
@@ -275,7 +278,7 @@ void commit_context(State& s, std::int64_t end) {
     s.row = 0;
 }
 
-DenseTensor record_block(const Draft& model, State& s, DraftGraph& cell) {
+tensor::DenseTensor record_block(const Draft& model, State& s, DraftGraph& cell) {
     auto* branch = cell.branch.get();
     if (branch) {
         cell.window.prepare_branch_stream(branch->stream, branch->pool);
@@ -295,17 +298,18 @@ DenseTensor record_block(const Draft& model, State& s, DraftGraph& cell) {
 }
 } // namespace
 
-void Draft::append_target_context(MtpState& value, const Tensor& hidden, std::int64_t start) const {
+void Draft::append_target_context(MtpState& value, const tensor::Tensor& hidden, std::int64_t start) const {
     auto& s = state<State>(value);
     validate_context(config, s, hidden, start);
     const auto count = hidden.size(1), offset = count - std::min<std::int64_t>(count, config.window);
     auto positions = ops::arange(start + offset, start + count, device).dense();
-    auto input = ops::contiguous(ops::cast(ops::slice(hidden, 1, offset, count), ScalarType::float32, device)).dense();
+    auto input =
+        ops::contiguous(ops::cast(ops::slice(hidden, 1, offset, count), tensor::ScalarType::float32, device)).dense();
     store_context(*this, s, input, positions, cuda::current_stream(device.index));
     commit_context(s, start + count);
 }
 
-void Draft::seed_target_context(MtpState& value, const Tensor& hidden, std::int64_t count) const {
+void Draft::seed_target_context(MtpState& value, const tensor::Tensor& hidden, std::int64_t count) const {
     auto& s = state<State>(value);
     if (s.pos || hidden.dim() != 3 || count < 1 || hidden.size(1) < std::min<std::int64_t>(count, config.window) ||
         count < hidden.size(1))
@@ -324,7 +328,7 @@ void Draft::append_target_context_batch(std::span<const MtpContextRow> rows) con
     }
     const auto stream = cuda::current_stream(device.index);
     std::vector<State*> states;
-    std::vector<Tensor> inputs, positions;
+    std::vector<tensor::Tensor> inputs, positions;
     std::vector<std::int64_t> offsets{0}, ends;
     for (const auto& row : rows) {
         if (!row.state)
@@ -341,7 +345,7 @@ void Draft::append_target_context_batch(std::span<const MtpContextRow> rows) con
         offsets.push_back(offsets.back() + retained);
         ends.push_back(row.start + count);
     }
-    const auto input = ops::contiguous(ops::cast(ops::cat(inputs, 1), kFloat32, device)).dense();
+    const auto input = ops::contiguous(ops::cast(ops::cat(inputs, 1), tensor::kFloat32, device)).dense();
     const auto selected = ops::cat(positions, 0).dense();
     auto projected = project(context_projection, input, stream);
     auto norm = normalize(projected, hidden_norm, config.epsilon, stream);
@@ -365,8 +369,8 @@ void Draft::append_target_context_batch(std::span<const MtpContextRow> rows) con
         commit_context(*states[row], ends[row]);
 }
 
-StepSequence<Tensor> Draft::draft_hidden(MtpState& value, const Tensor& anchor, int requested, bool graph,
-                                         const Tensor& features) const {
+StepSequence<tensor::Tensor> Draft::draft_hidden(MtpState& value, const tensor::Tensor& anchor, int requested,
+                                                 bool graph, const tensor::Tensor& features) const {
     auto& s = state<State>(value);
     const auto& c = config;
     const auto start = s.pos;
@@ -375,7 +379,7 @@ StepSequence<Tensor> Draft::draft_hidden(MtpState& value, const Tensor& anchor, 
     const auto count = features ? features.size(1) : 0;
     const auto end = start + count;
     if (!end || requested < 1 || requested > maximum_draft_depth() || !anchor.defined() || anchor.numel() != 1 ||
-        anchor.scalar_type() != ScalarType::int64 || anchor.device() != device || !anchor.is_contiguous() ||
+        anchor.scalar_type() != tensor::ScalarType::int64 || anchor.device() != device || !anchor.is_contiguous() ||
         end > std::numeric_limits<std::int64_t>::max() - c.block)
         throw std::invalid_argument("DFlash2 draft depth or anchor differs");
     const auto stream = cuda::current_stream(device.index);
@@ -388,9 +392,9 @@ StepSequence<Tensor> Draft::draft_hidden(MtpState& value, const Tensor& anchor, 
         s.release_graphs();
     if (count && !capture_context)
         append_target_context(value, features, start);
-    DenseTensor hidden;
+    tensor::DenseTensor hidden;
     if (use_graph) {
-        std::vector<Tensor> rings;
+        std::vector<tensor::Tensor> rings;
         rings.reserve(s.keys.size() + s.values.size());
         rings.insert(rings.end(), s.keys.begin(), s.keys.end());
         rings.insert(rings.end(), s.values.begin(), s.values.end());
@@ -406,17 +410,17 @@ StepSequence<Tensor> Draft::draft_hidden(MtpState& value, const Tensor& anchor, 
             auto bytes = 2 * std::size_t(c.block) * sizeof(std::int64_t);
             if (capture_context)
                 bytes += raw::kQ8TileRows * (sizeof(std::int64_t) + std::size_t(features.size(2)) * sizeof(float));
-            std::vector<std::pair<Device, std::size_t>> growth{{device, bytes}};
+            std::vector<std::pair<tensor::Device, std::size_t>> growth{{device, bytes}};
             co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
             auto cell = std::make_shared<DraftGraph>(stream, context);
             cell->ids = cell->window.buffer({1, c.block}, anchor.options());
             cell->positions = cell->window.buffer({c.block}, anchor.options());
             ops::fill(cell->ids, c.mask);
             if (capture_context) {
-                cell->features =
-                    cell->window.buffer({1, raw::kQ8TileRows, features.size(2)}, anchor.options().dtype(kFloat32));
+                cell->features = cell->window.buffer({1, raw::kQ8TileRows, features.size(2)},
+                                                     anchor.options().dtype(tensor::kFloat32));
                 cell->context_positions = cell->window.buffer({raw::kQ8TileRows}, anchor.options());
-                    cell->branch = std::make_unique<DraftGraph::Branch>(device.index, c.layers);
+                cell->branch = std::make_unique<DraftGraph::Branch>(device.index, c.layers);
             }
             slot = std::move(cell);
         }
@@ -427,7 +431,7 @@ StepSequence<Tensor> Draft::draft_hidden(MtpState& value, const Tensor& anchor, 
                 ops::fill(cell.features, 0);
                 ops::fill(cell.context_positions, -1);
             }
-            auto rows = ops::cast(ops::slice(features, 1, count - retained, count), kFloat32, device);
+            auto rows = ops::cast(ops::slice(features, 1, count - retained, count), tensor::kFloat32, device);
             ops::copy_into(ops::slice(cell.features, 1, 0, retained), rows);
             ops::copy_into(ops::slice(cell.context_positions, 0, 0, retained),
                            ops::arange(end - retained, end, device));
@@ -473,12 +477,12 @@ StepSequence<Tensor> Draft::draft_hidden(MtpState& value, const Tensor& anchor, 
         ids.narrow(1, 0, 1).copy_(anchor.dense().reshape({1, 1}));
         hidden = block_hidden(*this, s, ids, positions, stream);
     }
-    co_yield Tensor{std::move(hidden)};
+    co_yield tensor::Tensor{std::move(hidden)};
 }
 
 namespace {
-std::vector<Tensor> finish_blocks(const Draft& model, std::span<const MtpBlockRow> rows,
-                                  const std::vector<Tensor>& hidden_rows) {
+std::vector<tensor::Tensor> finish_blocks(const Draft& model, std::span<const MtpBlockRow> rows,
+                                          const std::vector<tensor::Tensor>& hidden_rows) {
     const auto& c = model.config;
     const auto device = model.device;
     const auto stream = cuda::current_stream(device.index);
@@ -486,9 +490,9 @@ std::vector<Tensor> finish_blocks(const Draft& model, std::span<const MtpBlockRo
     auto hidden = (hidden_rows.size() == 1 ? hidden_rows.front() : ops::cat(hidden_rows, 1)).dense();
     const auto requested = hidden.size(1);
     auto norm = normalize(hidden, model.final_norm, c.epsilon, stream);
-    auto logits =
-        ops::contiguous(ops::cast(model.target.logits(norm.values, true, LogitPrecision::input), ScalarType::float32))
-            .dense();
+    auto logits = ops::contiguous(ops::cast(model.target.logits(norm.values, true, LogitPrecision::input),
+                                            tensor::ScalarType::float32))
+                      .dense();
     if (logits.numel() != std::int64_t(requested) * c.vocabulary || logits.device() != device)
         throw std::invalid_argument("DFlash2 target logits differ");
     logits = logits.reshape({1, requested, c.vocabulary});
@@ -497,7 +501,7 @@ std::vector<Tensor> finish_blocks(const Draft& model, std::span<const MtpBlockRo
     });
     auto selector = ops::measure("dflash2.selector_projection", device,
                                  [&] { return project(model.selector_projection, norm.values, stream); });
-    DenseTensor successor_rows;
+    tensor::DenseTensor successor_rows;
     if (model.successor.is_cpu()) {
         const auto candidates = compact.cpu();
         const auto rows = std::int64_t(requested) * c.candidates;
@@ -515,7 +519,7 @@ std::vector<Tensor> finish_blocks(const Draft& model, std::span<const MtpBlockRo
         }
         successor_rows = host.to(device);
     }
-    std::vector<Tensor> result;
+    std::vector<tensor::Tensor> result;
     std::int64_t offset = 0;
     for (const auto& row : rows) {
         auto& state = static_cast<State&>(*row.state);
@@ -523,7 +527,7 @@ std::vector<Tensor> finish_blocks(const Draft& model, std::span<const MtpBlockRo
         state.selector = selector.narrow(1, offset, row.depth);
         state.successor_rows = successor_rows.defined()
                                    ? successor_rows.narrow(0, offset * c.candidates, row.depth * c.candidates)
-                                   : DenseTensor{};
+                                   : tensor::DenseTensor{};
         state.row = 0;
         result.emplace_back(logits.narrow(1, offset, row.depth));
         offset += row.depth;
@@ -534,11 +538,11 @@ std::vector<Tensor> finish_blocks(const Draft& model, std::span<const MtpBlockRo
 }
 } // namespace
 
-StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, int requested, bool graph,
-                                        const Tensor& features) const {
+StepSequence<tensor::Tensor> Draft::draft_block(MtpState& value, const tensor::Tensor& anchor, int requested,
+                                                bool graph, const tensor::Tensor& features) const {
     auto& request = state<State>(value);
     const auto consumer = cuda::current_stream(device.index);
-    std::vector<Tensor> hidden;
+    std::vector<tensor::Tensor> hidden;
     cuda::DecodeStreamGroup pending(consumer);
     auto scope = request.stream ? pending.enter(*request.stream) : nullptr;
     auto job = draft_hidden(value, anchor, requested, graph, features);
@@ -560,7 +564,7 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
     co_yield std::move(result.front());
 }
 
-StepSequence<std::vector<Tensor>> Draft::draft_blocks(std::span<const MtpBlockRow> rows, bool graph) const {
+StepSequence<std::vector<tensor::Tensor>> Draft::draft_blocks(std::span<const MtpBlockRow> rows, bool graph) const {
     if (rows.size() < 2)
         co_return;
     std::vector<State*> states;
@@ -575,7 +579,7 @@ StepSequence<std::vector<Tensor>> Draft::draft_blocks(std::span<const MtpBlockRo
         states.push_back(request);
     }
     const auto consumer = cuda::current_stream(device.index);
-    std::vector<Tensor> hidden;
+    std::vector<tensor::Tensor> hidden;
     cuda::DecodeStreamGroup pending(consumer);
     for (const auto& row : rows) {
         auto& request = state<State>(*row.state);
@@ -599,10 +603,10 @@ StepSequence<std::vector<Tensor>> Draft::draft_blocks(std::span<const MtpBlockRo
     co_yield finish_blocks(*this, rows, hidden);
 }
 
-Tensor Draft::conditional_scores(MtpState& value, const Tensor& anchor, int depth, bool greedy) const {
+tensor::Tensor Draft::conditional_scores(MtpState& value, const tensor::Tensor& anchor, int depth, bool greedy) const {
     auto& s = state<State>(value);
     if (!s.compact.defined() || s.row || depth < 1 || depth != s.compact.size(0) || !anchor.defined() ||
-        anchor.numel() != 1 || anchor.scalar_type() != ScalarType::int64 || anchor.device() != device)
+        anchor.numel() != 1 || anchor.scalar_type() != tensor::ScalarType::int64 || anchor.device() != device)
         throw std::logic_error("invalid draft candidate block");
     if (greedy)
         return walk(value, anchor, depth, true);
@@ -620,16 +624,16 @@ Tensor Draft::conditional_scores(MtpState& value, const Tensor& anchor, int dept
     return edges;
 }
 
-Tensor Draft::draft_next(MtpState& value, const Tensor& logits, const Tensor& previous) const {
+tensor::Tensor Draft::draft_next(MtpState& value, const tensor::Tensor& logits, const tensor::Tensor& previous) const {
     auto& s = state<State>(value);
     const auto& c = config;
     if (!s.compact.defined() || s.row >= s.compact.size(0))
         throw std::logic_error("DFlash2 selector has no draft row");
     if (!logits.defined() || logits.numel() != c.vocabulary || logits.device() != device || !previous.defined() ||
-        previous.numel() != 1 || previous.device() != device || previous.scalar_type() != ScalarType::int64 ||
+        previous.numel() != 1 || previous.device() != device || previous.scalar_type() != tensor::ScalarType::int64 ||
         !previous.is_contiguous())
         throw std::invalid_argument("DFlash2 selector input differs");
-    auto output = ops::empty(logits.dense().sizes(), logits.options().dtype(ScalarType::float32));
+    auto output = ops::empty(logits.dense().sizes(), logits.options().dtype(tensor::ScalarType::float32));
     ops::fill(output, -std::numeric_limits<float>::infinity());
     const auto stream = cuda::current_stream(device.index);
     const bool staged = successor.is_cpu();
@@ -658,14 +662,14 @@ StepSequence<MtpDraft> Draft::greedy_draft(const CausalModel& model, MtpRow inpu
     co_yield std::move(draft);
 }
 
-Tensor Draft::greedy_window(MtpState& value, const Tensor& anchor, int depth) const {
-    const std::array<Tensor, 2> window{anchor, walk(value, anchor, depth, false)};
+tensor::Tensor Draft::greedy_window(MtpState& value, const tensor::Tensor& anchor, int depth) const {
+    const std::array<tensor::Tensor, 2> window{anchor, walk(value, anchor, depth, false)};
     return ops::cat(window, 1);
 }
 
-Tensor Draft::walk(MtpState& value, const Tensor& anchor, int depth, bool probabilities) const {
+tensor::Tensor Draft::walk(MtpState& value, const tensor::Tensor& anchor, int depth, bool probabilities) const {
     auto& request = state<State>(value);
-    auto tokens = ops::empty({1, depth}, TensorOptions().device(device).dtype(kInt64));
+    auto tokens = ops::empty({1, depth}, tensor::TensorOptions().device(device).dtype(tensor::kInt64));
     const auto stream = cuda::current_stream(device.index);
     const bool staged = successor.is_cpu();
     const auto& rows = staged ? request.successor_rows : successor;

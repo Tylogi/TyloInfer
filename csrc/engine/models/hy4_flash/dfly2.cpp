@@ -35,15 +35,15 @@ namespace {
 namespace gpu = tyloi::cuda;
 #endif
 
-Tensor norm(const Tensor& value, const Tensor& weight, double eps) {
-    return ops::rms_norm(value, weight, eps, 0, value.device().is_metal() ? value.scalar_type() : kFloat32);
+tensor::Tensor norm(const tensor::Tensor& value, const tensor::Tensor& weight, double eps) {
+    return ops::rms_norm(value, weight, eps, 0, value.device().is_metal() ? value.scalar_type() : tensor::kFloat32);
 }
 
 struct DraftLayer {
     Dfly2LayerConfig layout;
-    Tensor input_norm, q_norm, kv_norm, ffn_norm, output_norm, key_b, value_b, sinks;
-    Tensor q_a, q_b, kv_a, gate, output;
-    std::vector<Tensor> projections;
+    tensor::Tensor input_norm, q_norm, kv_norm, ffn_norm, output_norm, key_b, value_b, sinks;
+    tensor::Tensor q_a, q_b, kv_a, gate, output;
+    std::vector<tensor::Tensor> projections;
     Mlp ffn;
 };
 
@@ -52,7 +52,7 @@ struct Graph {
     cudaStream_t stream;
     std::int64_t capacity, index_capacity;
     gpu::DecodeWindow window;
-    DenseTensor embeddings, anchor_hidden, positions, output;
+    tensor::DenseTensor embeddings, anchor_hidden, positions, output;
     std::vector<Dfly2::History> history;
 
     Graph(cudaStream_t stream, std::int64_t capacity, std::int64_t index_capacity)
@@ -67,20 +67,20 @@ class DraftState final : public MtpState {
   public:
     DraftState(const Dfly2& owner, Dfly2::Gather gather) : MtpState(owner), gather(std::move(gather)) {}
     std::int64_t position() const noexcept override { return cursor; }
-    std::vector<Tensor> storage() const override {
-        return hidden.defined() ? std::vector<Tensor>{hidden} : std::vector<Tensor>{};
+    std::vector<tensor::Tensor> storage() const override {
+        return hidden.defined() ? std::vector<tensor::Tensor>{hidden} : std::vector<tensor::Tensor>{};
     }
     void release_graphs() noexcept override { graphs = {}; }
 
     Dfly2::Gather gather;
-    Tensor hidden;
+    tensor::Tensor hidden;
     std::int64_t cursor = 0;
-    std::array<std::shared_ptr<Graph>, engine::mtp::kMaximumBlockwiseDraftDepth> graphs;
+    std::array<std::shared_ptr<Graph>, memory::kMaximumBlockwiseDraftDepth> graphs;
 };
 
 class DraftRestore final : public Restore {
   public:
-    DraftRestore(DraftState& state, const MtpSessionState& snapshot, Device device, std::int64_t width)
+    DraftRestore(DraftState& state, const MtpSessionState& snapshot, tensor::Device device, std::int64_t width)
         : state_(state), source_(snapshot.last_target_hidden), device_(device), position_(snapshot.cache_pos) {
         const auto* layers = std::get_if<std::vector<KvSnapshot>>(&snapshot.payload);
         if (!layers || !layers->empty() || position_ <= 0 || !source_ || !source_.device().is_cpu() ||
@@ -88,11 +88,11 @@ class DraftRestore final : public Restore {
             !source_.is_contiguous())
             throw std::invalid_argument("invalid DFly2 session hidden state");
         const auto type = source_.scalar_type();
-        if (type != kFloat16 && type != kBFloat16 && type != kFloat32)
+        if (type != tensor::kFloat16 && type != tensor::kBFloat16 && type != tensor::kFloat32)
             throw std::invalid_argument("invalid DFly2 session hidden state");
     }
     BatchGrowth growth() const override {
-        const auto converted = source_.scalar_type() == kBFloat16 ? 0 : source_.numel() * sizeof(std::uint16_t);
+        const auto converted = source_.scalar_type() == tensor::kBFloat16 ? 0 : source_.numel() * sizeof(std::uint16_t);
         return {{device_, source_.nbytes() + converted}};
     }
     void stage() override {
@@ -102,10 +102,10 @@ class DraftRestore final : public Restore {
 #endif
 
         target_ = ops::copy(source_, device_);
-        hidden_ = ops::cast(target_, kBFloat16);
+        hidden_ = ops::cast(target_, tensor::kBFloat16);
     }
-    std::vector<Tensor> storage() const override { return {target_, hidden_}; }
-    Tensor target_hidden() const override { return target_; }
+    std::vector<tensor::Tensor> storage() const override { return {target_, hidden_}; }
+    tensor::Tensor target_hidden() const override { return target_; }
     void publish() noexcept override {
         state_.hidden = std::move(hidden_);
         state_.cursor = position_;
@@ -113,16 +113,16 @@ class DraftRestore final : public Restore {
 
   private:
     DraftState& state_;
-    Tensor source_;
-    Device device_;
+    tensor::Tensor source_;
+    tensor::Device device_;
     std::int64_t position_;
-    Tensor target_, hidden_;
+    tensor::Tensor target_, hidden_;
 };
 
 class Draft final : public Dfly2 {
   public:
     Draft(const CausalModel& target, const Config& geometry, const ops::RopeTable& rope, Dfly2Config config,
-          Device device, std::string cache_key)
+          tensor::Device device, std::string cache_key)
         : target_(target), geometry_(geometry), rope_(rope), config_(std::move(config)), device_(device),
           cache_key_(std::move(cache_key)) {
         for (const auto& layer : config_.layers) {
@@ -147,7 +147,7 @@ class Draft final : public Dfly2 {
     bool session_boundary(std::int64_t target, std::int64_t predictor) const noexcept override {
         return target > 0 && target == predictor;
     }
-    int maximum_draft_depth() const noexcept override { return engine::mtp::kMaximumBlockwiseDraftDepth; }
+    int maximum_draft_depth() const noexcept override { return memory::kMaximumBlockwiseDraftDepth; }
     std::int64_t target_context_window() const noexcept override { return 1; }
 
     void reset(MtpState& value, std::int64_t batch) const override {
@@ -157,20 +157,21 @@ class Draft final : public Dfly2 {
         state.hidden = {};
         state.cursor = 0;
     }
-    MtpStep step(MtpState&, const Tensor&, const Tensor&, const Tensor&, const ForwardOptions&) const override {
+    MtpStep step(MtpState&, const tensor::Tensor&, const tensor::Tensor&, const tensor::Tensor&,
+                 const ForwardOptions&) const override {
         throw std::logic_error("DFly2 requires block drafting");
     }
     void trim_cache_to(MtpState& value, std::int64_t position) const override {
         if (position != state<DraftState>(value).position())
             throw std::invalid_argument("DFly2 retains only the committed target boundary");
     }
-    void seed_target_context(MtpState& value, const Tensor& hidden, std::int64_t tokens) const override {
+    void seed_target_context(MtpState& value, const tensor::Tensor& hidden, std::int64_t tokens) const override {
         auto& next = state<DraftState>(value);
         if (next.cursor || tokens < hidden.size(1))
             throw std::invalid_argument("invalid DFly2 seed boundary");
         remember(next, hidden, tokens);
     }
-    void append_target_context(MtpState& value, const Tensor& hidden, std::int64_t start) const override {
+    void append_target_context(MtpState& value, const tensor::Tensor& hidden, std::int64_t start) const override {
         auto& next = state<DraftState>(value);
         // Prefill can skip rows older than the predictor's entire context window.
         if (start < next.cursor || !hidden || hidden.dim() != 3 || hidden.size(1) < target_context_window() ||
@@ -180,25 +181,25 @@ class Draft final : public Dfly2 {
         remember(next, hidden, start + hidden.size(1));
     }
     MtpSessionState capture_session_state(const MtpState& value, std::int64_t position,
-                                          const Tensor& hidden) const override {
+                                          const tensor::Tensor& hidden) const override {
         const auto& current = state<DraftState>(value);
         if (position <= 0 || position != current.cursor || hidden.dim() != 3 || hidden.size(0) != 1 ||
             hidden.size(1) != 1 || hidden.size(2) != config_.hidden_size)
             throw std::invalid_argument("invalid DFly2 session checkpoint");
         MtpSessionState saved;
         saved.cache_pos = position;
-        saved.last_target_hidden = ops::copy(ops::contiguous(hidden), Device{kCPU});
+        saved.last_target_hidden = ops::copy(ops::contiguous(hidden), tensor::Device{tensor::kCPU});
         saved.bytes = saved.last_target_hidden.nbytes();
         return saved;
     }
     std::optional<MtpSessionState> capture_host_session_state(const MtpState& value, std::int64_t position,
-                                                              const Tensor& hidden) const override {
+                                                              const tensor::Tensor& hidden) const override {
         return capture_session_state(value, position, hidden);
     }
     std::unique_ptr<Restore> prepare_restore(MtpState& value, const MtpSessionState& snapshot) const override {
         return std::make_unique<DraftRestore>(state<DraftState>(value), snapshot, device_, config_.hidden_size);
     }
-    Tensor corrected_hidden(const Tensor& hidden, const Tensor& previous) const {
+    tensor::Tensor corrected_hidden(const tensor::Tensor& hidden, const tensor::Tensor& previous) const {
         auto corrected = hidden;
         const auto eps = geometry_.metadata.rms_norm_eps;
         if (config_.hidden_correction) {
@@ -213,7 +214,7 @@ class Draft final : public Dfly2 {
         }
         return corrected;
     }
-    Tensor draft_next(MtpState&, const Tensor& hidden, const Tensor& previous) const override {
+    tensor::Tensor draft_next(MtpState&, const tensor::Tensor& hidden, const tensor::Tensor& previous) const override {
         return target_.logits(corrected_hidden(hidden, previous));
     }
     bool queues_greedy_draft() const noexcept override { return device_.is_metal(); }
@@ -221,36 +222,37 @@ class Draft final : public Dfly2 {
     StepSequence<std::vector<MtpDraft>> greedy_draft_batch(const CausalModel&, std::span<const MtpGreedyRow>,
                                                            const ForwardOptions&) const override;
 
-    StepSequence<Tensor> draft_block(MtpState& value, const Tensor& anchor, int depth, bool graph,
-                                     const Tensor& features) const override;
+    StepSequence<tensor::Tensor> draft_block(MtpState& value, const tensor::Tensor& anchor, int depth, bool graph,
+                                             const tensor::Tensor& features) const override;
 
     const CausalModel& target_;
     const Config& geometry_;
     const ops::RopeTable& rope_;
     const Dfly2Config config_;
-    const Device device_;
+    const tensor::Device device_;
     std::string cache_key_;
     std::vector<std::int64_t> index_layers_;
-    Tensor final_norm, anchor_norm, anchor_hidden_norm, fusion_gate, correction_hidden_norm, correction_embedding_norm;
-    Tensor fuse;
+    tensor::Tensor final_norm, anchor_norm, anchor_hidden_norm, fusion_gate, correction_hidden_norm,
+        correction_embedding_norm;
+    tensor::Tensor fuse;
     Mlp correction;
     std::vector<DraftLayer> layers;
 
   private:
-    void remember(DraftState& state, const Tensor& hidden, std::int64_t end) const {
+    void remember(DraftState& state, const tensor::Tensor& hidden, std::int64_t end) const {
         if (!hidden || hidden.dim() != 3 || hidden.size(0) != 1 || hidden.size(1) <= 0 ||
             hidden.size(2) != config_.hidden_size)
             throw std::invalid_argument("invalid DFly2 target features");
         state.hidden = ops::clone(ops::contiguous(
-            ops::cast(ops::slice(hidden, 1, hidden.size(1) - 1, (hidden.size(1) - 1) + (1)), kBFloat16)));
+            ops::cast(ops::slice(hidden, 1, hidden.size(1) - 1, (hidden.size(1) - 1) + (1)), tensor::kBFloat16)));
         state.cursor = end;
     }
-    Tensor block(Tensor embedding, const Tensor& hidden, const Tensor& positions,
-                 const std::vector<History>& history) const;
+    tensor::Tensor block(tensor::Tensor embedding, const tensor::Tensor& hidden, const tensor::Tensor& positions,
+                         const std::vector<History>& history) const;
 };
 
-Tensor Draft::block(Tensor hidden, const Tensor& previous, const Tensor& positions,
-                    const std::vector<History>& history) const {
+tensor::Tensor Draft::block(tensor::Tensor hidden, const tensor::Tensor& previous, const tensor::Tensor& positions,
+                            const std::vector<History>& history) const {
     const auto& meta = geometry_.metadata;
     const auto batch = hidden.size(0), tokens = hidden.size(1);
     const auto eps = meta.rms_norm_eps;
@@ -259,9 +261,10 @@ Tensor Draft::block(Tensor hidden, const Tensor& previous, const Tensor& positio
         const auto joined =
             ops::cat(std::array{norm(anchor, anchor_norm, eps), norm(previous, anchor_hidden_norm, eps)}, -1);
         const auto projected = ops::add(anchor, ops::multiply(fusion_gate, ops::project(joined, fuse)));
-        hidden = ops::cat(std::array{ops::cast(projected, kBFloat16), ops::slice(hidden, 1, 1, (1) + (tokens - 1))}, 1);
+        hidden = ops::cat(
+            std::array{ops::cast(projected, tensor::kBFloat16), ops::slice(hidden, 1, 1, (1) + (tokens - 1))}, 1);
     }
-    const auto rotate = [&](const Tensor& input) {
+    const auto rotate = [&](const tensor::Tensor& input) {
         return ops::pool_rotary(ops::transpose(input, 1, 2), positions, rope_);
     };
     for (std::size_t i = 0; i < layers.size(); ++i) {
@@ -269,30 +272,30 @@ Tensor Draft::block(Tensor hidden, const Tensor& previous, const Tensor& positio
         const auto heads = weights.layout.heads;
         const auto input = norm(ops::contiguous(hidden), weights.input_norm, eps);
         const auto projected = device_.is_metal() ? ops::project_group(input, weights.projections)
-                                                  : std::vector<Tensor>{ops::project(input, weights.q_a),
-                                                                        ops::project(input, weights.kv_a),
-                                                                        ops::project(input, weights.gate)};
+                                                  : std::vector<tensor::Tensor>{ops::project(input, weights.q_a),
+                                                                                ops::project(input, weights.kv_a),
+                                                                                ops::project(input, weights.gate)};
         const auto low = norm(ops::contiguous(projected[0]), weights.q_norm, eps);
         auto query = ops::reshape(ops::project(low, weights.q_b), {batch, tokens, heads, meta.head_dim});
         if (!device_.is_metal())
-            query = ops::cast(query, kFloat32);
-        const auto q =
-            ops::latent_query_projection(query, weights.key_b, positions, rope_,
-                                         device_.is_cuda() ? std::optional<ScalarType>{kFloat32} : std::nullopt);
-        const auto packed = ops::cast(projected[1], kFloat32);
+            query = ops::cast(query, tensor::kFloat32);
+        const auto q = ops::latent_query_projection(
+            query, weights.key_b, positions, rope_,
+            device_.is_cuda() ? std::optional<tensor::ScalarType>{tensor::kFloat32} : std::nullopt);
+        const auto packed = ops::cast(projected[1], tensor::kFloat32);
         const auto k = norm(ops::contiguous(ops::slice(packed, 2, 0, (0) + (geometry_.kv_rank))), weights.kv_norm, eps);
         const auto k_rope = ops::select(
             rotate(ops::unsqueeze(
                 ops::contiguous(ops::slice(packed, 2, geometry_.kv_rank, (geometry_.kv_rank) + (meta.rotary_dim))), 2)),
             1, 0);
-        const auto kv = ops::contiguous(
-            ops::cat(std::array{history[i].first, ops::cast(ops::cat(std::array{k, k_rope}, -1), kFloat16)}, 1));
+        const auto kv = ops::contiguous(ops::cat(
+            std::array{history[i].first, ops::cast(ops::cat(std::array{k, k_rope}, -1), tensor::kFloat16)}, 1));
         const auto& indices = history[i].second;
         const auto selected = ops::draft_latent_selection(indices, tokens, history[i].first.size(1));
         auto result = ops::selected_latent_attention(q, kv, selected, weights.sinks, geometry_.kv_rank,
                                                      1.0 / std::sqrt(double(meta.head_dim)));
         result = ops::latent_value_projection(result, weights.value_b, projected[2],
-                                              device_.is_cuda() ? kFloat32 : hidden.scalar_type());
+                                              device_.is_cuda() ? tensor::kFloat32 : hidden.scalar_type());
         auto output = ops::project(result, weights.output);
         if (weights.output_norm.defined())
             output = norm(ops::contiguous(output), weights.output_norm, eps);
@@ -359,7 +362,7 @@ Draft::greedy_draft_batch(const CausalModel& model, std::span<const MtpGreedyRow
     for (const auto& [depth, members] : groups) {
         const auto count = std::int64_t(members.size());
         std::vector<std::int64_t> anchors;
-        std::vector<Tensor> previous, positions;
+        std::vector<tensor::Tensor> previous, positions;
         std::vector<std::vector<History>> gathered(layers.size());
         for (const auto i : members) {
             const auto& current = *states[i];
@@ -380,7 +383,7 @@ Draft::greedy_draft_batch(const CausalModel& model, std::span<const MtpGreedyRow
                 length = std::max(length, cache.size(1));
                 selected = std::max(selected, indices.size(1));
             }
-            std::vector<Tensor> caches, indices;
+            std::vector<tensor::Tensor> caches, indices;
             for (const auto& [cache, ids] : rows) {
                 caches.push_back(
                     cache.size(1) == length
@@ -395,7 +398,7 @@ Draft::greedy_draft_batch(const CausalModel& model, std::span<const MtpGreedyRow
                         : ops::cat(std::array{ids, ops::cast(
                                                        ops::full(std::array<std::int64_t, 2>{1, selected - ids.size(1)},
                                                                  -1, device_),
-                                                       kInt32)},
+                                                       tensor::kInt32)},
                                    1));
             }
             histories.emplace_back(ops::cat(caches, 0), ops::cat(indices, 0));
@@ -404,14 +407,14 @@ Draft::greedy_draft_batch(const CausalModel& model, std::span<const MtpGreedyRow
         auto ids = ops::cat(
             std::array{pending, ops::full(std::array<std::int64_t, 2>{count, depth}, config_.mask_token_id, device_)},
             1);
-        auto hidden = block(ops::cast(target_.embedding(ids, device_.index), kBFloat16), ops::cat(previous, 0),
+        auto hidden = block(ops::cast(target_.embedding(ids, device_.index), tensor::kBFloat16), ops::cat(previous, 0),
                             ops::cat(positions, 0), histories);
-        std::vector<Tensor> tokens{pending};
+        std::vector<tensor::Tensor> tokens{pending};
         for (int step = 0; step < depth; ++step) {
             auto corrected = corrected_hidden(ops::slice(hidden, 1, step, step + 1), pending);
             auto logits = target_.logits(corrected);
-            pending =
-                ops::reshape(ops::cast(ops::sample_greedy(ops::reshape(logits, {count, -1})), kInt64), {count, 1});
+            pending = ops::reshape(ops::cast(ops::sample_greedy(ops::reshape(logits, {count, -1})), tensor::kInt64),
+                                   {count, 1});
             tokens.push_back(pending);
         }
         auto proposals = ops::cat(tokens, 1);
@@ -421,15 +424,15 @@ Draft::greedy_draft_batch(const CausalModel& model, std::span<const MtpGreedyRow
     co_yield std::move(result);
 }
 
-StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, int depth, bool graph,
-                                        const Tensor& features) const {
+StepSequence<tensor::Tensor> Draft::draft_block(MtpState& value, const tensor::Tensor& anchor, int depth, bool graph,
+                                                const tensor::Tensor& features) const {
     auto& state = this->state<DraftState>(value);
     if (features && features.defined())
         append_target_context(value, features, state.position());
     const auto position = state.position();
     if (!state.gather || !state.hidden.defined() || depth < 1 || depth > maximum_draft_depth() || position <= 0 ||
         position + depth >= geometry_.metadata.max_position_embeddings || anchor.numel() != 1 ||
-        anchor.scalar_type() != kInt64 || anchor.device().is_cpu())
+        anchor.scalar_type() != tensor::kInt64 || anchor.device().is_cpu())
         throw std::invalid_argument("invalid DFly2 anchor or target boundary");
     const auto device = anchor.device();
     const auto width = geometry_.kv_rank + geometry_.metadata.rotary_dim;
@@ -440,7 +443,8 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
     co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(history_growth)};
     const auto ids = ops::reshape(anchor, {1, 1});
     const auto mask = ops::full(std::array<std::int64_t, 2>{1, depth}, config_.mask_token_id, device);
-    const auto embeddings = ops::cast(target_.embedding(ops::cat(std::array{ids, mask}, 1), device.index), kBFloat16);
+    const auto embeddings =
+        ops::cast(target_.embedding(ops::cat(std::array{ids, mask}, 1), device.index), tensor::kBFloat16);
     const auto positions = ops::arange(position, position + depth + 1, device);
     std::vector<History> history;
     history.reserve(layers.size());
@@ -456,7 +460,7 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
     const auto stream = gpu::current_stream(device.index).stream();
     const auto context = gpu::default_context(device.index);
     if (!graph || !context->supports_async_allocations()) {
-        co_yield Tensor(block(embeddings, state.hidden, positions, history));
+        co_yield tensor::Tensor(block(embeddings, state.hidden, positions, history));
         co_return;
     }
     const auto capacity = std::int64_t(std::bit_ceil(std::uint64_t(rows)));
@@ -523,7 +527,7 @@ StepSequence<Tensor> Draft::draft_block(MtpState& value, const Tensor& anchor, i
     }
     if (!cell->window.enqueue_if_device_only())
         cell->window.run();
-    co_yield Tensor(cell->output);
+    co_yield tensor::Tensor(cell->output);
 #else
     co_yield block(embeddings, state.hidden, positions, history);
 
@@ -582,9 +586,9 @@ std::unique_ptr<Dfly2> load_dfly2(const CausalModel& model, const Config& target
         layer.projections = device.is_metal()
                                 ? loader.group({attention + "q_a_proj.weight", attention + "kv_a_proj_with_mqa.weight",
                                                 attention + "linear_gate.weight"})
-                                : std::vector<Tensor>{loader.weight(attention + "q_a_proj.weight"),
-                                                      loader.weight(attention + "kv_a_proj_with_mqa.weight"),
-                                                      loader.weight(attention + "linear_gate.weight")};
+                                : std::vector<tensor::Tensor>{loader.weight(attention + "q_a_proj.weight"),
+                                                              loader.weight(attention + "kv_a_proj_with_mqa.weight"),
+                                                              loader.weight(attention + "linear_gate.weight")};
         layer.q_a = layer.projections[0];
         layer.q_b = loader.weight(attention + "q_b_proj.weight");
         layer.kv_a = layer.projections[1];
@@ -595,8 +599,8 @@ std::unique_ptr<Dfly2> load_dfly2(const CausalModel& model, const Config& target
         layer.key_b = ops::contiguous(ops::slice(expanded, 1, 0, (0) + (nope)));
         layer.value_b = ops::contiguous(ops::slice(expanded, 1, nope, (nope) + (target.value_head_dim)));
         if (device.is_metal()) {
-            layer.key_b = ops::cast(layer.key_b, kFloat16);
-            layer.value_b = ops::cast(layer.value_b, kFloat16);
+            layer.key_b = ops::cast(layer.key_b, tensor::kFloat16);
+            layer.value_b = ops::cast(layer.value_b, tensor::kFloat16);
         }
         std::tie(layer.key_b, layer.value_b) =
             ops::prepare_latent_weights(ops::transpose(layer.key_b, 1, 2), layer.value_b);

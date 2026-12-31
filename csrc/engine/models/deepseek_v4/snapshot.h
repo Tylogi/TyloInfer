@@ -14,11 +14,11 @@ struct PoolSnapshot {
     int64_t cache_quant_mode = 0;
     int64_t capacity = 0;
     bool overlap = false;
-    ::tyloi::Tensor state_kv;
-    ::tyloi::Tensor state_gate;
-    ::tyloi::Tensor previous_kv;
-    ::tyloi::Tensor previous_gate;
-    ::tyloi::Tensor pool;
+    tensor::Tensor state_kv;
+    tensor::Tensor state_gate;
+    tensor::Tensor previous_kv;
+    tensor::Tensor previous_gate;
+    tensor::Tensor pool;
 
     template <class Visit> void tensors(const Visit& visit) const {
         if (state_kv)
@@ -35,7 +35,7 @@ struct PoolSnapshot {
 };
 
 struct BlockSnapshot {
-    ::tyloi::Tensor local_cache;
+    tensor::Tensor local_cache;
     PoolSnapshot compressor;
     PoolSnapshot indexer_compressor;
 

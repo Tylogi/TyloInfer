@@ -5,10 +5,14 @@
 #include <memory>
 #include <string>
 
-namespace tyloi::engine {
-
-class Grammar;
+namespace tyloi::text {
 class Tokenizer;
+}
+namespace tyloi::text::grammar {
+class Grammar;
+}
+
+namespace tyloi::engine {
 
 struct SamplingParams {
     int32_t max_tokens = 4096;
@@ -28,7 +32,7 @@ struct SamplingParams {
 // Concrete, engine-owned grammar cursor; no caller-provided behavior.
 class TokenConstraint {
   public:
-    explicit TokenConstraint(std::unique_ptr<Grammar> grammar);
+    explicit TokenConstraint(std::unique_ptr<text::grammar::Grammar> grammar);
     ~TokenConstraint();
 
     TokenConstraint(const TokenConstraint&) = delete;
@@ -40,11 +44,11 @@ class TokenConstraint {
     std::shared_ptr<TokenConstraint> clone() const;
 
   private:
-    std::unique_ptr<Grammar> grammar_;
+    std::unique_ptr<text::grammar::Grammar> grammar_;
 };
 
 using TokenConstraintPtr = std::shared_ptr<TokenConstraint>;
 
-TokenConstraintPtr make_grammar_constraint(const Tokenizer& tokenizer, const std::string& grammar);
+TokenConstraintPtr make_grammar_constraint(const text::Tokenizer& tokenizer, const std::string& grammar);
 
 } // namespace tyloi::engine

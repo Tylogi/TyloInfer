@@ -17,7 +17,7 @@ namespace tyloi::cache {
 
 DiskBudgetLock::DiskBudgetLock(const std::filesystem::path& path, bool wait) {
 #ifdef _WIN32
-    const auto physical_path = tyloi::native_path(path);
+    const auto physical_path = tyloi::io::native_path(path);
     handle_ = CreateFileW(physical_path.c_str(), GENERIC_READ | GENERIC_WRITE,
                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
                           FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -50,7 +50,7 @@ std::filesystem::path disk_budget_directory() {
 
 std::uint64_t disk_volume(const std::filesystem::path& path) {
 #ifdef _WIN32
-    const auto physical_path = tyloi::native_path(path);
+    const auto physical_path = tyloi::io::native_path(path);
     HANDLE handle = CreateFileW(physical_path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     BY_HANDLE_FILE_INFORMATION info{};
@@ -69,7 +69,7 @@ std::uint64_t disk_volume(const std::filesystem::path& path) {
 
 std::uint64_t disk_reserved_locked(const std::filesystem::path& root, std::uint64_t volume) {
     std::uint64_t reserved = 0;
-    for (const auto& entry : std::filesystem::directory_iterator(tyloi::native_path(root))) {
+    for (const auto& entry : std::filesystem::directory_iterator(tyloi::io::native_path(root))) {
         if (entry.path().extension() != ".lease")
             continue;
         DiskBudgetLock lease(entry.path(), false);
@@ -90,7 +90,7 @@ std::uint64_t disk_reserved_locked(const std::filesystem::path& root, std::uint6
 }
 
 std::filesystem::path DiskWriteGuard::prepare(const std::filesystem::path& root) {
-    std::filesystem::create_directories(tyloi::native_path(root));
+    std::filesystem::create_directories(tyloi::io::native_path(root));
     return root;
 }
 
@@ -99,7 +99,7 @@ DiskWriteGuard::DiskWriteGuard(const std::filesystem::path& directory, std::uint
     : root_(budget_directory), lock_(prepare(root_) / "lock") {
     if (!lock_.locked())
         throw std::runtime_error("cannot lock SSD budget");
-    const auto free = std::filesystem::space(tyloi::native_path(directory)).available;
+    const auto free = std::filesystem::space(tyloi::io::native_path(directory)).available;
     const auto reserved = disk_reserved_locked(root_, disk_volume(directory));
     const auto available = free > reserved ? free - reserved : 0;
     allowed_ = margin <= available && bytes <= available - margin;
@@ -107,11 +107,11 @@ DiskWriteGuard::DiskWriteGuard(const std::filesystem::path& directory, std::uint
 
 std::uint64_t unreserved_disk_space(const std::filesystem::path& directory, std::uint64_t managed) {
     const auto root = disk_budget_directory();
-    std::filesystem::create_directories(tyloi::native_path(root));
+    std::filesystem::create_directories(tyloi::io::native_path(root));
     DiskBudgetLock lock(root / "lock");
     if (!lock.locked())
         throw std::runtime_error("cannot lock SSD budget");
-    const auto available = std::filesystem::space(tyloi::native_path(directory)).available;
+    const auto available = std::filesystem::space(tyloi::io::native_path(directory)).available;
     const auto free = managed > std::numeric_limits<std::uint64_t>::max() - available
                           ? std::numeric_limits<std::uint64_t>::max()
                           : managed + available;

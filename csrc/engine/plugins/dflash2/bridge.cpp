@@ -14,11 +14,12 @@ using models::dflash2::State;
 
 class OptimizedDraft final : public Draft, public models::BlockPlanner {
   public:
-    OptimizedDraft(const models::CausalModel& target, const models::dflash2::Config& config, Device device,
+    OptimizedDraft(const models::CausalModel& target, const models::dflash2::Config& config, tensor::Device device,
                    const TyloInferDFlash2V1& api)
         : Draft(target, config, device), api_(api) {}
 
-    Tensor conditional_scores(MtpState& value, const Tensor& anchor, int depth, bool greedy) const override {
+    tensor::Tensor conditional_scores(MtpState& value, const tensor::Tensor& anchor, int depth,
+                                      bool greedy) const override {
         return select(value, anchor, depth, greedy ? TYLOINFER_DFLASH2_CONFIDENCE : TYLOINFER_DFLASH2_EDGES);
     }
 
@@ -39,14 +40,14 @@ class OptimizedDraft final : public Draft, public models::BlockPlanner {
     }
 
   private:
-    Tensor greedy_window(MtpState& value, const Tensor& anchor, int depth) const override {
+    tensor::Tensor greedy_window(MtpState& value, const tensor::Tensor& anchor, int depth) const override {
         return select(value, anchor, depth, TYLOINFER_DFLASH2_WINDOW);
     }
 
-    Tensor select(MtpState& value, const Tensor& anchor, int depth, uint32_t mode) const {
+    tensor::Tensor select(MtpState& value, const tensor::Tensor& anchor, int depth, uint32_t mode) const {
         auto& s = state<State>(value);
         if (!s.compact.defined() || s.row || depth < 1 || depth != s.compact.size(0) || !anchor.defined() ||
-            anchor.numel() != 1 || anchor.scalar_type() != ScalarType::int64 || anchor.device() != device)
+            anchor.numel() != 1 || anchor.scalar_type() != tensor::ScalarType::int64 || anchor.device() != device)
             throw std::logic_error("invalid draft candidate block");
         const auto stream = cuda::current_stream(device.index);
         const int count = config.candidates;
@@ -99,7 +100,7 @@ const TyloInferDFlash2V1* resolve() noexcept {
 }
 
 std::unique_ptr<Draft> make_draft(const models::CausalModel& target, const models::dflash2::Config& config,
-                                  Device device) {
+                                  tensor::Device device) {
     const auto* api = device.is_cuda() ? resolve() : nullptr;
     std::cerr << "draft_optimization=" << (api ? "dflash2" : "generic") << '\n';
     if (api)

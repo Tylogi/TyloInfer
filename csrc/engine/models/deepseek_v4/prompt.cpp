@@ -10,7 +10,7 @@ using engine::InferenceInputError;
 using engine::InferenceInputErrorCode;
 using engine::InferenceRequest;
 using engine::MultimodalInput;
-using engine::Tokenizer;
+using text::Tokenizer;
 
 namespace {
 std::string normalized_identity(std::string value) {

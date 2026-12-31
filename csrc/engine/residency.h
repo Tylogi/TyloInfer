@@ -96,7 +96,7 @@ class Residency {
     // The cache outlives the guard. Workers do not inherit this authority.
     class PinnedRecovery {
       public:
-        PinnedRecovery(Residency& cache, Device device);
+        PinnedRecovery(Residency& cache, tensor::Device device);
         ~PinnedRecovery();
         PinnedRecovery(const PinnedRecovery&) = delete;
         PinnedRecovery& operator=(const PinnedRecovery&) = delete;
@@ -115,7 +115,7 @@ class Residency {
         Warmup(Warmup&&) = delete;
         Warmup& operator=(Warmup&&) = delete;
         void drain();
-        void release(Device device, bool decode);
+        void release(tensor::Device device, bool decode);
 
       private:
         struct Impl;
@@ -139,7 +139,7 @@ class Residency {
 
     class PrefillReservation {
       public:
-        PrefillReservation(Residency& cache, Device device, std::size_t workspace);
+        PrefillReservation(Residency& cache, tensor::Device device, std::size_t workspace);
         ~PrefillReservation();
         PrefillReservation(const PrefillReservation&) = delete;
         PrefillReservation& operator=(const PrefillReservation&) = delete;
@@ -199,21 +199,21 @@ class Residency {
     std::size_t reserve(std::size_t bytes);
     std::size_t reclaim_host_duplicates(std::size_t bytes);
     std::size_t reserve_host_capacity(std::size_t free_bytes);
-    void reserve_host_pinning(Device device, std::size_t pending_bytes);
+    void reserve_host_pinning(tensor::Device device, std::size_t pending_bytes);
     // Required execution storage can return idle optional pinning at its owner boundary.
     std::size_t reclaim_host_pinning(std::size_t bytes);
     void share_host(std::size_t free_bytes);
     void drain() const;
     void finish_exchange() const;
     /** Start admission now, or leave an already scheduled submission in flight. */
-    void admit_routes(Device device, bool defer_scheduled = false);
+    void admit_routes(tensor::Device device, bool defer_scheduled = false);
     /** Wait for scheduled host submission; device copies publish readiness per layer. */
     void finish_route_admission() const;
-    void schedule_route_admission(Device device);
+    void schedule_route_admission(tensor::Device device);
     void retire_prefill();
     void discard_prefill();
     void settle();
-    void trace(const char* boundary, bool wait, const source::Source* source);
+    void trace(const char* boundary, bool wait, const weights::Source* source);
     void release_workspace(std::size_t required_available = std::numeric_limits<std::size_t>::max(),
                            const char* reason = nullptr);
     void clear_workspace() noexcept;
@@ -223,27 +223,27 @@ class Residency {
     bool has_dense_projections() const noexcept;
     bool has_borrowed_dense() const noexcept;
     // A checkpoint from dense_bytes_borrowed limits rollback to new loans.
-    std::size_t borrowed_dense_bytes(Device device, std::uint64_t borrowed_after = 0) const noexcept;
+    std::size_t borrowed_dense_bytes(tensor::Device device, std::uint64_t borrowed_after = 0) const noexcept;
     std::uint64_t dense_bytes_borrowed() const noexcept;
-    void borrow_dense(Device device, std::size_t required, std::size_t reserved_ram,
+    void borrow_dense(tensor::Device device, std::size_t required, std::size_t reserved_ram,
                       const std::function<void(std::size_t)>& reserve_ram,
                       const std::filesystem::path& paused_spill_directory = {});
-    void restore_dense(Device device, std::size_t reserve, std::uint64_t borrowed_after = 0);
+    void restore_dense(tensor::Device device, std::size_t reserve, std::uint64_t borrowed_after = 0);
     void request(bool retire_decode);
     std::size_t storage_workspace_reserve() const;
     bool lend_decode_storage(std::size_t workspace);
     // A decode admission may provide the still-unmaterialized workspace and
     // growth allowance. Callers without an admitted shape retain the startup allowance.
-    void prepare(Stage stage, Device device, const source::Source* source,
+    void prepare(Stage stage, tensor::Device device, const weights::Source* source,
                  std::optional<std::size_t> admitted_workspace = std::nullopt);
-    bool supports_graph_residency_restore(Device device) const;
+    bool supports_graph_residency_restore(tensor::Device device) const;
     // Reserve execution headroom without admitting experts or consuming route history.
-    bool reserve_graph_residency(Device device, std::size_t transient, std::size_t pending = 0);
-    bool restore_graph_residency(Device device, std::size_t transient);
+    bool reserve_graph_residency(tensor::Device device, std::size_t transient, std::size_t pending = 0);
+    bool restore_graph_residency(tensor::Device device, std::size_t transient);
     void prepare_kv();
-    weights::KvRegion lend_kv(const Tensor& backing, std::int64_t capacity, std::size_t row_bytes, bool prefix,
+    weights::KvRegion lend_kv(const tensor::Tensor& backing, std::int64_t capacity, std::size_t row_bytes, bool prefix,
                               std::int64_t ratio = 1);
-    weights::KvRegion lend_kv(const Tensor& arena);
+    weights::KvRegion lend_kv(const tensor::Tensor& arena);
     void commit_kv();
     void protect_kv(std::int64_t end);
     KvMetrics kv_metrics() const;
@@ -258,29 +258,30 @@ class Residency {
     friend class weights::Loan;
     void commit_source_registration(std::optional<std::size_t> routed);
     void rollback_source_registration(std::optional<std::size_t> routed, std::optional<std::size_t> tq) noexcept;
-    Tensor experts(const source::Source& source, const std::string& name, int layer, const std::string& role);
+    tensor::Tensor experts(const weights::Source& source, const std::string& name, int layer, const std::string& role);
     /** Prepare an expert loan for the requesting owner. */
     void lend(weights::Loan& loan);
     /** Load routed TQ weights using the cache's resources. */
-    Tensor routed_tq(const source::Source& source, const std::string& name, const ParallelConfig& parallel,
-                     bool permanent, bool host_only = false);
+    tensor::Tensor routed_tq(const weights::Source& source, const std::string& name,
+                             const weights::ParallelConfig& parallel, bool permanent, bool host_only = false);
     /** Load routed TQ weights with the caller's expected logical geometry. */
-    Tensor routed_tq(const source::Source& source, const std::string& name, const ParallelConfig& parallel,
-                     std::int64_t experts, std::int64_t output, std::int64_t input, bool permanent,
-                     bool host_only = false);
+    tensor::Tensor routed_tq(const weights::Source& source, const std::string& name,
+                             const weights::ParallelConfig& parallel, std::int64_t experts, std::int64_t output,
+                             std::int64_t input, bool permanent, bool host_only = false);
     std::shared_ptr<weights::RoutedExpertCache> routed_cache();
-    Tensor routed_gguf(const source::Source& source, const std::string& name, Device target, bool permanent,
-                       bool host_only = false);
-    Tensor routed_float(const source::Source& source, const TensorMetadata& record, source::Source::TensorReader read,
-                        ScalarType dtype, Device target, bool host_only = false,
-                        std::span<const std::int64_t> expected = {});
-    Tensor routed_matrix(const source::Source& source, const TensorMetadata& record, Device target,
-                         bool host_only = false, std::span<const std::int64_t> expected = {});
-    void restore_workspace(std::size_t reserve_bytes, const source::Source* source);
-    void reclaim_graph_residency(Device device, std::size_t reserve, bool refill);
+    tensor::Tensor routed_gguf(const weights::Source& source, const std::string& name, tensor::Device target,
+                               bool permanent, bool host_only = false);
+    tensor::Tensor routed_float(const weights::Source& source, const weights::TensorMetadata& record,
+                                weights::Source::TensorReader read, tensor::ScalarType dtype, tensor::Device target,
+                                bool host_only = false, std::span<const std::int64_t> expected = {});
+    tensor::Tensor routed_matrix(const weights::Source& source, const weights::TensorMetadata& record,
+                                 tensor::Device target, bool host_only = false,
+                                 std::span<const std::int64_t> expected = {});
+    void restore_workspace(std::size_t reserve_bytes, const weights::Source* source);
+    void reclaim_graph_residency(tensor::Device device, std::size_t reserve, bool refill);
     void resize_budget(std::size_t bytes, bool preserve_fixed_capacity = false);
     bool join_route_admission() const;
-    void run_route_admission(Device device, std::size_t reserve);
+    void run_route_admission(tensor::Device device, std::size_t reserve);
     std::size_t prefill_workspace_capacity() const noexcept;
     void append_workspace_metrics(std::vector<std::pair<std::string, double>>& metrics) const;
     void retire();

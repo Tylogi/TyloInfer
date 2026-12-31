@@ -25,7 +25,7 @@ int memory_limit_cases() {
             bool rejected = false;
             try {
                 mfq::cuda::Buffer overflow(first, first->memory_stats().limit);
-            } catch (const tyloi::ResourceExhausted&) {
+            } catch (const tyloi::engine::ResourceExhausted&) {
                 rejected = true;
             }
             assert(rejected && second->memory_stats().allocated == 64 * mib);
@@ -50,7 +50,7 @@ int memory_limit_cases() {
         bool retained_rejected = false;
         try {
             mfq::cuda::Buffer overflow(second, second->memory_stats().limit);
-        } catch (const tyloi::ResourceExhausted&) {
+        } catch (const tyloi::engine::ResourceExhausted&) {
             retained_rejected = true;
         }
         assert(retained_rejected && first->memory_stats().allocated == 64 * mib);

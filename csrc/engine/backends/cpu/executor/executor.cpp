@@ -4,8 +4,8 @@
 
 namespace tyloi::cpu {
 namespace {
-void require_cpu(Device device) {
-    if (device != Device{})
+void require_cpu(tensor::Device device) {
+    if (device != tensor::Device{})
         throw std::invalid_argument("CPU executor requires CPU device 0");
 }
 
@@ -26,8 +26,8 @@ class SynchronousProfile final : public Executor::Profile {
 std::unique_ptr<Executor::Timer> Executor::timer() { return std::make_unique<ClockTimer>(); }
 std::unique_ptr<Executor::Profile> Executor::profile(const char*) { return std::make_unique<SynchronousProfile>(); }
 std::unique_ptr<Executor::Graph> Executor::graph() { throw std::logic_error("CPU graph capture is unavailable"); }
-std::vector<Executor::Memory> Executor::memory(std::span<const Device> devices) const {
-    const auto host = sample_host_memory();
+std::vector<Executor::Memory> Executor::memory(std::span<const tensor::Device> devices) const {
+    const auto host = memory::sample_host_memory();
     std::vector<Memory> result;
     for (auto device : devices) {
         require_cpu(device);
@@ -46,13 +46,13 @@ std::vector<Executor::Memory> Executor::memory(std::span<const Device> devices) 
     }
     return result;
 }
-void Executor::set_memory_limit(Device device, std::size_t bytes) {
+void Executor::set_memory_limit(tensor::Device device, std::size_t bytes) {
     require_cpu(device);
     limit_ = bytes;
 }
-void Executor::reclaim(Device device) {
+void Executor::reclaim(tensor::Device device) {
     require_cpu(device);
-    trim_host_cache();
+    memory::trim_host_cache();
 }
 } // namespace tyloi::cpu
 
@@ -85,12 +85,12 @@ std::vector<std::pair<std::string, double>> Residency::metrics() const { return 
 void Residency::drain() const {}
 void Residency::reset() noexcept { data_->budget = 0; }
 
-Tensor weights::Loader::native(const std::string& name) const {
+tensor::Tensor weights::Loader::native(const std::string& name) const {
     cpu::require_cpu(placement.target);
     return host(name);
 }
 } // namespace tyloi
 
 namespace tyloi::weights {
-Tensor Loader::host(const std::string& name) const { return read_host(name); }
+tensor::Tensor Loader::host(const std::string& name) const { return read_host(name); }
 } // namespace tyloi::weights

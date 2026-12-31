@@ -11,7 +11,7 @@
 #include <string>
 
 namespace {
-using tyloi::Metadata;
+using tyloi::weights::Metadata;
 using namespace tyloi::planning;
 
 [[noreturn]] void fail(const std::string& message) { throw std::runtime_error(message); }
@@ -156,7 +156,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
-        const auto fixtures = Metadata::parse(tyloi::source::read_text(argv[1]));
+        const auto fixtures = Metadata::parse(tyloi::weights::read_text(argv[1]));
         if (!fixtures.is_array() || fixtures.elements().size() != 344)
             fail("expected all 344 KV budget fixtures");
         const Metadata* qsa_reference = nullptr;

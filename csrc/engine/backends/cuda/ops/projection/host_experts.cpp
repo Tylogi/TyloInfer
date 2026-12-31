@@ -25,8 +25,8 @@ std::size_t host_workspace_mul(std::size_t a, std::size_t b) {
     return b && a > std::numeric_limits<std::size_t>::max() / b ? std::numeric_limits<std::size_t>::max() : a * b;
 }
 
-void validate_input(const DenseTensor& input, int columns, std::span<const int> selected) {
-    if (!input.defined() || !input.is_cpu() || input.scalar_type() != kFloat32 || !input.is_contiguous() ||
+void validate_input(const tensor::DenseTensor& input, int columns, std::span<const int> selected) {
+    if (!input.defined() || !input.is_cpu() || input.scalar_type() != tensor::kFloat32 || !input.is_contiguous() ||
         input.dim() != 2 || input.size(1) != columns || input.size(0) > INT_MAX ||
         selected.size() > std::size_t(INT_MAX))
         throw std::invalid_argument("host projection input geometry differs");
@@ -39,10 +39,11 @@ void reserve_input_rows(HostProjectionInput& result, std::size_t rows, int colum
     if (!rows)
         return;
     if (!result.scratch.defined() || result.scratch.size(0) < rows || result.scratch.size(1) != columns)
-        result.scratch = cuda::zeros({std::int64_t(rows), columns}, TensorOptions{}.device(kCPU).dtype(kFloat32));
+        result.scratch = cuda::zeros({std::int64_t(rows), columns},
+                                     tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32));
 }
 
-void prepare_raw_input(const DenseTensor& input, int columns, std::span<const int> selected,
+void prepare_raw_input(const tensor::DenseTensor& input, int columns, std::span<const int> selected,
                        HostProjectionInput& result) {
     validate_input(input, columns, selected);
     if (selected.empty())
@@ -57,7 +58,8 @@ void prepare_raw_input(const DenseTensor& input, int columns, std::span<const in
     }
 }
 
-HostExpertProjection tq_projection(const Tensor& weight, const TqBank& bank, bool down, HostExpertProjectionMath math) {
+HostExpertProjection tq_projection(const tensor::Tensor& weight, const TqBank& bank, bool down,
+                                   HostExpertProjectionMath math) {
     const auto kernel =
         cpu::packed_tq_rows_kernel(math == HostExpertProjectionMath::factored_f16 ? cpu::PackedTqMath::factored_f16
                                                                                   : cpu::PackedTqMath::decoded_f16);
@@ -75,16 +77,16 @@ HostExpertProjection tq_projection(const Tensor& weight, const TqBank& bank, boo
         return down ? 0 : host_workspace_mul(selected, host_workspace_mul(columns, sizeof(float)));
     };
     result.supports = [weight, experts = bank.experts](std::int64_t expert) { return expert >= 0 && expert < experts; };
-    result.shares_input = [columns = bank.input](const Tensor& other) {
+    result.shares_input = [columns = bank.input](const tensor::Tensor& other) {
         const auto* next = other.representation<TqBank>();
         return next && next->input == columns && next->slices.empty();
     };
-    result.prepare = [columns = int(bank.input)](const DenseTensor& input, std::span<const int> selected,
+    result.prepare = [columns = int(bank.input)](const tensor::DenseTensor& input, std::span<const int> selected,
                                                  HostProjectionInput& result) {
         prepare_raw_input(input, columns, selected, result);
     };
-    const auto bind = [cache = bank.cache, source = bank.source_id, kernel](std::int64_t expert,
-                                                                            const DenseTensor& image, bool retained) {
+    const auto bind = [cache = bank.cache, source = bank.source_id,
+                       kernel](std::int64_t expert, const tensor::DenseTensor& image, bool retained) {
         if (!image.defined() || !image.is_cpu())
             throw std::invalid_argument("host TQ expert image must be in RAM");
         const auto tensor = cache->view_image(source, expert, image);
@@ -111,12 +113,14 @@ HostExpertProjection tq_projection(const Tensor& weight, const TqBank& bank, boo
                    output, stride, begin, end);
         }};
     };
-    result.bind = [bind](std::int64_t expert, const DenseTensor& image) { return bind(expert, image, false); };
-    result.bind_retained = [bind](std::int64_t expert, const DenseTensor& image) { return bind(expert, image, true); };
+    result.bind = [bind](std::int64_t expert, const tensor::DenseTensor& image) { return bind(expert, image, false); };
+    result.bind_retained = [bind](std::int64_t expert, const tensor::DenseTensor& image) {
+        return bind(expert, image, true);
+    };
     return result;
 }
 
-HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank& bank, bool down) {
+HostExpertProjection gguf_projection(const tensor::Tensor& weight, const GgmlExpertBank& bank, bool down) {
     const auto image = bank.image;
     if (!cpu::gguf::available() || image.correction || image.quad_storage_rows || image.neuron_len <= 0 ||
         image.neuron_len > INT_MAX || image.out <= 0 || image.out > INT_MAX || !cpu::gguf::input_supported(image.type))
@@ -149,17 +153,17 @@ HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank&
                                   host_workspace_mul(selected, sizeof(std::size_t)));
     };
     if (!down && !image.rotation)
-        result.export_input = [image](const DenseTensor& input, float* mapped) {
+        result.export_input = [image](const tensor::DenseTensor& input, float* mapped) {
             return gguf::prepare_indexed_input(image, input, mapped);
         };
     result.supports = [weight, experts = bank.experts](std::int64_t expert) { return expert >= 0 && expert < experts; };
-    result.shares_input = [image, down](const Tensor& other) {
+    result.shares_input = [image, down](const tensor::Tensor& other) {
         const auto* next = other.representation<GgmlExpertBank>();
         return !down && next && cpu::gguf::input_supported(next->image.type) &&
                cpu::gguf::activation_kind(image.type) == cpu::gguf::activation_kind(next->image.type) &&
                gguf::same_input_basis(image, next->image);
     };
-    result.prepare = [image, down](const DenseTensor& input, std::span<const int> selected,
+    result.prepare = [image, down](const tensor::DenseTensor& input, std::span<const int> selected,
                                    HostProjectionInput& result) {
         validate_input(input, int(image.neuron_len), selected);
         if (image.rotation && input.size(0)) {
@@ -193,8 +197,8 @@ HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank&
         for (std::size_t row = 0; row < rows; ++row)
             result.offsets.push_back((selected.empty() ? row : std::size_t(selected[row])) * row_bytes);
     };
-    result.bind = [image](std::int64_t, const DenseTensor& bytes) {
-        if (!bytes.defined() || !bytes.is_cpu() || bytes.scalar_type() != kUInt8 || !bytes.is_contiguous() ||
+    result.bind = [image](std::int64_t, const tensor::DenseTensor& bytes) {
+        if (!bytes.defined() || !bytes.is_cpu() || bytes.scalar_type() != tensor::kUInt8 || !bytes.is_contiguous() ||
             bytes.dim() != 1 || bytes.nbytes() != std::size_t(image.out) * image.row_bytes)
             throw std::invalid_argument("host GGUF expert image extent differs");
         const cpu::gguf::Projection projection{bytes.data_ptr<std::uint8_t>(), image.row_bytes, image.type,
@@ -221,7 +225,7 @@ HostExpertProjection gguf_projection(const Tensor& weight, const GgmlExpertBank&
 
 } // namespace
 
-HostExpertProjection host_expert_projection(const Tensor& weight, bool down, HostExpertProjectionMath math) {
+HostExpertProjection host_expert_projection(const tensor::Tensor& weight, bool down, HostExpertProjectionMath math) {
     if (!weight)
         return {};
     if (const auto* bank = weight.representation<TqBank>())

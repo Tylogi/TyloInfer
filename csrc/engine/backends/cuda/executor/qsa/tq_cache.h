@@ -22,11 +22,11 @@ struct Session;
 namespace tyloi::cuda {
 class QsaTqCache {
   public:
-    using Tensor = ::tyloi::DenseTensor;
+    using Tensor = tensor::DenseTensor;
     using Pool = std::function<Tensor(const Tensor&, const Tensor&)>;
     using CompletePool = std::function<Tensor(const Tensor&, const Tensor&, const Tensor&, const Tensor&)>;
     QsaTqCache(int64_t maximum, int heads, int kv_heads, int width, int index_heads, int index_width, int budget,
-               const ::tyloi::TensorOptions& options, bool ssd_cache = false, std::optional<int> ram_bits = {},
+               const tensor::TensorOptions& options, bool ssd_cache = false, std::optional<int> ram_bits = {},
                std::string directory = {}, bool fixed_precision = false,
                const QsaCacheLayout& layout = qsa_cache_layout());
     ~QsaTqCache();
@@ -78,9 +78,10 @@ class QsaTqCache {
     using GraphScratchKey = std::tuple<int, std::uintptr_t, int, int, int, int, int, int, int>;
     using GraphScratchPlan = std::set<GraphScratchKey>;
     // Prices a pending graph layout already admitted by pending_graph_kind.
-    std::vector<std::pair<tyloi::Device, std::size_t>> graph_growth(int64_t tokens, GraphScratchPlan* scratch = nullptr,
-                                                                    std::size_t* pinned_bytes = nullptr,
-                                                                    std::int64_t attention_rows = -1) const;
+    std::vector<std::pair<tensor::Device, std::size_t>> graph_growth(int64_t tokens,
+                                                                     GraphScratchPlan* scratch = nullptr,
+                                                                     std::size_t* pinned_bytes = nullptr,
+                                                                     std::int64_t attention_rows = -1) const;
     std::size_t indexer_capture_pinned_bytes(std::int64_t queries, bool allow_mapped) const;
     void append_graph_tensors(int64_t tokens, std::vector<const Tensor*>& tensors) const;
     bool pending_graph_enabled() const;

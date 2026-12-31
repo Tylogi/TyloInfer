@@ -44,7 +44,7 @@ state::SessionRestore take_live_session(models::State& state, const state::Sessi
 
 void retain_live_session(models::State& state, const state::Sessions& sessions, const std::string& session,
                          const std::vector<std::int64_t>& history, const std::string& input_key, models::Mtp* mtp,
-                         const Tensor& last_hidden, std::span<const MediaSpan> media) {
+                         const tensor::Tensor& last_hidden, std::span<const MediaSpan> media) {
     state.live_session.reset();
     const auto position = state.position();
     if (position <= 0 || std::uint64_t(position) > history.size() || state.speculating() ||
@@ -70,12 +70,11 @@ double session_ms(SessionClock::time_point start, SessionClock::time_point end) 
     return std::chrono::duration<double, std::milli>(end - start).count();
 }
 
-
 } // namespace
 
 std::size_t save_session(models::State& state, state::Sessions& sessions, const std::string& session,
                          const std::vector<std::int64_t>& history, const std::string& input_key, models::Mtp* mtp,
-                         const Tensor& last_hidden, std::span<const MediaSpan> media) {
+                         const tensor::Tensor& last_hidden, std::span<const MediaSpan> media) {
     const auto position = state.position();
     if (position <= 0 || static_cast<std::size_t>(position) > history.size())
         return 0;
@@ -132,16 +131,16 @@ struct Plain {
     InferenceOutput& output;
     const std::optional<models::Prepared>& prepared;
     int64_t chunk_size;
-    Tensor full_ids;
+    tensor::Tensor full_ids;
     Sampler sampler;
     bool penalties;
-    Tensor pending;
+    tensor::Tensor pending;
     std::int64_t pending_host = 0;
     bool graph_active = false;
     bool graph_prepared = false;
     bool dense_restore_pending = false;
 
-    Tensor project(const Tensor& hidden, bool capped) {
+    tensor::Tensor project(const tensor::Tensor& hidden, bool capped) {
         auto last = ops::contiguous(ops::select(hidden, 1, -1));
         return model.logits(last, capped);
     }
@@ -206,7 +205,7 @@ struct Plain {
             models::Input model_input;
             model_input.ids = ops::reshape(pending, {1, 1});
             const std::vector<std::int64_t> host{pending_host};
-            model_input.host_ids = ops::reshape(ops::tensor(host, Device(kCPU)), {1, 1});
+            model_input.host_ids = ops::reshape(ops::tensor(host, tensor::Device(tensor::kCPU)), {1, 1});
             model_input.advance = true;
             budget.reserve(state.graph_exit_growth());
             auto policy = model_graph_policy(info, config.decode_graph.enabled);
@@ -334,7 +333,7 @@ struct Plain {
 
 struct Native {
     using Prepared = models::Prepared;
-    using Hidden = Tensor;
+    using Hidden = tensor::Tensor;
     models::CausalModel& model;
     models::State& state;
     tyloi::Executor& executor;
@@ -389,7 +388,8 @@ struct Native {
                 [&](std::int64_t count) {
                     auto demand = count == chunk_size ? workspace : state.prefill_workspace_bytes(count);
                     models::Input shape;
-                    shape.ids = ops::empty({1, count}, TensorOptions().device(kCPU).dtype(kInt64));
+                    shape.ids =
+                        ops::empty({1, count}, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kInt64));
                     for (const auto& [placement, bytes] : state.growth(shape, forward_options))
                         if (placement == config.device)
                             demand.ordinary = prefill_budget_add(demand.ordinary, bytes);
@@ -464,8 +464,8 @@ struct Native {
                 token = plain.advance();
         }
     }
-    Generation speculate(InferenceRequest& input, InferenceOutput& output, std::size_t reused, const Tensor& restored,
-                         Hidden* last_hidden) {
+    Generation speculate(InferenceRequest& input, InferenceOutput& output, std::size_t reused,
+                         const tensor::Tensor& restored, Hidden* last_hidden) {
         if (!predictor_execution)
             throw std::invalid_argument("predictor executor is unavailable");
         const auto [chunk_size, borrow_ms] = plan_prefill(input.prompt.size() - reused);
@@ -521,15 +521,14 @@ Generation generate_session(Native& ops, InferenceRequest& request, InferenceOut
     if (!restored.tokens)
         ops.reset();
     std::vector<int64_t> history = prompt;
-    Tensor last_target_hidden;
+    tensor::Tensor last_target_hidden;
     std::size_t last_snapshot = 0;
     const auto snapshot = [&]() {
         const auto position = state.position();
         if (!caching || output.result.cancelled || static_cast<std::size_t>(position) == last_snapshot)
             return;
-        const auto saved =
-            save_session(state, session_cache, cache_plan.session_id, history, input_key, use_mtp ? mtp : nullptr,
-                         last_target_hidden, media);
+        const auto saved = save_session(state, session_cache, cache_plan.session_id, history, input_key,
+                                        use_mtp ? mtp : nullptr, last_target_hidden, media);
         if (saved)
             last_snapshot = saved;
     };
@@ -628,9 +627,9 @@ StepSequence<EventData> Engine::generate(const RequestId& id, Request& request) 
             throw std::logic_error("batch generation is unavailable");
         return batch_->generate(id, request.input, *request.output);
     }
-    return generate_prepared(Native{*model_, *request.state, *executor_, *budget_, *graph_, executor_->residency(), model_info_,
-                                    config_, forward_options_, source_.get(), *cache_, mtp_state_, model_->predictor(),
-                                    predictor_execution_.get()},
+    return generate_prepared(Native{*model_, *request.state, *executor_, *budget_, *graph_, executor_->residency(),
+                                    model_info_, config_, forward_options_, source_.get(), *cache_, mtp_state_,
+                                    model_->predictor(), predictor_execution_.get()},
                              request.input, *request.output);
 }
 

@@ -7,10 +7,11 @@
 
 namespace tyloi::cuda::deepseek_v41 {
 namespace {
-using DenseTensor = ::tyloi::DenseTensor;
+using DenseTensor = tensor::DenseTensor;
 using HashBatch = tyloi::models::deepseek_v41::EngramHashBatch;
 
-DenseTensor append_tail(const DenseTensor& previous, const DenseTensor& current, int64_t window) {
+tensor::DenseTensor append_tail(const tensor::DenseTensor& previous, const tensor::DenseTensor& current,
+                                int64_t window) {
     if (current.size(1) >= window)
         return current.narrow(1, current.size(1) - window, window).clone();
     auto combined = previous.defined() ? ::tyloi::cuda::cat({previous, current}, 1) : current;
@@ -44,19 +45,20 @@ HashBatch append_hash_tail(const HashBatch& previous, const HashBatch& current, 
         }
     return result;
 }
-DenseTensor forward_layer(const Model& model, State& state, const DenseTensor& ids, int64_t layer, DenseTensor hidden,
-                          DenseTensor positions, DenseTensor host_ids) {
+tensor::DenseTensor forward_layer(const Model& model, State& state, const tensor::DenseTensor& ids, int64_t layer,
+                                  tensor::DenseTensor hidden, tensor::DenseTensor positions,
+                                  tensor::DenseTensor host_ids) {
     auto& block = *model.blocks.at(layer);
     MfqCudaGuard guard(block.cuda_device);
     auto local_ids = block.cpu_offloaded
                          ? host_ids
-                         : tyloi::ops::copy(ids, ::tyloi::Device(::tyloi::kCUDA, block.cuda_device)).dense();
+                         : tyloi::ops::copy(ids, tensor::Device(tensor::kCUDA, block.cuda_device)).dense();
     auto local_pos = block.cpu_offloaded
-                         ? positions.to(::tyloi::kCPU).contiguous()
-                         : tyloi::ops::copy(positions, ::tyloi::Device(::tyloi::kCUDA, block.cuda_device)).dense();
+                         ? positions.to(tensor::kCPU).contiguous()
+                         : tyloi::ops::copy(positions, tensor::Device(tensor::kCUDA, block.cuda_device)).dense();
     block.set_token_ids(*state.shared, local_ids);
-    hidden = block.cpu_offloaded ? hidden.to(::tyloi::kCPU).contiguous()
-                                 : tyloi::ops::copy(hidden, ::tyloi::Device(::tyloi::kCUDA, block.cuda_device)).dense();
+    hidden = block.cpu_offloaded ? hidden.to(tensor::kCPU).contiguous()
+                                 : tyloi::ops::copy(hidden, tensor::Device(tensor::kCUDA, block.cuda_device)).dense();
     hidden = block.forward(*state.shared, std::move(hidden), local_pos, state.cache_pos, mfq_nullopt, mfq_nullopt, 0);
     return hidden;
 }
@@ -114,12 +116,12 @@ tyloi::StepSequence<tyloi::models::Prefill> Model::prefill(tyloi::models::Input 
         co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, state.allocation_growth()};
         state.allocate();
     }
-    const Device primary(kCUDA, primary_device);
-    if (input.ids.device() != primary || input.ids.scalar_type() != kInt64 || !input.ids.is_contiguous()) {
+    const tensor::Device primary(tensor::kCUDA, primary_device);
+    if (input.ids.device() != primary || input.ids.scalar_type() != tensor::kInt64 || !input.ids.is_contiguous()) {
         const std::array<std::int64_t, 2> shape{batch, tokens};
-        const auto bytes = make_contiguous_view(nullptr, shape, kInt64, primary).nbytes();
-        std::vector<std::pair<Device, std::size_t>> growth{{primary, bytes}};
-        if (input.ids.scalar_type() != kInt64 && input.ids.device() != primary)
+        const auto bytes = tensor::make_contiguous_view(nullptr, shape, tensor::kInt64, primary).nbytes();
+        std::vector<std::pair<tensor::Device, std::size_t>> growth{{primary, bytes}};
+        if (input.ids.scalar_type() != tensor::kInt64 && input.ids.device() != primary)
             growth.emplace_back(input.ids.device(), bytes);
         co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr, std::move(growth)};
     }
@@ -132,20 +134,20 @@ tyloi::StepSequence<tyloi::models::Prefill> Model::prefill(tyloi::models::Input 
         co_yield phase;
     }
 
-    DenseTensor tail_hidden, tail_pre, tail_ids;
+    tensor::DenseTensor tail_hidden, tail_pre, tail_ids;
     HashBatch tail_hashes;
     const bool capture_raw = input.raw_hidden != nullptr;
-    std::vector<DenseTensor> tail_targets(config.dspark_target_layer_ids.size());
+    std::vector<tensor::DenseTensor> tail_targets(config.dspark_target_layer_ids.size());
     for (std::int64_t offset = 0; offset < tokens; offset += compute) {
         const auto count = std::min(compute, tokens - offset);
         co_yield tyloi::GraphRequest{tyloi::GraphPhase::admit, nullptr,
                                      state.ced_growth(state.cache_pos, count, 0, split)};
         auto chunk_ids = ids.narrow(1, offset, count).contiguous();
         auto positions = ::tyloi::cuda::arange(state.cache_pos, state.cache_pos + count,
-                                               ::tyloi::TensorOptions().device(primary).dtype(::tyloi::kInt64));
-        DenseTensor host_ids;
+                                               tensor::TensorOptions().device(primary).dtype(tensor::kInt64));
+        tensor::DenseTensor host_ids;
         if (needs_host_tokens)
-            host_ids = chunk_ids.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
+            host_ids = chunk_ids.to(tensor::kCPU, tensor::kInt64).contiguous();
         auto hidden = prepare_hidden(embed_tokens(chunk_ids), batch, count);
         state.begin_forward(capture_raw);
         for (std::int64_t layer = 0; layer < split; ++layer) {
@@ -194,10 +196,10 @@ tyloi::StepSequence<tyloi::models::Prefill> Model::prefill(tyloi::models::Input 
     if (capture_raw)
         state.shared->dspark_target_hiddens = std::move(tail_targets);
     auto positions =
-        ::tyloi::cuda::arange(replay_begin, end, ::tyloi::TensorOptions().device(primary).dtype(::tyloi::kInt64));
-    DenseTensor host_ids;
+        ::tyloi::cuda::arange(replay_begin, end, tensor::TensorOptions().device(primary).dtype(tensor::kInt64));
+    tensor::DenseTensor host_ids;
     if (needs_host_tokens)
-        host_ids = tail_ids.to(::tyloi::kCPU, ::tyloi::kInt64).contiguous();
+        host_ids = tail_ids.to(tensor::kCPU, tensor::kInt64).contiguous();
     for (std::int64_t layer = split; layer < num_hidden_layers(); ++layer) {
         state.shared->layers.at(static_cast<std::size_t>(layer)).position = replay_begin;
         state.shared->layers.at(static_cast<std::size_t>(layer)).replay_local_window = truncated_local;
@@ -209,7 +211,7 @@ tyloi::StepSequence<tyloi::models::Prefill> Model::prefill(tyloi::models::Input 
               << " decoder_tokens=" << replay_tokens << " compute_chunk=" << compute << '\n';
     tyloi::models::Prefill result;
     result.hidden =
-        finalize_hidden(state, tyloi::ops::copy(tail_hidden, ::tyloi::Device(::tyloi::kCUDA, primary_device)).dense(),
+        finalize_hidden(state, tyloi::ops::copy(tail_hidden, tensor::Device(tensor::kCUDA, primary_device)).dense(),
                         batch, replay_tokens);
     if (capture_raw) {
         for (auto& target : state.shared->dspark_target_hiddens)
@@ -217,7 +219,7 @@ tyloi::StepSequence<tyloi::models::Prefill> Model::prefill(tyloi::models::Input 
                 target = tyloi::ops::copy(target, primary).dense();
         result.raw = state.shared->dspark_target_hidden();
         if (policy.raw_host)
-            result.raw = tyloi::ops::copy(result.raw, Device(kCPU));
+            result.raw = tyloi::ops::copy(result.raw, tensor::Device(tensor::kCPU));
         *input.raw_hidden = result.raw;
     }
     abort.complete = true;

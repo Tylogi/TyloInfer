@@ -48,7 +48,7 @@ void test_parses_partial_source_independent_profile() {
             "2": {}
           }
         })JSON");
-    const auto profile = tyloi::load_moe_cache_profile(path.string());
+    const auto profile = tyloi::weights::load_moe_cache_profile(path.string());
     require(profile.layers.size() == 3, "layer count differs");
     require(profile.layers.at(0).ranking == std::vector<int>({2, 0}), "ranking differs");
     require(profile.layers.at(0).frequencies.at(2) == 0.75, "frequency differs");
@@ -69,15 +69,15 @@ void test_orders_frequency_globally_and_ranking_deterministically() {
             "2": {"ranking": [3, 4]}
           }
         })JSON");
-    const auto profile = tyloi::load_moe_cache_profile(path.string());
-    const auto hot = tyloi::order_moe_profile_candidates(profile, false);
+    const auto profile = tyloi::weights::load_moe_cache_profile(path.string());
+    const auto hot = tyloi::weights::order_moe_profile_candidates(profile, false);
     require(hot.size() == 5, "candidate count differs");
     require(hot[0].layer == 1 && hot[0].expert == 0, "highest global frequency was not first");
     require(hot[1].layer == 0 && hot[1].expert == 2, "second global frequency differs");
     require(hot[2].layer == 0 && hot[2].expert == 1, "third global frequency differs");
     require(hot[3].layer == 2 && hot[3].expert == 3 && hot[4].expert == 4, "ranking-only order differs");
 
-    const auto cold = tyloi::order_moe_profile_candidates(profile, true);
+    const auto cold = tyloi::weights::order_moe_profile_candidates(profile, true);
     require(cold.front().layer == 2 && cold.front().expert == 4, "cold-to-hot ordering differs");
     require(cold.back().layer == 1 && cold.back().expert == 0, "hottest candidate was not last");
 }
@@ -90,12 +90,13 @@ void test_validates_model_dimensions() {
             "3": {"ranking": [7]}
           }
         })JSON");
-    const auto profile = tyloi::load_moe_cache_profile(path.string());
+    const auto profile = tyloi::weights::load_moe_cache_profile(path.string());
     require_rejected(
-        [&]() { tyloi::validate_moe_cache_profile(profile, std::unordered_map<int, int>{{0, 4}, {3, 4}}); },
+        [&]() { tyloi::weights::validate_moe_cache_profile(profile, std::unordered_map<int, int>{{0, 4}, {3, 4}}); },
         "out-of-range expert was accepted");
-    require_rejected([&]() { tyloi::validate_moe_cache_profile(profile, std::unordered_map<int, int>{{0, 8}}); },
-                     "unknown layer was accepted");
+    require_rejected(
+        [&]() { tyloi::weights::validate_moe_cache_profile(profile, std::unordered_map<int, int>{{0, 8}}); },
+        "unknown layer was accepted");
 }
 
 void test_checkpoint_profile_selection() {
@@ -114,19 +115,22 @@ void test_checkpoint_profile_selection() {
             std::filesystem::remove(root, e);
         }
     } cleanup{root, sidecar, directory_profile};
-    require(tyloi::resolve_moe_cache_profile_path({}, model.string()).empty(), "missing profile changed placement");
+    require(tyloi::weights::resolve_moe_cache_profile_path({}, model.string()).empty(),
+            "missing profile changed placement");
     std::ofstream(sidecar) << "{}";
-    require(tyloi::resolve_moe_cache_profile_path({}, model.string()) == sidecar.string(),
+    require(tyloi::weights::resolve_moe_cache_profile_path({}, model.string()) == sidecar.string(),
             "checkpoint sidecar not selected");
-    require(tyloi::resolve_moe_cache_profile_path("explicit.json", model.string(), false) == "explicit.json",
+    require(tyloi::weights::resolve_moe_cache_profile_path("explicit.json", model.string(), false) == "explicit.json",
             "explicit profile lost precedence");
-    require(tyloi::resolve_moe_cache_profile_path({}, model.string(), false).empty(), "auto profile opt-out ignored");
+    require(tyloi::weights::resolve_moe_cache_profile_path({}, model.string(), false).empty(),
+            "auto profile opt-out ignored");
     std::ofstream(directory_profile) << "{}";
-    require(tyloi::resolve_moe_cache_profile_path({}, (root / "other.mfq").string()).empty(),
+    require(tyloi::weights::resolve_moe_cache_profile_path({}, (root / "other.mfq").string()).empty(),
             "another checkpoint inherited a directory profile");
-    require(tyloi::resolve_moe_cache_profile_path({}, root.string()) == directory_profile.string(),
+    require(tyloi::weights::resolve_moe_cache_profile_path({}, root.string()) == directory_profile.string(),
             "directory model did not select its own profile");
-    require(tyloi::resolve_moe_cache_profile_path({}, {}).empty(), "empty model selected working directory profile");
+    require(tyloi::weights::resolve_moe_cache_profile_path({}, {}).empty(),
+            "empty model selected working directory profile");
 }
 
 void test_rejects_malformed_profiles() {
@@ -135,7 +139,7 @@ void test_rejects_malformed_profiles() {
           "version": 1,
           "layers": {"0": {"ranking": [1, 1]}}
         })JSON");
-    require_rejected([&]() { (void)tyloi::load_moe_cache_profile(duplicate.string()); },
+    require_rejected([&]() { (void)tyloi::weights::load_moe_cache_profile(duplicate.string()); },
                      "duplicate ranking was accepted");
 
     const auto negative = write_profile("mfq-moe-profile-negative.json",
@@ -143,7 +147,7 @@ void test_rejects_malformed_profiles() {
           "version": 1,
           "layers": {"0": {"frequencies": {"1": -0.1}}}
         })JSON");
-    require_rejected([&]() { (void)tyloi::load_moe_cache_profile(negative.string()); },
+    require_rejected([&]() { (void)tyloi::weights::load_moe_cache_profile(negative.string()); },
                      "negative frequency was accepted");
 
     const auto unknown = write_profile("mfq-moe-profile-unknown.json",
@@ -151,7 +155,8 @@ void test_rejects_malformed_profiles() {
           "version": 1,
           "layers": {"0": {"frequncy": {"1": 0.1}}}
         })JSON");
-    require_rejected([&]() { (void)tyloi::load_moe_cache_profile(unknown.string()); }, "unknown field was accepted");
+    require_rejected([&]() { (void)tyloi::weights::load_moe_cache_profile(unknown.string()); },
+                     "unknown field was accepted");
 }
 
 } // namespace

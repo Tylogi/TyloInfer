@@ -10,8 +10,8 @@ void run_q2_packed_affine() {
     namespace gg = tyloi::cuda::gguf;
     const auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
     const auto stream = mfq_current_cuda_stream();
-    const auto cpu = tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);
-    const auto exact = [](const tyloi::DenseTensor& actual, const tyloi::DenseTensor& reference) {
+    const auto cpu = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
+    const auto exact = [](const tyloi::tensor::DenseTensor& actual, const tyloi::tensor::DenseTensor& reference) {
         const auto a = actual.cpu(), b = reference.cpu();
         require(a.sizes() == b.sizes() && a.scalar_type() == b.scalar_type() &&
                     std::memcmp(a.data_ptr(), b.data_ptr(), a.nbytes()) == 0,
@@ -26,7 +26,7 @@ void run_q2_packed_affine() {
             auto weight = load_quad(source, "w", mfq_current_cuda_device());
             require(complete_quad_rows(weight) && gg::position_major_q8(weight, 8),
                     "Q2 affine fixture omitted its compressed rows or selected split packet");
-            for (auto input_type : {tyloi::kFloat16, tyloi::kFloat32})
+            for (auto input_type : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32})
                 for (int pattern = 0; pattern < 8; ++pattern) {
                     auto host = tyloi::cuda::empty({8, columns}, cpu);
                     for (int64_t i = 0; i < host.numel(); ++i) {
@@ -48,17 +48,17 @@ void run_q2_packed_affine() {
                             value = (lane < 16 ? 1.f : -1.f) / 4096;
                         host.data_ptr<float>()[i] = value;
                     }
-                    auto x = host.to(tyloi::kCUDA, input_type);
-                    auto native =
-                        tyloi::cuda::empty({int64_t(8 * gg::q8_row_bytes(columns))}, x.options().dtype(tyloi::kUInt8));
+                    auto x = host.to(tyloi::tensor::kCUDA, input_type);
+                    auto native = tyloi::cuda::empty({int64_t(8 * gg::q8_row_bytes(columns))},
+                                                     x.options().dtype(tyloi::tensor::kUInt8));
                     auto packet =
                         tyloi::cuda::empty({int64_t(gg::interleaved_activation_bytes(8, columns))}, native.options());
                     const auto quantize = [&] {
-                        if (input_type == tyloi::kFloat16)
+                        if (input_type == tyloi::tensor::kFloat16)
                             gg::quantize_input_f16(x.data_ptr(), 8, columns, native.data_ptr(), stream);
                         else
                             gg::quantize_input(x.data_ptr<float>(), 8, columns, native.data_ptr(), stream);
-                        gg::quantize_input_interleaved(x.data_ptr(), input_type == tyloi::kFloat16, 8, columns,
+                        gg::quantize_input_interleaved(x.data_ptr(), input_type == tyloi::tensor::kFloat16, 8, columns,
                                                        packet.data_ptr(), nullptr, stream);
                     };
                     quantize();
@@ -66,13 +66,13 @@ void run_q2_packed_affine() {
                     require(prepared.interleaved.defined(), "Prepared Q2 omitted the selected packed affine input");
                     exact(gg::project_input(prepared, {weight}).front(),
                           gg::project_q8(weight, native, 8, input_type, false));
-                    for (auto output_type : {tyloi::kFloat16, tyloi::kFloat32}) {
+                    for (auto output_type : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
                         auto expected = gg::project_q8(weight, native, 8, output_type, false);
                         auto actual = gg::project_q8(weight, packet, 8, output_type, true);
                         exact(actual, expected);
                         ++cases;
-                        if (columns == 768 && rows == 20 && pattern == 5 && input_type == tyloi::kFloat32 &&
-                            output_type == tyloi::kFloat32) {
+                        if (columns == 768 && rows == 20 && pattern == 5 && input_type == tyloi::tensor::kFloat32 &&
+                            output_type == tyloi::tensor::kFloat32) {
                             tyloi::cuda::DecodeWindow graph(stream);
                             capture_window(
                                 graph,

@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace tyloi::rpc::internal {
+namespace tyloi::rpc {
 
 // Insecure gRPC transports reject AuthMetadataProcessor registration. This
 // native interceptor verifies metadata and fixes the final status, while
@@ -32,4 +32,4 @@ class BearerAuth final {
     std::string token_;
 };
 
-} // namespace tyloi::rpc::internal
+} // namespace tyloi::rpc

@@ -1579,8 +1579,8 @@ void MlxGgufStagedPrefill::prepare(MlxGgufWeight& weight) {
     auto planes = pack(tyloi::metal::as_array(weight.bytes_), zeros({1}, float16), weight.format_, rows,
                        weight.input_size(), weight.row_bytes_);
     eval(planes);
-    weight.planes_.emplace(std::array<tyloi::Tensor, 2>{tyloi::metal::tensor(std::move(planes[1])),
-                                                        tyloi::metal::tensor(std::move(planes[2]))});
+    weight.planes_.emplace(std::array<tensor::Tensor, 2>{tyloi::metal::tensor(std::move(planes[1])),
+                                                         tyloi::metal::tensor(std::move(planes[2]))});
     weight.bytes_ = tyloi::metal::tensor(std::move(planes[0]));
 }
 

@@ -20,14 +20,14 @@ size_t length(SessionBlockReader& r, const char* name) {
     require(n <= std::numeric_limits<size_t>::max(), "QSA prefix size overflow");
     return size_t(n);
 }
-void write_tail(SessionBlockWriter& w, const ::tyloi::DenseTensor& t) {
+void write_tail(SessionBlockWriter& w, const tensor::DenseTensor& t) {
     require(t.defined(), "missing QSA raw tail");
-    const auto cpu = ::tyloi::ops::contiguous(::tyloi::ops::cast(t, ::tyloi::kFloat32, ::tyloi::Device(::tyloi::kCPU)));
+    const auto cpu = ::tyloi::ops::contiguous(::tyloi::ops::cast(t, tensor::kFloat32, tensor::Device(tensor::kCPU)));
     const auto bytes = cpu.nbytes();
     w.scalar<uint64_t>(bytes);
     w.raw(cpu.dense().data_ptr(), bytes);
 }
-::tyloi::DenseTensor read_tail(SessionBlockReader& r, const std::vector<int64_t>& shape) {
+tensor::DenseTensor read_tail(SessionBlockReader& r, const std::vector<int64_t>& shape) {
     size_t expected = sizeof(float);
     for (auto dim : shape) {
         require(size_t(dim) <= std::numeric_limits<size_t>::max() / expected, "QSA raw tail size overflow");
@@ -35,7 +35,7 @@ void write_tail(SessionBlockWriter& w, const ::tyloi::DenseTensor& t) {
     }
     const auto bytes = length(r, "QSA raw tail size");
     require(bytes == expected && bytes <= r.remaining(), "incompatible QSA raw tail size");
-    auto t = ::tyloi::ops::empty(shape, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+    auto t = ::tyloi::ops::empty(shape, tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kFloat32));
     r.raw(t.dense().data_ptr(), bytes, "QSA raw tail");
     return t.dense();
 }
@@ -127,7 +127,8 @@ void read_ram_page(SessionBlockReader& r, state::qsa::Session& s, size_t start, 
         const auto kb = r.scalar<uint32_t>("QSA key bits"), vb = r.scalar<uint32_t>("QSA value bits");
         const auto ks = r.scalar<uint32_t>("QSA key states"), vs = r.scalar<uint32_t>("QSA value states");
         const auto tq_bits = [](unsigned bits) { return (bits >= 1 && bits <= 8) || bits == 255; };
-        require(((kb == 0 && vb == 0) || (kb == qsa::affine8_tag && vb == qsa::affine8_tag) ||
+        require(((kb == 0 && vb == 0) ||
+                 (kb == tyloi::encoding::qsa::affine8_tag && vb == tyloi::encoding::qsa::affine8_tag) ||
                  (tq_bits(kb) && tq_bits(vb))) &&
                     (ks == 14 || ks == 16) && (vs == 14 || vs == 16),
                 "invalid QSA encoding flags");
@@ -137,9 +138,10 @@ void read_ram_page(SessionBlockReader& r, state::qsa::Session& s, size_t start, 
                     key_bytes <= r.remaining() && value_bytes <= r.remaining() - key_bytes &&
                     ilen <= r.remaining() - key_bytes - value_bytes,
                 "invalid compressed QSA prefix extent");
-        const auto actual = kb == 0 && vb == 0                                 ? qsa::RamKvTier::Fp16
-                            : kb == qsa::affine8_tag && vb == qsa::affine8_tag ? qsa::RamKvTier::Affine8
-                                                                               : qsa::RamKvTier::Tq4;
+        const auto actual = kb == 0 && vb == 0 ? qsa::RamKvTier::Fp16
+                            : kb == tyloi::encoding::qsa::affine8_tag && vb == tyloi::encoding::qsa::affine8_tag
+                                ? qsa::RamKvTier::Affine8
+                                : qsa::RamKvTier::Tq4;
         require(tier == 3 || unsigned(actual) == tier, "QSA payload precision does not match its RAM tier");
         if (source) {
             const auto offset = r.offset();
@@ -165,7 +167,7 @@ void read_ram_page(SessionBlockReader& r, state::qsa::Session& s, size_t start, 
         }
         auto data = std::make_shared<std::vector<uint8_t>>(key_bytes + value_bytes);
         r.raw(data->data(), data->size(), "QSA key/value");
-        auto image = std::make_shared<qsa::RamKvImage>();
+        auto image = std::make_shared<tyloi::encoding::qsa::RamKvImage>();
         image->owner = data;
         image->key = data->data();
         image->value = data->data() + key_bytes;

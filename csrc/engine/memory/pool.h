@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::memory {
 
 // Reuses idle pageable allocations and bounds physical retirement independently
 // of any tensor backend. The deleter updates physical accounting after free.
@@ -31,7 +31,7 @@ class PageablePool final : public HostCache {
     };
 
     explicit PageablePool(Destroy destroy, void* context = nullptr, std::size_t budget = default_budget,
-                                 StartWorker start = nullptr);
+                          StartWorker start = nullptr);
     ~PageablePool() override;
     PageablePool(const PageablePool&) = delete;
     PageablePool& operator=(const PageablePool&) = delete;
@@ -89,8 +89,7 @@ struct PageableStorageDeleter {
     std::size_t capacity;
     void operator()(void* data) const noexcept;
 };
-std::shared_ptr<void> make_pageable_storage_owner(const std::shared_ptr<PageablePool>& pool,
-                                                  PageablePool::Block block);
+std::shared_ptr<void> make_pageable_storage_owner(const std::shared_ptr<PageablePool>& pool, PageablePool::Block block);
 
 class PageableReturnBatch {
     struct Source {
@@ -115,4 +114,4 @@ class PageableReturnBatch {
     void prepare() const noexcept;
 };
 
-} // namespace tyloi
+} // namespace tyloi::memory

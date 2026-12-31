@@ -9,9 +9,9 @@ PredictorState::~PredictorState() = default;
 int64_t PredictorState::position() const noexcept {
     return lengths.empty() ? 0 : lengths.front();
 }
-std::vector<Tensor> PredictorState::storage() const {
-    std::vector<Tensor> result;
-    const auto add = [&](const Tensor& value) { if (value.defined()) result.push_back(value); };
+std::vector<tyloi::tensor::Tensor> PredictorState::storage() const {
+    std::vector<tyloi::tensor::Tensor> result;
+    const auto add = [&](const tyloi::tensor::Tensor& value) { if (value.defined()) result.push_back(value); };
     for (const auto& value : positions) add(value);
     for (std::size_t i = 0; i < layer_states.size(); ++i) {
         const auto& layer = *owner.layers[i];
@@ -34,16 +34,16 @@ Predictor::~Predictor() = default;
 Predictor::Predictor(Predictor&&) noexcept = default;
 Predictor& Predictor::operator=(Predictor&&) noexcept = default;
 
-Tensor Predictor::embed(Tensor ids) const {
+tyloi::tensor::Tensor Predictor::embed(tyloi::tensor::Tensor ids) const {
     auto normalized = ::tyloi::ops::contiguous(::tyloi::ops::copy(
-        ::tyloi::ops::cast(ids, ::tyloi::kInt64), device));
+        ::tyloi::ops::cast(ids, tyloi::tensor::kInt64), device));
     ::tyloi::ops::ProfileRange range("model.embed", normalized.device());
     auto output = ::tyloi::ops::embedding(normalized, embedding);
     range.finish();
     return output;
 }
 
-Tensor Predictor::logits(Tensor hidden) const {
+tyloi::tensor::Tensor Predictor::logits(tyloi::tensor::Tensor hidden) const {
     ::tyloi::ops::ProfileRange range("model.lm_head", hidden.device());
     if (draft_output) {
         auto subset = ops::project(hidden, draft_output);
@@ -61,7 +61,7 @@ Tensor Predictor::logits(Tensor hidden) const {
     return ::tyloi::ops::softcap(projected, softcap);
 }
 
-Tensor Predictor::fuse(const Tensor& hidden, Tensor embeddings) const {
+tyloi::tensor::Tensor Predictor::fuse(const tyloi::tensor::Tensor& hidden, tyloi::tensor::Tensor embeddings) const {
     const auto b = hidden.size(0), t = hidden.size(1);
     auto e = ops::project(ops::rms_norm(embeddings, embedding_norm, config.eps, 1.0, embeddings.scalar_type()),
                           embedding_fusion);
@@ -72,7 +72,7 @@ Tensor Predictor::fuse(const Tensor& hidden, Tensor embeddings) const {
     return ops::reshape(ops::add(streams, ops::unsqueeze(e, -2)), {b, t, config.streams * config.hidden});
 }
 
-void Predictor::validate_positions(const Tensor& positions, int64_t batch, int64_t tokens) {
+void Predictor::validate_positions(const tyloi::tensor::Tensor& positions, int64_t batch, int64_t tokens) {
     if (!positions.defined()) return;
     const auto dims = positions.dim();
     if (!((dims == 1 && positions.size(0) == tokens) ||
@@ -82,9 +82,9 @@ void Predictor::validate_positions(const Tensor& positions, int64_t batch, int64
         throw std::runtime_error("Qwen4 MTP positions require [T]/[3,T]/[4,T]/[3,B,T]/[4,B,T]");
 }
 
-Tensor Predictor::normalize_positions(const Tensor& positions, int64_t batch, int64_t tokens) const {
+tyloi::tensor::Tensor Predictor::normalize_positions(const tyloi::tensor::Tensor& positions, int64_t batch, int64_t tokens) const {
     validate_positions(positions, batch, tokens);
-    auto current = ops::cast(ops::copy(positions, device), kInt32);
+    auto current = ops::cast(ops::copy(positions, device), tyloi::tensor::kInt32);
     if (current.dim() == 1)
         current = ops::expand(ops::reshape(current, {1, 1, tokens}), {3, 1, tokens});
     else if (current.dim() == 2)
@@ -93,7 +93,7 @@ Tensor Predictor::normalize_positions(const Tensor& positions, int64_t batch, in
     return ops::contiguous(ops::expand(current, {3, batch, tokens}));
 }
 
-std::size_t Predictor::position_growth(const Tensor& positions, int64_t batch, int64_t tokens) const {
+std::size_t Predictor::position_growth(const tyloi::tensor::Tensor& positions, int64_t batch, int64_t tokens) const {
     const auto multiply = [](std::size_t a, std::size_t b) {
         if (b && a > std::numeric_limits<std::size_t>::max() / b)
             throw std::overflow_error("predictor position growth overflow");
@@ -107,7 +107,7 @@ std::size_t Predictor::position_growth(const Tensor& positions, int64_t batch, i
     };
     if (positions.defined()) {
         if (positions.device() != device) add(positions.nbytes());
-        if (positions.scalar_type() != kInt32) add(multiply(std::size_t(positions.numel()), sizeof(std::int32_t)));
+        if (positions.scalar_type() != tyloi::tensor::kInt32) add(multiply(std::size_t(positions.numel()), sizeof(std::int32_t)));
     } else {
         add(multiply(std::size_t(tokens), sizeof(std::int64_t)));
         add(multiply(std::size_t(tokens), sizeof(std::int32_t)));
@@ -124,9 +124,9 @@ void Predictor::reset_for_request(tyloi::models::MtpState& value, int64_t next_b
     reset_layer_predictor(state<PredictorState>(value), layers, next_batch, true);
 }
 
-std::vector<std::pair<Device, std::size_t>> Predictor::growth(
-        const tyloi::models::MtpState& value, const Tensor& hidden, const Tensor& ids,
-        const Tensor& positions, const tyloi::models::ForwardOptions&) const {
+std::vector<std::pair<tyloi::tensor::Device, std::size_t>> Predictor::growth(
+        const tyloi::models::MtpState& value, const tyloi::tensor::Tensor& hidden, const tyloi::tensor::Tensor& ids,
+        const tyloi::tensor::Tensor& positions, const tyloi::models::ForwardOptions&) const {
     const auto& request = state<PredictorState>(value);
     if (!(!layers.empty() && request.layer_states.size() == layers.size() &&
         ids.dim() == 2 && ids.size(0) > 0 && ids.size(1) > 0 && hidden.dim() == 3 &&
@@ -138,8 +138,8 @@ std::vector<std::pair<Device, std::size_t>> Predictor::growth(
     const auto start = reset ? 0 : request.lengths.front();
     if (!(start >= 0 && start <= config.maximum && t <= config.maximum - start))
         throw std::runtime_error("predictor history exceeds context capacity");
-    std::vector<std::pair<Device, std::size_t>> result;
-    const auto add = [&](Device target, std::size_t bytes) {
+    std::vector<std::pair<tyloi::tensor::Device, std::size_t>> result;
+    const auto add = [&](tyloi::tensor::Device target, std::size_t bytes) {
         if (!bytes) return;
         add_session_growth(result, target, bytes);
     };
@@ -164,10 +164,10 @@ std::vector<std::pair<Device, std::size_t>> Predictor::growth(
     return result;
 }
 
-std::pair<Tensor, Tensor> Predictor::evaluate(tyloi::models::MtpState& value, const Tensor &hidden,
-                                       const Tensor &ids, int64_t depth, bool cache,
-                                       const Tensor &supplied_positions,
-                                       const Tensor &supplied_embeddings, bool history_only) const {
+std::pair<tyloi::tensor::Tensor, tyloi::tensor::Tensor> Predictor::evaluate(tyloi::models::MtpState& value, const tyloi::tensor::Tensor &hidden,
+                                       const tyloi::tensor::Tensor &ids, int64_t depth, bool cache,
+                                       const tyloi::tensor::Tensor &supplied_positions,
+                                       const tyloi::tensor::Tensor &supplied_embeddings, bool history_only) const {
     auto& request=state<PredictorState>(value);
     if (!(!history_only || (cache && layers.size()==1)))
         throw std::runtime_error("cache-only MTP priming requires a single predictor layer");
@@ -193,19 +193,19 @@ std::pair<Tensor, Tensor> Predictor::evaluate(tyloi::models::MtpState& value, co
     if (!(embeds.dim() == 3 && embeds.size(0) == b &&
         embeds.size(1) == t && embeds.size(2) == config.hidden))
         throw std::runtime_error("Qwen4-Exp MTP embedding shape mismatch");
-    std::array<Tensor, 2> pos;
+    std::array<tyloi::tensor::Tensor, 2> pos;
     {
         // Full positions persist across predictor priming tiles and must
         // not occupy expert storage borrowed by this prefill phase.
         weights::Resident resident;
         auto current = normalize_positions(supplied_positions.defined() ? supplied_positions
             : ::tyloi::ops::arange(start, start + t, device), b, t);
-        const std::array<Tensor, 2> segments{request.positions[layer], current};
+        const std::array<tyloi::tensor::Tensor, 2> segments{request.positions[layer], current};
         auto full = cache && request.positions[layer].defined() ? ops::cat(segments, -1) : current;
         pos = {current, full};
     }
     auto x = fuse(hidden, std::move(embeds));
-    Tensor multi;
+    tyloi::tensor::Tensor multi;
     {
         auto &block = *layers[layer];
         auto& qsa = *request.layer_states[layer]->qsa;
@@ -219,7 +219,7 @@ std::pair<Tensor, Tensor> Predictor::evaluate(tyloi::models::MtpState& value, co
         if(history_only) {
             auto mix=block.attention_gr.pre(x);
             block.qsa->forward(*request.layer_states[layer]->qsa,mix.mixed,pos[0],pos[1],true,nullptr,{},true,true);
-            multi = Tensor{};
+            multi = tyloi::tensor::Tensor{};
         } else {
             auto [attention_input,attention_residual,attention_gate]=block.attention_gr.pre(x);
             auto attention_output=block.qsa->forward(*request.layer_states[layer]->qsa,attention_input,pos[0],pos[1],cache);
@@ -231,7 +231,7 @@ std::pair<Tensor, Tensor> Predictor::evaluate(tyloi::models::MtpState& value, co
         }
     }
     x = {};
-    auto result = history_only?Tensor{}:final_mixer->pre(multi).mixed;
+    auto result = history_only?tyloi::tensor::Tensor{}:final_mixer->pre(multi).mixed;
     if (cache) {
         request.positions[layer] = pos[1];
         request.batch = b;
@@ -240,12 +240,12 @@ std::pair<Tensor, Tensor> Predictor::evaluate(tyloi::models::MtpState& value, co
     return {std::move(result), std::move(multi)};
 }
 
-tyloi::models::MtpStep Predictor::step(tyloi::models::MtpState& value, const tyloi::Tensor& input_hidden, const tyloi::Tensor& input_ids,
-                                      const tyloi::Tensor& input_positions,
+tyloi::models::MtpStep Predictor::step(tyloi::models::MtpState& value, const tyloi::tensor::Tensor& input_hidden, const tyloi::tensor::Tensor& input_ids,
+                                      const tyloi::tensor::Tensor& input_positions,
                                       const tyloi::models::ForwardOptions&) const {
     auto result = evaluate(value,input_hidden, input_ids, 0, true, input_positions);
     auto projected = draft_output ? logits(ops::contiguous(ops::slice(
-        result.first, 1, result.first.size(1) - 1, result.first.size(1)))) : Tensor{};
+        result.first, 1, result.first.size(1) - 1, result.first.size(1)))) : tyloi::tensor::Tensor{};
     return {std::move(result.first), std::move(result.second), std::move(projected)};
 }
 
@@ -261,7 +261,7 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
         throw std::runtime_error("Qwen4 predictor batch requires QSA layers");
 
     std::vector<PredictorState*> requests;
-    std::vector<Tensor> hidden_rows, id_rows, current_positions, full_positions;
+    std::vector<tyloi::tensor::Tensor> hidden_rows, id_rows, current_positions, full_positions;
     requests.reserve(rows.size());
     hidden_rows.reserve(rows.size());
     id_rows.reserve(rows.size());
@@ -287,13 +287,13 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
 
         requests.push_back(&request);
         hidden_rows.push_back(ops::copy(row.hidden, device));
-        id_rows.push_back(ops::contiguous(ops::copy(ops::cast(row.ids, ::tyloi::kInt64), device)));
+        id_rows.push_back(ops::contiguous(ops::copy(ops::cast(row.ids, tyloi::tensor::kInt64), device)));
 
         auto current = normalize_positions(row.positions.defined() ? row.positions
             : ::tyloi::ops::arange(request.lengths.front(), request.lengths.front() + 1, device), 1, 1);
         current_positions.push_back(current);
         full_positions.push_back(request.positions.front().defined()
-            ? ops::cat(std::array<Tensor, 2>{request.positions.front(), current}, -1)
+            ? ops::cat(std::array<tyloi::tensor::Tensor, 2>{request.positions.front(), current}, -1)
             : current);
     }
 
@@ -302,10 +302,10 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
     auto x = fuse(hidden, embed(ids));
     auto [attention_input, attention_residual, attention_gate] = block.attention_gr.pre(x);
     auto projections = block.qsa->project_inputs(attention_input);
-    std::vector<Tensor> attended;
+    std::vector<tyloi::tensor::Tensor> attended;
     attended.reserve(rows.size());
     for (std::size_t index = 0; index < rows.size(); ++index) {
-        std::vector<Tensor> row_projections;
+        std::vector<tyloi::tensor::Tensor> row_projections;
         row_projections.reserve(projections.size());
         for (const auto& projection : projections)
             row_projections.push_back(ops::slice(projection, 0,
@@ -328,7 +328,7 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
     auto ffn_output = feed_forward(block, ffn_input);
     auto multi = block.ffn_gr.post(ffn_output, ffn_residual, ffn_gate);
     auto sample = final_mixer->pre(multi).mixed;
-    auto projected = draft_output ? logits(sample) : Tensor{};
+    auto projected = draft_output ? logits(sample) : tyloi::tensor::Tensor{};
 
     std::vector<tyloi::models::MtpStep> result;
     result.reserve(rows.size());
@@ -342,7 +342,7 @@ std::vector<tyloi::models::MtpStep> Predictor::batch_step(
             ops::slice(multi, 0, static_cast<std::int64_t>(index),
                        static_cast<std::int64_t>(index + 1)),
             projected ? ops::slice(projected, 0, static_cast<std::int64_t>(index),
-                                   static_cast<std::int64_t>(index + 1)) : Tensor{}});
+                                   static_cast<std::int64_t>(index + 1)) : tyloi::tensor::Tensor{}});
     }
     return result;
 }
@@ -385,7 +385,7 @@ std::size_t Predictor::prefill_workspace_bytes(std::int64_t tokens) const {
     return (std::size_t(64)<<20)+std::size_t(tokens)*config.hidden*config.streams*sizeof(float)*12;
 }
 tyloi::models::MtpStep Predictor::prefill(tyloi::models::MtpState& value,
-        const tyloi::Tensor& hidden, const tyloi::Tensor& ids, const tyloi::Tensor& positions,
+        const tyloi::tensor::Tensor& hidden, const tyloi::tensor::Tensor& ids, const tyloi::tensor::Tensor& positions,
         const tyloi::models::ForwardOptions& options) const {
     if (layers.size()!=1)
         return step(value,hidden,ids,positions,options);
@@ -412,17 +412,17 @@ bool Predictor::supports_session_state(const tyloi::models::MtpState& value) con
     return true;
 }
 
-MtpSessionState Predictor::capture_session_state(const tyloi::models::MtpState& value, int64_t target_position,const tyloi::Tensor& input_hidden) const {
+MtpSessionState Predictor::capture_session_state(const tyloi::models::MtpState& value, int64_t target_position,const tyloi::tensor::Tensor& input_hidden) const {
     return capture_session(value, target_position, input_hidden, false);
 }
 
 std::optional<MtpSessionState> Predictor::capture_host_session_state(const tyloi::models::MtpState& value,
-        std::int64_t target_position, const tyloi::Tensor& input_hidden) const {
+        std::int64_t target_position, const tyloi::tensor::Tensor& input_hidden) const {
     return capture_session(value, target_position, input_hidden, true);
 }
 
 MtpSessionState Predictor::capture_session(const tyloi::models::MtpState& value, int64_t target_position,
-        const tyloi::Tensor& input_hidden, bool host) const {
+        const tyloi::tensor::Tensor& input_hidden, bool host) const {
     const auto& request=this->state<PredictorState>(value);
     const auto& hidden=input_hidden;
     const auto position=target_position-1;
@@ -435,8 +435,8 @@ MtpSessionState Predictor::capture_session(const tyloi::models::MtpState& value,
         const auto count=std::min(position,request.lengths[i]);
         snapshot.lengths.push_back(count);
         snapshot.layers.push_back(count?capture_layer_session(*layers[i],*request.layer_states[i],count,state.bytes,host):LayerSnapshot{});
-        ::tyloi::Tensor pos;
-        std::optional<Device> position_device;
+        tyloi::tensor::Tensor pos;
+        std::optional<tyloi::tensor::Device> position_device;
         if(count) {
             pos=capture_session_tensor(ops::slice(request.positions[i],-1,0,count),host,&position_device);
             state.bytes+=session_tensor_bytes(pos);

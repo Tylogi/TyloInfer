@@ -33,14 +33,14 @@ bool hybrid_attention(HybridKind kind) {
     return kind == HybridKind::FullAttention || kind == HybridKind::AttentionConvolution;
 }
 
-bool hybrid_recurrent_geometry(const tyloi::Tensor& convolution, const tyloi::Tensor& recurrent) {
+bool hybrid_recurrent_geometry(const tyloi::tensor::Tensor& convolution, const tyloi::tensor::Tensor& recurrent) {
     return convolution && recurrent && convolution.device() == recurrent.device() &&
-           convolution.scalar_type() == tyloi::kFloat32 && recurrent.scalar_type() == tyloi::kFloat32 &&
+           convolution.scalar_type() == tyloi::tensor::kFloat32 && recurrent.scalar_type() == tyloi::tensor::kFloat32 &&
            convolution.dim() == 3 && recurrent.dim() == 4 && convolution.size(0) == 1 && recurrent.size(0) == 1 &&
            convolution.numel() > 0 && recurrent.numel() > 0;
 }
 
-std::pair<tyloi::Tensor, tyloi::Tensor> read_hybrid_kv(SessionBlockReader& reader, int64_t count) {
+std::pair<tyloi::tensor::Tensor, tyloi::tensor::Tensor> read_hybrid_kv(SessionBlockReader& reader, int64_t count) {
     auto key = reader.tensor().first;
     const auto device = reader.tensor_device();
     auto value = reader.tensor().first;
@@ -114,7 +114,8 @@ std::optional<MtpSessionState> read_kv_predictor(SessionBlockReader& reader, std
 
 } // namespace
 
-::tyloi::Tensor concatenate_session_tensors(std::span<const ::tyloi::Tensor> tensors, std::int64_t dimension) {
+tyloi::tensor::Tensor concatenate_session_tensors(std::span<const tyloi::tensor::Tensor> tensors,
+                                                  std::int64_t dimension) {
     if (tensors.empty() || !tensors.front() || !tensors.front().device().is_cpu() || tensors.front().is_encoded() ||
         dimension < 0 || dimension >= tensors.front().dim())
         throw CudaSessionStateError("invalid host session fragments");
@@ -357,7 +358,7 @@ TextSessionState decode_hybrid_paged_session(const std::vector<SessionBlockPaylo
         payloads.size() != (tokens.size() - 1) / block_size + 1)
         throw CudaSessionStateError("invalid hybrid prefix chain length");
     struct Parts {
-        std::vector<tyloi::Tensor> keys, values;
+        std::vector<tyloi::tensor::Tensor> keys, values;
     };
     std::vector<Parts> fragments;
     TextSessionState state;

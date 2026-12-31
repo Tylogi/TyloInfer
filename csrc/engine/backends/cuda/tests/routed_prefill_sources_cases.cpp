@@ -30,16 +30,16 @@ struct Fixture {
     std::shared_ptr<std::array<std::byte, 4 * image_bytes>> source;
     std::shared_ptr<std::size_t> reads = std::make_shared<std::size_t>(0);
     cuda::StreamHandle stream;
-    DenseTensor destination;
+    tensor::DenseTensor destination;
 
-    Fixture(Device device, std::size_t host_images, bool resident = false, bool permanent = false)
+    Fixture(tensor::Device device, std::size_t host_images, bool resident = false, bool permanent = false)
         : cache(std::make_shared<weights::RoutedExpertCache>(resident ? weights::routed_upload_stride(image_bytes) : 0,
                                                              host_images * image_bytes, 0, 0)),
           bank(std::make_shared<weights::RoutedExpertBank>()),
           source(std::make_shared<std::array<std::byte, 4 * image_bytes>>()),
           stream(cuda::stream_from_pool(false, device.index)),
           destination(cuda::empty({std::int64_t(3 * weights::routed_upload_stride(image_bytes))},
-                                  TensorOptions{}.device(device).dtype(kUInt8))) {
+                                  tensor::TensorOptions{}.device(device).dtype(tensor::kUInt8))) {
         bank->cache = cache;
         bank->target = device;
         bank->name = "prefill.source.bytes";
@@ -62,7 +62,7 @@ struct Fixture {
                                 : cache->prepare(*bank, ids, nullptr, admit);
         prepared.wait();
         for (std::size_t i = 0; i < ids.size(); ++i) {
-            const auto host = prepared.images[i].to(kCPU);
+            const auto host = prepared.images[i].to(tensor::kCPU);
             check(host.nbytes() == image_bytes &&
                       !std::memcmp(host.data_ptr(), source->data() + ids[i] * image_bytes, image_bytes),
                   "prefill source bytes changed");
@@ -75,7 +75,7 @@ struct Fixture {
 };
 } // namespace routed_sources_fixture
 
-void verify_routed_prefill_sources(Device device) {
+void verify_routed_prefill_sources(tensor::Device device) {
     using namespace routed_sources_fixture;
     constexpr std::array<std::int64_t, 3> repeated{0, 1, 0};
     constexpr std::array<std::int64_t, 1> first{0}, second{1}, third{2};
@@ -158,8 +158,7 @@ void verify_routed_prefill_sources(Device device) {
         f.verify(streamed, true);
         const auto reads = *f.reads;
         const auto& allocations =
-            engine::memory_timing::counters[static_cast<std::size_t>(engine::memory_timing::Operation::host_allocate)]
-                .calls;
+            memory::timing_counters[static_cast<std::size_t>(memory::TimingOperation::host_allocate)].calls;
         const auto before = allocations.load();
         check(f.cache->reclaim_duplicates(1) >= 1 && metric(*f.cache, "ram_expert_duplicate_payload_bytes") == 0,
               "duplicate reclamation discarded upload staging before a redundant weight image");

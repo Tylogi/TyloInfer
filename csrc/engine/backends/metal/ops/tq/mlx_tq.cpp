@@ -1571,7 +1571,7 @@ MlxTqWeight MlxTqWeight::from_blob_impl(std::span<const std::uint8_t> blob, int 
                                         const array* word_pool, std::span<const std::uint64_t> expert_offsets) {
     if (blob.size() >= 8 && !std::memcmp(blob.data(), "RTQEXP01", 8))
         return from_expert_blob(blob, input_columns, experts, word_pool, expert_offsets);
-    const tyloi::TqLayout layout(blob.data(), blob.size());
+    const tyloi::encoding::TqLayout layout(blob.data(), blob.size());
     auto rows = load_le<std::uint32_t>(blob, 12), width = load_le<std::uint32_t>(blob, 16);
     auto columns = load_le<std::uint32_t>(blob, 20), gs = load_le<std::uint32_t>(blob, 24);
     auto packed = load_le<std::uint32_t>(blob, 28);
@@ -1686,7 +1686,7 @@ MlxTqWeight MlxTqWeight::concatenate(const std::vector<MlxTqWeight>& weights, bo
     auto scales = first.columns_ ? tyloi::metal::as_array(first.scales_)
                                  : array(allocator::malloc(scale_bytes), Shape{int(scale_count)},
                                          tyloi::metal::as_array(first.scales_).dtype());
-    tyloi::TqLayout layout;
+    tyloi::encoding::TqLayout layout;
     layout.compact = first.width_ % 256 != 0;
     auto* target_desc = descriptors.data<std::uint64_t>();
     std::size_t word_base = 0, row_base = 0, projection_base = 0;

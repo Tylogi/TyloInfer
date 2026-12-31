@@ -9,7 +9,7 @@
 
 namespace tyloi::engine {
 
-void prepare_request(Request& current, const TextProcessor* text, const EngineInfo& info, bool batched,
+void prepare_request(Request& current, const text::TextProcessor* text, const EngineInfo& info, bool batched,
                      bool mtp_available, const models::DecisionSpec* decision) {
     if (current.submitted.decision) {
         if (!text || !info.decisions)
@@ -24,7 +24,7 @@ void prepare_request(Request& current, const TextProcessor* text, const EngineIn
     auto request = current.submitted;
     const bool raw = !request.token_ids.empty();
     InferenceRequest input;
-    const Tokenizer* tokenizer = nullptr;
+    const text::Tokenizer* tokenizer = nullptr;
     if (raw) {
         input.prompt = std::move(request.token_ids);
         input.sampling = request.input.sampling;

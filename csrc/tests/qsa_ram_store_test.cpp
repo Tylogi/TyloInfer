@@ -19,13 +19,13 @@
 #include <stdexcept>
 #include <system_error>
 
-using test_check::require;
+using tyloi::test::require;
 
 namespace tq = tyloinfer::qsa;
-tq::RamKvImagePtr allocate(const tq::MicroblockImage& input) {
+tyloi::encoding::qsa::RamKvImagePtr allocate(const tyloi::encoding::qsa::MicroblockImage& input) {
     auto bytes = std::make_shared<std::vector<std::uint8_t>>(input.key);
     bytes->insert(bytes->end(), input.value.begin(), input.value.end());
-    auto image = std::make_shared<tq::RamKvImage>();
+    auto image = std::make_shared<tyloi::encoding::qsa::RamKvImage>();
     image->owner = bytes;
     image->key = bytes->data();
     image->value = bytes->data() + input.key.size();
@@ -37,8 +37,8 @@ tq::RamKvImagePtr allocate(const tq::MicroblockImage& input) {
     image->value_state_bits = input.value_state_bits;
     return image;
 }
-tq::RamKvImagePtr image(unsigned seed, int bytes = 1024, unsigned bits = 0) {
-    tq::MicroblockImage src;
+tyloi::encoding::qsa::RamKvImagePtr image(unsigned seed, int bytes = 1024, unsigned bits = 0) {
+    tyloi::encoding::qsa::MicroblockImage src;
     src.key.resize(bytes / 2);
     src.value.resize(bytes / 2);
     for (int i = 0; i < bytes / 2; ++i) {
@@ -48,10 +48,11 @@ tq::RamKvImagePtr image(unsigned seed, int bytes = 1024, unsigned bits = 0) {
     src.key_bits = src.value_bits = std::uint8_t(bits);
     return allocate(src);
 }
-std::vector<tq::RamKvImagePtr> encode(const std::vector<tq::RamKvImagePtr>& input, tq::RamKvTier tier) {
-    std::vector<tq::RamKvImagePtr> result;
+std::vector<tyloi::encoding::qsa::RamKvImagePtr> encode(const std::vector<tyloi::encoding::qsa::RamKvImagePtr>& input,
+                                                        tq::RamKvTier tier) {
+    std::vector<tyloi::encoding::qsa::RamKvImagePtr> result;
     for (const auto& old : input) {
-        tq::MicroblockImage src;
+        tyloi::encoding::qsa::MicroblockImage src;
         const auto bytes = tier == tq::RamKvTier::Affine8 ? 256 : 128;
         src.key.assign(old->key, old->key + bytes);
         src.value.assign(old->value, old->value + bytes);
@@ -72,14 +73,14 @@ void check_backed_eviction(const std::filesystem::path& root) {
     config.session_ssd = disk(root);
     tq::RamKvStore store(
         config, allocate,
-        [](const auto&, auto) -> std::vector<tq::RamKvImagePtr> {
+        [](const auto&, auto) -> std::vector<tyloi::encoding::qsa::RamKvImagePtr> {
             throw std::runtime_error("Eviction with a durable backing invoked the codec");
         },
         [](const auto&) {});
     auto backing = std::make_shared<tq::RamKvBacking>();
     backing->key_bytes = backing->value_bytes = 512;
     backing->tier = tq::RamKvTier::Fp16;
-    qsa_test::reader(*backing).read_range = [](std::size_t, std::size_t) -> std::vector<std::uint8_t> {
+    tyloi::test::reader(*backing).read_range = [](std::size_t, std::size_t) -> std::vector<std::uint8_t> {
         throw std::runtime_error("Eviction read the durable backing");
     };
     const std::array<std::size_t, 3> sizes{1024, 512, 256};
@@ -100,7 +101,7 @@ void check_pressure_spill_preserves_precision(const std::filesystem::path& root)
     config.session_ssd = disk(root);
     tq::RamKvStore store(
         config, allocate,
-        [](const auto&, auto) -> std::vector<tq::RamKvImagePtr> {
+        [](const auto&, auto) -> std::vector<tyloi::encoding::qsa::RamKvImagePtr> {
             throw std::runtime_error("A partial precision batch was sent to the codec");
         },
         [](const auto&) {});
@@ -138,7 +139,7 @@ void check_fixed_precision(const std::filesystem::path& root) {
                 cfg.session_ssd = disk(root / std::to_string(tier));
             tq::RamKvStore store(
                 cfg, allocate,
-                [](const auto&, auto) -> std::vector<tq::RamKvImagePtr> {
+                [](const auto&, auto) -> std::vector<tyloi::encoding::qsa::RamKvImagePtr> {
                     throw std::runtime_error("Fixed precision invoked a quantization codec");
                 },
                 [](const auto&) {});
@@ -206,7 +207,7 @@ void check_deferred_reads(const std::filesystem::path& root) {
     require(allocations == before_allocations && !store.resident(0) && store.stats().ram_bytes == 1024);
     store.truncate(1);
     store.append(image(31, 256, 4), {1024, 512, 256}, 1);
-    tq::RamKvImage borrowed;
+    tyloi::encoding::qsa::RamKvImage borrowed;
     borrowed.key = bytes.key.data();
     borrowed.value = bytes.value.data();
     borrowed.key_bytes = bytes.key.size();
@@ -240,7 +241,9 @@ void check_deferred_reads(const std::filesystem::path& root) {
     auto fp16 = std::make_shared<tq::RamKvBacking>();
     fp16->key_bytes = fp16->value_bytes = 512;
     fp16->tier = tq::RamKvTier::Fp16;
-    qsa_test::reader(*fp16).read_range = [](std::size_t, std::size_t) { return std::vector<std::uint8_t>(1024, 37); };
+    tyloi::test::reader(*fp16).read_range = [](std::size_t, std::size_t) {
+        return std::vector<std::uint8_t>(1024, 37);
+    };
     store.append(image(37, 256, 4), {1024, 512, 256}, 1, fp16);
     require(store.maintain(0).fits() && store.graph_reads_supported());
     const auto packed = store.snapshot(1);
@@ -272,22 +275,22 @@ void check_session_read_window(const std::filesystem::path& root) {
         requests.push_back({blocks[2 * i], destinations[i].data() + 16, 1024});
     requests.push_back({blocks[0], destinations.back().data() + 16, 1024});
     std::reverse(requests.begin(), requests.end());
-    require(!tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
+    require(!tyloi::io::ScopedFileReadWindow::read_ahead_enabled());
     const auto before = store.stats();
     store.read_into_batch(requests);
     const auto random = store.stats();
     {
-        tyloinfer::ScopedFileReadWindow recovery;
-        require(tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
+        tyloi::io::ScopedFileReadWindow recovery;
+        require(tyloi::io::ScopedFileReadWindow::read_ahead_enabled());
         {
-            tyloinfer::ScopedFileReadWindow nested(false);
-            require(!tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
+            tyloi::io::ScopedFileReadWindow nested(false);
+            require(!tyloi::io::ScopedFileReadWindow::read_ahead_enabled());
         }
-        require(tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
+        require(tyloi::io::ScopedFileReadWindow::read_ahead_enabled());
         store.read_into_batch(requests);
     }
     const auto sequential = store.stats();
-    require(!tyloinfer::ScopedFileReadWindow::read_ahead_enabled());
+    require(!tyloi::io::ScopedFileReadWindow::read_ahead_enabled());
     require(sequential.reads - random.reads < random.reads - before.reads);
     require(sequential.read_bytes - random.read_bytes <= 2 * requests.size() * 1024);
     for (unsigned i = 0; i < destinations.size(); ++i) {
@@ -299,7 +302,7 @@ void check_session_read_window(const std::filesystem::path& root) {
     invalid.back().bytes++;
     const auto reads = store.stats().reads;
     try {
-        tyloinfer::ScopedFileReadWindow recovery;
+        tyloi::io::ScopedFileReadWindow recovery;
         store.read_into_batch(invalid);
         require(false);
     } catch (const std::invalid_argument&) {
@@ -417,7 +420,7 @@ void check_mixed_precision_recall(const std::filesystem::path& root) {
         backing->tier = tq::RamKvTier(tier);
         const auto data = std::make_shared<std::vector<std::uint8_t>>(original->key, original->key + size / 2);
         data->insert(data->end(), original->value, original->value + size / 2);
-        qsa_test::reader(*backing).read_range = [data](std::size_t, std::size_t) { return *data; };
+        tyloi::test::reader(*backing).read_range = [data](std::size_t, std::size_t) { return *data; };
         tq::RamKvStoreConfig cfg;
         cfg.pressure.canonical_tier = tq::RamKvTier::Tq4;
         cfg.pressure.quantize_tokens = 4;
@@ -483,7 +486,7 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
             backing->key_bytes = backing->value_bytes = 1024;
             backing->key_bits = backing->value_bits = 4;
             backing->tier = tq::RamKvTier::Tq4;
-            qsa_test::reader(*backing).read_range = [](std::size_t, std::size_t) -> std::vector<std::uint8_t> {
+            tyloi::test::reader(*backing).read_range = [](std::size_t, std::size_t) -> std::vector<std::uint8_t> {
                 throw std::runtime_error("Sparse restore read an SSD-only block");
             };
             snapshot.blocks.push_back({{}, backing, {8192, 4096, 2048}, 0, id, tq::RamKvTier::Ssd});
@@ -497,8 +500,8 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
         std::size_t* live;
         ~Counted() { *live -= bytes; }
     };
-    const auto counted = [&](const tq::MicroblockImage& input) {
-        auto result = std::make_shared<tq::RamKvImage>(*allocate(input));
+    const auto counted = [&](const tyloi::encoding::qsa::MicroblockImage& input) {
+        auto result = std::make_shared<tyloi::encoding::qsa::RamKvImage>(*allocate(input));
         const auto bytes = result->bytes();
         live += bytes;
         peak = std::max(peak, live);
@@ -509,11 +512,11 @@ void check_sparse_restore_batches(const std::filesystem::path& root) {
         ++codec_calls;
         largest = std::max(largest, input.size());
         require(input.size() <= batch);
-        std::vector<tq::RamKvImagePtr> result;
+        std::vector<tyloi::encoding::qsa::RamKvImagePtr> result;
         for (const auto& source : input) {
             const auto value = image(source->key[0], tier == tq::RamKvTier::Affine8 ? 4096 : 2048,
                                      tier == tq::RamKvTier::Affine8 ? 254 : 4);
-            tq::MicroblockImage bytes;
+            tyloi::encoding::qsa::MicroblockImage bytes;
             bytes.key.assign(value->key, value->key + value->key_bytes);
             bytes.value.assign(value->value, value->value + value->value_bytes);
             bytes.key_bits = value->key_bits;
@@ -631,7 +634,7 @@ void check_restore_observer(const std::filesystem::path& root) {
         backing->key_bytes = backing->value_bytes = 128;
         backing->key_bits = backing->value_bits = 4;
         backing->tier = tq::RamKvTier::Tq4;
-        qsa_test::reader(*backing).read_range = [&, id](std::size_t, std::size_t) {
+        tyloi::test::reader(*backing).read_range = [&, id](std::size_t, std::size_t) {
             ++reads;
             return std::vector<std::uint8_t>(256, std::uint8_t(id));
         };
@@ -704,7 +707,7 @@ void check_admit_view(const std::filesystem::path& root) {
         const std::size_t size = tier == 0 ? 1024 : tier == 1 ? 512 : 256, kb = size / 2 - 3, vb = size - kb;
         std::vector<std::uint8_t> payload(size + 11, 31);
         std::fill(payload.begin() + kb + 11, payload.end(), 73);
-        tq::RamKvImage view;
+        tyloi::encoding::qsa::RamKvImage view;
         view.key = payload.data();
         view.value = payload.data() + kb + 11;
         view.key_bytes = kb;
@@ -720,7 +723,7 @@ void check_admit_view(const std::filesystem::path& root) {
         backing->value_bits = view.value_bits;
         backing->key_state_bits = 14;
         backing->value_state_bits = 16;
-        qsa_test::reader(*backing).read_range = [kb, vb](std::size_t, std::size_t) {
+        tyloi::test::reader(*backing).read_range = [kb, vb](std::size_t, std::size_t) {
             std::vector<std::uint8_t> bytes(kb + vb, 31);
             std::fill(bytes.begin() + kb, bytes.end(), 73);
             return bytes;
@@ -732,7 +735,7 @@ void check_admit_view(const std::filesystem::path& root) {
         bool skip = false, fail = false, reject = false;
         tq::RamKvStore store(
             config,
-            [](const auto&) -> tq::RamKvImagePtr {
+            [](const auto&) -> tyloi::encoding::qsa::RamKvImagePtr {
                 throw std::runtime_error("Deferred view admission used temporary K/V arrays");
             },
             encode,
@@ -740,7 +743,7 @@ void check_admit_view(const std::filesystem::path& root) {
                 if (reject)
                     throw std::runtime_error("View publication failure");
             },
-            [&](const tq::RamKvImage& source) -> tq::RamKvImagePtr {
+            [&](const tyloi::encoding::qsa::RamKvImage& source) -> tyloi::encoding::qsa::RamKvImagePtr {
                 require(source.key == view.key && source.value == view.value && source.key_state_bits == 14);
                 if (skip)
                     return {};
@@ -750,7 +753,7 @@ void check_admit_view(const std::filesystem::path& root) {
                 auto bytes = std::make_shared<std::vector<std::uint8_t>>(source.bytes());
                 std::memcpy(bytes->data(), source.key, kb);
                 std::memcpy(bytes->data() + kb, source.value, vb);
-                auto result = std::make_shared<tq::RamKvImage>(source);
+                auto result = std::make_shared<tyloi::encoding::qsa::RamKvImage>(source);
                 result->owner = bytes;
                 result->key = bytes->data();
                 result->value = bytes->data() + kb;
@@ -815,7 +818,7 @@ void check_read_views(const std::filesystem::path& root) {
         backing->key_bytes = backing->value_bytes = 128;
         backing->key_bits = backing->value_bits = 4;
         backing->tier = tq::RamKvTier::Tq4;
-        qsa_test::reader(*backing).read_range = [&](std::size_t, std::size_t) {
+        tyloi::test::reader(*backing).read_range = [&](std::size_t, std::size_t) {
             std::vector<std::uint8_t> bytes;
             bytes.reserve(4096);
             bytes.resize(256, 19);
@@ -893,7 +896,7 @@ void check_read_views(const std::filesystem::path& root) {
 void check_read_into(const std::filesystem::path& root) {
     for (bool borrowed : {false, true}) {
         const auto cfg = read_config(root, borrowed);
-        tq::MicroblockImage raw;
+        tyloi::encoding::qsa::MicroblockImage raw;
         raw.key.assign(129, 37);
         raw.value.assign(127, 53);
         raw.key_bits = raw.value_bits = 4;
@@ -909,13 +912,13 @@ void check_read_into(const std::filesystem::path& root) {
         backing->key_state_bits = 14;
         backing->value_state_bits = 12;
         backing->tier = tq::RamKvTier::Tq4;
-        qsa_test::reader(*backing).read_range = [&](std::size_t, std::size_t) {
+        tyloi::test::reader(*backing).read_range = [&](std::size_t, std::size_t) {
             ++vector_reads;
             std::vector<std::uint8_t> bytes(256, 37);
             std::fill(bytes.begin() + 129, bytes.end(), 53);
             return bytes;
         };
-        qsa_test::reader(*backing).read_range_into = [&](std::size_t, std::uint8_t* output, std::size_t count) {
+        tyloi::test::reader(*backing).read_range_into = [&](std::size_t, std::uint8_t* output, std::size_t count) {
             require(count == 256);
             ++direct_reads;
             std::fill(output, output + 129, 37);
@@ -950,7 +953,7 @@ void check_read_into(const std::filesystem::path& root) {
         require(buffer->at(128) == 37 && buffer->at(144) == 53 && buffer->at(270) == 53);
         require(buffer->at(271) == 0x6a && buffer->at(272) == 0x6a && !allocations);
         require(store.stats().ssd_read_bytes == 256);
-        auto image = std::make_shared<tq::RamKvImage>();
+        auto image = std::make_shared<tyloi::encoding::qsa::RamKvImage>();
         image->owner = buffer;
         image->key = buffer->data();
         image->value = buffer->data() + 144;
@@ -1063,7 +1066,7 @@ void check_batch_reads(const std::filesystem::path& root) {
     tq::RamKvSnapshotBlock prefix;
     auto borrowed = std::make_shared<tq::RamKvBacking>(*backing);
     unsigned prefix_reads = 0;
-    auto& reader = qsa_test::reader(*borrowed);
+    auto& reader = tyloi::test::reader(*borrowed);
     reader.read_range_into = [&](std::size_t, std::uint8_t* p, std::size_t n) {
         ++prefix_reads;
         std::fill(p, p + n, 55);
@@ -1164,7 +1167,7 @@ void check_random_prefix_batch() {
         transferred += count;
         std::memcpy(destination, bytes.data() + offset, count);
     };
-    const auto read_batch = [&](const std::vector<tyloi::ReadSpan>& spans) {
+    const auto read_batch = [&](const std::vector<tyloi::encoding::ReadSpan>& spans) {
         ++batches;
         for (const auto& span : spans) {
             transferred += span.size;
@@ -1208,7 +1211,7 @@ void check_random_prefix_batch() {
     store.read_cpu_into_batch(reads, false);
     require(single == 3 && batches == 1 && transferred == 216);
     const auto before = single;
-    std::vector<tyloi::ReadSpan> bad{{0, reinterpret_cast<std::byte*>(output[0].data()), 1}, {0, nullptr, 1}};
+    std::vector<tyloi::encoding::ReadSpan> bad{{0, reinterpret_cast<std::byte*>(output[0].data()), 1}, {0, nullptr, 1}};
     try {
         source->read_into_batch(bad);
         require(false);
@@ -1238,7 +1241,7 @@ void check_random_prefix_batch() {
         [](const auto& layout, std::size_t remaining) {
             require(layout.key_bytes == 17 && layout.value_bytes == 19 && remaining > 0);
             auto storage = std::make_shared<std::vector<std::uint8_t>>(64, 0xa5);
-            auto image = std::make_shared<tq::RamKvImage>(layout);
+            auto image = std::make_shared<tyloi::encoding::qsa::RamKvImage>(layout);
             image->owner = storage;
             image->key = storage->data();
             image->value = storage->data() + 32;
@@ -1271,15 +1274,15 @@ void check_shared_prefix_restore() {
     backing->key_bytes = backing->value_bytes = 128;
     backing->key_bits = backing->value_bits = 4;
     backing->tier = tq::RamKvTier::Tq4;
-    qsa_test::reader(*backing).read_range = [](std::size_t, std::size_t count) {
+    tyloi::test::reader(*backing).read_range = [](std::size_t, std::size_t count) {
         return std::vector<std::uint8_t>(count, 0x3a);
     };
     subset->bind_prefix(0, backing);
     require(!original.backing(0) && original.backing(1) == backing && !original.backing(2));
     subset = original.snapshot(2, 1);
-    std::vector<tq::RamKvImagePtr> shared;
+    std::vector<tyloi::encoding::qsa::RamKvImagePtr> shared;
     for (const auto& block : subset->blocks) {
-        auto lease = std::make_shared<tq::RamKvImage>(*block.image);
+        auto lease = std::make_shared<tyloi::encoding::qsa::RamKvImage>(*block.image);
         lease->shared_prefix_allocation = true;
         shared.push_back(std::move(lease));
     }
@@ -1302,7 +1305,7 @@ void check_shared_prefix_restore() {
             return encode(images, tier);
         },
         0,
-        [&](const auto&, std::size_t) -> tq::RamKvImagePtr {
+        [&](const auto&, std::size_t) -> tyloi::encoding::qsa::RamKvImagePtr {
             ++reservations;
             throw std::runtime_error("Shared prefix requested another allocation");
         },
@@ -1313,7 +1316,7 @@ void check_shared_prefix_restore() {
     restored.relocate([](const auto& images) {
         std::vector<tq::RamKvRelocation> changed;
         for (std::size_t i = 0; i < images.size(); ++i) {
-            auto lease = std::make_shared<tq::RamKvImage>(*images[i]);
+            auto lease = std::make_shared<tyloi::encoding::qsa::RamKvImage>(*images[i]);
             lease->shared_prefix_allocation = false;
             changed.push_back({i, std::move(lease)});
         }
@@ -1338,7 +1341,7 @@ void check_shared_prefix_registry(const std::filesystem::path& directory) {
     }
     auto reader = std::make_shared<tq::RamKvReadSource>();
     reader->bytes = 512;
-    reader->file_reader = std::make_shared<tyloi::FileRangeReader>(path, tyloi::FileReadMode::Buffered);
+    reader->file_reader = std::make_shared<tyloi::io::FileRangeReader>(path, tyloi::io::FileReadMode::Buffered);
     auto backing = std::make_shared<tq::RamKvBacking>();
     backing->source = reader;
     backing->key_bytes = backing->value_bytes = 128;
@@ -1371,7 +1374,7 @@ void check_shared_prefix_registry(const std::filesystem::path& directory) {
     require(!registry.find(changed));
     altered->offset = 0;
     auto other = std::make_shared<tq::RamKvReadSource>(*reader);
-    other->file_reader = std::make_shared<tyloi::FileRangeReader>(path, tyloi::FileReadMode::Buffered);
+    other->file_reader = std::make_shared<tyloi::io::FileRangeReader>(path, tyloi::io::FileReadMode::Buffered);
     altered->source = other;
     require(!registry.find(changed));
     resident.blocks.clear();
@@ -1397,7 +1400,7 @@ void check_relocation() {
     const auto relocate = [](const auto& images) {
         return std::vector<tq::RamKvRelocation>{
             {1,
-             allocate(tq::MicroblockImage{
+             allocate(tyloi::encoding::qsa::MicroblockImage{
                  std::vector<std::uint8_t>(images[1]->key, images[1]->key + images[1]->key_bytes),
                  std::vector<std::uint8_t>(images[1]->value, images[1]->value + images[1]->value_bytes),
                  images[1]->key_bits, images[1]->value_bits, images[1]->key_state_bits, images[1]->value_state_bits})}};
@@ -1451,7 +1454,7 @@ void check_native_file_batch(const std::filesystem::path& root, bool packed = fa
         }
         sources[i] = std::make_shared<tq::RamKvReadSource>();
         sources[i]->bytes = data[i].size() - 31;
-        sources[i]->file_reader = std::make_shared<tyloi::FileRangeReader>(path, tyloi::FileReadMode::Buffered);
+        sources[i]->file_reader = std::make_shared<tyloi::io::FileRangeReader>(path, tyloi::io::FileReadMode::Buffered);
         sources[i]->file_offset = 31;
     }
     tq::RamKvStore store({}, allocate, encode, [](const auto&) {});
@@ -1517,7 +1520,8 @@ void check_sequential_file_reads(const std::filesystem::path& root, bool packed 
         }
         sources[file] = std::make_shared<tq::RamKvReadSource>();
         sources[file]->bytes = data[file].size() - 31;
-        sources[file]->file_reader = std::make_shared<tyloi::FileRangeReader>(path, tyloi::FileReadMode::Buffered);
+        sources[file]->file_reader =
+            std::make_shared<tyloi::io::FileRangeReader>(path, tyloi::io::FileReadMode::Buffered);
         sources[file]->file_offset = 31;
     }
     tq::RamKvStore store({}, allocate, encode, [](const auto&) {});
@@ -1532,7 +1536,7 @@ void check_sequential_file_reads(const std::filesystem::path& root, bool packed 
     std::vector<tq::RamKvReadInto> reads;
     for (std::size_t i = 0; i < blocks.size(); ++i) {
         if (i % 65 == 64) {
-            tq::MicroblockImage src;
+            tyloi::encoding::qsa::MicroblockImage src;
             src.key.assign(17, std::uint8_t(i));
             src.value.assign(19, std::uint8_t(i + 7));
             blocks[i].image = allocate(src);
@@ -1563,12 +1567,13 @@ void check_sequential_file_reads(const std::filesystem::path& root, bool packed 
     read_batch(reads, true);
     check();
     require(store.stats().ssd_read_bytes == 3 * 64 * 36);
-    tyloi::FileReadStats file_stats;
+    tyloi::io::FileReadStats file_stats;
     for (const auto& source : sources)
-        tyloi::add_file_read_stats(file_stats, source->file_reader->stats());
+        tyloi::io::add_file_read_stats(file_stats, source->file_reader->stats());
     require(file_stats.calls == 3 && file_stats.logical_bytes >= 3 * 64 * 36 &&
             file_stats.logical_bytes <= 2 * 3 * 64 * 36);
-    require(tq::RamKvStore::sequential_read_workspace(reads.size()) >= reads.size() * sizeof(tyloi::ReadSpan));
+    require(tq::RamKvStore::sequential_read_workspace(reads.size()) >=
+            reads.size() * sizeof(tyloi::encoding::ReadSpan));
     try {
         (void)tq::RamKvStore::sequential_read_workspace(SIZE_MAX);
         require(false);
@@ -1746,7 +1751,7 @@ void check_indexed_precision_planning() {
                             changes.emplace_back(row.id, row.tier);
                 });
                 std::vector<tq::RamPressureBlock> blocks;
-                std::vector<tq::RamKvImagePtr> readers;
+                std::vector<tyloi::encoding::qsa::RamKvImagePtr> readers;
                 for (std::size_t id = 0; id < 96; ++id) {
                     const auto tier = tq::RamKvTier(id % 3);
                     const auto access = id * 17 % 101;
@@ -1790,7 +1795,7 @@ void check_protected_floor_planning() {
                 cfg.pressure.quantize_tokens = 16;
                 tq::RamKvStore store(cfg, allocate, encode, [](const auto&) {});
                 std::vector<tq::RamPressureBlock> blocks;
-                std::vector<tq::RamKvImagePtr> readers;
+                std::vector<tyloi::encoding::qsa::RamKvImagePtr> readers;
                 for (std::size_t id = 0; id < 22; ++id) {
                     // Both higher tiers contain less than a complete conversion
                     // batch. The cold TQ4 population includes optional readers.
@@ -2003,7 +2008,7 @@ int main(int argc, char** argv) try {
         backing->key_bytes = backing->value_bytes = 128;
         backing->key_bits = backing->value_bits = 4;
         backing->tier = tq::RamKvTier::Tq4;
-        qsa_test::reader(*backing).read_range = [&](std::size_t, std::size_t) {
+        tyloi::test::reader(*backing).read_range = [&](std::size_t, std::size_t) {
             if (first.exchange(false)) {
                 started.set_value();
                 resumed.wait();
@@ -2140,7 +2145,7 @@ int main(int argc, char** argv) try {
         auto affine8 = fixed;
         affine8.pressure.canonical_tier = tq::RamKvTier::Affine8;
         affine8.pressure.adaptive_precision = false;
-        const auto unexpected_encode = [](const auto&, auto) -> std::vector<tq::RamKvImagePtr> {
+        const auto unexpected_encode = [](const auto&, auto) -> std::vector<tyloi::encoding::qsa::RamKvImagePtr> {
             throw std::logic_error("Fixed INT8 KV invoked the re-encoder");
         };
         tq::RamKvStore source(affine8, allocate, unexpected_encode, [](const auto&) {});
@@ -2314,7 +2319,7 @@ int main(int argc, char** argv) try {
         borrowed->key_bytes = borrowed->value_bytes = 128;
         borrowed->key_bits = borrowed->value_bits = 4;
         borrowed->tier = tq::RamKvTier::Tq4;
-        qsa_test::reader(*borrowed).read_range = [range](std::size_t, std::size_t) {
+        tyloi::test::reader(*borrowed).read_range = [range](std::size_t, std::size_t) {
             return range->read_range(101, 256);
         };
         auto borrowed_config = fixed;

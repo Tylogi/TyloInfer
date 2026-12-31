@@ -18,13 +18,12 @@ void pin_worker_thread(int core) {
     target.Mask = KAFFINITY(1) << (core & 63);
     (void)SetThreadGroupAffinity(GetCurrentThread(), &target, nullptr);
 #else
-    (void)pin_current_thread(core);
+    (void)memory::pin_current_thread(core);
 #endif
 }
 } // namespace
 
-ExpertPool::ExpertPool(int workers, bool pin)
-    : topology_(detect_cpu_topology(true)), pin_(pin) {
+ExpertPool::ExpertPool(int workers, bool pin) : topology_(memory::detect_cpu_topology(true)), pin_(pin) {
     if (workers < 0)
         throw std::invalid_argument("negative CPU worker count");
     if (!workers)
@@ -35,7 +34,7 @@ ExpertPool::ExpertPool(int workers, bool pin)
     // across that handoff without spinning through a whole decode layer.
     constexpr std::uint64_t handoff_spin_ns = 20'000;
     constexpr std::uint64_t completion_spin_ns = 200'000;
-    pool_ = std::make_unique<tyloi::HostParallelPool>(
+    pool_ = std::make_unique<tyloi::memory::HostParallelPool>(
         [placements, pin](std::size_t index) {
             if (pin && index < placements.size()) {
                 try {
@@ -48,16 +47,16 @@ ExpertPool::ExpertPool(int workers, bool pin)
 }
 ExpertPool::~ExpertPool() = default;
 void ExpertPool::rows(std::int64_t count, const std::function<void(std::int64_t, std::int64_t)>& callback,
-                      tyloi::HostParallelProfile* profile, bool pin_caller) {
+                      tyloi::memory::HostParallelProfile* profile, bool pin_caller) {
     if (count <= 0) {
         if (profile)
             *profile = {};
         return;
     }
     struct Restore {
-        ThreadAffinity saved;
-        ~Restore() { restore_thread_affinity(saved); }
-    } placement{pin_ && pin_caller ? pin_current_thread(topology_.host_core) : ThreadAffinity{}};
+        memory::ThreadAffinity saved;
+        ~Restore() { memory::restore_thread_affinity(saved); }
+    } placement{pin_ && pin_caller ? memory::pin_current_thread(topology_.host_core) : memory::ThreadAffinity{}};
     pool_->run(0, count, 1, participants_, callback, profile);
 }
 ExpertPool& expert_pool() {

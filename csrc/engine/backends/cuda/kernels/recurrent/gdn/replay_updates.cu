@@ -87,23 +87,25 @@ bool overlaps(const void* a, uint64_t a_bytes, const void* b, uint64_t b_bytes) 
 }
 } // namespace
 
-bool try_gdn_replay_updates_cuda(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& updates,
-                                 const ::tyloi::DenseTensor& initial_conv, const ::tyloi::DenseTensor& initial_state,
-                                 ::tyloi::DenseTensor& next_conv, ::tyloi::DenseTensor& next_state, int64_t keep,
-                                 bool transposed, const ::tyloi::DenseTensor& retained_by_sequence) {
+bool try_gdn_replay_updates_cuda(const tyloi::tensor::DenseTensor& qkv, const tyloi::tensor::DenseTensor& updates,
+                                 const tyloi::tensor::DenseTensor& initial_conv,
+                                 const tyloi::tensor::DenseTensor& initial_state, tyloi::tensor::DenseTensor& next_conv,
+                                 tyloi::tensor::DenseTensor& next_state, int64_t keep, bool transposed,
+                                 const tyloi::tensor::DenseTensor& retained_by_sequence) {
     if (!qkv.defined() || !qkv.is_cuda() || qkv.dim() != 3 || qkv.size(0) < 1 || qkv.size(1) < 1 || qkv.size(1) > 8 ||
         qkv.size(2) < 1 || qkv.stride(2) != 1 || qkv.stride(1) < qkv.size(2) || keep < 1 || keep > qkv.size(1) ||
-        (qkv.scalar_type() != ::tyloi::kFloat16 && qkv.scalar_type() != ::tyloi::kFloat32))
+        (qkv.scalar_type() != tyloi::tensor::kFloat16 && qkv.scalar_type() != tyloi::tensor::kFloat32))
         return false;
-    const auto real = [&](const ::tyloi::DenseTensor& x) {
-        return x.defined() && x.is_cuda() && x.device() == qkv.device() && x.scalar_type() == ::tyloi::kFloat32 &&
+    const auto real = [&](const tyloi::tensor::DenseTensor& x) {
+        return x.defined() && x.is_cuda() && x.device() == qkv.device() && x.scalar_type() == tyloi::tensor::kFloat32 &&
                x.is_contiguous();
     };
     const auto batch = qkv.size(0), tokens = qkv.size(1);
     const bool batched = retained_by_sequence.defined();
-    if (batched && (!retained_by_sequence.is_cuda() || retained_by_sequence.device() != qkv.device() ||
-                    retained_by_sequence.scalar_type() != ::tyloi::kInt64 || !retained_by_sequence.is_contiguous() ||
-                    retained_by_sequence.sizes().vec() != std::vector<int64_t>({batch})))
+    if (batched &&
+        (!retained_by_sequence.is_cuda() || retained_by_sequence.device() != qkv.device() ||
+         retained_by_sequence.scalar_type() != tyloi::tensor::kInt64 || !retained_by_sequence.is_contiguous() ||
+         retained_by_sequence.sizes().vec() != std::vector<int64_t>({batch})))
         return false;
     if (!real(updates) || !real(initial_conv) || !real(initial_state) || !real(next_conv) || !real(next_state) ||
         (batched ? updates.dim() != 4 : updates.dim() != 3 || batch != 1))
@@ -116,7 +118,7 @@ bool try_gdn_replay_updates_cuda(const ::tyloi::DenseTensor& qkv, const ::tyloi:
         initial_state.sizes().vec() != std::vector<int64_t>({batch, heads, 128, 128}) ||
         next_conv.sizes() != initial_conv.sizes() || next_state.sizes() != initial_state.sizes())
         return false;
-    const int bytes_per_value = qkv.scalar_type() == ::tyloi::kFloat32 ? 4 : 2;
+    const int bytes_per_value = qkv.scalar_type() == tyloi::tensor::kFloat32 ? 4 : 2;
     const auto safe = uint64_t(std::numeric_limits<int64_t>::max()) / bytes_per_value;
     if (uint64_t(qkv.size(2)) > safe ||
         (qkv.size(1) > 1 && uint64_t(qkv.stride(1)) > (safe - uint64_t(qkv.size(2))) / uint64_t(qkv.size(1) - 1)))
@@ -125,7 +127,7 @@ bool try_gdn_replay_updates_cuda(const ::tyloi::DenseTensor& qkv, const ::tyloi:
     if (batch > 1 && uint64_t(qkv.stride(0)) > (safe - sequence_elements) / uint64_t(batch - 1))
         return false;
     const uint64_t qkv_bytes = ((batch - 1) * uint64_t(qkv.stride(0)) + sequence_elements) * bytes_per_value;
-    const auto overlap = [](const ::tyloi::DenseTensor& a, const ::tyloi::DenseTensor& b) {
+    const auto overlap = [](const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b) {
         return overlaps(a.data_ptr(), a.nbytes(), b.data_ptr(), b.nbytes());
     };
     if ((initial_state.data_ptr() != next_state.data_ptr() && overlap(initial_state, next_state)) ||
@@ -150,7 +152,7 @@ bool try_gdn_replay_updates_cuda(const ::tyloi::DenseTensor& qkv, const ::tyloi:
                 qkv.data_ptr(), updates.data_ptr<float>(), initial_state.data_ptr<float>(),
                 next_state.data_ptr<float>(), initial_conv.data_ptr<float>(), next_conv.data_ptr<float>(),
                 qkv.stride(1), qkv.stride(0), heads, initial_state.numel(), qkv.size(2), state_blocks, total_blocks,
-                int(tokens), int(keep), qkv.scalar_type() == ::tyloi::kFloat32,
+                int(tokens), int(keep), qkv.scalar_type() == tyloi::tensor::kFloat32,
                 batched ? retained_by_sequence.data_ptr<int64_t>() : nullptr);
     };
     if (transposed) {

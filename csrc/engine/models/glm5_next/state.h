@@ -11,20 +11,20 @@
 
 namespace tyloi::cuda::glm5_next {
 
-using DenseTensor = ::tyloi::DenseTensor;
+using DenseTensor = tensor::DenseTensor;
 struct Model;
 
 struct KdaState {
-    DenseTensor conv, recurrent, rollback_conv, rollback_recurrent;
+    tensor::DenseTensor conv, recurrent, rollback_conv, rollback_recurrent;
     void reset() {
-        conv = DenseTensor();
-        recurrent = DenseTensor();
+        conv = tensor::DenseTensor();
+        recurrent = tensor::DenseTensor();
         commit();
     }
     bool pending() const { return rollback_conv.defined(); }
     void commit() {
-        rollback_conv = DenseTensor();
-        rollback_recurrent = DenseTensor();
+        rollback_conv = tensor::DenseTensor();
+        rollback_recurrent = tensor::DenseTensor();
     }
     void rollback() {
         if (!pending())
@@ -67,14 +67,14 @@ class State : public tyloi::models::State {
     void set_position_delta(int64_t delta) noexcept { decode_position_delta = delta; }
     void preallocate() {}
     // This family allocates its request cache during reset or forward.
-    std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override { return {}; }
+    std::vector<std::pair<tensor::Device, std::size_t>> preallocate_growth() const override { return {}; }
     bool speculating() const noexcept override { return speculative_start >= 0; }
     std::int64_t confirmed_prefix() const noexcept override { return speculative_confirmed; }
     void commit_speculative() override;
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth(const tyloi::models::Input&,
-                                                              const tyloi::models::ForwardOptions&) const override;
-    std::vector<::tyloi::Tensor> storage() const override;
-    std::vector<::tyloi::Tensor*> graph_state() override { return {}; }
+    std::vector<std::pair<tensor::Device, std::size_t>> growth(const tyloi::models::Input&,
+                                                               const tyloi::models::ForwardOptions&) const override;
+    std::vector<tensor::Tensor> storage() const override;
+    std::vector<tensor::Tensor*> graph_state() override { return {}; }
     void rollback_speculative(std::int64_t accepted) override;
     TextSessionStateKind text_session_state_kind() const { return TextSessionStateKind::Unsupported; }
     bool supports_text_session_state() const { return false; }

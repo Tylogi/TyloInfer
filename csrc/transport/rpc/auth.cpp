@@ -508,8 +508,6 @@ void EndpointLease::release() noexcept {
     published_ = false;
 }
 
-namespace internal {
-
 BearerAuth::BearerAuth(std::string bearer_token) : token_(std::move(bearer_token)) {
     if (token_.empty())
         throw std::invalid_argument("bearer token must not be empty");
@@ -528,5 +526,4 @@ BearerAuth::make_interceptor_creators() const {
     return creators;
 }
 
-} // namespace internal
 } // namespace tyloi::rpc

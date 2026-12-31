@@ -10,15 +10,15 @@
 #include <random>
 #include <vector>
 
-namespace tyloi::test::packed_tq {
-struct Fixture {
+namespace tyloi::test {
+struct PackedTqFixture {
     int outputs, width, gslog;
     bool columns;
     std::vector<std::uint64_t> descriptors;
     std::vector<std::uint32_t> words;
     std::vector<std::uint8_t> scales;
 
-    Fixture(int out, int stored, bool column_scales, int group_log, unsigned salt = 97)
+    PackedTqFixture(int out, int stored, bool column_scales, int group_log, unsigned salt = 97)
         : outputs(out), width(stored), gslog(group_log), columns(column_scales), descriptors(out) {
         std::mt19937 random(salt);
         const int groups = (width + (1 << gslog) - 1) >> gslog;
@@ -48,9 +48,17 @@ struct Fixture {
     }
 
     cpu::PackedTqView view(int logical = 0) const {
-        return {
-            descriptors.data(),        words.data(), scales.data(), kTqRelative, words.size(), scales.size(), outputs,
-            logical ? logical : width, width,        gslog,         columns};
+        return {descriptors.data(),
+                words.data(),
+                scales.data(),
+                encoding::kTqRelative,
+                words.size(),
+                scales.size(),
+                outputs,
+                logical ? logical : width,
+                width,
+                gslog,
+                columns};
     }
 
     std::vector<std::uint8_t> wire() const {
@@ -64,7 +72,7 @@ struct Fixture {
                                                         {20, columns ? 1u : 0u},
                                                         {24, std::uint32_t(1u << gslog)},
                                                         {28, std::uint32_t(words.size() * 4)}})
-            TqLayout::integer(result.data() + offset, value, 4);
+            encoding::TqLayout::integer(result.data() + offset, value, 4);
         std::memcpy(result.data() + 64, descriptors.data(), descriptors.size() * 8);
         std::memcpy(result.data() + 64 + descriptors.size() * 8, scales.data(), scales.size());
         std::memcpy(result.data() + 64 + descriptors.size() * 8 + scales.size(), words.data(), words.size() * 4);
@@ -104,7 +112,7 @@ struct Fixture {
         } else {
             const int groups = (width + (1 << gslog) - 1) >> gslog;
             const auto group = row * groups + (column >> gslog);
-            return ggml_fp16_to_fp32(kTqRelative[(scales[group / 2] >> ((group & 1) * 4)) & 15]);
+            return ggml_fp16_to_fp32(encoding::kTqRelative[(scales[group / 2] >> ((group & 1) * 4)) & 15]);
         }
     }
 
@@ -137,4 +145,4 @@ inline double factored_dot_bound(int columns, double magnitude, bool simd) {
     const double error = steps * 0x1p-24;
     return error / (1 - error) * magnitude + 0x1p-125;
 }
-} // namespace tyloi::test::packed_tq
+} // namespace tyloi::test

@@ -57,7 +57,7 @@ struct BatchRow : BatchRequest, BatchDraft {
     using BatchRequest::BatchRequest;
     std::optional<Residency::Routes> planned_prefill_routes;
     std::optional<Sampler> sampler;
-    Tensor counts, ids;
+    tensor::Tensor counts, ids;
     std::vector<std::unique_ptr<Executor::Timer>> timers;
     std::unique_ptr<models::BatchState> state;
     std::int64_t row = -1;
@@ -67,7 +67,7 @@ struct BatchRow : BatchRequest, BatchDraft {
     std::size_t live_prefix_tokens = 0;
     bool short_continuation = false;
     std::uint64_t last_decode_epoch = 0;
-    Tensor raw;
+    tensor::Tensor raw;
     models::Decoded verified;
     mtp::HistoryLookup history_lookup;
     bool history_draft = false;
@@ -82,9 +82,9 @@ struct BatchRow : BatchRequest, BatchDraft {
     mtp::GenerationStats mtp_stats;
     mtp::DepthPolicy::Clock::time_point started;
     std::int64_t predictor_token = 0;
-    std::vector<Tensor> predictor_history;
+    std::vector<tensor::Tensor> predictor_history;
     std::vector<std::int64_t> predictor_history_ids;
-    Tensor predictor_history_and_anchor;
+    tensor::Tensor predictor_history_and_anchor;
     std::size_t accepted = 0, route_offset = 0;
     bool draft_initialized = false;
     bool confidence_window = false;
@@ -119,7 +119,7 @@ class Ops {
     using State = BatchState<Request>;
     using Sample = models::BatchSample;
     struct Decoded {
-        Tensor logits;
+        tensor::Tensor logits;
         std::vector<std::int64_t> sampled;
         bool speculative = false;
     };
@@ -127,13 +127,13 @@ class Ops {
     static constexpr bool isolate_context_growth_failures = true;
 
     Ops(models::CausalModel& model, std::unique_ptr<models::Batch> batch, Executor& executor, Residency& weights,
-        Budget& budget, state::Sessions& sessions, ContinuousBatchConfig config, Device device, bool packed,
+        Budget& budget, state::Sessions& sessions, ContinuousBatchConfig config, tensor::Device device, bool packed,
         std::int64_t packed_tokens, models::ForwardOptions forward, Executor* predictor_execution)
         : model_(model), batch_(std::move(batch)), executor_(executor), weights_(weights), budget_(&budget),
           sessions_(sessions), config_(std::move(config)), device_(device), packed_(packed),
           packed_tokens_(packed_tokens), forward_(std::move(forward)), mtp_(model.predictor()),
           predictor_execution_(predictor_execution) {
-        if (!batch_ || config_.max_sequences == 0 || config_.max_sequences > max_continuous_batch_sequences)
+        if (!batch_ || config_.max_sequences == 0 || config_.max_sequences > memory::max_continuous_batch_sequences)
             throw std::invalid_argument("continuous batching supports 1..32 requests");
     }
 
@@ -185,7 +185,7 @@ class Ops {
             reserve(row->initial_growth_bytes(), margin);
             row->initialize();
             const std::int64_t token = 17 % vocab_size();
-            const auto host = ops::reshape(ops::tensor(std::span{&token, 1}, Device(kCPU)), {1, 1});
+            const auto host = ops::reshape(ops::tensor(std::span{&token, 1}, tensor::Device(tensor::kCPU)), {1, 1});
             reserve(row->prefill_growth_bytes(1), margin);
             run_prefill({row.get()}, {ops::copy(host, device_)});
             reserve(batch_->activate_growth(*row), margin);
@@ -309,7 +309,7 @@ class Ops {
             return;
         suspend_decode();
     }
-    bool release_idle_graph(Device device) {
+    bool release_idle_graph(tensor::Device device) {
         if (device != device_ || unresolved_)
             return false;
         if (batch_->release_cached_graph())
@@ -483,7 +483,7 @@ class Ops {
             }
             Residency::PrefillReservation reservation(weights_, device_, workspace.bytes);
             std::vector<models::BatchState*> states{request->state.get()};
-            std::vector<Tensor> ids{
+            std::vector<tensor::Tensor> ids{
                 ops::contiguous(ops::slice(request->ids, 1, chunk.offset, chunk.offset + chunk.count))};
             auto result =
                 run_prefill(std::move(states), std::move(ids), {}, loan.get(), nullptr, request->prefill_cancelled)
@@ -493,7 +493,7 @@ class Ops {
                 loan->suspend();
             prime_prompt(request, chunk, result.raw);
             auto hidden = std::move(result.hidden);
-            Tensor next;
+            tensor::Tensor next;
             if (chunk.offset + chunk.count == std::int64_t(request->prompt.size()))
                 next =
                     sample_logits(*request->sampler, ops::reshape(model_.logits(ops::select(hidden, 1, -1)), {1, -1}),
@@ -589,7 +589,7 @@ class Ops {
             try {
                 Residency::PrefillReservation reservation(weights_, device_, admission.bytes);
                 std::vector<models::BatchState*> states;
-                std::vector<Tensor> ids;
+                std::vector<tensor::Tensor> ids;
                 for (auto row : rows) {
                     const auto& [request, chunk] = items[row];
                     states.push_back(request->state.get());
@@ -605,12 +605,12 @@ class Ops {
                     loan->suspend();
                 if (outputs.size() != rows.size())
                     throw std::runtime_error("invalid packed prefill output count");
-                std::vector<Tensor> hidden;
+                std::vector<tensor::Tensor> hidden;
                 for (std::size_t i = 0; i < rows.size(); ++i) {
                     prime_prompt(items[rows[i]].first, items[rows[i]].second, outputs[i].raw);
                     hidden.push_back(outputs[i].hidden);
                 }
-                std::vector<Tensor> last, next(items.size());
+                std::vector<tensor::Tensor> last, next(items.size());
                 std::vector<std::size_t> finished;
                 for (std::size_t i = 0; i < rows.size(); ++i) {
                     const auto& [request, chunk] = items[rows[i]];
@@ -835,15 +835,15 @@ class Ops {
         // metadata while the previous route submission finishes.
         if (!decode_residency_dirty_)
             weights_.admit_routes(device_, config_.cuda_graph && growth.empty());
-        auto host = ops::reshape(ops::tensor(tokens, Device(kCPU)), {-1, 1});
+        auto host = ops::reshape(ops::tensor(tokens, tensor::Device(tensor::kCPU)), {-1, 1});
         const bool greedy =
             config_.greedy && std::all_of(state.active.begin(), state.active.end(), [](const auto& request) {
                 return !request->eligible ||
                        (request->sampler->greedy() && !request->sampler->has_penalties() && !request->token_constraint);
             });
-        std::optional<Tensor> captured;
+        std::optional<tensor::Tensor> captured;
         bool capturing = false;
-        Tensor deferred_logits;
+        tensor::Tensor deferred_logits;
         const bool per_row = std::ranges::any_of(state.active, [](const auto& request) {
             return request->eligible && (request->token_constraint || request->sampler->has_penalties());
         });
@@ -892,7 +892,7 @@ class Ops {
                             prefill_budget_mul(tokens.size(), prefill_budget_mul(vocab_size(), sizeof(float)));
                         budget_->reserve_graph(models::BatchGrowth{{device_, bytes}});
                         deferred_logits = ops::empty({std::int64_t(tokens.size()), vocab_size()},
-                                                     TensorOptions{}.device(device_).dtype(kFloat32));
+                                                     tensor::TensorOptions{}.device(device_).dtype(tensor::kFloat32));
                     }
                     // Graph admission failures inside capture carry the scheduler-retryable type.
                     capturing = true;
@@ -948,7 +948,7 @@ class Ops {
             for (const auto& row : rows)
                 if (row.eligible)
                     states.push_back(row.state);
-            submit_batch(executor_, std::span<const Tensor>{&output, 1}, states);
+            submit_batch(executor_, std::span<const tensor::Tensor>{&output, 1}, states);
         } else
             weights_.schedule_route_admission(device_);
         std::vector<std::int64_t> selected;
@@ -996,8 +996,10 @@ class Ops {
             return {};
         const auto packed = ops::reshape(ops::contiguous(logits()), {count, -1});
         if (!sample_random_host_ || sample_random_host_.size(0) < count) {
-            sample_random_host_ = ops::empty({count}, TensorOptions{}.device(kCPU).dtype(kFloat32).pinned_memory(true));
-            sample_ids_host_ = ops::empty({count}, TensorOptions{}.device(kCPU).dtype(kInt64).pinned_memory(true));
+            sample_random_host_ = ops::empty(
+                {count}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32).pinned_memory(true));
+            sample_ids_host_ = ops::empty(
+                {count}, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt64).pinned_memory(true));
         }
         const auto host = sample_random_host_.dense().narrow(0, 0, count);
         auto* values = host.data_ptr<float>();
@@ -1014,14 +1016,16 @@ class Ops {
             }
         }
         if (!sample_random_device_ || sample_random_device_.size(0) < count)
-            sample_random_device_ = ops::empty({count}, TensorOptions{}.device(device_).dtype(kFloat32));
+            sample_random_device_ =
+                ops::empty({count}, tensor::TensorOptions{}.device(device_).dtype(tensor::kFloat32));
         auto random = sample_random_device_.dense().narrow(0, 0, count);
         cuda::ops::copy_into(random, host, true);
         return ops::read_integers(
             ops::sample_stochastic(packed, random, params->temperature, params->top_k, params->top_p));
     }
-    static std::vector<std::int64_t> sample_cuda_rows(const State& state, const Tensor& output, std::size_t count) {
-        std::vector<Tensor> samples;
+    static std::vector<std::int64_t> sample_cuda_rows(const State& state, const tensor::Tensor& output,
+                                                      std::size_t count) {
+        std::vector<tensor::Tensor> samples;
         samples.reserve(count);
         for (const auto& request : state.active)
             if (request->eligible) {
@@ -1193,7 +1197,7 @@ class Ops {
             throw std::logic_error("batch constraint cursor is unavailable");
         return value;
     }
-    Tensor ids_for(std::vector<std::int64_t> tokens) const {
+    tensor::Tensor ids_for(std::vector<std::int64_t> tokens) const {
         return ops::reshape(ops::tensor(tokens, device_), {1, -1});
     }
     models::MtpState& predictor(const std::shared_ptr<Request>& request) const {
@@ -1202,7 +1206,7 @@ class Ops {
             throw std::logic_error("batch predictor state is unavailable");
         return *target->predictor;
     }
-    void prime(const std::shared_ptr<Request>& request, Tensor hidden, Tensor ids) {
+    void prime(const std::shared_ptr<Request>& request, tensor::Tensor hidden, tensor::Tensor ids) {
         auto& state = predictor(request);
         if (config_.cuda_graph) {
             auto options = forward_;
@@ -1233,7 +1237,7 @@ class Ops {
         request->predictor_history_ids.clear();
         request->predictor_history_and_anchor = {};
     }
-    models::MtpContextRow block_context(const std::shared_ptr<Request>& request, const Tensor& committed) {
+    models::MtpContextRow block_context(const std::shared_ptr<Request>& request, const tensor::Tensor& committed) {
         auto& state = predictor(request);
         const auto position = request->state->position();
         const auto window = mtp_->target_context_window();
@@ -1244,7 +1248,7 @@ class Ops {
         auto hidden = ops::slice(committed, 1, committed.size(1) - rows, committed.size(1));
         return {&state, std::move(hidden), from};
     }
-    void keep_block_context(const std::shared_ptr<Request>& request, const Tensor& committed) {
+    void keep_block_context(const std::shared_ptr<Request>& request, const tensor::Tensor& committed) {
         const auto row = block_context(request, committed);
         auto& state = *row.state;
         const auto position = request->state->position();
@@ -1277,7 +1281,7 @@ class Ops {
         budget_->reserve(growth);
         auto scope = ops::dense_scope(predictor_execution_, device_);
         mtp_->append_target_context_batch(rows);
-        std::vector<Tensor> storage;
+        std::vector<tensor::Tensor> storage;
         for (const auto& request : requests)
             if (request->speculative) {
                 auto& state = predictor(request);
@@ -1296,7 +1300,7 @@ class Ops {
                 request->mtp_stats.rollback_ms += elapsed;
         return true;
     }
-    void prime_prompt(const std::shared_ptr<Request>& request, PrefillChunk chunk, const Tensor& raw) {
+    void prime_prompt(const std::shared_ptr<Request>& request, PrefillChunk chunk, const tensor::Tensor& raw) {
         if (!request->speculative)
             return;
         if (mtp_->blockwise_drafting()) {
@@ -1304,7 +1308,7 @@ class Ops {
             if (!raw || raw.dim() != 3 || raw.size(0) != 1 || raw.size(1) < rows || raw.size(1) > chunk.count)
                 throw std::logic_error("batch block predictor requires the prompt context window");
             request->raw = ops::clone(ops::slice(raw, 1, raw.size(1) - 1, raw.size(1)));
-            executor_.submit(std::span<const Tensor>{&request->raw, 1});
+            executor_.submit(std::span<const tensor::Tensor>{&request->raw, 1});
             keep_block_context(request, raw);
             return;
         }
@@ -1319,11 +1323,12 @@ class Ops {
             prime(request, ops::slice(raw, 1, 0, chunk.count - 1),
                   ops::slice(request->ids, 1, chunk.offset + 1, chunk.offset + chunk.count));
         request->raw = ops::clone(ops::slice(raw, 1, chunk.count - 1, chunk.count));
-        executor_.submit(std::span<const Tensor>{&request->raw, 1});
+        executor_.submit(std::span<const tensor::Tensor>{&request->raw, 1});
         if (predictor(request).position() != request->state->position() - 1)
             throw std::logic_error("batch MTP prompt history boundary mismatch");
     }
-    Tensor probability_logits(Tensor logits, Tensor counts, const SamplingParams& sampling) const {
+    tensor::Tensor probability_logits(tensor::Tensor logits, tensor::Tensor counts,
+                                      const SamplingParams& sampling) const {
         logits = ops::reshape(ops::contiguous(logits), {1, -1});
         if (counts) {
             logits = ops::clone(logits);
@@ -1378,9 +1383,9 @@ class Ops {
             batch_->prefetch_decode_rows(anchors);
         struct Row {
             std::shared_ptr<Request> request;
-            Tensor hidden, ids, counts;
+            tensor::Tensor hidden, ids, counts;
             int depth;
-            Tensor block;
+            tensor::Tensor block;
         };
         const bool blockwise = mtp_->blockwise_drafting();
         const auto sample_row = [&](Row& row, int depth, auto draw) {
@@ -1485,7 +1490,7 @@ class Ops {
                 active.push_back({request,
                                   std::move(hidden),
                                   ids_for(std::move(ids)),
-                                  request->counts ? ops::clone(request->counts) : Tensor{},
+                                  request->counts ? ops::clone(request->counts) : tensor::Tensor{},
                                   depth,
                                   {}});
             }
@@ -1524,8 +1529,7 @@ class Ops {
             const bool four = all_width(4) && requests.size() >= 3 && calibrated;
             const auto routing = weights_.routing();
             tree_price_wide_ = requests.size() >= 5 && calibrated && !routing.storage_misses;
-            tree_adaptive_ = trees.size() == requests.size() &&
-                             (sampled || !all_width(2));
+            tree_adaptive_ = trees.size() == requests.size() && (sampled || !all_width(2));
             if (tree_adaptive_ && (!tree_calibrated_ || requests.size() == 3)) {
                 std::vector<double> weights;
                 const int limit = requests.front()->generation_limit;
@@ -1577,7 +1581,7 @@ class Ops {
                 if (queued.size() != active.size())
                     throw std::logic_error("invalid queued predictor batch size");
                 auto scope = ops::dense_scope(predictor_execution_, device_);
-                std::vector<Tensor> windows;
+                std::vector<tensor::Tensor> windows;
                 for (const auto& row : queued)
                     windows.push_back(row.ids);
                 const auto ids = ops::read_integers(ops::cat(windows, 1));
@@ -1647,7 +1651,7 @@ class Ops {
                                     return !row.counts && !row.request->sampler->greedy() && compact(*row.request);
                                 }))) {
                 auto scope = ops::dense_scope(predictor_execution_, device_);
-                std::vector<Tensor> edges;
+                std::vector<tensor::Tensor> edges;
                 for (const auto& row : active) {
                     edges.push_back(
                         conditional->conditional_scores(predictor(row.request), row.ids, row.depth, greedy_walk));
@@ -1716,7 +1720,7 @@ class Ops {
                 for (const auto& row : active) {
                     auto logits =
                         mtp_->draft_next(predictor(row.request), ops::slice(row.block, 1, depth, depth + 1), row.ids);
-                    predictor_execution_->submit(std::span<const Tensor>{&logits, 1});
+                    predictor_execution_->submit(std::span<const tensor::Tensor>{&logits, 1});
                     outputs.push_back({.sample_logits = std::move(logits)});
                 }
             } else {
@@ -1764,13 +1768,13 @@ class Ops {
                 }
                 if (outputs.size() != rows.size())
                     throw std::logic_error("invalid batched predictor output count");
-                std::vector<Tensor> roots;
+                std::vector<tensor::Tensor> roots;
                 for (std::size_t i = 0; i < rows.size(); ++i) {
                     auto storage = predictor_execution_->requires_state_on_submit() ? rows[i].state->storage()
-                                                                                    : std::vector<Tensor>{};
+                                                                                    : std::vector<tensor::Tensor>{};
                     const auto& value = outputs[i];
-                    const std::array<Tensor, 3> output_roots{value.sample_hidden, value.chain_hidden,
-                                                             value.sample_logits};
+                    const std::array<tensor::Tensor, 3> output_roots{value.sample_hidden, value.chain_hidden,
+                                                                     value.sample_logits};
                     if (device_.is_metal()) {
                         roots.insert(roots.end(), storage.begin(), storage.end());
                         roots.insert(roots.end(), output_roots.begin(), output_roots.end());
@@ -1782,18 +1786,18 @@ class Ops {
                 if (device_.is_metal())
                     predictor_execution_->submit(roots);
             }
-            Tensor logits;
+            tensor::Tensor logits;
             if (std::any_of(outputs.begin(), outputs.end(), [](const auto& value) { return !value.sample_logits; })) {
-                std::vector<Tensor> hidden;
+                std::vector<tensor::Tensor> hidden;
                 for (const auto& value : outputs)
                     hidden.push_back(value.sample_hidden);
                 auto input = ops::contiguous(ops::cat(hidden, 0));
                 if (!mtp_->preserve_output_dtype())
-                    input = ops::cast(input, kFloat16);
+                    input = ops::cast(input, tensor::kFloat16);
                 logits = ops::reshape(model_.logits(input, true, models::LogitPrecision::input),
                                       {std::int64_t(active.size()), vocab_size()});
             }
-            std::vector<Tensor> adjusted;
+            std::vector<tensor::Tensor> adjusted;
             std::vector<SamplingParams> parameters;
             adjusted.reserve(active.size());
             parameters.reserve(active.size());
@@ -1853,7 +1857,7 @@ class Ops {
                     return adjusted[i].scalar_type() == adjusted[unranked.front()].scalar_type() &&
                            adjusted[i].device() == adjusted[unranked.front()].device();
                 })) {
-                std::vector<Tensor> pending_logits;
+                std::vector<tensor::Tensor> pending_logits;
                 std::vector<SamplingParams> pending_parameters;
                 for (const auto i : unranked) {
                     pending_logits.push_back(adjusted[i]);
@@ -1927,7 +1931,7 @@ class Ops {
         }
         for (const bool greedy : {true, false}) {
             std::vector<std::size_t> lanes;
-            std::vector<Tensor> logits;
+            std::vector<tensor::Tensor> logits;
             std::vector<SamplingParams> parameters;
             for (std::size_t lane = 0; lane < requests.size(); ++lane) {
                 const auto& request = *requests[lane];
@@ -1972,7 +1976,7 @@ class Ops {
 #if TYLOINFER_HAS_CUDA
         if (device_.is_cuda()) {
             std::vector<std::shared_ptr<Request>> stochastic;
-            std::vector<Tensor> logits;
+            std::vector<tensor::Tensor> logits;
             for (const auto& request : requests) {
                 const auto& values = request->verified.logits;
                 if (!request->drafts.empty() || request->token_constraint || request->sampler->greedy() ||
@@ -2035,7 +2039,7 @@ class Ops {
         }
         const auto count = value.drafts.size();
         auto logits = ops::reshape(value.verified.logits, {std::int64_t(count) + 1, vocab_size()});
-        auto counts = value.counts ? ops::clone(value.counts) : Tensor{};
+        auto counts = value.counts ? ops::clone(value.counts) : tensor::Tensor{};
         mtp::ChainVerification result;
         if (!count) {
             if (ranks.sampled)
@@ -2087,7 +2091,7 @@ class Ops {
             }
             auto constraint = cursor(request);
             if (constraint) {
-                counts = value.counts ? ops::clone(value.counts) : Tensor{};
+                counts = value.counts ? ops::clone(value.counts) : tensor::Tensor{};
                 for (std::size_t i = 0; i <= result.accepted_drafts; ++i) {
                     const auto token = i < result.accepted_drafts ? value.drafts[i] : result.next_token;
                     if (!constraint->allows(token)) {
@@ -2190,7 +2194,7 @@ class Ops {
         const auto& target_requests = grouped.empty() ? requests : grouped;
         std::vector<models::BatchState*> states;
         states.reserve(requests.size());
-        std::vector<Tensor> ids;
+        std::vector<tensor::Tensor> ids;
         ids.reserve(requests.size());
         std::vector<models::VerificationRow> verification;
         verification.reserve(requests.size());
@@ -2216,7 +2220,7 @@ class Ops {
                     verification.back().parents.push_back(node - 1);
                 verification.back().tuned_width = int(requests.size());
             }
-            ids.push_back(ops::reshape(ops::tensor(verification.back().tokens, Device(kCPU)), {1, -1}));
+            ids.push_back(ops::reshape(ops::tensor(verification.back().tokens, tensor::Device(tensor::kCPU)), {1, -1}));
             spans.push_back({request->state.get(), ids.back().size(1), &ids.back(), request->drafts.empty() ? 0 : 1,
                              !verification.back().parents.empty()});
             request->route_offset = tokens;
@@ -2381,7 +2385,7 @@ class Ops {
         auto* target = request->state->target();
         if (request->tree) {
             target->resolve_tree(request->accepted_path.at(accepted));
-            std::vector<Tensor> selected;
+            std::vector<tensor::Tensor> selected;
             for (std::size_t i = 0; i <= accepted; ++i) {
                 const auto node = request->accepted_path[i];
                 selected.push_back(ops::slice(request->verified.raw, 1, node, node + 1));
@@ -2432,7 +2436,7 @@ class Ops {
             auto& state = predictor(request);
             const bool blockwise = mtp_->blockwise_drafting();
             request->predictor_history_and_anchor = {};
-            Tensor retained_raw;
+            tensor::Tensor retained_raw;
             if (!blockwise) {
                 if (!request->drafts.empty() && !request->history_draft) {
                     const bool replay_anchor =
@@ -2478,7 +2482,7 @@ class Ops {
             }
             request->raw = retained_raw ? ops::slice(retained_raw, 1, accepted, accepted + 1)
                                         : ops::clone(ops::slice(request->verified.raw, 1, accepted, accepted + 1));
-            executor_.submit(std::span<const Tensor>{&request->raw, 1});
+            executor_.submit(std::span<const tensor::Tensor>{&request->raw, 1});
             if (blockwise && !context_committed)
                 keep_block_context(request, ops::slice(request->verified.raw, 1, 0, accepted + 1));
             const auto pending = static_cast<std::int64_t>(request->predictor_history_ids.size());
@@ -2598,7 +2602,7 @@ class Ops {
     void reserve(const models::BatchGrowth& values, std::size_t margin, bool primary = false) {
         reserve_batch(*budget_, device_, values, margin, primary);
     }
-    std::vector<models::Decoded> run_prefill(std::vector<models::BatchState*> states, std::vector<Tensor> ids,
+    std::vector<models::Decoded> run_prefill(std::vector<models::BatchState*> states, std::vector<tensor::Tensor> ids,
                                              std::span<const models::VerificationRow> verification = {},
                                              weights::Loan* loan = nullptr,
                                              std::optional<std::size_t>* deferred_workspace = nullptr,
@@ -2672,7 +2676,7 @@ class Ops {
                 const bool compact = mtp::compact_sampling(request->sampling, device_);
                 const bool greedy = request->sampling.temperature <= 0 || request->sampling.top_k == 1;
                 const auto max_depth =
-                    mtp_->blockwise_drafting() ? mtp::kMaximumBlockwiseDraftDepth : mtp::kMaximumDraftDepth;
+                    mtp_->blockwise_drafting() ? memory::kMaximumBlockwiseDraftDepth : memory::kMaximumDraftDepth;
                 const int maximum = std::min(
                     mtp_->maximum_draft_depth(),
                     !greedy && !compact ? 1 : std::clamp<int>(request->sampling.mtp_max_draft_tokens, 1, max_depth));
@@ -2685,14 +2689,15 @@ class Ops {
             request->ids = ops::reshape(ops::tensor(request->prompt, device_), {1, -1});
             request->sampler.emplace(request->sampling, device_);
             if (request->sampler->has_penalties()) {
-                request->counts = ops::zeros({vocab_size()}, TensorOptions().device(device_).dtype(kInt32));
+                request->counts =
+                    ops::zeros({vocab_size()}, tensor::TensorOptions().device(device_).dtype(tensor::kInt32));
                 ops::add_token_counts(request->counts, request->ids);
             }
         }
         if (!(preparing && request->live_prefix_tokens) && request->state->position() != chunk.offset)
             throw std::runtime_error("batch prefill position mismatch");
     }
-    Sample finish(const std::shared_ptr<Request>& request, Tensor next) {
+    Sample finish(const std::shared_ptr<Request>& request, tensor::Tensor next) {
         if (!next)
             return {};
         const auto token = ops::item(next);
@@ -2715,7 +2720,7 @@ class Ops {
     Budget* budget_;
     state::Sessions& sessions_;
     ContinuousBatchConfig config_;
-    Device device_;
+    tensor::Device device_;
     bool packed_;
     BatchPlanCache decode_plan_;
     bool decode_residency_dirty_ = false;
@@ -2739,7 +2744,7 @@ class Ops {
     std::vector<std::shared_ptr<Request>> committed_;
     std::vector<std::weak_ptr<Request>> requests_;
 #if TYLOINFER_HAS_CUDA
-    Tensor sample_random_host_, sample_random_device_, sample_ids_host_;
+    tensor::Tensor sample_random_host_, sample_random_device_, sample_ids_host_;
 #endif
     std::int64_t decode_batches_ = 0, decode_tokens_ = 0, greedy_batches_ = 0;
     std::int64_t packed_batches_ = 0, packed_requests_ = 0, packed_rows_ = 0;
@@ -2749,8 +2754,8 @@ class Ops {
 };
 } // namespace
 
-std::unique_ptr<Batch> make_batch(models::CausalModel& model, Executor& executor, Residency& weights,
-                                  Budget& budget, state::Sessions& sessions, const Config& config,
+std::unique_ptr<Batch> make_batch(models::CausalModel& model, Executor& executor, Residency& weights, Budget& budget,
+                                  state::Sessions& sessions, const Config& config,
                                   const models::ForwardOptions& forward, Executor* predictor_execution) {
     const auto& settings = config.continuous_batch;
     auto scope = executor.enter();

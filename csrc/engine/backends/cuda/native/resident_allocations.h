@@ -3,13 +3,17 @@
 #include <optional>
 
 namespace tyloi {
+namespace tensor {
 class DenseTensor;
+}
+namespace tensor {
 struct Device;
+}
 } // namespace tyloi
 
 namespace tyloi::cuda {
-DenseTensor allocate_routed_segment(Device device, std::size_t bytes);
-DenseTensor allocate_pinned_upload(std::size_t bytes);
+tensor::DenseTensor allocate_routed_segment(tensor::Device device, std::size_t bytes);
+tensor::DenseTensor allocate_pinned_upload(std::size_t bytes);
 // Remaining WDDM shared-memory budget; absent on platforms without WDDM.
 std::optional<std::size_t> shared_memory_available(int device);
 std::size_t routed_host_pinning_room(int device, std::size_t host_headroom, std::size_t reserve);

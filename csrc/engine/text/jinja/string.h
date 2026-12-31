@@ -6,7 +6,7 @@
 
 #include "utils.h"
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 // allow differentiate between user input strings and template strings
 // transformations should handle this information as follows:
@@ -52,4 +52,4 @@ struct string {
     string strip(bool left, bool right, std::optional<const std::string_view> chars = std::nullopt);
 };
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

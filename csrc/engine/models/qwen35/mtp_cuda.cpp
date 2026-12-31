@@ -20,7 +20,7 @@ namespace tyloi::models::qwen35 {
 struct MtpGraphs {
     struct Cell {
         explicit Cell(cudaStream_t stream) : window(stream) {}
-        Tensor hidden, ids, positions, lengths, result, logits;
+        tensor::Tensor hidden, ids, positions, lengths, result, logits;
         cuda::DecodeWindow window;
     };
     explicit MtpGraphs(cuda::StreamHandle value, const CausalModel* owner) : stream(std::move(value)), target(owner) {}
@@ -32,7 +32,7 @@ struct MtpGraphs {
 
 StepSequence<models::MtpDraft> Mtp::greedy_draft(const CausalModel& target, models::MtpRow row, int depth,
                                                  const ForwardOptions& options) const {
-    if (depth < 2 || depth > engine::mtp::kMaximumReportedDraftDepth)
+    if (depth < 2 || depth > memory::kMaximumReportedDraftDepth)
         co_return;
     auto job = graph(target, std::move(row), MtpStepMode::tail, depth, options);
     while (auto step = job.next()) {
@@ -50,7 +50,7 @@ StepSequence<models::MtpStep> Mtp::graph_step(const CausalModel& target, MtpRow 
         if (step.graph)
             co_yield std::move(*step.graph);
         else if (step.value) {
-            auto hidden = step.value->output ? ops::clone(step.value->output) : Tensor{};
+            auto hidden = step.value->output ? ops::clone(step.value->output) : tensor::Tensor{};
             co_yield MtpStep{hidden, hidden, std::move(step.value->logits)};
         }
     }
@@ -69,9 +69,9 @@ StepSequence<Mtp::GraphResult> Mtp::graph(const CausalModel& target, MtpRow row,
         !model_.config.mrope_sections.empty() || (model_.rope.sections && model_.rope.sections.numel()) ||
         row.positions || !row.hidden || row.hidden.is_encoded() || row.hidden.device() != model_.device ||
         row.hidden.dim() != 3 || row.hidden.size(0) != 1 || row.hidden.size(2) != model_.config.hidden_size ||
-        !row.ids || row.ids.is_encoded() || row.ids.device() != model_.device || row.ids.scalar_type() != kInt64 ||
-        row.ids.dim() != 2 || row.ids.size(0) != 1 || row.ids.size(1) < 1 ||
-        row.ids.size(1) > 1 + engine::mtp::kMaximumReportedDraftDepth || row.hidden.size(1) != row.ids.size(1) ||
+        !row.ids || row.ids.is_encoded() || row.ids.device() != model_.device ||
+        row.ids.scalar_type() != tensor::kInt64 || row.ids.dim() != 2 || row.ids.size(0) != 1 || row.ids.size(1) < 1 ||
+        row.ids.size(1) > 1 + memory::kMaximumReportedDraftDepth || row.hidden.size(1) != row.ids.size(1) ||
         request->position() <= 0)
         co_return;
 
@@ -94,7 +94,7 @@ StepSequence<Mtp::GraphResult> Mtp::graph(const CausalModel& target, MtpRow row,
             (attention.attention_rope.sections && attention.attention_rope.sections.numel()) ||
             !cuda::supports_contiguous_kv_graph(cache, model_.device) || cache.batch != 1 ||
             cache.heads != attention.kv_heads || cache.head_dim != attention.attention_head_dim ||
-            cache.dtype != (attention.official_bf16 ? kBFloat16 : kFloat16) ||
+            cache.dtype != (attention.official_bf16 ? tensor::kBFloat16 : tensor::kFloat16) ||
             cache.quantization != attention.kv_quantization)
             co_return;
         contiguous_tail &= !cache.quantization.enabled();
@@ -120,14 +120,14 @@ StepSequence<Mtp::GraphResult> Mtp::graph(const CausalModel& target, MtpRow row,
     if (capture) {
         co_yield GraphPhase::ready;
         auto bytes = engine::prefill_budget_add(row.hidden.nbytes(), (2 * tokens + 1) * sizeof(int64_t));
-        std::vector<std::pair<Device, std::size_t>> growth{{model_.device, bytes}};
+        std::vector<std::pair<tensor::Device, std::size_t>> growth{{model_.device, bytes}};
         co_yield GraphRequest{GraphPhase::admit, nullptr, std::move(growth)};
         try {
             if (!graphs->pool)
                 graphs->pool =
                     cuda::GraphPoolLease::acquire(cuda::default_context(model_.device.index), stream.stream());
             slot = std::make_unique<MtpGraphs::Cell>(stream.stream());
-            const auto integer = TensorOptions().device(model_.device).dtype(kInt64);
+            const auto integer = tensor::TensorOptions().device(model_.device).dtype(tensor::kInt64);
             slot->hidden = slot->window.buffer({1, tokens, model_.config.hidden_size}, row.hidden.options());
             slot->ids = slot->window.buffer({1, tokens}, integer);
             slot->positions = slot->window.buffer({tokens}, integer);
@@ -149,10 +149,12 @@ StepSequence<Mtp::GraphResult> Mtp::graph(const CausalModel& target, MtpRow row,
                 std::exception_ptr failure;
                 bool warm = false;
                 try {
-                    auto evaluate = [&](const Tensor& hidden, const Tensor& ids, const Tensor& positions,
-                                        const Tensor& lengths, int64_t offset, bool history_only = false) {
+                    auto evaluate = [&](const tensor::Tensor& hidden, const tensor::Tensor& ids,
+                                        const tensor::Tensor& positions, const tensor::Tensor& lengths, int64_t offset,
+                                        bool history_only = false) {
                         auto embedded = ops::embedding(ids, model_.embedding);
-                        auto value = ops::cast(ops::contiguous(ops::cast(embedded, kFloat16)), hidden.scalar_type());
+                        auto value =
+                            ops::cast(ops::contiguous(ops::cast(embedded, tensor::kFloat16)), hidden.scalar_type());
                         AttentionStep step;
                         step.positions = step.cache_positions = positions;
                         step.sequence_lengths = lengths;
@@ -177,7 +179,7 @@ StepSequence<Mtp::GraphResult> Mtp::graph(const CausalModel& target, MtpRow row,
                     }
                     if (depth > 0) {
                         auto output = std::move(cell.result);
-                        std::vector<Tensor> ids{ops::slice(cell.ids, 1, tokens - 1, tokens)};
+                        std::vector<tensor::Tensor> ids{ops::slice(cell.ids, 1, tokens - 1, tokens)};
                         for (int index = 0; index < depth; ++index) {
                             auto logits = ops::reshape(target.logits(output), {1, -1});
                             auto token = ops::reshape(ops::sample_greedy(ops::contiguous(logits)), {1, 1});

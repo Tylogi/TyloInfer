@@ -1,18 +1,18 @@
-Tensor Model::embedding(const Tensor& ids, int) const {
+tyloi::tensor::Tensor Model::embedding(const tyloi::tensor::Tensor& ids, int) const {
     return embed_tokens(device_ids(ids));
 }
 
-Tensor Model::normalize(const Tensor& hidden, std::int64_t, std::int64_t) const { return hidden; }
-Tensor Model::softcap(const Tensor& logits) const { return logits; }
+tyloi::tensor::Tensor Model::normalize(const tyloi::tensor::Tensor& hidden, std::int64_t, std::int64_t) const { return hidden; }
+tyloi::tensor::Tensor Model::softcap(const tyloi::tensor::Tensor& logits) const { return logits; }
 
-Tensor Model::logits(const Tensor& hidden, bool, tyloi::models::LogitPrecision) const {
+tyloi::tensor::Tensor Model::logits(const tyloi::tensor::Tensor& hidden, bool, tyloi::models::LogitPrecision) const {
     ops::ProfileRange range("model.lm_head", hidden.device());
     auto output = ops::project(hidden, lm_head);
     range.finish();
     return output;
 }
 
-Tensor Model::forward(Input input, models::State& state_value, const ForwardOptions&) const {
+tyloi::tensor::Tensor Model::forward(Input input, models::State& state_value, const ForwardOptions&) const {
     auto* state = dynamic_cast<State*>(&state_value);
     if (!state || !state->belongs_to(*this))
         throw std::invalid_argument("Qwen4 state belongs to a different model");
@@ -62,22 +62,22 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
         current = ops::contiguous(state->positions.dim() == 2
             ? ops::expand(current, {3, tokens}) : ops::expand(current, {3, batch, tokens}));
     }
-    Tensor full_positions;
+    tyloi::tensor::Tensor full_positions;
     {
         weights::Resident resident;
         full_positions = state->positions.defined()
-            ? ops::cat(std::array<Tensor, 2>{state->positions, current}, -1) : ops::clone(current);
+            ? ops::cat(std::array<tyloi::tensor::Tensor, 2>{state->positions, current}, -1) : ops::clone(current);
     }
     if (!((current.dim() == 1 || (current.dim() == 2 && current.size(0) == 3) ||
         (current.dim() == 3 && current.size(0) == 3 && current.size(1) == batch)) &&
         current.size(-1) == tokens))
         throw std::runtime_error("Qwen4 positions require [T], [3,T], [4,T], [3,B,T] or [4,B,T]");
 
-    Tensor host_ids, cpu_positions;
+    tyloi::tensor::Tensor host_ids, cpu_positions;
     if (host_tokens || std::any_of(layers.begin(), layers.end(),
             [](const auto& layer) { return layer->device.is_cpu(); })) {
-        host_ids = ops::contiguous(ops::copy(ids, Device(kCPU)));
-        cpu_positions = ops::contiguous(ops::copy(current, Device(kCPU)));
+        host_ids = ops::contiguous(ops::copy(ids, tyloi::tensor::Device(tyloi::tensor::kCPU)));
+        cpu_positions = ops::contiguous(ops::copy(current, tyloi::tensor::Device(tyloi::tensor::kCPU)));
         for (std::size_t i = 0; i < layers.size(); ++i)
             if (layers[i]->ple) layers[i]->ple->prefetch_tokens(state->layers[i]->ple, host_ids);
     }
@@ -89,7 +89,7 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
     TargetTaps taps(targets, target_tap_plan.streams(metadata.hc_mult), device);
     state->begin_forward();
     const auto trace = [&] {
-        if (input.trace) input.trace->push_back(ops::clone(ops::cast(ops::copy(hidden, device), kFloat32)));
+        if (input.trace) input.trace->push_back(ops::clone(ops::cast(ops::copy(hidden, device), tyloi::tensor::kFloat32)));
     };
     trace();
     std::optional<ops::Residual::Result> pending;
@@ -100,7 +100,7 @@ Tensor Model::forward(Input input, models::State& state_value, const ForwardOpti
         auto local_positions = layer.device.is_cpu() ? cpu_positions : ops::copy(current, layer.device);
         auto local_full = ops::copy(full_positions, layer.device);
         hidden = ops::contiguous(ops::copy(hidden, layer.device));
-        Tensor attention_input;
+        tyloi::tensor::Tensor attention_input;
         std::optional<ops::Residual::Result> next;
         if (!input.trace && !profiling::active() &&
             (layer.device.is_cuda() || (layer.device.is_metal() && batch * tokens <= 64)) &&

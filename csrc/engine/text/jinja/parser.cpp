@@ -10,7 +10,7 @@
 
 #define FILENAME "jinja-parser"
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 // Helper to check type without asserting (useful for logic)
 template <typename T> static bool is_type(const statement_ptr& ptr) {
@@ -600,4 +600,4 @@ class parser {
 
 program parse_from_tokens(const lexer_result& lexer_res) { return parser(lexer_res.tokens, lexer_res.source).parse(); }
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

@@ -135,25 +135,23 @@ int operand_exponent(std::int64_t width) {
     return 9 + std::max(0, (bits - 13) / 2);
 }
 
-bool fp16_accumulation(std::int64_t width) {
-    return operand_exponent(width) <= 15;
-}
+bool fp16_accumulation(std::int64_t width) { return operand_exponent(width) <= 15; }
 
 float rounded_fp8(float value) {
     const float magnitude = std::min(448.f, std::abs(value));
     int lo = 0, hi = 126;
     while (lo < hi) {
         const int mid = (lo + hi) / 2;
-        if (tyloi::channel_fp8::decode(mid) < magnitude)
+        if (encoding::fp8::decode(mid) < magnitude)
             lo = mid + 1;
         else
             hi = mid;
     }
-    if (lo && (magnitude - tyloi::channel_fp8::decode(lo - 1) < tyloi::channel_fp8::decode(lo) - magnitude ||
-               (magnitude - tyloi::channel_fp8::decode(lo - 1) == tyloi::channel_fp8::decode(lo) - magnitude &&
-                ((lo - 1) & 1) == 0)))
+    if (lo &&
+        (magnitude - encoding::fp8::decode(lo - 1) < encoding::fp8::decode(lo) - magnitude ||
+         (magnitude - encoding::fp8::decode(lo - 1) == encoding::fp8::decode(lo) - magnitude && ((lo - 1) & 1) == 0)))
         --lo;
-    return std::copysign(tyloi::channel_fp8::decode(lo), value);
+    return std::copysign(encoding::fp8::decode(lo), value);
 }
 
 template <class Measure>
@@ -163,9 +161,10 @@ auto measure(CudaProfiler* profiler, const char* name, Measure&& operation) -> d
 
 } // namespace
 
-ChannelFp8Input prepare_channel_fp8_input(const DenseTensor& input, CudaProfiler* profiler) {
+ChannelFp8Input prepare_channel_fp8_input(const tensor::DenseTensor& input, CudaProfiler* profiler) {
     if (!input.is_cuda() || input.dim() < 1 || input.size(-1) < 1 || input.numel() / input.size(-1) <= 8 ||
-        (input.scalar_type() != kFloat16 && input.scalar_type() != kBFloat16 && input.scalar_type() != kFloat32)) {
+        (input.scalar_type() != tensor::kFloat16 && input.scalar_type() != tensor::kBFloat16 &&
+         input.scalar_type() != tensor::kFloat32)) {
         throw std::invalid_argument("shared FP8 input requires a CUDA floating prefill matrix");
     }
     const MfqCudaGuard guard(input.get_device());
@@ -174,10 +173,10 @@ ChannelFp8Input prepare_channel_fp8_input(const DenseTensor& input, CudaProfiler
     const auto tokens = input.numel() / width;
     if (tokens > INT32_MAX || width > INT32_MAX)
         throw std::invalid_argument("shared FP8 input exceeds the kernel ABI");
-    auto x =
-        measure(profiler, "fp8.input_cast", [&] { return input.reshape({tokens, width}).to(kFloat32).contiguous(); });
-    ChannelFp8Input result{input, empty({tokens, width}, input.options().dtype(kFloat16)),
-                           empty({tokens}, input.options().dtype(kFloat32))};
+    auto x = measure(profiler, "fp8.input_cast",
+                     [&] { return input.reshape({tokens, width}).to(tensor::kFloat32).contiguous(); });
+    ChannelFp8Input result{input, empty({tokens, width}, input.options().dtype(tensor::kFloat16)),
+                           empty({tokens}, input.options().dtype(tensor::kFloat32))};
     const auto scale = fp16_accumulation(width) ? std::ldexp(1.f, -operand_exponent(width)) : 1.f;
     for (const auto& tensor : {input, x, result.values, result.scales})
         mfq_cuda_record_stream(tensor, stream);
@@ -190,19 +189,21 @@ ChannelFp8Input prepare_channel_fp8_input(const DenseTensor& input, CudaProfiler
     return result;
 }
 
-DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor input, CudaProfiler* profiler,
-                                   const ChannelFp8Input* prepared, const DenseTensor& residual) {
+tensor::DenseTensor channel_fp8_projection(const encoding::ChannelFp8Tensor& weight, tensor::DenseTensor input,
+                                           CudaProfiler* profiler, const ChannelFp8Input* prepared,
+                                           const tensor::DenseTensor& residual) {
     const auto measure_operation = [profiler](const char* name, auto&& operation) {
         return measure(profiler, name, std::forward<decltype(operation)>(operation));
     };
     if (input.dim() < 1 || input.size(-1) != weight.neuron_len || input.device() != weight.values.device() ||
-        (input.scalar_type() != kFloat16 && input.scalar_type() != kBFloat16 && input.scalar_type() != kFloat32)) {
+        (input.scalar_type() != tensor::kFloat16 && input.scalar_type() != tensor::kBFloat16 &&
+         input.scalar_type() != tensor::kFloat32)) {
         throw std::invalid_argument("channel FP8 input shape, dtype or device mismatch");
     }
     const auto dtype = input.scalar_type();
     auto shape = input.sizes().vec();
     shape.back() = weight.out;
-    if (residual.defined() && (!input.is_cuda() || residual.device() != input.device() || dtype != kFloat16 ||
+    if (residual.defined() && (!input.is_cuda() || residual.device() != input.device() || dtype != tensor::kFloat16 ||
                                residual.scalar_type() != dtype || !residual.is_contiguous() ||
                                !std::ranges::equal(residual.sizes(), shape) || input.numel() / weight.neuron_len <= 8))
         throw std::invalid_argument("channel FP8 residual must match the contiguous FP16 prefill output");
@@ -211,15 +212,15 @@ DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor i
          prepared->source.data_ptr() != input.data_ptr() || prepared->source.sizes() != input.sizes() ||
          prepared->source.device() != input.device() || prepared->source.scalar_type() != input.scalar_type() ||
          !prepared->values.defined() || !prepared->scales.defined() || prepared->values.device() != input.device() ||
-         prepared->scales.device() != input.device() || prepared->values.scalar_type() != kFloat16 ||
-         prepared->scales.scalar_type() != kFloat32 || !prepared->values.is_contiguous() ||
+         prepared->scales.device() != input.device() || prepared->values.scalar_type() != tensor::kFloat16 ||
+         prepared->scales.scalar_type() != tensor::kFloat32 || !prepared->values.is_contiguous() ||
          !prepared->scales.is_contiguous() || prepared->values.dim() != 2 ||
          prepared->values.size(1) != weight.neuron_len || prepared->values.numel() != input.numel() ||
          prepared->scales.numel() != input.numel() / weight.neuron_len)) {
         throw std::invalid_argument("shared FP8 input does not match its source tensor");
     }
     auto x = prepared ? prepared->values : measure_operation("fp8.input_cast", [&] {
-        return input.reshape({-1, weight.neuron_len}).to(kFloat32).contiguous();
+        return input.reshape({-1, weight.neuron_len}).to(tensor::kFloat32).contiguous();
     });
     const auto tokens = x.size(0);
     if (tokens > INT32_MAX)
@@ -231,7 +232,7 @@ DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor i
         weight.values.is_cuda() && weight.dynamic_activations && tokens > 8 && fp16_accumulation(weight.neuron_len);
     const float operand_scale = half_accum ? std::ldexp(1.f, -exponent) : 1.f;
     const float product_scale = half_accum ? std::ldexp(1.f, 2 * exponent) : 1.f;
-    auto output = empty({tokens, weight.out}, x.options().dtype(half_accum ? kFloat16 : kFloat32));
+    auto output = empty({tokens, weight.out}, x.options().dtype(half_accum ? tensor::kFloat16 : tensor::kFloat32));
     if (!tokens)
         return output.to(dtype).reshape(shape);
 
@@ -255,7 +256,7 @@ DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor i
             for (std::int64_t row = 0; row < weight.out; ++row) {
                 float sum = 0;
                 for (std::int64_t k = 0; k < weight.neuron_len; ++k)
-                    sum += tyloi::channel_fp8::decode(weights[row * weight.neuron_len + k]) *
+                    sum += encoding::fp8::decode(weights[row * weight.neuron_len + k]) *
                            source[token * weight.neuron_len + k];
                 destination[token * weight.out + row] = sum * scales_data[row] * scale;
             }
@@ -265,9 +266,9 @@ DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor i
 
     MfqCudaGuard guard(weight.values.get_device());
     const auto stream = mfq_get_current_cuda_stream(weight.values.get_device());
-    DenseTensor token_scales = prepared ? prepared->scales : DenseTensor{};
+    tensor::DenseTensor token_scales = prepared ? prepared->scales : tensor::DenseTensor{};
     if (weight.dynamic_activations && !prepared) {
-        auto quantized = empty(x.sizes(), x.options().dtype(tokens > 8 ? kFloat16 : kFloat32));
+        auto quantized = empty(x.sizes(), x.options().dtype(tokens > 8 ? tensor::kFloat16 : tensor::kFloat32));
         token_scales = empty({tokens}, x.options());
         measure_operation("fp8.input_quant", [&] {
             if (tokens > 8) {
@@ -296,7 +297,7 @@ DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor i
             output.data_ptr<float>(), int(weight.neuron_len), int(weight.out));
     } else {
         // Restore channel, token, and exact power-of-two scales after GEMM.
-        const auto gemm_type = weight.dynamic_activations ? kFloat16 : kFloat32;
+        const auto gemm_type = weight.dynamic_activations ? tensor::kFloat16 : tensor::kFloat32;
         auto operands = measure_operation("fp8.gemm_input", [&] { return x.to(gemm_type).contiguous(); });
         mfq_cuda_record_stream(operands, stream);
         const auto row_bytes = std::uint64_t(weight.neuron_len) * operands.element_size();
@@ -313,7 +314,7 @@ DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor i
             const auto elements = count * weight.neuron_len;
             const auto* packed = weight.values.data_ptr<unsigned char>() + first * weight.neuron_len;
             measure_operation("fp8.weight_decode", [&] {
-                if (gemm_type == kFloat16)
+                if (gemm_type == tensor::kFloat16)
                     decode_tile<<<blocks(elements), 256, 0, stream.stream()>>>(packed, decoded.data_ptr<__half>(),
                                                                                elements, operand_scale);
                 else
@@ -321,16 +322,16 @@ DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor i
                                                                                elements, 1.f);
                 return 0;
             });
-            const auto type = gemm_type == kFloat16 ? CUDA_R_16F : CUDA_R_32F;
+            const auto type = gemm_type == tensor::kFloat16 ? CUDA_R_16F : CUDA_R_32F;
             auto* destination = static_cast<std::byte*>(output.data_ptr()) + first * output.element_size();
             const auto plan =
-                gemm_type == kFloat16
+                gemm_type == tensor::kFloat16
                     ? prefill::prepare_gemm(operands.data_ptr(), decoded.data_ptr(), destination, tokens, count,
                                             weight.neuron_len, weight.out, stream.stream(), half_accum)
                     : nullptr;
-            DenseTensor scratch;
+            tensor::DenseTensor scratch;
             if (plan && plan->workspace) {
-                scratch = empty({std::int64_t(plan->workspace)}, weight.values.options().dtype(kUInt8));
+                scratch = empty({std::int64_t(plan->workspace)}, weight.values.options().dtype(tensor::kUInt8));
                 mfq_cuda_record_stream(scratch, stream);
             }
             const auto gemm_name = profiler && profiler->enabled
@@ -370,9 +371,9 @@ DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor i
                                                                       weight.scales.data_ptr<float>(), token_scale,
                                                                       int(weight.out), int(tokens), 1.f, addend);
             };
-            if (dtype == kFloat16)
+            if (dtype == tensor::kFloat16)
                 restore(restored.data_ptr<__half>(), residual.defined() ? residual.data_ptr<__half>() : nullptr);
-            else if (dtype == kBFloat16)
+            else if (dtype == tensor::kBFloat16)
                 restore(restored.data_ptr<__nv_bfloat16>(), static_cast<const __nv_bfloat16*>(nullptr));
             else
                 restore(restored.data_ptr<float>(), static_cast<const float*>(nullptr));
@@ -384,8 +385,8 @@ DenseTensor channel_fp8_projection(const ChannelFp8Tensor& weight, DenseTensor i
     return measure_operation("fp8.output_cast", [&] { return output.to(dtype).reshape(shape); });
 }
 
-DenseTensor channel_fp8_rows(const ChannelFp8Tensor& weight, DenseTensor ids) {
-    if (ids.scalar_type() != kInt64 || ids.device() != weight.values.device())
+tensor::DenseTensor channel_fp8_rows(const encoding::ChannelFp8Tensor& weight, tensor::DenseTensor ids) {
+    if (ids.scalar_type() != tensor::kInt64 || ids.device() != weight.values.device())
         throw std::invalid_argument("channel FP8 row indices must be int64 on the weight device");
     auto shape = ids.sizes().vec();
     shape.push_back(weight.neuron_len);
@@ -400,7 +401,7 @@ DenseTensor channel_fp8_rows(const ChannelFp8Tensor& weight, DenseTensor ids) {
                 throw std::out_of_range("channel FP8 row is out of bounds");
             for (std::int64_t k = 0; k < weight.neuron_len; ++k)
                 output.data_ptr<float>()[i * weight.neuron_len + k] =
-                    tyloi::channel_fp8::decode(weight.values.data_ptr<unsigned char>()[row * weight.neuron_len + k]) *
+                    encoding::fp8::decode(weight.values.data_ptr<unsigned char>()[row * weight.neuron_len + k]) *
                     weight.scales.data_ptr<float>()[row];
         }
     } else {
@@ -416,8 +417,8 @@ DenseTensor channel_fp8_rows(const ChannelFp8Tensor& weight, DenseTensor ids) {
     return output;
 }
 
-DenseTensor dequant_channel_fp8(const ChannelFp8Tensor& weight) {
-    auto ids = arange(weight.out, weight.values.options().dtype(kInt64));
+tensor::DenseTensor dequant_channel_fp8(const encoding::ChannelFp8Tensor& weight) {
+    auto ids = arange(weight.out, weight.values.options().dtype(tensor::kInt64));
     return channel_fp8_rows(weight, std::move(ids));
 }
 

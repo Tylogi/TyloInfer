@@ -186,18 +186,21 @@ __global__ void dsv4_hc_post_kernel(const half* __restrict__ x, const half* __re
 
 } // namespace
 
-std::vector<::tyloi::DenseTensor> dsv4_hc_pre_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor mixes,
-                                                   ::tyloi::DenseTensor scale, ::tyloi::DenseTensor base,
-                                                   int64_t iterations, double eps) {
-    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == ::tyloi::kFloat16 && x.dim() == 4 &&
+std::vector<tyloi::tensor::DenseTensor> dsv4_hc_pre_cuda(tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor mixes,
+                                                         tyloi::tensor::DenseTensor scale,
+                                                         tyloi::tensor::DenseTensor base, int64_t iterations,
+                                                         double eps) {
+    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == tyloi::tensor::kFloat16 && x.dim() == 4 &&
           x.size(2) == kHyperConnections && x.size(3) > 0 && x.size(3) <= INT_MAX))
         throw std::runtime_error("dsv4_hc_pre: x must be contiguous CUDA f16 [B,T,4,H]");
-    if (!(mixes.is_cuda() && mixes.is_contiguous() && mixes.scalar_type() == ::tyloi::kFloat32 && mixes.dim() == 3 &&
-          mixes.size(0) == x.size(0) && mixes.size(1) == x.size(1) && mixes.size(2) == kHyperMixWidth))
+    if (!(mixes.is_cuda() && mixes.is_contiguous() && mixes.scalar_type() == tyloi::tensor::kFloat32 &&
+          mixes.dim() == 3 && mixes.size(0) == x.size(0) && mixes.size(1) == x.size(1) &&
+          mixes.size(2) == kHyperMixWidth))
         throw std::runtime_error("dsv4_hc_pre: mixes must be contiguous CUDA f32 [B,T,24]");
-    if (!(scale.is_cuda() && scale.is_contiguous() && scale.scalar_type() == ::tyloi::kFloat32 && scale.numel() == 3 &&
-          base.is_cuda() && base.is_contiguous() && base.scalar_type() == ::tyloi::kFloat32 &&
-          base.numel() == kHyperMixWidth && iterations > 0 && iterations <= INT_MAX && std::isfinite(eps) && eps > 0.0))
+    if (!(scale.is_cuda() && scale.is_contiguous() && scale.scalar_type() == tyloi::tensor::kFloat32 &&
+          scale.numel() == 3 && base.is_cuda() && base.is_contiguous() &&
+          base.scalar_type() == tyloi::tensor::kFloat32 && base.numel() == kHyperMixWidth && iterations > 0 &&
+          iterations <= INT_MAX && std::isfinite(eps) && eps > 0.0))
         throw std::runtime_error("dsv4_hc_pre: invalid scale, base, iterations, or epsilon");
     const int64_t rows64 = x.size(0) * x.size(1);
     if (!(rows64 > 0 && rows64 <= INT_MAX))
@@ -219,14 +222,17 @@ std::vector<::tyloi::DenseTensor> dsv4_hc_pre_cuda(::tyloi::DenseTensor x, ::tyl
     return {reduced, post, combination};
 }
 
-std::vector<::tyloi::DenseTensor> dsv4_hc_coefficients_cuda(::tyloi::DenseTensor mixes, ::tyloi::DenseTensor scale,
-                                                            ::tyloi::DenseTensor base, int64_t iterations, double eps) {
-    if (!(mixes.is_cuda() && mixes.is_contiguous() && mixes.scalar_type() == ::tyloi::kFloat32 && mixes.dim() == 3 &&
-          mixes.size(2) == kHyperMixWidth))
+std::vector<tyloi::tensor::DenseTensor> dsv4_hc_coefficients_cuda(tyloi::tensor::DenseTensor mixes,
+                                                                  tyloi::tensor::DenseTensor scale,
+                                                                  tyloi::tensor::DenseTensor base, int64_t iterations,
+                                                                  double eps) {
+    if (!(mixes.is_cuda() && mixes.is_contiguous() && mixes.scalar_type() == tyloi::tensor::kFloat32 &&
+          mixes.dim() == 3 && mixes.size(2) == kHyperMixWidth))
         throw std::runtime_error("dsv4_hc_coefficients: expected CUDA f32 [B,T,24]");
-    if (!(scale.is_cuda() && scale.is_contiguous() && scale.scalar_type() == ::tyloi::kFloat32 && scale.numel() == 3 &&
-          base.is_cuda() && base.is_contiguous() && base.scalar_type() == ::tyloi::kFloat32 &&
-          base.numel() == kHyperMixWidth && iterations > 0 && iterations <= INT_MAX && std::isfinite(eps) && eps > 0))
+    if (!(scale.is_cuda() && scale.is_contiguous() && scale.scalar_type() == tyloi::tensor::kFloat32 &&
+          scale.numel() == 3 && base.is_cuda() && base.is_contiguous() &&
+          base.scalar_type() == tyloi::tensor::kFloat32 && base.numel() == kHyperMixWidth && iterations > 0 &&
+          iterations <= INT_MAX && std::isfinite(eps) && eps > 0))
         throw std::runtime_error("dsv4_hc_coefficients: invalid coefficient parameters");
     const auto rows = mixes.size(0) * mixes.size(1);
     if (!(rows > 0 && rows <= INT_MAX))
@@ -243,19 +249,20 @@ std::vector<::tyloi::DenseTensor> dsv4_hc_coefficients_cuda(::tyloi::DenseTensor
     return {pre, post, combination};
 }
 
-::tyloi::DenseTensor dsv4_hc_post_cuda(::tyloi::DenseTensor x, ::tyloi::DenseTensor residual, ::tyloi::DenseTensor post,
-                                       ::tyloi::DenseTensor combination) {
-    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == ::tyloi::kFloat16 && x.dim() == 3 && x.size(2) > 0 &&
-          x.size(2) <= INT_MAX))
+tyloi::tensor::DenseTensor dsv4_hc_post_cuda(tyloi::tensor::DenseTensor x, tyloi::tensor::DenseTensor residual,
+                                             tyloi::tensor::DenseTensor post, tyloi::tensor::DenseTensor combination) {
+    if (!(x.is_cuda() && x.is_contiguous() && x.scalar_type() == tyloi::tensor::kFloat16 && x.dim() == 3 &&
+          x.size(2) > 0 && x.size(2) <= INT_MAX))
         throw std::runtime_error("dsv4_hc_post: x must be contiguous CUDA f16 [B,T,H]");
-    if (!(residual.is_cuda() && residual.is_contiguous() && residual.scalar_type() == ::tyloi::kFloat16 &&
+    if (!(residual.is_cuda() && residual.is_contiguous() && residual.scalar_type() == tyloi::tensor::kFloat16 &&
           residual.dim() == 4 && residual.size(0) == x.size(0) && residual.size(1) == x.size(1) &&
           residual.size(2) == kHyperConnections && residual.size(3) == x.size(2)))
         throw std::runtime_error("dsv4_hc_post: residual shape mismatch");
-    if (!(post.is_cuda() && post.is_contiguous() && post.scalar_type() == ::tyloi::kFloat32 && post.dim() == 3 &&
+    if (!(post.is_cuda() && post.is_contiguous() && post.scalar_type() == tyloi::tensor::kFloat32 && post.dim() == 3 &&
           post.size(0) == x.size(0) && post.size(1) == x.size(1) && post.size(2) == kHyperConnections &&
-          combination.is_cuda() && combination.is_contiguous() && combination.scalar_type() == ::tyloi::kFloat32 &&
-          combination.dim() == 4 && combination.size(0) == x.size(0) && combination.size(1) == x.size(1) &&
+          combination.is_cuda() && combination.is_contiguous() &&
+          combination.scalar_type() == tyloi::tensor::kFloat32 && combination.dim() == 4 &&
+          combination.size(0) == x.size(0) && combination.size(1) == x.size(1) &&
           combination.size(2) == kHyperConnections && combination.size(3) == kHyperConnections))
         throw std::runtime_error("dsv4_hc_post: post or combination shape mismatch");
     const int64_t rows64 = x.size(0) * x.size(1);
@@ -274,26 +281,28 @@ std::vector<::tyloi::DenseTensor> dsv4_hc_coefficients_cuda(::tyloi::DenseTensor
     return output;
 }
 
-std::vector<::tyloi::DenseTensor>
-deepseek_v41_hc_finalize_cuda(::tyloi::DenseTensor residual, ::tyloi::DenseTensor previous, ::tyloi::DenseTensor norm,
-                              ::tyloi::DenseTensor partials, ::tyloi::DenseTensor scale, ::tyloi::DenseTensor base,
-                              int64_t iterations, double rms_epsilon, double hc_epsilon) {
-    if (!(residual.is_cuda() && residual.is_contiguous() && residual.scalar_type() == ::tyloi::kFloat16 &&
+std::vector<tyloi::tensor::DenseTensor>
+deepseek_v41_hc_finalize_cuda(tyloi::tensor::DenseTensor residual, tyloi::tensor::DenseTensor previous,
+                              tyloi::tensor::DenseTensor norm, tyloi::tensor::DenseTensor partials,
+                              tyloi::tensor::DenseTensor scale, tyloi::tensor::DenseTensor base, int64_t iterations,
+                              double rms_epsilon, double hc_epsilon) {
+    if (!(residual.is_cuda() && residual.is_contiguous() && residual.scalar_type() == tyloi::tensor::kFloat16 &&
           residual.dim() == 4 && residual.size(2) == 4 && residual.size(3) > 0 && residual.size(3) <= INT_MAX / 4))
         throw std::runtime_error("invalid mHC finalize residual");
     const auto rows = residual.size(0) * residual.size(1), hidden = residual.size(3), parts = (4 * hidden + 63) / 64;
     if (!(rows > 0 && rows <= INT_MAX && partials.is_contiguous() && partials.is_cuda() &&
-          partials.scalar_type() == ::tyloi::kFloat32 && partials.dim() == 3 && partials.size(0) == rows &&
+          partials.scalar_type() == tyloi::tensor::kFloat32 && partials.dim() == 3 && partials.size(0) == rows &&
           partials.size(1) == parts && partials.size(2) == 26 && previous.is_cuda() && previous.is_contiguous() &&
-          previous.scalar_type() == ::tyloi::kFloat32 && previous.dim() == 3 && previous.size(0) == residual.size(0) &&
-          previous.size(1) == residual.size(1) && previous.size(2) == 4 && norm.is_cuda() && norm.is_contiguous() &&
-          norm.scalar_type() == ::tyloi::kFloat32 && norm.numel() == hidden && scale.is_cuda() &&
-          scale.is_contiguous() && scale.scalar_type() == ::tyloi::kFloat32 && scale.numel() == 3 && base.is_cuda() &&
-          base.is_contiguous() && base.scalar_type() == ::tyloi::kFloat32 && base.numel() == 24 && iterations > 0 &&
-          iterations <= INT_MAX && std::isfinite(rms_epsilon) && rms_epsilon > 0 && std::isfinite(hc_epsilon) &&
-          hc_epsilon > 0 && previous.device() == residual.device() && norm.device() == residual.device() &&
-          partials.device() == residual.device() && scale.device() == residual.device() &&
-          base.device() == residual.device()))
+          previous.scalar_type() == tyloi::tensor::kFloat32 && previous.dim() == 3 &&
+          previous.size(0) == residual.size(0) && previous.size(1) == residual.size(1) && previous.size(2) == 4 &&
+          norm.is_cuda() && norm.is_contiguous() && norm.scalar_type() == tyloi::tensor::kFloat32 &&
+          norm.numel() == hidden && scale.is_cuda() && scale.is_contiguous() &&
+          scale.scalar_type() == tyloi::tensor::kFloat32 && scale.numel() == 3 && base.is_cuda() &&
+          base.is_contiguous() && base.scalar_type() == tyloi::tensor::kFloat32 && base.numel() == 24 &&
+          iterations > 0 && iterations <= INT_MAX && std::isfinite(rms_epsilon) && rms_epsilon > 0 &&
+          std::isfinite(hc_epsilon) && hc_epsilon > 0 && previous.device() == residual.device() &&
+          norm.device() == residual.device() && partials.device() == residual.device() &&
+          scale.device() == residual.device() && base.device() == residual.device()))
         throw std::runtime_error("invalid mHC finalize inputs");
     auto branch = ::tyloi::cuda::empty({residual.size(0), residual.size(1), hidden}, residual.options());
     auto pre = ::tyloi::cuda::empty({residual.size(0), residual.size(1), 4}, previous.options()),

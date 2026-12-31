@@ -5,9 +5,11 @@
 #include <utility>
 
 namespace tyloi::ops {
-MhcResult mhc_collapse(const Tensor& residual, const Tensor& previous_pre, const Tensor& function, const Tensor& scale,
-                       const Tensor& base, const Tensor& norm, MhcConfig config) {
-    MhcResult output{Tensor{DenseTensor{}}, Tensor{DenseTensor{}}, Tensor{DenseTensor{}}, Tensor{DenseTensor{}}};
+MhcResult mhc_collapse(const tensor::Tensor& residual, const tensor::Tensor& previous_pre,
+                       const tensor::Tensor& function, const tensor::Tensor& scale, const tensor::Tensor& base,
+                       const tensor::Tensor& norm, MhcConfig config) {
+    MhcResult output{tensor::Tensor{tensor::DenseTensor{}}, tensor::Tensor{tensor::DenseTensor{}},
+                     tensor::Tensor{tensor::DenseTensor{}}, tensor::Tensor{tensor::DenseTensor{}}};
     const auto& x = residual.dense();
     const auto& pre = previous_pre.dense();
     const auto& weights = function.dense();
@@ -35,14 +37,15 @@ MhcResult mhc_collapse(const Tensor& residual, const Tensor& previous_pre, const
     output.combination.dense() = std::move(coefficients.at(2));
     return output;
 }
-Tensor mhc_input(const Tensor& residual, const Tensor& previous_pre, const Tensor& norm, double rms_eps) {
-    Tensor result{DenseTensor{}};
+tensor::Tensor mhc_input(const tensor::Tensor& residual, const tensor::Tensor& previous_pre, const tensor::Tensor& norm,
+                         double rms_eps) {
+    tensor::Tensor result{tensor::DenseTensor{}};
     const MfqCudaGuard guard(residual.device());
     result.dense() = deepseek_v41_hc_input_cuda(residual.dense(), previous_pre.dense(), norm.dense(), rms_eps);
     return result;
 }
-Tensor mhc_expand(const Tensor& branch, const Tensor& residual, const MhcResult& mix) {
-    Tensor result{DenseTensor{}};
+tensor::Tensor mhc_expand(const tensor::Tensor& branch, const tensor::Tensor& residual, const MhcResult& mix) {
+    tensor::Tensor result{tensor::DenseTensor{}};
     const MfqCudaGuard guard(branch.device());
     result.dense() = dsv4_hc_post_cuda(branch.dense().contiguous(), residual.dense().contiguous(),
                                        mix.post.dense().contiguous(), mix.combination.dense().contiguous());

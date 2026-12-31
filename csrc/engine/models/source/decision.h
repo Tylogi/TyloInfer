@@ -48,7 +48,7 @@ std::optional<DecisionSpec> decision_spec(const ModelSource& source);
 struct DecisionMatrix {
     std::vector<std::byte> bytes;
     std::size_t offset;
-    ScalarType dtype;
+    tensor::ScalarType dtype;
 };
 DecisionMatrix read_decision_matrix(const ModelSource& source, std::int64_t hidden);
 

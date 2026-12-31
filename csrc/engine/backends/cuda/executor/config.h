@@ -1,5 +1,7 @@
 #pragma once
-namespace tyloi { class Residency; }
+namespace tyloi {
+class Residency;
+}
 
 #include "engine/backends/cuda/executor/executor.h"
 #include "engine/config.h"
@@ -13,7 +15,6 @@ namespace tyloi { class Residency; }
 #include <string>
 #include <unordered_set>
 #include <vector>
-
 
 namespace tyloi::engine {
 struct LoadOptions;
@@ -48,9 +49,9 @@ struct CudaLoadConfig {
     int n_gpu_layers = -1;
     int dense_cpu_layer_count = 0;
     bool drop_file_cache = false;
-    ParallelConfig tensor_parallel;
-    ParallelConfig expert_parallel;
-    LayerPlacementConfig layer_placement;
+    weights::ParallelConfig tensor_parallel;
+    weights::ParallelConfig expert_parallel;
+    weights::LayerPlacementConfig layer_placement;
 };
 
 std::string session_layout_key(const CudaLoadConfig& config, bool transposed);
@@ -61,10 +62,10 @@ tyloi::models::LoadOptions model_options(const CudaLoadConfig& config, std::int6
 void configure_generation(tyloi::engine::Config& runtime, const CudaLoadConfig& config, Executor& executor,
                           const tyloi::Residency& weights, const tyloi::models::Info& info);
 
-std::vector<tyloi::Device> cuda_devices(const CudaLoadConfig& config);
+std::vector<tensor::Device> cuda_devices(const CudaLoadConfig& config);
 bool model_parallel_enabled(const CudaLoadConfig& config);
-const ParallelConfig& model_parallel_config(const CudaLoadConfig& config);
-const ParallelConfig& moe_parallel_config(const CudaLoadConfig& config);
+const weights::ParallelConfig& model_parallel_config(const CudaLoadConfig& config);
+const weights::ParallelConfig& moe_parallel_config(const CudaLoadConfig& config);
 int model_parallel_primary_device(const CudaLoadConfig& config);
 bool model_parallel_cuda_graph_enabled(const CudaLoadConfig& config, const Executor& executor);
 

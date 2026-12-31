@@ -11,9 +11,9 @@ namespace tyloi::cuda {
 // ordinary attention path. Copies run one eligible layer ahead of compute.
 class KvReadAhead {
   public:
-    using Planes = std::vector<DenseTensor>;
+    using Planes = std::vector<tensor::DenseTensor>;
 
-    KvReadAhead(Device device, std::span<const Planes> layers);
+    KvReadAhead(tensor::Device device, std::span<const Planes> layers);
     ~KvReadAhead();
     Planes take(std::size_t layer);
 

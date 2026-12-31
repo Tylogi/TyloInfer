@@ -107,11 +107,11 @@ void qsa_indexer_topk(const float* queries, const std::int64_t* positions, int q
     std::vector<std::vector<Candidate>> local(std::size_t(workers) * query_count);
     auto score = score_scalar;
 #if defined(TYLOINFER_CPU_PACKED_AVX2)
-    const bool use_avx2 = has_avx2() && heads == 4 && width % 8 == 0;
+    const bool use_avx2 = memory::has_avx2() && heads == 4 && width % 8 == 0;
     if (use_avx2)
         score = qsa_affine16_score_avx2;
 #endif
-    tyloi::host_parallel_for(0, workers, 1, workers, [&](std::int64_t begin, std::int64_t end) {
+    tyloi::memory::host_parallel_for(0, workers, 1, workers, [&](std::int64_t begin, std::int64_t end) {
         std::vector<Candidate> cutoffs(query_count,
                                        {-std::numeric_limits<float>::infinity(), std::numeric_limits<int>::max()});
         for (auto worker = begin; worker < end; ++worker) {
@@ -204,10 +204,10 @@ void weighted_indexer_topk(const float* queries, const float* weights, const std
     std::vector<std::vector<Candidate>> local(std::size_t(workers) * query_count);
     auto score = score_weighted;
 #if defined(TYLOINFER_CPU_PACKED_AVX2)
-    if (width % 8 == 0 && has_avx2())
+    if (width % 8 == 0 && memory::has_avx2())
         score = weighted_affine16_score_avx2;
 #endif
-    tyloi::host_parallel_for(0, workers, 1, workers, [&](std::int64_t begin, std::int64_t end) {
+    tyloi::memory::host_parallel_for(0, workers, 1, workers, [&](std::int64_t begin, std::int64_t end) {
         auto cutoffs = std::vector<Candidate>(query_count);
         for (auto worker = begin; worker < end; ++worker) {
             std::fill(cutoffs.begin(), cutoffs.end(),

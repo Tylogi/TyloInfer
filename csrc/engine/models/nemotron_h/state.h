@@ -17,7 +17,7 @@ struct Mamba;
 
 struct MambaState {
     tyloi::state::Recurrent mixer;
-    ::tyloi::DenseTensor speculative_xbc, speculative_dt;
+    tensor::DenseTensor speculative_xbc, speculative_dt;
 };
 
 using LayerState = std::variant<std::monostate, MambaState, tyloi::state::KvView>;
@@ -36,15 +36,15 @@ class State : public tyloi::models::State {
     void advance(std::int64_t tokens) noexcept { cache_pos += tokens; }
     void set_position_delta(std::int64_t delta) noexcept { decode_position_delta = delta; }
     void preallocate();
-    std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> preallocate_growth() const override;
     void commit_speculative();
     bool speculating() const noexcept override { return speculative_start >= 0; }
     std::int64_t confirmed_prefix() const noexcept override { return speculative_confirmed; }
-    std::vector<std::pair<tyloi::Device, std::size_t>>
+    std::vector<std::pair<tensor::Device, std::size_t>>
     growth(const tyloi::models::Input& input, const tyloi::models::ForwardOptions& options) const override;
     void rollback_speculative(std::int64_t accepted) override;
-    std::vector<::tyloi::Tensor> storage() const;
-    std::vector<::tyloi::Tensor*> graph_state();
+    std::vector<tensor::Tensor> storage() const;
+    std::vector<tensor::Tensor*> graph_state();
     TextSessionStateKind text_session_state_kind() const;
     bool supports_text_session_state() const;
     bool supports_paged_text_session_state() const;
@@ -60,7 +60,7 @@ class State : public tyloi::models::State {
     struct FullLayout {
         std::int64_t heads, head_dim, capacity;
         bool sliding;
-        ::tyloi::ScalarType dtype;
+        tensor::ScalarType dtype;
         tyloi::state::KvQuantization quantization;
     };
     struct Layout {

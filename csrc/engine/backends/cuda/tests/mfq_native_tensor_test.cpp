@@ -9,24 +9,24 @@
 #include <future>
 #include <vector>
 
-using test_check::require;
+using tyloi::test::require;
 
 int main() {
     using namespace tyloi::cuda;
     using namespace tyloi;
 
-    const auto before = tensor_host_bytes.load();
-    DenseTensor retained_view;
+    const auto before = memory::tensor_host_bytes.load();
+    tyloi::tensor::DenseTensor retained_view;
     {
-        auto storage = empty({16}, TensorOptions{}.dtype(kFloat32));
+        auto storage = empty({16}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32));
         retained_view = storage.narrow(0, 3, 4);
-        require(tensor_host_bytes.load() == before + 16 * sizeof(float));
+        require(memory::tensor_host_bytes.load() == before + 16 * sizeof(float));
     }
-    require(tensor_host_bytes.load() == before + 16 * sizeof(float));
+    require(memory::tensor_host_bytes.load() == before + 16 * sizeof(float));
     retained_view = {};
-    require(tensor_host_bytes.load() == before);
+    require(memory::tensor_host_bytes.load() == before);
 
-    auto values = zeros({2, 3, 4}, TensorOptions{}.dtype(kFloat32));
+    auto values = zeros({2, 3, 4}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32));
     require(values.defined());
     require(values.is_cpu());
     require(values.is_contiguous());
@@ -34,13 +34,15 @@ int main() {
     values.fill_(3.0);
     require(values.data_ptr<float>()[17] == 3.0f);
 
-    auto empty_blob = from_blob(static_cast<void*>(nullptr), {0}, TensorOptions{}.dtype(kFloat32));
+    auto empty_blob =
+        from_blob(static_cast<void*>(nullptr), {0}, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32));
     require(empty_blob.defined());
     require(empty_blob.numel() == 0);
     require(empty_blob.clone().numel() == 0);
     bool rejected_null_nonempty = false;
     try {
-        (void)from_blob(static_cast<void*>(nullptr), {1}, TensorOptions{}.dtype(kFloat32));
+        (void)from_blob(static_cast<void*>(nullptr), {1},
+                        tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat32));
     } catch (const std::invalid_argument&) {
         rejected_null_nonempty = true;
     }
@@ -68,30 +70,30 @@ int main() {
     require(copy.data_ptr<float>()[17] == 0.0f);
     require(values.data_ptr<float>()[17] == 3.0f);
 
-    auto scalar = full({1}, 9.0, TensorOptions{}.dtype(kInt64));
+    auto scalar = full({1}, 9.0, tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kInt64));
     require(scalar.item<std::int64_t>() == 9);
 
-    auto sequence = tensor<float>({0, 1, 2, 3, 4, 5}).reshape({2, 3});
+    auto sequence = tyloi::cuda::tensor<float>({0, 1, 2, 3, 4, 5}).reshape({2, 3});
     auto materialized = sequence.transpose(0, 1).reshape({6});
     const std::array<float, 6> expected{0, 3, 1, 4, 2, 5};
     for (std::size_t index = 0; index < expected.size(); ++index) {
         require(materialized.data_ptr<float>()[index] == expected[index]);
     }
 
-    auto half = tensor<float>({1.5f, -2.25f}).to(kFloat16);
+    auto half = tyloi::cuda::tensor<float>({1.5f, -2.25f}).to(tyloi::tensor::kFloat16);
     require(std::abs(half.select(0, 0).item<float>() - 1.5f) == 0.0f);
     require(std::abs(half.select(0, 1).item<float>() + 2.25f) == 0.0f);
-    auto restored = half.to(kFloat32);
+    auto restored = half.to(tyloi::tensor::kFloat32);
     require(restored.data_ptr<float>()[0] == 1.5f);
     require(restored.data_ptr<float>()[1] == -2.25f);
 
-    auto dtype_only = sequence.to(TensorOptions{}.dtype(kFloat64));
+    auto dtype_only = sequence.to(tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kFloat64));
     require(dtype_only.is_cpu());
-    require(dtype_only.scalar_type() == kFloat64);
-    auto like_options = TensorOptions{}.dtype(kInt32);
+    require(dtype_only.scalar_type() == tyloi::tensor::kFloat64);
+    auto like_options = tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kInt32);
     auto like_dtype_only = empty_like(sequence, &like_options);
     require(like_dtype_only.device() == sequence.device());
-    require(like_dtype_only.scalar_type() == kInt32);
+    require(like_dtype_only.scalar_type() == tyloi::tensor::kInt32);
 
     const auto serialized = pickle_save(sequence);
     const auto roundtrip = pickle_load(serialized).toTensor();
@@ -101,8 +103,8 @@ int main() {
 
     // A live narrow view must keep its block out of the idle pool, even
     // when the original tensor is released and another worker allocates.
-    const auto fixed_host_bytes = tensor_host_bytes.load();
-    const auto options = TensorOptions{}.dtype(kUInt8);
+    const auto fixed_host_bytes = memory::tensor_host_bytes.load();
+    const auto options = tyloi::tensor::TensorOptions{}.dtype(tyloi::tensor::kUInt8);
     constexpr std::int64_t large_bytes = (2u << 20) + 17;
     auto large = empty({large_bytes}, options);
     auto* original = large.data_ptr<std::uint8_t>();
@@ -136,13 +138,13 @@ int main() {
     for (auto& worker : workers)
         worker.get();
     {
-        std::vector<DenseTensor> allocations;
+        std::vector<tyloi::tensor::DenseTensor> allocations;
         for (int i = 0; i < 20; ++i)
             allocations.push_back(empty({4u << 20}, options));
     }
     // Background retirement remains charged until its physical free ends.
     // Pressure trim must release all idle storage without touching live views.
-    require(tensor_host_bytes.load() <= fixed_host_bytes + (64u << 20));
-    tyloi::trim_host_cache();
-    require(tensor_host_bytes.load() == fixed_host_bytes);
+    require(memory::tensor_host_bytes.load() <= fixed_host_bytes + (64u << 20));
+    tyloi::memory::trim_host_cache();
+    require(memory::tensor_host_bytes.load() == fixed_host_bytes);
 }

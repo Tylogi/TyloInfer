@@ -14,8 +14,8 @@ namespace tyloi::cuda::test::deepseek_v41_ced {
 namespace model_impl = tyloi::cuda::deepseek_v41;
 
 void require(bool value, const char* message);
-tyloi::DenseTensor fp32(std::vector<std::int64_t> shape);
-tyloi::Tensor matrix(int out, int in);
+tensor::DenseTensor fp32(std::vector<std::int64_t> shape);
+tensor::Tensor matrix(int out, int in);
 
 struct CedFixture {
     ::TestExecution& execution;
@@ -23,10 +23,10 @@ struct CedFixture {
     std::unique_ptr<tyloi::models::State> request;
 
     model_impl::State& state() const;
-    tyloi::DenseTensor forward(const tyloi::DenseTensor& tokens, tyloi::DenseTensor* raw = nullptr,
-                               std::int64_t confirmed = 0, bool suffix = false);
-    tyloi::DenseTensor prefill(const tyloi::DenseTensor& tokens, std::int64_t compute,
-                               tyloi::DenseTensor* raw = nullptr, int cancel_after = 0);
+    tensor::DenseTensor forward(const tensor::DenseTensor& tokens, tensor::DenseTensor* raw = nullptr,
+                                std::int64_t confirmed = 0, bool suffix = false);
+    tensor::DenseTensor prefill(const tensor::DenseTensor& tokens, std::int64_t compute,
+                                tensor::DenseTensor* raw = nullptr, int cancel_after = 0);
     ::TextSessionState snapshot(const std::vector<std::int64_t>& tokens) const;
     void restore(const ::TextSessionState& snapshot);
     std::size_t restore_best(tyloi::engine::SessionCache& cache, const std::vector<std::int64_t>& prompt,
@@ -40,9 +40,9 @@ struct TestDirectory {
 };
 
 void clear_ram_prefix(tyloi::engine::SessionCache& cache, tyloi::cache::PagedPrefixCache& paged);
-bool same_payload(const tyloi::Tensor& lhs, const tyloi::Tensor& rhs);
+bool same_payload(const tensor::Tensor& lhs, const tensor::Tensor& rhs);
 CedFixture make_model(::TestExecution& execution, int ratio = 2);
-tyloi::DenseTensor ids(int tokens);
+tensor::DenseTensor ids(int tokens);
 void check_positions(const CedFixture& model, std::int64_t expected);
 
 } // namespace tyloi::cuda::test::deepseek_v41_ced

@@ -17,33 +17,33 @@
 namespace tyloi::ops {
 #if TYLOINFER_HAS_CUDA
 namespace {
-const DenseTensor& dense(const Tensor& value) {
-    const auto* result = value.representation<DenseTensor>();
+const tensor::DenseTensor& dense(const tensor::Tensor& value) {
+    const auto* result = value.representation<tensor::DenseTensor>();
     if (!result || result->is_encoded())
         throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-DenseTensor& dense(Tensor& value) {
-    auto* result = value.representation<DenseTensor>();
+tensor::DenseTensor& dense(tensor::Tensor& value) {
+    auto* result = value.representation<tensor::DenseTensor>();
     if (!result || result->is_encoded())
         throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-Tensor owner(DenseTensor value) { return std::make_shared<DenseTensor>(std::move(value)); }
-void device(Device value) {
+tensor::Tensor owner(tensor::DenseTensor value) { return std::make_shared<tensor::DenseTensor>(std::move(value)); }
+void device(tensor::Device value) {
     if (!value.is_cpu() && !value.is_cuda())
         throw std::invalid_argument("unsupported tensor device");
     if (value.is_cuda())
         (void)cuda::Executor::current();
 }
-void input(const Tensor& value_tensor) {
+void input(const tensor::Tensor& value_tensor) {
     const auto& value = dense(value_tensor);
     if (!value.defined())
         throw std::invalid_argument("undefined tensor");
     value.require_dense();
     device(value.device());
 }
-void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
+void compatible(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
     const auto& left = ::tyloi::ops::dense(left_tensor);
     const auto& right = ::tyloi::ops::dense(right_tensor);
     input(left);
@@ -51,7 +51,7 @@ void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
     if (left.device() != right.device())
         throw std::invalid_argument("tensor devices do not match");
 }
-void require_cuda(const Tensor& value_tensor) {
+void require_cuda(const tensor::Tensor& value_tensor) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     if (!value.device().is_cuda())
         throw std::invalid_argument("operation requires a CUDA tensor");
@@ -59,7 +59,7 @@ void require_cuda(const Tensor& value_tensor) {
 } // namespace
 #endif
 
-Tensor add(const Tensor& left_tensor, const Tensor& right_tensor) {
+tensor::Tensor add(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((left_tensor.defined() && left_tensor.device().is_metal()) ||
         (right_tensor.defined() && right_tensor.device().is_metal()))
@@ -76,7 +76,7 @@ Tensor add(const Tensor& left_tensor, const Tensor& right_tensor) {
 #endif
 }
 
-Tensor multiply(const Tensor& left_tensor, const Tensor& right_tensor) {
+tensor::Tensor multiply(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((left_tensor.defined() && left_tensor.device().is_metal()) ||
         (right_tensor.defined() && right_tensor.device().is_metal()))
@@ -93,7 +93,7 @@ Tensor multiply(const Tensor& left_tensor, const Tensor& right_tensor) {
 #endif
 }
 
-Tensor matmul(const Tensor& left_tensor, const Tensor& right_tensor) {
+tensor::Tensor matmul(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((left_tensor.defined() && left_tensor.device().is_metal()) ||
         (right_tensor.defined() && right_tensor.device().is_metal()))
@@ -110,8 +110,8 @@ Tensor matmul(const Tensor& left_tensor, const Tensor& right_tensor) {
 #endif
 }
 
-Tensor rms_norm(const Tensor& value_tensor, const Tensor& weight_tensor, double eps, double offset,
-                ScalarType output_type) {
+tensor::Tensor rms_norm(const tensor::Tensor& value_tensor, const tensor::Tensor& weight_tensor, double eps,
+                        double offset, tensor::ScalarType output_type) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (weight_tensor.defined() && weight_tensor.device().is_metal()))
@@ -125,10 +125,12 @@ Tensor rms_norm(const Tensor& value_tensor, const Tensor& weight_tensor, double 
     if (value.device() != weight.device() || value.dim() == 0 || weight.dim() == 0 || value.size(-1) <= 0 ||
         weight.numel() != value.size(-1) || weight.size(-1) != value.size(-1))
         throw std::invalid_argument("rms_norm input and weight are incompatible");
-    if (output_type != ScalarType::float32 && output_type != ScalarType::float16 && output_type != ScalarType::bfloat16)
+    if (output_type != tensor::ScalarType::float32 && output_type != tensor::ScalarType::float16 &&
+        output_type != tensor::ScalarType::bfloat16)
         throw std::invalid_argument("unsupported rms_norm output type");
     if (!value.is_cuda()) {
-        auto normalized = qwen_rms_norm(value.reshape({-1, value.size(-1)}).to(kFloat32), weight_tensor, eps, offset);
+        auto normalized =
+            qwen_rms_norm(value.reshape({-1, value.size(-1)}).to(tensor::kFloat32), weight_tensor, eps, offset);
         return owner(normalized.to(output_type).contiguous().reshape(value.sizes()));
     }
     return owner(cuda::ops::rms_norm(value, weight, eps, offset, output_type));
@@ -137,7 +139,8 @@ Tensor rms_norm(const Tensor& value_tensor, const Tensor& weight_tensor, double 
 #endif
 }
 
-Tensor layer_norm(const Tensor& value_tensor, const Tensor& weight_tensor, const Tensor& bias_tensor, double epsilon) {
+tensor::Tensor layer_norm(const tensor::Tensor& value_tensor, const tensor::Tensor& weight_tensor,
+                          const tensor::Tensor& bias_tensor, double epsilon) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (weight_tensor.defined() && weight_tensor.device().is_metal()) ||
@@ -160,7 +163,7 @@ Tensor layer_norm(const Tensor& value_tensor, const Tensor& weight_tensor, const
 #endif
 }
 
-Tensor gelu(const Tensor& value_tensor, bool approximate) {
+tensor::Tensor gelu(const tensor::Tensor& value_tensor, bool approximate) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::gelu(value_tensor, approximate);
@@ -175,7 +178,7 @@ Tensor gelu(const Tensor& value_tensor, bool approximate) {
 #endif
 }
 
-Tensor silu(const Tensor& value_tensor) {
+tensor::Tensor silu(const tensor::Tensor& value_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::silu(value_tensor);
@@ -190,7 +193,7 @@ Tensor silu(const Tensor& value_tensor) {
 #endif
 }
 
-Tensor relu_squared(const Tensor& value_tensor) {
+tensor::Tensor relu_squared(const tensor::Tensor& value_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::relu_squared(value_tensor);
@@ -205,7 +208,7 @@ Tensor relu_squared(const Tensor& value_tensor) {
 #endif
 }
 
-Tensor softcap(const Tensor& value_tensor, double cap) {
+tensor::Tensor softcap(const tensor::Tensor& value_tensor, double cap) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::softcap(value_tensor, cap);
@@ -221,7 +224,7 @@ Tensor softcap(const Tensor& value_tensor, double cap) {
 #endif
 }
 
-Tensor scale(const Tensor& value_tensor, double factor) {
+tensor::Tensor scale(const tensor::Tensor& value_tensor, double factor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::scale(value_tensor, factor);
@@ -236,7 +239,7 @@ Tensor scale(const Tensor& value_tensor, double factor) {
 #endif
 }
 
-Tensor divide(const Tensor& value_tensor, double divisor) {
+tensor::Tensor divide(const tensor::Tensor& value_tensor, double divisor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::divide(value_tensor, divisor);
@@ -250,7 +253,7 @@ Tensor divide(const Tensor& value_tensor, double divisor) {
 #endif
 }
 
-Tensor sum(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
+tensor::Tensor sum(const tensor::Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::sum(value_tensor, dim, keepdim);
@@ -265,7 +268,7 @@ Tensor sum(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #endif
 }
 
-Tensor add(const Tensor& value_tensor, std::int64_t offset) {
+tensor::Tensor add(const tensor::Tensor& value_tensor, std::int64_t offset) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::add(value_tensor, offset);
@@ -280,7 +283,7 @@ Tensor add(const Tensor& value_tensor, std::int64_t offset) {
 #endif
 }
 
-Tensor mean(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
+tensor::Tensor mean(const tensor::Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::mean(value_tensor, dim, keepdim);
@@ -295,10 +298,11 @@ Tensor mean(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #endif
 }
 
-Tensor mean_groups(const Tensor& value, std::int64_t groups, ScalarType output_type) {
+tensor::Tensor mean_groups(const tensor::Tensor& value, std::int64_t groups, tensor::ScalarType output_type) {
     if (!value || value.dim() != 3 || groups <= 0 || value.size(2) <= 0 || value.size(2) % groups ||
-        (value.scalar_type() != kFloat16 && value.scalar_type() != kBFloat16 && value.scalar_type() != kFloat32) ||
-        (output_type != kFloat16 && output_type != kBFloat16 && output_type != kFloat32))
+        (value.scalar_type() != tensor::kFloat16 && value.scalar_type() != tensor::kBFloat16 &&
+         value.scalar_type() != tensor::kFloat32) ||
+        (output_type != tensor::kFloat16 && output_type != tensor::kBFloat16 && output_type != tensor::kFloat32))
         throw std::invalid_argument("invalid grouped mean geometry or output type");
 #if TYLOINFER_HAS_METAL
     if (value.is_metal())
@@ -306,11 +310,11 @@ Tensor mean_groups(const Tensor& value, std::int64_t groups, ScalarType output_t
 #endif
     if (groups == 1)
         return cast(value, output_type);
-    auto source = reshape(cast(value, kFloat32), {value.size(0), value.size(1), groups, -1});
+    auto source = reshape(cast(value, tensor::kFloat32), {value.size(0), value.size(1), groups, -1});
     return cast(mean(source, 2), output_type);
 }
 
-Tensor amax(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
+tensor::Tensor amax(const tensor::Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::amax(value_tensor, dim, keepdim);
@@ -325,7 +329,7 @@ Tensor amax(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #endif
 }
 
-Tensor argmax(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
+tensor::Tensor argmax(const tensor::Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::argmax(value_tensor, dim, keepdim);
@@ -340,7 +344,7 @@ Tensor argmax(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #endif
 }
 
-Tensor all(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
+tensor::Tensor all(const tensor::Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::all(value_tensor, dim, keepdim);
@@ -355,7 +359,7 @@ Tensor all(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #endif
 }
 
-Tensor any(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
+tensor::Tensor any(const tensor::Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::any(value_tensor, dim, keepdim);
@@ -370,7 +374,7 @@ Tensor any(const Tensor& value_tensor, std::int64_t dim, bool keepdim) {
 #endif
 }
 
-Tensor abs(const Tensor& value_tensor) {
+tensor::Tensor abs(const tensor::Tensor& value_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::abs(value_tensor);
@@ -385,7 +389,7 @@ Tensor abs(const Tensor& value_tensor) {
 #endif
 }
 
-Tensor square(const Tensor& value_tensor) {
+tensor::Tensor square(const tensor::Tensor& value_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::square(value_tensor);
@@ -400,7 +404,7 @@ Tensor square(const Tensor& value_tensor) {
 #endif
 }
 
-Tensor exp(const Tensor& value_tensor) {
+tensor::Tensor exp(const tensor::Tensor& value_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::exp(value_tensor);
@@ -415,7 +419,7 @@ Tensor exp(const Tensor& value_tensor) {
 #endif
 }
 
-Tensor sqrt(const Tensor& value_tensor) {
+tensor::Tensor sqrt(const tensor::Tensor& value_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::sqrt(value_tensor);
@@ -430,7 +434,7 @@ Tensor sqrt(const Tensor& value_tensor) {
 #endif
 }
 
-Tensor logical_not(const Tensor& value_tensor) {
+tensor::Tensor logical_not(const tensor::Tensor& value_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::logical_not(value_tensor);
@@ -445,7 +449,7 @@ Tensor logical_not(const Tensor& value_tensor) {
 #endif
 }
 
-Tensor clamp(const Tensor& value_tensor, double minimum, double maximum) {
+tensor::Tensor clamp(const tensor::Tensor& value_tensor, double minimum, double maximum) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::clamp(value_tensor, minimum, maximum);
@@ -460,7 +464,7 @@ Tensor clamp(const Tensor& value_tensor, double minimum, double maximum) {
 #endif
 }
 
-Tensor clamp_min(const Tensor& value_tensor, double minimum) {
+tensor::Tensor clamp_min(const tensor::Tensor& value_tensor, double minimum) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::clamp_min(value_tensor, minimum);
@@ -475,7 +479,7 @@ Tensor clamp_min(const Tensor& value_tensor, double minimum) {
 #endif
 }
 
-Tensor clamp_max(const Tensor& value_tensor, double maximum) {
+tensor::Tensor clamp_max(const tensor::Tensor& value_tensor, double maximum) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::clamp_max(value_tensor, maximum);
@@ -490,7 +494,7 @@ Tensor clamp_max(const Tensor& value_tensor, double maximum) {
 #endif
 }
 
-Tensor remainder(const Tensor& value_tensor, double divisor) {
+tensor::Tensor remainder(const tensor::Tensor& value_tensor, double divisor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::remainder(value_tensor, divisor);
@@ -505,7 +509,7 @@ Tensor remainder(const Tensor& value_tensor, double divisor) {
 #endif
 }
 
-Tensor eq(const Tensor& left_tensor, const Tensor& right_tensor) {
+tensor::Tensor eq(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((left_tensor.defined() && left_tensor.device().is_metal()) ||
         (right_tensor.defined() && right_tensor.device().is_metal()))
@@ -522,7 +526,7 @@ Tensor eq(const Tensor& left_tensor, const Tensor& right_tensor) {
 #endif
 }
 
-Tensor eq(const Tensor& value_tensor, double other) {
+tensor::Tensor eq(const tensor::Tensor& value_tensor, double other) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::eq(value_tensor, other);
@@ -537,7 +541,7 @@ Tensor eq(const Tensor& value_tensor, double other) {
 #endif
 }
 
-Tensor ne(const Tensor& left_tensor, const Tensor& right_tensor) {
+tensor::Tensor ne(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((left_tensor.defined() && left_tensor.device().is_metal()) ||
         (right_tensor.defined() && right_tensor.device().is_metal()))
@@ -554,7 +558,7 @@ Tensor ne(const Tensor& left_tensor, const Tensor& right_tensor) {
 #endif
 }
 
-Tensor ne(const Tensor& value_tensor, double other) {
+tensor::Tensor ne(const tensor::Tensor& value_tensor, double other) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::ne(value_tensor, other);
@@ -569,7 +573,7 @@ Tensor ne(const Tensor& value_tensor, double other) {
 #endif
 }
 
-bool equal(const Tensor& left_tensor, const Tensor& right_tensor) {
+bool equal(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((left_tensor.defined() && left_tensor.device().is_metal()) ||
         (right_tensor.defined() && right_tensor.device().is_metal()))
@@ -586,7 +590,7 @@ bool equal(const Tensor& left_tensor, const Tensor& right_tensor) {
 #endif
 }
 
-Tensor masked_select(const Tensor& value_tensor, const Tensor& mask_tensor) {
+tensor::Tensor masked_select(const tensor::Tensor& value_tensor, const tensor::Tensor& mask_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (mask_tensor.defined() && mask_tensor.device().is_metal()))
@@ -603,7 +607,7 @@ Tensor masked_select(const Tensor& value_tensor, const Tensor& mask_tensor) {
 #endif
 }
 
-Tensor gather(const Tensor& value_tensor, std::int64_t dim, const Tensor& indices_tensor) {
+tensor::Tensor gather(const tensor::Tensor& value_tensor, std::int64_t dim, const tensor::Tensor& indices_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (indices_tensor.defined() && indices_tensor.device().is_metal()))
@@ -620,7 +624,7 @@ Tensor gather(const Tensor& value_tensor, std::int64_t dim, const Tensor& indice
 #endif
 }
 
-Tensor repeat(const Tensor& value_tensor, std::span<const std::int64_t> repeats) {
+tensor::Tensor repeat(const tensor::Tensor& value_tensor, std::span<const std::int64_t> repeats) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::repeat(value_tensor, repeats);
@@ -635,7 +639,7 @@ Tensor repeat(const Tensor& value_tensor, std::span<const std::int64_t> repeats)
 #endif
 }
 
-Tensor repeat_interleave(const Tensor& value_tensor, std::int64_t repeats, std::int64_t dim) {
+tensor::Tensor repeat_interleave(const tensor::Tensor& value_tensor, std::int64_t repeats, std::int64_t dim) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::repeat_interleave(value_tensor, repeats, dim);
@@ -650,7 +654,7 @@ Tensor repeat_interleave(const Tensor& value_tensor, std::int64_t repeats, std::
 #endif
 }
 
-Tensor tril(const Tensor& value_tensor, std::int64_t diagonal) {
+tensor::Tensor tril(const tensor::Tensor& value_tensor, std::int64_t diagonal) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()))
         return metal::ops::tril(value_tensor, diagonal);
@@ -665,7 +669,7 @@ Tensor tril(const Tensor& value_tensor, std::int64_t diagonal) {
 #endif
 }
 
-Tensor masked_fill(const Tensor& value_tensor, const Tensor& mask_tensor, double fill_value) {
+tensor::Tensor masked_fill(const tensor::Tensor& value_tensor, const tensor::Tensor& mask_tensor, double fill_value) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (mask_tensor.defined() && mask_tensor.device().is_metal()))
@@ -682,7 +686,7 @@ Tensor masked_fill(const Tensor& value_tensor, const Tensor& mask_tensor, double
 #endif
 }
 
-void masked_fill_inplace(Tensor& value_tensor, const Tensor& mask_tensor, double fill_value) {
+void masked_fill_inplace(tensor::Tensor& value_tensor, const tensor::Tensor& mask_tensor, double fill_value) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (mask_tensor.defined() && mask_tensor.device().is_metal())) {
@@ -701,7 +705,8 @@ void masked_fill_inplace(Tensor& value_tensor, const Tensor& mask_tensor, double
 #endif
 }
 
-void scatter_add(Tensor& value_tensor, std::int64_t dim, const Tensor& indices_tensor, const Tensor& source_tensor) {
+void scatter_add(tensor::Tensor& value_tensor, std::int64_t dim, const tensor::Tensor& indices_tensor,
+                 const tensor::Tensor& source_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (indices_tensor.defined() && indices_tensor.device().is_metal()) ||
@@ -723,7 +728,8 @@ void scatter_add(Tensor& value_tensor, std::int64_t dim, const Tensor& indices_t
 #endif
 }
 
-void scatter(Tensor& value_tensor, std::int64_t dim, const Tensor& indices_tensor, const Tensor& source_tensor) {
+void scatter(tensor::Tensor& value_tensor, std::int64_t dim, const tensor::Tensor& indices_tensor,
+             const tensor::Tensor& source_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (indices_tensor.defined() && indices_tensor.device().is_metal()) ||
@@ -745,7 +751,8 @@ void scatter(Tensor& value_tensor, std::int64_t dim, const Tensor& indices_tenso
 #endif
 }
 
-void index_fill(Tensor& value_tensor, std::int64_t dim, const Tensor& indices_tensor, double fill_value) {
+void index_fill(tensor::Tensor& value_tensor, std::int64_t dim, const tensor::Tensor& indices_tensor,
+                double fill_value) {
 #if TYLOINFER_HAS_METAL
     if ((value_tensor.defined() && value_tensor.device().is_metal()) ||
         (indices_tensor.defined() && indices_tensor.device().is_metal())) {
@@ -764,15 +771,15 @@ void index_fill(Tensor& value_tensor, std::int64_t dim, const Tensor& indices_te
 #endif
 }
 
-std::array<Tensor, 3> qkv_norm(std::array<Tensor, 3> values, std::array<Tensor, 3> weights, double eps, double offset,
-                               ScalarType output_type) {
+std::array<tensor::Tensor, 3> qkv_norm(std::array<tensor::Tensor, 3> values, std::array<tensor::Tensor, 3> weights,
+                                       double eps, double offset, tensor::ScalarType output_type) {
 #if TYLOINFER_HAS_METAL
     bool on_metal = false;
     for (std::size_t i = 0; i < values.size(); ++i)
         on_metal |= (values[i].defined() && values[i].device().is_metal()) ||
                     (weights[i].defined() && weights[i].device().is_metal());
     if (on_metal) {
-        if (output_type != ScalarType::float32 && output_type != ScalarType::bfloat16)
+        if (output_type != tensor::ScalarType::float32 && output_type != tensor::ScalarType::bfloat16)
             throw std::invalid_argument("unsupported qkv_norm output type");
         for (std::size_t i = 0; i < values.size(); ++i) {
             if (!values[i].defined() || values[i].is_encoded())
@@ -789,9 +796,9 @@ std::array<Tensor, 3> qkv_norm(std::array<Tensor, 3> values, std::array<Tensor, 
     }
 #endif
 #if TYLOINFER_HAS_CUDA
-    if (output_type != ScalarType::float32 && output_type != ScalarType::bfloat16)
+    if (output_type != tensor::ScalarType::float32 && output_type != tensor::ScalarType::bfloat16)
         throw std::invalid_argument("unsupported qkv_norm output type");
-    std::array<const DenseTensor*, 3> dense_weights{};
+    std::array<const tensor::DenseTensor*, 3> dense_weights{};
     for (std::size_t i = 0; i < values.size(); ++i) {
         if (!values[i].defined())
             throw std::invalid_argument("qkv_norm requires all values");
@@ -808,7 +815,7 @@ std::array<Tensor, 3> qkv_norm(std::array<Tensor, 3> values, std::array<Tensor, 
         if (weights[i].defined())
             require_cuda(values[i]);
     (void)cuda::Executor::current();
-    std::array<DenseTensor, 3> dense_values{dense(values[0]), dense(values[1]), dense(values[2])};
+    std::array<tensor::DenseTensor, 3> dense_values{dense(values[0]), dense(values[1]), dense(values[2])};
     auto result = cuda::ops::qkv_norm(std::move(dense_values), dense_weights, eps, offset, output_type);
     return {owner(std::move(result[0])), owner(std::move(result[1])), owner(std::move(result[2]))};
 #else
@@ -819,7 +826,7 @@ std::array<Tensor, 3> qkv_norm(std::array<Tensor, 3> values, std::array<Tensor, 
 } // namespace tyloi::ops
 
 namespace tyloi::ops {
-Tensor log_negative(const Tensor& value) {
+tensor::Tensor log_negative(const tensor::Tensor& value) {
 #if TYLOINFER_HAS_METAL
     if (value.defined() && value.is_metal())
         return metal::ops::log_negative(value);
@@ -831,8 +838,8 @@ Tensor log_negative(const Tensor& value) {
     throw std::invalid_argument("log_negative requires a compiled device");
 #endif
 }
-TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& function, const Tensor& bias, float pre_scale,
-                             int iterations, bool fixed_identity) {
+TwoStreamMix mix_two_streams(const tensor::Tensor& streams, const tensor::Tensor& function, const tensor::Tensor& bias,
+                             float pre_scale, int iterations, bool fixed_identity) {
 #if TYLOINFER_HAS_METAL
     if (streams.defined() && streams.is_metal())
         return metal::ops::mix_two_streams(streams, function, bias, pre_scale, iterations, fixed_identity);
@@ -841,21 +848,21 @@ TwoStreamMix mix_two_streams(const Tensor& streams, const Tensor& function, cons
     auto mix = cuda::two_stream_mhc_prepare(dense(streams), dense(function), dense(bias), 1e-6f, pre_scale, iterations,
                                             fixed_identity);
     return {owner(std::move(mix.branch)), owner(std::move(mix.post)),
-            mix.combination.defined() ? owner(std::move(mix.combination)) : Tensor{}};
+            mix.combination.defined() ? owner(std::move(mix.combination)) : tensor::Tensor{}};
 #else
     throw std::invalid_argument("two-stream mHC requires a compiled accelerator");
 #endif
 }
 
-Tensor merge_two_streams(const Tensor& streams, const Tensor& branch, const TwoStreamMix& mix) {
+tensor::Tensor merge_two_streams(const tensor::Tensor& streams, const tensor::Tensor& branch, const TwoStreamMix& mix) {
 #if TYLOINFER_HAS_METAL
     if (streams.defined() && streams.is_metal())
         return metal::ops::merge_two_streams(streams, branch, mix);
 #endif
 #if TYLOINFER_HAS_CUDA
-    return owner(
-        cuda::two_stream_mhc_merge(dense(streams), dense(branch),
-                                   {{}, dense(mix.post), mix.combination ? dense(mix.combination) : DenseTensor{}}));
+    return owner(cuda::two_stream_mhc_merge(
+        dense(streams), dense(branch),
+        {{}, dense(mix.post), mix.combination ? dense(mix.combination) : tensor::DenseTensor{}}));
 #else
     throw std::invalid_argument("two-stream mHC requires a compiled accelerator");
 #endif

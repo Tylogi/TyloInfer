@@ -35,7 +35,7 @@ using nlohmann::json;
 using RequestJson = nlohmann::ordered_json;
 namespace fs = std::filesystem;
 
-std::unique_ptr<engine::Tokenizer> hf_tokenizer(const json& definition, const json& config) {
+std::unique_ptr<text::Tokenizer> hf_tokenizer(const json& definition, const json& config) {
     const auto& model = definition.at("model");
     const auto& pre = definition.at("pre_tokenizer").at("pretokenizers");
     constexpr auto lfm_pattern =
@@ -51,7 +51,7 @@ std::unique_ptr<engine::Tokenizer> hf_tokenizer(const json& definition, const js
     if (vocabulary > (1 << 20))
         throw std::invalid_argument("invalid d1 vocabulary size");
     std::vector<std::string> tokens(vocabulary);
-    std::vector<std::int32_t> types(vocabulary, engine::TokenType::unused);
+    std::vector<std::int32_t> types(vocabulary, text::TokenType::unused);
     const auto put = [&](int id, std::string value, std::int32_t type) {
         if (id < 0 || id >= vocabulary || !tokens[id].empty() || value.empty())
             throw std::invalid_argument("invalid d1 vocabulary entry");
@@ -59,13 +59,12 @@ std::unique_ptr<engine::Tokenizer> hf_tokenizer(const json& definition, const js
         types[id] = type;
     };
     for (const auto& token : model.at("vocab").items())
-        put(token.value().get<int>(), token.key(), engine::TokenType::normal);
+        put(token.value().get<int>(), token.key(), text::TokenType::normal);
     for (const auto& entry : definition.at("added_tokens")) {
         const auto value = entry.at("content").get<std::string>();
         const auto control =
             entry.value("special", false) || value == "<|tool_call_start|>" || value == "<|tool_call_end|>";
-        put(entry.at("id").get<int>(), value,
-            control ? engine::TokenType::control : engine::TokenType::user_defined);
+        put(entry.at("id").get<int>(), value, control ? text::TokenType::control : text::TokenType::user_defined);
     }
     for (int id = 0; id < vocabulary; ++id)
         if (tokens[id].empty())
@@ -106,16 +105,16 @@ std::unique_ptr<engine::Tokenizer> hf_tokenizer(const json& definition, const js
     gguf_set_val_bool(metadata.get(), "tokenizer.ggml.add_eos_token", false);
     std::vector<std::uint8_t> data(gguf_get_meta_size(metadata.get()));
     gguf_get_meta_data(metadata.get(), data.data());
-    return std::make_unique<engine::Tokenizer>(data);
+    return std::make_unique<text::Tokenizer>(data);
 }
 
-std::unique_ptr<engine::Tokenizer> load_tokenizer(const fs::path& path, const json& tokenizer, const json& config) {
+std::unique_ptr<text::Tokenizer> load_tokenizer(const fs::path& path, const json& tokenizer, const json& config) {
     if (fs::is_directory(path))
         return hf_tokenizer(tokenizer, config);
-    const auto data = gguf::Shard(path).tokenizer();
+    const auto data = weights::gguf::Shard(path).tokenizer();
     if (data.empty())
         throw std::invalid_argument("d1 GGUF tokenizer is missing");
-    return std::make_unique<engine::Tokenizer>(
+    return std::make_unique<text::Tokenizer>(
         std::vector<std::uint8_t>(reinterpret_cast<const std::uint8_t*>(data.data()),
                                   reinterpret_cast<const std::uint8_t*>(data.data()) + data.size()));
 }
@@ -288,7 +287,7 @@ class Prompts {
         return result;
     }
 
-    std::unique_ptr<engine::Tokenizer> tokens_;
+    std::unique_ptr<text::Tokenizer> tokens_;
     int bos_, scheme_;
     std::vector<std::string> specials_;
 };
@@ -434,7 +433,8 @@ class DecisionEngine final : public engine::Engine {
             throw std::invalid_argument("d1 requires at least one question");
         if (executor_->transient_storage_bytes()) {
 #if !defined(TYLOINFER_HAS_METAL) || !TYLOINFER_HAS_METAL
-            borrow_execution_storage(Device(kCUDA, device_), runtime_->workspace_bytes(longest->tokens.size()));
+            borrow_execution_storage(tensor::Device(tensor::kCUDA, device_),
+                                     runtime_->workspace_bytes(longest->tokens.size()));
 #endif
         }
         std::optional<VisualInput> visual;
@@ -554,15 +554,15 @@ class DecisionEngine final : public engine::Engine {
 
 bool has_model_config(const fs::path& requested) {
     try {
-        const auto path = native_path(requested);
+        const auto path = io::native_path(requested);
         std::error_code error;
         const bool directory = fs::is_directory(path, error);
         if (error)
             return false;
         if (!directory) {
-            if (!is_gguf_file(path))
+            if (!weights::is_gguf_file(path))
                 return false;
-            const gguf::Shard header(path);
+            const weights::gguf::Shard header(path);
             const auto architecture = header.scalar("general.architecture");
             const auto decision = header.scalar("lfm3.decision.type");
             if (!architecture.is_string() || !decision.is_string() ||

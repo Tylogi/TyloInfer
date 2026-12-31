@@ -85,7 +85,8 @@ std::vector<std::int64_t> Vision::placeholder_indices(const std::vector<std::int
 
 static std::string media_cache_key(const engine::MultimodalInput& media, const std::vector<RadioImageGrid>& grids) {
     std::string key = media.processor_name + '|';
-    key += tyloi::sha256_hex(tyloi::sha256(media.pixel_values.data(), media.pixel_values.size() * sizeof(float)));
+    key +=
+        tyloi::io::sha256_hex(tyloi::io::sha256(media.pixel_values.data(), media.pixel_values.size() * sizeof(float)));
     for (const auto& grid : grids) {
         key.push_back('|');
         key += std::to_string(grid.rows);
@@ -95,11 +96,11 @@ static std::string media_cache_key(const engine::MultimodalInput& media, const s
     return key;
 }
 
-StepSequence<Tensor> Vision::encode(const engine::MultimodalInput& media, const std::vector<RadioImageGrid>& grids,
-                                    Device device) const {
+StepSequence<tensor::Tensor> Vision::encode(const engine::MultimodalInput& media,
+                                            const std::vector<RadioImageGrid>& grids, tensor::Device device) const {
     auto pixels = tyloi::ops::reshape(tyloi::ops::tensor(media.pixel_values, device), media.pixel_shape);
     co_yield StepState::advanced;
-    std::vector<Tensor> features;
+    std::vector<tensor::Tensor> features;
     int64_t offset = 0;
     for (const auto& grid : grids) {
         const auto end = offset + grid.rows * grid.columns;
@@ -123,9 +124,9 @@ StepSequence<models::Prepared> Vision::prepare(const Model& language, cache::Med
                                                const engine::MultimodalInput& media) const {
     const auto grids = validated_grids(media);
     const auto indices = placeholder_indices(tokens, grids);
-    const Device device{kCUDA, language.primary};
+    const tensor::Device device{tensor::kCUDA, language.primary};
     auto key = media_cache_key(media, grids);
-    Tensor features;
+    tensor::Tensor features;
     auto encoding = vision::encode_cached(encode(media, grids, device), images, key, int64_t(indices.size()),
                                           config_.text_hidden_size, features);
     while (auto step = encoding.next())

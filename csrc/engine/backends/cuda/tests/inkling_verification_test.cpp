@@ -24,17 +24,20 @@ using namespace tyloi;
 namespace gpu = tyloi::cuda;
 namespace inkling = tyloi::cuda::inkling2;
 
-DenseTensor values(std::initializer_list<std::int64_t> shape, int seed, ScalarType type = kFloat32) {
-    auto cpu = gpu::empty(shape, TensorOptions{}.device(kCPU).dtype(kFloat32));
+tyloi::tensor::DenseTensor values(std::initializer_list<std::int64_t> shape, int seed,
+                                  tyloi::tensor::ScalarType type = tyloi::tensor::kFloat32) {
+    auto cpu =
+        gpu::empty(shape, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (std::int64_t i = 0; i < cpu.numel(); ++i)
         cpu.data_ptr<float>()[i] = float((i * 11 + seed) % 31 - 15) * 0.0625f;
-    return cpu.to(Device{kCUDA, 0}, type);
+    return cpu.to(tyloi::tensor::Device{tyloi::tensor::kCUDA, 0}, type);
 }
 
-void equal(const DenseTensor& lhs, const DenseTensor& rhs, float tolerance = 0) {
+void equal(const tyloi::tensor::DenseTensor& lhs, const tyloi::tensor::DenseTensor& rhs, float tolerance = 0) {
     if (lhs.sizes() != rhs.sizes())
         throw std::runtime_error("Inkling result shape differs");
-    const auto x = lhs.to(Device{kCPU}, kFloat32).contiguous(), y = rhs.to(Device{kCPU}, kFloat32).contiguous();
+    const auto x = lhs.to(tyloi::tensor::Device{tyloi::tensor::kCPU}, tyloi::tensor::kFloat32).contiguous(),
+               y = rhs.to(tyloi::tensor::Device{tyloi::tensor::kCPU}, tyloi::tensor::kFloat32).contiguous();
     for (std::int64_t i = 0; i < x.numel(); ++i) {
         const auto a = x.data_ptr<float>()[i], b = y.data_ptr<float>()[i];
         if (!std::isfinite(a) || !std::isfinite(b) || std::fabs(a - b) > tolerance)
@@ -44,20 +47,21 @@ void equal(const DenseTensor& lhs, const DenseTensor& rhs, float tolerance = 0) 
 
 void check_attention(int width, int window) {
     constexpr std::int64_t tokens = 3, heads = 2;
-    const auto q = values({2, 2 * heads, tokens, width}, 4, kFloat16);
-    const auto k = values({2, heads, tokens, width}, 7, kFloat16);
-    const auto v = values({2, heads, tokens, width}, 19, kFloat16);
+    const auto q = values({2, 2 * heads, tokens, width}, 4, tyloi::tensor::kFloat16);
+    const auto k = values({2, heads, tokens, width}, 7, tyloi::tensor::kFloat16);
+    const auto v = values({2, heads, tokens, width}, 19, tyloi::tensor::kFloat16);
     const auto bias = values({2, 2 * heads, tokens, 5}, 13);
     const auto sinks = values({2, 2 * heads, tokens}, 18);
     const std::array<std::int64_t, 2> end{window + 5, window / 2 + 3};
-    const auto options = TensorOptions{}.device(kCPU).dtype(kInt64);
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64);
     auto lengths = gpu::empty({2}, options);
     std::copy(end.begin(), end.end(), lengths.data_ptr<std::int64_t>());
     lengths = lengths.to(q.device());
     std::array<gpu::attention::RelativeCache, 2> caches;
     for (int lane = 0; lane < 2; ++lane)
-        caches[lane] = {values({1, heads, window + 2 + 2 * lane, width}, 6 + lane, kFloat16),
-                        values({1, heads, window + 2 + 2 * lane, width}, 9 + lane, kFloat16), window + lane};
+        caches[lane] = {values({1, heads, window + 2 + 2 * lane, width}, 6 + lane, tyloi::tensor::kFloat16),
+                        values({1, heads, window + 2 + 2 * lane, width}, 9 + lane, tyloi::tensor::kFloat16),
+                        window + lane};
     const std::array<gpu::attention::RelativeCache, 2> reference{
         {{caches[0].key.clone(), caches[0].value.clone(), caches[0].window},
          {caches[1].key.clone(), caches[1].value.clone(), caches[1].window}}};
@@ -78,16 +82,18 @@ void check_attention(int width, int window) {
     }
 }
 
-DenseTensor relative_attention_reference(const DenseTensor& q, const DenseTensor& k, const DenseTensor& v,
-                                         const DenseTensor& bias, const DenseTensor& sinks,
-                                         std::span<const std::int64_t> end, int window) {
+tyloi::tensor::DenseTensor
+relative_attention_reference(const tyloi::tensor::DenseTensor& q, const tyloi::tensor::DenseTensor& k,
+                             const tyloi::tensor::DenseTensor& v, const tyloi::tensor::DenseTensor& bias,
+                             const tyloi::tensor::DenseTensor& sinks, std::span<const std::int64_t> end, int window) {
     const int batch = int(q.size(0)), heads = int(q.size(1)), tokens = int(q.size(2)), width = int(q.size(3));
     const int kv_heads = int(k.size(1)), capacity = int(k.size(2)), group = heads / kv_heads;
     const int extent = int(bias.size(3));
-    const auto host = Device{kCPU};
-    const auto q_cpu = q.to(host, kFloat32), k_cpu = k.to(host, kFloat32), v_cpu = v.to(host, kFloat32);
+    const auto host = tyloi::tensor::Device{tyloi::tensor::kCPU};
+    const auto q_cpu = q.to(host, tyloi::tensor::kFloat32), k_cpu = k.to(host, tyloi::tensor::kFloat32),
+               v_cpu = v.to(host, tyloi::tensor::kFloat32);
     const auto b_cpu = bias.to(host), s_cpu = sinks.to(host);
-    auto expected = gpu::empty(q.sizes(), TensorOptions{}.device(host).dtype(kFloat32));
+    auto expected = gpu::empty(q.sizes(), tyloi::tensor::TensorOptions{}.device(host).dtype(tyloi::tensor::kFloat32));
     const auto* q_data = q_cpu.data_ptr<float>();
     const auto* k_data = k_cpu.data_ptr<float>();
     const auto* v_data = v_cpu.data_ptr<float>();
@@ -127,13 +133,14 @@ DenseTensor relative_attention_reference(const DenseTensor& q, const DenseTensor
 void check_relative_attention_reference(int tokens, int width, int group) {
     constexpr int batch = 2, kv_heads = 2, window = 193, extent = 97;
     const int heads = kv_heads * group, capacity = window + tokens - 1;
-    const auto q = values({batch, heads, tokens, width}, 4, kFloat16);
-    const auto k = values({batch, kv_heads, capacity, width}, 9, kFloat16);
-    const auto v = values({batch, kv_heads, capacity, width}, 17, kFloat16);
+    const auto q = values({batch, heads, tokens, width}, 4, tyloi::tensor::kFloat16);
+    const auto k = values({batch, kv_heads, capacity, width}, 9, tyloi::tensor::kFloat16);
+    const auto v = values({batch, kv_heads, capacity, width}, 17, tyloi::tensor::kFloat16);
     const auto bias = values({batch, heads, tokens, extent}, 10);
     const auto sinks = values({batch, heads, tokens}, 11);
     const std::array<std::int64_t, batch> end{2 * capacity + 17, tokens + 12};
-    auto lengths = gpu::empty({batch}, TensorOptions{}.device(kCPU).dtype(kInt64));
+    auto lengths =
+        gpu::empty({batch}, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64));
     std::copy(end.begin(), end.end(), lengths.data_ptr<std::int64_t>());
     const auto strided_bias = bias.transpose(1, 2).contiguous().transpose(1, 2);
     auto actual = gpu::attention::relative_attention(q, k, v, lengths.to(q.device()), strided_bias, sinks, window);
@@ -145,15 +152,16 @@ void check_relative_attention_reference(int tokens, int width, int group) {
 void check_relative_attention_partition(int window) {
     constexpr int batch = 2, kv_heads = 2, group = 3, tokens = 15, width = 128, extent = 97;
     const int heads = kv_heads * group, capacity = window + tokens - 1;
-    const auto q = values({batch, heads, tokens, width}, 4, kFloat16);
-    const auto k = values({batch, kv_heads, capacity, width}, 9, kFloat16);
-    const auto v = values({batch, kv_heads, capacity, width}, 17, kFloat16);
+    const auto q = values({batch, heads, tokens, width}, 4, tyloi::tensor::kFloat16);
+    const auto k = values({batch, kv_heads, capacity, width}, 9, tyloi::tensor::kFloat16);
+    const auto v = values({batch, kv_heads, capacity, width}, 17, tyloi::tensor::kFloat16);
     const auto bias = values({batch, heads, tokens, extent}, 10);
     const auto sinks = values({batch, heads, tokens}, 11);
     // One wrapped long context and one short context; all calls use identical
     // physical K/V bytes, query rows, bias, sinks and logical positions.
     const std::array<std::int64_t, batch> end{2 * capacity + 17, tokens + 12};
-    auto host_lengths = gpu::empty({batch}, TensorOptions{}.device(kCPU).dtype(kInt64));
+    auto host_lengths =
+        gpu::empty({batch}, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64));
     std::copy(end.begin(), end.end(), host_lengths.data_ptr<std::int64_t>());
     const auto lengths = host_lengths.to(q.device());
     auto first_host_lengths = gpu::empty_like(host_lengths);
@@ -193,8 +201,8 @@ void check_relative_attention_partition(int window) {
     equal(partition.key, k);
     equal(partition.value, v);
 
-    const auto report = [&](const char* path, const DenseTensor& actual) {
-        const auto result = actual.to(Device{kCPU}, kFloat32).contiguous();
+    const auto report = [&](const char* path, const tyloi::tensor::DenseTensor& actual) {
+        const auto result = actual.to(tyloi::tensor::Device{tyloi::tensor::kCPU}, tyloi::tensor::kFloat32).contiguous();
         double maximum = 0, square_sum = 0;
         for (std::int64_t i = 0; i < result.numel(); ++i) {
             const auto error = double(result.data_ptr<float>()[i]) - expected.data_ptr<float>()[i];
@@ -218,12 +226,13 @@ void check_relative_attention_partition(int window) {
 
 void check_ram_and_int8_attention(int tokens) {
     constexpr int batch = 2, heads = 2, group = 3, width = 80, capacity = 211, window = 177;
-    const auto q = values({batch, heads * group, tokens, width}, 26, kFloat16);
-    const auto k = values({batch, heads, capacity, width}, 21, kFloat16);
-    const auto v = values({batch, heads, capacity, width}, 12, kFloat16);
+    const auto q = values({batch, heads * group, tokens, width}, 26, tyloi::tensor::kFloat16);
+    const auto k = values({batch, heads, capacity, width}, 21, tyloi::tensor::kFloat16);
+    const auto v = values({batch, heads, capacity, width}, 12, tyloi::tensor::kFloat16);
     const auto bias = values({batch, heads * group, tokens, 19}, 28);
     const auto sinks = values({batch, heads * group, tokens}, 15);
-    auto lengths = gpu::empty({batch}, TensorOptions{}.device(kCPU).dtype(kInt64));
+    auto lengths =
+        gpu::empty({batch}, tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64));
     auto* positions = lengths.data_ptr<std::int64_t>();
     positions[0] = positions[1] = capacity;
     const auto fill_lengths = lengths.to(q.device());
@@ -231,9 +240,9 @@ void check_ram_and_int8_attention(int tokens) {
     positions[1] = capacity - 19;
     lengths = lengths.to(q.device());
     auto expected = gpu::attention::relative_attention(q, k, v, lengths, bias, sinks, window);
-    for (const auto type : {kFloat16, kUInt8}) {
-        DenseTensor resident;
-        for (const auto device : {q.device(), Device{kCPU}}) {
+    for (const auto type : {tyloi::tensor::kFloat16, tyloi::tensor::kUInt8}) {
+        tyloi::tensor::DenseTensor resident;
+        for (const auto device : {q.device(), tyloi::tensor::Device{tyloi::tensor::kCPU}}) {
             const auto row = gpu::attention::relative_kv_width(width, type);
             const auto storage =
                 state::allocate_kv(batch, heads, capacity, row, true, device, type, {}, device.is_cpu());
@@ -243,22 +252,22 @@ void check_ram_and_int8_attention(int tokens) {
             auto result = gpu::attention::relative_attention(q, cache.key, cache.value, lengths, bias, sinks, window);
             if (device.is_cuda()) {
                 resident = result;
-                equal(result, expected, type == kUInt8 ? 0.004f : 0.f);
+                equal(result, expected, type == tyloi::tensor::kUInt8 ? 0.004f : 0.f);
             } else {
                 equal(result, resident);
             }
             if (tokens != 3)
                 continue;
-            const auto next_k = values({batch, heads, tokens, width}, 31, kFloat16);
-            const auto next_v = values({batch, heads, tokens, width}, 32, kFloat16);
+            const auto next_k = values({batch, heads, tokens, width}, 31, tyloi::tensor::kFloat16);
+            const auto next_v = values({batch, heads, tokens, width}, 32, tyloi::tensor::kFloat16);
             const std::array<gpu::attention::RelativeCache, batch> rows{{
                 {cache.key.narrow(0, 0, 1), cache.value.narrow(0, 0, 1), window},
                 {cache.key.narrow(0, 1, 1), cache.value.narrow(0, 1, 1), window},
             }};
             std::array<gpu::attention::RelativeCache, batch> staged;
             if (device.is_cpu()) {
-                std::array<DenseTensor, 2 * batch> sources, targets;
-                const auto options = TensorOptions{}.device(q.device()).dtype(type);
+                std::array<tyloi::tensor::DenseTensor, 2 * batch> sources, targets;
+                const auto options = tyloi::tensor::TensorOptions{}.device(q.device()).dtype(type);
                 for (std::size_t lane = 0; lane < rows.size(); ++lane) {
                     sources[2 * lane] = rows[lane].key;
                     sources[2 * lane + 1] = rows[lane].value;
@@ -294,8 +303,8 @@ void check_loop_operators() {
     equal(inkling::residual_depth_mix({history, message}, current, queries, 1e-6f),
           inkling::residual_depth_mix(packed, queries, 1e-6f), 0.00001f);
 
-    const Tensor down = values({rank, width * 2}, 17), gain = values({width, rank}, 9),
-                 forget = values({width, rank}, 8);
+    const tyloi::tensor::Tensor down = values({rank, width * 2}, 17), gain = values({width, rank}, 9),
+                                forget = values({width, rank}, 8);
     const std::array branches{gpu::projection::LowRankBlend{current, message, down, gain, forget},
                               gpu::projection::LowRankBlend{message, current, down, forget, gain}};
     const auto output = gpu::projection::grouped_low_rank_blend(branches, 1e-6f);
@@ -313,9 +322,9 @@ void check_loop_operators() {
 void check_convolution() {
     const auto input = values({2, 3, 16}, 4);
     const auto weights = values({16, 5}, 7);
-    std::array<DenseTensor, 2> states{values({1, 4, 16}, 8), values({1, 4, 16}, 9)};
-    const std::array<DenseTensor, 2> snapshots{states[0].clone(), states[1].clone()};
-    std::array<DenseTensor*, 2> rows{&states[0], &states[1]};
+    std::array<tyloi::tensor::DenseTensor, 2> states{values({1, 4, 16}, 8), values({1, 4, 16}, 9)};
+    const std::array<tyloi::tensor::DenseTensor, 2> snapshots{states[0].clone(), states[1].clone()};
+    std::array<tyloi::tensor::DenseTensor*, 2> rows{&states[0], &states[1]};
     const auto output = inkling::residual_short_convolution(rows, input, weights);
     for (int lane = 0; lane < 2; ++lane) {
         const auto source = input.narrow(0, lane, 1);
@@ -323,7 +332,7 @@ void check_convolution() {
         equal(output.narrow(0, lane, 1), inkling::residual_short_convolution(full, source, weights));
         equal(states[lane], full);
         const auto kept = lane + 1;
-        const auto counts = gpu::full({1}, kept, input.options().dtype(kInt64));
+        const auto counts = gpu::full({1}, kept, input.options().dtype(tyloi::tensor::kInt64));
         inkling::retain_convolution_prefix(states[lane], snapshots[lane], source, counts);
         auto committed = snapshots[lane].clone();
         (void)inkling::residual_short_convolution(committed, source.narrow(1, 0, kept), weights);
@@ -334,9 +343,9 @@ void check_convolution() {
 void check_routed_convolution() {
     const auto pairs = values({2, 3, 80}, 13), scores = values({2, 3}, 21);
     const auto residual = values({2, 1, 80}, 18), weights = values({80, 5}, 19);
-    std::array<DenseTensor, 2> histories{values({1, 4, 80}, 4), values({1, 4, 80}, 7)};
-    std::array<DenseTensor, 2> reference{histories[0].clone(), histories[1].clone()};
-    std::array<DenseTensor*, 2> fast{&histories[0], &histories[1]}, slow{&reference[0], &reference[1]};
+    std::array<tyloi::tensor::DenseTensor, 2> histories{values({1, 4, 80}, 4), values({1, 4, 80}, 7)};
+    std::array<tyloi::tensor::DenseTensor, 2> reference{histories[0].clone(), histories[1].clone()};
+    std::array<tyloi::tensor::DenseTensor*, 2> fast{&histories[0], &histories[1]}, slow{&reference[0], &reference[1]};
     const auto reduced = moe_weighted_reduce_cuda(pairs, scores).reshape({2, 1, 80});
     const auto expected = residual + inkling::residual_short_convolution(slow, reduced, weights);
     equal(inkling::routed_short_convolution_step(fast, pairs, scores, weights, residual), expected, 0.00001f);
@@ -345,7 +354,7 @@ void check_routed_convolution() {
 }
 
 void check_fused_situ_packet() {
-    GgmlQuantizedTensor weight;
+    tyloi::encoding::GgmlQuantizedTensor weight;
     weight.neuron_len = 96;
     const auto projected = values({3, 5, 2 * weight.neuron_len}, 19);
     for (const float linear_beta : {0.f, 25.f}) {
@@ -357,14 +366,15 @@ void check_fused_situ_packet() {
 
 void check_draft_cache_layout() {
     constexpr std::int64_t heads = 3, width = 8, capacity = 13;
-    const auto source = values({capacity, heads, width}, 6, kBFloat16);
-    for (const auto placement : {source.device(), Device{kCPU}}) {
+    const auto source = values({capacity, heads, width}, 6, tyloi::tensor::kBFloat16);
+    for (const auto placement : {source.device(), tyloi::tensor::Device{tyloi::tensor::kCPU}}) {
         for (const auto rows : {capacity, capacity - 3}) {
             const auto saved = capture_token_major_kv(source, rows, placement);
             if (saved.device() != placement || saved.size(2) != rows || !saved.is_contiguous())
                 throw std::runtime_error("draft KV snapshot retained unused rows or changed placement");
-            std::vector<Tensor> staging;
-            const auto restored = stage_token_major_kv(saved, capacity, source.device(), kBFloat16, staging);
+            std::vector<tyloi::tensor::Tensor> staging;
+            const auto restored =
+                stage_token_major_kv(saved, capacity, source.device(), tyloi::tensor::kBFloat16, staging);
             if (restored.sizes() != source.sizes() || !restored.is_contiguous())
                 throw std::runtime_error("restored draft KV capacity differs");
             equal(restored.narrow(0, 0, rows), source.narrow(0, 0, rows));

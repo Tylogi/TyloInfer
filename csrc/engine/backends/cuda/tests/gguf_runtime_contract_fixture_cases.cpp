@@ -27,9 +27,9 @@ namespace gg = tyloi::cuda::gguf;
 bool Source::supports_parallel_tensor_reads() const noexcept { return parallel_; }
 void Source::enable_parallel_reads() { parallel_ = true; }
 void Source::add_correction(const std::string& name, const std::filesystem::path& path) {
-    corrections_[name] = std::make_shared<tyloi::RowResidualFile>(path);
+    corrections_[name] = std::make_shared<tyloi::weights::RowResidualFile>(path);
 }
-std::shared_ptr<const tyloi::RowResidualFile> Source::row_residual(std::string_view name) const {
+std::shared_ptr<const tyloi::weights::RowResidualFile> Source::row_residual(std::string_view name) const {
     const auto found = corrections_.find(std::string(name));
     return found == corrections_.end() ? nullptr : found->second;
 }
@@ -40,8 +40,8 @@ void Source::add_hadamard(const std::string& name, int block, bool identity, int
     if (!identity)
         for (int64_t i = 0; i < record->shape->back(); ++i)
             signs.push_back((i * 17 + i / 7 + salt) % 3 ? -1 : 1);
-    auto transforms = metadata_.count("gguf_hadamard") ? tyloi::Metadata::parse(metadata_.at("gguf_hadamard"))
-                                                       : tyloi::Metadata::object();
+    auto transforms = metadata_.count("gguf_hadamard") ? tyloi::weights::Metadata::parse(metadata_.at("gguf_hadamard"))
+                                                       : tyloi::weights::Metadata::object();
     transforms[name] = {{"block_size", block}, {"signs", signs}};
     metadata_["gguf_hadamard"] = transforms.dump();
     metadata_["gguf_requires_hadamard"] = "true";
@@ -112,7 +112,7 @@ void Source::add_dense(const std::string& name, const std::vector<std::int64_t>&
     std::vector<float> values(count);
     for (std::size_t i = 0; i < count; ++i)
         values[i] = std::sin(float(i) * .173f) * .03f;
-    const auto payload = ::tyloi::cuda::tensor(values).to(::tyloi::kBFloat16).contiguous();
+    const auto payload = ::tyloi::cuda::tensor(values).to(tensor::kBFloat16).contiguous();
     const std::uint32_t rank = std::uint32_t(shape.size());
     const auto header = sizeof(rank) + shape.size() * sizeof(int64_t);
     auto image = std::make_shared<std::vector<std::byte>>(header + payload.nbytes());
@@ -128,14 +128,14 @@ const std::vector<std::filesystem::path>& Source::source_paths() const noexcept 
 }
 std::string_view Source::architecture() const noexcept { return "test"; }
 const std::unordered_map<std::string, std::string>& Source::metadata() const noexcept { return metadata_; }
-const std::vector<tyloi::TensorMetadata>& Source::tensors() const noexcept { return records_; }
-const tyloi::TensorMetadata* Source::find_tensor(std::string_view name) const noexcept {
+const std::vector<tyloi::weights::TensorMetadata>& Source::tensors() const noexcept { return records_; }
+const tyloi::weights::TensorMetadata* Source::find_tensor(std::string_view name) const noexcept {
     for (const auto& record : records_)
         if (record.name == name)
             return &record;
     return nullptr;
 }
-tyloi::source::Source::TensorReader Source::tensor_reader(std::string_view name) const {
+tyloi::weights::Source::TensorReader Source::tensor_reader(std::string_view name) const {
     const auto image = images_.at(std::string(name));
     return [image, reads = read_count_, fail = fail_read_, background = fail_background_, skip = fail_skip_,
             caller = std::this_thread::get_id()](std::uint64_t offset, std::byte* target, std::size_t count) {
@@ -152,14 +152,14 @@ tyloi::source::Source::TensorReader Source::tensor_reader(std::string_view name)
         std::memcpy(target, image->data() + offset, count);
     };
 }
-tyloi::source::Source::TensorReader Source::mapped_tensor_reader(std::string_view name) const {
+tyloi::weights::Source::TensorReader Source::mapped_tensor_reader(std::string_view name) const {
     return mapped_ ? tensor_reader(name) : TensorReader{};
 }
-tyloi::source::Source::TensorBatchReader Source::tensor_batch_reader(std::string_view name) const {
+tyloi::weights::Source::TensorBatchReader Source::tensor_batch_reader(std::string_view name) const {
     if (!batched_)
         return {};
     const auto read = tensor_reader(name);
-    return [read, batches = batch_count_, fail = fail_batch_](const std::vector<tyloi::ReadSpan>& spans) {
+    return [read, batches = batch_count_, fail = fail_batch_](const std::vector<encoding::ReadSpan>& spans) {
         ++*batches;
         for (const auto& span : spans) {
             read(span.offset, span.destination, span.size);
@@ -180,41 +180,41 @@ const std::vector<std::string>& Source::assets() const noexcept {
 bool Source::has_asset(std::string_view) const noexcept { return false; }
 std::vector<std::byte> Source::read_asset(std::string_view) const { return {}; }
 std::optional<tyloi::ModelGraph> Source::model_graph() const { return {}; }
-::tyloi::DenseTensor Source::decoded(const std::string& name) const {
+tensor::DenseTensor Source::decoded(const std::string& name) const {
     const auto& shape = *find_tensor(name)->shape;
-    auto result = ::tyloi::cuda::empty(shape, ::tyloi::TensorOptions().dtype(::tyloi::kFloat32).device(::tyloi::kCPU));
+    auto result = ::tyloi::cuda::empty(shape, tensor::TensorOptions().dtype(tensor::kFloat32).device(tensor::kCPU));
     const auto columns = shape.back(), rows = result.numel() / columns;
-    const auto type = tyloi::gguf::quant_type(find_tensor(name)->dtype);
-    const auto stride = tyloi::gguf::row_bytes(type, columns);
+    const auto type = encoding::ggml::quant_type(find_tensor(name)->dtype);
+    const auto stride = encoding::ggml::row_bytes(type, columns);
     for (std::int64_t row = 0; row < rows; ++row)
-        tyloi::gguf::decode_row(type, images_.at(name)->data() + row * stride, result.data_ptr<float>() + row * columns,
-                                columns);
+        encoding::ggml::decode_row(type, images_.at(name)->data() + row * stride,
+                                   result.data_ptr<float>() + row * columns, columns);
     return result;
 }
-::tyloi::DenseTensor input(std::int64_t tokens, std::int64_t routes, bool routed) {
+tensor::DenseTensor input(std::int64_t tokens, std::int64_t routes, bool routed) {
     auto result = ::tyloi::cuda::empty(routed ? std::vector<std::int64_t>{tokens, routes, 256}
                                               : std::vector<std::int64_t>{tokens, 256},
-                                       ::tyloi::TensorOptions().dtype(::tyloi::kFloat32).device(::tyloi::kCPU));
+                                       tensor::TensorOptions().dtype(tensor::kFloat32).device(tensor::kCPU));
     for (std::int64_t i = 0; i < result.numel(); ++i)
         result.data_ptr<float>()[i] = std::sin(float(i) * .17f) * .1f;
-    return result.to(::tyloi::kCUDA);
+    return result.to(tensor::kCUDA);
 }
 
-::tyloi::DenseTensor routes(std::int64_t tokens, int rotation) {
-    auto result =
-        ::tyloi::cuda::empty({tokens, 3}, ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCPU));
+tensor::DenseTensor routes(std::int64_t tokens, int rotation) {
+    auto result = ::tyloi::cuda::empty({tokens, 3}, tensor::TensorOptions().dtype(tensor::kInt64).device(tensor::kCPU));
     for (std::int64_t i = 0; i < result.numel(); ++i)
         result.data_ptr<std::int64_t>()[i] = (i + rotation) % 3;
-    return result.to(::tyloi::kCUDA);
+    return result.to(tensor::kCUDA);
 }
 
-GgmlQuantizedTensor load(const source::Source& source, const std::string& name, bool gpu, std::int64_t first,
-                         std::int64_t last, std::int64_t column_first, std::int64_t column_last) {
-    return weights::load_gguf(source, name, gpu ? Device(kCUDA, mfq_current_cuda_device()) : Device(kCPU), first, last,
-                              column_first, column_last);
+encoding::GgmlQuantizedTensor load(const weights::Source& source, const std::string& name, bool gpu, std::int64_t first,
+                                   std::int64_t last, std::int64_t column_first, std::int64_t column_last) {
+    return weights::load_gguf(
+        source, name, gpu ? tensor::Device(tensor::kCUDA, mfq_current_cuda_device()) : tensor::Device(tensor::kCPU),
+        first, last, column_first, column_last);
 }
 
-Layer::Layer(const source::Source& source, const std::string& prefix, bool resident) {
+Layer::Layer(const weights::Source& source, const std::string& prefix, bool resident) {
     const auto* gate_record = source.find_tensor(prefix + "gate");
     require(gate_record && gate_record->shape && gate_record->shape->size() == 3,
             "runtime fixture requires a rank-three Gate image");
@@ -224,7 +224,8 @@ Layer::Layer(const source::Source& source, const std::string& prefix, bool resid
     width = shape[2];
     owner.begin_load();
     owner.configure(0, {}, false, {});
-    auto loader = tyloi::weights::Loader(source, owner, {}, {.target = Device(kCUDA, mfq_current_cuda_device())});
+    auto loader =
+        tyloi::weights::Loader(source, owner, {}, {.target = tensor::Device(tensor::kCUDA, mfq_current_cuda_device())});
     gate_up[0] = loader.routed(prefix + "gate", 0, experts, hidden, width, "gate");
     gate_up[1] = loader.routed(prefix + "up", 0, experts, hidden, width, "up");
     down = loader.routed(prefix + "down", 0, experts, width, hidden, "down");
@@ -247,46 +248,48 @@ Layer::Layer(const source::Source& source, const std::string& prefix, bool resid
             prepared.wait_for_uploads();
             prepared.retire();
         }
-        const bool permanent = std::ranges::all_of(std::array{gate_up[0], gate_up[1], down}, [](const Tensor& weight) {
-            return weights::expert_images(weight, weight.device())->resident.defined();
-        });
+        const bool permanent =
+            std::ranges::all_of(std::array{gate_up[0], gate_up[1], down}, [](const tensor::Tensor& weight) {
+                return weights::expert_images(weight, weight.device())->resident.defined();
+            });
         require(permanent || cache->resident_bytes() == bytes, "runtime fixture failed to seed full resident images");
     }
 }
-const GgmlQuantizedTensor& Layer::image(int role) const {
+const encoding::GgmlQuantizedTensor& Layer::image(int role) const {
     const auto* bank = (role == 2 ? down : gate_up.at(role)).representation<GgmlExpertBank>();
     require(bank != nullptr, "runtime fixture lost its native GGUF operator metadata");
     return bank->image;
 }
-DenseTensor Layer::pairs(const DenseTensor& x, const DenseTensor& ids, float limit) const {
+tensor::DenseTensor Layer::pairs(const tensor::DenseTensor& x, const tensor::DenseTensor& ids, float limit) const {
     const auto project = Executor::current().projector(Executor::current_ffn());
     const auto rows = weights::group_expert_rows(ids, experts);
     const auto g = project.run(gate_up[0], x, rows), u = project.run(gate_up[1], x, rows);
     const auto hidden = gguf_combined_contract_detail::activate(g, u, x.scalar_type(), limit);
     return project.run(down, hidden, rows);
 }
-DenseTensor Layer::forward(const DenseTensor& x, const DenseTensor& ids, const DenseTensor& scores, float limit) const {
-    if (x.scalar_type() == kFloat16) {
-        weights::ExpertBatch batch(gate_up, down, Tensor(ids.to(kInt32).contiguous()), 0, x.size(0),
+tensor::DenseTensor Layer::forward(const tensor::DenseTensor& x, const tensor::DenseTensor& ids,
+                                   const tensor::DenseTensor& scores, float limit) const {
+    if (x.scalar_type() == tensor::kFloat16) {
+        weights::ExpertBatch batch(gate_up, down, tensor::Tensor(ids.to(tensor::kInt32).contiguous()), 0, x.size(0),
                                    ::tyloi::ops::MlpActivation::silu_gated, x.size(0) > 32);
         return ::tyloi::ops::Ffn::combine(
-                   ::tyloi::ops::Ffn::routed(Tensor(x), Tensor(scores), batch, {.swiglu_limit = limit}), Tensor(scores),
-                   {})
+                   ::tyloi::ops::Ffn::routed(tensor::Tensor(x), tensor::Tensor(scores), batch, {.swiglu_limit = limit}),
+                   tensor::Tensor(scores), {})
             .dense();
     }
     auto result = ::tyloi::ops::routed_activated_pairs(
         gate_up, down, ids, x,
-        [&](const DenseTensor& g, const DenseTensor& u) {
+        [&](const tensor::DenseTensor& g, const tensor::DenseTensor& u) {
             return gguf_combined_contract_detail::activate(g, u, x.scalar_type(), limit);
         },
         0, static_cast<int>(x.size(0)));
     require(result.defined(), "public activated pairs rejected the runtime fixture");
     return moe_weighted_reduce_cuda(result, scores);
 }
-void check_moe(const DenseTensor& actual, const Layer& banks, const DenseTensor& x, const DenseTensor& ids,
-               const DenseTensor& scores, float limit) {
+void check_moe(const tensor::DenseTensor& actual, const Layer& banks, const tensor::DenseTensor& x,
+               const tensor::DenseTensor& ids, const tensor::DenseTensor& scores, float limit) {
     const auto expected = moe_weighted_reduce_cuda(banks.pairs(x, ids, limit), scores);
-    const auto error = (actual.to(kFloat32) - expected.to(kFloat32)).abs().max().item<float>();
+    const auto error = (actual.to(tensor::kFloat32) - expected.to(tensor::kFloat32)).abs().max().item<float>();
     const auto bound = 1e-5f + expected.abs().max().item<float>() * 1e-4f;
     if (!(std::isfinite(error) && error < bound))
         std::cerr << "routed reference rows=" << x.size(0) << " dtype=" << int(x.scalar_type())

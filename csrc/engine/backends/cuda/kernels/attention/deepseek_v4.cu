@@ -700,9 +700,9 @@ __global__ void dsv4_decode_plan_kernel(const int* __restrict__ topk, const int6
 
 } // namespace
 
-::tyloi::DenseTensor dsv4_fp4_sim_cuda(::tyloi::DenseTensor input) {
-    if (!(input.is_cuda() && input.is_contiguous() && input.scalar_type() == ::tyloi::kFloat16 && input.dim() >= 1 &&
-          input.size(-1) % 32 == 0))
+tyloi::tensor::DenseTensor dsv4_fp4_sim_cuda(tyloi::tensor::DenseTensor input) {
+    if (!(input.is_cuda() && input.is_contiguous() && input.scalar_type() == tyloi::tensor::kFloat16 &&
+          input.dim() >= 1 && input.size(-1) % 32 == 0))
         throw std::runtime_error("dsv4_fp4_sim: expected contiguous CUDA f16 with last dimension divisible by 32");
     auto output = ::tyloi::cuda::empty_like(input);
     const int64_t groups = input.numel() / 32;
@@ -717,28 +717,30 @@ __global__ void dsv4_decode_plan_kernel(const int* __restrict__ topk, const int6
     return output;
 }
 
-::tyloi::DenseTensor dsv4_compress_cuda(::tyloi::DenseTensor kv, ::tyloi::DenseTensor gate, ::tyloi::DenseTensor ape,
-                                        ::tyloi::DenseTensor norm, ::tyloi::DenseTensor prev_kv,
-                                        ::tyloi::DenseTensor prev_gate, ::tyloi::DenseTensor positions,
-                                        ::tyloi::DenseTensor cos, ::tyloi::DenseTensor sin, int64_t ratio, bool overlap,
-                                        int64_t quant_mode, double eps) {
+tyloi::tensor::DenseTensor dsv4_compress_cuda(tyloi::tensor::DenseTensor kv, tyloi::tensor::DenseTensor gate,
+                                              tyloi::tensor::DenseTensor ape, tyloi::tensor::DenseTensor norm,
+                                              tyloi::tensor::DenseTensor prev_kv, tyloi::tensor::DenseTensor prev_gate,
+                                              tyloi::tensor::DenseTensor positions, tyloi::tensor::DenseTensor cos,
+                                              tyloi::tensor::DenseTensor sin, int64_t ratio, bool overlap,
+                                              int64_t quant_mode, double eps) {
     const auto scalar_type = kv.scalar_type();
     if (!(kv.is_cuda() && kv.is_contiguous() &&
-          (scalar_type == ::tyloi::kFloat16 || scalar_type == ::tyloi::kFloat32) && gate.is_cuda() &&
+          (scalar_type == tyloi::tensor::kFloat16 || scalar_type == tyloi::tensor::kFloat32) && gate.is_cuda() &&
           gate.is_contiguous() && gate.scalar_type() == scalar_type && kv.sizes() == gate.sizes()))
         throw std::runtime_error("dsv4_compress: kv/gate must be matching contiguous CUDA f16/f32");
     const int64_t head_dim = norm.numel();
     if (!((head_dim == kHeadDim || head_dim == kIndexerDim) && kv.dim() == 4 && kv.size(2) == ratio && ratio > 0 &&
           ratio <= 128 && kv.size(3) == (overlap ? 2 * head_dim : head_dim)))
         throw std::runtime_error("dsv4_compress: expected [B,W,ratio,D or 2D], D=128 or 512");
-    if (!(ape.is_cuda() && ape.is_contiguous() && ape.scalar_type() == ::tyloi::kFloat32 && ape.dim() == 2 &&
+    if (!(ape.is_cuda() && ape.is_contiguous() && ape.scalar_type() == tyloi::tensor::kFloat32 && ape.dim() == 2 &&
           ape.size(0) == ratio && ape.size(1) == kv.size(3) && norm.is_cuda() && norm.is_contiguous() &&
-          norm.scalar_type() == ::tyloi::kFloat32 && norm.numel() == head_dim))
+          norm.scalar_type() == tyloi::tensor::kFloat32 && norm.numel() == head_dim))
         throw std::runtime_error("dsv4_compress: invalid APE or norm");
-    if (!(positions.is_cuda() && positions.is_contiguous() && positions.scalar_type() == ::tyloi::kInt64 &&
+    if (!(positions.is_cuda() && positions.is_contiguous() && positions.scalar_type() == tyloi::tensor::kInt64 &&
           positions.numel() == kv.size(0) * kv.size(1) && cos.is_cuda() && cos.is_contiguous() &&
-          cos.scalar_type() == ::tyloi::kFloat32 && sin.is_cuda() && sin.is_contiguous() &&
-          sin.scalar_type() == ::tyloi::kFloat32 && cos.dim() == 2 && sin.sizes() == cos.sizes() && cos.size(1) >= 32))
+          cos.scalar_type() == tyloi::tensor::kFloat32 && sin.is_cuda() && sin.is_contiguous() &&
+          sin.scalar_type() == tyloi::tensor::kFloat32 && cos.dim() == 2 && sin.sizes() == cos.sizes() &&
+          cos.size(1) >= 32))
         throw std::runtime_error("dsv4_compress: invalid positions or RoPE table");
     const bool has_prev = prev_kv.numel() != 0;
     if (!(!has_prev ||
@@ -749,7 +751,7 @@ __global__ void dsv4_decode_plan_kernel(const int* __restrict__ topk, const int6
         throw std::runtime_error("dsv4_compress: invalid overlap state");
     if (!(quant_mode == 0 || (quant_mode == 1 && head_dim == kHeadDim) || (quant_mode == 2 && head_dim == kIndexerDim)))
         throw std::runtime_error("dsv4_compress: quant_mode must match D=512 FP8 or D=128 FP4 cache");
-    auto out = ::tyloi::cuda::empty({kv.size(0), kv.size(1), head_dim}, kv.options().dtype(::tyloi::kFloat16));
+    auto out = ::tyloi::cuda::empty({kv.size(0), kv.size(1), head_dim}, kv.options().dtype(tyloi::tensor::kFloat16));
     const int blocks = static_cast<int>(kv.size(0) * kv.size(1));
     auto launch = [&](auto scalar_tag, auto head_tag) {
         using scalar_t = typename decltype(scalar_tag)::type;
@@ -764,9 +766,9 @@ __global__ void dsv4_decode_plan_kernel(const int* __restrict__ topk, const int6
             static_cast<int>(kv.size(3)), overlap ? 1 : 0, has_prev ? 1 : 0, 64, static_cast<int>(cos.size(1)),
             static_cast<int>(quant_mode), static_cast<float>(eps));
     };
-    if (scalar_type == ::tyloi::kFloat32 && head_dim == kHeadDim) {
+    if (scalar_type == tyloi::tensor::kFloat32 && head_dim == kHeadDim) {
         launch(Dsv4TypeTag<float>{}, std::integral_constant<int, kHeadDim>{});
-    } else if (scalar_type == ::tyloi::kFloat32) {
+    } else if (scalar_type == tyloi::tensor::kFloat32) {
         launch(Dsv4TypeTag<float>{}, std::integral_constant<int, kIndexerDim>{});
     } else if (head_dim == kHeadDim) {
         launch(Dsv4TypeTag<half>{}, std::integral_constant<int, kHeadDim>{});
@@ -779,20 +781,19 @@ __global__ void dsv4_decode_plan_kernel(const int* __restrict__ topk, const int6
     return out;
 }
 
-::tyloi::DenseTensor dsv4_decode_pool_update_cuda(::tyloi::DenseTensor kv_token, ::tyloi::DenseTensor gate_token,
-                                                  ::tyloi::DenseTensor ape, ::tyloi::DenseTensor norm,
-                                                  ::tyloi::DenseTensor state_kv, ::tyloi::DenseTensor state_gate,
-                                                  ::tyloi::DenseTensor prev_kv, ::tyloi::DenseTensor prev_gate,
-                                                  ::tyloi::DenseTensor pool, ::tyloi::DenseTensor seq_len,
-                                                  ::tyloi::DenseTensor cos, ::tyloi::DenseTensor sin, int64_t ratio,
-                                                  bool overlap, int64_t quant_mode, double eps) {
+tyloi::tensor::DenseTensor dsv4_decode_pool_update_cuda(
+    tyloi::tensor::DenseTensor kv_token, tyloi::tensor::DenseTensor gate_token, tyloi::tensor::DenseTensor ape,
+    tyloi::tensor::DenseTensor norm, tyloi::tensor::DenseTensor state_kv, tyloi::tensor::DenseTensor state_gate,
+    tyloi::tensor::DenseTensor prev_kv, tyloi::tensor::DenseTensor prev_gate, tyloi::tensor::DenseTensor pool,
+    tyloi::tensor::DenseTensor seq_len, tyloi::tensor::DenseTensor cos, tyloi::tensor::DenseTensor sin, int64_t ratio,
+    bool overlap, int64_t quant_mode, double eps) {
     const int64_t head_dim = norm.numel();
     const auto scalar_type = kv_token.scalar_type();
     if (!(head_dim == kHeadDim || head_dim == kIndexerDim))
         throw std::runtime_error("dsv4_decode_pool_update: D must be 128 or 512");
     const int64_t out_dim = overlap ? 2 * head_dim : head_dim;
     if (!(kv_token.is_cuda() && kv_token.is_contiguous() &&
-          (scalar_type == ::tyloi::kFloat16 || scalar_type == ::tyloi::kFloat32) && gate_token.is_cuda() &&
+          (scalar_type == tyloi::tensor::kFloat16 || scalar_type == tyloi::tensor::kFloat32) && gate_token.is_cuda() &&
           gate_token.is_contiguous() && gate_token.scalar_type() == scalar_type &&
           kv_token.sizes() == gate_token.sizes() && kv_token.dim() == 3 && kv_token.size(1) == 1 &&
           kv_token.size(2) == out_dim))
@@ -808,15 +809,16 @@ __global__ void dsv4_decode_plan_kernel(const int* __restrict__ topk, const int6
                        prev_kv.sizes() == prev_gate.sizes() && prev_kv.dim() == 3 && prev_kv.size(0) == B &&
                        prev_kv.size(1) == ratio && prev_kv.size(2) == head_dim)))
         throw std::runtime_error("dsv4_decode_pool_update: invalid overlap history");
-    if (!(pool.is_cuda() && pool.is_contiguous() && pool.scalar_type() == ::tyloi::kFloat16 && pool.dim() == 3 &&
+    if (!(pool.is_cuda() && pool.is_contiguous() && pool.scalar_type() == tyloi::tensor::kFloat16 && pool.dim() == 3 &&
           pool.size(0) == B && pool.size(1) > 0 && pool.size(2) == head_dim && seq_len.is_cuda() &&
-          seq_len.is_contiguous() && seq_len.scalar_type() == ::tyloi::kInt64 && seq_len.numel() == B))
+          seq_len.is_contiguous() && seq_len.scalar_type() == tyloi::tensor::kInt64 && seq_len.numel() == B))
         throw std::runtime_error("dsv4_decode_pool_update: invalid pool or sequence length");
-    if (!(ape.is_cuda() && ape.is_contiguous() && ape.scalar_type() == ::tyloi::kFloat32 && ape.dim() == 2 &&
+    if (!(ape.is_cuda() && ape.is_contiguous() && ape.scalar_type() == tyloi::tensor::kFloat32 && ape.dim() == 2 &&
           ape.size(0) == ratio && ape.size(1) == out_dim && norm.is_cuda() && norm.is_contiguous() &&
-          norm.scalar_type() == ::tyloi::kFloat32 && norm.numel() == head_dim && cos.is_cuda() && cos.is_contiguous() &&
-          cos.scalar_type() == ::tyloi::kFloat32 && sin.is_cuda() && sin.is_contiguous() &&
-          sin.scalar_type() == ::tyloi::kFloat32 && cos.dim() == 2 && sin.sizes() == cos.sizes() && cos.size(1) >= 32))
+          norm.scalar_type() == tyloi::tensor::kFloat32 && norm.numel() == head_dim && cos.is_cuda() &&
+          cos.is_contiguous() && cos.scalar_type() == tyloi::tensor::kFloat32 && sin.is_cuda() && sin.is_contiguous() &&
+          sin.scalar_type() == tyloi::tensor::kFloat32 && cos.dim() == 2 && sin.sizes() == cos.sizes() &&
+          cos.size(1) >= 32))
         throw std::runtime_error("dsv4_decode_pool_update: invalid compressor parameters");
     if (!(quant_mode == 0 || (quant_mode == 1 && head_dim == kHeadDim) || (quant_mode == 2 && head_dim == kIndexerDim)))
         throw std::runtime_error("dsv4_decode_pool_update: quant_mode must match D=512 FP8 or D=128 FP4 cache");
@@ -835,9 +837,9 @@ __global__ void dsv4_decode_plan_kernel(const int* __restrict__ topk, const int6
             overlap ? 1 : 0, static_cast<int>(pool.size(1)), 64, static_cast<int>(cos.size(1)),
             static_cast<int>(quant_mode), static_cast<float>(eps));
     };
-    if (scalar_type == ::tyloi::kFloat32 && head_dim == kHeadDim) {
+    if (scalar_type == tyloi::tensor::kFloat32 && head_dim == kHeadDim) {
         launch(Dsv4TypeTag<float>{}, std::integral_constant<int, kHeadDim>{});
-    } else if (scalar_type == ::tyloi::kFloat32) {
+    } else if (scalar_type == tyloi::tensor::kFloat32) {
         launch(Dsv4TypeTag<float>{}, std::integral_constant<int, kIndexerDim>{});
     } else if (head_dim == kHeadDim) {
         launch(Dsv4TypeTag<half>{}, std::integral_constant<int, kHeadDim>{});
@@ -850,12 +852,12 @@ __global__ void dsv4_decode_plan_kernel(const int* __restrict__ topk, const int6
     return pool;
 }
 
-static ::tyloi::DenseTensor dsv4_indexer_scores_impl(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                                     ::tyloi::DenseTensor weights, int64_t query_offset, int64_t ratio,
-                                                     ::tyloi::DenseTensor candidates) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat16 && k.is_cuda() &&
-          k.is_contiguous() && k.scalar_type() == ::tyloi::kFloat16 && weights.is_cuda() && weights.is_contiguous() &&
-          weights.scalar_type() == ::tyloi::kFloat16))
+static tyloi::tensor::DenseTensor dsv4_indexer_scores_impl(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                           tyloi::tensor::DenseTensor weights, int64_t query_offset,
+                                                           int64_t ratio, tyloi::tensor::DenseTensor candidates) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat16 && k.is_cuda() &&
+          k.is_contiguous() && k.scalar_type() == tyloi::tensor::kFloat16 && weights.is_cuda() &&
+          weights.is_contiguous() && weights.scalar_type() == tyloi::tensor::kFloat16))
         throw std::runtime_error("dsv4_indexer_scores: tensors must be contiguous CUDA f16");
     if (!(q.dim() == 4 && (q.size(2) == 32 || q.size(2) == 64) && q.size(3) == kIndexerDim && k.dim() == 3 &&
           k.size(0) == q.size(0) && k.size(2) == kIndexerDim && weights.dim() == 3 && weights.size(0) == q.size(0) &&
@@ -864,8 +866,8 @@ static ::tyloi::DenseTensor dsv4_indexer_scores_impl(::tyloi::DenseTensor q, ::t
     const bool indexed = candidates.defined();
     if (indexed) {
         if (!(candidates.is_cuda() && candidates.is_contiguous() && candidates.device() == q.device() &&
-              candidates.scalar_type() == ::tyloi::kInt64 && candidates.dim() == 3 && candidates.size(0) == q.size(0) &&
-              candidates.size(1) == q.size(1)))
+              candidates.scalar_type() == tyloi::tensor::kInt64 && candidates.dim() == 3 &&
+              candidates.size(0) == q.size(0) && candidates.size(1) == q.size(1)))
             throw std::runtime_error("dsv4_indexer_scores: invalid candidate positions");
     }
     const int B = static_cast<int>(q.size(0));
@@ -904,32 +906,35 @@ static ::tyloi::DenseTensor dsv4_indexer_scores_impl(::tyloi::DenseTensor q, ::t
     return out;
 }
 
-::tyloi::DenseTensor dsv4_indexer_scores_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                              ::tyloi::DenseTensor weights, int64_t query_offset, int64_t ratio) {
+tyloi::tensor::DenseTensor dsv4_indexer_scores_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor k,
+                                                    tyloi::tensor::DenseTensor weights, int64_t query_offset,
+                                                    int64_t ratio) {
     return dsv4_indexer_scores_impl(q, k, weights, query_offset, ratio, {});
 }
 
-::tyloi::DenseTensor dsv4_indexer_candidate_scores_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor k,
-                                                        ::tyloi::DenseTensor weights, ::tyloi::DenseTensor candidates,
-                                                        int64_t query_offset, int64_t ratio) {
+tyloi::tensor::DenseTensor dsv4_indexer_candidate_scores_cuda(tyloi::tensor::DenseTensor q,
+                                                              tyloi::tensor::DenseTensor k,
+                                                              tyloi::tensor::DenseTensor weights,
+                                                              tyloi::tensor::DenseTensor candidates,
+                                                              int64_t query_offset, int64_t ratio) {
     return dsv4_indexer_scores_impl(q, k, weights, query_offset, ratio, candidates);
 }
 
-::tyloi::DenseTensor dsv4_topk512_cuda(::tyloi::DenseTensor scores) {
-    if (!(scores.is_cuda() && scores.is_contiguous() && scores.scalar_type() == ::tyloi::kFloat16 &&
+tyloi::tensor::DenseTensor dsv4_topk512_cuda(tyloi::tensor::DenseTensor scores) {
+    if (!(scores.is_cuda() && scores.is_contiguous() && scores.scalar_type() == tyloi::tensor::kFloat16 &&
           scores.dim() == 3 && scores.size(2) > 0 && scores.size(0) * scores.size(1) <= INT_MAX &&
           scores.size(2) <= INT_MAX))
         throw std::runtime_error("dsv4_topk512: expected contiguous CUDA f16 [B,M,K]");
     const int rows = static_cast<int>(scores.size(0) * scores.size(1));
     const int K = static_cast<int>(scores.size(2));
     if (K <= kIndexerTopK) {
-        return ::tyloi::cuda::arange(K, scores.options().dtype(::tyloi::kInt32))
+        return ::tyloi::cuda::arange(K, scores.options().dtype(tyloi::tensor::kInt32))
             .reshape({1, 1, K})
             .expand({scores.size(0), scores.size(1), K})
             .contiguous();
     }
-    auto out =
-        ::tyloi::cuda::empty({scores.size(0), scores.size(1), kIndexerTopK}, scores.options().dtype(::tyloi::kInt32));
+    auto out = ::tyloi::cuda::empty({scores.size(0), scores.size(1), kIndexerTopK},
+                                    scores.options().dtype(tyloi::tensor::kInt32));
     dsv4_topk_indices_kernel<kIndexerTopK><<<rows, 256, 0, mfq_current_cuda_stream()>>>(
         reinterpret_cast<const half*>(scores.data_ptr<mfq_half>()), out.data_ptr<int>(), rows, K);
     const cudaError_t status = cudaGetLastError();
@@ -938,10 +943,10 @@ static ::tyloi::DenseTensor dsv4_indexer_scores_impl(::tyloi::DenseTensor q, ::t
     return out;
 }
 
-std::vector<::tyloi::DenseTensor> dsv4_build_prefill_plan_cuda(::tyloi::DenseTensor topk, int64_t query_offset,
-                                                               int64_t local_history, int64_t pool_len, int64_t ratio,
-                                                               int64_t window) {
-    if (!(topk.is_cuda() && topk.is_contiguous() && topk.scalar_type() == ::tyloi::kInt32 && topk.dim() == 3 &&
+std::vector<tyloi::tensor::DenseTensor> dsv4_build_prefill_plan_cuda(tyloi::tensor::DenseTensor topk,
+                                                                     int64_t query_offset, int64_t local_history,
+                                                                     int64_t pool_len, int64_t ratio, int64_t window) {
+    if (!(topk.is_cuda() && topk.is_contiguous() && topk.scalar_type() == tyloi::tensor::kInt32 && topk.dim() == 3 &&
           topk.size(1) > 0 && query_offset >= 0 && local_history >= 0 && pool_len >= 0 && ratio > 0 && window > 0))
         throw std::runtime_error("dsv4_prefill_plan: invalid input");
     const int B = static_cast<int>(topk.size(0));
@@ -949,7 +954,7 @@ std::vector<::tyloi::DenseTensor> dsv4_build_prefill_plan_cuda(::tyloi::DenseTen
     const int topk_count = static_cast<int>(topk.size(2));
     const int selected = ((static_cast<int>(window) + topk_count + 31) / 32) * 32;
     auto indices = ::tyloi::cuda::empty({B, M, selected}, topk.options());
-    auto mask = ::tyloi::cuda::empty({B, M, selected}, topk.options().dtype(::tyloi::kFloat16));
+    auto mask = ::tyloi::cuda::empty({B, M, selected}, topk.options().dtype(tyloi::tensor::kFloat16));
     const int64_t total = static_cast<int64_t>(B) * M * selected;
     const int blocks = std::min<int64_t>(65535, std::max<int64_t>(1, (total + 255) / 256));
     dsv4_prefill_plan_kernel<<<blocks, 256, 0, mfq_current_cuda_stream()>>>(
@@ -962,18 +967,19 @@ std::vector<::tyloi::DenseTensor> dsv4_build_prefill_plan_cuda(::tyloi::DenseTen
     return {indices, mask};
 }
 
-std::vector<::tyloi::DenseTensor> dsv4_build_decode_plan_cuda(::tyloi::DenseTensor topk, ::tyloi::DenseTensor seq_len,
-                                                              int64_t pool_len, int64_t ratio, int64_t window) {
-    if (!(topk.is_cuda() && topk.is_contiguous() && topk.scalar_type() == ::tyloi::kInt32 && topk.dim() == 3 &&
+std::vector<tyloi::tensor::DenseTensor> dsv4_build_decode_plan_cuda(tyloi::tensor::DenseTensor topk,
+                                                                    tyloi::tensor::DenseTensor seq_len,
+                                                                    int64_t pool_len, int64_t ratio, int64_t window) {
+    if (!(topk.is_cuda() && topk.is_contiguous() && topk.scalar_type() == tyloi::tensor::kInt32 && topk.dim() == 3 &&
           topk.size(1) == 1 && seq_len.is_cuda() && seq_len.is_contiguous() &&
-          seq_len.scalar_type() == ::tyloi::kInt64 && seq_len.numel() == topk.size(0) && pool_len >= 0 && ratio > 0 &&
-          window > 0))
+          seq_len.scalar_type() == tyloi::tensor::kInt64 && seq_len.numel() == topk.size(0) && pool_len >= 0 &&
+          ratio > 0 && window > 0))
         throw std::runtime_error("dsv4_decode_plan: invalid input");
     const int B = static_cast<int>(topk.size(0));
     const int topk_count = static_cast<int>(topk.size(2));
     const int selected = ((static_cast<int>(window) + topk_count + 31) / 32) * 32;
     auto indices = ::tyloi::cuda::empty({B, 1, selected}, topk.options());
-    auto mask = ::tyloi::cuda::empty({B, 1, selected}, topk.options().dtype(::tyloi::kFloat16));
+    auto mask = ::tyloi::cuda::empty({B, 1, selected}, topk.options().dtype(tyloi::tensor::kFloat16));
     const int64_t total = static_cast<int64_t>(B) * selected;
     const int blocks = std::min<int64_t>(65535, std::max<int64_t>(1, (total + 255) / 256));
     dsv4_decode_plan_kernel<<<blocks, 256, 0, mfq_current_cuda_stream()>>>(
@@ -986,15 +992,16 @@ std::vector<::tyloi::DenseTensor> dsv4_build_decode_plan_cuda(::tyloi::DenseTens
     return {indices, mask};
 }
 
-::tyloi::DenseTensor attention_dsv4_sparse_cuda(::tyloi::DenseTensor q, ::tyloi::DenseTensor kv,
-                                                ::tyloi::DenseTensor indices, ::tyloi::DenseTensor mask,
-                                                ::tyloi::DenseTensor sinks, ::tyloi::DenseTensor meta, double scale) {
-    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == ::tyloi::kFloat32 && kv.is_cuda() &&
-          kv.is_contiguous() && kv.scalar_type() == ::tyloi::kFloat16 && indices.is_cuda() && indices.is_contiguous() &&
-          indices.scalar_type() == ::tyloi::kInt32 && mask.is_cuda() && mask.is_contiguous() &&
-          mask.scalar_type() == ::tyloi::kFloat16 && sinks.is_cuda() && sinks.is_contiguous() &&
-          sinks.scalar_type() == ::tyloi::kFloat32 && meta.is_cuda() && meta.is_contiguous() &&
-          meta.scalar_type() == ::tyloi::kFloat32))
+tyloi::tensor::DenseTensor attention_dsv4_sparse_cuda(tyloi::tensor::DenseTensor q, tyloi::tensor::DenseTensor kv,
+                                                      tyloi::tensor::DenseTensor indices,
+                                                      tyloi::tensor::DenseTensor mask, tyloi::tensor::DenseTensor sinks,
+                                                      tyloi::tensor::DenseTensor meta, double scale) {
+    if (!(q.is_cuda() && q.is_contiguous() && q.scalar_type() == tyloi::tensor::kFloat32 && kv.is_cuda() &&
+          kv.is_contiguous() && kv.scalar_type() == tyloi::tensor::kFloat16 && indices.is_cuda() &&
+          indices.is_contiguous() && indices.scalar_type() == tyloi::tensor::kInt32 && mask.is_cuda() &&
+          mask.is_contiguous() && mask.scalar_type() == tyloi::tensor::kFloat16 && sinks.is_cuda() &&
+          sinks.is_contiguous() && sinks.scalar_type() == tyloi::tensor::kFloat32 && meta.is_cuda() &&
+          meta.is_contiguous() && meta.scalar_type() == tyloi::tensor::kFloat32))
         throw std::runtime_error("dsv4_sparse_attention: unsupported dtype or placement");
     if (!(q.dim() == 4 && q.size(1) == kHeads && q.size(3) == kHeadDim && kv.dim() == 3 && kv.size(0) == q.size(0) &&
           kv.size(2) == kHeadDim && indices.dim() == 3 && indices.size(0) == q.size(0) &&
@@ -1014,7 +1021,7 @@ std::vector<::tyloi::DenseTensor> dsv4_build_decode_plan_cuda(::tyloi::DenseTens
                                 static_cast<int>(indices.size(2)), kHeadDim, kHeadDim, false);
     if (!(static_cast<size_t>(meta.numel()) >= plan.workspace_bytes / sizeof(float)))
         throw std::runtime_error("dsv4_sparse_attention: meta workspace too small");
-    auto output = ::tyloi::cuda::empty({batch, tokens, kHeads, kHeadDim}, q.options().dtype(::tyloi::kFloat32));
+    auto output = ::tyloi::cuda::empty({batch, tokens, kHeads, kHeadDim}, q.options().dtype(tyloi::tensor::kFloat32));
     const int64_t strides[] = {q.stride(0), q.stride(1), q.stride(2), q.stride(3)};
     mma::launch(plan, q.data_ptr(), kv.data_ptr(), kv.data_ptr(), indices.data_ptr<int32_t>(), mask.data_ptr(),
                 sinks.data_ptr<float>(), nullptr, strides, false, true, false, 0, {}, static_cast<float>(scale),

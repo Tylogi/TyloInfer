@@ -17,8 +17,8 @@ class Qwen4BatchDecodeGraph {
     struct Plan {
         std::vector<int> signature;
         std::vector<int64_t> capacities;
-        std::vector<std::pair<Device, std::size_t>> growth;
-        std::vector<std::pair<Device, std::size_t>> pinned_growth;
+        std::vector<std::pair<tensor::Device, std::size_t>> growth;
+        std::vector<std::pair<tensor::Device, std::size_t>> pinned_growth;
         ::tyloi::cuda::RoutedGraphRequirements experts;
         std::unique_ptr<tyloi::ops::Qsa::Graph> attention;
         ::tyloi::cuda::BatchTokenLayout tokens;
@@ -31,7 +31,7 @@ class Qwen4BatchDecodeGraph {
     tyloi::StepSequence<Plan> plan(std::vector<State*>, bool greedy, std::vector<std::int64_t> widths = {},
                                    bool retain_raw = false,
                                    std::span<const std::int64_t> maximum_verification_widths = {});
-    tyloi::StepSequence<Output> run(const std::vector<State*>&, const ::tyloi::Tensor& host_ids, bool greedy,
+    tyloi::StepSequence<Output> run(const std::vector<State*>&, const tensor::Tensor& host_ids, bool greedy,
                                     const Plan&, bool prepared);
     bool refresh(Plan&, const std::vector<State*>&, bool greedy, bool retain_raw);
     void completed(Plan&);

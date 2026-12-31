@@ -2,6 +2,8 @@
 #include "engine/generation/mtp/depth_controller.h"
 #include <iostream>
 
+namespace tyloi::test {
+
 void check_resident_depth_policy() {
     using tyloi::engine::mtp::DepthController;
     const auto elapsed = [](int depth) { return depth ? 18.0 + 1.5 * depth : 12.0; };
@@ -149,3 +151,5 @@ void check_resident_depth_policy() {
     std::cout << "Resident/streamed MTP calibration, warm seeds, cost drift, caps and acceptance cases=" << cases
               << " PASS\n";
 }
+
+} // namespace tyloi::test

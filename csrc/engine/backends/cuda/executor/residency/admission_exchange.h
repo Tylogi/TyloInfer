@@ -26,7 +26,7 @@
 #include <vector>
 namespace tyloi::weights {
 template <class Retain, class VictimSlot, class Publish, class Rollback>
-std::size_t RoutedAdmission::exchange_prefill(std::span<Candidate> candidates, Device device,
+std::size_t RoutedAdmission::exchange_prefill(std::span<Candidate> candidates, tensor::Device device,
                                               std::span<const std::int64_t> ordered_ids,
                                               std::span<const std::size_t> route_counts, std::size_t prompt_rows,
                                               Retain retain, VictimSlot victim_slot, Publish publish,
@@ -49,7 +49,7 @@ std::size_t RoutedAdmission::exchange_prefill(std::span<Candidate> candidates, D
     if (!quota)
         return 0;
     const bool warm = has_decode_history() && prompt_rows && route_counts.size() == candidates.size();
-    const auto prompt_unit = warm ? engine::expert_prefill_usage(1, prompt_rows) : 1.f;
+    const auto prompt_unit = warm ? weights::expert_prefill_usage(1, prompt_rows) : 1.f;
     const auto score = [&](std::size_t index) {
         return warm ? static_cast<float>(route_counts[index]) + candidates[index].heat / prompt_unit
                     : candidates[index].heat;
@@ -94,7 +94,7 @@ std::size_t RoutedAdmission::exchange_prefill(std::span<Candidate> candidates, D
         const auto mapping = role_slot_mapping(incoming, donor);
         if (!mapping)
             return false;
-        const TensorStorage* backing = nullptr;
+        const tensor::TensorStorage* backing = nullptr;
         std::array<std::uintptr_t, 3> begins{}, ends{};
         for (std::size_t role = 0; role < incoming.images.size(); ++role) {
             const auto& source = incoming.images[role];
@@ -149,7 +149,7 @@ std::size_t RoutedAdmission::exchange_prefill(std::span<Candidate> candidates, D
             const auto& candidate = candidates[donor];
             if (selected[donor])
                 continue;
-            if (warm && score(index) < score(donor) + engine::expert_replacement_margin)
+            if (warm && score(index) < score(donor) + weights::expert_replacement_margin)
                 break;
             if (compatible(incoming, candidate)) {
                 victim = donor;
@@ -172,9 +172,9 @@ std::size_t RoutedAdmission::exchange_prefill(std::span<Candidate> candidates, D
 
 template <class Space, class Retain, class VictimSlot, class AllocateBackup, class Publish, class Rollback,
           class Consume>
-std::size_t RoutedAdmission::restore(std::vector<Candidate>& candidates, Device device, Space space, Retain retain,
-                                     VictimSlot victim_slot, AllocateBackup allocate_backup, Publish publish,
-                                     Rollback rollback, Consume consume) {
+std::size_t RoutedAdmission::restore(std::vector<Candidate>& candidates, tensor::Device device, Space space,
+                                     Retain retain, VictimSlot victim_slot, AllocateBackup allocate_backup,
+                                     Publish publish, Rollback rollback, Consume consume) {
     std::size_t total = 0;
     std::vector<std::size_t> replaced;
     // Copy packets change eligibility and capacity. Their route scores
@@ -222,17 +222,16 @@ std::size_t RoutedAdmission::restore(std::vector<Candidate>& candidates, Device 
 template <class Retain, class VictimSlot, class AllocateBackup, class Publish, class Rollback, class ReserveBackup,
           class InspectVictim>
 std::size_t
-RoutedAdmission::exchange_prompt_residents(std::span<Candidate> candidates, Device device, std::size_t backup_free,
-                                           std::size_t host_free, std::size_t reusable_backup,
+RoutedAdmission::exchange_prompt_residents(std::span<Candidate> candidates, tensor::Device device,
+                                           std::size_t backup_free, std::size_t host_free, std::size_t reusable_backup,
                                            std::size_t host_capacity, Retain retain, VictimSlot victim_slot,
                                            AllocateBackup allocate_backup, Publish publish, Rollback rollback,
                                            ReserveBackup reserve_backup, InspectVictim inspect_victim) {
     // Prompt scores can exchange paid slots after restoring displaced
     // experts. Only the regular refill pass can allocate new device slots.
     return admit(candidates, device, 0, 0, backup_free, host_free, retain, victim_slot, allocate_backup, publish,
-                 rollback, engine::expert_replacements_per_window, true, reusable_backup, host_capacity, reserve_backup,
-                 inspect_victim);
+                 rollback, weights::expert_replacements_per_window, true, reusable_backup, host_capacity,
+                 reserve_backup, inspect_victim);
 }
-
 
 } // namespace tyloi::weights

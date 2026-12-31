@@ -18,7 +18,7 @@ struct TableCache {
 };
 } // namespace
 
-KvQuantizationTables kv_quantization_tables(int width, int bits, bool value, const ::tyloi::Device& device) {
+KvQuantizationTables kv_quantization_tables(int width, int bits, bool value, const tensor::Device& device) {
     static const auto owner = std::make_shared<const int>(0);
     int ordinal = 0;
     TYLOINFER_CUDA_CHECK(cudaGetDevice(&ordinal));
@@ -73,7 +73,7 @@ KvQuantizationTables kv_quantization_tables(int width, int bits, bool value, con
     }
     const auto copy = [&](const std::vector<float>& source) {
         auto cpu = ::tyloi::cuda::empty({int64_t(source.size())},
-                                        ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+                                        tensor::TensorOptions().device(tensor::kCPU).dtype(tensor::kFloat32));
         std::copy(source.begin(), source.end(), cpu.data_ptr<float>());
         return cpu.to(device);
     };

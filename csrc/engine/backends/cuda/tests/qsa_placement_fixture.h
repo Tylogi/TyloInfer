@@ -35,8 +35,8 @@ struct Directory {
 };
 
 inline state::QsaLayout layout(const ::tyloi::ops::QsaConfig& config) {
-    const auto raw =
-        state::kv_layout(1, config.kv_heads, config.maximum, config.width, false, kFloat16, config.quantization);
+    const auto raw = state::kv_layout(1, config.kv_heads, config.maximum, config.width, false, tensor::kFloat16,
+                                      config.quantization);
     // The public INT16 affine indexer stores two scalar metadata fields per row.
     return {config.maximum,         config.kv_heads, raw.key_width,    raw.value_width,
             config.index_width + 2, config.pool,     raw.storage_dtype};

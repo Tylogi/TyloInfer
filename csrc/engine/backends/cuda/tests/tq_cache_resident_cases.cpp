@@ -50,7 +50,7 @@ void resident_upload_signal_reuse() {
     TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, index));
     if (!mapped)
         return;
-    const Device device(kCUDA, index);
+    const tensor::Device device(tensor::kCUDA, index);
     const auto stream = cuda::current_stream(index).stream();
     auto signals = std::make_shared<RoutedResidentSignals>(device, 2);
     signals->reset(2);
@@ -74,7 +74,7 @@ void resident_upload_signal_reuse() {
     grown.wait(2);
     check(signals->landed(0) && signals->landed(2), "reused signal capacity lost its completion value");
 
-    const auto bytes = TensorOptions{}.device(kCPU).dtype(kUInt8);
+    const auto bytes = tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8);
     const auto packet = cuda::full({128}, 19, bytes.pinned_memory(true));
     const auto payload = cuda::full({64}, 73, bytes.device(device));
     const auto target = cuda::full({64}, 0, bytes);
@@ -94,14 +94,14 @@ void resident_upload_signal_reuse() {
 void resident_upload_orders_graph() {
     using namespace tyloi;
     using namespace tyloi::weights;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     int mapped = 0;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, device.index));
     if (!mapped)
         return;
     const auto stream = cuda::current_stream(device.index).stream();
     cuda::Stream transfer(device.index);
-    const auto options = TensorOptions{}.device(device).dtype(kInt32);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kInt32);
     auto source = cuda::zeros({1}, options);
     auto result = cuda::zeros({1}, options);
     cuda::DecodeWindow window(stream);
@@ -143,13 +143,13 @@ void resident_upload_orders_graph() {
 void resident_upload_contiguous_ranges() {
     using namespace tyloi;
     using namespace tyloi::weights;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     int mapped = 0;
     TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, device.index));
     if (!mapped)
         return;
     constexpr int part = 256;
-    const auto cpu = TensorOptions{}.device(kCPU).dtype(kUInt8);
+    const auto cpu = tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kUInt8);
     auto host = cuda::empty({8 * part}, cpu.pinned_memory(true));
     auto packet = cuda::empty({4 * part}, cpu.pinned_memory(true));
     auto ordinary = cuda::empty({8 * part}, cpu);
@@ -234,15 +234,15 @@ void compact_pinned_sources() {
 void role_slot_graph(tyloi::cuda::Executor& executor) {
     using namespace tyloi;
     constexpr int inputs = 512, hidden = 256, experts = 2;
-    const Device device(kCUDA, mfq_current_cuda_device());
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
     auto storage = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
     auto cache = std::make_shared<TqCache>(storage, executor.tq());
     const std::array tables{test_table({expert(2, inputs, hidden), expert(3, inputs, hidden)}, inputs),
                             test_table({expert(3, inputs, hidden), expert(4, inputs, hidden)}, inputs),
                             test_table({expert(4, hidden, inputs), expert(6, hidden, inputs)}, hidden)};
     const std::array<const char*, 3> names{"gate", "up", "down"};
-    std::array<Tensor, 3> projections;
+    std::array<tensor::Tensor, 3> projections;
     std::array<std::uint64_t, 3> sources;
     std::array<const weights::RoutedExpertBank*, 3> banks;
     std::array<std::array<std::size_t, experts>, 3> capacity;
@@ -255,7 +255,7 @@ void role_slot_graph(tyloi::cuda::Executor& executor) {
         bank->out = role == 2 ? inputs : hidden;
         bank->source_id = cache->add(tables[role], bank->out, false,
                                      std::string("model.block.0.mlp.experts.") + names[role] + ".weight");
-        projections[role] = Tensor(bank);
+        projections[role] = tensor::Tensor(bank);
         sources[role] = bank->source_id;
         banks[role] = cache->expert_images(bank->source_id, device.index);
         for (int id = 0; id < experts; ++id)
@@ -269,16 +269,17 @@ void role_slot_graph(tyloi::cuda::Executor& executor) {
     for (int i = 0; i < inputs; ++i)
         values[i] = .001f * std::sin(.071f * float(i + 1));
     auto input = cuda::tensor(values).reshape({1, inputs}).to(options);
-    auto ids = cuda::full({1, 1}, 1, options.dtype(kInt32));
-    auto scores = cuda::full({1, 1}, 1, options.dtype(kFloat32));
+    auto ids = cuda::full({1, 1}, 1, options.dtype(tensor::kInt32));
+    auto scores = cuda::full({1, 1}, 1, options.dtype(tensor::kFloat32));
     auto output = cuda::empty_like(input);
     const std::array gate_up{projections[0], projections[1]};
     const auto run = [&] {
-        weights::ExpertBatch batch(gate_up, projections[2], Tensor(ids), 0, 1, ::tyloi::ops::MlpActivation::silu_gated);
+        weights::ExpertBatch batch(gate_up, projections[2], tensor::Tensor(ids), 0, 1,
+                                   ::tyloi::ops::MlpActivation::silu_gated);
         output.copy_(::tyloi::ops::Ffn::combine(
-                         ::tyloi::ops::Ffn::routed(Tensor(input), Tensor(scores), batch,
+                         ::tyloi::ops::Ffn::routed(tensor::Tensor(input), tensor::Tensor(scores), batch,
                                                    {.activation = ::tyloi::ops::MlpActivation::silu_gated}),
-                         Tensor(scores), {})
+                         tensor::Tensor(scores), {})
                          .dense());
     };
     cuda::DecodeWindow window(mfq_current_cuda_stream());
@@ -313,7 +314,7 @@ void role_slot_graph(tyloi::cuda::Executor& executor) {
     window.run();
     executor.drain();
     const auto expected = output.cpu().clone();
-    const auto expected_float = expected.to(kFloat32);
+    const auto expected_float = expected.to(tensor::kFloat32);
     float peak = 0;
     for (int i = 0; i < inputs; ++i) {
         const auto value = expected_float.data_ptr<float>()[i];
@@ -323,7 +324,7 @@ void role_slot_graph(tyloi::cuda::Executor& executor) {
     check(peak > 0, "role permutation resident reference is trivial");
     check(stage->resident_routes == std::vector<std::int64_t>{1} && stage->selected.empty(),
           "role permutation reference did not use resident GPU arithmetic");
-    std::array<DenseTensor, 3> projected;
+    std::array<tensor::DenseTensor, 3> projected;
     const auto down_input = cuda::full({1, hidden}, .001, options);
     const auto project = [&](std::size_t role) {
         auto projector = executor.projector(cuda::Executor::current_ffn());

@@ -6,7 +6,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::tensor {
 namespace {
 
 bool checked_multiply(std::int64_t left, std::int64_t right, std::int64_t& result) {
@@ -414,44 +414,44 @@ DenseTensor slice(const DenseTensor& source, std::int64_t dimension, std::int64_
 }
 
 DenseTensor DenseTensor::transpose(std::int64_t first, std::int64_t second) const {
-    return tyloi::transpose(*this, first, second);
+    return tensor::transpose(*this, first, second);
 }
 
-DenseTensor DenseTensor::permute(std::span<const std::int64_t> order) const { return tyloi::permute(*this, order); }
+DenseTensor DenseTensor::permute(std::span<const std::int64_t> order) const { return tensor::permute(*this, order); }
 DenseTensor DenseTensor::permute(std::initializer_list<std::int64_t> order) const {
     return permute(std::span<const std::int64_t>(order.begin(), order.size()));
 }
 
-DenseTensor DenseTensor::unsqueeze(std::int64_t dimension) const { return tyloi::unsqueeze(*this, dimension); }
+DenseTensor DenseTensor::unsqueeze(std::int64_t dimension) const { return tensor::unsqueeze(*this, dimension); }
 
-DenseTensor DenseTensor::squeeze(std::int64_t dimension) const { return tyloi::squeeze(*this, dimension); }
+DenseTensor DenseTensor::squeeze(std::int64_t dimension) const { return tensor::squeeze(*this, dimension); }
 
-DenseTensor DenseTensor::squeeze() const { return tyloi::squeeze(*this); }
+DenseTensor DenseTensor::squeeze() const { return tensor::squeeze(*this); }
 
 DenseTensor DenseTensor::narrow(std::int64_t dimension, std::int64_t start, std::int64_t length) const {
-    return tyloi::narrow(*this, dimension, start, length);
+    return tensor::narrow(*this, dimension, start, length);
 }
 
 DenseTensor DenseTensor::select(std::int64_t dimension, std::int64_t index) const {
-    return tyloi::select(*this, dimension, index);
+    return tensor::select(*this, dimension, index);
 }
 
 DenseTensor DenseTensor::slice(std::int64_t dimension, std::int64_t start, std::int64_t end, std::int64_t step) const {
-    return tyloi::slice(*this, dimension, start, end, step);
+    return tensor::slice(*this, dimension, start, end, step);
 }
 
-DenseTensor DenseTensor::expand(std::span<const std::int64_t> shape) const { return tyloi::expand(*this, shape); }
+DenseTensor DenseTensor::expand(std::span<const std::int64_t> shape) const { return tensor::expand(*this, shape); }
 DenseTensor DenseTensor::expand(std::initializer_list<std::int64_t> shape) const {
     return expand(std::span<const std::int64_t>(shape.begin(), shape.size()));
 }
 
 DenseTensor DenseTensor::unfold(std::int64_t dimension, std::int64_t window, std::int64_t step) const {
-    return tyloi::unfold(*this, dimension, window, step);
+    return tensor::unfold(*this, dimension, window, step);
 }
 
 std::vector<DenseTensor> DenseTensor::split_with_sizes(std::span<const std::int64_t> sections,
                                                        std::int64_t dimension) const {
-    return tyloi::split_with_sizes(*this, sections, dimension);
+    return tensor::split_with_sizes(*this, sections, dimension);
 }
 
 std::vector<DenseTensor> DenseTensor::split_with_sizes(std::initializer_list<std::int64_t> sections,
@@ -460,7 +460,7 @@ std::vector<DenseTensor> DenseTensor::split_with_sizes(std::initializer_list<std
 }
 
 std::vector<DenseTensor> DenseTensor::chunk(std::int64_t chunks, std::int64_t dimension) const {
-    return tyloi::chunk(*this, chunks, dimension);
+    return tensor::chunk(*this, chunks, dimension);
 }
 
-} // namespace tyloi
+} // namespace tyloi::tensor

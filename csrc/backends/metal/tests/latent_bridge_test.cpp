@@ -13,9 +13,9 @@
 namespace {
 using namespace tyloi;
 namespace mx = mlx::core;
-const Device device{DeviceType::metal};
-Tensor wrap(mx::array value) { return metal::tensor(std::move(value)); }
-void close(const Tensor& actual, const Tensor& expected, float tolerance = 1e-4f) {
+const tyloi::tensor::Device device{tyloi::tensor::DeviceType::metal};
+tyloi::tensor::Tensor wrap(mx::array value) { return metal::tensor(std::move(value)); }
+void close(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected, float tolerance = 1e-4f) {
     const auto a = ops::read_floats(actual), b = ops::read_floats(expected);
     if (a.size() != b.size())
         throw std::runtime_error("latent result shape mismatch");
@@ -54,7 +54,7 @@ void pooling() {
     close(ops::slice(pending, 1, 0, 1), ops::slice(x, 1, 2, 3));
     auto records = wrap(mx::zeros({1, 8, 4}, mx::float16));
     ops::pool_pack(records, full);
-    close(ops::slice(records, 1, 0, 3), ops::cast(full.keys, kFloat16));
+    close(ops::slice(records, 1, 0, 3), ops::cast(full.keys, tyloi::tensor::kFloat16));
 }
 void attention() {
     constexpr int W = 576, V = 512, H = 2, T = 2;
@@ -62,10 +62,10 @@ void attention() {
     for (int t = 0; t < 6; ++t)
         for (int d = 0; d < W; ++d)
             data[t * W + d] = t + 1;
-    auto cache = ops::cast(wrap(mx::array(data.begin(), {1, 6, W})), kFloat16);
+    auto cache = ops::cast(wrap(mx::array(data.begin(), {1, 6, W})), tyloi::tensor::kFloat16);
     auto q = wrap(mx::zeros({1, H, T, W}, mx::float16)), sinks = wrap(mx::zeros({H}));
     auto positions = ops::arange(4, 6, device);
-    Tensor selected;
+    tyloi::tensor::Tensor selected;
     const auto dense = ops::latent_attention(q, cache, {}, positions, sinks, 2, 6, false, true, V, 1.0, &selected);
     std::vector<float> expected(T * H * V);
     for (int t = 0; t < T; ++t)
@@ -92,9 +92,10 @@ void attention() {
     const auto paired = ops::draft_latent_selection(ops::cat(std::array{history.second, other}, 0), 3, 5);
     close(ops::slice(paired, 0, 0, 1), draft);
     close(ops::slice(paired, 0, 1, 2), ops::draft_latent_selection(other, 3, 5));
-    auto keys = ops::cast(wrap(mx::reshape(mx::sin(mx::arange(2 * 8 * W, mx::float32) * .013f), {2, 8, W})), kFloat16);
-    auto queries =
-        ops::cast(wrap(mx::reshape(mx::cos(mx::arange(2 * H * 3 * W, mx::float32) * .017f), {2, H, 3, W})), kFloat16);
+    auto keys = ops::cast(wrap(mx::reshape(mx::sin(mx::arange(2 * 8 * W, mx::float32) * .013f), {2, 8, W})),
+                          tyloi::tensor::kFloat16);
+    auto queries = ops::cast(wrap(mx::reshape(mx::cos(mx::arange(2 * H * 3 * W, mx::float32) * .017f), {2, H, 3, W})),
+                             tyloi::tensor::kFloat16);
     const auto combined = ops::selected_latent_attention(queries, keys, paired, sinks, V, .04);
     for (int lane = 0; lane < 2; ++lane)
         close(ops::slice(combined, 0, lane, lane + 1),
@@ -105,20 +106,21 @@ void attention() {
 }
 void batch_attention() {
     constexpr int W = 576, V = 512, H = 2, T = 2;
-    auto cache = ops::cast(wrap(mx::reshape(mx::sin(mx::arange(2 * 8 * W, mx::float32) * .013f), {2, 8, W})), kFloat16);
-    auto q =
-        ops::cast(wrap(mx::reshape(mx::cos(mx::arange(2 * H * T * W, mx::float32) * .017f), {2, H, T, W})), kFloat16);
+    auto cache = ops::cast(wrap(mx::reshape(mx::sin(mx::arange(2 * 8 * W, mx::float32) * .013f), {2, 8, W})),
+                           tyloi::tensor::kFloat16);
+    auto q = ops::cast(wrap(mx::reshape(mx::cos(mx::arange(2 * H * T * W, mx::float32) * .017f), {2, H, T, W})),
+                       tyloi::tensor::kFloat16);
     auto sinks = wrap(mx::zeros({H}));
     for (bool sparse : {false, true})
         for (bool ring : {false, true}) {
             std::vector<ops::LatentAttentionRow> rows;
-            std::vector<Tensor> expected;
-            std::array<Tensor, 2> selections;
+            std::vector<tyloi::tensor::Tensor> expected;
+            std::array<tyloi::tensor::Tensor, 2> selections;
             for (int lane = 0; lane < 2; ++lane) {
                 const int start = lane ? (sparse && !ring ? 6 : 9) : 4;
                 auto positions = ops::arange(start, start + 2, device);
                 auto groups = sparse ? ops::reshape(ops::tensor(std::array<std::int32_t, 2>{0, -1}, device), {1, 2, 1})
-                                     : Tensor{};
+                                     : tyloi::tensor::Tensor{};
                 auto kv = ops::slice(cache, 0, lane, lane + 1);
                 if (!ring && lane == 0)
                     kv = ops::slice(kv, 1, 0, 6);
@@ -142,10 +144,10 @@ void batch_attention() {
 }
 void packed_projections() {
     constexpr int H = 32, D = 256, R = 512, P = 192;
-    auto key =
-        ops::cast(wrap(mx::reshape(mx::sin(mx::arange(H * R * P, mx::float32) * .013f) * .01f, {H, R, P})), kFloat16);
-    auto value =
-        ops::cast(wrap(mx::reshape(mx::cos(mx::arange(H * D * R, mx::float32) * .017f) * .01f, {H, D, R})), kFloat16);
+    auto key = ops::cast(wrap(mx::reshape(mx::sin(mx::arange(H * R * P, mx::float32) * .013f) * .01f, {H, R, P})),
+                         tyloi::tensor::kFloat16);
+    auto value = ops::cast(wrap(mx::reshape(mx::cos(mx::arange(H * D * R, mx::float32) * .017f) * .01f, {H, D, R})),
+                           tyloi::tensor::kFloat16);
     const auto prepared = ops::prepare_latent_weights(key, value);
     close(prepared.first, key);
     close(prepared.second, value);
@@ -153,55 +155,59 @@ void packed_projections() {
     for (int batch : {1, 2, 3, 4}) {
         constexpr int T = 2;
         auto q = ops::cast(wrap(mx::reshape(mx::sin(mx::arange(batch * T * H * D, mx::float32)), {batch, T, H, D})),
-                           kBFloat16);
+                           tyloi::tensor::kBFloat16);
         auto positions = ops::reshape(ops::arange(3, 3 + batch * T, device), {batch, T});
         auto output = ops::latent_query_projection(q, prepared.first, positions, rope);
-        auto plain = ops::cast(
-            ops::matmul(ops::cast(ops::transpose(ops::slice(q, 3, 0, P), 1, 2), kFloat16), ops::transpose(key, 1, 2)),
-            kFloat32);
-        auto rotated =
-            ops::cast(ops::pool_rotary(ops::transpose(ops::slice(q, 3, P, D), 1, 2), positions, rope), kFloat32);
+        auto plain =
+            ops::cast(ops::matmul(ops::cast(ops::transpose(ops::slice(q, 3, 0, P), 1, 2), tyloi::tensor::kFloat16),
+                                  ops::transpose(key, 1, 2)),
+                      tyloi::tensor::kFloat32);
+        auto rotated = ops::cast(ops::pool_rotary(ops::transpose(ops::slice(q, 3, P, D), 1, 2), positions, rope),
+                                 tyloi::tensor::kFloat32);
         close(output, ops::cat(std::array{plain, rotated}, -1), .02f);
         auto input = wrap(mx::reshape(mx::sin(mx::arange(batch * T * H * R, mx::float32)), {batch, T, H, R}));
         auto gate = wrap(mx::reshape(mx::cos(mx::arange(batch * T * H * D, mx::float32)), {batch, T, H * D}));
-        auto projected = ops::matmul(ops::cast(ops::transpose(input, 1, 2), kFloat16), ops::transpose(value, 1, 2));
+        auto projected =
+            ops::matmul(ops::cast(ops::transpose(input, 1, 2), tyloi::tensor::kFloat16), ops::transpose(value, 1, 2));
         auto reference = ops::cast(
             ops::multiply(ops::reshape(ops::transpose(projected, 1, 2), {batch, T, H * D}), ops::latent_sigmoid(gate)),
-            kBFloat16);
-        close(ops::latent_value_projection(input, prepared.second, gate, kBFloat16), reference, .02f);
+            tyloi::tensor::kBFloat16);
+        close(ops::latent_value_projection(input, prepared.second, gate, tyloi::tensor::kBFloat16), reference, .02f);
         auto low = ops::cast(wrap(mx::reshape(mx::sin(mx::arange(batch * T * 1024, mx::float32)), {batch, T, 1024})),
-                             kBFloat16);
-        auto kv =
-            ops::cast(wrap(mx::reshape(mx::cos(mx::arange(batch * T * 576, mx::float32)), {batch, T, 576})), kBFloat16);
+                             tyloi::tensor::kBFloat16);
+        auto kv = ops::cast(wrap(mx::reshape(mx::cos(mx::arange(batch * T * 576, mx::float32)), {batch, T, 576})),
+                            tyloi::tensor::kBFloat16);
         auto qnorm = wrap(mx::ones({1024})), knorm = wrap(mx::ones({512}));
         auto normalized = ops::normalize_latent_projection(low, kv, qnorm, knorm, positions, rope, R, 1e-6);
         if (!normalized)
             throw std::runtime_error("batched MLA normalization declined");
-        close(normalized->first, ops::rms_norm(low, qnorm, 1e-6, 0, kBFloat16), .01f);
+        close(normalized->first, ops::rms_norm(low, qnorm, 1e-6, 0, tyloi::tensor::kBFloat16), .01f);
         auto tail = ops::select(ops::pool_rotary(ops::unsqueeze(ops::slice(kv, -1, R, 576), 1), positions, rope), 1, 0);
         close(normalized->second,
               ops::cast(
-                  ops::cat(std::array{ops::rms_norm(ops::slice(kv, -1, 0, R), knorm, 1e-6, 0, kBFloat16), tail}, -1),
-                  kFloat16),
+                  ops::cat(std::array{ops::rms_norm(ops::slice(kv, -1, 0, R), knorm, 1e-6, 0, tyloi::tensor::kBFloat16),
+                                      tail},
+                           -1),
+                  tyloi::tensor::kFloat16),
               .01f);
     }
 }
 void router() {
     auto weight =
         ops::cast(ops::cast(wrap(mx::reshape(mx::sin(mx::arange(512 * 3072, mx::float32) * .013f) * .01f, {512, 3072})),
-                            kBFloat16),
-                  kFloat32);
+                            tyloi::tensor::kBFloat16),
+                  tyloi::tensor::kFloat32);
     auto compact = ops::Ffn::prepare_router(weight);
-    if (compact.scalar_type() != kBFloat16)
+    if (compact.scalar_type() != tyloi::tensor::kBFloat16)
         throw std::runtime_error("exact compact router declined");
     for (int rows : {1, 2, 3, 4, 8, 16, 32, 33}) {
         auto input = ops::cast(wrap(mx::reshape(mx::cos(mx::arange(rows * 3072, mx::float32) * .017f), {rows, 3072})),
-                               kBFloat16);
-        auto expected = ops::matmul(ops::cast(input, kFloat32), ops::transpose(weight, 0, 1));
+                               tyloi::tensor::kBFloat16);
+        auto expected = ops::matmul(ops::cast(input, tyloi::tensor::kFloat32), ops::transpose(weight, 0, 1));
         close(ops::Ffn::router(input, compact), expected, 1e-4f);
     }
     auto original = wrap(metal::as_array(weight) + mx::array(1e-7f));
-    if (ops::Ffn::prepare_router(original).scalar_type() != kFloat32)
+    if (ops::Ffn::prepare_router(original).scalar_type() != tyloi::tensor::kFloat32)
         throw std::runtime_error("router lost nonrepresentable weight precision");
 }
 void lookup() {
@@ -219,10 +225,10 @@ void normalized_projection() {
     auto fused = ops::normalize_latent_projection(query, kv, qnorm, knorm, at, rope, 512, 1e-6);
     if (!fused)
         throw std::runtime_error("native MLA normalization declined");
-    close(fused->first, ops::rms_norm(query, qnorm, 1e-6, 0, kBFloat16), 0.01f);
-    auto latent = ops::rms_norm(ops::slice(kv, -1, 0, 512), knorm, 1e-6, 0, kBFloat16);
+    close(fused->first, ops::rms_norm(query, qnorm, 1e-6, 0, tyloi::tensor::kBFloat16), 0.01f);
+    auto latent = ops::rms_norm(ops::slice(kv, -1, 0, 512), knorm, 1e-6, 0, tyloi::tensor::kBFloat16);
     auto tail = ops::select(ops::pool_rotary(ops::unsqueeze(ops::slice(kv, -1, 512, 576), 1), at, rope), 1, 0);
-    close(fused->second, ops::cast(ops::cat(std::array{latent, tail}, -1), kFloat16), 0.01f);
+    close(fused->second, ops::cast(ops::cat(std::array{latent, tail}, -1), tyloi::tensor::kFloat16), 0.01f);
 }
 void independent() {
     constexpr int C = 4, D = 3072;
@@ -253,11 +259,11 @@ void independent() {
         auto update = wrap(
             mx::astype(mx::reshape(mx::cos(mx::arange(rows * D, mx::float32) * .011f), {rows, 1, D}), mx::bfloat16));
         auto mixed = op.pre(residual, wrap(norm));
-        std::vector<Tensor> separate;
+        std::vector<tyloi::tensor::Tensor> separate;
         for (int row = 0; row < rows; ++row)
             separate.push_back(op.pre(ops::slice(residual, 0, row, row + 1), wrap(norm)).branch);
         close(mixed.branch, ops::cat(separate, 0), .02f);
-        auto normalized = ops::rms_norm(update, wrap(norm), 1e-6, 0, kBFloat16);
+        auto normalized = ops::rms_norm(update, wrap(norm), 1e-6, 0, tyloi::tensor::kBFloat16);
         auto reference = ops::IndependentHc::post(residual, normalized, mixed);
         auto next = op.pre_after(residual, update, mixed, wrap(norm), wrap(norm));
         close(next.first, reference, .02f);

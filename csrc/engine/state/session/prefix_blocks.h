@@ -13,7 +13,7 @@
 #include <vector>
 #include "engine/tensor/encoding/readers/span.h"
 
-namespace tyloi {
+namespace tyloi::io {
 class FileRangeReader;
 }
 
@@ -29,8 +29,8 @@ struct PagedPrefixReadLease {
     std::size_t payload_bytes = 0;
     std::function<std::vector<std::uint8_t>(std::size_t, std::size_t)> read_range;
     std::function<void(std::size_t, std::uint8_t*, std::size_t)> read_range_into;
-    std::function<void(const std::vector<tyloi::ReadSpan>&)> read_ranges_into;
-    std::shared_ptr<const tyloi::FileRangeReader> file_reader;
+    std::function<void(const std::vector<encoding::ReadSpan>&)> read_ranges_into;
+    std::shared_ptr<const tyloi::io::FileRangeReader> file_reader;
     std::uint64_t file_offset = 0;
 };
 

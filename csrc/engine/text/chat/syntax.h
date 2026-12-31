@@ -7,6 +7,8 @@
 #include <optional>
 #include <vector>
 
+namespace tyloi::text::chat {
+
 class common_chat_peg_mapper {
   public:
     tyloi::engine::Message& result;
@@ -193,3 +195,5 @@ struct tagged_peg_parser {
 
 tagged_peg_parser
 build_tagged_peg_parser(const std::function<common_peg_parser(common_peg_parser_builder& builder)>& fn);
+
+} // namespace tyloi::text::chat

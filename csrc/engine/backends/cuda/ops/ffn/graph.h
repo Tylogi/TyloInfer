@@ -21,14 +21,15 @@ enum class MlpActivation;
 
 namespace tyloi::cuda {
 
-std::int64_t routed_graph_tile_rows(const Tensor& down);
+std::int64_t routed_graph_tile_rows(const tensor::Tensor& down);
 
 // A null result checks capture support without reading image metadata.
 // Activation is explicit: nullopt selects generic indexed projections for a
 // caller-provided activation callback. A value permits matching fused math.
-bool routed_graph_requirements(std::span<const Tensor> gate_up, const Tensor& down,
-                               std::optional<::tyloi::ops::MlpActivation> activation, Device device, std::int64_t rows,
-                               std::int64_t routes, std::size_t tiles, RoutedGraphRequirements* result = nullptr,
+bool routed_graph_requirements(std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down,
+                               std::optional<::tyloi::ops::MlpActivation> activation, tensor::Device device,
+                               std::int64_t rows, std::int64_t routes, std::size_t tiles,
+                               RoutedGraphRequirements* result = nullptr,
                                std::optional<HostExpertActivation> host_activation = std::nullopt);
 
 } // namespace tyloi::cuda
@@ -43,21 +44,23 @@ struct SiTUGating {
 // Ordinary callbacks are row-local and map absent/zero projections to zero.
 // A callback observing full intermediates runs once over every router slot.
 // An undefined result leaves non-image representations to their existing math.
-DenseTensor routed_activated_pairs(std::span<const Tensor> gate_up, const Tensor& down, const DenseTensor& ids,
-                                   const DenseTensor& input,
-                                   const std::function<DenseTensor(const DenseTensor&, const DenseTensor&)>& activate,
-                                   int row_offset, int row_total, std::int64_t visit = 0, std::int64_t visits = 1,
-                                   bool complete_intermediates = false);
+tensor::DenseTensor routed_activated_pairs(
+    std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, const tensor::DenseTensor& ids,
+    const tensor::DenseTensor& input,
+    const std::function<tensor::DenseTensor(const tensor::DenseTensor&, const tensor::DenseTensor&)>& activate,
+    int row_offset, int row_total, std::int64_t visit = 0, std::int64_t visits = 1,
+    bool complete_intermediates = false);
 
-DenseTensor routed_graph_pairs(std::span<const Tensor> gate_up, const Tensor& down, const DenseTensor& ids,
-                               const DenseTensor& input,
-                               const std::function<DenseTensor(const DenseTensor&, const DenseTensor&)>& activate,
-                               int row_offset, int row_total, std::int64_t visit = 0, std::int64_t visits = 1,
-                               SiTUGating situ = {}, bool split_activation = true,
-                               std::optional<cuda::HostExpertActivation> host_activation = std::nullopt);
+tensor::DenseTensor routed_graph_pairs(
+    std::span<const tensor::Tensor> gate_up, const tensor::Tensor& down, const tensor::DenseTensor& ids,
+    const tensor::DenseTensor& input,
+    const std::function<tensor::DenseTensor(const tensor::DenseTensor&, const tensor::DenseTensor&)>& activate,
+    int row_offset, int row_total, std::int64_t visit = 0, std::int64_t visits = 1, SiTUGating situ = {},
+    bool split_activation = true, std::optional<cuda::HostExpertActivation> host_activation = std::nullopt);
 
-DenseTensor routed_prefill_pairs(const Tensor& gate_up, const Tensor& down, const weights::ExpertRows& rows,
-                                 const DenseTensor& input,
-                                 const std::function<DenseTensor(const DenseTensor&)>& activate);
+tensor::DenseTensor
+routed_prefill_pairs(const tensor::Tensor& gate_up, const tensor::Tensor& down, const weights::ExpertRows& rows,
+                     const tensor::DenseTensor& input,
+                     const std::function<tensor::DenseTensor(const tensor::DenseTensor&)>& activate);
 
 } // namespace tyloi::ops

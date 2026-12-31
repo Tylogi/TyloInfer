@@ -18,14 +18,14 @@ class Collectives;
 namespace decode_graph_detail {
 struct Layout {
     bool defined = false;
-    ::tyloi::ScalarType dtype{};
-    ::tyloi::Device device{};
+    tyloi::tensor::ScalarType dtype{};
+    tyloi::tensor::Device device{};
     std::vector<int64_t> shape;
-    std::vector<std::optional<::tyloi::DenseTensor>> buffers;
+    std::vector<std::optional<tyloi::tensor::DenseTensor>> buffers;
 };
-Layout snapshot_layout(const ::tyloi::Tensor& tensor);
-bool same_layout(const Layout& expected, const ::tyloi::Tensor& candidate);
-bool same_layout(const Layout& expected, const ::tyloi::DenseTensor& candidate);
+Layout snapshot_layout(const tyloi::tensor::Tensor& tensor);
+bool same_layout(const Layout& expected, const tyloi::tensor::Tensor& candidate);
+bool same_layout(const Layout& expected, const tyloi::tensor::DenseTensor& candidate);
 } // namespace decode_graph_detail
 
 std::vector<MfqCudaStream> make_cuda_graph_compute_streams(const MfqCudaStream& primary_stream,
@@ -49,11 +49,11 @@ struct DecodeGraphBranchScope {
 struct DecodeGraphCache {
     decltype(mfq_get_stream_from_pool(false)) stream;
     std::vector<MfqCudaStream> compute_streams;
-    std::vector<::tyloi::Tensor> storage;
+    std::vector<tyloi::tensor::Tensor> storage;
     std::vector<std::optional<decode_graph_detail::Layout>> storage_layout;
     std::unique_ptr<MfqCudaGraph> graph;
-    ::tyloi::Tensor static_input, static_pos, static_len, static_step;
-    ::tyloi::Tensor generated, random, counts, static_next;
+    tyloi::tensor::Tensor static_input, static_pos, static_len, static_step;
+    tyloi::tensor::Tensor generated, random, counts, static_next;
     int64_t generated_capacity = 0;
     int64_t planned_len = 0;
     bool greedy = false;
@@ -71,14 +71,14 @@ struct DecodeGraphCache {
     void ensure_compute_streams(const tyloi::cuda::Collectives& collectives);
     std::vector<MfqCudaStream> graph_participant_streams(const tyloi::cuda::Collectives& collectives) const;
     bool matches(int64_t candidate_len, const tyloi::engine::SamplingParams& sampling, bool candidate_greedy,
-                 const std::vector<::tyloi::Tensor>& candidate_storage) const;
+                 const std::vector<tyloi::tensor::Tensor>& candidate_storage) const;
     void ensure_storage(int64_t vocab_size);
-    void initialize_inputs(const ::tyloi::Tensor& pending, int64_t position, ::tyloi::Tensor& random_host);
-    void upload_random(const ::tyloi::Tensor& random_host);
-    void capture_next(::tyloi::Tensor next);
+    void initialize_inputs(const tyloi::tensor::Tensor& pending, int64_t position, tyloi::tensor::Tensor& random_host);
+    void upload_random(const tyloi::tensor::Tensor& random_host);
+    void capture_next(tyloi::tensor::Tensor next);
     void invalidate();
     void set_key(int64_t candidate_len, const tyloi::engine::SamplingParams& sampling, bool candidate_greedy,
-                 const std::vector<::tyloi::Tensor>& candidate_storage);
+                 const std::vector<tyloi::tensor::Tensor>& candidate_storage);
 };
 
 template <typename StateTensor, typename PositionState, typename Warmup>
@@ -87,7 +87,7 @@ void prepare_decode_graph_memory(const std::vector<StateTensor*>& states, const 
                                  const std::vector<MfqCudaStream>& participant_streams = {}) {
     struct SavedRecurrentState {
         StateTensor* target;
-        ::tyloi::Tensor value;
+        tyloi::tensor::Tensor value;
         decode_graph_detail::Layout layout;
     };
     // Snapshot before entering the private graph allocator. These copies are

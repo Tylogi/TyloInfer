@@ -4,6 +4,8 @@
 #include <memory>
 #include <string>
 
+namespace tyloi::text::grammar {
+
 template <class Value> std::string json_schema_to_grammar(const Value& schema, bool force_gbnf = false);
 
 class common_schema_converter;
@@ -40,3 +42,5 @@ std::string gbnf_format_literal(const std::string& literal);
 
 std::string build_grammar(const std::function<void(const common_grammar_builder&)>& cb,
                           const common_grammar_options& options = {});
+
+} // namespace tyloi::text::grammar

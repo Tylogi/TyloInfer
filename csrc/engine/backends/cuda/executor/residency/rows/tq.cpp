@@ -17,7 +17,7 @@
 namespace tyloi::weights {
 
 struct TqRead::Source {
-    std::vector<std::shared_ptr<TqTable>> tables;
+    std::vector<std::shared_ptr<encoding::TqTable>> tables;
     std::vector<std::shared_ptr<RowCache>> caches;
     std::int64_t rows_per_shard;
     std::size_t stride = 0;
@@ -40,8 +40,8 @@ struct Packet {
     }
 };
 
-TqRowSelection select(const TqRead::Source& source, const std::vector<std::int64_t>& ids,
-                      const std::vector<std::int64_t>& shape) {
+encoding::TqRowSelection select(const TqRead::Source& source, const std::vector<std::int64_t>& ids,
+                                const std::vector<std::int64_t>& shape) {
     std::int64_t count = 1;
     for (const auto size : shape) {
         if (size < 0 || (size && count > INT_MAX / size))
@@ -50,7 +50,7 @@ TqRowSelection select(const TqRead::Source& source, const std::vector<std::int64
     }
     if (static_cast<std::size_t>(count) != ids.size())
         throw std::invalid_argument("TQ row shape differs");
-    auto selected = select_tq_rows(ids, source.rows_per_shard, source.tables.size());
+    auto selected = encoding::select_tq_rows(ids, source.rows_per_shard, source.tables.size());
     for (const auto id : selected.selected) {
         const auto shard = static_cast<std::size_t>(id / source.rows_per_shard);
         if (static_cast<std::uint64_t>(id % source.rows_per_shard) >= source.tables[shard]->rows())
@@ -65,7 +65,8 @@ std::size_t packet_bytes(const TqRead::Source& source, std::size_t count) {
     return count * source.stride;
 }
 
-TqSelection read(const TqRead::Source& source, TqRowSelection selected, std::uint8_t* target, std::size_t capacity) {
+TqSelection read(const TqRead::Source& source, encoding::TqRowSelection selected, std::uint8_t* target,
+                 std::size_t capacity) {
     const auto bytes = packet_bytes(source, selected.selected.size());
     if (bytes > capacity || (bytes && !target))
         throw std::overflow_error("TQ row packet exceeds capacity");
@@ -92,11 +93,11 @@ TqSelection read(const TqRead::Source& source, TqRowSelection selected, std::uin
         const auto cached = source.caches[shard]->copy(row, reinterpret_cast<std::byte*>(image), source.stride);
         if (cache_only && !cached)
             return false;
-        TqRowImageLayout layout;
+        encoding::TqRowImageLayout layout;
         if (cached) {
             const auto scales = metadata.columns ? metadata.scale_bytes : (metadata.groups + 1) / 2;
             const auto packed = (72 + scales + 3) & ~std::size_t(3);
-            layout = {packed, cached - sizeof(kTqRelative), cached};
+            layout = {packed, cached - sizeof(encoding::kTqRelative), cached};
         } else {
             const MappedPrefetchScope copied(false, true);
             layout = segment.stage_row_image(table.physical_row(row - start), image, source.stride);
@@ -127,13 +128,13 @@ TqSelection read(const TqRead::Source& source, TqRowSelection selected, std::uin
                 (void)prepare_row(missing[i], false);
         };
         if (parallel && missing_count > 1)
-            host_parallel_for(0, missing_count, 1, static_cast<int>(std::min<std::int64_t>(missing_count, 8)),
-                              prepare_missing);
+            memory::host_parallel_for(0, missing_count, 1, static_cast<int>(std::min<std::int64_t>(missing_count, 8)),
+                                      prepare_missing);
         else
             prepare_missing(0, missing_count);
     } else if (parallel && selected.selected.size() > 1)
-        host_parallel_for(0, static_cast<std::int64_t>(selected.selected.size()), 1,
-                          static_cast<int>(std::min<std::size_t>(selected.selected.size(), 8)), prepare);
+        memory::host_parallel_for(0, static_cast<std::int64_t>(selected.selected.size()), 1,
+                                  static_cast<int>(std::min<std::size_t>(selected.selected.size(), 8)), prepare);
     else
         prepare(0, static_cast<std::int64_t>(selected.selected.size()));
     return result;
@@ -147,7 +148,7 @@ struct TqRead::Impl {
     std::future<void> pending;
 };
 
-std::shared_ptr<const TqRead::Source> TqRead::source(std::vector<std::shared_ptr<TqTable>> tables,
+std::shared_ptr<const TqRead::Source> TqRead::source(std::vector<std::shared_ptr<encoding::TqTable>> tables,
                                                      std::int64_t rows_per_shard) {
     if (tables.empty() || !tables.front() || rows_per_shard < 1)
         throw std::invalid_argument("invalid TQ row shards");
@@ -187,7 +188,7 @@ bool TqRead::issue(const std::vector<std::int64_t>& ids, const std::vector<std::
     auto selected = select(*impl_->source, ids, shape);
     const auto bytes = packet_bytes(*impl_->source, selected.selected.size());
     try {
-        if (sample_host_memory().headroom() < bytes)
+        if (memory::sample_host_memory().headroom() < bytes)
             return false;
     } catch (const std::exception&) {
         return false;

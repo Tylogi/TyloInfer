@@ -37,7 +37,8 @@ std::vector<state::PagedKv::Layout> layouts(const Model& model) {
         if (const auto* full = std::get_if<Full>(&layer.weights)) {
             const auto& attention = full->attention;
             result.push_back({layer.device, attention.kv_heads, attention.attention_head_dim,
-                              attention.official_bf16 ? kBFloat16 : kFloat16, attention.kv_quantization});
+                              attention.official_bf16 ? tensor::kBFloat16 : tensor::kFloat16,
+                              attention.kv_quantization});
         }
     return result;
 }
@@ -53,7 +54,7 @@ class Batch::Request final : public models::BatchState {
     models::State* target() noexcept override { return &state; }
     std::int64_t position() const override { return state.position(); }
     std::size_t resident_bytes() const override {
-        std::vector<std::shared_ptr<TensorStorage>> backings;
+        std::vector<std::shared_ptr<tensor::TensorStorage>> backings;
         for (const auto& value : state.storage()) {
             auto storage = value.backings();
             backings.insert(backings.end(), storage.begin(), storage.end());
@@ -63,7 +64,7 @@ class Batch::Request final : public models::BatchState {
                 auto storage = value.backings();
                 backings.insert(backings.end(), storage.begin(), storage.end());
             }
-        return backing_bytes(backings);
+        return tensor::backing_bytes(backings);
     }
     BatchGrowth initial_growth_bytes() const override {
         return owner_.config_.preallocate && !owner_.pages_ ? state.preallocate_growth() : BatchGrowth{};
@@ -76,7 +77,7 @@ class Batch::Request final : public models::BatchState {
     BatchGrowth prefill_growth_bytes(std::int64_t tokens) const override {
         return state.growth_for(1, tokens, owner_.config_.forward);
     }
-    std::vector<Tensor> storage() const override { return state.storage(); }
+    std::vector<tensor::Tensor> storage() const override { return state.storage(); }
     State state;
     bool admitted = false;
 
@@ -186,17 +187,18 @@ void Batch::prepare_decode(std::span<const BatchRow> rows) {
 std::size_t Batch::prefill_row_bytes() const {
     return std::size_t(model_.metadata.hidden_size) * model_.metadata.hc_mult * sizeof(float) * 8;
 }
-StepSequence<std::vector<Decoded>> Batch::prefill(std::vector<models::BatchState*> states, std::vector<Tensor> ids) {
+StepSequence<std::vector<Decoded>> Batch::prefill(std::vector<models::BatchState*> states,
+                                                  std::vector<tensor::Tensor> ids) {
     return forward(std::move(states), std::move(ids), false);
 }
-StepSequence<std::vector<Decoded>> Batch::verify(std::vector<models::BatchState*> states, std::vector<Tensor> ids,
-                                                 std::span<const VerificationRow>) {
+StepSequence<std::vector<Decoded>> Batch::verify(std::vector<models::BatchState*> states,
+                                                 std::vector<tensor::Tensor> ids, std::span<const VerificationRow>) {
     for (auto& row : ids)
         row = ops::copy(row, model_.device);
     return forward(std::move(states), std::move(ids), true);
 }
-StepSequence<std::vector<Decoded>> Batch::forward(std::vector<models::BatchState*> states, std::vector<Tensor> ids,
-                                                  bool verify) {
+StepSequence<std::vector<Decoded>> Batch::forward(std::vector<models::BatchState*> states,
+                                                  std::vector<tensor::Tensor> ids, bool verify) {
     if (!(!states.empty() && states.size() == ids.size()))
         throw std::runtime_error("invalid Qwen batch rows");
     std::vector<ForwardRow> rows;
@@ -208,7 +210,7 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<models::BatchState
     }
     auto options = config_.forward;
     options.serial_experts = options.serial_experts || has_cached_moe();
-    Tensor normalized_batch;
+    tensor::Tensor normalized_batch;
     auto job = forward_batch(model_, std::move(rows), options, true, false, {}, verify ? &normalized_batch : nullptr);
     while (auto step = job.next()) {
         if (step.value) {
@@ -238,7 +240,7 @@ StepSequence<std::vector<Decoded>> Batch::forward(std::vector<models::BatchState
             co_yield StepState::waiting;
     }
 }
-Tensor Batch::decode(std::span<const BatchRow> rows, Tensor ids, const Tensor&) {
+tensor::Tensor Batch::decode(std::span<const BatchRow> rows, tensor::Tensor ids, const tensor::Tensor&) {
     const auto states = active(rows);
     if (!(!states.empty() && ids.dim() == 2 && ids.size(0) == std::int64_t(states.size()) && ids.size(1) == 1))
         throw std::runtime_error("invalid Qwen batch decode rows");
@@ -253,7 +255,7 @@ Tensor Batch::decode(std::span<const BatchRow> rows, Tensor ids, const Tensor&) 
         }
     auto options = config_.forward;
     options.serial_experts = options.serial_experts || has_cached_moe();
-    Tensor normalized_batch;
+    tensor::Tensor normalized_batch;
     auto job = forward_batch(model_, std::move(inputs), options, true, false, {}, &normalized_batch);
     std::size_t returned = 0;
     while (auto step = job.next()) {

@@ -15,7 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 
-namespace tyloi::engine {
+namespace tyloi::text {
 namespace {
 
 using Json = nlohmann::json;
@@ -378,4 +378,4 @@ std::string Tokenizer::piece(int64_t token, bool special) const {
     return vocab_->token_to_piece(static_cast<TokenId>(token), special);
 }
 
-} // namespace tyloi::engine
+} // namespace tyloi::text

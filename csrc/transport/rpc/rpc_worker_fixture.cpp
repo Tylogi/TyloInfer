@@ -274,7 +274,7 @@ class ControlledWorker final : public WorkerControlService::Service, public Work
     fs::path model_path_;
     InstanceSnapshot ready_;
     std::atomic<bool> stopping_ = false;
-    std::optional<rpc::internal::BearerAuth> auth_;
+    std::optional<rpc::BearerAuth> auth_;
 };
 } // namespace
 

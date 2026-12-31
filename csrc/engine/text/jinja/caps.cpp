@@ -13,7 +13,7 @@
 
 using json = nlohmann::ordered_json;
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 using caps_json_fn = std::function<json()>;
 using caps_ctx_fn = std::function<void(context&)>;
@@ -457,4 +457,4 @@ caps caps_get(jinja::program& prog) {
     return result;
 }
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

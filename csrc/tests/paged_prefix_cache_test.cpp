@@ -48,7 +48,7 @@ std::shared_ptr<const std::vector<std::uint8_t>> payload(std::initializer_list<s
 }
 
 void check_read_window() {
-    using Window = tyloinfer::ScopedFileReadWindow;
+    using Window = tyloi::io::ScopedFileReadWindow;
     std::vector<std::uint8_t> file(3 * Window::capacity + 17);
     for (std::size_t i = 0; i < file.size(); ++i)
         file[i] = std::uint8_t(i * 37 + i / 251);
@@ -374,7 +374,7 @@ int main() try {
         auto reader = cache.blocks.borrow(hash);
         require(reader && reader->read_range(65530, 80) == std::vector<std::uint8_t>(80, 'a'),
                 "Streaming SHA-256 validation rejected a known payload across read boundaries");
-        tyloinfer::ScopedFileReadWindow window;
+        tyloi::io::ScopedFileReadWindow window;
         for (std::size_t at : {std::size_t(0), std::size_t(65530), std::size_t(65580), image->size() - 80})
             require(reader->read_range(at, 80) == std::vector<std::uint8_t>(80, 'a'),
                     "Recovery read-ahead changed the borrowed payload");
@@ -407,7 +407,7 @@ int main() try {
             require(false, "Null direct prefix destination accepted");
         } catch (const std::invalid_argument&) {
         }
-        tyloinfer::ScopedFileReadWindow window;
+        tyloi::io::ScopedFileReadWindow window;
         require(first && first == second, "Repeated borrow did not reuse its verified immutable file lease");
         const std::weak_ptr<const PagedPrefixReadLease> weak = first;
         cache.replace({}, tokens.data(), tokens.size(), payload({5, 6, 7, 8}));
@@ -1518,7 +1518,7 @@ int main() try {
             require(lease && lease->read_range(1, 2) == std::vector<std::uint8_t>({3, 5}),
                     "long cache path could not supply a borrowed KV range");
         }
-        std::filesystem::remove_all(tyloi::native_path(directory));
+        std::filesystem::remove_all(tyloi::io::native_path(directory));
     }
     std::cout << "MFQ paged prefix cache tests passed\n";
     return 0;

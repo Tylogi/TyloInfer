@@ -6,7 +6,7 @@
 #include <memory>
 #include <string>
 
-namespace tyloi {
+namespace tyloi::io {
 
 // An exclusive, anonymous file. Closing its last owner deletes the backing.
 // The caller chooses the directory and owns all placement/budget decisions.
@@ -25,4 +25,4 @@ class TemporaryFile final {
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace tyloi
+} // namespace tyloi::io

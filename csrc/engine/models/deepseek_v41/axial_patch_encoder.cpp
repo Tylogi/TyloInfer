@@ -39,7 +39,7 @@ struct BlockWeights {
         ::tyloi::weights::fields::tensors(gate_up, visit);
         ::tyloi::weights::fields::tensors(down, visit);
     }
-    void to_device(::tyloi::Device device) {
+    void to_device(tensor::Device device) {
         norm1.to_device(device);
         norm2.to_device(device);
         ::tyloi::weights::fields::to_device(qkv, device);
@@ -57,7 +57,7 @@ struct AlignerWeights {
         ::tyloi::weights::fields::tensors(input, visit);
         ::tyloi::weights::fields::tensors(output, visit);
     }
-    void to_device(::tyloi::Device device) {
+    void to_device(tensor::Device device) {
         norm.to_device(device);
         ::tyloi::weights::fields::to_device(input, device);
         ::tyloi::weights::fields::to_device(output, device);
@@ -66,7 +66,7 @@ struct AlignerWeights {
 
 } // namespace
 
-StepSequence<Tensor> Encoder::encode(Tensor patches, int height, int width) const {
+StepSequence<tensor::Tensor> Encoder::encode(tensor::Tensor patches, int height, int width) const {
     if (height <= 0 || width <= 0 || height > std::numeric_limits<int>::max() / width)
         throw std::invalid_argument("invalid axial patch vision grid");
     const std::int64_t count = std::int64_t(height) * width;
@@ -81,17 +81,17 @@ StepSequence<Tensor> Encoder::encode(Tensor patches, int height, int width) cons
     }
     if (patches.dim() != 2 || patches.size(0) != count || patches.size(1) != config_.patch_width())
         throw std::invalid_argument("axial patch vision patch geometry mismatch");
-    const auto host = loader_.for_layer(::tyloi::Device(::tyloi::kCPU));
-    if (patches.scalar_type() != ::tyloi::kFloat16)
-        patches = tyloi::ops::cast(patches, ::tyloi::kFloat16);
+    const auto host = loader_.for_layer(tensor::Device(tensor::kCPU));
+    if (patches.scalar_type() != tensor::kFloat16)
+        patches = tyloi::ops::cast(patches, tensor::kFloat16);
     const auto activations =
         std::size_t(count) * std::size_t(std::max(6 * hidden, 2 * config_.intermediate)) * sizeof(float) +
         (std::size_t(32) << 20);
-    ::tyloi::Tensor value;
+    tensor::Tensor value;
     {
         auto patch = affine(host, "vision.patch_embedding", config_.patch_width(), hidden);
         co_yield tyloi::Workspace{::tyloi::weights::fields::bytes(patch) + activations};
-        ::tyloi::Tensor output;
+        tensor::Tensor output;
         {
             auto staged = std::move(patch);
             ::tyloi::weights::fields::to_device(staged, patches.device());
@@ -117,7 +117,7 @@ StepSequence<Tensor> Encoder::encode(Tensor patches, int height, int width) cons
                            affine(host, prefix + ".mlp.gate_up", hidden, 2 * config_.intermediate),
                            affine(host, prefix + ".mlp.down", config_.intermediate, hidden)};
         co_yield tyloi::Workspace{::tyloi::weights::fields::bytes(block) + activations};
-        ::tyloi::Tensor output;
+        tensor::Tensor output;
         {
             auto weights = std::move(block);
             ::tyloi::weights::fields::to_device(weights, value.device());
@@ -156,16 +156,16 @@ StepSequence<Tensor> Encoder::encode(Tensor patches, int height, int width) cons
                                affine(host, "vision.aligner.input", hidden * ratio * ratio, config_.output_hidden),
                                affine(host, "vision.aligner.output", config_.output_hidden, config_.output_hidden)};
         co_yield tyloi::Workspace{::tyloi::weights::fields::bytes(weights) + activations};
-        ::tyloi::Tensor output;
+        tensor::Tensor output;
         {
             auto staged = std::move(weights);
             ::tyloi::weights::fields::to_device(staged, value.device());
-            auto normalized = tyloi::Tensor(staged.norm(value));
+            auto normalized = tensor::Tensor(staged.norm(value));
             auto zero = tyloi::ops::zeros({1, hidden}, value.options());
-            auto padded = tyloi::ops::cat(std::array<tyloi::Tensor, 2>{normalized, zero}, 0);
-            auto index = tyloi::ops::tensor(indices, tyloi::Device{tyloi::DeviceType::cpu, 0});
-            index = tyloi::ops::cast(index, ::tyloi::kInt64);
-            index = tyloi::ops::cast(index, ::tyloi::kInt64, value.device());
+            auto padded = tyloi::ops::cat(std::array<tensor::Tensor, 2>{normalized, zero}, 0);
+            auto index = tyloi::ops::tensor(indices, tensor::Device{tensor::DeviceType::cpu, 0});
+            index = tyloi::ops::cast(index, tensor::kInt64);
+            index = tyloi::ops::cast(index, tensor::kInt64, value.device());
             auto selected = tyloi::ops::index_select(padded, 0, index);
             auto shaped = tyloi::ops::reshape(selected, {grid.count(), ratio * ratio, hidden});
             auto transposed = tyloi::ops::transpose(shaped, 1, 2);

@@ -14,7 +14,7 @@ using namespace tyloi;
 using namespace tyloi::cuda::test;
 namespace contract = tyloi::cuda::test::gguf_runtime_contract;
 
-void default_contracts(cuda::Executor& executor, Device device) {
+void default_contracts(cuda::Executor& executor, tyloi::tensor::Device device) {
     gguf_input_test::check();
     gguf_rotation_test::check();
     gguf_resident_prepare_test::check();
@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
         const MfqCudaGuard guard(0);
         cuda::Executor executor({}, 0);
         const auto execution = executor.enter();
-        const Device device(kCUDA, 0);
+        const tyloi::tensor::Device device(tyloi::tensor::kCUDA, 0);
         const std::string command = argc > 1 ? argv[1] : "";
         if (argc > 2)
             throw std::invalid_argument("unexpected arguments for " + command);

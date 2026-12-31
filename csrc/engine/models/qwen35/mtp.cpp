@@ -5,12 +5,12 @@ namespace tyloi::models::qwen35 {
 
 namespace {
 
-std::vector<MtpState::Layout> layout(const tyloi::models::qwen35::Predictor& model, ::tyloi::Device device) {
+std::vector<MtpState::Layout> layout(const tyloi::models::qwen35::Predictor& model, tensor::Device device) {
     std::vector<MtpState::Layout> result;
     for (const auto& layer : model.layers) {
         const auto& a = layer.attention;
         result.push_back({device, a.kv_heads, a.attention_head_dim, a.max_position_embeddings,
-                          a.official_bf16 ? ::tyloi::kBFloat16 : ::tyloi::kFloat16, a.kv_quantization});
+                          a.official_bf16 ? tensor::kBFloat16 : tensor::kFloat16, a.kv_quantization});
     }
     return result;
 }
@@ -24,10 +24,10 @@ std::unique_ptr<tyloi::models::MtpState> Mtp::make_state() const {
     return std::make_unique<MtpState>(*this, layout(model_, model_.device), model_.config.hidden_size);
 }
 
-std::vector<std::pair<Device, std::size_t>> Mtp::reset_growth(const tyloi::models::MtpState& value,
-                                                              int64_t batch) const {
+std::vector<std::pair<tensor::Device, std::size_t>> Mtp::reset_growth(const tyloi::models::MtpState& value,
+                                                                      int64_t batch) const {
     const auto& request = state<MtpState>(value);
-    return preallocate_ ? request.growth(batch, 1, 0, true) : std::vector<std::pair<Device, std::size_t>>{};
+    return preallocate_ ? request.growth(batch, 1, 0, true) : std::vector<std::pair<tensor::Device, std::size_t>>{};
 }
 
 void Mtp::reset(tyloi::models::MtpState& value, int64_t batch) const {
@@ -37,25 +37,27 @@ void Mtp::reset(tyloi::models::MtpState& value, int64_t batch) const {
         request.prepare(batch, 1);
 }
 
-std::vector<std::pair<Device, std::size_t>> Mtp::growth(const tyloi::models::MtpState& value, const Tensor& hidden,
-                                                        const Tensor& ids, const Tensor&,
-                                                        const ForwardOptions& options) const {
+std::vector<std::pair<tensor::Device, std::size_t>> Mtp::growth(const tyloi::models::MtpState& value,
+                                                                const tensor::Tensor& hidden, const tensor::Tensor& ids,
+                                                                const tensor::Tensor&,
+                                                                const ForwardOptions& options) const {
     if (!hidden || !ids || hidden.dim() != 3 || ids.dim() != 2 || hidden.size(0) != ids.size(0) ||
         hidden.size(1) != ids.size(1))
         throw std::invalid_argument("invalid Qwen MTP input dimensions");
     return state<MtpState>(value).growth(hidden.size(0), hidden.size(1), options.kv_capacity);
 }
 
-tyloi::models::MtpStep Mtp::step(tyloi::models::MtpState& value, const ::tyloi::Tensor& hidden,
-                                 const ::tyloi::Tensor& next_ids, const ::tyloi::Tensor& positions,
+tyloi::models::MtpStep Mtp::step(tyloi::models::MtpState& value, const tensor::Tensor& hidden,
+                                 const tensor::Tensor& next_ids, const tensor::Tensor& positions,
                                  const tyloi::models::ForwardOptions& options) const {
     auto& request = state<MtpState>(value);
     auto output = model_.step(hidden, next_ids, positions, request, options);
     return {output, output};
 }
 
-tyloi::models::MtpStep Mtp::prefill(tyloi::models::MtpState& value, const Tensor& hidden, const Tensor& ids,
-                                    const Tensor& positions, const ForwardOptions& options) const {
+tyloi::models::MtpStep Mtp::prefill(tyloi::models::MtpState& value, const tensor::Tensor& hidden,
+                                    const tensor::Tensor& ids, const tensor::Tensor& positions,
+                                    const ForwardOptions& options) const {
     if (!model_.device.is_cuda() || model_.layers.size() != 1 || options.trace || positions ||
         !model_.config.mrope_sections.empty() || (model_.rope.sections && model_.rope.sections.numel()) ||
         (model_.layers.front().attention.attention_rope.sections &&
@@ -84,13 +86,14 @@ void Mtp::trim_cache_to(tyloi::models::MtpState& value, int64_t position) const 
 }
 
 MtpSessionState Mtp::capture_session_state(const tyloi::models::MtpState& value, int64_t position,
-                                           const ::tyloi::Tensor& hidden) const {
+                                           const tensor::Tensor& hidden) const {
     tyloi::ops::DeviceScope guard(model_.device);
     return state<MtpState>(value).capture(position, hidden);
 }
 
 std::optional<MtpSessionState> Mtp::capture_host_session_state(const tyloi::models::MtpState& value,
-                                                               std::int64_t position, const Tensor& hidden) const {
+                                                               std::int64_t position,
+                                                               const tensor::Tensor& hidden) const {
     tyloi::ops::DeviceScope guard(model_.device);
     return state<MtpState>(value).capture(position, hidden, true);
 }

@@ -239,7 +239,7 @@ array expand_and_gate_mla_values(const array& input, const array& values, const 
 }
 
 } // namespace
-Tensor pool_rotary(const Tensor& input, const Tensor& positions, const RopeTable& rope) {
+tensor::Tensor pool_rotary(const tensor::Tensor& input, const tensor::Tensor& positions, const RopeTable& rope) {
     const auto& x = as_array(input);
     const int width = x.shape(-1), rotary = rope.rotary_dim;
     auto ids = mx::astype(as_array(positions), mx::int32);
@@ -254,8 +254,8 @@ Tensor pool_rotary(const Tensor& input, const Tensor& positions, const RopeTable
                                {x.shape(0), x.shape(1), x.shape(2), rotary});
     return tensor(mx::astype(mx::concatenate({cut(x, -1, 0, width - rotary), rotated}, -1), x.dtype()));
 }
-Tensor latent_sigmoid(const Tensor& input) { return tensor(mx::sigmoid(as_array(input))); }
-Tensor latent_history_indices(const Tensor& selection, std::int64_t position, std::int64_t recent) {
+tensor::Tensor latent_sigmoid(const tensor::Tensor& input) { return tensor(mx::sigmoid(as_array(input))); }
+tensor::Tensor latent_history_indices(const tensor::Tensor& selection, std::int64_t position, std::int64_t recent) {
     auto ids = mx::reshape(as_array(selection), {-1});
     const int first = std::max<std::int64_t>(0, position - recent);
     auto valid = mx::logical_and(ids >= mx::array(0), ids < mx::array(first));
@@ -264,8 +264,8 @@ Tensor latent_history_indices(const Tensor& selection, std::int64_t position, st
                         0),
         0));
 }
-std::pair<Tensor, Tensor> latent_history(const Tensor& cache, const Tensor& selection, std::int64_t position,
-                                         std::int64_t recent) {
+std::pair<tensor::Tensor, tensor::Tensor> latent_history(const tensor::Tensor& cache, const tensor::Tensor& selection,
+                                                         std::int64_t position, std::int64_t recent) {
     auto ids = as_array(latent_history_indices(selection, position, recent));
     auto valid = ids >= mx::array(0);
     auto safe = mx::reshape(mx::where(valid, ids, mx::array(0, mx::int32)), {-1});
@@ -274,7 +274,7 @@ std::pair<Tensor, Tensor> latent_history(const Tensor& cache, const Tensor& sele
         mx::where(valid, mx::reshape(mx::arange(ids.size(), mx::int32), ids.shape()), mx::array(-1, mx::int32));
     return {tensor(std::move(values)), tensor(std::move(compact))};
 }
-Tensor draft_latent_selection(const Tensor& indices, std::int64_t tokens, std::int64_t history) {
+tensor::Tensor draft_latent_selection(const tensor::Tensor& indices, std::int64_t tokens, std::int64_t history) {
     auto local = mx::arange(int(tokens), mx::int32);
     auto suffix = mx::where(mx::expand_dims(local, 1) >= mx::expand_dims(local, 0), local + mx::array(int(history)),
                             mx::array(-1, mx::int32));
@@ -283,11 +283,12 @@ Tensor draft_latent_selection(const Tensor& indices, std::int64_t tokens, std::i
     return tensor(mx::concatenate(
         {selected, mx::broadcast_to(mx::expand_dims(suffix, 0), {int(indices.size(0)), int(tokens), int(tokens)})}, 2));
 }
-Tensor engram_lookup(const Tensor& values, const Tensor& weight) {
+tensor::Tensor engram_lookup(const tensor::Tensor& values, const tensor::Tensor& weight) {
     return tensor(mx::fast::rms_norm(mx::astype(as_array(values), mx::float32), std::nullopt, 1e-6) * as_array(weight));
 }
-Tensor engram_residual(const Tensor& streams, const Tensor& projected, const Tensor& valid, const Tensor& norm,
-                       const Tensor& gate, const Tensor& scale, const Tensor&) {
+tensor::Tensor engram_residual(const tensor::Tensor& streams, const tensor::Tensor& projected,
+                               const tensor::Tensor& valid, const tensor::Tensor& norm, const tensor::Tensor& gate,
+                               const tensor::Tensor& scale, const tensor::Tensor&) {
     const auto& x = as_array(streams);
     const auto& p = as_array(projected);
     const int channels = x.shape(2), width = x.shape(3);
@@ -302,10 +303,10 @@ Tensor engram_residual(const Tensor& streams, const Tensor& projected, const Ten
     auto factors = mx::sigmoid(magnitude * sign) + as_array(scale);
     return tensor(x + mx::astype(signal * factors * as_array(valid), x.dtype()));
 }
-std::optional<std::pair<Tensor, Tensor>> normalize_latent_projection(const Tensor& query, const Tensor& kv,
-                                                                     const Tensor& query_norm, const Tensor& kv_norm,
-                                                                     const Tensor& positions, const RopeTable& rope,
-                                                                     std::int64_t rank, double epsilon) {
+std::optional<std::pair<tensor::Tensor, tensor::Tensor>>
+normalize_latent_projection(const tensor::Tensor& query, const tensor::Tensor& kv, const tensor::Tensor& query_norm,
+                            const tensor::Tensor& kv_norm, const tensor::Tensor& positions, const RopeTable& rope,
+                            std::int64_t rank, double epsilon) {
     using namespace mx;
     const auto& q = as_array(query);
     const auto& k = as_array(kv);
@@ -387,14 +388,16 @@ std::optional<std::pair<Tensor, Tensor>> normalize_latent_projection(const Tenso
                           {{"PACKED_ROWS", count > 1}}, std::nullopt, false, {});
     return std::pair{tensor(std::move(outputs[0])), tensor(std::move(outputs[1]))};
 }
-std::pair<Tensor, Tensor> prepare_latent_weights(const Tensor& key, const Tensor& value) {
-    const auto prepare = [](const Tensor& weight) {
+std::pair<tensor::Tensor, tensor::Tensor> prepare_latent_weights(const tensor::Tensor& key,
+                                                                 const tensor::Tensor& value) {
+    const auto prepare = [](const tensor::Tensor& weight) {
         return tensor(mx::transpose(mx::contiguous(mx::transpose(as_array(weight), {0, 2, 1})), {0, 2, 1}));
     };
     return {prepare(key), prepare(value)};
 }
-Tensor latent_query_projection(const Tensor& query, const Tensor& weights, const Tensor& positions,
-                               const RopeTable& rope, std::optional<ScalarType> dtype) {
+tensor::Tensor latent_query_projection(const tensor::Tensor& query, const tensor::Tensor& weights,
+                                       const tensor::Tensor& positions, const RopeTable& rope,
+                                       std::optional<tensor::ScalarType> dtype) {
     using namespace mx;
     const auto& x = as_array(query);
     const int batch = x.shape(0), tokens = x.shape(1), heads = x.shape(2), dim = x.shape(3);
@@ -420,14 +423,15 @@ Tensor latent_query_projection(const Tensor& query, const Tensor& weights, const
     auto result = tensor(transpose(reshape(*fused, {heads, batch, tokens, fused->shape(-1)}), {1, 0, 2, 3}));
     return dtype ? ops::cast(result, *dtype) : result;
 }
-Tensor prepare_latent_gate(const Tensor&) { return {}; }
-Tensor latent_value_projection(const Tensor& attended, const Tensor& weights, const Tensor& gate, ScalarType dtype,
-                               const Tensor& prepared_gate) {
+tensor::Tensor prepare_latent_gate(const tensor::Tensor&) { return {}; }
+tensor::Tensor latent_value_projection(const tensor::Tensor& attended, const tensor::Tensor& weights,
+                                       const tensor::Tensor& gate, tensor::ScalarType dtype,
+                                       const tensor::Tensor& prepared_gate) {
     using namespace mx;
     const auto& x = as_array(attended);
     const int batch = x.shape(0), tokens = x.shape(1), heads = x.shape(2), count = batch * tokens;
     auto w = contiguous(transpose(as_array(weights), {0, 2, 1}));
-    if (!prepared_gate && dtype == kBFloat16 && (count == 6 || count == 8) && (heads == 32 || heads == 64) &&
+    if (!prepared_gate && dtype == tensor::kBFloat16 && (count == 6 || count == 8) && (heads == 32 || heads == 64) &&
         x.shape(3) == 512 && w.shape() == Shape{heads, 512, 256} && w.dtype() == float16 && short_mla_nax_available())
         return tensor(reshape(expand_and_gate_mla_values(reshape(x, {1, count, heads, 512}), w,
                                                          reshape(as_array(gate), {1, count, heads * 256})),
@@ -437,8 +441,9 @@ Tensor latent_value_projection(const Tensor& attended, const Tensor& weights, co
                   (prepared_gate ? as_array(prepared_gate) : sigmoid(as_array(gate)));
     return tensor(astype(output, metal::dtype(dtype)));
 }
-void prepare_latent_projection(const Tensor& query_norm, const Tensor& kv_norm, const Tensor& key, const Tensor& value,
-                               const RopeTable& rope, std::int64_t rank, double epsilon) {
+void prepare_latent_projection(const tensor::Tensor& query_norm, const tensor::Tensor& kv_norm,
+                               const tensor::Tensor& key, const tensor::Tensor& value, const RopeTable& rope,
+                               std::int64_t rank, double epsilon) {
     auto* preparation = metal::MlxKernelPreparation::current();
     if (!preparation)
         return;
@@ -459,16 +464,17 @@ void prepare_latent_projection(const Tensor& query_norm, const Tensor& kv_norm, 
             preparation->add(as_array(query));
             auto projected = latent_value_projection(
                 tensor(mx::zeros({1, rows, heads, int(rank)}, mx::float32)), value,
-                tensor(mx::zeros({1, rows, int(heads * value.size(1))}, mx::float32)), kBFloat16);
+                tensor(mx::zeros({1, rows, int(heads * value.size(1))}, mx::float32)), tensor::kBFloat16);
             preparation->add(as_array(projected));
         }
     });
 }
-ScalarType pool_record_type() { return kFloat16; }
+tensor::ScalarType pool_record_type() { return tensor::kFloat16; }
 std::int64_t pool_record_width(std::int64_t width) { return width; }
-PoolAppend pool_append(const Tensor& values, const Tensor& logits, const Tensor& positions, Tensor& pending_values,
-                       Tensor& pending_logits, const Tensor& bias, const Tensor& norm, const RopeTable& rope,
-                       std::int64_t, double epsilon, std::int64_t start) {
+PoolAppend pool_append(const tensor::Tensor& values, const tensor::Tensor& logits, const tensor::Tensor& positions,
+                       tensor::Tensor& pending_values, tensor::Tensor& pending_logits, const tensor::Tensor& bias,
+                       const tensor::Tensor& norm, const RopeTable& rope, std::int64_t, double epsilon,
+                       std::int64_t start) {
     const int group = pending_values.size(1), width = values.size(2), batch = values.size(0);
     const int offset = start % group, total = offset + values.size(1), complete = total / group,
               split = complete * group;
@@ -487,21 +493,21 @@ PoolAppend pool_append(const Tensor& values, const Tensor& logits, const Tensor&
         mx::sum(mx::reshape(cut(x, 1, 0, split), {batch, complete, group, width}) *
                     mx::softmax(mx::reshape(cut(g, 1, 0, split), {batch, complete, group, width}) + as_array(bias), 2),
                 2);
-    auto normalized = ops::rms_norm(tensor(pooled), norm, epsilon, 0, kFloat32);
+    auto normalized = ops::rms_norm(tensor(pooled), norm, epsilon, 0, tensor::kFloat32);
     at = ops::slice(at, 0, 0, complete * group, group);
     const auto rotated =
         pool_rotary(ops::unsqueeze(ops::slice(normalized, -1, width - rope.rotary_dim, width), 1), at, rope);
     auto keys =
         ops::cat(std::array{ops::slice(normalized, -1, 0, width - rope.rotary_dim), ops::select(rotated, 1, 0)}, -1);
-    return {keys, ops::cast(ops::divide(ops::cast(at, kFloat32), group), kInt64)};
+    return {keys, ops::cast(ops::divide(ops::cast(at, tensor::kFloat32), group), tensor::kInt64)};
 }
-void pool_pack(Tensor& records, const PoolAppend& complete) {
+void pool_pack(tensor::Tensor& records, const PoolAppend& complete) {
     if (complete.keys.size(1) == 0)
         return;
     ops::index_copy(records, 1, complete.positions, ops::cast(complete.keys, records.scalar_type()));
 }
-Tensor pool_select(const Tensor& records, const Tensor& query, const Tensor& learned, const Tensor& positions,
-                   PoolIndexConfig c, std::int64_t start) {
+tensor::Tensor pool_select(const tensor::Tensor& records, const tensor::Tensor& query, const tensor::Tensor& learned,
+                           const tensor::Tensor& positions, PoolIndexConfig c, std::int64_t start) {
     const auto& q = as_array(query);
     const int tokens = q.shape(1), available = std::min(records.size(1), (start + tokens - 1) / c.group);
     const int count = std::min(records.size(1), c.budget / c.group - int(c.keep_tail));
@@ -519,8 +525,9 @@ Tensor pool_select(const Tensor& records, const Tensor& query, const Tensor& lea
     selected = mx::where(current <= count, all, selected);
     return tensor(mx::where(selected < current, selected, mx::array(-1, mx::int32)));
 }
-Tensor latent_indices(const Tensor& query, const Tensor& groups, const Tensor& positions, std::int64_t group,
-                      std::int64_t window, std::int64_t ring_capacity, bool keep_tail) {
+tensor::Tensor latent_indices(const tensor::Tensor& query, const tensor::Tensor& groups,
+                              const tensor::Tensor& positions, std::int64_t group, std::int64_t window,
+                              std::int64_t ring_capacity, bool keep_tail) {
     const int batch = query.size(0), tokens = query.size(2);
     auto pos = mx::reshape(mx::astype(as_array(positions), mx::int32), {-1, tokens, 1});
     mx::array ids = mx::zeros({batch, tokens, 0}, mx::int32);
@@ -540,8 +547,9 @@ Tensor latent_indices(const Tensor& query, const Tensor& groups, const Tensor& p
         ids = mx::where(ids >= mx::array(0), mx::remainder(ids, mx::array(int(ring_capacity))), ids);
     return tensor(std::move(ids));
 }
-Tensor selected_latent_attention(const Tensor& query, const Tensor& cache, const Tensor& selected, const Tensor& sinks,
-                                 std::int64_t value_width, double scale) {
+tensor::Tensor selected_latent_attention(const tensor::Tensor& query, const tensor::Tensor& cache,
+                                         const tensor::Tensor& selected, const tensor::Tensor& sinks,
+                                         std::int64_t value_width, double scale) {
     auto ids = as_array(selected);
     const int padding = (32 - ids.shape(2) % 32) % 32;
     if (padding)
@@ -550,8 +558,9 @@ Tensor selected_latent_attention(const Tensor& query, const Tensor& cache, const
     return tensor(metal::mlx_sparse_selected_mla_attention(as_array(query), as_array(cache), ids, mask, as_array(sinks),
                                                            scale, value_width));
 }
-Tensor latent_attention_batch(std::span<const LatentAttentionRow> rows, const Tensor& sinks, std::int64_t group,
-                              bool ring, bool keep_tail, std::int64_t value_width, double scale) {
+tensor::Tensor latent_attention_batch(std::span<const LatentAttentionRow> rows, const tensor::Tensor& sinks,
+                                      std::int64_t group, bool ring, bool keep_tail, std::int64_t value_width,
+                                      double scale) {
     using namespace mx;
     if (rows.empty())
         throw std::invalid_argument("empty latent attention batch");
@@ -619,9 +628,10 @@ Tensor latent_attention_batch(std::span<const LatentAttentionRow> rows, const Te
         query, keys, values, scale, "", expand_dims(concatenate(masks, 0), 1), astype(as_array(sinks), query.dtype()));
     return tensor(transpose(output, {0, 2, 1, 3}));
 }
-Tensor latent_attention(const Tensor& query, const Tensor& cache, const Tensor& groups, const Tensor& positions,
-                        const Tensor& sinks, std::int64_t group, std::int64_t window, bool ring, bool keep_tail,
-                        std::int64_t value_width, double scale, Tensor* selections) {
+tensor::Tensor latent_attention(const tensor::Tensor& query, const tensor::Tensor& cache, const tensor::Tensor& groups,
+                                const tensor::Tensor& positions, const tensor::Tensor& sinks, std::int64_t group,
+                                std::int64_t window, bool ring, bool keep_tail, std::int64_t value_width, double scale,
+                                tensor::Tensor* selections) {
     auto ids = latent_indices(query, groups, positions, group, window, ring ? cache.size(1) : 0, keep_tail);
     if (selections)
         *selections = ids;

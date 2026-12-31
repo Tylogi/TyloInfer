@@ -10,22 +10,23 @@
 namespace tyloi::engine {
 
 struct InferenceOutput::ParserState {
-    ParserState(const InferenceRequest& request, const Tokenizer& tokenizer, std::string request_id)
+    ParserState(const InferenceRequest& request, const text::Tokenizer& tokenizer, std::string request_id)
         : tokenizer(tokenizer), emitter(request.stops), id(std::move(request_id)) {
-        if (request.chat && request.chat_parser && needs_chat_parser(*request.chat_parser))
+        if (request.chat && request.chat_parser && text::needs_chat_parser(*request.chat_parser))
             stream.emplace(request.chat_parser);
     }
 
-    const Tokenizer& tokenizer;
-    TextEmitter emitter;
-    std::optional<ChatStream> stream;
+    const text::Tokenizer& tokenizer;
+    text::TextEmitter emitter;
+    std::optional<text::ChatStream> stream;
     std::string id;
     std::string generated;
 
     void parse(bool partial, InferenceResult& result, TokenOutput& output);
 };
 
-InferenceOutput::InferenceOutput(const InferenceRequest& request, const Tokenizer* tokenizer, std::string request_id)
+InferenceOutput::InferenceOutput(const InferenceRequest& request, const text::Tokenizer* tokenizer,
+                                 std::string request_id)
     : request_(&request) {
     if (tokenizer)
         parser_ = std::make_unique<ParserState>(request, *tokenizer, std::move(request_id));

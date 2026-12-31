@@ -15,7 +15,7 @@ using namespace mlx::core;
 class MlxAttentionKvRows final : public Primitive {
   public:
     explicit MlxAttentionKvRows(const array& value)
-        : Primitive(default_stream(Device::gpu)), copy_(contiguous(value).primitive_ptr()) {}
+        : Primitive(default_stream(tensor::Device::gpu)), copy_(contiguous(value).primitive_ptr()) {}
     const char* name() const override { return "MlxAttentionKvRows"; }
     void eval_cpu(const std::vector<array>& inputs, std::vector<array>& outputs) override {
         if (compatible(inputs.front()))
@@ -109,7 +109,7 @@ std::optional<mlx::core::array> mlx_staged_attention(const mlx::core::array& que
         return std::nullopt;
     const int rows = query.shape(2), heads = key.shape(1), group = query.shape(1) / heads, live = key.shape(2);
     if ((group != 6 && group != 8) || rows * group <= 32 || live < rows ||
-        !mlx::core::metal::device(Device::gpu).mtl_device()->supportsFamily(MTL::GPUFamilyApple10))
+        !mlx::core::metal::device(tensor::Device::gpu).mtl_device()->supportsFamily(MTL::GPUFamilyApple10))
         return std::nullopt;
     if (live > std::numeric_limits<int>::max() - 31)
         return std::nullopt;

@@ -25,7 +25,7 @@
 
 namespace dflash2_test {
 void fixture(const std::filesystem::path& directory, int layers = 1, bool attention_sensitive = false) {
-    using Json = tyloi::Metadata;
+    using Json = tyloi::weights::Metadata;
     std::filesystem::create_directories(directory);
     Json config{{"model_type", "qwen3"},
                 {"hidden_size", 64},
@@ -38,8 +38,12 @@ void fixture(const std::filesystem::path& directory, int layers = 1, bool attent
                 {"sliding_window", 16},
                 {"rms_norm_eps", 1e-6},
                 {"rope_parameters", {{"rope_theta", 10000}}}};
-    config["dflash_config"] = {{"block_size", 8},        {"conv_group_size", 16}, {"conv_kernel_size", 2},
-                               {"mask_token_id", 1023},  {"selector_rank", 33},   {"selector_top_k", 16},
+    config["dflash_config"] = {{"block_size", 8},
+                               {"conv_group_size", 16},
+                               {"conv_kernel_size", 2},
+                               {"mask_token_id", 1023},
+                               {"selector_rank", 33},
+                               {"selector_top_k", 16},
                                {"target_layer_ids", Json::Array{0}}};
     std::ofstream(directory / "config.json") << config.dump();
     Json header = Json::object();
@@ -56,7 +60,9 @@ void fixture(const std::filesystem::path& directory, int layers = 1, bool attent
                 const float v = value + .025f * std::sin(float(i) * .17f + float(name.size()));
                 bytes[begin / 2 + i] = std::uint16_t(std::bit_cast<std::uint32_t>(v) >> 16);
             }
-        header[name] = {{"dtype", "BF16"}, {"shape", shape}, {"data_offsets", tyloi::Metadata::Array{begin, bytes.size() * 2}}};
+        header[name] = {{"dtype", "BF16"},
+                        {"shape", shape},
+                        {"data_offsets", tyloi::weights::Metadata::Array{begin, bytes.size() * 2}}};
     };
     add("fc.weight", {64, 64}, .01f);
     add("hidden_norm.weight", {64}, 1);
@@ -88,37 +94,44 @@ void fixture(const std::filesystem::path& directory, int layers = 1, bool attent
     output.write(encoded.data(), encoded.size());
     output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size() * 2);
 }
-using tyloi::DenseTensor;
-using tyloi::Device;
-using tyloi::Tensor;
+using tyloi::tensor::DenseTensor;
+using tyloi::tensor::Device;
+using tyloi::tensor::Tensor;
 namespace ops = tyloi::ops;
 namespace draft_model = tyloi::models::dflash2;
 
 class DraftTarget final : public tyloi::models::CausalModel {
   public:
-    Tensor table, head;
+    tyloi::tensor::Tensor table, head;
     tyloi::models::Info info() const override { return {}; }
     tyloi::models::ModelCapabilities capabilities() const override { return {}; }
     tyloi::engine::Metrics metrics() const override { return {}; }
     std::unique_ptr<tyloi::models::State> make_state() const override { return {}; }
-    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&, const tyloi::engine::MultimodalInput&,
+    tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>&,
+                                                         const tyloi::engine::MultimodalInput&,
                                                          tyloi::models::State&) const override {
         return {};
     }
-    Tensor embedding(const Tensor& ids, int) const override { return ops::embedding(ids, table); }
-    Tensor normalize(const Tensor& hidden, std::int64_t, std::int64_t) const override { return hidden; }
-    Tensor softcap(const Tensor& logits) const override { return logits; }
-    Tensor logits(const Tensor& hidden, bool, tyloi::models::LogitPrecision) const override {
+    tyloi::tensor::Tensor embedding(const tyloi::tensor::Tensor& ids, int) const override {
+        return ops::embedding(ids, table);
+    }
+    tyloi::tensor::Tensor normalize(const tyloi::tensor::Tensor& hidden, std::int64_t, std::int64_t) const override {
+        return hidden;
+    }
+    tyloi::tensor::Tensor softcap(const tyloi::tensor::Tensor& logits) const override { return logits; }
+    tyloi::tensor::Tensor logits(const tyloi::tensor::Tensor& hidden, bool,
+                                 tyloi::models::LogitPrecision) const override {
         return ops::project(hidden, head);
     }
-    Tensor forward(tyloi::models::Input, tyloi::models::State&, const tyloi::models::ForwardOptions&) const override {
+    tyloi::tensor::Tensor forward(tyloi::models::Input, tyloi::models::State&,
+                                  const tyloi::models::ForwardOptions&) const override {
         throw std::logic_error("Draft fixture only exposes its embedding and output head");
     }
 };
 
 struct DraftExecution {
     tyloi::cuda::Executor& executor = tyloi::cuda::Executor::current();
-    Device device{tyloi::kCUDA, mfq_current_cuda_device()};
+    tyloi::tensor::Device device{tyloi::tensor::kCUDA, mfq_current_cuda_device()};
     tyloi::engine::SessionCache sessions{{}, {}};
     tyloi::weights::Memory memory;
     tyloi::Residency& weights = executor.residency();
@@ -161,15 +174,20 @@ class DraftCase {
 
     const auto& model() const { return *draft_; }
     std::int64_t position() const { return state_->position(); }
-    void seed(const Tensor& hidden, std::int64_t end) { draft_->seed_target_context(*state_, hidden, end); }
-    void append(const Tensor& hidden, std::int64_t start) { draft_->append_target_context(*state_, hidden, start); }
-    DenseTensor block(const Tensor& anchor, int depth, const Tensor& context = {}) {
+    void seed(const tyloi::tensor::Tensor& hidden, std::int64_t end) {
+        draft_->seed_target_context(*state_, hidden, end);
+    }
+    void append(const tyloi::tensor::Tensor& hidden, std::int64_t start) {
+        draft_->append_target_context(*state_, hidden, start);
+    }
+    tyloi::tensor::DenseTensor block(const tyloi::tensor::Tensor& anchor, int depth,
+                                     const tyloi::tensor::Tensor& context = {}) {
         return execution_.run(draft_->draft_block(*state_, anchor, depth, true, context), captures, workspace).dense();
     }
-    DenseTensor select(const Tensor& logits, const Tensor& previous) {
+    tyloi::tensor::DenseTensor select(const tyloi::tensor::Tensor& logits, const tyloi::tensor::Tensor& previous) {
         return draft_->draft_next(*state_, logits, previous).dense();
     }
-    void check_conditional(const Tensor& anchor) {
+    void check_conditional(const tyloi::tensor::Tensor& anchor) {
         require(tyloi::optimizations::dflash2::selected(*draft_) == bool(tyloi::optimizations::dflash2::resolve()),
                 "DFlash2 model did not select the installed package");
         for (bool greedy : {false, true}) {
@@ -188,15 +206,15 @@ class DraftCase {
             }
         }
     }
-    std::vector<std::int64_t> greedy(const Tensor& anchor, int depth) {
+    std::vector<std::int64_t> greedy(const tyloi::tensor::Tensor& anchor, int depth) {
         const auto draft =
             execution_.run(draft_->greedy_draft(target_, {state_.get(), {}, anchor}, depth, {}), captures, workspace);
         return ops::read_integers(ops::slice(draft.ids, 1, 1, depth + 1));
     }
-    MtpSessionState snapshot(std::int64_t position, const Tensor& hidden) const {
+    MtpSessionState snapshot(std::int64_t position, const tyloi::tensor::Tensor& hidden) const {
         return draft_->capture_session_state(*state_, position, hidden);
     }
-    MtpSessionState host_snapshot(std::int64_t position, const Tensor& hidden) const {
+    MtpSessionState host_snapshot(std::int64_t position, const tyloi::tensor::Tensor& hidden) const {
         return draft_->capture_host_session_state(*state_, position, hidden).value();
     }
     bool supports_prefix() const { return draft_->supports_session_state(*state_); }
@@ -230,12 +248,13 @@ void batch_draft_reference(const std::filesystem::path& directory) {
     fixture(directory, 3, true);
     DraftExecution execution;
     DraftTarget target;
-    target.table = ::tyloi::cuda::zeros({vocabulary, hidden},
-                                        ::tyloi::TensorOptions().device(execution.device).dtype(::tyloi::kFloat16));
-    target.table.dense().narrow(0, 0, 32).copy_(pattern({32, hidden}, .3f).to(execution.device).to(::tyloi::kFloat16));
+    target.table = ::tyloi::cuda::zeros(
+        {vocabulary, hidden}, tyloi::tensor::TensorOptions().device(execution.device).dtype(tyloi::tensor::kFloat16));
+    target.table.dense().narrow(0, 0, 32).copy_(
+        pattern({32, hidden}, .3f).to(execution.device).to(tyloi::tensor::kFloat16));
     target.head = pattern({vocabulary, hidden}, .7f).to(execution.device);
     auto model = draft_model::load(target, directory, execution.device, hidden, vocabulary, target_layers);
-    const auto compare = [](const DenseTensor& actual, const DenseTensor& expected) {
+    const auto compare = [](const tyloi::tensor::DenseTensor& actual, const tyloi::tensor::DenseTensor& expected) {
         const auto a = actual.cpu().contiguous(), b = expected.cpu().contiguous();
         require(a.sizes() == b.sizes(), "Batched draft readout changed shape");
         for (std::int64_t i = 0; i < a.numel(); ++i) {
@@ -246,7 +265,7 @@ void batch_draft_reference(const std::filesystem::path& directory) {
     };
     for (const int count : {2, 4}) {
         std::vector<std::unique_ptr<tyloi::models::MtpState>> serial, batched;
-        std::vector<Tensor> anchors;
+        std::vector<tyloi::tensor::Tensor> anchors;
         for (int row = 0; row < count; ++row) {
             serial.push_back(model->make_state());
             batched.push_back(model->make_state());
@@ -255,7 +274,7 @@ void batch_draft_reference(const std::filesystem::path& directory) {
             auto history = pattern({1, 33 + row, features}, .1f + .07f * row).to(execution.device);
             model->seed_target_context(*serial.back(), history, 33 + row);
             model->seed_target_context(*batched.back(), history, 33 + row);
-            anchors.emplace_back(::tyloi::cuda::full({1, 1}, 3 + row, history.options().dtype(::tyloi::kInt64)));
+            anchors.emplace_back(::tyloi::cuda::full({1, 1}, 3 + row, history.options().dtype(tyloi::tensor::kInt64)));
         }
         for (int round = 0; round < 4; ++round) {
             if (round == 2)
@@ -276,7 +295,7 @@ void batch_draft_reference(const std::filesystem::path& directory) {
                 model->append_target_context_batch(context);
             }
             std::vector<tyloi::models::MtpBlockRow> rows;
-            std::vector<DenseTensor> expected, selected;
+            std::vector<tyloi::tensor::DenseTensor> expected, selected;
             int captures = 0;
             std::size_t workspace = 0;
             TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
@@ -294,7 +313,7 @@ void batch_draft_reference(const std::filesystem::path& directory) {
             TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
             if (round == 1) {
                 auto invalid = rows;
-                invalid.back().ids = ops::cast(invalid.back().ids, ::tyloi::kFloat32);
+                invalid.back().ids = ops::cast(invalid.back().ids, tyloi::tensor::kFloat32);
                 bool rejected = false;
                 try {
                     execution.run(model->draft_blocks(invalid, true), captures, workspace);
@@ -359,11 +378,12 @@ void context_overlap_reference(const std::filesystem::path& directory) {
     target.head = pattern({1024, 64}, .7f).to(execution.device);
     auto serial = std::make_unique<DraftCase>(execution, target, directory);
     auto parallel = std::make_unique<DraftCase>(execution, target, directory);
-    const auto history = pattern({1, 35, 64}, .1f).to(::tyloi::kCUDA);
+    const auto history = pattern({1, 35, 64}, .1f).to(tyloi::tensor::kCUDA);
     serial->seed(history, 35);
     parallel->seed(history, 35);
-    const auto anchor = ::tyloi::cuda::full({1, 1}, 3, history.options().dtype(::tyloi::kInt64));
-    const auto exact = [](const ::tyloi::DenseTensor& a, const ::tyloi::DenseTensor& b, const char* message) {
+    const auto anchor = ::tyloi::cuda::full({1, 1}, 3, history.options().dtype(tyloi::tensor::kInt64));
+    const auto exact = [](const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b,
+                          const char* message) {
         const auto x = a.cpu().contiguous(), y = b.cpu().contiguous();
         require(x.scalar_type() == y.scalar_type() && x.sizes() == y.sizes() &&
                     !std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes()),
@@ -387,7 +407,7 @@ void context_overlap_reference(const std::filesystem::path& directory) {
     int64_t position = 35;
     int step = 0;
     for (int rows : {1, 4, 2, 3, 8, 1, 7, 4, 2, 3, 1, 8, 5, 6, 2, 4}) {
-        const auto features = pattern({1, rows, 64}, .31f * (++step)).to(::tyloi::kCUDA);
+        const auto features = pattern({1, rows, 64}, .31f * (++step)).to(tyloi::tensor::kCUDA);
         serial->append(features, position);
         const auto expected = serial->block(anchor, 3).clone();
         const auto actual = parallel->block(anchor, 3, features).clone();
@@ -435,7 +455,7 @@ void context_overlap_reference(const std::filesystem::path& directory) {
             exact(expected, parallel->block(anchor, 3), "DFlash2 cross-stream prefix restore raced draft attention");
         }
         if (step == 7) {
-            const auto next = pattern({1, 2, 64}, 1.7f).to(::tyloi::kCUDA);
+            const auto next = pattern({1, 2, 64}, 1.7f).to(tyloi::tensor::kCUDA);
             for (int row = 0; row < 2; ++row) {
                 serial->append(next.narrow(1, row, 1), position + row);
             }
@@ -452,9 +472,9 @@ void context_graph_reference(DraftExecution& execution, const DraftTarget& targe
                              const std::filesystem::path& directory) {
     auto eager = std::make_unique<DraftCase>(execution, target, directory);
     auto graphed = std::make_unique<DraftCase>(execution, target, directory);
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     auto history = ::tyloi::cuda::full({1, 33, 64}, .2, options);
-    const auto anchor = tyloi::cuda::full({1, 1}, 3, options.dtype(tyloi::kInt64));
+    const auto anchor = tyloi::cuda::full({1, 1}, 3, options.dtype(tyloi::tensor::kInt64));
     eager->seed(history, 33);
     graphed->seed(history, 33);
     int64_t position = 33;
@@ -466,7 +486,7 @@ void context_graph_reference(DraftExecution& execution, const DraftTarget& targe
         position += rows;
         auto last = features.narrow(1, rows - 1, 1);
         const auto expected = eager->snapshot(position, last), actual = graphed->snapshot(position, last);
-        const auto bits = [](const ::tyloi::DenseTensor& a, const ::tyloi::DenseTensor& b) {
+        const auto bits = [](const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b) {
             const auto x = a.cpu(), y = b.cpu();
             return x.nbytes() == y.nbytes() && !std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes());
         };
@@ -499,13 +519,13 @@ void run(const std::filesystem::path& directory, bool shared_pool) {
     fixture(directory);
     DraftExecution execution;
     DraftTarget target;
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     target.table = ::tyloi::cuda::full({1024, 64}, .01, options);
-    auto head = ::tyloi::cuda::full({1024, 64}, -1000. / 64, options.device(::tyloi::kCPU));
+    auto head = ::tyloi::cuda::full({1024, 64}, -1000. / 64, options.device(tyloi::tensor::kCPU));
     for (int rank = 0; rank < 15; ++rank)
         head.select(0, 700 + rank).fill_((15.f - rank) / 64);
     head.select(0, 777).fill_(0);
-    target.head = head.to(::tyloi::kCUDA);
+    target.head = head.to(tyloi::tensor::kCUDA);
     const auto graph_context = tyloi::cuda::default_context();
     const auto pool =
         shared_pool ? tyloi::cuda::GraphPoolLease::acquire(graph_context, mfq_current_cuda_stream()) : nullptr;
@@ -530,15 +550,15 @@ void run(const std::filesystem::path& directory, bool shared_pool) {
     if (draft->model().compact_kv) {
         auto legacy = saved;
         for (auto& layer : rings(legacy)) {
-            layer.k = ops::cast(layer.k, tyloi::kFloat32);
-            layer.v = ops::cast(layer.v, tyloi::kFloat32);
+            layer.k = ops::cast(layer.k, tyloi::tensor::kFloat32);
+            layer.v = ops::cast(layer.v, tyloi::tensor::kFloat32);
         }
         draft->restore(legacy);
     }
     auto incompatible = saved;
     for (auto& layer : rings(incompatible)) {
-        layer.k = ops::cast(layer.k, tyloi::kFloat16);
-        layer.v = ops::cast(layer.v, tyloi::kFloat16);
+        layer.k = ops::cast(layer.k, tyloi::tensor::kFloat16);
+        layer.v = ops::cast(layer.v, tyloi::tensor::kFloat16);
     }
     bool rejected = false;
     try {
@@ -558,7 +578,7 @@ void run(const std::filesystem::path& directory, bool shared_pool) {
         }
     }
     require(draft->position() == 34 && saved.bytes > 64 * sizeof(float), "DFlash2 prefix snapshot lost its KV rings");
-    auto previous = ::tyloi::cuda::full({1, 1}, 3, options.dtype(::tyloi::kInt64));
+    auto previous = ::tyloi::cuda::full({1, 1}, 3, options.dtype(tyloi::tensor::kInt64));
     auto logits = draft->block(previous, 3);
     const bool graph_enabled = graph_context->supports_async_allocations();
     require(draft->captures == int(graph_enabled) && (draft->workspace > 0) == graph_enabled,

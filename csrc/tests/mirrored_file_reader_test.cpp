@@ -18,12 +18,12 @@ void write(const std::filesystem::path& path, const std::vector<std::byte>& data
     require(bool(file), "cannot write mirror fixture");
 }
 void exercise(const std::filesystem::path& primary, const std::filesystem::path& mirror,
-              const std::vector<std::byte>& expected, tyloi::FileReadMode mode) {
-    tyloi::MirroredFileReader reader({primary, mirror}, mode, 512);
+              const std::vector<std::byte>& expected, tyloi::io::FileReadMode mode) {
+    tyloi::io::MirroredFileReader reader({primary, mirror}, mode, 512);
     const auto before = reader.replica_stats();
     std::vector<std::vector<std::byte>> outputs;
     outputs.reserve(128);
-    std::vector<tyloi::ReadSpan> spans;
+    std::vector<tyloi::encoding::ReadSpan> spans;
     for (int i = 0; i < 128; ++i) {
         const auto offset = std::size_t(13 + i * 7919) % (expected.size() - 2048);
         const auto bytes = 31 + (i * 7) % 513;
@@ -81,11 +81,11 @@ int main() {
             expected[i] = std::byte((i * 37 + i / 257) & 255);
         write(primary, expected);
         write(mirror, expected);
-        for (auto mode : {tyloi::FileReadMode::Buffered, tyloi::FileReadMode::Direct})
+        for (auto mode : {tyloi::io::FileReadMode::Buffered, tyloi::io::FileReadMode::Direct})
             exercise(primary, mirror, expected, mode);
         bool rejected = false;
         try {
-            tyloi::MirroredFileReader invalid({primary, primary}, tyloi::FileReadMode::Buffered, 512);
+            tyloi::io::MirroredFileReader invalid({primary, primary}, tyloi::io::FileReadMode::Buffered, 512);
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
@@ -95,7 +95,7 @@ int main() {
         expected[77] ^= std::byte{1};
         rejected = false;
         try {
-            tyloi::MirroredFileReader invalid({primary, mirror}, tyloi::FileReadMode::Buffered, 512);
+            tyloi::io::MirroredFileReader invalid({primary, mirror}, tyloi::io::FileReadMode::Buffered, 512);
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
@@ -104,7 +104,7 @@ int main() {
         write(mirror, expected);
         rejected = false;
         try {
-            tyloi::MirroredFileReader invalid({primary, mirror}, tyloi::FileReadMode::Buffered, 512);
+            tyloi::io::MirroredFileReader invalid({primary, mirror}, tyloi::io::FileReadMode::Buffered, 512);
         } catch (const std::invalid_argument&) {
             rejected = true;
         }

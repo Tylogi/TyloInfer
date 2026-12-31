@@ -6,6 +6,8 @@
 #include <optional>
 #include <string>
 
+namespace tyloi::text::chat {
+
 // calculate a diff split (longest common prefix, longest common suffix excluding prefix,
 // mismatched part on the left, mismatched part on the right) between two strings
 // account for markers - align prefix and suffix endings so that they end on markers
@@ -58,8 +60,6 @@ std::vector<segment> segmentize_markers(const std::string& text);
 //                                   (MARKER, "</function>"), (MARKER, "</tool_call>") ]
 std::vector<segment> prune_whitespace_segments(const std::vector<segment>& segments);
 
-namespace autoparser {
-
 // Apply a template with the given parameters, returning the rendered string (empty on failure)
 template <class Value>
 std::string apply_template(const common_chat_template& tmpl, const template_params<Value>& params);
@@ -68,9 +68,8 @@ std::string apply_template(const common_chat_template& tmpl, const template_para
 // Takes base params and a single modifier lambda to create variant B
 // Returns compare_variants_result containing diff and both outputs, or std::nullopt on failure
 template <class Value>
-std::optional<compare_variants_result> compare_variants(const common_chat_template& tmpl,
-                                                        const template_params<Value>& params_A,
-                                                        const std::function<void(template_params<Value>&)>&
-                                                            params_modifier);
+std::optional<compare_variants_result>
+compare_variants(const common_chat_template& tmpl, const template_params<Value>& params_A,
+                 const std::function<void(template_params<Value>&)>& params_modifier);
 
-} // namespace autoparser
+} // namespace tyloi::text::chat

@@ -57,7 +57,7 @@ struct RowReadProfile {
 struct Job {
     std::shared_ptr<const RowPacketRead::Source> source;
     std::vector<std::int64_t> ids;
-    DenseTensor packet;
+    tensor::DenseTensor packet;
 };
 void read(Job& job) {
     const auto& source = *job.source;
@@ -103,8 +103,8 @@ void read(Job& job) {
         }
     };
     if (source.parallel && active.size() > 1)
-        host_parallel_for(0, static_cast<std::int64_t>(active.size()), 1,
-                          static_cast<int>(std::min<std::size_t>(active.size(), 8)), run);
+        memory::host_parallel_for(0, static_cast<std::int64_t>(active.size()), 1,
+                                  static_cast<int>(std::min<std::size_t>(active.size(), 8)), run);
     else
         run(0, static_cast<std::int64_t>(active.size()));
 }
@@ -131,7 +131,7 @@ void read_profiled(Job& job, const std::shared_ptr<RowReadProfile>& profile) {
 struct RowPacketRead::Impl {
     std::shared_ptr<const Source> source;
     std::vector<std::int64_t> ids, shape;
-    std::future<DenseTensor> pending;
+    std::future<tensor::DenseTensor> pending;
     std::shared_ptr<RowReadProfile> pending_profile;
     std::uint64_t profile_reader = 0, profile_sequence = 0;
     std::shared_ptr<RowReadProfile> profile(std::size_t rows) {
@@ -161,7 +161,7 @@ struct RowPacketRead::Impl {
         job->ids = selected;
         job->packet =
             cuda::empty({static_cast<std::int64_t>(selected.size()), static_cast<std::int64_t>(source->stride)},
-                        TensorOptions().dtype(kUInt8).device(kCPU));
+                        tensor::TensorOptions().dtype(tensor::kUInt8).device(tensor::kCPU));
         return job;
     }
 };
@@ -200,7 +200,7 @@ bool RowPacketRead::issue(const std::vector<std::int64_t>& ids, const std::vecto
     auto job = impl_->make_job(ids);
     if (profile)
         profile->issued = RowClock::now();
-    std::packaged_task<DenseTensor()> task([job, profile] {
+    std::packaged_task<tensor::DenseTensor()> task([job, profile] {
         read_profiled(*job, profile);
         return std::move(job->packet);
     });
@@ -212,7 +212,8 @@ bool RowPacketRead::issue(const std::vector<std::int64_t>& ids, const std::vecto
     impl_->pending_profile = std::move(profile);
     return true;
 }
-DenseTensor RowPacketRead::collect(const std::vector<std::int64_t>& ids, const std::vector<std::int64_t>& shape) {
+tensor::DenseTensor RowPacketRead::collect(const std::vector<std::int64_t>& ids,
+                                           const std::vector<std::int64_t>& shape) {
     impl_->validate(ids, shape);
     if (impl_->pending.valid() && impl_->ids == ids && impl_->shape == shape) {
         auto pending = std::move(impl_->pending);
@@ -264,13 +265,13 @@ void RowPacketRead::clear() {
     impl_->shape.clear();
 }
 
-std::shared_ptr<const RowPacketRead::Source> dense_row_packet_source(const std::vector<Tensor>& tables,
+std::shared_ptr<const RowPacketRead::Source> dense_row_packet_source(const std::vector<tensor::Tensor>& tables,
                                                                      std::int64_t rows) {
     if (tables.empty())
         throw std::invalid_argument("missing dense row tables");
     const auto width = tables.front().size(1);
     const auto dtype = tables.front().scalar_type();
-    const auto bytes = std::size_t(width) * scalar_size(dtype);
+    const auto bytes = std::size_t(width) * tensor::scalar_size(dtype);
     std::vector<RowPacketRead::Shard> shards;
     for (const auto& table : tables) {
         const auto reader = table.representation<Rows>();

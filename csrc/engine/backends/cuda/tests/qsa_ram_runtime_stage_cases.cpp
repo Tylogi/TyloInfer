@@ -29,10 +29,10 @@ void shared_stage_admission_lifetime(const std::string& directory) {
     const auto device = mfq_current_cuda_device();
     const auto stream = std::make_shared<tyloi::cuda::Stream>(device);
     const tyloi::cuda::StreamGuard isolated({device, stream->get(), stream});
-    const auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kUInt8);
+    const auto options = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kUInt8);
     auto first_live = ::tyloi::cuda::zeros({blocks, int64_t(sizeof(tq::TqBlockView))}, options),
          second_live = ::tyloi::cuda::zeros_like(first_live);
-    const auto codec = [](const auto&, const auto&) -> std::vector<tq::MicroblockImage> {
+    const auto codec = [](const auto&, const auto&) -> std::vector<tyloi::encoding::qsa::MicroblockImage> {
         throw std::runtime_error("Unexpected codec in shared-stage lifetime test");
     };
     tyloi::cuda::QsaRamCache first(blocks, rows, blocks, 16, options, first_live, true, directory + "/first", codec);
@@ -40,7 +40,7 @@ void shared_stage_admission_lifetime(const std::string& directory) {
     const auto temporary_live = ::tyloi::cuda::zeros({slab_slots, int64_t(sizeof(tq::TqBlockView))}, options);
     tyloi::cuda::QsaRamCache temporary(slab_slots, rows, blocks, 4, options, temporary_live, false, {},
                                        [](const auto& images, const auto&) { return images; });
-    tq::MicroblockImage slot_image;
+    tyloi::encoding::qsa::MicroblockImage slot_image;
     slot_image.key.assign(part, 0x19);
     slot_image.value = slot_image.key;
     slot_image.key_bits = slot_image.value_bits = 4;
@@ -56,7 +56,7 @@ void shared_stage_admission_lifetime(const std::string& directory) {
                 throw std::runtime_error("Changed shared-stage extent");
             std::memset(output, byte, n);
         };
-        source->read_ranges_into = [=](const std::vector<tyloi::ReadSpan>& spans) {
+        source->read_ranges_into = [=](const std::vector<tyloi::encoding::ReadSpan>& spans) {
             ++*batch_calls;
             for (const auto& span : spans) {
                 if (span.size != 2 * part)
@@ -83,7 +83,7 @@ void shared_stage_admission_lifetime(const std::string& directory) {
     };
     first.restore(state(43), true);
     second.restore(state(117), true);
-    auto host = ::tyloi::cuda::zeros({blocks, int64_t(sizeof(tq::SelectedBlock))}, options.device(::tyloi::kCPU));
+    auto host = ::tyloi::cuda::zeros({blocks, int64_t(sizeof(tq::SelectedBlock))}, options.device(tyloi::tensor::kCPU));
     for (int id = 0; id < blocks; ++id)
         host.data_ptr<tq::SelectedBlock>()[id] = {id, 15};
     auto selected = host.to(options);
@@ -112,7 +112,7 @@ void shared_stage_admission_lifetime(const std::string& directory) {
             TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream->get()));
             first.drain();
             second.drain();
-            temporary.append(std::vector<tq::MicroblockImage>(slab_slots, slot_image), 0);
+            temporary.append(std::vector<tyloi::encoding::qsa::MicroblockImage>(slab_slots, slot_image), 0);
             held_slots = temporary.snapshot(slab_slots);
             temporary.truncate(0);
             TYLOINFER_CUDA_CHECK(cudaStreamSynchronize(stream->get()));
@@ -149,8 +149,8 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
     const int iw = cpu_indexer && !scalar_indexer ? 16 : 7;
     const int index_heads = cpu_indexer && !scalar_indexer ? 4 : 1;
     const int budget = cpu_indexer ? 64 : 256;
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32),
-               h = f.dtype(::tyloi::kFloat16);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32),
+               h = f.dtype(tyloi::tensor::kFloat16);
     const auto pool = [](const auto& x, const auto&) { return x.slice(1, 0, x.size(1), 4).contiguous(); };
     int mapped = 0, unified = 0;
     TYLOINFER_CUDA_CHECK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, mfq_current_cuda_device()));
@@ -165,7 +165,7 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
             usage->allocated < usage->metadata_ram)
             throw std::runtime_error("QSA descriptor budget used the wrong physical tier");
         std::size_t tables = 0;
-        std::vector<const tyloi::DenseTensor*> tensors;
+        std::vector<const tyloi::tensor::DenseTensor*> tensors;
         cache.append_graph_tensors(1, tensors);
         for (const auto* tensor : tensors)
             if (tensor->is_cuda() && tensor->is_pinned()) {
@@ -189,7 +189,7 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
         raw[i] = .07f * std::sin(i * .043f);
     auto kv = ::tyloi::cuda::tensor(values, f).reshape({1, prompt, kh, width});
     auto iq = ::tyloi::cuda::zeros({1, prompt, index_heads, iw}, f),
-         position = ::tyloi::cuda::arange(prompt, f.dtype(::tyloi::kInt64)).reshape({1, prompt});
+         position = ::tyloi::cuda::arange(prompt, f.dtype(tyloi::tensor::kInt64)).reshape({1, prompt});
     source.forward(::tyloi::cuda::tensor(queries, f).reshape({1, prompt, heads, width}).permute({0, 2, 1, 3}), kv, kv,
                    iq, ::tyloi::cuda::tensor(raw, f).reshape({1, prompt, iw}), position, pool, false,
                    ::tyloi::cuda::zeros({1, prompt, heads, width}, h));
@@ -207,11 +207,12 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
         const auto input = state->kv->blocks[id].read();
         auto encoded = input;
         if (!fixed && tier)
-            encoded = tq::CpuTqBlockFitter(input, int(input.key.size() / 512), 1)
-                          .image(tier == 1 ? tq::Precision{8, 8} : tq::Precision{4, 4});
+            encoded =
+                tyloi::encoding::qsa::CpuTqBlockFitter(input, int(input.key.size() / 512), 1)
+                    .image(tier == 1 ? tyloi::encoding::qsa::Precision{8, 8} : tyloi::encoding::qsa::Precision{4, 4});
         auto bytes = std::make_shared<std::vector<std::uint8_t>>(encoded.key);
         bytes->insert(bytes->end(), encoded.value.begin(), encoded.value.end());
-        auto image = std::make_shared<tq::RamKvImage>();
+        auto image = std::make_shared<tyloi::encoding::qsa::RamKvImage>();
         image->owner = bytes;
         image->key = bytes->data();
         image->value = bytes->data() + encoded.key.size();
@@ -233,13 +234,13 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
         backing->key_state_bits = image->key_state_bits;
         backing->value_state_bits = image->value_state_bits;
         backing->tier = tq::RamKvTier(tier);
-        qsa_test::reader(*backing).read_range = [bytes, tier, &reads](std::size_t, std::size_t) {
+        tyloi::test::reader(*backing).read_range = [bytes, tier, &reads](std::size_t, std::size_t) {
             ++reads[tier];
             return *bytes;
         };
         if (id % 2)
-            qsa_test::reader(*backing).read_range_into = [bytes, tier, &reads](std::size_t, std::uint8_t* output,
-                                                                               std::size_t count) {
+            tyloi::test::reader(*backing).read_range_into = [bytes, tier, &reads](std::size_t, std::uint8_t* output,
+                                                                                  std::size_t count) {
                 if (count != bytes->size())
                     throw std::runtime_error("Direct mixed prefix size changed");
                 ++reads[tier];
@@ -252,12 +253,12 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
     }
     for (std::size_t cache_bytes : {std::size_t(0), std::size_t(1) << 20}) {
         tyloi::cuda::QsaTqCache actual(256, heads, kh, width, index_heads, iw, budget, f, true, fixed.value_or(16),
-                                       directory + "/" + std::to_string(cache_bytes),
-                                       fixed.has_value(), {.private_vram_cache_bytes_per_layer = cache_bytes});
+                                       directory + "/" + std::to_string(cache_bytes), fixed.has_value(),
+                                       {.private_vram_cache_bytes_per_layer = cache_bytes});
         if (cpu_indexer)
             actual.relocate_indexer(true);
-        tyloi::cuda::QsaTqCache reference(256, heads, kh, width, index_heads, iw, budget, f, false, fixed.value_or(16), {},
-                                          fixed.has_value());
+        tyloi::cuda::QsaTqCache reference(256, heads, kh, width, index_heads, iw, budget, f, false, fixed.value_or(16),
+                                          {}, fixed.has_value());
         const auto index_bytes = std::size_t(64) * (iw + 2) * sizeof(std::int16_t);
         if (actual.host_indexer_bytes() != (cpu_indexer ? index_bytes : 0) || reference.host_indexer_bytes())
             throw std::runtime_error("QSA CPU Indexer opt-in used the wrong physical tier");
@@ -272,11 +273,11 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
                  q = ::tyloi::cuda::full({1, heads, n, width}, .061, h);
             auto raw_next = ::tyloi::cuda::full({1, n, iw}, .033, f),
                  index_query = ::tyloi::cuda::full({1, n, index_heads, iw}, -.023, f);
-            auto next = ::tyloi::cuda::arange(prompt, prompt + n, f.dtype(::tyloi::kInt64)).reshape({1, n});
+            auto next = ::tyloi::cuda::arange(prompt, prompt + n, f.dtype(tyloi::tensor::kInt64)).reshape({1, n});
             auto gate = ::tyloi::cuda::full({1, n, heads, width}, .31, h),
                  out = ::tyloi::cuda::empty({n, heads, width}, h);
             const auto expected = reference.forward(q, keys, keys, index_query, raw_next, next, pool, false, gate)
-                                      .to(::tyloi::kCPU, ::tyloi::kFloat32)
+                                      .to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32)
                                       .contiguous();
             const auto per_query = std::size_t(index_heads * iw) * sizeof(float) + sizeof(std::int64_t) +
                                    std::size_t((budget + 6) / 4) * sizeof(tq::SelectedBlock);
@@ -300,7 +301,7 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
                 throw std::runtime_error("Mixed prefix used an unexpected CUDA Graph boundary");
             window.run();
             actual.advance_graph(n);
-            const auto result = out.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
+            const auto result = out.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
             double error = 0, energy = 0, maximum = 0;
             for (int64_t i = 0; i < result.numel(); ++i) {
                 const double a = result.data_ptr<float>()[i], b = expected.data_ptr<float>()[i], d = a - b;
@@ -315,7 +316,7 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
             actual.wait();
             reference.wait();
             if (n == 1) {
-                std::vector<const tyloi::DenseTensor*> retained;
+                std::vector<const tyloi::tensor::DenseTensor*> retained;
                 actual.append_graph_tensors(1, retained);
                 std::vector<const void*> addresses;
                 for (const auto* tensor : retained)
@@ -325,8 +326,9 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
                 auto more_query = ::tyloi::cuda::full({1, heads, appended, width}, .061, h);
                 auto more_raw = ::tyloi::cuda::full({1, appended, iw}, .033, f);
                 auto more_index = ::tyloi::cuda::full({1, appended, index_heads, iw}, -.023, f);
-                auto more_positions = ::tyloi::cuda::arange(prompt + 1, prompt + 1 + appended, f.dtype(::tyloi::kInt64))
-                                          .reshape({1, appended});
+                auto more_positions =
+                    ::tyloi::cuda::arange(prompt + 1, prompt + 1 + appended, f.dtype(tyloi::tensor::kInt64))
+                        .reshape({1, appended});
                 auto more_gate = ::tyloi::cuda::full({1, appended, heads, width}, .31, h);
                 actual.forward(more_query, more_keys, more_keys, more_index, more_raw, more_positions, pool, false,
                                more_gate);
@@ -343,11 +345,11 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
                 next.fill_(prompt + 1 + appended);
                 const auto resumed_expected =
                     reference.forward(q, keys, keys, index_query, raw_next, next, pool, false, gate)
-                        .to(::tyloi::kCPU, ::tyloi::kFloat32)
+                        .to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32)
                         .contiguous();
                 window.run();
                 actual.advance_graph(1);
-                const auto resumed = out.to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
+                const auto resumed = out.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
                 for (int64_t at = 0; at < resumed.numel(); ++at)
                     if (!std::isfinite(resumed.data_ptr<float>()[at]) ||
                         std::abs(resumed.data_ptr<float>()[at] - resumed_expected.data_ptr<float>()[at]) > 2e-4)
@@ -379,20 +381,20 @@ void mixed_prefix_graph(const std::string& directory, std::optional<int> fixed, 
 }
 
 void graph_capability_is_read_only(const std::string& directory) {
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     tyloi::cuda::QsaTqCache cache(64, 2, 1, 64, 1, 8, 8, f, true, 16, directory, true);
     cache.set_budget(0);
     auto q = ::tyloi::cuda::zeros({1, 2, 8, 64}, f), kv = ::tyloi::cuda::full({1, 8, 1, 64}, .03125, f);
     auto iq = ::tyloi::cuda::zeros({1, 8, 1, 8}, f), raw = ::tyloi::cuda::zeros({1, 8, 8}, f),
          gate = ::tyloi::cuda::zeros({1, 8, 2, 64}, f);
-    auto positions = ::tyloi::cuda::arange(8, f.dtype(::tyloi::kInt64)).reshape({1, 8});
+    auto positions = ::tyloi::cuda::arange(8, f.dtype(tyloi::tensor::kInt64)).reshape({1, 8});
     const auto pool = [](const auto& x, const auto&) { return x.slice(1, 0, x.size(1), 4).contiguous(); };
     cache.forward(q, kv, kv, iq, raw, positions, pool, false, gate);
     cache.wait();
     cache.prepare_decode_tokens(1, true, 8);
     const auto before = cache.stats();
     cache.set_budget(1);
-    ::tyloi::DenseTensor result;
+    tyloi::tensor::DenseTensor result;
     tyloi::cuda::DecodeWindow window(mfq_current_cuda_stream());
     qsa_test::capture(window, [&] {
         if (!cache.graph_task_supported())

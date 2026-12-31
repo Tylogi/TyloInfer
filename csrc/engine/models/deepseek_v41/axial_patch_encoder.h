@@ -17,7 +17,7 @@ class Encoder {
     static Encoder load(const weights::Loader& loader, const Config& config);
 
     // Patches are [H*W,3,P,P] or [H*W,3*P*P]. Each block borrows its own workspace.
-    StepSequence<Tensor> encode(Tensor patches, int height, int width) const;
+    StepSequence<tensor::Tensor> encode(tensor::Tensor patches, int height, int width) const;
 
   private:
     Encoder(weights::Loader loader, Config config) : loader_(std::move(loader)), config_(std::move(config)) {}

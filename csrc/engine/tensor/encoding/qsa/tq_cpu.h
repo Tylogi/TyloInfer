@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace tyloinfer::qsa {
+namespace tyloi::encoding::qsa {
 struct CpuTqRow {
     std::uint16_t anchor = 0;
     std::uint8_t selector = 7, bits = 8;
@@ -37,4 +37,4 @@ class CpuTqBlockFitter {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace tyloinfer::qsa
+} // namespace tyloi::encoding::qsa

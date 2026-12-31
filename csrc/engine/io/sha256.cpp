@@ -20,7 +20,7 @@
 #include <openssl/evp.h>
 #endif
 
-namespace tyloi {
+namespace tyloi::io {
 
 #if defined(__APPLE__)
 struct Sha256::Impl {
@@ -271,4 +271,4 @@ std::string sha256_hex(const Sha256Digest& digest) {
     return result;
 }
 
-} // namespace tyloi
+} // namespace tyloi::io

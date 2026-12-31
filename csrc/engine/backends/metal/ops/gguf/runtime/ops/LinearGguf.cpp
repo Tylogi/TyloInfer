@@ -793,7 +793,7 @@ QuantizedSegment QuantizedSegment::planes(uint32_t formatId, uint32_t outputSize
 }
 const QuantFormat& QuantizedSegment::format() const noexcept { return kQuantFormats[formatId]; }
 const char* QuantizedSegment::name() const noexcept {
-    return formatId == kFloat32 ? "f32" : formatId == kBFloat16 ? "bf16" : format().name;
+    return formatId == tyloi::tensor::kFloat32 ? "f32" : formatId == tyloi::tensor::kBFloat16 ? "bf16" : format().name;
 }
 
 } // namespace splash::ops

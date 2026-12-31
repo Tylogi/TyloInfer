@@ -46,7 +46,7 @@ struct RoutedPrefillStats {
 // images. Residency admission, upload waves and stream lifetimes are shared.
 template <class Scratch, class PrepareWave, class GateUp, class Down>
 bool run_routed_prefill(weights::RoutedBanks banks, const weights::ExpertRows& rows, std::span<const std::size_t> order,
-                        TensorOptions options, std::span<const std::size_t> tile_ends, Scratch scratch,
+                        tensor::TensorOptions options, std::span<const std::size_t> tile_ends, Scratch scratch,
                         PrepareWave prepare_wave, GateUp gate_up, Down down, RoutedPrefillStats& stats) {
     if (banks.empty() || banks.size() > 3 || !banks.front() || order.empty())
         return false;
@@ -137,7 +137,7 @@ bool run_routed_prefill(weights::RoutedBanks banks, const weights::ExpertRows& r
             // an upload stream on a miss and preserves pending copy events.
             if (!arena.defined() && (!encoded || admission == order.size()))
                 return bank.cache->prepare(bank, ids);
-            DenseTensor slice;
+            tensor::DenseTensor slice;
             if (arena.defined() && strides[role]) {
                 const auto offset = std::accumulate(strides.begin(), strides.begin() + role, std::size_t{});
                 slice = arena.narrow(0, offset * stats.capacity, strides[role] * stats.capacity);

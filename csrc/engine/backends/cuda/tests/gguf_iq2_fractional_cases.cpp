@@ -9,7 +9,7 @@ int run_iq2_fractional_cpu_reference() {
     namespace gg = tyloi::cuda::gguf;
     const auto context = tyloi::cuda::default_context(mfq_current_cuda_device());
     const auto stream = mfq_current_cuda_stream();
-    const auto cpu = tyloi::TensorOptions().device(tyloi::kCPU).dtype(tyloi::kFloat32);
+    const auto cpu = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32);
     int cases = 0, sparse_cases = 0;
     for (auto type : {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S})
         for (int columns : {256, 768, 4096})
@@ -33,19 +33,21 @@ int run_iq2_fractional_cpu_reference() {
                                 host.data_ptr<float>()[m * columns + k] =
                                     sparse ? (k == (m * 13) % columns ? 1.f : 0.f)
                                            : .13f * std::sin(float(m * columns + k) * .173f);
-                        auto x = host.to(tyloi::kCUDA);
+                        auto x = host.to(tyloi::tensor::kCUDA);
                         auto q8 = tyloi::cuda::empty({int64_t(tokens * gg::q8_row_bytes(columns))},
-                                                     x.options().dtype(tyloi::kUInt8));
+                                                     x.options().dtype(tyloi::tensor::kUInt8));
                         gg::quantize_input(x.data_ptr<float>(), tokens, columns, q8.data_ptr(), stream);
                         const auto packed = q8.cpu();
                         const auto* activations = static_cast<const block_q8_1*>(packed.data_ptr());
-                        for (auto dtype : {tyloi::kFloat16, tyloi::kFloat32}) {
-                            auto a = gg::project_q8(canonical, q8, tokens, dtype, false).cpu().to(tyloi::kFloat32);
-                            auto b = gg::project_q8(quad, q8, tokens, dtype, false).cpu().to(tyloi::kFloat32);
-                            tyloi::DenseTensor prepared_output;
+                        for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
+                            auto a =
+                                gg::project_q8(canonical, q8, tokens, dtype, false).cpu().to(tyloi::tensor::kFloat32);
+                            auto b = gg::project_q8(quad, q8, tokens, dtype, false).cpu().to(tyloi::tensor::kFloat32);
+                            tyloi::tensor::DenseTensor prepared_output;
                             if (tokens <= 8) {
                                 const auto prepared = gg::prepare_input({quad, canonical}, x);
-                                prepared_output = gg::project_input(prepared, {quad}).front().cpu().to(tyloi::kFloat32);
+                                prepared_output =
+                                    gg::project_input(prepared, {quad}).front().cpu().to(tyloi::tensor::kFloat32);
                             }
                             for (int m = 0; m < tokens; ++m)
                                 for (int r = 0; r < rows; ++r) {
@@ -59,7 +61,7 @@ int run_iq2_fractional_cpu_reference() {
                                     }
                                     const double limit =
                                         3e-6 * magnitude + 1e-7 +
-                                        (dtype == tyloi::kFloat16 ? .00051 * std::abs(reference) + 1e-6 : 0);
+                                        (dtype == tyloi::tensor::kFloat16 ? .00051 * std::abs(reference) + 1e-6 : 0);
                                     const double actual[] = {a.data_ptr<float>()[m * rows + r],
                                                              b.data_ptr<float>()[m * rows + r]};
                                     for (double value : actual)

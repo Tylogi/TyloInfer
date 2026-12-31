@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi::engine {
+namespace tyloi::text::grammar {
 namespace {
 
 constexpr std::uint64_t kMaxRepetitionThreshold = 2000;
@@ -1121,4 +1121,4 @@ void Grammar::accept(TokenId token) {
     impl_->accept_token(token, piece);
 }
 
-} // namespace tyloi::engine
+} // namespace tyloi::text::grammar

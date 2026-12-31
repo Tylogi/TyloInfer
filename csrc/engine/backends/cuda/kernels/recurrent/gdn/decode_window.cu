@@ -537,9 +537,9 @@ __global__ void gdn_apply_recorded_updates(const GdnReplayLayer* layers, int kee
         }
     }
 }
-void gdn_replay_commit_layers_cuda(const ::tyloi::DenseTensor& descriptors, int layers, int maximum_heads,
+void gdn_replay_commit_layers_cuda(const tyloi::tensor::DenseTensor& descriptors, int layers, int maximum_heads,
                                    int maximum_channels, int keep, bool recorded_updates) {
-    if (!(descriptors.is_cuda() && descriptors.is_contiguous() && descriptors.scalar_type() == ::tyloi::kUInt8 &&
+    if (!(descriptors.is_cuda() && descriptors.is_contiguous() && descriptors.scalar_type() == tyloi::tensor::kUInt8 &&
           layers > 0 && maximum_heads > 0 && maximum_channels > 0 && keep >= 1 && keep <= 8 &&
           descriptors.numel() >= int64_t(layers) * int64_t(sizeof(GdnReplayLayer))))
         throw std::runtime_error("GDN replay layer descriptors are invalid");
@@ -565,16 +565,17 @@ void gdn_replay_commit_layers_cuda(const ::tyloi::DenseTensor& descriptors, int 
     TYLOINFER_CUDA_CHECK(cudaGetLastError());
 }
 
-static std::vector<::tyloi::DenseTensor>
-gdn_window_impl(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gate, const ::tyloi::DenseTensor& alpha,
-                const ::tyloi::DenseTensor& beta, const ::tyloi::DenseTensor& conv, const ::tyloi::DenseTensor& state,
-                const ::tyloi::DenseTensor& weights, const ::tyloi::DenseTensor& bias,
-                const ::tyloi::DenseTensor& a_log, const ::tyloi::DenseTensor& norm, int nk, int nv, int confirmed,
-                double conv_eps, double norm_eps, bool silu, bool half, bool transposed,
-                const std::vector<::tyloi::DenseTensor>& checkpoint_conv,
-                const std::vector<::tyloi::DenseTensor>& checkpoint_state, bool tiled_heads, GdnWindowMode mode,
+static std::vector<tyloi::tensor::DenseTensor>
+gdn_window_impl(const tyloi::tensor::DenseTensor& qkv, const tyloi::tensor::DenseTensor& gate,
+                const tyloi::tensor::DenseTensor& alpha, const tyloi::tensor::DenseTensor& beta,
+                const tyloi::tensor::DenseTensor& conv, const tyloi::tensor::DenseTensor& state,
+                const tyloi::tensor::DenseTensor& weights, const tyloi::tensor::DenseTensor& bias,
+                const tyloi::tensor::DenseTensor& a_log, const tyloi::tensor::DenseTensor& norm, int nk, int nv,
+                int confirmed, double conv_eps, double norm_eps, bool silu, bool half, bool transposed,
+                const std::vector<tyloi::tensor::DenseTensor>& checkpoint_conv,
+                const std::vector<tyloi::tensor::DenseTensor>& checkpoint_state, bool tiled_heads, GdnWindowMode mode,
                 bool quantize_output = false, bool position_major = false, bool out_of_place = false,
-                const ::tyloi::DenseTensor& state_addresses = {}, bool inplace_recurrent = false) {
+                const tyloi::tensor::DenseTensor& state_addresses = {}, bool inplace_recurrent = false) {
     if (!(!out_of_place || mode == GdnWindowMode::ReadOnly || mode == GdnWindowMode::RecordUpdates))
         throw std::runtime_error("GDN separate final state requires read-only verification");
     if (!(!quantize_output || mode != GdnWindowMode::Commit))
@@ -599,14 +600,15 @@ gdn_window_impl(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gat
     const auto device = qkv.device();
     if (independent &&
         (!state_addresses.is_cuda() || state_addresses.device() != device ||
-         state_addresses.scalar_type() != ::tyloi::kInt64 || !state_addresses.is_contiguous() ||
+         state_addresses.scalar_type() != tyloi::tensor::kInt64 || !state_addresses.is_contiguous() ||
          state_addresses.sizes().vec() !=
              std::vector<int64_t>({batch, mode == GdnWindowMode::Snapshots ? 2 + 2 * (tokens - confirmed) : 3})))
         throw std::runtime_error("GDN independent verification state address shape differs");
-    const auto real = [&](const ::tyloi::DenseTensor& x) {
-        return x.is_cuda() && x.device() == device && x.is_contiguous() && x.scalar_type() == ::tyloi::kFloat32;
+    const auto real = [&](const tyloi::tensor::DenseTensor& x) {
+        return x.is_cuda() && x.device() == device && x.is_contiguous() && x.scalar_type() == tyloi::tensor::kFloat32;
     };
-    if (!(qkv.is_cuda() && (qkv.scalar_type() == ::tyloi::kFloat16 || qkv.scalar_type() == ::tyloi::kFloat32) &&
+    if (!(qkv.is_cuda() &&
+          (qkv.scalar_type() == tyloi::tensor::kFloat16 || qkv.scalar_type() == tyloi::tensor::kFloat32) &&
           qkv.size(2) == channels && qkv.stride(2) == 1 && qkv.stride(1) >= channels && qkv.stride(0) >= 0 &&
           std::isfinite(conv_eps) && conv_eps > 0 && std::isfinite(norm_eps) && norm_eps > 0))
         throw std::runtime_error("GDN window QKV/epsilon invalid");
@@ -618,11 +620,11 @@ gdn_window_impl(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gat
           bias.numel() == nv && a_log.numel() == nv && norm.numel() == 128))
         throw std::runtime_error("GDN window state/weights invalid");
     const auto gate_type = gate.scalar_type();
-    const auto projection = [&](const ::tyloi::DenseTensor& x, const std::vector<int64_t>& shape) {
+    const auto projection = [&](const tyloi::tensor::DenseTensor& x, const std::vector<int64_t>& shape) {
         return x.is_cuda() && x.device() == device && x.scalar_type() == gate_type && x.sizes().vec() == shape &&
                x.stride(0) >= 0 && x.stride(1) > 0 && x.stride(2) > 0;
     };
-    if (!((gate_type == ::tyloi::kFloat16 || gate_type == ::tyloi::kFloat32) && gate.stride(2) == 1 &&
+    if (!((gate_type == tyloi::tensor::kFloat16 || gate_type == tyloi::tensor::kFloat32) && gate.stride(2) == 1 &&
           projection(gate, {batch, tokens, nv * 128}) && projection(alpha, {batch, tokens, nv}) &&
           projection(beta, {batch, tokens, nv})))
         throw std::runtime_error("GDN window gate projections invalid");
@@ -636,34 +638,34 @@ gdn_window_impl(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gat
     if (independent)
         state_addresses.record_stream(reinterpret_cast<std::uintptr_t>(mfq_current_cuda_stream()));
     auto output =
-        mode == GdnWindowMode::Commit ? ::tyloi::DenseTensor{}
+        mode == GdnWindowMode::Commit ? tyloi::tensor::DenseTensor{}
         : quantize_output
             ? ::tyloi::cuda::empty(
                   {int64_t(position_major ? tyloi::cuda::gguf::interleaved_activation_bytes(rows, int64_t(nv) * 128)
                                           : int64_t(rows) * nv * 4 * sizeof(block_q8_1))},
-                  qkv.options().dtype(::tyloi::kUInt8))
+                  qkv.options().dtype(tyloi::tensor::kUInt8))
             : ::tyloi::cuda::empty({batch, tokens, nv * 128},
-                                   qkv.options().dtype(half ? ::tyloi::kFloat16 : ::tyloi::kFloat32));
+                                   qkv.options().dtype(half ? tyloi::tensor::kFloat16 : tyloi::tensor::kFloat32));
     const bool deferred = mode == GdnWindowMode::RecordUpdates || mode == GdnWindowMode::Snapshots;
     auto attended =
-        deferred ? ::tyloi::cuda::empty({batch, tokens, nv * 128}, state.options()) : ::tyloi::DenseTensor{};
+        deferred ? ::tyloi::cuda::empty({batch, tokens, nv * 128}, state.options()) : tyloi::tensor::DenseTensor{};
     auto prepared = mode == GdnWindowMode::RecordUpdates ? ::tyloi::cuda::empty({rows, nv, 386}, state.options())
-                                                         : ::tyloi::DenseTensor{};
+                                                         : tyloi::tensor::DenseTensor{};
     const bool read_only = mode == GdnWindowMode::ReadOnly || mode == GdnWindowMode::RecordUpdates;
     auto next_conv = independent && mode == GdnWindowMode::Snapshots
                          ? ::tyloi::cuda::empty({batch, 3, channels}, conv.options())
-                     : independent || (read_only && !out_of_place) ? ::tyloi::DenseTensor{}
+                     : independent || (read_only && !out_of_place) ? tyloi::tensor::DenseTensor{}
                                                                    : ::tyloi::cuda::empty_like(conv);
     GdnWindowSnapshots snapshots;
     snapshots.confirmed = confirmed;
-    auto next_state = independent                          ? ::tyloi::DenseTensor{}
+    auto next_state = independent                          ? tyloi::tensor::DenseTensor{}
                       : out_of_place && !inplace_recurrent ? ::tyloi::cuda::empty_like(state)
                                                            : state;
     snapshots.inplace_recurrent = inplace_recurrent;
     snapshots.inplace_convolution = independent && inplace_recurrent;
     if (out_of_place && !independent && !inplace_recurrent)
         snapshots.final_state = next_state.data_ptr<float>();
-    ::tyloi::DenseTensor updates;
+    tyloi::tensor::DenseTensor updates;
     if (mode == GdnWindowMode::RecordUpdates || out_of_place) {
         using tyloi::cuda::GraphAllocationPlan;
         const tyloi::cuda::ResidentAllocationScope resident(!GraphAllocationPlan::current() &&
@@ -691,7 +693,7 @@ gdn_window_impl(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gat
                 qkv.data_ptr(), alpha.data_ptr<Gate>(), beta.data_ptr<Gate>(), conv.data_ptr<float>(),
                 weights.data_ptr<float>(), bias.data_ptr<float>(), a_log.data_ptr<float>(), prepared.data_ptr<float>(),
                 nk, nv, weights.dim() == 3 ? 0 : 1, float(conv_eps), qkv.stride(1), alpha.stride(1), alpha.stride(2),
-                beta.stride(1), beta.stride(2), qkv.scalar_type() == ::tyloi::kFloat32, tiled_heads, layout);
+                beta.stride(1), beta.stride(2), qkv.scalar_type() == tyloi::tensor::kFloat32, tiled_heads, layout);
         const dim3 grid(nv, batch, Mode == GdnWindowMode::RecordUpdates ? 8 : Mode == GdnWindowMode::Snapshots ? 4 : 1);
         kernel<<<grid, Mode == GdnWindowMode::RecordUpdates ? 128 : 256, 0, mfq_current_cuda_stream()>>>(
             qkv.data_ptr(), gate.data_ptr<Gate>(), alpha.data_ptr<Gate>(), beta.data_ptr<Gate>(),
@@ -702,11 +704,11 @@ gdn_window_impl(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gat
                                                                                        : nullptr,
             next_conv.defined() ? next_conv.data_ptr<float>() : nullptr, nk, nv, tokens, weights.dim() == 3 ? 0 : 1,
             transposed, silu, float(conv_eps), norm_eps, qkv.stride(1), gate.stride(1), alpha.stride(1),
-            alpha.stride(2), beta.stride(1), beta.stride(2), snapshots, qkv.scalar_type() == ::tyloi::kFloat32,
+            alpha.stride(2), beta.stride(1), beta.stride(2), snapshots, qkv.scalar_type() == tyloi::tensor::kFloat32,
             tiled_heads, prepared.defined() ? prepared.data_ptr<float>() : nullptr, layout);
     };
     const auto precision = [&]<GdnWindowMode Mode>() {
-        if (gate.scalar_type() == ::tyloi::kFloat16) {
+        if (gate.scalar_type() == tyloi::tensor::kFloat16) {
             if (half)
                 launch.template operator()<Mode>(__half{}, __half{});
             else
@@ -741,7 +743,7 @@ gdn_window_impl(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gat
             }
         };
         const auto launch_mode = [&]<GdnWindowMode Mode>() {
-            if (gate.scalar_type() == ::tyloi::kFloat16)
+            if (gate.scalar_type() == tyloi::tensor::kFloat16)
                 recorded.template operator()<Mode>(__half{});
             else
                 recorded.template operator()<Mode>(float{});
@@ -772,37 +774,43 @@ gdn_window_impl(const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gat
     return {output, next_conv, next_state};
 }
 
-std::vector<::tyloi::DenseTensor> gdn_verify_window_cuda(
-    const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gate, const ::tyloi::DenseTensor& alpha,
-    const ::tyloi::DenseTensor& beta, const ::tyloi::DenseTensor& conv, const ::tyloi::DenseTensor& state,
-    const ::tyloi::DenseTensor& weights, const ::tyloi::DenseTensor& bias, const ::tyloi::DenseTensor& a_log,
-    const ::tyloi::DenseTensor& norm, int nk, int nv, double conv_eps, double norm_eps, bool silu, bool half,
-    bool transposed, bool tiled_heads, bool quantize_output, bool position_major,
-    const ::tyloi::DenseTensor& state_addresses, bool inplace_recurrent) {
+std::vector<tyloi::tensor::DenseTensor>
+gdn_verify_window_cuda(const tyloi::tensor::DenseTensor& qkv, const tyloi::tensor::DenseTensor& gate,
+                       const tyloi::tensor::DenseTensor& alpha, const tyloi::tensor::DenseTensor& beta,
+                       const tyloi::tensor::DenseTensor& conv, const tyloi::tensor::DenseTensor& state,
+                       const tyloi::tensor::DenseTensor& weights, const tyloi::tensor::DenseTensor& bias,
+                       const tyloi::tensor::DenseTensor& a_log, const tyloi::tensor::DenseTensor& norm, int nk, int nv,
+                       double conv_eps, double norm_eps, bool silu, bool half, bool transposed, bool tiled_heads,
+                       bool quantize_output, bool position_major, const tyloi::tensor::DenseTensor& state_addresses,
+                       bool inplace_recurrent) {
     return gdn_window_impl(qkv, gate, alpha, beta, conv, state, weights, bias, a_log, norm, nk, nv, int(qkv.size(1)),
                            conv_eps, norm_eps, silu, half, transposed, {}, {}, tiled_heads,
                            GdnWindowMode::RecordUpdates, quantize_output, position_major, true, state_addresses,
                            inplace_recurrent);
 }
 
-std::vector<::tyloi::DenseTensor> gdn_decode_window_cuda(
-    const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gate, const ::tyloi::DenseTensor& alpha,
-    const ::tyloi::DenseTensor& beta, const ::tyloi::DenseTensor& conv, const ::tyloi::DenseTensor& state,
-    const ::tyloi::DenseTensor& weights, const ::tyloi::DenseTensor& bias, const ::tyloi::DenseTensor& a_log,
-    const ::tyloi::DenseTensor& norm, int nk, int nv, int confirmed, double conv_eps, double norm_eps, bool silu,
-    bool half, bool transposed, const std::vector<::tyloi::DenseTensor>& checkpoint_conv,
-    const std::vector<::tyloi::DenseTensor>& checkpoint_state, bool tiled_heads, bool quantize_output,
-    bool position_major, const ::tyloi::DenseTensor& state_addresses) {
+std::vector<tyloi::tensor::DenseTensor>
+gdn_decode_window_cuda(const tyloi::tensor::DenseTensor& qkv, const tyloi::tensor::DenseTensor& gate,
+                       const tyloi::tensor::DenseTensor& alpha, const tyloi::tensor::DenseTensor& beta,
+                       const tyloi::tensor::DenseTensor& conv, const tyloi::tensor::DenseTensor& state,
+                       const tyloi::tensor::DenseTensor& weights, const tyloi::tensor::DenseTensor& bias,
+                       const tyloi::tensor::DenseTensor& a_log, const tyloi::tensor::DenseTensor& norm, int nk, int nv,
+                       int confirmed, double conv_eps, double norm_eps, bool silu, bool half, bool transposed,
+                       const std::vector<tyloi::tensor::DenseTensor>& checkpoint_conv,
+                       const std::vector<tyloi::tensor::DenseTensor>& checkpoint_state, bool tiled_heads,
+                       bool quantize_output, bool position_major, const tyloi::tensor::DenseTensor& state_addresses) {
     return gdn_window_impl(qkv, gate, alpha, beta, conv, state, weights, bias, a_log, norm, nk, nv, confirmed, conv_eps,
                            norm_eps, silu, half, transposed, checkpoint_conv, checkpoint_state, tiled_heads,
                            GdnWindowMode::Snapshots, quantize_output, position_major, false, state_addresses);
 }
-std::vector<::tyloi::DenseTensor> gdn_replay_window_cuda(
-    const ::tyloi::DenseTensor& qkv, const ::tyloi::DenseTensor& gate, const ::tyloi::DenseTensor& alpha,
-    const ::tyloi::DenseTensor& beta, const ::tyloi::DenseTensor& conv, const ::tyloi::DenseTensor& state,
-    const ::tyloi::DenseTensor& weights, const ::tyloi::DenseTensor& bias, const ::tyloi::DenseTensor& a_log,
-    const ::tyloi::DenseTensor& norm, int nk, int nv, double conv_eps, double norm_eps, bool silu, bool half,
-    bool transposed, bool commit, bool tiled_heads, bool record_updates, bool quantize_output, bool position_major) {
+std::vector<tyloi::tensor::DenseTensor>
+gdn_replay_window_cuda(const tyloi::tensor::DenseTensor& qkv, const tyloi::tensor::DenseTensor& gate,
+                       const tyloi::tensor::DenseTensor& alpha, const tyloi::tensor::DenseTensor& beta,
+                       const tyloi::tensor::DenseTensor& conv, const tyloi::tensor::DenseTensor& state,
+                       const tyloi::tensor::DenseTensor& weights, const tyloi::tensor::DenseTensor& bias,
+                       const tyloi::tensor::DenseTensor& a_log, const tyloi::tensor::DenseTensor& norm, int nk, int nv,
+                       double conv_eps, double norm_eps, bool silu, bool half, bool transposed, bool commit,
+                       bool tiled_heads, bool record_updates, bool quantize_output, bool position_major) {
     if (!(!commit || !record_updates))
         throw std::runtime_error("GDN update records are produced by read-only verification");
     return gdn_window_impl(qkv, gate, alpha, beta, conv, state, weights, bias, a_log, norm, nk, nv, int(qkv.size(1)),

@@ -21,7 +21,7 @@ static void check(bool ok, const char* message) {
         throw std::runtime_error(message);
 }
 
-template <class Value> void check_inline_tensor_type(Device device) {
+template <class Value> void check_inline_tensor_type(tensor::Device device) {
     constexpr auto capacity = inline_tensor_bytes / sizeof(Value);
     for (const auto count : {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{7},
                              capacity - 1, capacity, capacity + 1, capacity * 2}) {
@@ -37,7 +37,7 @@ template <class Value> void check_inline_tensor_type(Device device) {
         const auto expected = values;
         auto output = ::tyloi::ops::tensor(std::span<const Value>{values}, device);
         std::fill(values.begin(), values.end(), Value{});
-        auto host = output.dense().to(kCPU);
+        auto host = output.dense().to(tensor::kCPU);
         check(host.scalar_type() == scalar_type_for<Value>(), "inline tensor dtype changed");
         check(host.numel() == count, "inline tensor shape changed");
         check(!count || std::memcmp(host.data_ptr(), expected.data(), count * sizeof(Value)) == 0,
@@ -45,7 +45,7 @@ template <class Value> void check_inline_tensor_type(Device device) {
     }
 }
 
-void check_inline_tensors(Device device) {
+void check_inline_tensors(tensor::Device device) {
     check_inline_tensor_type<float>(device);
     check_inline_tensor_type<std::int32_t>(device);
     check_inline_tensor_type<std::int64_t>(device);
@@ -53,7 +53,7 @@ void check_inline_tensors(Device device) {
 
     std::array<std::int64_t, 2> values{INT64_C(4294967313), -19};
     const auto expected = values;
-    auto output = ::tyloi::cuda::empty({2}, TensorOptions().dtype(kInt64).device(device));
+    auto output = ::tyloi::cuda::empty({2}, tensor::TensorOptions().dtype(tensor::kInt64).device(device));
     const auto pool = GraphPoolLease::acquire(default_context(device.index), current_stream(device.index).stream());
     Graph graph;
     graph.capture_begin_shared();
@@ -63,7 +63,7 @@ void check_inline_tensors(Device device) {
     for (int replay = 0; replay < 3; ++replay) {
         output.zero_();
         graph.replay();
-        auto host = output.to(kCPU);
+        auto host = output.to(tensor::kCPU);
         check(std::memcmp(host.data_ptr(), expected.data(), sizeof(expected)) == 0,
               "inline tensor graph retained a host pointer");
     }
@@ -90,7 +90,7 @@ void check_inline_tensors(Device device) {
     try {
         auto queued = ::tyloi::ops::tensor(std::span<const std::int64_t>{expected}, device);
         pending.release.store(true, std::memory_order_release);
-        auto host = queued.dense().to(kCPU);
+        auto host = queued.dense().to(tensor::kCPU);
         check(!pending.expired.load(std::memory_order_acquire), "inline tensor waited for queued stream work");
         check(std::memcmp(host.data_ptr(), expected.data(), sizeof(expected)) == 0,
               "queued inline tensor changed values");

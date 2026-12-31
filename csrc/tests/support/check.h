@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-namespace test_check {
+namespace tyloi::test {
 // A failed expectation must not be swallowed by a test exercising exception handling.
 template <class T> void require(const T& condition, const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
     if (!condition) {
@@ -27,4 +27,4 @@ inline void require_close(double actual, double expected, double tolerance, cons
     std::fprintf(stderr, "SKIP: %s\n", reason);
     return 77;
 }
-} // namespace test_check
+} // namespace tyloi::test

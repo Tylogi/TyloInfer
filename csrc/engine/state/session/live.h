@@ -22,7 +22,7 @@ struct LiveSession {
     std::uint64_t revision = 0;
     const models::Mtp* predictor = nullptr;
     std::int64_t predictor_position = 0;
-    Tensor last_hidden;
+    tensor::Tensor last_hidden;
     std::vector<MediaSpan> media_spans;
 
     bool matches(std::int64_t position, const std::vector<std::int64_t>& prompt, std::size_t limit,

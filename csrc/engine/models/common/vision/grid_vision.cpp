@@ -25,8 +25,9 @@ GridMedia split_grid_media(const engine::MultimodalInput& media, int merge, std:
                std::size_t(shape[0]) == grid.size() / 3;
     };
     const auto count = media.vision_types.size();
-    if (media.processor != engine::MultimodalProcessor::grid_vision || media.processor_name != kGridVisionInputContract ||
-        !count || !valid_grid(media.vision_grid, media.vision_grid_shape) ||
+    if (media.processor != engine::MultimodalProcessor::grid_vision ||
+        media.processor_name != kGridVisionInputContract || !count ||
+        !valid_grid(media.vision_grid, media.vision_grid_shape) ||
         !valid_grid(media.image_grid, media.image_grid_shape) ||
         !valid_grid(media.video_grid, media.video_grid_shape) || media.vision_grid.size() / 3 != count)
         throw std::invalid_argument("grid-Vision media geometry is invalid");
@@ -64,7 +65,7 @@ GridMedia split_grid_media(const engine::MultimodalInput& media, int merge, std:
 
 std::string GridMedia::hash(std::size_t index) const {
     const auto data = pixels.at(index);
-    return sha256_hex(sha256(data.data(), data.size_bytes()));
+    return io::sha256_hex(io::sha256(data.data(), data.size_bytes()));
 }
 
 GridMropePositions GridMedia::positions(const std::vector<std::int64_t>& tokens, std::int64_t image_token,

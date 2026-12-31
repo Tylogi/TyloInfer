@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace tyloi::mfe {
+namespace tyloi::encoding::mfe {
 namespace {
 
 template <class T> T value(const std::vector<std::uint8_t>& data, std::size_t offset) {
@@ -95,4 +95,4 @@ Index parse(std::size_t bytes, const std::function<void(std::size_t, std::uint8_
     return result;
 }
 
-} // namespace tyloi::mfe
+} // namespace tyloi::encoding::mfe

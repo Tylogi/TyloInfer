@@ -15,7 +15,7 @@ struct CheckpointMetadata {
 };
 
 // Canonical model names, layout and graph interpretation over retained input bytes.
-class ModelSource : public source::Source {
+class ModelSource : public weights::Source {
   public:
     virtual std::string_view architecture() const noexcept = 0;
     virtual const CheckpointMetadata* checkpoint_metadata() const noexcept { return nullptr; }

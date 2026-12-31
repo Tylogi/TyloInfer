@@ -5,7 +5,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace tyloi {
+namespace tyloi::tensor {
 
 DenseTensor::DenseTensor(std::shared_ptr<TensorStorage> storage, TensorView view, std::size_t byte_offset)
     : storage_(std::move(storage)), view_(view), byte_offset_(byte_offset) {
@@ -108,4 +108,4 @@ double DenseTensor::item_value() const {
     throw std::invalid_argument("unknown tensor scalar type");
 }
 
-} // namespace tyloi
+} // namespace tyloi::tensor

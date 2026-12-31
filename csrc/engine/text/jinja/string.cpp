@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 //
 // string_part
@@ -212,4 +212,4 @@ string string::strip(bool left, bool right, std::optional<const std::string_view
     return *this;
 }
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

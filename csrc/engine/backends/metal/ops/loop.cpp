@@ -358,7 +358,8 @@ array short_convolution(const array& input, const array& weight, std::optional<a
 }
 
 } // namespace
-Tensor depth_mix(std::span<const Tensor> history, const Tensor& current, const Tensor& query, double epsilon) {
+tensor::Tensor depth_mix(std::span<const tensor::Tensor> history, const tensor::Tensor& current,
+                         const tensor::Tensor& query, double epsilon) {
     if (std::abs(epsilon - 1e-6) > 1e-12)
         throw std::invalid_argument("loop depth RMS epsilon must be 1e-6");
     std::vector<array> normalized;
@@ -369,28 +370,30 @@ Tensor depth_mix(std::span<const Tensor> history, const Tensor& current, const T
         normalized.empty() ? zeros({x.shape(0), x.shape(1), 0, x.shape(2)}, float32) : concatenate(normalized, 2);
     return tensor(depth_mix(bank, x, as_array(query)));
 }
-Tensor loop_blend(const Tensor& current, const Tensor& message, const Tensor& gain, const Tensor& forget) {
+tensor::Tensor loop_blend(const tensor::Tensor& current, const tensor::Tensor& message, const tensor::Tensor& gain,
+                          const tensor::Tensor& forget) {
     static const auto blend = compile([](const std::vector<array>& x) {
         return std::vector<array>{x[0] * (array(1.f) - tanh(x[3])) + x[1] * tanh(x[2])};
     });
     return tensor(blend({as_array(current), as_array(message), as_array(gain), as_array(forget)}).front());
 }
-Tensor loop_clip(const Tensor& input, const Tensor& weight, double limit, bool clip) {
+tensor::Tensor loop_clip(const tensor::Tensor& input, const tensor::Tensor& weight, double limit, bool clip) {
     if (clip)
         return tensor(
             clip_norm(as_array(input), weight ? std::optional<array>(as_array(weight)) : std::nullopt, limit));
     return tensor(
         fast::rms_norm(as_array(input), weight ? std::optional<array>(as_array(weight)) : std::nullopt, limit));
 }
-Tensor loop_position_scale(const Tensor& input, const Tensor& positions, double floor, double alpha) {
+tensor::Tensor loop_position_scale(const tensor::Tensor& input, const tensor::Tensor& positions, double floor,
+                                   double alpha) {
     const auto& x = as_array(input);
     auto scale =
         array(1.f) +
         log(maximum((astype(as_array(positions), float32) + array(1.f)) / float(floor), array(1.f))) * float(alpha);
     return tensor(x * reshape(scale, {-1, x.shape(1), 1, 1}));
 }
-Tensor residual_convolution(std::span<Tensor* const> histories, const Tensor& input, const Tensor& weight,
-                            const Tensor& dynamic) {
+tensor::Tensor residual_convolution(std::span<tensor::Tensor* const> histories, const tensor::Tensor& input,
+                                    const tensor::Tensor& weight, const tensor::Tensor& dynamic) {
     if (histories.empty() || (histories.size() > 1 && histories.size() != std::size_t(input.size(0))))
         throw std::invalid_argument("convolution state batch mismatch");
     std::vector<array> states;
@@ -409,13 +412,14 @@ Tensor residual_convolution(std::span<Tensor* const> histories, const Tensor& in
     }
     return tensor(std::move(result));
 }
-void retain_convolution(Tensor& history, const Tensor& previous, const Tensor& input, std::int64_t retained) {
+void retain_convolution(tensor::Tensor& history, const tensor::Tensor& previous, const tensor::Tensor& input,
+                        std::int64_t retained) {
     if (retained < 0 || retained > input.size(1))
         throw std::invalid_argument("invalid convolution prefix");
     auto joined = concatenate({as_array(previous), as_array(input)}, 1);
     history = tensor(contiguous(time_slice(joined, int(retained), int(retained + previous.size(1)))));
 }
-Tensor situ(const Tensor& projected, double beta, double linear_beta) {
+tensor::Tensor situ(const tensor::Tensor& projected, double beta, double linear_beta) {
     static const auto activate = compile([](const std::vector<array>& x) {
         const auto parts = split(astype(x[0], float32), Shape{x[0].shape(-1) / 2}, -1);
         return std::vector<array>{
@@ -424,13 +428,14 @@ Tensor situ(const Tensor& projected, double beta, double linear_beta) {
     return tensor(activate({as_array(projected), array(float(beta)), array(float(linear_beta))}).front());
 }
 
-Tensor relative_attention(const Tensor& query, const Tensor& key, const Tensor& value, const Tensor&,
-                          const Tensor& bias, const Tensor& sinks, std::span<const RelativeCache> caches,
-                          std::span<const RelativeCache> staged, std::span<const std::int64_t> cursors, const Tensor&) {
+tensor::Tensor relative_attention(const tensor::Tensor& query, const tensor::Tensor& key, const tensor::Tensor& value,
+                                  const tensor::Tensor&, const tensor::Tensor& bias, const tensor::Tensor& sinks,
+                                  std::span<const RelativeCache> caches, std::span<const RelativeCache> staged,
+                                  std::span<const std::int64_t> cursors, const tensor::Tensor&) {
     if (!staged.empty() || caches.empty() || caches.size() != cursors.size() ||
         (caches.size() > 1 && caches.size() != std::size_t(query.size(0))))
         throw std::invalid_argument("relative attention cache geometry mismatch");
-    const auto select_row = [&](const Tensor& x, int row) {
+    const auto select_row = [&](const tensor::Tensor& x, int row) {
         if (caches.size() == 1)
             return as_array(x);
         auto start = Shape(x.dim(), 0), stop = as_array(x).shape();
@@ -485,15 +490,16 @@ Tensor relative_attention(const Tensor& query, const Tensor& key, const Tensor& 
     return tensor(output.size() == 1 ? output.front() : concatenate(output, 0));
 }
 
-Tensor relative_attention_project(const Tensor& attended, const Tensor& gate, const Tensor& weight) {
+tensor::Tensor relative_attention_project(const tensor::Tensor& attended, const tensor::Tensor& gate,
+                                          const tensor::Tensor& weight) {
     auto flat = ops::reshape(ops::transpose(attended, 1, 2), {attended.size(0), attended.size(2), -1});
     return ops::sigmoid_project(flat, gate, weight);
 }
 
-std::vector<Tensor> loop_controls(std::span<const LoopControl> controls, double epsilon) {
+std::vector<tensor::Tensor> loop_controls(std::span<const LoopControl> controls, double epsilon) {
     if (std::abs(epsilon - 1e-6) > 1e-12)
         throw std::invalid_argument("loop controller epsilon must be 1e-6");
-    std::vector<Tensor> result;
+    std::vector<tensor::Tensor> result;
     for (const auto& c : controls) {
         Controller control(metal::ffn_projection(c.down), metal::ffn_projection(c.gain),
                            metal::ffn_projection(c.forget));
@@ -501,9 +507,9 @@ std::vector<Tensor> loop_controls(std::span<const LoopControl> controls, double 
     }
     return result;
 }
-RoutedExperts situ_experts(const Tensor& input, const Tensor& ids, const Tensor& coefficients, const Tensor& gate_up,
-                           const Tensor& down, double beta, double linear_beta, std::int64_t, std::int64_t,
-                           std::int64_t, std::int64_t) {
+RoutedExperts situ_experts(const tensor::Tensor& input, const tensor::Tensor& ids, const tensor::Tensor& coefficients,
+                           const tensor::Tensor& gate_up, const tensor::Tensor& down, double beta, double linear_beta,
+                           std::int64_t, std::int64_t, std::int64_t, std::int64_t) {
     const auto activated = situ(ops::project(input, gate_up, ids), beta, linear_beta);
     if (const auto* encoded = down.representation<encoding::MetalTensor>()) {
         const auto* gguf = encoded->linear().gguf_weight_ref();
@@ -513,22 +519,23 @@ RoutedExperts situ_experts(const Tensor& input, const Tensor& ids, const Tensor&
     }
     return {ops::weighted_reduce(ops::project(activated, down, ids), coefficients), true};
 }
-std::optional<Tensor> routed_residual_convolution(std::span<Tensor* const>, const Tensor&, const Tensor&, const Tensor&,
-                                                  const Tensor&) {
+std::optional<tensor::Tensor> routed_residual_convolution(std::span<tensor::Tensor* const>, const tensor::Tensor&,
+                                                          const tensor::Tensor&, const tensor::Tensor&,
+                                                          const tensor::Tensor&) {
     return std::nullopt;
 }
-std::array<Tensor, 4> normalize_loop_projections(std::span<const LoopProjectionNormalization> inputs,
-                                                 const Tensor& positions, double position_floor,
-                                                 double position_alpha) {
+std::array<tensor::Tensor, 4> normalize_loop_projections(std::span<const LoopProjectionNormalization> inputs,
+                                                         const tensor::Tensor& positions, double position_floor,
+                                                         double position_alpha) {
     if (inputs.size() != 4)
         throw std::invalid_argument("loop attention requires four projections");
-    std::array<Tensor, 4> result;
+    std::array<tensor::Tensor, 4> result;
     for (std::size_t i = 0; i < inputs.size(); ++i) {
         const auto& p = inputs[i];
         auto value = loop_clip(p.input, p.weight, p.limit, p.clip);
         if (p.position_scale)
             value = loop_position_scale(value, positions, position_floor, position_alpha);
-        result[i] = p.head_major_half ? contiguous(transpose(cast(value, kFloat16), 1, 2)) : value;
+        result[i] = p.head_major_half ? contiguous(transpose(cast(value, tensor::kFloat16), 1, 2)) : value;
     }
     return result;
 }

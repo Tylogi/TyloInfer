@@ -17,7 +17,7 @@ int main(int argc, char** argv) try {
         if (option == "--attention-prefix-check")
             return tyloi::cuda::test::runtime_state::check_attention_logical_prefix()
                        ? 0
-                       : test_check::skip_test("FP16 MMA requires Volta or newer");
+                       : tyloi::test::skip_test("FP16 MMA requires Volta or newer");
         else if (option == "--tq-tp-check")
             tyloi::cuda::test::runtime_state::check_tq_parallel(execution, devices);
         else if (option == "--kv-expert-loan-check") {

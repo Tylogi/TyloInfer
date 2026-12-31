@@ -23,7 +23,7 @@ models::DecodeOptions model_graph_policy(const models::Info& info, bool enabled)
     return options;
 }
 
-Capture::Capture(Executor& executor, Residency& weights, Budget& budget, Device device,
+Capture::Capture(Executor& executor, Residency& weights, Budget& budget, tensor::Device device,
                  std::optional<std::size_t> dense_replay_growth)
     : executor_(executor), weights_(weights), budget_(budget), device_(device),
       dense_replay_growth_(dense_replay_growth) {}
@@ -145,13 +145,12 @@ void Capture::finish() {
         target_ = false;
     }
 }
-void Capture::drain() {
-    drain_owners(executor_, weights_);
-}
+void Capture::drain() { drain_owners(executor_, weights_); }
 
 namespace {
 std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job, models::State& state, Executor& executor,
-                                          Residency& weights, Budget& budget, Device device, bool require_result,
+                                          Residency& weights, Budget& budget, tensor::Device device,
+                                          bool require_result,
                                           std::optional<std::size_t> dense_replay_growth = std::nullopt,
                                           std::optional<std::size_t>* deferred_routed_restore = nullptr) {
     const Residency::PinnedRecovery required_pinned(weights, device);
@@ -185,8 +184,8 @@ std::optional<models::Decoded> run_decode(StepSequence<models::Decoded> job, mod
         if (result) {
             if (executor.requires_state_on_submit())
                 executor.submit(state.storage());
-            const std::array<Tensor, 5> outputs{result->hidden, result->raw, result->logits, result->compact,
-                                                result->ids};
+            const std::array<tensor::Tensor, 5> outputs{result->hidden, result->raw, result->logits, result->compact,
+                                                        result->ids};
             executor.submit(outputs);
         }
         capture.finish();
@@ -226,7 +225,7 @@ std::optional<models::Decoded> decode(const models::CausalModel& model, models::
     return result;
 }
 void warmup(const models::CausalModel& model, models::State& state, Executor& executor, Residency& weights,
-            Budget& budget, Device device, models::DecodeOptions options) {
+            Budget& budget, tensor::Device device, models::DecodeOptions options) {
     (void)run_decode(model.warmup(state, options), state, executor, weights, budget, device, false);
 }
 
@@ -235,10 +234,10 @@ std::int64_t decode_bucket(std::int64_t planned_len, std::int64_t context_capaci
     return std::min(((planned_len + quantum - 1) / quantum) * quantum, context_capacity);
 }
 
-Decode::Decode(std::int64_t capacity, Device target, std::unique_ptr<Executor::Graph> execution_graph)
+Decode::Decode(std::int64_t capacity, tensor::Device target, std::unique_ptr<Executor::Graph> execution_graph)
     : device(target), graph(std::move(execution_graph)), generated_capacity(std::max<std::int64_t>(capacity, 2048)) {}
 void Decode::ensure_storage(std::int64_t vocabulary) {
-    const auto i64 = TensorOptions().dtype(kInt64).device(device);
+    const auto i64 = tensor::TensorOptions().dtype(tensor::kInt64).device(device);
     if (!static_input)
         static_input = ops::empty({1, 1}, i64);
     if (!static_pos)
@@ -250,11 +249,11 @@ void Decode::ensure_storage(std::int64_t vocabulary) {
     if (!generated)
         generated = ops::empty({generated_capacity}, i64);
     if (!random)
-        random = ops::empty({1}, TensorOptions().dtype(kFloat32).device(device));
+        random = ops::empty({1}, tensor::TensorOptions().dtype(tensor::kFloat32).device(device));
     if (!counts)
-        counts = ops::empty({vocabulary}, TensorOptions().dtype(kInt32).device(device));
+        counts = ops::empty({vocabulary}, tensor::TensorOptions().dtype(tensor::kInt32).device(device));
 }
-void Decode::initialize_inputs(const Tensor& pending, std::int64_t position, Tensor& random_host) {
+void Decode::initialize_inputs(const tensor::Tensor& pending, std::int64_t position, tensor::Tensor& random_host) {
     ops::copy_into(static_input, ops::reshape(pending, {1, 1}));
     auto first_generated = ops::slice(generated, 0, 0, 1);
     ops::copy_into(first_generated, ops::reshape(pending, {1}));
@@ -265,13 +264,13 @@ void Decode::initialize_inputs(const Tensor& pending, std::int64_t position, Ten
     upload_random(random_host);
     graph->wait();
 }
-void Decode::upload_random(const Tensor& random_host) { ops::copy_into(random, random_host); }
-void Decode::capture_next(Tensor next) {
+void Decode::upload_random(const tensor::Tensor& random_host) { ops::copy_into(random, random_host); }
+void Decode::capture_next(tensor::Tensor next) {
     static_next = std::move(next);
     ops::decode_commit(static_next, generated, static_step, static_input, static_pos, static_len);
 }
 bool Decode::matches(std::int64_t planned, const SamplingParams& sampling, bool greedy,
-                     std::span<const Tensor> owners) const {
+                     std::span<const tensor::Tensor> owners) const {
     return valid_ && planned_len == planned && greedy_ == greedy &&
            (greedy || (temperature_ == sampling.temperature && top_k_ == sampling.top_k && top_p_ == sampling.top_p)) &&
            presence_ == sampling.presence_penalty && frequency_ == sampling.frequency_penalty &&

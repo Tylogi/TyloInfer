@@ -11,14 +11,14 @@ using native_ops_detail::align_for_broadcast;
 using native_ops_detail::normalize_dimension;
 
 /** Require a dense CPU tensor before accessing host storage. */
-void cpu(const DenseTensor& tensor) {
+void cpu(const tensor::DenseTensor& tensor) {
     tensor.require_dense();
     if (!tensor.is_cpu())
         throw std::invalid_argument("host indexing requires CPU tensors");
 }
 
 /** Require host operands to refer to the same device. */
-void same_device(const DenseTensor& left, const DenseTensor& right) {
+void same_device(const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
     cpu(right);
     if (left.device() != right.device())
         throw std::invalid_argument("host indexing device mismatch");
@@ -40,16 +40,17 @@ void geometry(const std::vector<std::int64_t>& shape, std::size_t element_size) 
 }
 
 /** Validate the entire index tensor and retain exact integer values. */
-std::vector<std::int64_t> indices(const DenseTensor& tensor, std::int64_t extent, bool vector) {
+std::vector<std::int64_t> indices(const tensor::DenseTensor& tensor, std::int64_t extent, bool vector) {
     cpu(tensor);
-    if ((vector && tensor.dim() != 1) || (tensor.scalar_type() != kInt32 && tensor.scalar_type() != kInt64))
+    if ((vector && tensor.dim() != 1) ||
+        (tensor.scalar_type() != tensor::kInt32 && tensor.scalar_type() != tensor::kInt64))
         throw std::invalid_argument("indices must be an int32 or int64 tensor of the required rank");
     const auto view = tensor.view_descriptor();
     std::vector<std::int64_t> result;
     result.reserve(static_cast<std::size_t>(tensor.numel()));
     for (std::int64_t i = 0; i < tensor.numel(); ++i) {
         const auto* p = pointer(view, offset(view, i));
-        const auto value = tensor.scalar_type() == kInt32
+        const auto value = tensor.scalar_type() == tensor::kInt32
                                ? static_cast<std::int64_t>(*static_cast<const std::int32_t*>(p))
                                : *static_cast<const std::int64_t*>(p);
         if (value < 0 || value >= extent)
@@ -70,7 +71,7 @@ std::vector<std::int64_t> coordinates(std::int64_t linear, const std::vector<std
 }
 
 /** Resolve coordinates using the strides of the original view. */
-std::int64_t at(const TensorView& view, const std::vector<std::int64_t>& coord) {
+std::int64_t at(const tensor::TensorView& view, const std::vector<std::int64_t>& coord) {
     std::int64_t result = 0;
     for (std::size_t i = 0; i < coord.size(); ++i)
         result += coord[i] * view.strides[i];
@@ -78,7 +79,7 @@ std::int64_t at(const TensorView& view, const std::vector<std::int64_t>& coord) 
 }
 
 /** Snapshot a logical tensor so writes cannot change an aliased source. */
-std::vector<std::byte> snapshot(const DenseTensor& input) {
+std::vector<std::byte> snapshot(const tensor::DenseTensor& input) {
     const auto bytes = product(input.numel(), static_cast<std::int64_t>(input.element_size()));
     std::vector<std::byte> result(static_cast<std::size_t>(bytes));
     const auto view = input.view_descriptor();
@@ -88,9 +89,10 @@ std::vector<std::byte> snapshot(const DenseTensor& input) {
 }
 
 /** Snapshot a broadcast mask before a potentially aliased mutation. */
-std::vector<std::uint8_t> flags(const DenseTensor& mask, std::span<const std::int64_t> shape, std::int64_t count) {
+std::vector<std::uint8_t> flags(const tensor::DenseTensor& mask, std::span<const std::int64_t> shape,
+                                std::int64_t count) {
     cpu(mask);
-    if (mask.scalar_type() == kFloat8E4M3FN)
+    if (mask.scalar_type() == tensor::kFloat8E4M3FN)
         throw std::invalid_argument("CPU FP8 mask is format-specific");
     const auto view = align_for_broadcast(mask, shape);
     std::vector<std::uint8_t> result(static_cast<std::size_t>(count));
@@ -100,7 +102,8 @@ std::vector<std::uint8_t> flags(const DenseTensor& mask, std::span<const std::in
 }
 } // namespace
 
-DenseTensor index_select(const DenseTensor& input, std::int64_t dimension, const DenseTensor& index) {
+tensor::DenseTensor index_select(const tensor::DenseTensor& input, std::int64_t dimension,
+                                 const tensor::DenseTensor& index) {
     cpu(input);
     same_device(input, index);
     const auto axis = normalize_dimension(dimension, input.dim());
@@ -119,7 +122,7 @@ DenseTensor index_select(const DenseTensor& input, std::int64_t dimension, const
     return output;
 }
 
-DenseTensor gather(const DenseTensor& input, std::int64_t dimension, const DenseTensor& index) {
+tensor::DenseTensor gather(const tensor::DenseTensor& input, std::int64_t dimension, const tensor::DenseTensor& index) {
     cpu(input);
     same_device(input, index);
     if (input.dim() != index.dim())
@@ -142,9 +145,9 @@ DenseTensor gather(const DenseTensor& input, std::int64_t dimension, const Dense
     return output;
 }
 
-DenseTensor repeat(const DenseTensor& input, std::span<const std::int64_t> repeats) {
+tensor::DenseTensor repeat(const tensor::DenseTensor& input, std::span<const std::int64_t> repeats) {
     cpu(input);
-    if (repeats.size() < static_cast<std::size_t>(input.dim()) || repeats.size() > kMaximumTensorRank)
+    if (repeats.size() < static_cast<std::size_t>(input.dim()) || repeats.size() > tensor::kMaximumTensorRank)
         throw std::invalid_argument("repeat rank mismatch");
     const auto pad = repeats.size() - static_cast<std::size_t>(input.dim());
     std::vector<std::int64_t> shape(repeats.size());
@@ -167,7 +170,7 @@ DenseTensor repeat(const DenseTensor& input, std::span<const std::int64_t> repea
     return output;
 }
 
-DenseTensor repeat_interleave(const DenseTensor& input, std::int64_t repeats, std::int64_t dimension) {
+tensor::DenseTensor repeat_interleave(const tensor::DenseTensor& input, std::int64_t repeats, std::int64_t dimension) {
     cpu(input);
     const auto axis = normalize_dimension(dimension, input.dim());
     auto shape = input.sizes().vec();
@@ -187,7 +190,8 @@ DenseTensor repeat_interleave(const DenseTensor& input, std::int64_t repeats, st
     return output;
 }
 
-void index_copy(DenseTensor& destination, std::int64_t dimension, const DenseTensor& index, const DenseTensor& source) {
+void index_copy(tensor::DenseTensor& destination, std::int64_t dimension, const tensor::DenseTensor& index,
+                const tensor::DenseTensor& source) {
     cpu(destination);
     same_device(destination, source);
     same_device(destination, index);
@@ -210,7 +214,8 @@ void index_copy(DenseTensor& destination, std::int64_t dimension, const DenseTen
     }
 }
 
-void index_fill(DenseTensor& destination, std::int64_t dimension, const DenseTensor& index, double value) {
+void index_fill(tensor::DenseTensor& destination, std::int64_t dimension, const tensor::DenseTensor& index,
+                double value) {
     cpu(destination);
     same_device(destination, index);
     const auto axis = normalize_dimension(dimension, destination.dim());
@@ -230,7 +235,7 @@ void index_fill(DenseTensor& destination, std::int64_t dimension, const DenseTen
     }
 }
 
-void masked_fill(DenseTensor& destination, const DenseTensor& mask, double value) {
+void masked_fill(tensor::DenseTensor& destination, const tensor::DenseTensor& mask, double value) {
     cpu(destination);
     same_device(destination, mask);
     const auto shape = destination.sizes().vec();
@@ -243,7 +248,7 @@ void masked_fill(DenseTensor& destination, const DenseTensor& mask, double value
             std::memcpy(pointer(out, offset(out, i)), encoded.data(), destination.element_size());
 }
 
-DenseTensor masked_select(const DenseTensor& input, const DenseTensor& mask) {
+tensor::DenseTensor masked_select(const tensor::DenseTensor& input, const tensor::DenseTensor& mask) {
     cpu(input);
     same_device(input, mask);
     const auto shape = input.sizes().vec();

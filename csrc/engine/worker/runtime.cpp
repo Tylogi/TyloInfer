@@ -53,7 +53,7 @@ std::filesystem::path path_value(std::string_view value, std::string_view field)
     if (value.empty())
         throw std::invalid_argument(std::string(field) + " must not be empty");
     require_no_nul(value, field);
-    return path_from_utf8(value);
+    return io::path_from_utf8(value);
 }
 
 std::string model_path(const ModelSourceSpec& source, std::string_view field = "source.model_path") {
@@ -96,14 +96,14 @@ void parse_range(std::string_view value, std::unordered_set<int>& output) {
     }
 }
 
-std::vector<int> placement_devices(const PlacementSpec& placement, DeviceType backend) {
+std::vector<int> placement_devices(const PlacementSpec& placement, tensor::DeviceType backend) {
     std::vector<int> result;
     result.reserve(static_cast<std::size_t>(placement.devices_size()));
     for (const auto& id : placement.devices()) {
         if (id.has_uuid() && !id.uuid().empty())
             invalid("placement device UUIDs are not supported by this worker");
         if (id.has_backend()) {
-            const auto expected = backend == DeviceType::cuda ? BACKEND_KIND_CUDA : BACKEND_KIND_METAL;
+            const auto expected = backend == tensor::DeviceType::cuda ? BACKEND_KIND_CUDA : BACKEND_KIND_METAL;
             if (id.backend() != expected)
                 throw std::invalid_argument("placement device backend does not match this worker");
         }
@@ -115,7 +115,7 @@ std::vector<int> placement_devices(const PlacementSpec& placement, DeviceType ba
         result.push_back(index);
     }
     // CUDA numbers the Host-selected devices in CUDA_VISIBLE_DEVICES order.
-    if (backend == DeviceType::cuda)
+    if (backend == tensor::DeviceType::cuda)
         for (std::size_t i = 0; i < result.size(); ++i)
             result[i] = static_cast<int>(i);
     if (!placement.split_ratios().empty() && placement.split_ratios_size() != placement.devices_size())
@@ -127,11 +127,11 @@ std::vector<int> placement_devices(const PlacementSpec& placement, DeviceType ba
 }
 
 #if TYLOINFER_WORKER_CUDA
-constexpr DeviceType worker_backend = DeviceType::cuda;
+constexpr tensor::DeviceType worker_backend = tensor::DeviceType::cuda;
 #elif TYLOINFER_WORKER_METAL
-constexpr DeviceType worker_backend = DeviceType::metal;
+constexpr tensor::DeviceType worker_backend = tensor::DeviceType::metal;
 #else
-constexpr DeviceType worker_backend = DeviceType::cpu;
+constexpr tensor::DeviceType worker_backend = tensor::DeviceType::cpu;
 #endif
 
 EngineOptions options_for(const LoadSpec& spec, const ModelSourceSpec& source, bool paired = false) {
@@ -152,7 +152,7 @@ EngineOptions options_for(const LoadSpec& spec, const ModelSourceSpec& source, b
     if (source.plugin_paths_size())
         invalid("source.plugin_paths are not supported by the worker loader");
 
-    options.device = Device(worker_backend);
+    options.device = tensor::Device(worker_backend);
     if (spec.has_placement() && !paired) {
         const auto& placement = spec.placement();
         auto devices = placement_devices(placement, worker_backend);

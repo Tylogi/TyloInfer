@@ -16,16 +16,16 @@ namespace tyloi::cuda {
 // this scope owns reuse and stream lifetime, without retaining serving state.
 class ProjectionInputScope {
   public:
-    using Packet = std::vector<DenseTensor>;
+    using Packet = std::vector<tensor::DenseTensor>;
     struct Key {
         const void* layout = nullptr;
         std::int64_t variant = 0;
         std::span<const std::int8_t> basis;
-        const DenseTensor* device_basis = nullptr;
+        const tensor::DenseTensor* device_basis = nullptr;
         bool (*compatible)(std::int64_t, std::int64_t) = nullptr;
     };
 
-    explicit ProjectionInputScope(const DenseTensor& input, bool cross_stream = false)
+    explicit ProjectionInputScope(const tensor::DenseTensor& input, bool cross_stream = false)
         : source_(input), previous_(active_), cross_stream_(cross_stream) {
         if (!input.defined() || !input.is_cuda() || !input.is_contiguous() || !input.dim())
             return;
@@ -45,9 +45,9 @@ class ProjectionInputScope {
     ProjectionInputScope& operator=(const ProjectionInputScope&) = delete;
 
     std::size_t packets() const noexcept { return owner_ ? owner_->entries_.size() : 0; }
-    static bool accepts(const DenseTensor& input) { return active_ && active_->matches(input); }
+    static bool accepts(const tensor::DenseTensor& input) { return active_ && active_->matches(input); }
 
-    static Packet find(const DenseTensor& input, const Key& key) {
+    static Packet find(const tensor::DenseTensor& input, const Key& key) {
         if (!accepts(input))
             return {};
         const auto stream = current_stream(input.get_device());
@@ -55,7 +55,7 @@ class ProjectionInputScope {
             if (entry.layout != key.layout ||
                 !(key.compatible ? key.compatible(entry.variant, key.variant) : entry.variant == key.variant) ||
                 !std::ranges::equal(entry.basis, key.basis) ||
-                !same_view(entry.device_basis, key.device_basis ? *key.device_basis : DenseTensor{}))
+                !same_view(entry.device_basis, key.device_basis ? *key.device_basis : tensor::DenseTensor{}))
                 continue;
             if (entry.producer.stream() != stream.stream()) {
                 if (!entry.ready)
@@ -70,7 +70,7 @@ class ProjectionInputScope {
         return {};
     }
 
-    static Packet publish(const DenseTensor& input, const Key& key, Packet values) {
+    static Packet publish(const tensor::DenseTensor& input, const Key& key, Packet values) {
         if (!accepts(input) || values.empty())
             return values;
         Entry entry;
@@ -109,12 +109,12 @@ class ProjectionInputScope {
         const void* layout = nullptr;
         std::int64_t variant = 0;
         std::vector<std::int8_t> basis;
-        DenseTensor device_basis;
+        tensor::DenseTensor device_basis;
         Packet values;
         StreamHandle producer;
         std::shared_ptr<Event> ready;
     };
-    static bool same_view(const DenseTensor& left, const DenseTensor& right) {
+    static bool same_view(const tensor::DenseTensor& left, const tensor::DenseTensor& right) {
         if (!left.defined() || !right.defined())
             return left.defined() == right.defined();
         if (!(left.storage() == right.storage() && left.byte_offset() == right.byte_offset() &&
@@ -126,14 +126,14 @@ class ProjectionInputScope {
                 return false;
         return true;
     }
-    bool matches(const DenseTensor& input) const {
+    bool matches(const tensor::DenseTensor& input) const {
         // Contiguous flatten/reshape views denote the same rows and columns.
         return input.defined() && input.dim() && input.is_contiguous() && input.storage() == source_.storage() &&
                input.byte_offset() == source_.byte_offset() && input.device() == source_.device() &&
                input.scalar_type() == source_.scalar_type() && input.numel() == source_.numel() &&
                input.size(-1) == source_.size(-1);
     }
-    DenseTensor source_;
+    tensor::DenseTensor source_;
     ProjectionInputScope* previous_ = nullptr;
     ProjectionInputScope* owner_ = nullptr;
     bool cross_stream_ = false;

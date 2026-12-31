@@ -29,9 +29,9 @@ template <class Model = models::qwen4_exp::Model, class Layer = models::qwen4_ex
 Model qwen4_test_model(TestExecution& test, int layers = 1) {
     constexpr std::int64_t hidden = 32, width = 128, kernel = 4, channels = 3 * width;
     constexpr std::int64_t vocab = 16, maximum = 512;
-    const auto options = TensorOptions{}.device(test.device).dtype(kFloat32);
-    const auto data = [&](std::vector<std::int64_t> shape, float phase) -> Tensor {
-        auto host = cuda::empty(shape, options.device(kCPU));
+    const auto options = tensor::TensorOptions{}.device(test.device).dtype(tensor::kFloat32);
+    const auto data = [&](std::vector<std::int64_t> shape, float phase) -> tensor::Tensor {
+        auto host = cuda::empty(shape, options.device(tensor::kCPU));
         for (std::int64_t i = 0; i < host.numel(); ++i)
             host.data_ptr<float>()[i] = .03f * std::sin(float(i) * .037f + phase);
         return host.to(test.device);
@@ -89,12 +89,13 @@ template <bool experimental> void qwen4_batch_restore() {
     TestExecution test;
     auto model = qwen4_test_model<Model, Layer>(test);
     State first(model), second(model);
-    const auto prefix = cuda::arange(1, 4, TensorOptions{}.device(test.device).dtype(kInt64)).reshape({1, 3});
+    const auto prefix =
+        cuda::arange(1, 4, tensor::TensorOptions{}.device(test.device).dtype(tensor::kInt64)).reshape({1, 3});
     for (auto* state : {&first, &second})
         (void)model.forward({.ids = prefix, .advance = true}, *state);
     Graph graph(model);
     const std::vector<State*> rows{&first, &second};
-    const Tensor ids = cuda::tensor(std::vector<std::int64_t>{4, 5}).reshape({2, 1});
+    const tensor::Tensor ids = cuda::tensor(std::vector<std::int64_t>{4, 5}).reshape({2, 1});
     const auto decode = [&](bool greedy) {
         engine::Capture capture(test.executor, test.weights, test.budget, test.device);
         auto planner = graph.plan(rows, greedy);
@@ -130,10 +131,10 @@ template <bool experimental> void qwen4_batch_restore() {
 void qwen4_discovery_retry() {
     TestExecution test;
     auto model = qwen4_test_model(test);
-    const auto options = TensorOptions{}.device(test.device).dtype(kFloat32);
+    const auto options = tensor::TensorOptions{}.device(test.device).dtype(tensor::kFloat32);
 
     models::qwen4_exp::State retry(model), control(model);
-    const auto prefix = cuda::arange(1, 4, options.dtype(kInt64)).reshape({1, 3});
+    const auto prefix = cuda::arange(1, 4, options.dtype(tensor::kInt64)).reshape({1, 3});
     for (auto* state : {&retry, &control})
         (void)model.forward({.ids = prefix, .advance = true}, *state);
     const auto previous_position = retry.position();
@@ -145,14 +146,14 @@ void qwen4_discovery_retry() {
     struct DiscoveryRejected : std::runtime_error {
         DiscoveryRejected() : std::runtime_error("injected Qwen4 discovery admission failure") {}
     };
-    std::vector<std::vector<std::pair<Device, std::size_t>>> discoveries;
+    std::vector<std::vector<std::pair<tensor::Device, std::size_t>>> discoveries;
     const models::ForwardOptions forward_options{};
     const models::DecodeOptions decode_options{};
     const auto decode = [&](models::qwen4_exp::State& state, std::int64_t token, bool reject) {
         discoveries.clear();
         engine::Capture capture(test.executor, test.weights, test.budget, test.device);
-        auto job = model.decode({.ids = cuda::full({1, 1}, token, options.dtype(kInt64))}, state, forward_options,
-                                decode_options);
+        auto job = model.decode({.ids = cuda::full({1, 1}, token, options.dtype(tensor::kInt64))}, state,
+                                forward_options, decode_options);
         std::optional<models::Decoded> result;
         while (auto step = job.next()) {
             if (step.graph) {
@@ -223,12 +224,12 @@ template <bool attention_input> void qwen4_draft_taps() {
     config.window = 512;
     model.parts = std::make_unique<Components>();
     model.parts->mtp = std::make_unique<models::dflash2::Draft>(model, config, test.device);
-    const auto options = TensorOptions{}.device(test.device).dtype(kInt64);
+    const auto options = tensor::TensorOptions{}.device(test.device).dtype(tensor::kInt64);
     const auto ids = cuda::full({1, 129}, std::int64_t(3), options);
     const char* phase = "reference";
-    const auto close = [&](const Tensor& actual, const Tensor& expected) {
-        const auto a = actual.dense().to(kFloat32).cpu().contiguous();
-        const auto b = expected.dense().to(kFloat32).cpu().contiguous();
+    const auto close = [&](const tensor::Tensor& actual, const tensor::Tensor& expected) {
+        const auto a = actual.dense().to(tensor::kFloat32).cpu().contiguous();
+        const auto b = expected.dense().to(tensor::kFloat32).cpu().contiguous();
         require(a.sizes() == b.sizes(), "Qwen4 draft tap shape changed");
         for (std::int64_t i = 0; i < a.numel(); ++i) {
             const auto x = a.data_ptr<float>()[i], y = b.data_ptr<float>()[i];
@@ -244,7 +245,7 @@ template <bool attention_input> void qwen4_draft_taps() {
         const std::vector<std::int64_t> tokens{1, 3, 3, 3, 3, 2, 4, 4, 4, 4, 5};
         const std::vector<MediaSpan> media{{1, 5, "A", 2}, {6, 10, "B", 2}};
         const auto axes = build_grid_mrope_positions(tokens, 3, 4, 2, {{1, 4, 4}}, {{1, 4, 4}});
-        const auto positions = ops::reshape(ops::cast(ops::tensor(axes.values, test.device), kInt64), {3, -1});
+        const auto positions = ops::reshape(ops::cast(ops::tensor(axes.values, test.device), tensor::kInt64), {3, -1});
         const auto input = ops::reshape(ops::tensor(tokens, test.device), {1, -1});
         const auto prefill = [&](State& state, int begin, int end) {
             return model.forward({.ids = ops::slice(input, 1, begin, end),
@@ -268,7 +269,7 @@ template <bool attention_input> void qwen4_draft_taps() {
     }
     State eager(model);
     models::Input::Trace trace;
-    Tensor raw;
+    tensor::Tensor raw;
     (void)model.forward({.ids = ids, .trace = &trace, .raw_hidden = &raw, .advance = true}, eager);
     if constexpr (attention_input)
         close(raw, model.layers[1]->attention_gr.pre(trace.at(1)).mixed);

@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-namespace tyloi::engine {
+namespace tyloi::text {
 
 // Model output assembly: stop sequences and UTF-8 boundaries are independent
 // of the wire protocol and of the device executing the model.
@@ -30,18 +30,18 @@ class TextEmitter {
     bool stopped_ = false;
 };
 
-bool needs_chat_parser(const ParserPlan& plan);
+bool needs_chat_parser(const chat::ParserPlan& plan);
 
 class ChatStream {
   public:
-    explicit ChatStream(std::shared_ptr<const ParserPlan> plan);
+    explicit ChatStream(std::shared_ptr<const chat::ParserPlan> plan);
     bool grouped() const;
-    void parse(const std::string& generated, bool partial, const std::string& request_id, InferenceResult& result,
-               TokenOutput& output);
+    void parse(const std::string& generated, bool partial, const std::string& request_id,
+               engine::InferenceResult& result, engine::TokenOutput& output);
 
   private:
-    std::shared_ptr<const ParserPlan> plan_;
-    Message previous_;
+    std::shared_ptr<const chat::ParserPlan> plan_;
+    engine::Message previous_;
 };
 
-} // namespace tyloi::engine
+} // namespace tyloi::text

@@ -16,7 +16,7 @@ class MfqExpertImageSource;
 
 namespace tyloi {
 
-class MfeTensor final : public TensorImpl, public weights::ExpertImageProvider {
+class MfeTensor final : public tensor::TensorImpl, public weights::ExpertImageProvider {
   public:
     struct Shard {
         int device = 0;
@@ -37,9 +37,9 @@ class MfeTensor final : public TensorImpl, public weights::ExpertImageProvider {
     std::shared_ptr<weights::RoutedExpertBank> routed_bank;
     std::shared_ptr<const weights::MfqExpertImageSource> representation;
     std::vector<Shard> shards;
-    Device source_device;
+    tensor::Device source_device;
 
-    const weights::RoutedExpertBank* expert_images(Device device) const override {
+    const weights::RoutedExpertBank* expert_images(tensor::Device device) const override {
         return routed_bank && device == routed_bank->target ? routed_bank.get() : nullptr;
     }
 
@@ -50,13 +50,13 @@ class MfeTensor final : public TensorImpl, public weights::ExpertImageProvider {
     std::size_t nbytes() const override;
     std::size_t backing_nbytes() const override;
     std::int64_t size(std::int64_t dimension) const override;
-    ScalarType scalar_type() const noexcept override { return kFloat16; }
-    const Device& device() const noexcept override;
+    tensor::ScalarType scalar_type() const noexcept override { return tensor::kFloat16; }
+    const tensor::Device& device() const noexcept override;
     bool is_contiguous() const noexcept override { return false; }
     bool is_encoded() const noexcept override { return true; }
-    std::vector<const DenseTensor*> buffers() const override;
+    std::vector<const tensor::DenseTensor*> buffers() const override;
     void record_stream(std::uintptr_t stream, std::shared_ptr<void> lifetime = {}) const override;
-    std::shared_ptr<TensorImpl> relocated(Device target) const override;
+    std::shared_ptr<tensor::TensorImpl> relocated(tensor::Device target) const override;
 };
 
 } // namespace tyloi

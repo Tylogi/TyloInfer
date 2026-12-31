@@ -11,21 +11,7 @@
 #include <variant>
 #include <vector>
 
-namespace tyloi::engine {
-
-struct PrefillTiming {
-    size_t prompt_tokens = 0;
-    // Language-model prompt evaluation only.
-    double llm_ms = 0.0;
-    // Vision/audio encoder and multimodal projector work preceding the LLM.
-    double multimodal_ms = 0.0;
-    // Complete model-side prefill wall time.
-    double model_ms = 0.0;
-};
-
-using Metrics = std::vector<std::pair<std::string, double>>;
-
-namespace mtp {
+namespace tyloi::engine::mtp {
 
 inline constexpr int kReportedDraftDepth = 7;
 
@@ -50,7 +36,21 @@ struct GenerationStats {
     double rollback_ms = 0;
 };
 
-} // namespace mtp
+} // namespace tyloi::engine::mtp
+
+namespace tyloi::engine {
+
+struct PrefillTiming {
+    size_t prompt_tokens = 0;
+    // Language-model prompt evaluation only.
+    double llm_ms = 0.0;
+    // Vision/audio encoder and multimodal projector work preceding the LLM.
+    double multimodal_ms = 0.0;
+    // Complete model-side prefill wall time.
+    double model_ms = 0.0;
+};
+
+using Metrics = std::vector<std::pair<std::string, double>>;
 
 struct InferenceMetrics {
     using Clock = std::chrono::steady_clock;

@@ -127,23 +127,22 @@ void scalar_rows(const PackedTqView& w, const float* input, std::int64_t batch, 
 }
 } // namespace
 
-void packed_tq_scalar_rows(const PackedTqView& w, const float* input, std::int64_t batch,
-                                   std::int64_t input_stride, float* output, std::int64_t output_stride,
-                                   std::int64_t begin, std::int64_t end) {
+void packed_tq_scalar_rows(const PackedTqView& w, const float* input, std::int64_t batch, std::int64_t input_stride,
+                           float* output, std::int64_t output_stride, std::int64_t begin, std::int64_t end) {
     scalar_rows<false>(w, input, batch, input_stride, output, output_stride, begin, end);
 }
 
 void packed_tq_factored_scalar_rows(const PackedTqView& w, const float* input, std::int64_t batch,
-                                            std::int64_t input_stride, float* output, std::int64_t output_stride,
-                                            std::int64_t begin, std::int64_t end) {
+                                    std::int64_t input_stride, float* output, std::int64_t output_stride,
+                                    std::int64_t begin, std::int64_t end) {
     scalar_rows<true>(w, input, batch, input_stride, output, output_stride, begin, end);
 }
 
 PackedTqRows packed_tq_rows_kernel(PackedTqMath mode) noexcept {
 #ifdef TYLOINFER_CPU_PACKED_AVX2
-    if (mode == PackedTqMath::decoded_f16 && has_avx2_f16c())
+    if (mode == PackedTqMath::decoded_f16 && memory::has_avx2_f16c())
         return detail::packed_tq_avx2_rows;
-    if (mode == PackedTqMath::factored_f16 && has_avx2_f16c_fma())
+    if (mode == PackedTqMath::factored_f16 && memory::has_avx2_f16c_fma())
         return detail::packed_tq_factored_avx2_rows;
 #endif
     return nullptr;

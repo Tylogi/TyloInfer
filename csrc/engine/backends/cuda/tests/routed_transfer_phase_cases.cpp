@@ -32,8 +32,9 @@ struct ReaderState {
     std::atomic<bool> gate_ready{false}, fail_down{false};
 };
 
-std::shared_ptr<weights::RoutedExpertBank> bank(const std::shared_ptr<weights::RoutedExpertCache>& cache, Device device,
-                                                const std::shared_ptr<ReaderState>& state, int role, int roles) {
+std::shared_ptr<weights::RoutedExpertBank> bank(const std::shared_ptr<weights::RoutedExpertCache>& cache,
+                                                tensor::Device device, const std::shared_ptr<ReaderState>& state,
+                                                int role, int roles) {
     auto image = std::make_shared<weights::RoutedExpertBank>();
     image->cache = cache;
     image->target = device;
@@ -64,7 +65,7 @@ std::shared_ptr<weights::RoutedExpertBank> bank(const std::shared_ptr<weights::R
     return image;
 }
 
-void check_image(const DenseTensor& image, int role, std::int64_t expert) {
+void check_image(const tensor::DenseTensor& image, int role, std::int64_t expert) {
     const auto host = image.cpu();
     for (std::size_t i = 0; i < host.nbytes(); ++i)
         require(host.data_ptr<std::byte>()[i] == value(role, expert, i),
@@ -72,7 +73,7 @@ void check_image(const DenseTensor& image, int role, std::int64_t expert) {
 }
 
 void phases(Executor& executor, int roles, bool pinned, int native, bool cached_down = false) {
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     auto cache = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
     auto state = std::make_shared<ReaderState>();
     std::vector<std::shared_ptr<weights::RoutedExpertBank>> owners(roles);
@@ -117,9 +118,9 @@ void phases(Executor& executor, int roles, bool pinned, int native, bool cached_
         total += capacities[role] + 2 * guard;
     }
     weights::RoutedUploadPacket packet;
-    packet.reserve(total, TensorOptions{}.device(device));
+    packet.reserve(total, tensor::TensorOptions{}.device(device));
     std::array<std::array<std::uint64_t, 7>, 3> addresses{};
-    std::array<std::vector<HostCopy>, 3> packing;
+    std::array<std::vector<memory::HostCopy>, 3> packing;
     std::array<std::optional<weights::RoutedUpload>, 3> upload;
     std::array<const weights::RoutedUpload*, 3> uploads{};
     for (int role = 0; role < roles; ++role) {
@@ -191,7 +192,7 @@ void phases(Executor& executor, int roles, bool pinned, int native, bool cached_
             if (!pinned)
                 require(prepared[role].graph_copies.size() == 1,
                         "contiguous pageable expert images did not share one transfer descriptor");
-            copy_host_ranges(packing[role]);
+            memory::copy_host_ranges(packing[role]);
             for (const auto& copy : prepared[role].graph_copies) {
                 copies.push_back({copy.destination, copy.source, copy.bytes});
                 aliases.emplace_back(copy.source, reinterpret_cast<CUdeviceptr>(copy.mapped));
@@ -269,11 +270,11 @@ void phases(Executor& executor, int roles, bool pinned, int native, bool cached_
 }
 
 void shared_completion(Executor& executor) {
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
     auto state = std::make_shared<ReaderState>();
     std::weak_ptr<weights::RoutedExpertCache> lifetime;
     const std::array<std::int64_t, 4> ids{4, 1, 6, 4};
-    std::array<DenseTensor, ids.size()> consumed;
+    std::array<tensor::DenseTensor, ids.size()> consumed;
     {
         auto cache = std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0);
         lifetime = cache;

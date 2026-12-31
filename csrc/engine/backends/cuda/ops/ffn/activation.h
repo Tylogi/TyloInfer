@@ -42,8 +42,8 @@ struct MoeActivationWorkspace {
             capacity *= 2;
         return capacity;
     }
-    ::tyloi::DenseTensor qx;
-    ::tyloi::DenseTensor xscale;
+    tyloi::tensor::DenseTensor qx;
+    tyloi::tensor::DenseTensor xscale;
 };
 
 struct MixedMoeTransformKey {
@@ -92,7 +92,7 @@ struct MfeScratch {
         values;
     mutable std::mutex mutex;
 
-    MoeActivationWorkspace get(const std::shared_ptr<const Pools>& pools, ::tyloi::DenseTensor input, int rows,
+    MoeActivationWorkspace get(const std::shared_ptr<const Pools>& pools, tensor::DenseTensor input, int rows,
                                int groups, int gs, bool stable = true);
 };
 

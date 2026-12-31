@@ -129,22 +129,22 @@ std::shared_ptr<TqCodecArena> shared_codec_arena(int device, cudaStream_t stream
     }
     return arena;
 }
-::tyloi::DenseTensor upload(const void* data, std::size_t bytes, const ::tyloi::TensorOptions& options) {
-    auto host = ::tyloi::cuda::empty({int64_t(bytes)}, options.device(::tyloi::kCPU).dtype(::tyloi::kUInt8));
+tensor::DenseTensor upload(const void* data, std::size_t bytes, const tensor::TensorOptions& options) {
+    auto host = ::tyloi::cuda::empty({int64_t(bytes)}, options.device(tensor::kCPU).dtype(tensor::kUInt8));
     if (bytes)
         std::memcpy(host.data_ptr(), data, bytes);
-    return host.to(options.dtype(::tyloi::kUInt8));
+    return host.to(options.dtype(tensor::kUInt8));
 }
-::tyloi::DenseTensor signs(int width, bool value, const ::tyloi::TensorOptions& options) {
+tensor::DenseTensor signs(int width, bool value, const tensor::TensorOptions& options) {
     std::uint32_t state = 0x6d2b79f5u ^ (std::uint32_t(width) * 7919u + unsigned(value));
-    auto host = ::tyloi::cuda::empty({width}, options.device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+    auto host = ::tyloi::cuda::empty({width}, options.device(tensor::kCPU).dtype(tensor::kFloat32));
     for (int d = 0; d < width; ++d) {
         state ^= state << 13;
         state ^= state >> 17;
         state ^= state << 5;
         host.data_ptr<float>()[d] = (state & 1) ? 1.f : -1.f;
     }
-    return host.to(options.dtype(::tyloi::kFloat32));
+    return host.to(options.dtype(tensor::kFloat32));
 }
 } // namespace
 struct QsaTqCache::Impl {
@@ -165,14 +165,14 @@ struct QsaTqCache::Impl {
         explicit ArchiveLease(std::shared_ptr<ArchiveArena> a) : arena(std::move(a)), lock(arena->mutex) {}
         ~ArchiveLease() {
             if (submitted) {
-                const engine::memory_timing::Scope timing(engine::memory_timing::Operation::archive_wait);
+                const memory::TimingScope timing(memory::TimingOperation::archive_wait);
                 (void)cudaStreamSynchronize(arena->stream.stream());
             }
         }
         void wait() {
             if (submitted) {
                 {
-                    const engine::memory_timing::Scope timing(engine::memory_timing::Operation::archive_wait);
+                    const memory::TimingScope timing(memory::TimingOperation::archive_wait);
                     arena->done.synchronize();
                 }
                 submitted = false;
@@ -193,7 +193,7 @@ struct QsaTqCache::Impl {
         return std::make_unique<ArchiveLease>(archive_arena);
     }
     struct ImageBatch {
-        ::tyloi::DenseTensor payload;
+        tensor::DenseTensor payload;
         std::vector<std::uint8_t> host;
         std::vector<qsa_codec::TqBlockView> records;
     };
@@ -209,11 +209,11 @@ struct QsaTqCache::Impl {
     int heads, kv_heads, width, padded, index_heads, index_width, budget, rows, capacity, device = 0;
     std::size_t byte_budget = 0, canonical_bytes = 0;
     static constexpr unsigned interval = 128;
-    const ::tyloi::TensorOptions options;
+    const tensor::TensorOptions options;
     // The next use (or wait/reset) consumes this snapshot before appending
     // new blocks, preserving its observation length and token timeline.
     struct HistoryTransfer {
-        ::tyloi::DenseTensor host;
+        tensor::DenseTensor host;
         cudaEvent_t done = nullptr;
         bool pending = false;
         std::uint64_t tokens = 0;
@@ -226,25 +226,25 @@ struct QsaTqCache::Impl {
                 (void)cudaEventDestroy(done);
         }
     } history_transfer;
-    ::tyloi::DenseTensor ks, vs, relative, views, index_codes, index_scales, index_zero, hits, mass;
+    tensor::DenseTensor ks, vs, relative, views, index_codes, index_scales, index_zero, hits, mass;
     struct IndexPointers {
         std::int16_t* codes = nullptr;
         std::uint16_t* scales = nullptr;
         std::int16_t* zero = nullptr;
     } device_index;
     bool host_indexer = false;
-    ::tyloi::DenseTensor tail_k, tail_v, tail_index, pending_k, pending_v;
-    ::tyloi::DenseTensor tail_storage_k, tail_storage_v, tail_storage_index, pending_modes_k, pending_modes_v;
-    ::tyloi::DenseTensor rotated_tail_k, rotated_tail_v;
-    ::tyloi::DenseTensor append_k, append_v, append_index, archive;
+    tensor::DenseTensor tail_k, tail_v, tail_index, pending_k, pending_v;
+    tensor::DenseTensor tail_storage_k, tail_storage_v, tail_storage_index, pending_modes_k, pending_modes_v;
+    tensor::DenseTensor rotated_tail_k, rotated_tail_v;
+    tensor::DenseTensor append_k, append_v, append_index, archive;
     int append_capacity = 0;
     bool append_small = true, pending_graph = false, ssd_cache = false, graph_complete = false;
     int graph_queries = 1, graph_phase = 0, graph_blocks = 0;
     bool batch_prepared = false;
-    ::tyloi::DenseTensor seed_k, seed_v, seed_index, seed_rotated_k, seed_rotated_v;
-    ::tyloi::DenseTensor graph_destination, graph_archive, graph_archive_host;
+    tensor::DenseTensor seed_k, seed_v, seed_index, seed_rotated_k, seed_rotated_v;
+    tensor::DenseTensor graph_destination, graph_archive, graph_archive_host;
     struct GraphPositions {
-        ::tyloi::DenseTensor values;
+        tensor::DenseTensor values;
         int valid = -1;
     };
     std::shared_ptr<GraphPositions> graph_positions = std::make_shared<GraphPositions>();
@@ -252,12 +252,12 @@ struct QsaTqCache::Impl {
     // read it, so repeated completed blocks can retain the submitted value.
     std::uint8_t* graph_archive_mapped = nullptr;
     std::shared_ptr<ImageBatch> graph_image;
-    ::tyloi::DenseTensor canonical_slab;
+    tensor::DenseTensor canonical_slab;
     int64_t canonical_cycle = -1;
     int destination_slots() const { return ram ? 2 : int(interval / 4); }
     struct AttentionWorkspace {
         int queries = 0, pools = 0, parts = 0;
-        ::tyloi::DenseTensor ranked, blocks, rotated, partial, stats, logmass, norm, indexer, causal;
+        tensor::DenseTensor ranked, blocks, rotated, partial, stats, logmass, norm, indexer, causal;
         float* block_mass_data() const { return logmass.defined() ? logmass.data_ptr<float>() : nullptr; }
         float* log_normalizer_data() const { return norm.defined() ? norm.data_ptr<float>() : nullptr; }
     } decode_attention, prefill_attention, pending_attention;
@@ -280,15 +280,15 @@ struct QsaTqCache::Impl {
     }
     std::array<AttentionWorkspace, 7> batch_attention;
     struct BatchAppendWorkspace {
-        ::tyloi::DenseTensor key, value, index, fp16_key, fp16_value, packed;
-        ::tyloi::DenseTensor causal_key, causal_value, causal_views;
+        tensor::DenseTensor key, value, index, fp16_key, fp16_value, packed;
+        tensor::DenseTensor causal_key, causal_value, causal_views;
     };
     std::array<BatchAppendWorkspace, 7> batch_append;
     // The last verification window retains its uncompressed append inputs.
     // Rejected drafts must not round-trip the accepted tail through the codec.
     int64_t rollback_start = -1, rollback_end = -1;
     int rollback_graph_rows = 0;
-    ::tyloi::DenseTensor graph_first(const ::tyloi::DenseTensor& positions) const {
+    tensor::DenseTensor graph_first(const tensor::DenseTensor& positions) const {
         if (positions.dim() == 3 && positions.size(0) == 3)
             return graph_positions->values.narrow(0, 0, 3).reshape({3, 1, 1});
         if (positions.dim() == 2 && positions.size(0) == 3)
@@ -348,7 +348,7 @@ struct QsaTqCache::Impl {
     std::once_flag bind_encoder;
     std::shared_ptr<TqCodecArena> encoder;
 
-    Impl(int64_t max, int h, int kh, int w, int ih, int iw, int b, const ::tyloi::TensorOptions& opts, bool ssd,
+    Impl(int64_t max, int h, int kh, int w, int ih, int iw, int b, const tensor::TensorOptions& opts, bool ssd,
          std::optional<int> fixed_bits, std::string path, bool fixed, const QsaCacheLayout& layout)
         : maximum(max), heads(h), kv_heads(kh), width(w), padded(w <= 256   ? 256
                                                                  : w <= 512 ? 512
@@ -389,17 +389,17 @@ struct QsaTqCache::Impl {
         const bool mapped_metadata = ram_bits && qsa_host_metadata_enabled(device, !ssd_cache && large_metadata);
         views = qsa_descriptor_table(capacity, sizeof(qsa_codec::TqBlockView), options, mapped_metadata);
         place_indexer(false);
-        hits = ::tyloi::cuda::zeros({capacity}, options.dtype(::tyloi::kFloat32));
-        mass = ::tyloi::cuda::zeros({capacity}, options.dtype(::tyloi::kFloat32));
+        hits = ::tyloi::cuda::zeros({capacity}, options.dtype(tensor::kFloat32));
+        mass = ::tyloi::cuda::zeros({capacity}, options.dtype(tensor::kFloat32));
         canonical_bytes = ram_bits == 16 ? std::size_t(rows) * 512 : ((3 * rows + 3) & ~3) + 256 * rows;
-        tail_storage_k = ::tyloi::cuda::empty({1, 4, kv_heads, width}, options.dtype(::tyloi::kFloat32));
+        tail_storage_k = ::tyloi::cuda::empty({1, 4, kv_heads, width}, options.dtype(tensor::kFloat32));
         tail_storage_v = ::tyloi::cuda::empty_like(tail_storage_k);
-        tail_storage_index = ::tyloi::cuda::empty({1, 4, index_width}, options.dtype(::tyloi::kFloat32));
-        rotated_tail_k = ::tyloi::cuda::empty({4, kv_heads, padded}, options.dtype(::tyloi::kFloat32));
+        tail_storage_index = ::tyloi::cuda::empty({1, 4, index_width}, options.dtype(tensor::kFloat32));
+        rotated_tail_k = ::tyloi::cuda::empty({4, kv_heads, padded}, options.dtype(tensor::kFloat32));
         rotated_tail_v = ::tyloi::cuda::empty_like(rotated_tail_k);
-        pending_modes_k = ::tyloi::cuda::empty({rows, 256}, options.dtype(::tyloi::kFloat32));
+        pending_modes_k = ::tyloi::cuda::empty({rows, 256}, options.dtype(tensor::kFloat32));
         pending_modes_v = ::tyloi::cuda::empty_like(pending_modes_k);
-        pending_k = ::tyloi::cuda::empty({rows, 256}, options.dtype(::tyloi::kFloat16));
+        pending_k = ::tyloi::cuda::empty({rows, 256}, options.dtype(tensor::kFloat16));
         pending_v = ::tyloi::cuda::empty_like(pending_k);
         initialize_cache(layout);
     }
@@ -411,12 +411,12 @@ struct QsaTqCache::Impl {
             if (!ram_bits || !mapped || !unified)
                 throw std::runtime_error("CPU QSA indexer requires RAM KV and mapped host memory");
         }
-        const auto storage = host ? options.device(kCPU).pinned_memory(true) : options;
+        const auto storage = host ? options.device(tensor::kCPU).pinned_memory(true) : options;
         ResidentAllocationScope resident;
-        std::array next{cuda::empty({capacity, index_width}, storage.dtype(kInt16)),
-                        cuda::empty({capacity}, storage.dtype(kFloat16)),
-                        cuda::empty({capacity}, storage.dtype(kInt16))};
-        const auto alias = [&](const DenseTensor& tensor) {
+        std::array next{cuda::empty({capacity, index_width}, storage.dtype(tensor::kInt16)),
+                        cuda::empty({capacity}, storage.dtype(tensor::kFloat16)),
+                        cuda::empty({capacity}, storage.dtype(tensor::kInt16))};
+        const auto alias = [&](const tensor::DenseTensor& tensor) {
             void* pointer = tensor.data_ptr();
             if (host)
                 check(cudaHostGetDevicePointer(&pointer, tensor.data_ptr(), 0));
@@ -510,7 +510,7 @@ struct QsaTqCache::Impl {
     std::size_t index_archive_bytes() const {
         return std::size_t(index_width) * 8 + (archive_pooled_index() ? std::size_t(index_width + 2) * 2 : 0);
     }
-    static bool append_grows(const DenseTensor& buffer, std::int64_t rows) {
+    static bool append_grows(const tensor::DenseTensor& buffer, std::int64_t rows) {
         return !buffer.defined() || buffer.size(1) < rows;
     }
     void save_index(std::vector<std::uint8_t> bytes) {
@@ -522,7 +522,7 @@ struct QsaTqCache::Impl {
             struct ResidentIndex {
                 std::vector<std::uint8_t> bytes;
                 explicit ResidentIndex(std::vector<std::uint8_t> value) : bytes(std::move(value)) {
-                    charge_tensor_host_bytes(bytes.capacity());
+                    memory::charge_tensor_host_bytes(bytes.capacity());
                 }
                 ~ResidentIndex() {
                     const auto capacity = bytes.capacity();
@@ -530,7 +530,7 @@ struct QsaTqCache::Impl {
                         std::vector<std::uint8_t> released;
                         bytes.swap(released);
                     }
-                    tensor_host_bytes.fetch_sub(capacity);
+                    memory::tensor_host_bytes.fetch_sub(capacity);
                 }
             };
             auto resident = std::make_shared<ResidentIndex>(std::move(bytes));
@@ -539,8 +539,9 @@ struct QsaTqCache::Impl {
         }
         index_archive.push_back(std::move(image));
     }
-    std::vector<qsa_codec::MicroblockImage> reencode(const std::vector<qsa_codec::MicroblockImage>& input,
-                                                     const std::vector<qsa_codec::Precision>& precision) {
+    std::vector<tyloi::encoding::qsa::MicroblockImage>
+    reencode(const std::vector<tyloi::encoding::qsa::MicroblockImage>& input,
+             const std::vector<tyloi::encoding::qsa::Precision>& precision) {
         if (input.size() != precision.size() || input.size() > std::size_t(INT_MAX / 2))
             throw std::invalid_argument("QSA encoder precision count mismatch");
         if (input.empty())
@@ -563,7 +564,7 @@ struct QsaTqCache::Impl {
             break;
         }
         if (batch < input.size()) {
-            std::vector<qsa_codec::MicroblockImage> result;
+            std::vector<tyloi::encoding::qsa::MicroblockImage> result;
             result.reserve(input.size());
             for (std::size_t begin = 0; begin < input.size(); begin += batch) {
                 const auto end = std::min(input.size(), begin + batch);
@@ -666,7 +667,7 @@ struct QsaTqCache::Impl {
         check(cudaMemcpyAsync(error, status.pointer, 4, cudaMemcpyDeviceToHost, encoder_stream));
         check(cudaStreamSynchronize(encoder_stream));
         check(*error);
-        std::vector<qsa_codec::MicroblockImage> result(n);
+        std::vector<tyloi::encoding::qsa::MicroblockImage> result(n);
         for (int i = 0; i < n; ++i) {
             if (lengths[i] > stride || lengths[n + i] > stride)
                 throw std::runtime_error("QSA encoder returned an invalid packed length");
@@ -797,7 +798,8 @@ struct QsaTqCache::Impl {
                 eager_multi ? q * causal_row_bytes() : 0};
     }
 
-    bool reusable_workspace_buffer(const DenseTensor& buffer, std::int64_t elements, ::tyloi::ScalarType type) const {
+    bool reusable_workspace_buffer(const tensor::DenseTensor& buffer, std::int64_t elements,
+                                   tensor::ScalarType type) const {
         return buffer.defined() && buffer.scalar_type() == type && buffer.device() == options.target_device() &&
                buffer.numel() >= elements;
     }
@@ -822,20 +824,20 @@ struct QsaTqCache::Impl {
     std::vector<std::size_t> attention_allocations(const AttentionWorkspace& current, const AttentionPlan& plan,
                                                    bool pending = false) const {
         std::vector<std::size_t> result;
-        const auto add = [&](const DenseTensor& buffer, std::int64_t elements, ::tyloi::ScalarType type) {
+        const auto add = [&](const tensor::DenseTensor& buffer, std::int64_t elements, tensor::ScalarType type) {
             if (elements && (pending || !reusable_workspace_buffer(buffer, elements, type)))
-                result.push_back(std::size_t(elements) * (type == ::tyloi::kFloat32 ? sizeof(float) : 1));
+                result.push_back(std::size_t(elements) * (type == tensor::kFloat32 ? sizeof(float) : 1));
         };
         const auto& s = plan.sizes;
-        add(current.indexer, s.indexer, ::tyloi::kUInt8);
-        add(current.ranked, s.ranked, ::tyloi::kFloat32);
-        add(current.blocks, s.blocks, ::tyloi::kUInt8);
-        add(current.causal, s.causal, ::tyloi::kUInt8);
-        add(current.rotated, s.rotated, ::tyloi::kFloat32);
-        add(current.partial, s.partial, ::tyloi::kFloat32);
-        add(current.stats, s.stats, ::tyloi::kFloat32);
-        add(current.logmass, s.logmass, ::tyloi::kFloat32);
-        add(current.norm, s.norm, ::tyloi::kFloat32);
+        add(current.indexer, s.indexer, tensor::kUInt8);
+        add(current.ranked, s.ranked, tensor::kFloat32);
+        add(current.blocks, s.blocks, tensor::kUInt8);
+        add(current.causal, s.causal, tensor::kUInt8);
+        add(current.rotated, s.rotated, tensor::kFloat32);
+        add(current.partial, s.partial, tensor::kFloat32);
+        add(current.stats, s.stats, tensor::kFloat32);
+        add(current.logmass, s.logmass, tensor::kFloat32);
+        add(current.norm, s.norm, tensor::kFloat32);
         return result;
     }
 
@@ -847,8 +849,8 @@ struct QsaTqCache::Impl {
         const auto kv_fields = std::int64_t(kv_heads) * width;
         const auto fields = (int(append_grows(append_k, staged)) + int(append_grows(append_v, staged))) * kv_fields +
                             (append_grows(append_index, staged) ? index_width : 0);
-        const auto append = fields ? make_contiguous_view(nullptr, std::array<std::int64_t, 2>{staged, fields},
-                                                          kFloat32, options.target_device())
+        const auto append = fields ? tensor::make_contiguous_view(nullptr, std::array<std::int64_t, 2>{staged, fields},
+                                                                  tensor::kFloat32, options.target_device())
                                          .nbytes()
                                    : 0;
         const auto canonical = 2 * complete * canonical_bytes;
@@ -1052,9 +1054,9 @@ struct QsaTqCache::Impl {
         ResidentAllocationScope resident(pending || decode);
         const auto plan = attention_plan(a, queries, pools, parts, pending, decode, gpu_scores, flash_prefill);
         const int p = plan.pools, q = plan.queries;
-        const auto f = options.dtype(::tyloi::kFloat32);
-        const auto bytes = options.dtype(::tyloi::kUInt8);
-        const auto ensure = [&](DenseTensor& buffer, int64_t elements, const TensorOptions& storage) {
+        const auto f = options.dtype(tensor::kFloat32);
+        const auto bytes = options.dtype(tensor::kUInt8);
+        const auto ensure = [&](tensor::DenseTensor& buffer, int64_t elements, const tensor::TensorOptions& storage) {
             if (!elements) {
                 buffer = {};
                 return;
@@ -1102,8 +1104,8 @@ struct QsaTqCache::Impl {
         }
         return current;
     }
-    void indexer_scores(const ::tyloi::DenseTensor& query, const ::tyloi::DenseTensor& positions,
-                        ::tyloi::DenseTensor output, int queries, int pools, AttentionWorkspace& scratch,
+    void indexer_scores(const tensor::DenseTensor& query, const tensor::DenseTensor& positions,
+                        tensor::DenseTensor output, int queries, int pools, AttentionWorkspace& scratch,
                         bool batched_prefill = false, const IndexPointers* staged = nullptr) {
         const auto& index = staged ? *staged : device_index;
         // Small forward calls preserve decode numerics, including eager warmup.
@@ -1122,22 +1124,22 @@ struct QsaTqCache::Impl {
                                                mfq_current_cuda_stream()));
     }
 
-    void select_host(const DenseTensor& query, const DenseTensor& positions, int queries, int pools,
-                     const DenseTensor& selected) const {
+    void select_host(const tensor::DenseTensor& query, const tensor::DenseTensor& positions, int queries, int pools,
+                     const tensor::DenseTensor& selected) const {
         cpu::qsa_indexer_topk(query.data_ptr<float>(), positions.data_ptr<std::int64_t>(), queries, index_heads,
                               index_width, index_codes.data_ptr<std::int16_t>(), index_scales.data_ptr<std::uint16_t>(),
                               index_zero.data_ptr<std::int16_t>(), pools, budget, mfq_get_num_threads(),
                               selected.data_ptr<std::int32_t>());
     }
 
-    DenseTensor select_host_eager(const DenseTensor& query, const DenseTensor& positions, int queries,
-                                  int pools) const {
-        auto host = options.device(kCPU);
-        auto q = query.to(host.dtype(kFloat32));
-        auto pos = positions.to(host.dtype(kInt64));
-        auto selected = cuda::empty({1, queries, (budget + 6) / 4, 2}, host.dtype(kInt32));
+    tensor::DenseTensor select_host_eager(const tensor::DenseTensor& query, const tensor::DenseTensor& positions,
+                                          int queries, int pools) const {
+        auto host = options.device(tensor::kCPU);
+        auto q = query.to(host.dtype(tensor::kFloat32));
+        auto pos = positions.to(host.dtype(tensor::kInt64));
+        auto selected = cuda::empty({1, queries, (budget + 6) / 4, 2}, host.dtype(tensor::kInt32));
         select_host(q, pos, queries, pools, selected);
-        return selected.to(options.dtype(kInt32));
+        return selected.to(options.dtype(tensor::kInt32));
     }
 
     struct IndexerPublicationLayout {
@@ -1152,13 +1154,13 @@ struct QsaTqCache::Impl {
         return {std::int64_t(elements), (std::int64_t(budget) + 6) / 4, allow_mapped};
     }
 
-    DenseTensor select_host_graph(const DenseTensor& query, const DenseTensor& positions, int queries,
-                                  AttentionWorkspace& scratch) {
+    tensor::DenseTensor select_host_graph(const tensor::DenseTensor& query, const tensor::DenseTensor& positions,
+                                          int queries, AttentionWorkspace& scratch) {
         auto* window = DecodeWindow::recording();
         if (!window)
             throw std::logic_error("CPU QSA indexer requires an active decode window");
         struct Publication {
-            DenseTensor query, positions, selected, control;
+            tensor::DenseTensor query, positions, selected, control;
             std::uint32_t* mapped = nullptr;
             float* mapped_query = nullptr;
             std::int64_t* mapped_positions = nullptr;
@@ -1184,16 +1186,16 @@ struct QsaTqCache::Impl {
         const auto stream = mfq_current_cuda_stream();
         const auto buffers = window->workspace<Publication>(&scratch, [&] {
             auto result = std::make_shared<Publication>();
-            const auto host = options.device(kCPU).pinned_memory(true);
+            const auto host = options.device(tensor::kCPU).pinned_memory(true);
             const auto layout = indexer_publication_layout(queries, window->allows_mapped_qsa_indexer());
             if (query.numel() != layout.query_elements)
                 throw std::logic_error("QSA CPU indexer query geometry changed");
-            result->query = cuda::empty({layout.query_elements}, host.dtype(kFloat32));
-            result->positions = cuda::empty({queries}, host.dtype(kInt64));
-            result->selected = cuda::empty({1, queries, layout.selected_blocks, 2}, host.dtype(kInt32));
+            result->query = cuda::empty({layout.query_elements}, host.dtype(tensor::kFloat32));
+            result->positions = cuda::empty({queries}, host.dtype(tensor::kInt64));
+            result->selected = cuda::empty({1, queries, layout.selected_blocks, 2}, host.dtype(tensor::kInt32));
             if (layout.mapped) {
-                result->control = cuda::empty({2}, host.dtype(kInt32));
-                const auto map = [](const DenseTensor& tensor) {
+                result->control = cuda::empty({2}, host.dtype(tensor::kInt32));
+                const auto map = [](const tensor::DenseTensor& tensor) {
                     void* address = nullptr;
                     check(cudaHostGetDevicePointer(&address, tensor.data_ptr(), 0));
                     return address;
@@ -1318,7 +1320,7 @@ struct QsaTqCache::Impl {
         // The upload owner retains every host descriptor until its event.
         publish_images(group, ids);
     }
-    void publish_pending(const ::tyloi::DenseTensor& k, const ::tyloi::DenseTensor& v, int64_t id) {
+    void publish_pending(const tensor::DenseTensor& k, const tensor::DenseTensor& v, int64_t id) {
         pending_k = k;
         pending_v = v;
         pending_view = {k.data_ptr<std::uint8_t>(), v.data_ptr<std::uint8_t>(), 0, 0};
@@ -1333,8 +1335,8 @@ struct QsaTqCache::Impl {
         }
     }
     bool graph_host_boundary = false, graph_ssd_task = false;
-    ::tyloi::DenseTensor stage_pending(const ::tyloi::DenseTensor& selected, int queries, int count,
-                                       const ::tyloi::DenseTensor& positions, int appended) {
+    tensor::DenseTensor stage_pending(const tensor::DenseTensor& selected, int queries, int count,
+                                      const tensor::DenseTensor& positions, int appended) {
         if (!ram)
             return views;
         // History rows are appended together, while a predictor can query only the tail.
@@ -1365,14 +1367,14 @@ struct QsaTqCache::Impl {
         }
         return ram->prepared_views();
     }
-    ::tyloi::DenseTensor forward_pending_batch(const ::tyloi::DenseTensor& query, const ::tyloi::DenseTensor& key,
-                                               const ::tyloi::DenseTensor& value, const ::tyloi::DenseTensor& iq,
-                                               const ::tyloi::DenseTensor& raw, const ::tyloi::DenseTensor& positions,
-                                               const ::tyloi::DenseTensor& gate, ::tyloi::DenseTensor output,
-                                               const QsaTqCache::Pool& pool,
-                                               const ::tyloi::DenseTensor& absolute_positions,
-                                               const SelectionReady& ready,
-                                               const ::tyloi::DenseTensor& quantized_output) {
+    tensor::DenseTensor forward_pending_batch(const tensor::DenseTensor& query, const tensor::DenseTensor& key,
+                                              const tensor::DenseTensor& value, const tensor::DenseTensor& iq,
+                                              const tensor::DenseTensor& raw, const tensor::DenseTensor& positions,
+                                              const tensor::DenseTensor& gate, tensor::DenseTensor output,
+                                              const QsaTqCache::Pool& pool,
+                                              const tensor::DenseTensor& absolute_positions,
+                                              const SelectionReady& ready,
+                                              const tensor::DenseTensor& quantized_output) {
         const int n = int(key.size(1));
         if (!pending_graph || !batch_prepared || n != graph_queries || !pool)
             throw std::logic_error("QSA batch graph was not prepared");
@@ -1381,14 +1383,14 @@ struct QsaTqCache::Impl {
                 window->mark_current(phase);
         };
         mark("qsa_cache_batch_begin");
-        const auto convert = [](const ::tyloi::DenseTensor& x) {
-            auto y = (x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32)
+        const auto convert = [](const tensor::DenseTensor& x) {
+            auto y = (x.scalar_type() == tensor::kFloat16 || x.scalar_type() == tensor::kFloat32)
                          ? x
-                         : x.to(::tyloi::kFloat32);
+                         : x.to(tensor::kFloat32);
             return y.stride(y.dim() - 1) == 1 ? y : y.contiguous();
         };
         auto k = convert(key), v = convert(value), r = convert(raw);
-        ::tyloi::DenseTensor q, g, index_query, query_positions;
+        tensor::DenseTensor q, g, index_query, query_positions;
         int rows = 0;
         if (output.defined()) {
             if (output.dim() != 3)
@@ -1399,14 +1401,14 @@ struct QsaTqCache::Impl {
                 rows = int(output.size(0));
             if (rows != 1 && rows != n)
                 throw std::invalid_argument("QSA graph output geometry mismatch");
-            const auto select = [&](const ::tyloi::DenseTensor& x, int axis) {
+            const auto select = [&](const tensor::DenseTensor& x, int axis) {
                 if (!x.defined() || x.dim() != 4 || (x.size(axis) != rows && x.size(axis) != n))
                     throw std::invalid_argument("QSA graph query geometry mismatch");
                 return x.size(axis) == rows ? x : x.narrow(axis, n - rows, rows);
             };
             q = convert(select(query, 2));
             g = convert(select(gate, 1));
-            index_query = select(iq, 1).to(::tyloi::kFloat32).contiguous();
+            index_query = select(iq, 1).to(tensor::kFloat32).contiguous();
             query_positions = positions.reshape({-1}).narrow(0, n - rows, rows);
         }
         auto& a = graph_workspace(n);
@@ -1426,8 +1428,8 @@ struct QsaTqCache::Impl {
             starts.data_ptr<int64_t>(),   absolute.stride(0),
             absolute.stride(-1),          int(absolute.numel() / n)};
         check(qsa_codec::tq_stage_graph_batch(
-            k.data_ptr(), v.data_ptr(), r.data_ptr(), k.scalar_type() == ::tyloi::kFloat16,
-            v.scalar_type() == ::tyloi::kFloat16, r.scalar_type() == ::tyloi::kFloat16, seeded_tail(),
+            k.data_ptr(), v.data_ptr(), r.data_ptr(), k.scalar_type() == tensor::kFloat16,
+            v.scalar_type() == tensor::kFloat16, r.scalar_type() == tensor::kFloat16, seeded_tail(),
             positions.data_ptr<int64_t>(), batch.key.data_ptr<float>(), batch.value.data_ptr<float>(),
             batch.index.data_ptr<float>(), n, staged, kv_heads, width, index_width, k.stride(1), k.stride(2),
             v.stride(1), v.stride(2), r.stride(1), mfq_current_cuda_stream(), pool_positions));
@@ -1442,7 +1444,7 @@ struct QsaTqCache::Impl {
             packed_k ? packed_k : reinterpret_cast<const std::uint8_t*>(batch.fp16_key.data_ptr());
         const auto* canonical_v =
             packed_v ? packed_v : reinterpret_cast<const std::uint8_t*>(batch.fp16_value.data_ptr());
-        auto pooled = pool(batch.index, starts).to(::tyloi::kFloat32).contiguous();
+        auto pooled = pool(batch.index, starts).to(tensor::kFloat32).contiguous();
         mark("qsa_cache_batch_pool_end");
         check(qsa_codec::indexer_affine16_append_batch(
             pooled.data_ptr<float>(), device_index.codes, device_index.scales, device_index.zero,
@@ -1522,7 +1524,7 @@ struct QsaTqCache::Impl {
         causal.selected_blocks = count;
         causal.source_snapshots = bool(ram);
         causal.query = {q.data_ptr(), a.rotated.data_ptr<float>(), heads, q.stride(1),
-                        q.scalar_type() == ::tyloi::kFloat16};
+                        q.scalar_type() == tensor::kFloat16};
         causal.query_stride = q.stride(2);
         check(qsa_codec::tq_batch_causal_views(causal, mfq_current_cuda_stream()));
         mark("qsa_cache_batch_views_end");
@@ -1538,21 +1540,21 @@ struct QsaTqCache::Impl {
             observe && (ram || !fixed_precision) ? hits.data_ptr<float>() : nullptr,
             observe && !ram && !fixed_precision ? mass.data_ptr<float>() : nullptr, rows, heads, kv_heads, width,
             padded, count, a.parts, q.stride(2), q.stride(1), mfq_current_cuda_stream(), true, g.data_ptr(),
-            g.scalar_type() == ::tyloi::kFloat16, output.scalar_type() == ::tyloi::kFloat16, g.stride(1), g.stride(2),
-            q.scalar_type() == ::tyloi::kFloat16, true, true,
+            g.scalar_type() == tensor::kFloat16, output.scalar_type() == tensor::kFloat16, g.stride(1), g.stride(2),
+            q.scalar_type() == tensor::kFloat16, true, true,
             quantized_output.defined() ? quantized_output.data_ptr() : nullptr));
         mark("qsa_cache_batch_attention_end");
         return output;
     }
-    ::tyloi::DenseTensor
-    forward_pending_graph(const ::tyloi::DenseTensor& query, const ::tyloi::DenseTensor& key,
-                          const ::tyloi::DenseTensor& value, const ::tyloi::DenseTensor& iq,
-                          const ::tyloi::DenseTensor& raw, const ::tyloi::DenseTensor& positions,
-                          const ::tyloi::DenseTensor& gate, ::tyloi::DenseTensor output, const QsaTqCache::Pool& pool,
-                          const ::tyloi::DenseTensor& absolute_positions, const QsaTqCache::CompletePool& complete_pool,
-                          const ::tyloi::DenseTensor& quantized_output, const SelectionReady& ready) {
+    tensor::DenseTensor
+    forward_pending_graph(const tensor::DenseTensor& query, const tensor::DenseTensor& key,
+                          const tensor::DenseTensor& value, const tensor::DenseTensor& iq,
+                          const tensor::DenseTensor& raw, const tensor::DenseTensor& positions,
+                          const tensor::DenseTensor& gate, tensor::DenseTensor output, const QsaTqCache::Pool& pool,
+                          const tensor::DenseTensor& absolute_positions, const QsaTqCache::CompletePool& complete_pool,
+                          const tensor::DenseTensor& quantized_output, const SelectionReady& ready) {
         if (quantized_output.defined() &&
-            (!output.defined() || width % 32 || quantized_output.scalar_type() != ::tyloi::kUInt8 ||
+            (!output.defined() || width % 32 || quantized_output.scalar_type() != tensor::kUInt8 ||
              !quantized_output.is_contiguous() || quantized_output.device() != key.device() ||
              quantized_output.numel() < std::max(output.numel(), int64_t(heads) * width) / 32 * 36))
             throw std::invalid_argument("QSA prepared Q8 output geometry mismatch");
@@ -1566,21 +1568,21 @@ struct QsaTqCache::Impl {
                 window->mark_current(phase);
         };
         mark("qsa_cache_begin");
-        const auto convert = [](const ::tyloi::DenseTensor& x) {
-            auto y = (x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32)
+        const auto convert = [](const tensor::DenseTensor& x) {
+            auto y = (x.scalar_type() == tensor::kFloat16 || x.scalar_type() == tensor::kFloat32)
                          ? x
-                         : x.to(::tyloi::kFloat32);
+                         : x.to(tensor::kFloat32);
             return y.stride(y.dim() - 1) == 1 ? y : y.contiguous();
         };
         auto k = convert(key), v = convert(value), r = convert(raw);
         auto& a = pending_attention;
-        ::tyloi::DenseTensor q, g;
+        tensor::DenseTensor q, g;
         qsa_codec::PendingQuery prepared_query{};
         // The consumer writes the result only after reading every rotated
         // query. A full-width FP32 destination stays private to this lane
         // while the producer is already appending the next lane.
         const bool local_rotation = ready && output.defined() && width == padded &&
-                                    output.scalar_type() == ::tyloi::kFloat32 && output.is_contiguous();
+                                    output.scalar_type() == tensor::kFloat32 && output.is_contiguous();
         const bool rotate_on_append = !ready || local_rotation;
         if (output.defined()) {
             if (output.dim() != 3 || output.numel() != int64_t(heads) * width || !query.defined() || query.dim() != 4 ||
@@ -1590,11 +1592,11 @@ struct QsaTqCache::Impl {
             q = convert(query);
             g = convert(gate);
             prepared_query = {q.data_ptr(), local_rotation ? output.data_ptr<float>() : a.rotated.data_ptr<float>(),
-                              heads, q.stride(1), q.scalar_type() == ::tyloi::kFloat16};
+                              heads, q.stride(1), q.scalar_type() == tensor::kFloat16};
         }
         check(qsa_codec::tq_append_pending(
-            k.data_ptr(), v.data_ptr(), r.data_ptr(), k.scalar_type() == ::tyloi::kFloat16,
-            v.scalar_type() == ::tyloi::kFloat16, r.scalar_type() == ::tyloi::kFloat16, positions.data_ptr<int64_t>(),
+            k.data_ptr(), v.data_ptr(), r.data_ptr(), k.scalar_type() == tensor::kFloat16,
+            v.scalar_type() == tensor::kFloat16, r.scalar_type() == tensor::kFloat16, positions.data_ptr<int64_t>(),
             tail_storage_k.data_ptr<float>(), tail_storage_v.data_ptr<float>(), tail_storage_index.data_ptr<float>(),
             rotated_tail_k.data_ptr<float>(), rotated_tail_v.data_ptr<float>(), ks.data_ptr<float>(),
             vs.data_ptr<float>(), pending_k.data_ptr<std::uint16_t>(), pending_v.data_ptr<std::uint16_t>(),
@@ -1619,7 +1621,7 @@ struct QsaTqCache::Impl {
                 starts = ::tyloi::cuda::where(graph_positions->values.narrow(0, 3, 1) > 0, graph_first(starts), starts);
                 pooled = pool(tail_storage_index, starts);
             }
-            pooled = pooled.to(::tyloi::kFloat32).contiguous();
+            pooled = pooled.to(tensor::kFloat32).contiguous();
             if (archive_pooled_index()) {
                 auto* archive = graph_archive_mapped ? graph_archive_mapped : graph_archive.data_ptr<std::uint8_t>();
                 check(qsa_codec::indexer_affine16_append_archive(
@@ -1639,7 +1641,7 @@ struct QsaTqCache::Impl {
             return {};
         const int columns = budget + 3, count = (columns + 3) / 4, parts = a.parts;
         mark("qsa_cache_append_end");
-        const auto index_query = iq.to(::tyloi::kFloat32).contiguous();
+        const auto index_query = iq.to(tensor::kFloat32).contiguous();
         auto blocks = [&] {
             if (host_indexer)
                 return select_host_graph(index_query, positions, 1, a);
@@ -1669,8 +1671,8 @@ struct QsaTqCache::Impl {
             observe && (ram || !fixed_precision) ? hits.data_ptr<float>() : nullptr,
             observe && !ram && !fixed_precision ? mass.data_ptr<float>() : nullptr, 1, heads, kv_heads, width, padded,
             count, parts, q.stride(2), q.stride(1), mfq_current_cuda_stream(), bool(ram), g.data_ptr(),
-            g.scalar_type() == ::tyloi::kFloat16, output.scalar_type() == ::tyloi::kFloat16, g.stride(1), g.stride(2),
-            q.scalar_type() == ::tyloi::kFloat16, true, rotate_on_append,
+            g.scalar_type() == tensor::kFloat16, output.scalar_type() == tensor::kFloat16, g.stride(1), g.stride(2),
+            q.scalar_type() == tensor::kFloat16, true, rotate_on_append,
             quantized_output.defined() ? quantized_output.data_ptr() : nullptr));
         mark("qsa_cache_attention_end");
         return output;
@@ -1680,7 +1682,7 @@ struct QsaTqCache::Impl {
             return false;
         // Verification accepts at most eight rows and can complete two blocks.
         // The joined window keeps the mapped archive valid until the next replay.
-        std::array<qsa_codec::RamKvImage, 2> images;
+        std::array<tyloi::encoding::qsa::RamKvImage, 2> images;
         if (count < 1 || std::size_t(count) > images.size())
             throw std::logic_error("QSA graph archive block count exceeds capacity");
         const auto stride = 2 * canonical_bytes + index_archive_bytes();
@@ -1690,7 +1692,7 @@ struct QsaTqCache::Impl {
             image.key = bytes + std::size_t(i) * stride;
             image.value = image.key + canonical_bytes;
             image.key_bytes = image.value_bytes = canonical_bytes;
-            image.key_bits = image.value_bits = ram_bits == 16 ? 0 : qsa_codec::affine8_tag;
+            image.key_bits = image.value_bits = ram_bits == 16 ? 0 : tyloi::encoding::qsa::affine8_tag;
         }
         ram->append_canonical_views(std::span(images).first(std::size_t(count)), std::uint64_t(tokens / 4) * 4);
         return true;
@@ -1708,7 +1710,7 @@ struct QsaTqCache::Impl {
         if (append_graph_canonical(1)) {
             graph_image.reset();
         } else {
-            qsa_codec::MicroblockImage image;
+            tyloi::encoding::qsa::MicroblockImage image;
             image.key.assign(bytes, bytes + canonical_bytes);
             image.value.assign(bytes + canonical_bytes, bytes + 2 * canonical_bytes);
             if (ram_bits == 16)
@@ -1736,11 +1738,11 @@ struct QsaTqCache::Impl {
             graph_image.reset();
             return;
         }
-        std::vector<qsa_codec::MicroblockImage> images;
+        std::vector<tyloi::encoding::qsa::MicroblockImage> images;
         images.reserve(graph_blocks);
         for (int i = 0; i < graph_blocks; ++i) {
             const auto* source = archived + i * record_bytes;
-            qsa_codec::MicroblockImage image;
+            tyloi::encoding::qsa::MicroblockImage image;
             image.key.assign(source, source + canonical_bytes);
             image.value.assign(source + canonical_bytes, source + 2 * canonical_bytes);
             if (ram_bits == 16)
@@ -1795,8 +1797,8 @@ struct QsaTqCache::Impl {
             if (!h.host.defined() || h.host.numel() < elements) {
                 if (prefill && ram)
                     ram->reserve_prefill_pinning(std::size_t(elements) * sizeof(float));
-                h.host = ::tyloi::cuda::empty(
-                    {elements}, options.device(::tyloi::kCPU).dtype(::tyloi::kFloat32).pinned_memory(true));
+                h.host = ::tyloi::cuda::empty({elements},
+                                              options.device(tensor::kCPU).dtype(tensor::kFloat32).pinned_memory(true));
             }
             if (!h.done)
                 check(cudaEventCreateWithFlags(&h.done, cudaEventDisableTiming));
@@ -1816,12 +1818,11 @@ struct QsaTqCache::Impl {
         }
         return false;
     }
-    ::tyloi::DenseTensor forward(const ::tyloi::DenseTensor& query, const ::tyloi::DenseTensor& keys,
-                                 const ::tyloi::DenseTensor& values, const ::tyloi::DenseTensor& iq,
-                                 const ::tyloi::DenseTensor& raw, const ::tyloi::DenseTensor& positions,
-                                 const QsaTqCache::Pool& pool, bool history_only, const ::tyloi::DenseTensor& gate,
-                                 ::tyloi::DenseTensor output, bool fp16_math,
-                                 const ::tyloi::DenseTensor& full_positions) {
+    tensor::DenseTensor forward(const tensor::DenseTensor& query, const tensor::DenseTensor& keys,
+                                const tensor::DenseTensor& values, const tensor::DenseTensor& iq,
+                                const tensor::DenseTensor& raw, const tensor::DenseTensor& positions,
+                                const QsaTqCache::Pool& pool, bool history_only, const tensor::DenseTensor& gate,
+                                tensor::DenseTensor output, bool fp16_math, const tensor::DenseTensor& full_positions) {
         cancel_batch_warmup();
         finish_history();
         rollback_start = -1;
@@ -1844,22 +1845,22 @@ struct QsaTqCache::Impl {
         if (keys.size(0) != 1 || t <= 0 || t > maximum - tokens || keys.size(2) != kv_heads || keys.size(3) != width ||
             values.sizes() != keys.sizes() || raw.size(0) != 1 || raw.size(1) != t || raw.size(2) != index_width)
             throw std::invalid_argument("adaptive QSA input geometry mismatch");
-        const auto supported = [](const ::tyloi::DenseTensor& x) {
-            return x.scalar_type() == ::tyloi::kFloat16 || x.scalar_type() == ::tyloi::kFloat32;
+        const auto supported = [](const tensor::DenseTensor& x) {
+            return x.scalar_type() == tensor::kFloat16 || x.scalar_type() == tensor::kFloat32;
         };
-        auto input_k = supported(keys) ? keys : keys.to(::tyloi::kFloat32);
+        auto input_k = supported(keys) ? keys : keys.to(tensor::kFloat32);
         if (input_k.stride(3) != 1)
             input_k = input_k.contiguous();
-        auto input_v = supported(values) ? values : values.to(::tyloi::kFloat32);
+        auto input_v = supported(values) ? values : values.to(tensor::kFloat32);
         if (input_v.stride(3) != 1)
             input_v = input_v.contiguous();
-        auto input_r = supported(raw) ? raw : raw.to(::tyloi::kFloat32);
+        auto input_r = supported(raw) ? raw : raw.to(tensor::kFloat32);
         if (input_r.stride(2) != 1)
             input_r = input_r.contiguous();
         const int prior = int(tokens % 4), staged = int(t) + prior;
         if (append_capacity < staged) {
             ResidentAllocationScope resident;
-            const auto f32 = options.dtype(::tyloi::kFloat32);
+            const auto f32 = options.dtype(tensor::kFloat32);
             // Each replacement still covers the old capacity. Publish the
             // larger extent only when every input buffer can hold it.
             if (append_grows(append_k, staged))
@@ -1873,14 +1874,14 @@ struct QsaTqCache::Impl {
         auto k = append_k.narrow(1, 0, staged), v = append_v.narrow(1, 0, staged),
              r = append_index.narrow(1, 0, staged);
         check(qsa_codec::tq_stage_append(
-            input_k.data_ptr(), input_v.data_ptr(), input_r.data_ptr(), input_k.scalar_type() == ::tyloi::kFloat16,
-            input_v.scalar_type() == ::tyloi::kFloat16, input_r.scalar_type() == ::tyloi::kFloat16,
+            input_k.data_ptr(), input_v.data_ptr(), input_r.data_ptr(), input_k.scalar_type() == tensor::kFloat16,
+            input_v.scalar_type() == tensor::kFloat16, input_r.scalar_type() == tensor::kFloat16,
             prior ? tail_k.data_ptr<float>() : nullptr, prior ? tail_v.data_ptr<float>() : nullptr,
             prior ? tail_index.data_ptr<float>() : nullptr, k.data_ptr<float>(), v.data_ptr<float>(),
             r.data_ptr<float>(), int(t), prior, kv_heads, width, index_width, input_k.stride(1), input_k.stride(2),
             input_v.stride(1), input_v.stride(2), input_r.stride(1), mfq_current_cuda_stream()));
         const auto base = tokens / 4, complete = k.size(1) / 4, remainder = k.size(1) % 4;
-        ::tyloi::DenseTensor cpu_archive;
+        tensor::DenseTensor cpu_archive;
         std::unique_ptr<ArchiveLease> archive_lease;
         if (complete) {
             const auto span = complete * 4;
@@ -1888,12 +1889,12 @@ struct QsaTqCache::Impl {
             {
                 ResidentAllocationScope resident;
                 group->payload =
-                    ::tyloi::cuda::empty({int64_t(2 * complete * canonical_bytes)}, options.dtype(::tyloi::kUInt8));
+                    ::tyloi::cuda::empty({int64_t(2 * complete * canonical_bytes)}, options.dtype(tensor::kUInt8));
             }
             auto* canonical_k = group->payload.data_ptr<std::uint8_t>();
             auto* canonical_v = canonical_k + complete * canonical_bytes;
             if (ram_bits == 16) {
-                auto modes = ::tyloi::cuda::empty({2 * complete * rows * 256}, options.dtype(::tyloi::kFloat32));
+                auto modes = ::tyloi::cuda::empty({2 * complete * rows * 256}, options.dtype(tensor::kFloat32));
                 check(qsa_codec::tq_prepare_modes(
                     k.data_ptr(), v.data_ptr(), false, ks.data_ptr<float>(), vs.data_ptr<float>(),
                     modes.data_ptr<float>(), modes.data_ptr<float>() + complete * rows * 256,
@@ -1906,16 +1907,16 @@ struct QsaTqCache::Impl {
             const auto archive_bytes = 2 * complete * canonical_bytes + complete * index_archive_bytes();
             if (!archive.defined() || archive.numel() < archive_bytes) {
                 ResidentAllocationScope resident;
-                archive = ::tyloi::cuda::empty({int64_t(archive_bytes)}, options.dtype(::tyloi::kUInt8));
+                archive = ::tyloi::cuda::empty({int64_t(archive_bytes)}, options.dtype(tensor::kUInt8));
             }
             check(qsa_codec::tq_pack_archive(canonical_k, canonical_v, r.data_ptr<float>(),
                                              archive.data_ptr<std::uint8_t>(), int(complete), int(canonical_bytes),
                                              index_width, mfq_current_cuda_stream()));
-            auto starts = ::tyloi::cuda::arange(complete, positions.options().dtype(::tyloi::kInt64)) * 4 + base * 4;
+            auto starts = ::tyloi::cuda::arange(complete, positions.options().dtype(tensor::kInt64)) * 4 + base * 4;
             auto active = positions.dim() == 1 ? positions.unsqueeze(0) : positions;
             auto block_positions = full_positions.defined() ? full_positions.index_select(-1, starts)
                                                             : starts + (active.narrow(-1, 0, 1) - start);
-            auto pooled = pool(r.narrow(1, 0, span), block_positions).to(::tyloi::kFloat32).contiguous();
+            auto pooled = pool(r.narrow(1, 0, span), block_positions).to(tensor::kFloat32).contiguous();
             check(qsa_codec::indexer_affine16_encode(pooled.data_ptr<float>(), device_index.codes + base * index_width,
                                                      device_index.scales + base, device_index.zero + base,
                                                      int(complete), index_width, mfq_current_cuda_stream()));
@@ -1967,8 +1968,8 @@ struct QsaTqCache::Impl {
             // GPU attention and its compute chunk are independent of this batch.
             const auto batch_blocks = ssd_cache ? std::max<std::size_t>(1, (8ULL << 20) / (2 * canonical_bytes))
                                                 : std::max<std::size_t>(1, std::size_t(complete));
-            std::vector<qsa_codec::MicroblockImage> images;
-            std::vector<qsa_codec::RamKvImage> borrowed;
+            std::vector<tyloi::encoding::qsa::MicroblockImage> images;
+            std::vector<tyloi::encoding::qsa::RamKvImage> borrowed;
             const bool borrow_archive = ram && (ram_bits == 16 || ram_bits == 8) && prefill;
             const auto batch_capacity = std::min<std::size_t>(std::size_t(complete), batch_blocks);
             if (borrow_archive)
@@ -1979,14 +1980,14 @@ struct QsaTqCache::Impl {
                 const auto* a = cpu_archive.data_ptr<std::uint8_t>() + i * canonical_bytes;
                 const auto* b = cpu_archive.data_ptr<std::uint8_t>() + (complete + i) * canonical_bytes;
                 if (borrow_archive) {
-                    qsa_codec::RamKvImage image;
+                    tyloi::encoding::qsa::RamKvImage image;
                     image.key = a;
                     image.value = b;
                     image.key_bytes = image.value_bytes = canonical_bytes;
-                    image.key_bits = image.value_bits = ram_bits == 16 ? 0 : qsa_codec::affine8_tag;
+                    image.key_bits = image.value_bits = ram_bits == 16 ? 0 : tyloi::encoding::qsa::affine8_tag;
                     borrowed.push_back(std::move(image));
                 } else {
-                    qsa_codec::MicroblockImage image;
+                    tyloi::encoding::qsa::MicroblockImage image;
                     image.key.assign(a, a + canonical_bytes);
                     image.value.assign(b, b + canonical_bytes);
                     if (ram_bits == 16)
@@ -2046,9 +2047,9 @@ struct QsaTqCache::Impl {
                                         tail_storage_k.data_ptr<float>(), tail_storage_v.data_ptr<float>(),
                                         tail_storage_index.data_ptr<float>(), staged, int(remainder), kv_heads, width,
                                         index_width, mfq_current_cuda_stream()));
-        tail_k = remainder ? tail_storage_k.narrow(1, 0, remainder) : ::tyloi::DenseTensor{};
-        tail_v = remainder ? tail_storage_v.narrow(1, 0, remainder) : ::tyloi::DenseTensor{};
-        tail_index = remainder ? tail_storage_index.narrow(1, 0, remainder) : ::tyloi::DenseTensor{};
+        tail_k = remainder ? tail_storage_k.narrow(1, 0, remainder) : tensor::DenseTensor{};
+        tail_v = remainder ? tail_storage_v.narrow(1, 0, remainder) : tensor::DenseTensor{};
+        tail_index = remainder ? tail_storage_index.narrow(1, 0, remainder) : tensor::DenseTensor{};
         if (remainder) {
             check(qsa_codec::tq_prepare_modes(tail_k.data_ptr(), tail_v.data_ptr(), false, ks.data_ptr<float>(),
                                               vs.data_ptr<float>(), pending_modes_k.data_ptr<float>(),
@@ -2080,21 +2081,20 @@ struct QsaTqCache::Impl {
             drain();
         }
         std::optional<QsaRamPrefillStage> layer_stage;
-        ::tyloi::DenseTensor decoded_operands, requested_blocks;
+        tensor::DenseTensor decoded_operands, requested_blocks;
         bool decode_staging_attempted = false;
         const auto prefill_queries = t;
         const int pools = int(tokens / 4), columns = budget + 3, count = (columns + 3) / 4;
         const auto block_count = (tokens + 3) / 4;
         bool use_staging = prefill_queries > 8 && heads / kv_heads >= 4 &&
-                           (fp16_math || query.scalar_type() == ::tyloi::kFloat16) &&
+                           (fp16_math || query.scalar_type() == tensor::kFloat16) &&
                            block_count + prefill_queries <= INT_MAX / 4 && block_count < prefill_queries * count / 2;
         if (use_staging)
             check(qsa_codec::tq_prefill_staging_available(heads, kv_heads, padded, &use_staging));
         // Match decode's MMA reduction on fixed-precision dense prefixes and
         // in FP16 mode. Keep the sparse flash path for quantized long contexts.
         const bool match_decode = fixed_precision && (ram_bits == 16 || tokens <= budget);
-        const bool use_flash_prefill =
-            use_staging && padded == 256 && !match_decode;
+        const bool use_flash_prefill = use_staging && padded == 256 && !match_decode;
         const auto context = default_context(device);
         const auto stream = mfq_current_cuda_stream();
         auto* profiler = append_small ? nullptr : internal::active_profiler();
@@ -2103,7 +2103,7 @@ struct QsaTqCache::Impl {
                 return std::optional<CudaProfiler::Range>(std::in_place, *profiler, name);
             return {};
         };
-        DenseTensor index_stage;
+        tensor::DenseTensor index_stage;
         IndexPointers staged_index;
         bool host_scores = host_indexer && append_small;
         if (host_indexer && !append_small && pools) {
@@ -2114,8 +2114,8 @@ struct QsaTqCache::Impl {
             const auto bytes = std::size_t(elements) * sizeof(std::int16_t);
             if (context->workspace_allocations_fit({bytes}, context->available_memory(), stream)) {
                 try {
-                    index_stage = ::tyloi::cuda::empty({elements}, options.dtype(::tyloi::kInt16));
-                } catch (const ResourceExhausted&) {
+                    index_stage = ::tyloi::cuda::empty({elements}, options.dtype(tensor::kInt16));
+                } catch (const engine::ResourceExhausted&) {
                     (void)cudaGetLastError();
                 }
             }
@@ -2149,7 +2149,7 @@ struct QsaTqCache::Impl {
             for (;;) {
                 const auto tiles = (t + query_limit - 1) / query_limit;
                 const int queries = int((t + tiles - 1) / tiles);
-                const auto parts = partitions(queries, query.scalar_type() == ::tyloi::kFloat16);
+                const auto parts = partitions(queries, query.scalar_type() == tensor::kFloat16);
                 const auto plan = attention_plan(prefill_attention, queries, planned_pools, parts, false, false,
                                                  !host_scores, use_flash_prefill && queries > 8);
                 auto allocations = attention_allocations(prefill_attention, plan);
@@ -2173,7 +2173,7 @@ struct QsaTqCache::Impl {
                 try {
                     prepare_workspace(queries, pools, parts, false, !host_scores, use_flash_prefill && queries > 8);
                     break;
-                } catch (const ResourceExhausted&) {
+                } catch (const engine::ResourceExhausted&) {
                     prefill_attention = {};
                     if (index_stage.defined()) {
                         index_stage = {};
@@ -2193,11 +2193,12 @@ struct QsaTqCache::Impl {
             if (host_indexer && index_stage.defined()) {
             }
         }
-        const auto select_blocks = [&](const DenseTensor& iq, const DenseTensor& absolute, int t,
-                                       AttentionWorkspace& scratch, const DenseTensor& destination = DenseTensor{}) {
-            DenseTensor blocks;
+        const auto select_blocks = [&](const tensor::DenseTensor& iq, const tensor::DenseTensor& absolute, int t,
+                                       AttentionWorkspace& scratch,
+                                       const tensor::DenseTensor& destination = tensor::DenseTensor{}) {
+            tensor::DenseTensor blocks;
             if (pools) {
-                const auto index_query = iq.to(::tyloi::kFloat32).contiguous();
+                const auto index_query = iq.to(tensor::kFloat32).contiguous();
                 if (host_scores) {
                     auto timing = profile("prefill.qsa.host_indexer");
                     blocks = select_host_eager(index_query, absolute, t, pools);
@@ -2218,7 +2219,7 @@ struct QsaTqCache::Impl {
                     blocks = mfq_qwen4_exp::live_topk_selected_blocks(ranked, absolute, 4, std::min(budget / 4, pools),
                                                                       budget,
                                                                       destination.defined() ? destination
-                                                                      : append_small        ? DenseTensor{}
+                                                                      : append_small        ? tensor::DenseTensor{}
                                                                                             : scratch.blocks);
                     if (topk)
                         topk->finish();
@@ -2228,7 +2229,7 @@ struct QsaTqCache::Impl {
                     ::tyloi::cuda::arange(columns, absolute.options()).reshape({1, 1, columns}).expand({1, t, columns});
                 auto selected =
                     ::tyloi::cuda::where(ids <= absolute.reshape({1, t, 1}), ids, ::tyloi::cuda::full_like(ids, -1))
-                        .to(::tyloi::kInt32)
+                        .to(tensor::kInt32)
                         .contiguous();
                 blocks = destination.defined()
                              ? destination
@@ -2241,13 +2242,13 @@ struct QsaTqCache::Impl {
         };
         const auto tile_count = t > 8 ? (t + query_limit - 1) / query_limit : 1;
         const auto first_rows = (t + tile_count - 1) / tile_count;
-        const auto half = query.scalar_type() == ::tyloi::kFloat16;
+        const auto half = query.scalar_type() == tensor::kFloat16;
         const bool ram_prefill = ram && !append_small && !fresh_prefill;
         std::optional<QsaRamPrefillStage> union_stage;
-        DenseTensor retained_selection;
+        tensor::DenseTensor retained_selection;
         bool layer_attempted = false, union_attempted = false;
         constexpr int recall_rows = 8;
-        const auto plan_union = [&](const DenseTensor& first_selection) {
+        const auto plan_union = [&](const tensor::DenseTensor& first_selection) {
             // Keep exact per-query selections and gather the union across
             // score tiles. The score arena can be returned before staging KV.
             const auto complete_blocks = int(tokens / 4);
@@ -2264,8 +2265,8 @@ struct QsaTqCache::Impl {
                     stream)) {
                 auto timing = profile("prefill.qsa.union");
                 try {
-                    retained_selection = ::tyloi::cuda::empty({t, count, 2}, options.dtype(::tyloi::kInt32));
-                    auto bitmaps = ::tyloi::cuda::zeros({windows, bitmap_words}, options.dtype(::tyloi::kInt32));
+                    retained_selection = ::tyloi::cuda::empty({t, count, 2}, options.dtype(tensor::kInt32));
+                    auto bitmaps = ::tyloi::cuda::zeros({windows, bitmap_words}, options.dtype(tensor::kInt32));
                     int64_t begin = 0;
                     for (int64_t tile = 0; tile < tile_count; ++tile) {
                         const auto n = (t - begin + tile_count - tile - 1) / (tile_count - tile);
@@ -2275,7 +2276,7 @@ struct QsaTqCache::Impl {
                                                   cudaMemcpyDeviceToDevice, stream));
                         } else {
                             auto absolute =
-                                ::tyloi::cuda::arange(start + begin, start + begin + n, options.dtype(::tyloi::kInt64));
+                                ::tyloi::cuda::arange(start + begin, start + begin + n, options.dtype(tensor::kInt64));
                             auto& score_space =
                                 prepare_workspace(int(n), pools, partitions(int(n), half), false, !host_scores, false);
                             select_blocks(iq.narrow(1, begin, n), absolute, int(n), score_space, selected);
@@ -2285,10 +2286,10 @@ struct QsaTqCache::Impl {
                             bitmaps.data_ptr<std::uint32_t>() + tile * windows_per_tile * bitmap_words, stream));
                         begin += n;
                     }
-                    auto bitmap = ::tyloi::cuda::empty({2, bitmap_words}, options.dtype(::tyloi::kInt32));
+                    auto bitmap = ::tyloi::cuda::empty({2, bitmap_words}, options.dtype(tensor::kInt32));
                     check(qsa_codec::tq_reduce_prefill_blocks(bitmaps.data_ptr<std::uint32_t>(), int(bitmap_words),
                                                               int(windows), bitmap.data_ptr<std::uint32_t>(), stream));
-                    auto host = bitmap.to(options.device(::tyloi::kCPU).dtype(::tyloi::kInt32));
+                    auto host = bitmap.to(options.device(tensor::kCPU).dtype(tensor::kInt32));
                     bitmaps = {};
                     bitmap = {};
                     std::vector<std::int32_t> selected;
@@ -2308,7 +2309,7 @@ struct QsaTqCache::Impl {
                         prepare_workspace(int(first_rows), pools, split, false, false, false);
                         union_stage = ram->stage_prefill(complete_blocks, 0, nullptr, 0, selected);
                     }
-                } catch (const ResourceExhausted&) {
+                } catch (const engine::ResourceExhausted&) {
                     retained_selection = {};
                     prefill_attention = {};
                     (void)cudaGetLastError();
@@ -2321,9 +2322,9 @@ struct QsaTqCache::Impl {
         // The H4 transform mixes four token positions before rounding. Masking
         // the scores alone cannot hide a later token in the same block.
         // Build only the current block per query, reusing the graph codec.
-        const auto causal_tile = [&](const AttentionWorkspace& scratch, const DenseTensor& selected,
-                                     const DenseTensor& positions, const DenseTensor& source, bool snapshots,
-                                     int rows) {
+        const auto causal_tile = [&](const AttentionWorkspace& scratch, const tensor::DenseTensor& selected,
+                                     const tensor::DenseTensor& positions, const tensor::DenseTensor& source,
+                                     bool snapshots, int rows) {
             qsa_codec::PendingBatchCausalViews b{};
             b.staged_begin = base * 4;
             b.raw_keys = k.data_ptr<float>();
@@ -2359,25 +2360,25 @@ struct QsaTqCache::Impl {
             check(qsa_codec::tq_batch_causal_views(b, mfq_current_cuda_stream()));
             return b;
         };
-        const auto attend = [&](const ::tyloi::DenseTensor& query, const ::tyloi::DenseTensor& iq,
-                                const ::tyloi::DenseTensor& gate, ::tyloi::DenseTensor output, int64_t start,
-                                DenseTensor blocks = {}) {
+        const auto attend = [&](const tensor::DenseTensor& query, const tensor::DenseTensor& iq,
+                                const tensor::DenseTensor& gate, tensor::DenseTensor output, int64_t start,
+                                tensor::DenseTensor blocks = {}) {
             const auto t = query.size(2);
-            auto q = supported(query) ? query : query.to(::tyloi::kFloat32);
+            auto q = supported(query) ? query : query.to(tensor::kFloat32);
             if (q.stride(3) != 1)
                 q = q.contiguous();
-            auto absolute = ::tyloi::cuda::arange(start, start + t, options.dtype(::tyloi::kInt64));
-            const int parts = partitions(int(t), q.scalar_type() == ::tyloi::kFloat16);
+            auto absolute = ::tyloi::cuda::arange(start, start + t, options.dtype(tensor::kInt64));
+            const int parts = partitions(int(t), q.scalar_type() == tensor::kFloat16);
             auto& scratch =
                 prepare_workspace(int(t), pools, parts, false, !retained_selection.defined() && !host_scores,
                                   !union_stage && use_flash_prefill && t > 8);
             if (!blocks.defined())
                 blocks = select_blocks(iq, absolute, int(t), scratch);
             if (!output.defined())
-                output = ::tyloi::cuda::empty({t, heads, width}, options.dtype(::tyloi::kFloat32));
+                output = ::tyloi::cuda::empty({t, heads, width}, options.dtype(tensor::kFloat32));
             if (!supported(output) || !output.is_contiguous() || output.numel() != t * heads * width)
                 throw std::invalid_argument("adaptive QSA output must be contiguous FP16 or FP32");
-            auto g = gate.defined() && !supported(gate) ? gate.to(::tyloi::kFloat32) : gate;
+            auto g = gate.defined() && !supported(gate) ? gate.to(tensor::kFloat32) : gate;
             if (g.defined() &&
                 (g.dim() != 4 || g.size(0) != 1 || g.size(1) != t || g.size(2) != heads || g.size(3) != width))
                 throw std::invalid_argument("adaptive QSA gate geometry mismatch");
@@ -2425,7 +2426,7 @@ struct QsaTqCache::Impl {
                             if (layer_stage && reserve > blocks &&
                                 std::size_t(layer_stage->views.size(0)) > std::min(blocks + 1, std::size_t(capacity)))
                                 prefill_layer_stage = layer_stage;
-                        } catch (const ResourceExhausted&) {
+                        } catch (const engine::ResourceExhausted&) {
                             prefill_layer_stage.reset();
                             (void)cudaGetLastError();
                         }
@@ -2455,7 +2456,7 @@ struct QsaTqCache::Impl {
                     ~RecallStage() { cache.release_prefill_stage(); }
                 } recall_stage{*ram};
                 const auto split_for = [&](int n) {
-                    return attention_partitions(n, heads, kv_heads, padded, count, q.scalar_type() == ::tyloi::kFloat16,
+                    return attention_partitions(n, heads, kv_heads, padded, count, q.scalar_type() == tensor::kFloat16,
                                                 fp16_math, true);
                 };
                 const int wanted = int(std::min<int64_t>(recall_rows, t));
@@ -2467,7 +2468,7 @@ struct QsaTqCache::Impl {
                         ram->prepare_prefill_stage(rows);
                         prepare_workspace(rows, pools, splits, false, false);
                         break;
-                    } catch (const ResourceExhausted&) {
+                    } catch (const engine::ResourceExhausted&) {
                         if (rows == 1)
                             throw;
                         ram->release_prefill_stage();
@@ -2488,7 +2489,7 @@ struct QsaTqCache::Impl {
                                                false, true);
                     auto tile_query = q.narrow(2, begin, n), tile_positions = absolute.narrow(0, begin, n);
                     auto tile_output = output.reshape({t, heads, width}).narrow(0, begin, n);
-                    auto tile_gate = g.defined() ? g.narrow(1, begin, n) : ::tyloi::DenseTensor{};
+                    auto tile_gate = g.defined() ? g.narrow(1, begin, n) : tensor::DenseTensor{};
                     const auto causal = causal_tile(tile, selected, tile_positions, operands, true, n);
                     check(qsa_codec::tq_sparse_attention_staged(
                         nullptr, nullptr, tile_query.data_ptr(), ks.data_ptr<float>(), vs.data_ptr<float>(),
@@ -2498,9 +2499,9 @@ struct QsaTqCache::Impl {
                         tile.log_normalizer_data(), prefill_hits, prefill_mass, n, heads, kv_heads, width, padded,
                         count, split, tile_query.stride(2), tile_query.stride(1), mfq_current_cuda_stream(), true,
                         tile_gate.defined() ? tile_gate.data_ptr() : nullptr,
-                        tile_gate.defined() && tile_gate.scalar_type() == ::tyloi::kFloat16,
-                        tile_output.scalar_type() == ::tyloi::kFloat16, tile_gate.defined() ? tile_gate.stride(1) : 0,
-                        tile_gate.defined() ? tile_gate.stride(2) : 0, tile_query.scalar_type() == ::tyloi::kFloat16,
+                        tile_gate.defined() && tile_gate.scalar_type() == tensor::kFloat16,
+                        tile_output.scalar_type() == tensor::kFloat16, tile_gate.defined() ? tile_gate.stride(1) : 0,
+                        tile_gate.defined() ? tile_gate.stride(2) : 0, tile_query.scalar_type() == tensor::kFloat16,
                         fp16_math));
                 }
                 if (timing)
@@ -2521,12 +2522,12 @@ struct QsaTqCache::Impl {
                                                            rows * 4 * sizeof(std::uint32_t),
                                                            rows * sizeof(qsa_codec::SelectedBlock)};
                 if (context->workspace_allocations_fit(allocations, context->available_memory(),
-                                                                         mfq_current_cuda_stream())) {
-                    decoded_operands = ::tyloi::cuda::empty({staged_elements}, options.dtype(::tyloi::kFloat16));
-                    requested_blocks = ::tyloi::cuda::empty({block_count}, options.dtype(::tyloi::kInt32));
-                    auto ids = ::tyloi::cuda::arange(block_count * 4, options.dtype(::tyloi::kInt32));
+                                                       mfq_current_cuda_stream())) {
+                    decoded_operands = ::tyloi::cuda::empty({staged_elements}, options.dtype(tensor::kFloat16));
+                    requested_blocks = ::tyloi::cuda::empty({block_count}, options.dtype(tensor::kInt32));
+                    auto ids = ::tyloi::cuda::arange(block_count * 4, options.dtype(tensor::kInt32));
                     auto selected = ::tyloi::cuda::empty({int64_t(block_count * sizeof(qsa_codec::SelectedBlock))},
-                                                         options.dtype(::tyloi::kUInt8));
+                                                         options.dtype(tensor::kUInt8));
                     check(qsa_codec::tq_group_selected(ids.data_ptr<int32_t>(),
                                                        selected.data_ptr<qsa_codec::SelectedBlock>(), 1,
                                                        int(block_count * 4), mfq_current_cuda_stream()));
@@ -2591,10 +2592,10 @@ struct QsaTqCache::Impl {
                 a.count = count;
                 a.query_token_stride = q.stride(2);
                 a.query_head_stride = q.stride(1);
-                a.query_half = q.scalar_type() == ::tyloi::kFloat16;
+                a.query_half = q.scalar_type() == tensor::kFloat16;
                 a.gate = g.defined() ? g.data_ptr() : nullptr;
-                a.gate_half = g.defined() && g.scalar_type() == ::tyloi::kFloat16;
-                a.output_half = output.scalar_type() == ::tyloi::kFloat16;
+                a.gate_half = g.defined() && g.scalar_type() == tensor::kFloat16;
+                a.output_half = output.scalar_type() == tensor::kFloat16;
                 a.gate_token_stride = g.defined() ? g.stride(1) : 0;
                 a.gate_head_stride = g.defined() ? g.stride(2) : 0;
                 a.stream = mfq_current_cuda_stream();
@@ -2619,9 +2620,9 @@ struct QsaTqCache::Impl {
                     scratch.stats.data_ptr<float>(), scratch.block_mass_data(), scratch.log_normalizer_data(),
                     tile_hits, tile_mass, int(t), heads, kv_heads, width, padded, count, parts, q.stride(2),
                     q.stride(1), mfq_current_cuda_stream(), streamed_ram || causal.views,
-                    g.defined() ? g.data_ptr() : nullptr, g.defined() && g.scalar_type() == ::tyloi::kFloat16,
-                    output.scalar_type() == ::tyloi::kFloat16, g.defined() ? g.stride(1) : 0,
-                    g.defined() ? g.stride(2) : 0, q.scalar_type() == ::tyloi::kFloat16, fp16_math));
+                    g.defined() ? g.data_ptr() : nullptr, g.defined() && g.scalar_type() == tensor::kFloat16,
+                    output.scalar_type() == tensor::kFloat16, g.defined() ? g.stride(1) : 0,
+                    g.defined() ? g.stride(2) : 0, q.scalar_type() == tensor::kFloat16, fp16_math));
             if (mapped && prefill_hits) {
                 if (prefill_mass)
                     check(qsa_codec::tq_observe_selection_mass(causal.selected, causal.query_positions,
@@ -2646,18 +2647,18 @@ struct QsaTqCache::Impl {
         const auto selected_at = [&](int64_t begin, int64_t n) {
             if (retained_selection.defined())
                 return retained_selection.narrow(0, begin, n);
-            return DenseTensor{};
+            return tensor::DenseTensor{};
         };
         if (t > 8 && t > query_limit) {
             if (!output.defined())
-                output = ::tyloi::cuda::empty({t, heads, width}, options.dtype(::tyloi::kFloat32));
+                output = ::tyloi::cuda::empty({t, heads, width}, options.dtype(tensor::kFloat32));
             if (!supported(output) || !output.is_contiguous() || output.numel() != t * heads * width)
                 throw std::invalid_argument("adaptive QSA output must be contiguous FP16 or FP32");
             int64_t begin = 0;
             for (int64_t tile = 0; tile < tile_count; ++tile) {
                 const auto n = (t - begin + tile_count - tile - 1) / (tile_count - tile);
                 attend(query.narrow(2, begin, n), iq.narrow(1, begin, n),
-                       gate.defined() ? gate.narrow(1, begin, n) : ::tyloi::DenseTensor{},
+                       gate.defined() ? gate.narrow(1, begin, n) : tensor::DenseTensor{},
                        output.reshape({t, heads, width}).narrow(0, begin, n), start + begin, selected_at(begin, n));
                 begin += n;
             }
@@ -2722,9 +2723,9 @@ struct QsaTqCache::Impl {
                                           qsa_codec::tq_precision_flags(image.key_bits, image.key_state_bits),
                                           qsa_codec::tq_precision_flags(image.value_bits, image.value_state_bits)};
             auto view = upload(&record, sizeof(record), options);
-            auto km = ::tyloi::cuda::empty({rows, 256}, options.dtype(::tyloi::kFloat32)),
+            auto km = ::tyloi::cuda::empty({rows, 256}, options.dtype(tensor::kFloat32)),
                  vm = ::tyloi::cuda::empty_like(km);
-            auto k = ::tyloi::cuda::empty({1, 4, kv_heads, width}, options.dtype(::tyloi::kFloat32)),
+            auto k = ::tyloi::cuda::empty({1, 4, kv_heads, width}, options.dtype(tensor::kFloat32)),
                  v = ::tyloi::cuda::empty_like(k);
             check(qsa_codec::tq_decode_modes(view.data_ptr<qsa_codec::TqBlockView>(), km.data_ptr<float>(),
                                              vm.data_ptr<float>(), relative.data_ptr<std::uint16_t>(), 1, kv_heads,
@@ -2735,12 +2736,11 @@ struct QsaTqCache::Impl {
             tail_k = k.narrow(1, 0, remainder).contiguous();
             tail_v = v.narrow(1, 0, remainder).contiguous();
             auto index = index_archive.at(complete)->read();
-            auto host =
-                ::tyloi::cuda::empty({1, 4, index_width}, options.device(::tyloi::kCPU).dtype(::tyloi::kFloat16));
+            auto host = ::tyloi::cuda::empty({1, 4, index_width}, options.device(tensor::kCPU).dtype(tensor::kFloat16));
             if (index->size() != index_archive_bytes())
                 throw std::runtime_error("QSA raw index archive length changed");
             std::memcpy(host.data_ptr(), index->data(), 8 * index_width);
-            tail_index = host.to(options.dtype(::tyloi::kFloat32)).narrow(1, 0, remainder).contiguous();
+            tail_index = host.to(options.dtype(tensor::kFloat32)).narrow(1, 0, remainder).contiguous();
         } else {
             tail_k = {};
             tail_v = {};
@@ -2782,7 +2782,7 @@ struct QsaTqCache::Impl {
     }
 };
 QsaTqCache::QsaTqCache(int64_t max, int heads, int kv_heads, int width, int index_heads, int index_width, int budget,
-                       const ::tyloi::TensorOptions& options, bool ssd, std::optional<int> ram_bits,
+                       const tensor::TensorOptions& options, bool ssd, std::optional<int> ram_bits,
                        std::string directory, bool fixed_precision, const QsaCacheLayout& layout)
     : impl_(std::make_unique<Impl>(max, heads, kv_heads, width, index_heads, index_width, budget, options, ssd,
                                    ram_bits, std::move(directory), fixed_precision, layout)) {}
@@ -2861,7 +2861,7 @@ int64_t QsaTqCache::prefill_rows(int64_t requested, const PrefillInputs& inputs)
         }
     }
     if (!a.prefill_plan(rows, inputs, requested).fits(*context, headroom, stream))
-        throw ResourceExhausted("QSA prefill workspace cannot fit one append row");
+        throw engine::ResourceExhausted("QSA prefill workspace cannot fit one append row");
     return rows;
 }
 void QsaTqCache::prepare_prefill_inputs(int64_t rows, const PrefillInputs& inputs) {
@@ -2937,9 +2937,9 @@ int QsaTqCache::pending_graph_kind(std::int64_t tokens) const {
     const auto kind = device_graph_kind(tokens);
     return kind & 4 ? 0 : kind;
 }
-std::vector<std::pair<tyloi::Device, std::size_t>> QsaTqCache::graph_growth(int64_t queries, GraphScratchPlan* scratch,
-                                                                            std::size_t* pinned_bytes,
-                                                                            std::int64_t attention_rows) const {
+std::vector<std::pair<tensor::Device, std::size_t>> QsaTqCache::graph_growth(int64_t queries, GraphScratchPlan* scratch,
+                                                                             std::size_t* pinned_bytes,
+                                                                             std::int64_t attention_rows) const {
     if (queries < 1 || queries > 8)
         throw std::invalid_argument("invalid QSA graph growth width");
     const auto& s = *impl_;
@@ -2997,13 +2997,13 @@ std::vector<std::pair<tyloi::Device, std::size_t>> QsaTqCache::graph_growth(int6
     if (attention_rows != 0 && (s.byte_budget || s.ram) && end / s.interval != history_start / s.interval &&
         (!s.history_transfer.host.defined() || s.history_transfer.host.numel() < history_elements))
         host += history_elements * sizeof(float);
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     if (gpu && host)
         result.reserve(2);
     if (gpu)
         result.emplace_back(s.ks.device(), gpu);
     if (host)
-        result.emplace_back(tyloi::Device{tyloi::DeviceType::cpu, 0}, host);
+        result.emplace_back(tensor::Device{tensor::DeviceType::cpu, 0}, host);
     // The archive and history transfer both use pinned tensors.
     if (pinned_bytes)
         *pinned_bytes = host;
@@ -3152,13 +3152,13 @@ void QsaTqCache::prepare_decode_tokens_shared(int64_t queries, bool allow_pendin
             impl_->graph_positions = shared.graph_positions;
         }
         if (!impl_->graph_positions->values.defined())
-            impl_->graph_positions->values = ::tyloi::cuda::zeros({4}, impl_->options.dtype(::tyloi::kInt64));
+            impl_->graph_positions->values = ::tyloi::cuda::zeros({4}, impl_->options.dtype(tensor::kInt64));
         if (history.defined()) {
             const bool scalar = history.dim() == 1 || (history.dim() == 2 && history.size(0) == 1);
             const bool axes = (history.dim() == 2 && history.size(0) == 3) ||
                               (history.dim() == 3 && history.size(0) == 3 && history.size(1) == 1);
             if ((!scalar && !axes) ||
-                (history.scalar_type() != ::tyloi::kInt64 && history.scalar_type() != ::tyloi::kInt32) ||
+                (history.scalar_type() != tensor::kInt64 && history.scalar_type() != tensor::kInt32) ||
                 history.size(-1) < impl_->tokens || history.device() != impl_->ks.device())
                 throw std::invalid_argument("QSA graph history position geometry mismatch");
             if (!prepared_positions && pool_positions && prior)
@@ -3183,7 +3183,7 @@ void QsaTqCache::prepare_decode_tokens_shared(int64_t queries, bool allow_pendin
             auto& batch = impl_->batch_append.at(std::size_t(queries - 2));
             if (!batch.key.defined()) {
                 const int staged = int((queries + 6) / 4 * 4), blocks = staged / 4;
-                const auto f = impl_->options.dtype(::tyloi::kFloat32), h = impl_->options.dtype(::tyloi::kFloat16);
+                const auto f = impl_->options.dtype(tensor::kFloat32), h = impl_->options.dtype(tensor::kFloat16);
                 batch.key = ::tyloi::cuda::empty({1, staged, impl_->kv_heads, impl_->width}, f);
                 batch.value = ::tyloi::cuda::empty_like(batch.key);
                 batch.index = ::tyloi::cuda::empty({1, staged, impl_->index_width}, f);
@@ -3193,10 +3193,10 @@ void QsaTqCache::prepare_decode_tokens_shared(int64_t queries, bool allow_pendin
                 batch.causal_value = ::tyloi::cuda::empty_like(batch.causal_key);
                 batch.causal_views = ::tyloi::cuda::empty(
                     {queries * ((impl_->budget + 6) / 4) * int64_t(sizeof(qsa_codec::TqBlockView))},
-                    impl_->options.dtype(::tyloi::kUInt8));
+                    impl_->options.dtype(tensor::kUInt8));
                 if (impl_->ram_bits != 16)
                     batch.packed = ::tyloi::cuda::empty({int64_t(2 * blocks * impl_->canonical_bytes)},
-                                                        impl_->options.dtype(::tyloi::kUInt8));
+                                                        impl_->options.dtype(tensor::kUInt8));
             }
             if (!impl_->seed_k.defined()) {
                 impl_->seed_k = ::tyloi::cuda::empty_like(impl_->tail_storage_k);
@@ -3211,12 +3211,12 @@ void QsaTqCache::prepare_decode_tokens_shared(int64_t queries, bool allow_pendin
             const auto cycle = impl_->tokens / 4 / slots;
             if (!impl_->graph_destination.defined()) {
                 impl_->graph_destination = ::tyloi::cuda::empty({int64_t(sizeof(qsa_codec::TqBlockView) * slots)},
-                                                                impl_->options.dtype(::tyloi::kUInt8));
+                                                                impl_->options.dtype(tensor::kUInt8));
                 // M<=8 can complete two four-token blocks. Keep addresses
                 // stable when single-row and verification graphs alternate.
                 const int64_t bytes = 2 * (2 * impl_->canonical_bytes + impl_->index_archive_bytes());
                 impl_->graph_archive_host = ::tyloi::cuda::empty(
-                    {bytes}, impl_->options.device(::tyloi::kCPU).dtype(::tyloi::kUInt8).pinned_memory(true));
+                    {bytes}, impl_->options.device(tensor::kCPU).dtype(tensor::kUInt8).pinned_memory(true));
                 // Coalesced encoder stores avoid a tiny copy-engine transfer
                 // between this layer and its attention kernels. Completion of
                 // the model window makes the mapped archive readable by CPU.
@@ -3225,7 +3225,7 @@ void QsaTqCache::prepare_decode_tokens_shared(int64_t queries, bool allow_pendin
                     impl_->graph_archive_mapped = static_cast<std::uint8_t*>(mapped);
                 else {
                     (void)cudaGetLastError();
-                    impl_->graph_archive = ::tyloi::cuda::empty({bytes}, impl_->options.dtype(::tyloi::kUInt8));
+                    impl_->graph_archive = ::tyloi::cuda::empty({bytes}, impl_->options.dtype(tensor::kUInt8));
                 }
             }
             // Prepare a policy interval's destinations on-device, removing
@@ -3233,7 +3233,7 @@ void QsaTqCache::prepare_decode_tokens_shared(int64_t queries, bool allow_pendin
             if (!impl_->canonical_slab.defined() ||
                 (!impl_->ram && (cycle != impl_->canonical_cycle || slot + impl_->graph_blocks > slots))) {
                 impl_->canonical_slab = ::tyloi::cuda::empty({int64_t(2 * impl_->canonical_bytes * slots)},
-                                                             impl_->options.dtype(::tyloi::kUInt8));
+                                                             impl_->options.dtype(tensor::kUInt8));
                 const auto initialize = impl_->ram_bits == 16 ? qsa_codec::tq_initialize_fp16_destinations
                                                               : qsa_codec::tq_initialize_destinations;
                 check(initialize(impl_->canonical_slab.data_ptr<std::uint8_t>(),
@@ -3325,13 +3325,13 @@ std::size_t QsaTqCache::prefill_host_bytes(std::int64_t end, std::int64_t rows) 
         throw std::invalid_argument("invalid QSA host workspace window");
     const auto blocks = (end + 3) / 4;
     const auto descriptors =
-        make_contiguous_view(nullptr,
-                             std::array<int64_t, 3>{2, blocks, sizeof(qsa_codec::RamBlockView) + sizeof(int32_t)},
-                             kUInt8, Device(kCPU))
+        tensor::make_contiguous_view(
+            nullptr, std::array<int64_t, 3>{2, blocks, sizeof(qsa_codec::RamBlockView) + sizeof(int32_t)},
+            tensor::kUInt8, tensor::Device(tensor::kCPU))
             .nbytes();
-    const auto codec =
-        make_contiguous_view(nullptr, std::array<int64_t, 4>{4, rows, s.kv_heads, s.width}, kFloat32, Device(kCPU))
-            .nbytes();
+    const auto codec = tensor::make_contiguous_view(nullptr, std::array<int64_t, 4>{4, rows, s.kv_heads, s.width},
+                                                    tensor::kFloat32, tensor::Device(tensor::kCPU))
+                           .nbytes();
     return engine::prefill_budget_add(descriptors, codec);
 }
 std::optional<QsaRamMemory> QsaTqCache::ram_memory() const {
@@ -3402,10 +3402,10 @@ std::shared_ptr<state::qsa::Session> QsaTqCache::capture_session(std::int64_t co
         state->kv = std::make_shared<qsa_codec::RamKvSnapshot>();
         state->kv->blocks.reserve(complete);
         const auto fp16 = 2 * std::size_t(s.rows) * 512, affine = 2 * s.canonical_bytes;
-        const auto tq4 = 2 * qsa_codec::ram_tq4_image_bytes(std::size_t(s.rows));
+        const auto tq4 = 2 * tyloi::encoding::qsa::ram_tq4_image_bytes(std::size_t(s.rows));
         for (std::size_t id = 0; id < complete; ++id) {
-            auto owner = std::make_shared<qsa_codec::MicroblockImage>(s.cache->reconstruction_image(id));
-            auto image = std::make_shared<qsa_codec::RamKvImage>();
+            auto owner = std::make_shared<tyloi::encoding::qsa::MicroblockImage>(s.cache->reconstruction_image(id));
+            auto image = std::make_shared<tyloi::encoding::qsa::RamKvImage>();
             image->owner = owner;
             image->key = owner->key.data();
             image->value = owner->value.data();
@@ -3420,7 +3420,7 @@ std::shared_ptr<state::qsa::Session> QsaTqCache::capture_session(std::int64_t co
         }
     }
     state->index.assign(s.index_archive.begin(), s.index_archive.begin() + complete);
-    const auto host = [](const Tensor& input) { return input.to(::tyloi::kCPU).contiguous(); };
+    const auto host = [](const Tensor& input) { return input.to(tensor::kCPU).contiguous(); };
     if (!remainder)
         return state;
     if (count / 4 == s.tokens / 4 && s.tail_k.defined()) {
@@ -3437,9 +3437,9 @@ std::shared_ptr<state::qsa::Session> QsaTqCache::capture_session(std::int64_t co
                                   qsa_codec::tq_precision_flags(image.key_bits, image.key_state_bits),
                                   qsa_codec::tq_precision_flags(image.value_bits, image.value_state_bits)};
     auto view = upload(&record, sizeof(record), s.options);
-    auto km = ::tyloi::cuda::empty({s.rows, 256}, s.options.dtype(::tyloi::kFloat32)),
+    auto km = ::tyloi::cuda::empty({s.rows, 256}, s.options.dtype(tensor::kFloat32)),
          vm = ::tyloi::cuda::empty_like(km);
-    auto k = ::tyloi::cuda::empty({1, 4, s.kv_heads, s.width}, s.options.dtype(::tyloi::kFloat32)),
+    auto k = ::tyloi::cuda::empty({1, 4, s.kv_heads, s.width}, s.options.dtype(tensor::kFloat32)),
          v = ::tyloi::cuda::empty_like(k);
     check(qsa_codec::tq_decode_modes(view.data_ptr<qsa_codec::TqBlockView>(), km.data_ptr<float>(),
                                      vm.data_ptr<float>(), s.relative.data_ptr<std::uint16_t>(), 1, s.kv_heads,
@@ -3452,9 +3452,9 @@ std::shared_ptr<state::qsa::Session> QsaTqCache::capture_session(std::int64_t co
     const auto index = s.index_archive.at(complete)->read();
     if (index->size() != s.index_archive_bytes())
         throw std::runtime_error("QSA snapshot raw index length changed");
-    auto raw = ::tyloi::cuda::empty({1, 4, s.index_width}, s.options.device(::tyloi::kCPU).dtype(::tyloi::kFloat16));
+    auto raw = ::tyloi::cuda::empty({1, 4, s.index_width}, s.options.device(tensor::kCPU).dtype(tensor::kFloat16));
     std::memcpy(raw.data_ptr(), index->data(), 8 * s.index_width);
-    state->tail_index = raw.to(::tyloi::kFloat32).narrow(1, 0, remainder).contiguous();
+    state->tail_index = raw.to(tensor::kFloat32).narrow(1, 0, remainder).contiguous();
     return state;
 }
 std::size_t QsaTqCache::fresh_session_growth(std::int64_t count) const {
@@ -3534,11 +3534,11 @@ void QsaTqCache::validate_session(const state::qsa::Session& state, std::int64_t
          state.tail_keys.size(2) != s.kv_heads || state.tail_keys.size(3) != s.width ||
          state.tail_values.sizes() != state.tail_keys.sizes() || state.tail_index.size(0) != 1 ||
          state.tail_index.size(1) != remainder || state.tail_index.size(2) != s.index_width ||
-         state.tail_keys.scalar_type() != ::tyloi::kFloat32 || state.tail_values.scalar_type() != ::tyloi::kFloat32 ||
-         state.tail_index.scalar_type() != ::tyloi::kFloat32 ||
-         state.tail_keys.device() != ::tyloi::Device(::tyloi::kCPU) ||
-         state.tail_values.device() != ::tyloi::Device(::tyloi::kCPU) ||
-         state.tail_index.device() != ::tyloi::Device(::tyloi::kCPU)))
+         state.tail_keys.scalar_type() != tensor::kFloat32 || state.tail_values.scalar_type() != tensor::kFloat32 ||
+         state.tail_index.scalar_type() != tensor::kFloat32 ||
+         state.tail_keys.device() != tensor::Device(tensor::kCPU) ||
+         state.tail_values.device() != tensor::Device(tensor::kCPU) ||
+         state.tail_index.device() != tensor::Device(tensor::kCPU)))
         throw std::invalid_argument("Incompatible RAM QSA session tail");
 }
 std::shared_ptr<void> QsaTqCache::reserve_session_restore(const state::qsa::Session& state) {
@@ -3562,7 +3562,7 @@ void QsaTqCache::restore_session(const state::qsa::Session& state, bool borrow_p
         const auto stride = std::size_t(s.index_width + 2) * 2;
         const auto step = std::max<std::size_t>(1, std::min(state.index.size(), (2U << 20) / stride));
         auto staging = ::tyloi::cuda::empty({int64_t(step * stride)},
-                                            s.options.device(::tyloi::kCPU).dtype(::tyloi::kUInt8).pinned_memory(true));
+                                            s.options.device(tensor::kCPU).dtype(tensor::kUInt8).pinned_memory(true));
         std::size_t begin = 0, filled = 0;
         const auto flush = [&] {
             if (!filled)
@@ -3593,11 +3593,11 @@ void QsaTqCache::restore_session(const state::qsa::Session& state, bool borrow_p
             begin += filled;
             filled = 0;
         };
-        tyloinfer::ScopedFileReadWindow reads(borrow_prefix);
+        tyloi::io::ScopedFileReadWindow reads(borrow_prefix);
         const auto restore_index = [&](std::size_t id) {
             // KV and its index archive are adjacent on disk. Reuse that window,
             // but do not prefetch unneeded KV when the block remains SSD-only.
-            tyloinfer::ScopedFileReadWindow index_reads(false);
+            tyloi::io::ScopedFileReadWindow index_reads(false);
             if (!state.index[id])
                 throw std::runtime_error("Missing QSA snapshot index archive");
             auto* destination = staging.data_ptr<std::uint8_t>() + filled * stride;
@@ -3617,11 +3617,12 @@ void QsaTqCache::restore_session(const state::qsa::Session& state, bool borrow_p
         if (s.ram)
             s.ram->restore(*state.kv, borrow_prefix, restore_index);
         else {
-            std::vector<qsa_codec::MicroblockImage> images;
+            std::vector<tyloi::encoding::qsa::MicroblockImage> images;
             for (std::size_t id = 0; id < state.kv->blocks.size(); ++id) {
                 auto image = state.kv->blocks[id].read();
-                if (image.key_bits != qsa_codec::affine8_tag || image.value_bits != qsa_codec::affine8_tag ||
-                    image.key.size() != s.canonical_bytes || image.value.size() != s.canonical_bytes)
+                if (image.key_bits != tyloi::encoding::qsa::affine8_tag ||
+                    image.value_bits != tyloi::encoding::qsa::affine8_tag || image.key.size() != s.canonical_bytes ||
+                    image.value.size() != s.canonical_bytes)
                     throw std::invalid_argument("Resident INT8 prefix has a different block precision");
                 images.push_back(std::move(image));
                 restore_index(id);

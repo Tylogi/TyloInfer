@@ -24,7 +24,7 @@ models::DecodeOptions model_graph_policy(const models::Info& info, bool enabled)
 class Capture {
   public:
     /** Borrow resource owners that outlive this coordinator and its numerical jobs. */
-    Capture(Executor& executor, Residency& weights, Budget& budget, Device device,
+    Capture(Executor& executor, Residency& weights, Budget& budget, tensor::Device device,
             std::optional<std::size_t> dense_replay_growth = std::nullopt);
     /** Restore any remaining warmup policy after the caller retires its job. */
     ~Capture();
@@ -40,7 +40,7 @@ class Capture {
     Executor& executor_;
     Residency& weights_;
     Budget& budget_;
-    Device device_;
+    tensor::Device device_;
     std::optional<std::size_t> dense_replay_growth_;
     std::unique_ptr<Residency::Warmup> warmup_;
     bool target_ = false;
@@ -54,25 +54,25 @@ std::optional<models::Decoded> decode(const models::CausalModel& model, models::
                                       std::optional<std::size_t>* deferred_routed_restore = nullptr);
 /** Drive optional model warmup phases within the execution owner. */
 void warmup(const models::CausalModel& model, models::State& state, Executor& executor, Residency& weights,
-            Budget& budget, Device device, models::DecodeOptions options);
+            Budget& budget, tensor::Device device, models::DecodeOptions options);
 
 std::int64_t decode_bucket(std::int64_t planned_len, std::int64_t context_capacity);
 
 class Decode {
   public:
-    Decode(std::int64_t capacity, Device device, std::unique_ptr<Executor::Graph> graph);
+    Decode(std::int64_t capacity, tensor::Device device, std::unique_ptr<Executor::Graph> graph);
     void ensure_storage(std::int64_t vocabulary);
-    void initialize_inputs(const Tensor& pending, std::int64_t position, Tensor& random_host);
-    void upload_random(const Tensor& random_host);
-    void capture_next(Tensor next);
+    void initialize_inputs(const tensor::Tensor& pending, std::int64_t position, tensor::Tensor& random_host);
+    void upload_random(const tensor::Tensor& random_host);
+    void capture_next(tensor::Tensor next);
     bool matches(std::int64_t planned, const SamplingParams& sampling, bool greedy,
-                 std::span<const Tensor> owners) const;
+                 std::span<const tensor::Tensor> owners) const;
     void set_key(std::int64_t planned, const SamplingParams& sampling, bool greedy);
     void invalidate();
 
-    Device device;
-    Tensor static_input, static_pos, static_len, static_step;
-    Tensor generated, random, counts, static_next;
+    tensor::Device device;
+    tensor::Tensor static_input, static_pos, static_len, static_step;
+    tensor::Tensor generated, random, counts, static_next;
     std::unique_ptr<Executor::Graph> graph;
     std::int64_t generated_capacity;
     std::uint64_t captures = 0, reuses = 0;

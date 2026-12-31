@@ -7,26 +7,32 @@ namespace tyloi::cuda::inkling2 {
 inline constexpr int max_convolution_rows = 32;
 
 // [rows, states, hidden] and [queries, hidden] -> [rows, queries, hidden].
-DenseTensor residual_depth_mix(const DenseTensor& states, const DenseTensor& queries, float rms_epsilon);
+tensor::DenseTensor residual_depth_mix(const tensor::DenseTensor& states, const tensor::DenseTensor& queries,
+                                       float rms_epsilon);
 
-DenseTensor residual_depth_mix(const std::vector<DenseTensor>& bank, const DenseTensor& hidden,
-                               const DenseTensor& queries, float rms_epsilon);
+tensor::DenseTensor residual_depth_mix(const std::vector<tensor::DenseTensor>& bank, const tensor::DenseTensor& hidden,
+                                       const tensor::DenseTensor& queries, float rms_epsilon);
 
-DenseTensor normalize_loop_attention_projection(const DenseTensor& input, const DenseTensor& weights,
-                                                float threshold_or_epsilon, bool clip);
-DenseTensor blend_loop_message(const DenseTensor& current, const DenseTensor& message, const DenseTensor& gain,
-                               const DenseTensor& forget);
+tensor::DenseTensor normalize_loop_attention_projection(const tensor::DenseTensor& input,
+                                                        const tensor::DenseTensor& weights, float threshold_or_epsilon,
+                                                        bool clip);
+tensor::DenseTensor blend_loop_message(const tensor::DenseTensor& current, const tensor::DenseTensor& message,
+                                       const tensor::DenseTensor& gain, const tensor::DenseTensor& forget);
 
 // Causal depthwise convolution with a residual and optional learned taps per head.
 // History [batch, taps-1, channels] advances by input.size(1) tokens.
-DenseTensor residual_short_convolution(DenseTensor& history, const DenseTensor& input, const DenseTensor& weights,
-                                       const DenseTensor& dynamic_taps = {});
-DenseTensor residual_short_convolution(std::span<DenseTensor* const> histories, const DenseTensor& input,
-                                       const DenseTensor& weights, const DenseTensor& dynamic_taps = {});
-DenseTensor routed_short_convolution_step(std::span<DenseTensor* const> histories, const DenseTensor& expert_outputs,
-                                          const DenseTensor& coefficients, const DenseTensor& weights,
-                                          const DenseTensor& residual);
-void retain_convolution_prefix(DenseTensor& history, const DenseTensor& previous, const DenseTensor& inputs,
-                               const DenseTensor& accepted);
+tensor::DenseTensor residual_short_convolution(tensor::DenseTensor& history, const tensor::DenseTensor& input,
+                                               const tensor::DenseTensor& weights,
+                                               const tensor::DenseTensor& dynamic_taps = {});
+tensor::DenseTensor residual_short_convolution(std::span<tensor::DenseTensor* const> histories,
+                                               const tensor::DenseTensor& input, const tensor::DenseTensor& weights,
+                                               const tensor::DenseTensor& dynamic_taps = {});
+tensor::DenseTensor routed_short_convolution_step(std::span<tensor::DenseTensor* const> histories,
+                                                  const tensor::DenseTensor& expert_outputs,
+                                                  const tensor::DenseTensor& coefficients,
+                                                  const tensor::DenseTensor& weights,
+                                                  const tensor::DenseTensor& residual);
+void retain_convolution_prefix(tensor::DenseTensor& history, const tensor::DenseTensor& previous,
+                               const tensor::DenseTensor& inputs, const tensor::DenseTensor& accepted);
 
 } // namespace tyloi::cuda::inkling2

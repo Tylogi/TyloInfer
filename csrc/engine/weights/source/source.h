@@ -19,7 +19,11 @@
 #include <unordered_map>
 #include <vector>
 
-namespace tyloi {
+namespace tyloi::io {
+class FileRangeReader;
+}
+
+namespace tyloi::weights {
 
 struct TensorMetadata {
     std::string name;
@@ -36,11 +40,8 @@ struct TensorFileRange {
     // Encoded sources may provide bounded reads without an intermediate file.
     std::function<void(std::uint64_t, std::byte*, std::size_t)> read;
 };
-
-namespace weights {
 // Exact checkpoint intervals keyed by the temporary host buffer's base address.
 using LayerFileRanges = std::unordered_map<const void*, TensorFileRange>;
-} // namespace weights
 
 // A capability refusal, distinct from invalid metadata or a failed read.
 class TensorReaderUnsupported : public std::runtime_error {
@@ -48,41 +49,35 @@ class TensorReaderUnsupported : public std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-class AsyncRangeReader;
-
-namespace source {
-
 struct ModelReadPolicy {
-    FileReadMode mode;
+    io::FileReadMode mode;
     bool buffered_fallback = false;
 };
 ModelReadPolicy model_read_policy(const std::vector<std::filesystem::path>& files,
-                                  std::optional<FileReadMode> requested = {});
+                                  std::optional<io::FileReadMode> requested = {});
 
 class Files {
   public:
-    Files(std::vector<std::filesystem::path> paths, FileReadMode mode);
+    Files(std::vector<std::filesystem::path> paths, io::FileReadMode mode);
 
     const std::vector<std::filesystem::path>& paths() const noexcept;
-    FileReadMode mode() const noexcept;
+    io::FileReadMode mode() const noexcept;
     void read(const std::filesystem::path& path, std::uint64_t absolute_offset, std::byte* destination,
               std::size_t size) const;
     std::function<void(std::uint64_t, std::byte*, std::size_t)> reader(const std::filesystem::path& path,
                                                                        std::uint64_t offset, std::uint64_t bytes) const;
-    std::function<void(const std::vector<ReadSpan>&)> batch_reader(const std::filesystem::path& path,
-                                                                   std::uint64_t offset, std::uint64_t bytes) const;
-    FileReadStats stats() const noexcept;
+    std::function<void(const std::vector<encoding::ReadSpan>&)>
+    batch_reader(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes) const;
+    io::FileReadStats stats() const noexcept;
     void drop_cache() const noexcept;
 
   private:
     std::vector<std::filesystem::path> paths_;
-    FileReadMode mode_;
-    std::unordered_map<std::filesystem::path, std::shared_ptr<FileRangeReader>> direct_;
+    io::FileReadMode mode_;
+    std::unordered_map<std::filesystem::path, std::shared_ptr<io::FileRangeReader>> direct_;
     mutable std::mutex mutex_;
-    mutable std::unordered_map<std::filesystem::path, std::shared_ptr<AsyncRangeReader>> batch_;
+    mutable std::unordered_map<std::filesystem::path, std::shared_ptr<io::AsyncRangeReader>> batch_;
 };
-
-} // namespace source
 
 class RowResidualFile;
 
@@ -96,12 +91,10 @@ struct HadamardTransform {
 };
 using HadamardTransforms = std::unordered_map<std::string, HadamardTransform>;
 
-namespace source {
-
 // Read-only tensors, assets and retained byte readers; names belong to the caller.
 class Source {
   public:
-    using TensorBatchReader = std::function<void(const std::vector<ReadSpan>&)>;
+    using TensorBatchReader = std::function<void(const std::vector<encoding::ReadSpan>&)>;
     using TensorReader = std::function<void(std::uint64_t, std::byte*, std::size_t)>;
     virtual ~Source() = default;
 
@@ -117,7 +110,7 @@ class Source {
     virtual void read_range_into(std::string_view name, std::uint64_t relative_offset, std::byte* destination,
                                  std::size_t size) const = 0;
     virtual void drop_file_cache() const noexcept {}
-    virtual FileReadStats file_read_stats() const noexcept { return {}; }
+    virtual io::FileReadStats file_read_stats() const noexcept { return {}; }
     // True when independent tensor reads can overlap without a shared seek
     // lock. Unknown callbacks must keep their serial access order.
     virtual bool supports_parallel_tensor_reads() const noexcept { return false; }
@@ -176,8 +169,6 @@ class Source {
     }
 };
 
-} // namespace source
-
 // File hints follow the operation, not the reader's lifetime. Bulk prefill
 // opts in on each read worker; latency-sensitive demand reads use memcpy.
 class MappedPrefetchScope {
@@ -205,12 +196,8 @@ std::shared_ptr<const std::byte> mapped_tensor_data(const std::filesystem::path&
                                                     std::uint64_t bytes);
 std::function<void(std::uint64_t, std::byte*, std::size_t)> mapped_reader(const std::filesystem::path& path,
                                                                           std::uint64_t offset, std::uint64_t bytes);
-std::function<void(const std::vector<ReadSpan>&)> mapped_batch_reader(const std::filesystem::path& path,
-                                                                      std::uint64_t offset, std::uint64_t bytes);
-
-} // namespace tyloi
-
-namespace tyloi::source {
+std::function<void(const std::vector<encoding::ReadSpan>&)>
+mapped_batch_reader(const std::filesystem::path& path, std::uint64_t offset, std::uint64_t bytes);
 
 // An immutable byte source for inputs that cannot retain their original reader.
 // Appends write directly from the caller's bytes. There is no RAM cache, worker
@@ -247,40 +234,22 @@ class OwnedRanges final {
     std::shared_ptr<Impl> impl_;
 };
 
-} // namespace tyloi::source
-
-namespace tyloi {
-
 void read_buffered(const std::filesystem::path& path, std::uint64_t offset, std::byte* destination, std::size_t size);
 std::function<void(std::uint64_t, std::byte*, std::size_t)> buffered_reader(const std::filesystem::path& path,
                                                                             std::uint64_t offset, std::uint64_t bytes);
 
-} // namespace tyloi
-
 bool is_quant_dtype(const std::string& dtype);
 
-namespace tyloi {
-
-const TensorMetadata& require_tensor(const source::Source& source, std::string_view name);
-bool has_tensor(const source::Source& source, std::string_view name) noexcept;
-bool has_tensor_prefix(const source::Source& source, std::string_view prefix);
-std::vector<std::uint8_t> read_tensor(const source::Source& source, std::string_view name);
-dense::Layout read_dense_layout(const source::Source& source, const TensorMetadata& record, std::size_t item_size,
-                                std::optional<std::size_t> expected_rank = std::nullopt);
-std::vector<std::uint8_t> read_asset(const source::Source& source, std::string_view name);
-std::string read_asset_text(const source::Source& source, std::string_view name);
-
-} // namespace tyloi
-
-namespace tyloi::source {
+const TensorMetadata& require_tensor(const Source& source, std::string_view name);
+bool has_tensor(const Source& source, std::string_view name) noexcept;
+bool has_tensor_prefix(const Source& source, std::string_view prefix);
+std::vector<std::uint8_t> read_tensor(const Source& source, std::string_view name);
+encoding::dense::Layout read_dense_layout(const Source& source, const TensorMetadata& record, std::size_t item_size,
+                                          std::optional<std::size_t> expected_rank = std::nullopt);
+std::vector<std::uint8_t> read_asset(const Source& source, std::string_view name);
+std::string read_asset_text(const Source& source, std::string_view name);
 
 std::optional<HadamardTransform> hadamard(const Source& source, std::string_view name);
-
-} // namespace tyloi::source
-
-namespace tyloi {
-
-class FileRangeReader;
 
 struct ResidualRow {
     std::uint64_t offset = 0;
@@ -289,7 +258,7 @@ struct ResidualRow {
 };
 
 class RowResidualFile {
-    std::shared_ptr<FileRangeReader> reader_;
+    std::shared_ptr<io::FileRangeReader> reader_;
     std::uint64_t columns_ = 0;
     std::uint64_t payload_offset_ = 0;
     std::uint64_t payload_bytes_ = 0;
@@ -305,4 +274,4 @@ class RowResidualFile {
     std::vector<std::uint8_t> read_row(std::uint64_t index) const;
 };
 
-} // namespace tyloi
+} // namespace tyloi::weights

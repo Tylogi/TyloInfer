@@ -18,7 +18,7 @@
 #include <stdexcept>
 #include <string>
 namespace tb = tyloi::cuda;
-using tyloi::DenseTensor;
+using tyloi::tensor::DenseTensor;
 using namespace tyloi::cuda;
 using namespace tyloi;
 using namespace tyloi::models::qwen4_exp;
@@ -42,12 +42,14 @@ void segmented_sort_graph_case() {
                         values[row * columns + column] = float((column * 37 + row * 13 + salt * 11) % 23 - 11) * .125f;
                 return values;
             };
-            auto input = tb::tensor(make_values(0)).reshape(shape).to(tyloi::kCUDA);
-            const auto check = [&](const DenseTensor& keys, const DenseTensor& indices, int salt) {
+            auto input = tb::tensor(make_values(0)).reshape(shape).to(tyloi::tensor::kCUDA);
+            const auto check = [&](const tyloi::tensor::DenseTensor& keys, const tyloi::tensor::DenseTensor& indices,
+                                   int salt) {
                 const auto values = make_values(salt);
                 auto actual_keys = keys.contiguous().cpu(), actual_indices = indices.contiguous().cpu();
                 if (actual_keys.sizes() != input.sizes() || actual_indices.sizes() != input.sizes() ||
-                    actual_keys.scalar_type() != tyloi::kFloat32 || actual_indices.scalar_type() != tyloi::kInt64)
+                    actual_keys.scalar_type() != tyloi::tensor::kFloat32 ||
+                    actual_indices.scalar_type() != tyloi::tensor::kInt64)
                     throw std::runtime_error("segmented sort output geometry differs");
                 for (int64_t row = 0; row < rows; ++row) {
                     std::vector<int64_t> order(columns);
@@ -68,7 +70,7 @@ void segmented_sort_graph_case() {
             auto result = tb::sort(input, -1, descending);
             check(std::get<0>(result), std::get<1>(result), 0);
             ++ordinary;
-            DenseTensor keys, indices;
+            tyloi::tensor::DenseTensor keys, indices;
             DecodeWindow window(mfq_current_cuda_stream());
             tyloi::cuda::test::capture_test_window(
                 window,
@@ -83,7 +85,7 @@ void segmented_sort_graph_case() {
                     indices = {};
                 });
             for (int salt : {1, 2, 3}) {
-                input.copy_(tb::tensor(make_values(salt)).reshape(shape).to(tyloi::kCUDA));
+                input.copy_(tb::tensor(make_values(salt)).reshape(shape).to(tyloi::tensor::kCUDA));
                 window.run();
                 check(keys, indices, salt);
                 ++changing;
@@ -115,7 +117,7 @@ void qsa_case(int width, int heads, int maximum, int budget = 8) {
     QsaFixture actual(execution.executor, weights, cfg), oracle(execution.executor, weights, cfg);
     // The maximum is a capacity limit. The replay sequence consumes at most 40 rows.
     auto inputs = data({1, 40, hidden}, 17, .4f);
-    auto history = tb::arange(6, inputs.options().dtype(tyloi::kInt64));
+    auto history = tb::arange(6, inputs.options().dtype(tyloi::tensor::kInt64));
     actual.forward(inputs.narrow(1, 0, 6), history, history, true);
     oracle.forward(inputs.narrow(1, 0, 6), history, history, true);
     int64_t capacity = std::min(maximum, 16);
@@ -153,8 +155,8 @@ void qsa_case(int width, int heads, int maximum, int budget = 8) {
         history = tb::cat({history, positions}, -1);
         auto expected = oracle.forward(inputs.narrow(1, pos, t), positions, history, true);
         std::cout << "QSA width=" << width << " position=" << pos << " tokens=" << t
-                  << " actual0=" << float(cell->output.to(tyloi::kCPU).data_ptr<mfq_half>()[0])
-                  << " expected0=" << float(expected.to(tyloi::kCPU).data_ptr<mfq_half>()[0]) << std::endl;
+                  << " actual0=" << float(cell->output.to(tyloi::tensor::kCPU).data_ptr<mfq_half>()[0])
+                  << " expected0=" << float(expected.to(tyloi::tensor::kCPU).data_ptr<mfq_half>()[0]) << std::endl;
         equal(cell->output, expected, "QSA changing-position graph");
     }
     actual.truncate(13);
@@ -202,11 +204,11 @@ void layer_profile_case() {
 }
 void grouped_norm_case() {
     constexpr int hidden = 2560, streams = 4;
-    for (auto dtype : {tyloi::kFloat16, tyloi::kFloat32}) {
+    for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
         auto input = data({2, 3, hidden * streams}, 91, .4f).to(dtype);
-        auto weight = data({hidden * streams}, 92, .3f).to(tyloi::kFloat32);
+        auto weight = data({hidden * streams}, 92, .3f).to(tyloi::tensor::kFloat32);
         auto shape = std::vector<int64_t>{2, 3, streams, hidden};
-        auto source = input.to(tyloi::kFloat32).reshape(shape);
+        auto source = input.to(tyloi::tensor::kFloat32).reshape(shape);
         auto expected = (source * tb::rsqrt((source * source).mean(-1, true) + 1e-6)).reshape(input.sizes());
         expected = (expected * (1.0 + weight)).to(dtype);
         equal(mfq_qwen4_exp::grouped_rms_norm(input, weight, hidden, 1e-6), expected, "four-stream grouped RMSNorm", 0,
@@ -218,7 +220,7 @@ void grouped_norm_case() {
 }
 void gated_residual_case() {
     constexpr int hidden = 2560, streams = 4;
-    for (auto dtype : {tyloi::kFloat16, tyloi::kFloat32, tyloi::kBFloat16})
+    for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32, tyloi::tensor::kBFloat16})
         for (int width : {4, 320}) {
             auto projection = data({2, 3, width}, 103, 88.f).to(dtype);
             auto low = projection / streams;
@@ -233,18 +235,18 @@ void gated_residual_case() {
             equal(mfq_qwen4_exp::gated_residual_injection(strided, streams), 2.0 * tb::sigmoid(strided_low),
                   "strided GR injection activation", 0, 0);
         }
-    for (auto value_dtype : {tyloi::kFloat16, tyloi::kFloat32})
-        for (auto gate_dtype : {tyloi::kFloat16, tyloi::kFloat32}) {
+    for (auto value_dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32})
+        for (auto gate_dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
             auto normalized = data({2, 3, hidden * streams}, 97, .4f).to(value_dtype);
             auto gate = data({2, 3, hidden * streams}, 98, 7.f).to(gate_dtype);
             auto shape = std::vector<int64_t>{2, 3, streams, hidden};
             auto expected = (tb::sigmoid(gate).reshape(shape) * normalized.reshape(shape)).mean(-2);
-            const bool fp32 = expected.scalar_type() == tyloi::kFloat32;
+            const bool fp32 = expected.scalar_type() == tyloi::tensor::kFloat32;
             equal(mfq_qwen4_exp::gated_residual_mix(gate, normalized, streams), expected, "GR gate/mix/reduce", 0, 0);
             equal(mfq_qwen4_exp::gated_residual_mix(gate.transpose(0, 1), normalized.transpose(0, 1), streams),
                   expected.transpose(0, 1), "strided GR mix", fp32 ? 2e-6f : 2e-4f, fp32 ? 2e-6f : 5e-3f);
         }
-    for (auto dtype : {tyloi::kFloat16, tyloi::kFloat32}) {
+    for (auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kFloat32}) {
         auto branch = data({2, 3, hidden}, 99, .4f).to(dtype);
         auto residual = data({2, 3, hidden * streams}, 100, .4f).to(dtype);
         auto injection = data({2, 3, streams}, 101, 1.3f).to(dtype);
@@ -292,8 +294,7 @@ int main(int argc, char** argv) try {
         if (consumed != std::string(argv[2]).size() || !state::kv_bits_valid(bits))
             throw std::runtime_error("invalid QSA stream graph quantization bits");
         tyloi::cuda::test::qsa_offload::qsa_streamed_graph_case(bits);
-    }
-    else if (argc == 2 && std::string(argv[1]) == "--qsa-tail-graph-check")
+    } else if (argc == 2 && std::string(argv[1]) == "--qsa-tail-graph-check")
         tyloi::cuda::test::qsa_offload::qsa_tail_graph_case();
     else if (argc == 2 && std::string(argv[1]) == "--turboquant-kv-check")
         tyloi::cuda::test::decode_kv_quant::kv_quantization_case();

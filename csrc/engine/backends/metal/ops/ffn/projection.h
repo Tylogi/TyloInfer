@@ -7,7 +7,7 @@
 #include <stdexcept>
 
 namespace tyloi::metal {
-inline MlxLinear ffn_projection(const Tensor& weight) {
+inline MlxLinear ffn_projection(const tensor::Tensor& weight) {
     if (const auto* encoded = weight.representation<encoding::MetalTensor>())
         return encoded->linear();
     if (!weight || !weight.is_metal() || weight.dim() != 2)

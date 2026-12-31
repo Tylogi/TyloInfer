@@ -13,7 +13,7 @@
 #include <stdexcept>
 #include <thread>
 
-using test_check::require;
+using tyloi::test::require;
 
 namespace {
 using namespace tyloi::engine;
@@ -317,7 +317,7 @@ static void check_runtime_config() {
     auto config = resolve_config(16);
     require(config.continuous_batch.max_sequences == default_concurrent_requests);
     EngineOptions options;
-    options.device = tyloi::Device(tyloi::kCUDA);
+    options.device = tyloi::tensor::Device(tyloi::tensor::kCUDA);
     require(resolve_config(options).continuous_batch.max_sequences == default_concurrent_requests);
     options.continuous_batching = 1;
     require(resolve_config(options).continuous_batch.max_sequences == 1);
@@ -326,7 +326,7 @@ static void check_runtime_config() {
     options.continuous_batching = -2;
     rejects([&] { resolve_config(options); });
     options.continuous_batching = -1;
-    options.device = tyloi::Device(tyloi::kCPU);
+    options.device = tyloi::tensor::Device(tyloi::tensor::kCPU);
     require(resolve_config(options).continuous_batch.max_sequences == 0);
     require(config.generation.prefill_chunk_size == 16);
     options.prefix_cache.directory = "cache-example";

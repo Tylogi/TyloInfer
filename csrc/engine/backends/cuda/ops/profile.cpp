@@ -15,13 +15,13 @@ namespace tyloi::ops {
 struct ProfileRange::Impl {
     std::optional<cuda::DeviceGuard> guard;
     std::optional<CudaProfiler::Range> range;
-    Impl(CudaProfiler& profiler, const char* name, std::optional<Device> device) {
+    Impl(CudaProfiler& profiler, const char* name, std::optional<tensor::Device> device) {
         if (device && device->is_cuda())
             guard.emplace(device->index);
         range.emplace(profiler, name);
     }
 };
-ProfileRange::ProfileRange(const char* name, std::optional<Device> device) {
+ProfileRange::ProfileRange(const char* name, std::optional<tensor::Device> device) {
     auto& profiler = cuda::Executor::current().profiler();
     if (profiler.enabled && profiler.selected(name))
         impl_ = std::make_unique<Impl>(profiler, name, device);

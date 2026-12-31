@@ -75,12 +75,12 @@ class Loan {
     void transfer_to_current(bool transient_resident = false);
     void set_route_hint(const std::shared_ptr<RoutedWeightPool>& pool, std::shared_ptr<const PrefillRouteJournal> hint);
     /** Move any borrowed outputs to independent storage before stopping the compute timer. */
-    void detach(std::span<Tensor* const> outputs);
+    void detach(std::span<tensor::Tensor* const> outputs);
     void finish();
     /** Replace the output in place before returning borrowed storage; preserve it if cloning fails. */
-    void finish(Tensor& output);
+    void finish(tensor::Tensor& output);
     /** Detach distinct non-null output slots in place before returning borrowed storage. */
-    void finish(std::span<Tensor* const> outputs);
+    void finish(std::span<tensor::Tensor* const> outputs);
 
   private:
     friend class ::tyloi::Residency;

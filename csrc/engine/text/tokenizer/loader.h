@@ -12,7 +12,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace tyloi::engine {
+namespace tyloi::text {
 
 enum class GgufKey {
     general_architecture,
@@ -180,4 +180,4 @@ struct GgufLoader {
     GgufKeys keys;
 };
 
-} // namespace tyloi::engine
+} // namespace tyloi::text

@@ -18,7 +18,7 @@ namespace tyloi::models::hy4_flash {
 struct Config;
 
 struct Dfly2 : Mtp {
-    using History = std::pair<Tensor, Tensor>;
+    using History = std::pair<tensor::Tensor, tensor::Tensor>;
     using Gather = std::function<History(std::int64_t, std::int64_t, std::int64_t, std::int64_t)>;
     virtual std::unique_ptr<MtpState> bind(Gather) const = 0;
     virtual std::span<const std::int64_t> index_layers() const = 0;

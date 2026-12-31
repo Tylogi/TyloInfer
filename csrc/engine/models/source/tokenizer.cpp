@@ -8,12 +8,12 @@
 #include <memory>
 #include <stdexcept>
 
-namespace tyloi::engine {
+namespace tyloi::text {
 
 std::unique_ptr<TextProcessor> TextProcessor::load(const ModelSource& source, const std::string& tokenizer_path,
                                                    std::int32_t vocabulary) {
-    if (source.has_asset(kTokenizerGgufAsset)) {
-        const auto bytes = source.read_asset(kTokenizerGgufAsset);
+    if (source.has_asset(weights::kTokenizerGgufAsset)) {
+        const auto bytes = source.read_asset(weights::kTokenizerGgufAsset);
         std::vector<std::uint8_t> tokenizer(bytes.size());
         if (!bytes.empty())
             std::memcpy(tokenizer.data(), bytes.data(), bytes.size());
@@ -24,4 +24,4 @@ std::unique_ptr<TextProcessor> TextProcessor::load(const ModelSource& source, co
     return std::make_unique<TextProcessor>(models::embedded_hf_tokenizer_gguf(source), vocabulary);
 }
 
-} // namespace tyloi::engine
+} // namespace tyloi::text

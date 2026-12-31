@@ -16,33 +16,33 @@
 namespace tyloi::ops {
 #if TYLOINFER_HAS_CUDA
 namespace {
-const DenseTensor& dense(const Tensor& value) {
-    const auto* result = value.representation<DenseTensor>();
+const tensor::DenseTensor& dense(const tensor::Tensor& value) {
+    const auto* result = value.representation<tensor::DenseTensor>();
     if (!result || result->is_encoded())
         throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-DenseTensor& dense(Tensor& value) {
-    auto* result = value.representation<DenseTensor>();
+tensor::DenseTensor& dense(tensor::Tensor& value) {
+    auto* result = value.representation<tensor::DenseTensor>();
     if (!result || result->is_encoded())
         throw std::invalid_argument("operation requires a dense tensor");
     return *result;
 }
-Tensor owner(DenseTensor value) { return std::make_shared<DenseTensor>(std::move(value)); }
-void device(Device value) {
+tensor::Tensor owner(tensor::DenseTensor value) { return std::make_shared<tensor::DenseTensor>(std::move(value)); }
+void device(tensor::Device value) {
     if (!value.is_cpu() && !value.is_cuda())
         throw std::invalid_argument("unsupported tensor device");
     if (value.is_cuda())
         (void)cuda::Executor::current();
 }
-void input(const Tensor& value_tensor) {
+void input(const tensor::Tensor& value_tensor) {
     const auto& value = dense(value_tensor);
     if (!value.defined())
         throw std::invalid_argument("undefined tensor");
     value.require_dense();
     device(value.device());
 }
-void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
+void compatible(const tensor::Tensor& left_tensor, const tensor::Tensor& right_tensor) {
     const auto& left = ::tyloi::ops::dense(left_tensor);
     const auto& right = ::tyloi::ops::dense(right_tensor);
     input(left);
@@ -50,7 +50,7 @@ void compatible(const Tensor& left_tensor, const Tensor& right_tensor) {
     if (left.device() != right.device())
         throw std::invalid_argument("tensor devices do not match");
 }
-void require_cuda(const Tensor& value_tensor) {
+void require_cuda(const tensor::Tensor& value_tensor) {
     const auto& value = ::tyloi::ops::dense(value_tensor);
     if (!value.device().is_cuda())
         throw std::invalid_argument("operation requires a CUDA tensor");
@@ -58,7 +58,7 @@ void require_cuda(const Tensor& value_tensor) {
 } // namespace
 #endif
 
-Tensor sample_greedy(const Tensor& logits_tensor) {
+tensor::Tensor sample_greedy(const tensor::Tensor& logits_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((logits_tensor.defined() && logits_tensor.device().is_metal()))
         return metal::ops::sample_greedy(logits_tensor);
@@ -73,7 +73,7 @@ Tensor sample_greedy(const Tensor& logits_tensor) {
 #endif
 }
 
-std::size_t sample_workspace_bytes(Device device, std::int64_t vocabulary, std::int64_t top_k, bool greedy,
+std::size_t sample_workspace_bytes(tensor::Device device, std::int64_t vocabulary, std::int64_t top_k, bool greedy,
                                    bool constrained) {
 #if TYLOINFER_HAS_CUDA
     if (device.is_cuda())
@@ -82,8 +82,8 @@ std::size_t sample_workspace_bytes(Device device, std::int64_t vocabulary, std::
     return 0;
 }
 
-Tensor sample_stochastic(const Tensor& logits_tensor, const Tensor& random_tensor, double temperature,
-                         std::int64_t top_k, double top_p) {
+tensor::Tensor sample_stochastic(const tensor::Tensor& logits_tensor, const tensor::Tensor& random_tensor,
+                                 double temperature, std::int64_t top_k, double top_p) {
 #if TYLOINFER_HAS_METAL
     if ((logits_tensor.defined() && logits_tensor.device().is_metal()) ||
         (random_tensor.defined() && random_tensor.device().is_metal()))
@@ -102,7 +102,7 @@ Tensor sample_stochastic(const Tensor& logits_tensor, const Tensor& random_tenso
 #endif
 }
 
-void add_token_counts(Tensor& counts_tensor, const Tensor& ids_tensor) {
+void add_token_counts(tensor::Tensor& counts_tensor, const tensor::Tensor& ids_tensor) {
 #if TYLOINFER_HAS_METAL
     if ((counts_tensor.defined() && counts_tensor.device().is_metal()) ||
         (ids_tensor.defined() && ids_tensor.device().is_metal())) {
@@ -121,8 +121,8 @@ void add_token_counts(Tensor& counts_tensor, const Tensor& ids_tensor) {
 #endif
 }
 
-void apply_penalties(Tensor& logits_tensor, const Tensor& counts_tensor, double presence, double frequency,
-                     double repetition) {
+void apply_penalties(tensor::Tensor& logits_tensor, const tensor::Tensor& counts_tensor, double presence,
+                     double frequency, double repetition) {
 #if TYLOINFER_HAS_METAL
     if ((logits_tensor.defined() && logits_tensor.device().is_metal()) ||
         (counts_tensor.defined() && counts_tensor.device().is_metal())) {
@@ -141,7 +141,7 @@ void apply_penalties(Tensor& logits_tensor, const Tensor& counts_tensor, double 
 #endif
 }
 
-std::int64_t compact_topk_limit(Device device) noexcept {
+std::int64_t compact_topk_limit(tensor::Device device) noexcept {
 #if TYLOINFER_HAS_CUDA
     if (device.is_cuda())
         return cuda::sampling_raw::radix_max_top_k;
@@ -153,7 +153,7 @@ std::int64_t compact_topk_limit(Device device) noexcept {
     return 0;
 }
 
-std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(const Tensor& tensor, std::int64_t count) {
+std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(const tensor::Tensor& tensor, std::int64_t count) {
 #if TYLOINFER_HAS_METAL
     if ((tensor.defined() && tensor.device().is_metal()))
         return metal::ops::read_topk(tensor, count);
@@ -168,8 +168,8 @@ std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(const Tensor&
     if (logits.size(0) <= 32)
         return unpack_topk(owner(::sample_top_k_compact_host_cuda(logits, count)), count);
     auto selected = ::tyloi::cuda::topk(logits, count, -1, true, true);
-    auto values = std::get<0>(selected).to(kCPU, kFloat32).contiguous();
-    auto indices = std::get<1>(selected).to(kCPU, kInt64).contiguous();
+    auto values = std::get<0>(selected).to(tensor::kCPU, tensor::kFloat32).contiguous();
+    auto indices = std::get<1>(selected).to(tensor::kCPU, tensor::kInt64).contiguous();
     const auto size = static_cast<std::size_t>(values.numel());
     return {{values.data_ptr<float>(), values.data_ptr<float>() + size},
             {indices.data_ptr<std::int64_t>(), indices.data_ptr<std::int64_t>() + size}};
@@ -178,8 +178,8 @@ std::pair<std::vector<float>, std::vector<std::int64_t>> read_topk(const Tensor&
 #endif
 }
 
-void decode_commit(const Tensor& next, Tensor& generated, Tensor& step, Tensor& input_tensor, Tensor& position,
-                   Tensor& length) {
+void decode_commit(const tensor::Tensor& next, tensor::Tensor& generated, tensor::Tensor& step,
+                   tensor::Tensor& input_tensor, tensor::Tensor& position, tensor::Tensor& length) {
 #if TYLOINFER_HAS_METAL
     if (next.defined() && next.device().is_metal()) {
         metal::ops::decode_commit(next, generated, step, input_tensor, position, length);
@@ -189,12 +189,12 @@ void decode_commit(const Tensor& next, Tensor& generated, Tensor& step, Tensor& 
 #if TYLOINFER_HAS_CUDA
     input(next);
     require_cuda(next);
-    const std::array<const Tensor*, 6> operands{&next, &generated, &step, &input_tensor, &position, &length};
+    const std::array<const tensor::Tensor*, 6> operands{&next, &generated, &step, &input_tensor, &position, &length};
     for (const auto* value : operands)
         compatible(next, *value);
     for (const auto* value : operands) {
         const auto& item = dense(*value);
-        if (item.scalar_type() != kInt64 || !item.is_contiguous())
+        if (item.scalar_type() != tensor::kInt64 || !item.is_contiguous())
             throw std::invalid_argument("decode commit requires contiguous int64 tensors");
     }
     if (dense(next).numel() != 1 || dense(generated).numel() < 1 || dense(step).numel() != 1 ||

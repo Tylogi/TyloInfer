@@ -14,18 +14,18 @@ int main() try {
     constexpr int layers = 10, blocks = 1024, rows = 16;
     cuda::Executor executor({}, 0);
     auto scope = executor.enter();
-    const auto options = TensorOptions{}.device(kCUDA).dtype(kFloat32);
+    const auto options = tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     std::vector<std::unique_ptr<cuda::QsaRamCache>> caches;
     for (int layer = 0; layer < layers; ++layer) {
         auto live = cuda::qsa_descriptor_table(2048, sizeof(tyloinfer::qsa::TqBlockView), options, false);
         caches.push_back(std::make_unique<cuda::QsaRamCache>(
             2048, rows, 513, 16, options, live, false, "",
-            [](const auto&, const auto&) -> std::vector<tyloinfer::qsa::MicroblockImage> {
+            [](const auto&, const auto&) -> std::vector<tyloi::encoding::qsa::MicroblockImage> {
                 throw std::runtime_error("unexpected codec");
             },
             false));
     }
-    std::vector<tyloinfer::qsa::MicroblockImage> images(blocks);
+    std::vector<tyloi::encoding::qsa::MicroblockImage> images(blocks);
     for (int i = 0; i < blocks; ++i) {
         auto& x = images[i];
         x.key_bits = x.value_bits = 0;
@@ -36,8 +36,9 @@ int main() try {
             x.value[j] = (i * 7 + j) % 241;
         }
     }
-    auto archive =
-        cuda::empty({2LL * blocks * rows * 512}, TensorOptions{}.device(kCPU).dtype(kUInt8).pinned_memory(true));
+    auto archive = cuda::empty(
+        {2LL * blocks * rows * 512},
+        tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8).pinned_memory(true));
     auto* source = archive.data_ptr<std::uint8_t>();
     for (int i = 0; i < blocks; ++i) {
         std::memcpy(source + i * rows * 512, images[i].key.data(), rows * 512);
@@ -48,10 +49,10 @@ int main() try {
             cache->truncate(0);
         TYLOINFER_NATIVE_CUDA_CHECK(cudaDeviceSynchronize());
         for (auto& cache : caches) {
-            std::vector<tyloinfer::qsa::RamKvImage> views;
+            std::vector<tyloi::encoding::qsa::RamKvImage> views;
             views.reserve(images.size());
             for (int i = 0; i < blocks; ++i) {
-                tyloinfer::qsa::RamKvImage view;
+                tyloi::encoding::qsa::RamKvImage view;
                 view.key = source + i * rows * 512;
                 view.value = source + (blocks + i) * rows * 512;
                 view.key_bytes = view.value_bytes = rows * 512;

@@ -98,7 +98,7 @@ struct InferenceRequest {
     bool chat = true;
     bool stream = false;
     bool include_usage = false;
-    std::shared_ptr<const ParserPlan> chat_parser;
+    std::shared_ptr<const text::chat::ParserPlan> chat_parser;
     std::unordered_set<std::int64_t> preserved_tokens;
     std::vector<std::int64_t> prompt;
     std::vector<std::string> stops;

@@ -26,12 +26,12 @@ struct RowPacket {
 // CPU publication must wait for the preceding DMA to finish reading it.
 struct RowStage {
     tyloi::cuda::HostBuffer host;
-    ::tyloi::DenseTensor packet;
+    tensor::DenseTensor packet;
     tyloi::cuda::Event uploaded;
     bool pending = false;
-    RowStage(std::size_t bytes, const ::tyloi::Device& device)
+    RowStage(std::size_t bytes, const tensor::Device& device)
         : host(bytes), packet(::tyloi::cuda::empty({static_cast<int64_t>(bytes)},
-                                                   ::tyloi::TensorOptions().device(device).dtype(::tyloi::kUInt8))) {
+                                                   tensor::TensorOptions().device(device).dtype(tensor::kUInt8))) {
         tyloi::cuda::charge_tensor_host_bytes(bytes);
     }
     ~RowStage() {
@@ -47,16 +47,16 @@ struct RowStage {
 } // namespace
 
 struct EngramTable::Shared {
-    const tyloi::source::Source& source;
+    const tyloi::weights::Source& source;
     std::string name;
     std::uint64_t rows = 0;
     std::uint64_t value_bytes = 0;
     int width = 0;
     std::size_t row_bytes = 0;
     std::shared_ptr<weights::RowCache> packed_rows;
-    std::shared_ptr<const tyloi::TqTable> tq_table;
+    std::shared_ptr<const encoding::TqTable> tq_table;
 
-    Shared(const tyloi::source::Source& data, std::string tensor, std::uint64_t count, int columns,
+    Shared(const tyloi::weights::Source& data, std::string tensor, std::uint64_t count, int columns,
            std::uint64_t values)
         : source(data), name(std::move(tensor)), rows(count), value_bytes(values), width(columns),
           row_bytes(columns + columns / 32) {}
@@ -64,8 +64,8 @@ struct EngramTable::Shared {
 
 struct EngramTable::Impl {
     std::shared_ptr<const Shared> shared;
-    tyloi::source::Source::TensorBatchReader read_batch;
-    tyloi::HostParallelPool read_pool{{}, false};
+    tyloi::weights::Source::TensorBatchReader read_batch;
+    tyloi::memory::HostParallelPool read_pool{{}, false};
     std::vector<std::int64_t> current_ids;
     std::future<RowPacket> pending;
     std::optional<RowPacket> ready;
@@ -110,7 +110,7 @@ struct EngramTable::Impl {
         }
         // Values and scales occupy separate table streams. Submit all selected
         // pages together through the common row batch reader.
-        std::vector<tyloi::ReadSpan> spans;
+        std::vector<encoding::ReadSpan> spans;
         spans.reserve(misses.size() * 2);
         for (int scale = 0; scale < 2; ++scale)
             for (auto [id, location] : misses) {
@@ -122,7 +122,7 @@ struct EngramTable::Impl {
             }
         if (!spans.empty()) {
             if (read_batch) {
-                tyloi::MappedPrefetchScope prefetch(misses.size() > 128);
+                tyloi::weights::MappedPrefetchScope prefetch(misses.size() > 128);
                 read_batch(spans);
             } else
                 read_pool.run(0, spans.size(), 32, shared->source.supports_parallel_tensor_reads() ? 8 : 1,
@@ -196,8 +196,8 @@ EngramTable::State::~State() = default;
 EngramTable::State::State(EngramTable::State&&) noexcept = default;
 EngramTable::State& EngramTable::State::operator=(EngramTable::State&&) noexcept = default;
 
-std::vector<::tyloi::Tensor> EngramTable::State::storage() const {
-    std::vector<::tyloi::Tensor> result;
+std::vector<tensor::Tensor> EngramTable::State::storage() const {
+    std::vector<tensor::Tensor> result;
     if (!impl_)
         return result;
     if (impl_->stage && impl_->stage->packet.defined())
@@ -205,7 +205,7 @@ std::vector<::tyloi::Tensor> EngramTable::State::storage() const {
     return result;
 }
 
-std::size_t EngramTable::State::growth(std::size_t count, const ::tyloi::Device& device) const {
+std::size_t EngramTable::State::growth(std::size_t count, const tensor::Device& device) const {
     if (!impl_ || !count || !device.is_cuda() || device.index < 0)
         throw std::invalid_argument("invalid DeepSeek-V4.1 Engram allocation request");
     if (impl_->shared->tq_table)
@@ -241,7 +241,7 @@ void EngramTable::prefetch(State& state, const std::int64_t* rows, std::size_t c
 }
 
 EngramTensor EngramTable::gather(State& state, const std::int64_t* rows, int batch, int tokens, int columns,
-                                 const ::tyloi::Device& device) const {
+                                 const tensor::Device& device) const {
     if (batch <= 0 || tokens <= 0 || columns <= 0 || !device.is_cuda())
         throw std::invalid_argument("DeepSeek-V4.1 Engram lookup geometry disagrees");
     if (!state.impl_ || state.impl_->shared.get() != shared_.get())
@@ -281,7 +281,7 @@ EngramTensor EngramTable::gather(State& state, const std::int64_t* rows, int bat
     auto packed = ::tyloi::cuda::from_blob(
         data, {static_cast<int64_t>(selected.unique), static_cast<int64_t>(s.shared->row_bytes)}, options);
     auto inverse =
-        ::tyloi::cuda::from_blob(data + inverse_offset, {static_cast<int64_t>(count)}, options.dtype(::tyloi::kInt64));
+        ::tyloi::cuda::from_blob(data + inverse_offset, {static_cast<int64_t>(count)}, options.dtype(tensor::kInt64));
     auto output = deepseek_v41_engram_rows_cuda(packed, inverse, s.shared->width)
                       .reshape({batch, tokens, static_cast<int64_t>(columns) * s.shared->width});
     stage.uploaded.record(mfq_current_cuda_stream());
@@ -289,17 +289,17 @@ EngramTensor EngramTable::gather(State& state, const std::int64_t* rows, int bat
     return output;
 }
 
-std::shared_ptr<EngramTable> EngramTable::load(const tyloi::source::Source& model, const std::string& name,
+std::shared_ptr<EngramTable> EngramTable::load(const tyloi::weights::Source& model, const std::string& name,
                                                std::int64_t expected_rows, int expected_width,
                                                std::size_t cache_capacity_rows) {
-    if (tyloi::is_tq_table(model, name)) {
+    if (tyloi::weights::is_tq_table(model, name)) {
         auto shared = std::make_shared<Shared>(model, name, expected_rows, expected_width, 0);
-        shared->tq_table = tyloi::tq_table(model, name);
+        shared->tq_table = tyloi::weights::tq_table(model, name);
         if (shared->tq_table->rows() != shared->rows || shared->tq_table->width() != shared->width)
             throw std::invalid_argument("TQ Engram table shape differs");
         return std::shared_ptr<EngramTable>(new EngramTable(std::move(shared)));
     }
-    const auto record = require_tensor(model, name);
+    const auto record = weights::require_tensor(model, name);
 
     if (record.dtype != "MXFP8") {
         throw std::runtime_error("DeepSeek-V4.1 Engram table must use native MXFP8: " + name);

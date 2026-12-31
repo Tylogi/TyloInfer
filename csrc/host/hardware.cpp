@@ -267,7 +267,7 @@ void sample_host_memory(HardwareInfo& result) {
     result.commit_limit_bytes.reset();
     result.commit_available_bytes.reset();
     try {
-        const auto sample = tyloi::sample_host_memory();
+        const auto sample = tyloi::memory::sample_host_memory();
         result.total_ram_bytes = sample.total_bytes;
         result.available_ram_bytes = sample.available_bytes;
         result.commit_available_bytes = sample.commit_available_bytes;
@@ -311,8 +311,8 @@ void sample_memory_architecture(HardwareInfo& result) {
 
 void sample_workspace(HardwareInfo& result) {
 #if defined(TYLOINFER_HOST_CUDA_MAJOR)
-    result.cuda_managed_kv_bytes = tyloi::cuda_managed_kv_bytes();
-    result.cuda_staging_bytes = tyloi::cuda_staging_bytes();
+    result.cuda_managed_kv_bytes = tyloi::memory::cuda_managed_kv_bytes();
+    result.cuda_staging_bytes = tyloi::memory::cuda_staging_bytes();
 #else
     result.cuda_managed_kv_bytes.reset();
     result.cuda_staging_bytes.reset();

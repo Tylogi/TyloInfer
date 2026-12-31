@@ -34,8 +34,9 @@ static void admit_graph_step(Capture& capture, const GraphRequest& request, bool
     throw GraphMemoryBudgetExceeded(error.what());
 }
 
-void reserve_batch(Budget& budget, Device primary_device, const models::BatchGrowth& values, std::size_t margin,
-                   bool primary, bool graph_workspace, std::span<const std::pair<Device, std::size_t>> pinned_growth) {
+void reserve_batch(Budget& budget, tensor::Device primary_device, const models::BatchGrowth& values, std::size_t margin,
+                   bool primary, bool graph_workspace,
+                   std::span<const std::pair<tensor::Device, std::size_t>> pinned_growth) {
     models::BatchGrowth growth;
     for (const auto& [device, bytes] : values) {
         auto found =
@@ -69,12 +70,13 @@ void reserve_batch(Budget& budget, Device primary_device, const models::BatchGro
         budget.reserve(admission);
 }
 
-void submit_batch(Executor& executor, std::span<const Tensor> outputs, std::span<models::BatchState* const> states) {
+void submit_batch(Executor& executor, std::span<const tensor::Tensor> outputs,
+                  std::span<models::BatchState* const> states) {
     if (!executor.requires_state_on_submit()) {
         executor.submit(outputs);
         return;
     }
-    std::vector<Tensor> retained(outputs.begin(), outputs.end());
+    std::vector<tensor::Tensor> retained(outputs.begin(), outputs.end());
     for (const auto* state : states) {
         auto storage = state->storage();
         retained.insert(retained.end(), storage.begin(), storage.end());
@@ -84,18 +86,18 @@ void submit_batch(Executor& executor, std::span<const Tensor> outputs, std::span
 
 void submit_batch(Executor& executor, std::span<const models::Decoded> outputs,
                   std::span<models::BatchState* const> states) {
-    std::vector<Tensor> retained;
+    std::vector<tensor::Tensor> retained;
     for (const auto& output : outputs) {
         for (const auto& value : {output.hidden, output.raw, output.logits, output.compact, output.ids})
             if (value)
                 retained.push_back(value);
     }
-    submit_batch(executor, std::span<const Tensor>{retained}, states);
+    submit_batch(executor, std::span<const tensor::Tensor>{retained}, states);
 }
 
-std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& executor, Residency& weights,
-                                           Budget& budget, Device device, std::vector<models::BatchState*> states,
-                                           std::vector<Tensor> ids,
+std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& executor, Residency& weights, Budget& budget,
+                                           tensor::Device device, std::vector<models::BatchState*> states,
+                                           std::vector<tensor::Tensor> ids,
                                            std::span<const models::VerificationRow> verification,
                                            weights::Loan* prefill_loan, std::optional<std::size_t>* deferred_workspace,
                                            const std::function<bool()>& cancelled) {
@@ -162,8 +164,8 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
                 } else {
                     if (!loan || !request.output || request.tile)
                         throw std::logic_error("invalid batch workspace completion");
-                    std::array<Tensor*, 2> outputs{request.output, request.extra};
-                    loan->finish(std::span<Tensor* const>{outputs.data(), request.extra ? 2U : 1U});
+                    std::array<tensor::Tensor*, 2> outputs{request.output, request.extra};
+                    loan->finish(std::span<tensor::Tensor* const>{outputs.data(), request.extra ? 2U : 1U});
                     loan.reset();
                 }
             } else if (step.value)
@@ -192,7 +194,7 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
         }
 #endif
         if (prefill_loan) {
-            std::vector<Tensor*> outputs;
+            std::vector<tensor::Tensor*> outputs;
             for (auto& row : *result)
                 for (auto* output : {&row.hidden, &row.raw, &row.logits, &row.compact, &row.ids})
                     if (*output)
@@ -214,7 +216,7 @@ std::vector<models::Decoded> prefill_batch(models::Batch& batch, Executor& execu
 }
 
 std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& executor, Residency& weights,
-                                                Budget& budget, Device device,
+                                                Budget& budget, tensor::Device device,
                                                 const std::vector<models::BatchRow>& rows, bool greedy) {
     const Residency::PinnedRecovery required_pinned(weights, device);
     Capture capture(executor, weights, budget, device);
@@ -256,14 +258,15 @@ std::unique_ptr<models::Batch::Plan> plan_batch(models::Batch& batch, Executor& 
     }
 }
 
-std::optional<Tensor> capture_batch(models::Batch& batch, Executor& executor, Residency& weights, Budget& budget,
-                                    Device device, const std::vector<models::BatchRow>& rows, const Tensor& host_ids,
-                                    bool greedy, const models::Batch::Plan& plan, bool needs_routed_restore,
-                                    std::optional<std::size_t>* deferred_workspace,
-                                    std::optional<std::size_t> dense_replay_growth) {
+std::optional<tensor::Tensor> capture_batch(models::Batch& batch, Executor& executor, Residency& weights,
+                                            Budget& budget, tensor::Device device,
+                                            const std::vector<models::BatchRow>& rows, const tensor::Tensor& host_ids,
+                                            bool greedy, const models::Batch::Plan& plan, bool needs_routed_restore,
+                                            std::optional<std::size_t>* deferred_workspace,
+                                            std::optional<std::size_t> dense_replay_growth) {
     Capture capture(executor, weights, budget, device, dense_replay_growth);
-    StepSequence<std::optional<Tensor>> job;
-    std::optional<std::optional<Tensor>> result;
+    StepSequence<std::optional<tensor::Tensor>> job;
+    std::optional<std::optional<tensor::Tensor>> result;
     try {
         job = batch.capture(rows, host_ids, greedy, plan);
         while (auto step = job.next()) {
@@ -286,7 +289,7 @@ std::optional<Tensor> capture_batch(models::Batch& batch, Executor& executor, Re
             for (const auto& row : rows)
                 if (row.eligible)
                     states.push_back(row.state);
-            submit_batch(executor, std::span<const Tensor>{&**result, 1}, states);
+            submit_batch(executor, std::span<const tensor::Tensor>{&**result, 1}, states);
         }
         capture.finish();
         job = {};

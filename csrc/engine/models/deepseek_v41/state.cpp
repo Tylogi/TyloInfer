@@ -25,34 +25,34 @@ namespace tyloi::cuda::deepseek_v41 {
 using deepseek_v41_runtime::Block;
 
 namespace {
-bool session_tensor(const ::tyloi::Tensor& value, int64_t tokens, int64_t width, ::tyloi::ScalarType dtype,
-                    int original, int target) {
+bool session_tensor(const tensor::Tensor& value, int64_t tokens, int64_t width, tensor::ScalarType dtype, int original,
+                    int target) {
     if (!value || !value.defined())
         return false;
-    const bool device = original == -1 ? value.device() == ::tyloi::Device(::tyloi::kCUDA, target)
-                                       : original == target && value.device() == ::tyloi::Device(::tyloi::kCPU);
+    const bool device = original == -1 ? value.device() == tensor::Device(tensor::kCUDA, target)
+                                       : original == target && value.device() == tensor::Device(tensor::kCPU);
     return device && !value.is_encoded() && (original == -1 || value.is_contiguous()) && value.dim() == 3 &&
            value.size(0) == 1 && value.size(1) == tokens && value.size(2) == width && value.scalar_type() == dtype &&
-           value.representation<DenseTensor>();
+           value.representation<tensor::DenseTensor>();
 }
 
 void validate_layer(const Block& block, const tyloi::models::deepseek_v41::BlockSnapshot& saved, int64_t position) {
     const auto& config = block.config;
-    const auto tensor = [&](const Tensor& value, int64_t rows, int64_t width, ScalarType dtype) {
+    const auto tensor = [&](const tensor::Tensor& value, int64_t rows, int64_t width, tensor::ScalarType dtype) {
         return session_tensor(value, rows, width, dtype, saved.original_device, block.cuda_device);
     };
-    const bool local = tensor(saved.local_kv, config.sliding_window, config.head_dim, ::tyloi::kFloat16);
+    const bool local = tensor(saved.local_kv, config.sliding_window, config.head_dim, tensor::kFloat16);
     bool global = saved.compressed_length == 0 && saved.partial_length == 0 && !saved.compressed_kv && !saved.index_k &&
                   !saved.partial_kv && !saved.partial_score;
     if (block.kv_source()) {
         global = block.ratio > 0 && saved.compressed_length == position / block.ratio &&
                  saved.compressed_length <= std::max<int64_t>(1, block.max_context / block.ratio) &&
                  saved.partial_length == (block.ratio > 1 ? position % block.ratio : 0) &&
-                 tensor(saved.compressed_kv, saved.compressed_length, config.head_dim, ::tyloi::kFloat16) &&
-                 tensor(saved.index_k, saved.compressed_length, config.index_head_dim, ::tyloi::kFloat16);
+                 tensor(saved.compressed_kv, saved.compressed_length, config.head_dim, tensor::kFloat16) &&
+                 tensor(saved.index_k, saved.compressed_length, config.index_head_dim, tensor::kFloat16);
         if (block.ratio > 1)
-            global = global && tensor(saved.partial_kv, block.ratio, config.head_dim, ::tyloi::kFloat32) &&
-                     tensor(saved.partial_score, block.ratio, config.head_dim, ::tyloi::kFloat32);
+            global = global && tensor(saved.partial_kv, block.ratio, config.head_dim, tensor::kFloat32) &&
+                     tensor(saved.partial_score, block.ratio, config.head_dim, tensor::kFloat32);
         else
             global = global && !saved.partial_kv && !saved.partial_score;
     }
@@ -88,7 +88,7 @@ State::State(Model& model)
 
 State::~State() = default;
 
-void State::set_image_mask(::tyloi::Tensor mask) {
+void State::set_image_mask(tensor::Tensor mask) {
     auto& state = *shared;
     if (!mask) {
         state.image_mask = {};
@@ -98,7 +98,7 @@ void State::set_image_mask(::tyloi::Tensor mask) {
         return;
     }
     const auto& dense = mask.dense();
-    if (!(dense.is_cpu() && dense.dim() == 2 && dense.is_contiguous() && dense.scalar_type() == ::tyloi::kUInt8))
+    if (!(dense.is_cpu() && dense.dim() == 2 && dense.is_contiguous() && dense.scalar_type() == tensor::kUInt8))
         throw std::runtime_error("DeepSeek-V4.1 image mask must be contiguous CPU uint8 [B,T]");
     std::vector<int64_t> images;
     state.text_row_ids.clear();
@@ -109,9 +109,9 @@ void State::set_image_mask(::tyloi::Tensor mask) {
         set_image_mask({});
         return;
     }
-    auto options = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64);
+    auto options = tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt64);
     auto text = ::tyloi::cuda::tensor(state.text_row_ids, options);
-    auto routing = dense.reshape({-1, 1}).to(::tyloi::kCUDA).to(::tyloi::kBool);
+    auto routing = dense.reshape({-1, 1}).to(tensor::kCUDA).to(tensor::kBool);
     state.image_mask = dense;
     state.text_rows = std::move(text);
     state.routing_mask = std::move(routing);
@@ -124,12 +124,12 @@ void State::begin_forward(bool capture_raw_hidden) {
         shared->dspark_target_hiddens.resize(model_.config.dspark_target_layer_ids.size());
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>> State::reset_growth(std::int64_t batch) const {
+std::vector<std::pair<tensor::Device, std::size_t>> State::reset_growth(std::int64_t batch) const {
     if (batch <= 0 || batch > std::numeric_limits<int>::max())
         throw std::invalid_argument("DeepSeek-V4.1 Engram batch must be positive and fit in int");
     const auto bytes = shared->engram_hash->reset_growth(static_cast<int>(batch));
-    return bytes ? std::vector<std::pair<tyloi::Device, std::size_t>>{{tyloi::Device(tyloi::kCPU), bytes}}
-                 : std::vector<std::pair<tyloi::Device, std::size_t>>{};
+    return bytes ? std::vector<std::pair<tensor::Device, std::size_t>>{{tensor::Device(tensor::kCPU), bytes}}
+                 : std::vector<std::pair<tensor::Device, std::size_t>>{};
 }
 
 void State::reset(std::int64_t next_batch) {
@@ -150,14 +150,14 @@ void State::allocate() {
 }
 
 namespace {
-std::size_t block_allocation_bytes(const Block& block, std::int64_t batch, tyloi::Device device) {
-    const auto bytes = [&](std::int64_t rows, std::int64_t width, tyloi::ScalarType dtype) {
+std::size_t block_allocation_bytes(const Block& block, std::int64_t batch, tensor::Device device) {
+    const auto bytes = [&](std::int64_t rows, std::int64_t width, tensor::ScalarType dtype) {
         if (rows <= 0 || width <= 0)
             throw std::invalid_argument("invalid DeepSeek-V4.1 cache dimensions");
         const std::array<std::int64_t, 3> shape{batch, rows, width};
-        return tyloi::make_contiguous_view(nullptr, shape, dtype, device).nbytes();
+        return tensor::make_contiguous_view(nullptr, shape, dtype, device).nbytes();
     };
-    auto total = bytes(block.config.sliding_window, block.config.head_dim, tyloi::kFloat16);
+    auto total = bytes(block.config.sliding_window, block.config.head_dim, tensor::kFloat16);
     const auto add = [&](std::size_t value) {
         if (total > std::numeric_limits<std::size_t>::max() - value)
             throw std::overflow_error("DeepSeek-V4.1 state byte count overflow");
@@ -167,18 +167,18 @@ std::size_t block_allocation_bytes(const Block& block, std::int64_t batch, tyloi
         if (block.ratio <= 0 || block.max_context <= 0)
             throw std::invalid_argument("invalid DeepSeek-V4.1 compressed cache dimensions");
         const auto capacity = std::max<std::int64_t>(1, block.max_context / block.ratio);
-        add(bytes(capacity, block.config.head_dim, tyloi::kFloat16));
-        add(bytes(capacity, block.config.index_head_dim, tyloi::kFloat16));
+        add(bytes(capacity, block.config.head_dim, tensor::kFloat16));
+        add(bytes(capacity, block.config.index_head_dim, tensor::kFloat16));
         if (block.ratio > 1) {
-            add(bytes(block.ratio, block.config.head_dim, tyloi::kFloat32));
-            add(bytes(block.ratio, block.config.head_dim, tyloi::kFloat32));
+            add(bytes(block.ratio, block.config.head_dim, tensor::kFloat32));
+            add(bytes(block.ratio, block.config.head_dim, tensor::kFloat32));
         }
     }
     return total;
 }
 
 std::size_t engram_allocation_bytes(const deepseek_v41_runtime::SharedState& shared, const Block& block,
-                                    std::int64_t batch, std::int64_t tokens, tyloi::Device device) {
+                                    std::int64_t batch, std::int64_t tokens, tensor::Device device) {
     const auto& engram = shared.engram_states.at(static_cast<std::size_t>(block.layer));
     if (!engram)
         return 0;
@@ -191,7 +191,7 @@ std::size_t engram_allocation_bytes(const deepseek_v41_runtime::SharedState& sha
     return engram->growth(static_cast<std::size_t>(batch * tokens * columns * heads), device);
 }
 
-void add_device_bytes(std::vector<std::pair<tyloi::Device, std::size_t>>& result, tyloi::Device device,
+void add_device_bytes(std::vector<std::pair<tensor::Device, std::size_t>>& result, tensor::Device device,
                       std::size_t bytes) {
     auto entry =
         std::find_if(result.begin(), result.end(), [device](const auto& item) { return item.first == device; });
@@ -205,39 +205,39 @@ void add_device_bytes(std::vector<std::pair<tyloi::Device, std::size_t>>& result
 }
 } // namespace
 
-std::vector<std::pair<tyloi::Device, std::size_t>> State::allocation_growth() const {
+std::vector<std::pair<tensor::Device, std::size_t>> State::allocation_growth() const {
     if (batch <= 0 || cache_pos != 0 || speculative_start >= 0)
         throw std::invalid_argument("invalid DeepSeek-V4.1 initial allocation request");
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     for (const auto& block : model_.blocks) {
         if (block->cuda_device < 0)
             throw std::invalid_argument("invalid DeepSeek-V4.1 state device");
-        const tyloi::Device device(tyloi::kCUDA, block->cuda_device);
+        const tensor::Device device(tensor::kCUDA, block->cuda_device);
         add_device_bytes(result, device, block_allocation_bytes(*block, batch, device));
     }
     return result;
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>>
+std::vector<std::pair<tensor::Device, std::size_t>>
 State::ced_growth(std::int64_t position, std::int64_t tokens, std::int64_t first_layer, std::int64_t last_layer) const {
     if (batch <= 0 || position < 0 || tokens <= 0 || speculative_start >= 0 ||
         position > model_.max_position_embeddings() || tokens > model_.max_position_embeddings() - position ||
         first_layer < 0 || last_layer < first_layer || static_cast<std::uint64_t>(last_layer) > model_.blocks.size())
         throw std::invalid_argument("invalid DeepSeek-V4.1 CED allocation request");
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     for (auto index = first_layer; index < last_layer; ++index) {
         const auto& block = *model_.blocks[static_cast<std::size_t>(index)];
         if (block.cuda_device < 0)
             throw std::invalid_argument("invalid DeepSeek-V4.1 state device");
-        const tyloi::Device device(tyloi::kCUDA, block.cuda_device);
+        const tensor::Device device(tensor::kCUDA, block.cuda_device);
         if (shared->engram_states.at(static_cast<std::size_t>(block.layer)))
             add_device_bytes(result, device, engram_allocation_bytes(*shared, block, batch, tokens, device));
     }
     return result;
 }
 
-std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(const tyloi::models::Input& input,
-                                                                 const tyloi::models::ForwardOptions&) const {
+std::vector<std::pair<tensor::Device, std::size_t>> State::growth(const tyloi::models::Input& input,
+                                                                  const tyloi::models::ForwardOptions&) const {
     const auto [input_batch, tokens] = input.shape();
     if (batch <= 0 || input_batch != batch || tokens <= 0 || cache_pos < 0 || speculative_start >= 0 ||
         cache_pos > std::numeric_limits<std::int64_t>::max() - tokens)
@@ -250,11 +250,11 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(const tyloi::mo
          (input.confirmed >= tokens || batch != 1 || cache_pos <= 0 || !model_.supports_speculation())))
         throw std::invalid_argument("invalid DeepSeek-V4.1 forward allocation geometry");
     struct Growth {
-        tyloi::Device device;
+        tensor::Device device;
         std::size_t retained = 0, peak = 0;
     };
     std::vector<Growth> growth;
-    const auto add = [&](tyloi::Device device, std::size_t bytes, std::size_t temporary = 0) {
+    const auto add = [&](tensor::Device device, std::size_t bytes, std::size_t temporary = 0) {
         auto entry =
             std::find_if(growth.begin(), growth.end(), [device](const auto& item) { return item.device == device; });
         if (entry == growth.end()) {
@@ -271,17 +271,17 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(const tyloi::mo
     if (input.confirmed > 0 || input.suffix) {
         if (!shared->engram_hash)
             throw std::invalid_argument("DeepSeek-V4.1 Engram state is unavailable");
-        add(tyloi::Device(tyloi::kCPU), shared->engram_hash->checkpoint_growth(static_cast<int>(batch), tokens));
+        add(tensor::Device(tensor::kCPU), shared->engram_hash->checkpoint_growth(static_cast<int>(batch), tokens));
     }
     for (const auto& block : model_.blocks) {
         if (block->cuda_device < 0)
             throw std::invalid_argument("invalid DeepSeek-V4.1 state device");
-        const tyloi::Device device(tyloi::kCUDA, block->cuda_device);
-        const auto bytes = [&](std::int64_t rows, std::int64_t width, tyloi::ScalarType dtype) {
+        const tensor::Device device(tensor::kCUDA, block->cuda_device);
+        const auto bytes = [&](std::int64_t rows, std::int64_t width, tensor::ScalarType dtype) {
             if (rows <= 0 || width <= 0)
                 throw std::invalid_argument("invalid DeepSeek-V4.1 cache dimensions");
             const std::array<std::int64_t, 3> shape{batch, rows, width};
-            return tyloi::make_contiguous_view(nullptr, shape, dtype, device).nbytes();
+            return tensor::make_contiguous_view(nullptr, shape, dtype, device).nbytes();
         };
         if (cache_pos == 0) {
             add(device, block_allocation_bytes(*block, batch, device));
@@ -291,18 +291,18 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(const tyloi::mo
             if (layer.speculative_pending || !layer.local_kv.defined() || layer.position != cache_pos ||
                 tokens > block->config.sliding_window)
                 throw std::invalid_argument("invalid DeepSeek-V4.1 speculative checkpoint geometry");
-            const auto slots = bytes(tokens, 1, tyloi::kInt64);
+            const auto slots = bytes(tokens, 1, tensor::kInt64);
             if (slots > std::numeric_limits<std::size_t>::max() - slots)
                 throw std::overflow_error("DeepSeek-V4.1 state byte count overflow");
             add(device, slots, slots + slots);
-            const auto local = bytes(tokens, block->config.head_dim, tyloi::kFloat16);
+            const auto local = bytes(tokens, block->config.head_dim, tensor::kFloat16);
             add(device, local, local);
             if (layer.partial_kv.defined()) {
                 add(device, layer.partial_kv.nbytes());
                 add(device, layer.partial_score.nbytes());
             }
             if (block->kv_source() && block->ratio > 1) {
-                const auto projected = bytes(tokens, block->config.head_dim, tyloi::kFloat32);
+                const auto projected = bytes(tokens, block->config.head_dim, tensor::kFloat32);
                 add(device, projected);
                 add(device, projected);
             }
@@ -310,27 +310,27 @@ std::vector<std::pair<tyloi::Device, std::size_t>> State::growth(const tyloi::mo
         if (shared->engram_states.at(static_cast<std::size_t>(block->layer)))
             add(device, engram_allocation_bytes(*shared, *block, batch, tokens, device));
     }
-    std::vector<std::pair<tyloi::Device, std::size_t>> result;
+    std::vector<std::pair<tensor::Device, std::size_t>> result;
     for (const auto& value : growth)
         result.emplace_back(value.device, value.peak);
     return result;
 }
 
-std::vector<::tyloi::Tensor> State::storage() const {
-    std::vector<::tyloi::Tensor> result;
+std::vector<tensor::Tensor> State::storage() const {
+    std::vector<tensor::Tensor> result;
     for (const auto& value : images.storage())
         if (value.defined())
             result.push_back(value);
     for (const auto& block : model_.blocks) {
         const auto& state = shared->layers.at(static_cast<std::size_t>(block->layer));
         if (state.local_kv.defined())
-            result.push_back(std::make_shared<tyloi::DenseTensor>(state.local_kv));
+            result.push_back(std::make_shared<tensor::DenseTensor>(state.local_kv));
         if (state.compressed_kv.defined())
-            result.push_back(std::make_shared<tyloi::DenseTensor>(state.compressed_kv));
+            result.push_back(std::make_shared<tensor::DenseTensor>(state.compressed_kv));
         if (state.index_k.defined())
-            result.push_back(std::make_shared<tyloi::DenseTensor>(state.index_k));
+            result.push_back(std::make_shared<tensor::DenseTensor>(state.index_k));
         if (state.partial_kv.defined())
-            result.push_back(std::make_shared<tyloi::DenseTensor>(state.partial_kv));
+            result.push_back(std::make_shared<tensor::DenseTensor>(state.partial_kv));
         if (state.partial_score.defined())
             result.push_back(state.partial_score);
         if (state.speculative_local_slots.defined())
@@ -471,10 +471,10 @@ TextSessionState State::capture_text_session_state(const std::vector<std::int64_
         if (source.speculative_pending || source.position != cache_pos)
             throw std::runtime_error("DeepSeek-V4.1 session attention state is not committed");
         tyloi::models::deepseek_v41::BlockSnapshot saved;
-        const auto copy = [&](const DenseTensor& value) -> ::tyloi::Tensor {
+        const auto copy = [&](const tensor::DenseTensor& value) -> tensor::Tensor {
             if (!value.defined())
                 return {};
-            auto result = std::make_shared<DenseTensor>(value.clone());
+            auto result = std::make_shared<tensor::DenseTensor>(value.clone());
             state.bytes += session_tensor_bytes(*result);
             return result;
         };
@@ -514,9 +514,9 @@ class SessionRestore final : public tyloi::models::Restore {
         }
     }
 
-    std::vector<std::pair<Device, std::size_t>> growth() const override {
-        std::vector<std::pair<Device, std::size_t>> result;
-        const auto add = [&](Device device, std::size_t bytes) {
+    std::vector<std::pair<tensor::Device, std::size_t>> growth() const override {
+        std::vector<std::pair<tensor::Device, std::size_t>> result;
+        const auto add = [&](tensor::Device device, std::size_t bytes) {
             if (!bytes)
                 return;
             auto it = std::find_if(result.begin(), result.end(), [device](const auto& x) { return x.first == device; });
@@ -529,7 +529,7 @@ class SessionRestore final : public tyloi::models::Restore {
             }
         };
         for (const auto& block : model_.blocks) {
-            const Device device(kCUDA, block->cuda_device);
+            const tensor::Device device(tensor::kCUDA, block->cuda_device);
             add(device, block_allocation_bytes(*block, 1, device));
         }
         const auto& hash = *std::get<tyloi::models::deepseek_v41::Snapshot>(snapshot_.payload).engram;
@@ -537,8 +537,8 @@ class SessionRestore final : public tyloi::models::Restore {
             state_.shared->layers.size() >
                 std::numeric_limits<std::size_t>::max() / sizeof(deepseek_v41_runtime::LayerState))
             throw std::overflow_error("DeepSeek-V4.1 session metadata overflow");
-        add(Device(kCPU), hash.context.size() * sizeof(std::int64_t));
-        add(Device(kCPU), state_.shared->layers.size() * sizeof(deepseek_v41_runtime::LayerState));
+        add(tensor::Device(tensor::kCPU), hash.context.size() * sizeof(std::int64_t));
+        add(tensor::Device(tensor::kCPU), state_.shared->layers.size() * sizeof(deepseek_v41_runtime::LayerState));
         return result;
     }
 
@@ -551,19 +551,20 @@ class SessionRestore final : public tyloi::models::Restore {
             const auto& block = *model_.blocks[i];
             const auto& source = saved.blocks[i];
             auto& target = layers_.at(static_cast<std::size_t>(block.layer));
-            const Device device(kCUDA, block.cuda_device);
+            const tensor::Device device(tensor::kCUDA, block.cuda_device);
             MfqCudaGuard guard(block.cuda_device);
-            const auto copy = [&](DenseTensor& destination, const Tensor& input, std::int64_t capacity = -1) {
+            const auto copy = [&](tensor::DenseTensor& destination, const tensor::Tensor& input,
+                                  std::int64_t capacity = -1) {
                 if (!input.defined())
                     return;
                 auto shape = input.dense().sizes().vec();
                 if (capacity >= 0)
                     shape.at(1) = capacity;
                 destination =
-                    tyloi::ops::empty(shape, TensorOptions().device(device).dtype(input.scalar_type())).dense();
+                    tyloi::ops::empty(shape, tensor::TensorOptions().device(device).dtype(input.scalar_type())).dense();
                 if (input.numel()) {
-                    Tensor view =
-                        capacity >= 0 ? tyloi::ops::slice(destination, 1, 0, input.size(1)) : Tensor(destination);
+                    tensor::Tensor view = capacity >= 0 ? tyloi::ops::slice(destination, 1, 0, input.size(1))
+                                                        : tensor::Tensor(destination);
                     tyloi::ops::copy_into(view, input);
                 }
             };
@@ -583,8 +584,8 @@ class SessionRestore final : public tyloi::models::Restore {
         }
     }
 
-    std::vector<Tensor> storage() const override {
-        std::vector<Tensor> result;
+    std::vector<tensor::Tensor> storage() const override {
+        std::vector<tensor::Tensor> result;
         for (const auto& layer : layers_)
             for (const auto* value :
                  {&layer.local_kv, &layer.compressed_kv, &layer.index_k, &layer.partial_kv, &layer.partial_score})

@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace tyloi {
+namespace tyloi::io {
 MirroredFileReader::MirroredFileReader(std::vector<std::filesystem::path> paths, FileReadMode mode,
                                        std::uint64_t header_bytes) {
     if (paths.empty())
@@ -38,7 +38,7 @@ MirroredFileReader::MirroredFileReader(std::vector<std::filesystem::path> paths,
         }
     }
 }
-void MirroredFileReader::validate(const ReadSpan& span) const {
+void MirroredFileReader::validate(const encoding::ReadSpan& span) const {
     if (span.offset > size_ || span.size > size_ - span.offset)
         throw std::out_of_range("model mirror read exceeds file size");
     if (span.size && !span.destination)
@@ -60,14 +60,14 @@ void MirroredFileReader::read(std::uint64_t offset, std::byte* destination, std:
     if (size)
         readers_[readers_.size() == 1 ? 0 : replica(offset)]->read(offset, destination, size);
 }
-void MirroredFileReader::read_coalesced(const std::vector<ReadSpan>& spans) const {
+void MirroredFileReader::read_coalesced(const std::vector<encoding::ReadSpan>& spans) const {
     for (const auto& span : spans)
         validate(span); // Validate the complete request before any writes.
     if (readers_.size() == 1) {
         readers_[0]->read_coalesced(spans);
         return;
     }
-    std::vector<std::vector<ReadSpan>> groups(readers_.size());
+    std::vector<std::vector<encoding::ReadSpan>> groups(readers_.size());
     for (const auto& span : spans)
         if (span.size)
             groups[replica(span.offset)].push_back(span);
@@ -102,4 +102,4 @@ std::vector<FileReadStats> MirroredFileReader::replica_stats() const {
         result.push_back(reader->stats());
     return result;
 }
-} // namespace tyloi
+} // namespace tyloi::io

@@ -9,7 +9,7 @@
 
 #define FILENAME "jinja-lexer"
 
-namespace jinja {
+namespace tyloi::text::jinja {
 
 static void string_lstrip(std::string& s, const char* chars) {
     size_t start = s.find_first_not_of(chars);
@@ -334,4 +334,4 @@ lexer_result lexer::tokenize(const std::string& source) {
     return {std::move(tokens), src};
 }
 
-} // namespace jinja
+} // namespace tyloi::text::jinja

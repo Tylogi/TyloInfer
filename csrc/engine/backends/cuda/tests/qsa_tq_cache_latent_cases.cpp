@@ -20,7 +20,7 @@ namespace qsa_tq_cache_runtime {
 
 void check_nonzero_attention(int heads, int kh, int width) {
     constexpr int t = 17, iw = 13;
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
     std::vector<float> key(t * kh * width), value(key.size()), query(heads * t * width);
     const auto half = [](float x) { return __half2float(__float2half_rn(x)); };
     for (std::size_t i = 0; i < key.size(); ++i) {
@@ -29,29 +29,29 @@ void check_nonzero_attention(int heads, int kh, int width) {
     }
     for (std::size_t i = 0; i < query.size(); ++i)
         query[i] = half(4.f * std::sin(float(i) * .283f + .7f));
-    auto k = ::tyloi::cuda::tensor(key, f).reshape({1, t, kh, width}).to(::tyloi::kFloat16);
-    auto v = ::tyloi::cuda::tensor(value, f).reshape({1, t, kh, width}).to(::tyloi::kFloat16);
-    auto q = ::tyloi::cuda::tensor(query, f).reshape({1, heads, t, width}).to(::tyloi::kFloat16);
+    auto k = ::tyloi::cuda::tensor(key, f).reshape({1, t, kh, width}).to(tyloi::tensor::kFloat16);
+    auto v = ::tyloi::cuda::tensor(value, f).reshape({1, t, kh, width}).to(tyloi::tensor::kFloat16);
+    auto q = ::tyloi::cuda::tensor(query, f).reshape({1, heads, t, width}).to(tyloi::tensor::kFloat16);
     tyloi::cuda::QsaTqCache cache(64, heads, kh, width, 3, iw, 32, f);
     // Normalization emits FP32 Q in the real model. The cache explicitly
     // permits tensor-core operands while retaining FP32 accumulation.
     auto output =
         cache
-            .forward(q.to(::tyloi::kFloat32), k, v, ::tyloi::cuda::zeros({1, t, 3, iw}, f),
+            .forward(q.to(tyloi::tensor::kFloat32), k, v, ::tyloi::cuda::zeros({1, t, 3, iw}, f),
                      ::tyloi::cuda::zeros({1, t, iw}, f),
-                     ::tyloi::cuda::arange(0, t, f.dtype(::tyloi::kInt64)).reshape({1, t}),
+                     ::tyloi::cuda::arange(0, t, f.dtype(tyloi::tensor::kInt64)).reshape({1, t}),
                      [&](const auto& x, const auto&) { return ::tyloi::cuda::zeros({1, x.size(1) / 4, iw}, f); })
-            .to(::tyloi::kCPU)
+            .to(tyloi::tensor::kCPU)
             .contiguous();
     tyloi::cuda::QsaTqCache reference_cache(64, heads, kh, width, 3, iw, 32, f);
     auto fp32 = reference_cache
                     .forward(
-                        q.to(::tyloi::kFloat32), k, v, ::tyloi::cuda::zeros({1, t, 3, iw}, f),
+                        q.to(tyloi::tensor::kFloat32), k, v, ::tyloi::cuda::zeros({1, t, 3, iw}, f),
                         ::tyloi::cuda::zeros({1, t, iw}, f),
-                        ::tyloi::cuda::arange(0, t, f.dtype(::tyloi::kInt64)).reshape({1, t}),
+                        ::tyloi::cuda::arange(0, t, f.dtype(tyloi::tensor::kInt64)).reshape({1, t}),
                         [&](const auto& x, const auto&) { return ::tyloi::cuda::zeros({1, x.size(1) / 4, iw}, f); },
                         false, {}, {}, false)
-                    .to(::tyloi::kCPU)
+                    .to(tyloi::tensor::kCPU)
                     .contiguous();
     double maximum_error = 0, tensor_core_error = 0;
     for (int row = 0; row < t; ++row)
@@ -110,8 +110,8 @@ void check_packed_decode_windows() {
     constexpr int heads = 2, width = 256, rows = 4 * heads, images = 8 * 17;
     constexpr int metadata = (2 * rows + (rows + 1) / 2 + 3) & ~3;
     constexpr int stride = (metadata + rows * 256 + 15) & ~15;
-    const auto f = ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kFloat32);
-    const auto host = f.device(::tyloi::kCPU).dtype(::tyloi::kUInt8);
+    const auto f = tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kFloat32);
+    const auto host = f.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kUInt8);
     std::vector<std::uint8_t> encoded(std::size_t(images) * 2 * stride);
     std::vector<tq::TqBlockView> views(images);
     std::vector<tq::SelectedBlock> selected(images);
@@ -133,11 +133,11 @@ void check_packed_decode_windows() {
         }
     auto payload = ::tyloi::cuda::empty({int64_t(encoded.size())}, host);
     std::memcpy(payload.data_ptr(), encoded.data(), encoded.size());
-    payload = payload.to(::tyloi::kCUDA);
+    payload = payload.to(tyloi::tensor::kCUDA);
     const auto upload = [&](const auto& values) {
         auto cpu = ::tyloi::cuda::empty({int64_t(values.size() * sizeof(values[0]))}, host);
         std::memcpy(cpu.data_ptr(), values.data(), size_t(cpu.numel()));
-        return cpu.to(::tyloi::kCUDA);
+        return cpu.to(tyloi::tensor::kCUDA);
     };
     for (int image = 0; image < images; ++image) {
         const unsigned bits = unsigned(image / 17 + 1), profile = unsigned(image % 17), flags = bits | (profile << 8);
@@ -146,10 +146,10 @@ void check_packed_decode_windows() {
         selected[image] = {image, 15};
     }
     auto table = upload(views), selection = upload(selected),
-         relative = ::tyloi::cuda::ones({16}, f.dtype(::tyloi::kFloat16));
-    auto keys = ::tyloi::cuda::empty({images, heads, 4, width}, f.dtype(::tyloi::kFloat16)),
+         relative = ::tyloi::cuda::ones({16}, f.dtype(tyloi::tensor::kFloat16));
+    auto keys = ::tyloi::cuda::empty({images, heads, 4, width}, f.dtype(tyloi::tensor::kFloat16)),
          values = ::tyloi::cuda::empty_like(keys);
-    auto requested = ::tyloi::cuda::empty({images}, f.dtype(::tyloi::kInt32));
+    auto requested = ::tyloi::cuda::empty({images}, f.dtype(tyloi::tensor::kInt32));
     const int status = tq::tq_stage_attention_blocks(
         static_cast<const tq::TqBlockView*>(table.data_ptr()), static_cast<const std::uint16_t*>(relative.data_ptr()),
         static_cast<std::uint16_t*>(keys.data_ptr()), static_cast<std::uint16_t*>(values.data_ptr()), images, heads,
@@ -203,8 +203,8 @@ void check_packed_decode_windows() {
 void check_shared_ram_kv_growth() {
     using namespace tyloi;
     namespace gpu = tyloi::cuda;
-    state::KvOffloadConfig policy;
-    policy.device = Device(kCUDA, mfq_current_cuda_device());
+    memory::KvOffloadConfig policy;
+    policy.device = tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device());
     policy.buffer_bytes = policy.gpu_budget_bytes = 8192;
     policy.ram_budget_bytes = 4096;
     policy.preallocate = true;
@@ -214,7 +214,7 @@ void check_shared_ram_kv_growth() {
     state::KvOffloadSequence first(store, 32, 64), second(store, 32, 64);
     std::vector<float> contents(4 * 64 * 32, 3.0f);
     std::fill_n(contents.begin(), 128 * 32, 2.0f);
-    const auto rows = ops::reshape(ops::cast(ops::tensor(contents, policy.device), kFloat16), {256, 32});
+    const auto rows = ops::reshape(ops::cast(ops::tensor(contents, policy.device), tyloi::tensor::kFloat16), {256, 32});
     first.append(ops::slice(rows, 0, 0, 128));
     second.append(ops::slice(rows, 0, 128, 256));
     const auto allocated = [&] {
@@ -226,7 +226,7 @@ void check_shared_ram_kv_growth() {
     if (allocated() <= policy.ram_budget_bytes)
         throw std::runtime_error("shared RAM KV did not grow");
     const auto restored = second.range_host(31, 66).dense();
-    const auto values = ops::cast(restored, kFloat32).dense();
+    const auto values = ops::cast(restored, tyloi::tensor::kFloat32).dense();
     for (std::int64_t i = 0; i < values.numel(); ++i)
         if (values.data_ptr<float>()[i] != 3.0f)
             throw std::runtime_error("shared RAM KV data changed while growing");
@@ -234,71 +234,83 @@ void check_shared_ram_kv_growth() {
     const std::array slices{state::KvOffloadSequence::GatherSlice{&first, selected, 0},
                             state::KvOffloadSequence::GatherSlice{&second, selected, 4}};
     auto live = first.gather_workspace(6);
-    const auto workspace = store->find_graph_gather(state::KvOffloadStore::gather_layout(6, 32, kFloat16));
+    const auto workspace =
+        store->find_graph_gather(state::KvOffloadStore::gather_layout(6, 32, tyloi::tensor::kFloat16));
     if (workspace != live)
         throw std::runtime_error("graph plan did not retain its KV gather workspace");
     live.reset();
-    const auto layout = state::KvOffloadStore::gather_layout(12, 32, kFloat16);
+    const auto layout = state::KvOffloadStore::gather_layout(12, 32, tyloi::tensor::kFloat16);
     (void)first.gather_workspace(layout.rows);
     const auto bytes = store->graph_workspace_bytes();
     store->reclaim_idle_gathers();
     if (store->graph_workspace_bytes() + layout.gpu_bytes() != bytes || first.gather_workspace(6) != workspace)
         throw std::runtime_error("reclaiming KV gather memory released a live workspace");
     first.gather_into(slices, *workspace);
-    const auto gathered = ops::cast(workspace->rows.relocated(Device{kCPU}), kFloat32).dense();
+    const auto gathered =
+        ops::cast(workspace->rows.relocated(tyloi::tensor::Device{tyloi::tensor::kCPU}), tyloi::tensor::kFloat32)
+            .dense();
     for (auto [offset, expected] : {std::pair{0, 2.0f}, std::pair{4, 3.0f}})
         for (int i = 0; i < 64; ++i)
             if (gathered.data_ptr<float>()[offset * 32 + i] != expected)
                 throw std::runtime_error("batched KV gather mixed independent sequences");
-    const auto options = TensorOptions{}.device(policy.device);
-    const auto tokens =
-        gpu::arange(4, 6, options.dtype(kFloat32)).to(kFloat16).reshape({2, 1, 1}).expand({2, 1, 32}).contiguous();
-    const auto ids = gpu::tensor(std::vector<std::int64_t>{65, -1, 128, 31, 128, -1}, options.dtype(kInt64))
-                         .to(kInt32)
-                         .reshape({2, 1, 3});
-    const auto positions = gpu::full({2, 1}, 128, options.dtype(kInt64));
+    const auto options = tyloi::tensor::TensorOptions{}.device(policy.device);
+    const auto tokens = gpu::arange(4, 6, options.dtype(tyloi::tensor::kFloat32))
+                            .to(tyloi::tensor::kFloat16)
+                            .reshape({2, 1, 1})
+                            .expand({2, 1, 32})
+                            .contiguous();
+    const auto ids =
+        gpu::tensor(std::vector<std::int64_t>{65, -1, 128, 31, 128, -1}, options.dtype(tyloi::tensor::kInt64))
+            .to(tyloi::tensor::kInt32)
+            .reshape({2, 1, 3});
+    const auto positions = gpu::full({2, 1}, 128, options.dtype(tyloi::tensor::kInt64));
     const std::array lanes{&first, &second};
     const auto staged = gpu::ops::stage_selected_kv(lanes, tokens, ids, 3, 1, 0, positions);
-    const auto remapped = staged.indices.to(Device{kCPU}).contiguous();
-    const auto lengths = staged.lengths.to(Device{kCPU});
+    const auto remapped = staged.indices.to(tyloi::tensor::Device{tyloi::tensor::kCPU}).contiguous();
+    const auto lengths = staged.lengths.to(tyloi::tensor::Device{tyloi::tensor::kCPU});
     const std::array<std::int32_t, 6> expected_ids{0, -1, 1, 0, 1, -1};
     if (first.position() != 129 || second.position() != 129 ||
         !std::equal(expected_ids.begin(), expected_ids.end(), remapped.data_ptr<std::int32_t>()) ||
         lengths.data_ptr<std::int32_t>()[0] != 2 || lengths.data_ptr<std::int32_t>()[1] != 2)
         throw std::runtime_error("batched KV staging remapped selections incorrectly");
-    const auto merged = staged.rows.to(Device{kCPU}, kFloat32).contiguous();
+    const auto merged =
+        staged.rows.to(tyloi::tensor::Device{tyloi::tensor::kCPU}, tyloi::tensor::kFloat32).contiguous();
     const auto* staged_values = merged.data_ptr<float>();
     if (staged_values[0] != 2.0f || staged_values[32] != 4.0f || staged_values[96] != 3.0f ||
         staged_values[128] != 5.0f)
         throw std::runtime_error("batched KV staging returned the wrong values");
-    const auto invalid = gpu::full({2, 1, 3}, 129, options.dtype(kInt32));
+    const auto invalid = gpu::full({2, 1, 3}, 129, options.dtype(tyloi::tensor::kInt32));
     invalid.select(0, 1).fill_(130);
     bool rejected = false;
     try {
         (void)gpu::ops::stage_selected_kv(lanes, tokens, invalid, 3, 1, 0,
-                                          gpu::full({2, 1}, 129, options.dtype(kInt64)));
+                                          gpu::full({2, 1}, 129, options.dtype(tyloi::tensor::kInt64)));
     } catch (const std::out_of_range&) {
         rejected = true;
     }
     if (!rejected || first.position() != 129 || second.position() != 129)
         throw std::runtime_error("failed batched KV staging retained partial appends");
-    const auto appended =
-        gpu::arange(6, 10, options.dtype(kFloat32)).to(kFloat16).reshape({2, 2, 1}).expand({2, 2, 32}).contiguous();
+    const auto appended = gpu::arange(6, 10, options.dtype(tyloi::tensor::kFloat32))
+                              .to(tyloi::tensor::kFloat16)
+                              .reshape({2, 2, 1})
+                              .expand({2, 2, 32})
+                              .contiguous();
     const auto windows =
-        gpu::tensor(std::vector<std::int64_t>{65, 129, 65, 130, 31, 129, 31, 130}, options.dtype(kInt64))
-            .to(kInt32)
+        gpu::tensor(std::vector<std::int64_t>{65, 129, 65, 130, 31, 129, 31, 130}, options.dtype(tyloi::tensor::kInt64))
+            .to(tyloi::tensor::kInt32)
             .reshape({2, 2, 2});
     const auto window_positions =
-        gpu::arange(129, 131, options.dtype(kInt64)).reshape({1, 2}).expand({2, 2}).contiguous();
+        gpu::arange(129, 131, options.dtype(tyloi::tensor::kInt64)).reshape({1, 2}).expand({2, 2}).contiguous();
     const auto joint = gpu::ops::stage_selected_kv(lanes, appended, windows, 3, 1, 0, window_positions);
-    const auto compact = joint.indices.to(Device{kCPU}).contiguous();
-    const auto joint_lengths = joint.lengths.to(Device{kCPU});
+    const auto compact = joint.indices.to(tyloi::tensor::Device{tyloi::tensor::kCPU}).contiguous();
+    const auto joint_lengths = joint.lengths.to(tyloi::tensor::Device{tyloi::tensor::kCPU});
     const std::array<std::int32_t, 8> compact_ids{0, 1, 0, 2, 0, 1, 0, 2};
     if (first.position() != 131 || second.position() != 131 ||
         !std::equal(compact_ids.begin(), compact_ids.end(), compact.data_ptr<std::int32_t>()) ||
         joint_lengths.data_ptr<std::int32_t>()[0] != 3 || joint_lengths.data_ptr<std::int32_t>()[1] != 3)
         throw std::runtime_error("batched KV verification did not reuse selected rows");
-    const auto joint_rows = joint.rows.to(Device{kCPU}, kFloat32).contiguous();
+    const auto joint_rows =
+        joint.rows.to(tyloi::tensor::Device{tyloi::tensor::kCPU}, tyloi::tensor::kFloat32).contiguous();
     const std::array<float, 6> expected_rows{2, 6, 7, 3, 8, 9};
     for (std::size_t row = 0; row < expected_rows.size(); ++row)
         if (joint_rows.data_ptr<float>()[row * 32] != expected_rows[row])
@@ -313,9 +325,9 @@ void check_staged_ram_kv_graph() {
     using namespace tyloi;
     namespace gpu = tyloi::cuda;
     constexpr int batch = 4, tokens = 2, width = 32, capacity = 3;
-    for (const auto dtype : {kFloat16, kInt32}) {
-        state::KvOffloadConfig policy;
-        policy.device = Device(kCUDA, mfq_current_cuda_device());
+    for (const auto dtype : {tyloi::tensor::kFloat16, tyloi::tensor::kInt32}) {
+        memory::KvOffloadConfig policy;
+        policy.device = tyloi::tensor::Device(tyloi::tensor::kCUDA, mfq_current_cuda_device());
         policy.buffer_bytes = policy.gpu_budget_bytes = 8192;
         policy.ram_budget_bytes = 4096;
         policy.preallocate = policy.ram_preallocated = true;
@@ -327,20 +339,20 @@ void check_staged_ram_kv_graph() {
         const std::array lanes{&owners[0], &owners[1], &owners[2], &owners[3]};
         if (!std::ranges::all_of(lanes, [&](auto* lane) { return lane->supports_staged_host_append(dtype); }))
             throw std::logic_error("segmented KV fixture did not select host staging");
-        const auto options = TensorOptions{}.device(policy.device);
+        const auto options = tyloi::tensor::TensorOptions{}.device(policy.device);
         auto encoded = gpu::zeros({batch, tokens, width}, options.dtype(dtype));
-        auto selected = gpu::empty({batch, tokens, capacity}, options.dtype(kInt32));
-        auto positions = gpu::empty({batch, tokens}, options.dtype(kInt64));
+        auto selected = gpu::empty({batch, tokens, capacity}, options.dtype(tyloi::tensor::kInt32));
+        auto positions = gpu::empty({batch, tokens}, options.dtype(tyloi::tensor::kInt64));
         auto output = gpu::empty({batch, capacity, width}, encoded.options());
         gpu::ops::SelectedKvRows staged;
         const auto set_inputs = [&](int start) {
             const auto previous = std::max(0, start - 1);
             const std::vector<std::int64_t> ids{previous, start, -1, previous, start + 1, start};
-            selected.copy_(gpu::tensor(ids, options.dtype(kInt64))
-                               .to(kInt32)
+            selected.copy_(gpu::tensor(ids, options.dtype(tyloi::tensor::kInt64))
+                               .to(tyloi::tensor::kInt32)
                                .reshape({1, tokens, capacity})
                                .expand(selected.sizes()));
-            positions.copy_(gpu::arange(start, start + tokens, options.dtype(kInt64))
+            positions.copy_(gpu::arange(start, start + tokens, options.dtype(tyloi::tensor::kInt64))
                                 .reshape({1, tokens})
                                 .expand(positions.sizes()));
             for (int lane = 0; lane < batch; ++lane)
@@ -358,9 +370,9 @@ void check_staged_ram_kv_graph() {
         for (int start = 0; start < 6; start += tokens) {
             set_inputs(start);
             window.run();
-            const auto result = output.to(kCPU, kFloat32);
-            const auto remapped = staged.indices.to(kCPU);
-            const auto lengths = staged.lengths.to(kCPU);
+            const auto result = output.to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32);
+            const auto remapped = staged.indices.to(tyloi::tensor::kCPU);
+            const auto lengths = staged.lengths.to(tyloi::tensor::kCPU);
             const std::array<std::int32_t, 6> expected_indices =
                 start ? std::array<std::int32_t, 6>{0, 1, -1, 0, 2, 1} : std::array<std::int32_t, 6>{0, 0, -1, 0, 1, 0};
             for (int lane = 0; lane < batch; ++lane) {
@@ -373,7 +385,8 @@ void check_staged_ram_kv_graph() {
                 for (int row = 0; row < length; ++row)
                     if (result.data_ptr<float>()[(lane * capacity + row) * width] != lane * 16 + expected[row] + 1)
                         throw std::runtime_error("segmented RAM KV gathered invalid bytes");
-                const auto history = ops::cast(owners[lane].range_host(0, start + tokens), kFloat32).dense();
+                const auto history =
+                    ops::cast(owners[lane].range_host(0, start + tokens), tyloi::tensor::kFloat32).dense();
                 for (int row = 0; row < start + tokens; ++row)
                     if (history.data_ptr<float>()[row * width] != lane * 16 + row + 1)
                         throw std::runtime_error("reusing a staged KV buffer changed earlier rows");
@@ -435,20 +448,23 @@ void check_latent_query_storage() {
     using namespace tyloi;
     namespace gpu = tyloi::cuda;
     constexpr int tokens = 32, heads = 16, width = 576, value_width = 512, cache = 128;
-    const auto device = Device{kCUDA, mfq_current_cuda_device()};
-    const auto options = TensorOptions{}.device(device).dtype(kFloat32);
+    const auto device = tyloi::tensor::Device{tyloi::tensor::kCUDA, mfq_current_cuda_device()};
+    const auto options = tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kFloat32);
     auto query = (gpu::remainder(gpu::arange(0, heads * tokens * width, options), 101) * 0.0137 - 0.75)
                      .reshape({1, heads, tokens, width});
     const auto keys = (gpu::remainder(gpu::arange(0, cache * width, options), 73) * 0.03125 - 1.0625)
-                          .to(kFloat16)
+                          .to(tyloi::tensor::kFloat16)
                           .reshape({1, cache, width});
-    const auto selections =
-        gpu::arange(-1, 63, options.dtype(kInt32)).reshape({1, 1, 64}).expand({1, tokens, 64}).contiguous();
+    const auto selections = gpu::arange(-1, 63, options.dtype(tyloi::tensor::kInt32))
+                                .reshape({1, 1, 64})
+                                .expand({1, tokens, 64})
+                                .contiguous();
     const auto sinks = gpu::full({heads}, -1, options);
-    const auto evaluate = [&](const DenseTensor& input) {
-        return gpu::hy4_flash::selected_attention(input, keys, selections, sinks, value_width, 0.125).to(Device{kCPU});
+    const auto evaluate = [&](const tyloi::tensor::DenseTensor& input) {
+        return gpu::hy4_flash::selected_attention(input, keys, selections, sinks, value_width, 0.125)
+            .to(tyloi::tensor::Device{tyloi::tensor::kCPU});
     };
-    const auto reduced = evaluate(query.to(kFloat16));
+    const auto reduced = evaluate(query.to(tyloi::tensor::kFloat16));
     const auto expanded = evaluate(query);
     if (reduced.nbytes() != expanded.nbytes() ||
         std::memcmp(reduced.data_ptr(), expanded.data_ptr(), expanded.nbytes()) != 0)
@@ -459,20 +475,22 @@ void check_latent_windows() {
     using namespace tyloi;
     namespace gpu = tyloi::cuda;
     constexpr int batch = 2, heads = 32, width = 576, value_width = 512, capacity = 197;
-    const auto device = Device{kCUDA, mfq_current_cuda_device()};
-    const auto options = TensorOptions{}.device(device).dtype(kFloat32);
+    const auto device = tyloi::tensor::Device{tyloi::tensor::kCUDA, mfq_current_cuda_device()};
+    const auto options = tyloi::tensor::TensorOptions{}.device(device).dtype(tyloi::tensor::kFloat32);
     const auto keys = (gpu::remainder(gpu::arange(0, batch * capacity * width, options), 79) * 0.0234375 - 0.875)
-                          .to(kFloat16)
+                          .to(tyloi::tensor::kFloat16)
                           .reshape({batch, capacity, width});
     const auto sinks = gpu::full({heads}, -1, options);
     for (const int tokens : {1, 3, 33}) {
         const auto query =
             (gpu::remainder(gpu::arange(0, batch * heads * tokens * width, options), 101) * 0.0137 - 0.75)
-                .to(kFloat16)
+                .to(tyloi::tensor::kFloat16)
                 .reshape({batch, heads, tokens, width});
         for (const bool ring : {false, true}) {
             for (const int window : {97, 129}) {
-                auto host = gpu::empty({batch, tokens}, TensorOptions{}.device(kCPU).dtype(kInt64));
+                auto host =
+                    gpu::empty({batch, tokens},
+                               tyloi::tensor::TensorOptions{}.device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64));
                 for (int i = 0; i < tokens; ++i) {
                     host.data_ptr<std::int64_t>()[i] = i + 3;
                     host.data_ptr<std::int64_t>()[tokens + i] = (ring ? 3 * capacity + 5 : capacity - tokens) + i;
@@ -482,10 +500,10 @@ void check_latent_windows() {
                     gpu::hy4_flash::latent_indices(query, {}, positions, 1, window, ring ? capacity : 0, false);
                 const auto expected =
                     gpu::hy4_flash::selected_attention(query, keys, indices, sinks, value_width, 0.0625)
-                        .to(Device{kCPU});
+                        .to(tyloi::tensor::Device{tyloi::tensor::kCPU});
                 const auto actual = gpu::hy4_flash::latent_attention(query, keys, {}, positions, sinks, 1, window, ring,
                                                                      false, value_width, 0.0625)
-                                        .to(Device{kCPU});
+                                        .to(tyloi::tensor::Device{tyloi::tensor::kCPU});
                 for (std::int64_t i = 0; i < expected.numel(); ++i) {
                     const auto a = actual.data_ptr<float>()[i], e = expected.data_ptr<float>()[i];
                     if (!std::isfinite(a) || std::abs(a - e) > 0.001f)

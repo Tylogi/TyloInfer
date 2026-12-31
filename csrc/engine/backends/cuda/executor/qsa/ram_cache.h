@@ -13,7 +13,8 @@
 namespace tyloi::cuda {
 class KvMemoryManager;
 bool qsa_host_metadata_enabled(int device, bool preferred);
-DenseTensor qsa_descriptor_table(std::int64_t rows, std::int64_t stride, const TensorOptions& options, bool mapped);
+tensor::DenseTensor qsa_descriptor_table(std::int64_t rows, std::int64_t stride, const tensor::TensorOptions& options,
+                                         bool mapped);
 
 struct QsaRamMemory {
     const void* pool = nullptr;
@@ -25,16 +26,17 @@ struct QsaRamMemory {
     std::size_t metadata_ram = 0, metadata_device = 0;
 };
 struct QsaRamPrefillStage {
-    ::tyloi::DenseTensor payload, views;
+    tensor::DenseTensor payload, views;
     std::size_t blocks = 0, used_bytes = 0;
 };
 
 class QsaRamCache {
   public:
-    using Tensor = ::tyloi::DenseTensor;
-    using Encode = std::function<std::vector<tyloinfer::qsa::MicroblockImage>(
-        const std::vector<tyloinfer::qsa::MicroblockImage>&, const std::vector<tyloinfer::qsa::Precision>&)>;
-    QsaRamCache(int capacity, int rows, int selected, int bits, const ::tyloi::TensorOptions& options,
+    using Tensor = tensor::DenseTensor;
+    using Encode = std::function<std::vector<tyloi::encoding::qsa::MicroblockImage>(
+        const std::vector<tyloi::encoding::qsa::MicroblockImage>&,
+        const std::vector<tyloi::encoding::qsa::Precision>&)>;
+    QsaRamCache(int capacity, int rows, int selected, int bits, const tensor::TensorOptions& options,
                 const Tensor& live, bool ssd, const std::string& directory, Encode encode,
                 bool adaptive_precision = true, const QsaCacheLayout& layout = qsa_cache_layout());
     ~QsaRamCache();
@@ -65,10 +67,10 @@ class QsaRamCache {
     void prepare_graph_task(std::uint64_t epoch, int queries = 1);
     Tensor stage_graph_task(const Tensor& selected, int queries, int count, const Tensor& live, const Tensor& positions,
                             int appended);
-    void append(std::vector<tyloinfer::qsa::MicroblockImage> images, std::uint64_t epoch, bool fresh = false);
+    void append(std::vector<tyloi::encoding::qsa::MicroblockImage> images, std::uint64_t epoch, bool fresh = false);
     // Consume completed FP16/Affine8 archive views synchronously. The caller
     // retains the archive; the cache copies into its normal accounted slabs.
-    void append_canonical_views(std::span<const tyloinfer::qsa::RamKvImage> images, std::uint64_t epoch);
+    void append_canonical_views(std::span<const tyloi::encoding::qsa::RamKvImage> images, std::uint64_t epoch);
     // Batch only completed graph appends. Publish before any subsequent reader.
     static void publish_together(std::span<QsaRamCache* const> caches, const std::function<void()>& append);
     void drain();
@@ -105,7 +107,7 @@ class QsaRamCache {
     void restore(const tyloinfer::qsa::RamKvSnapshot& state, bool borrow_prefix);
     void restore(const tyloinfer::qsa::RamKvSnapshot& state, bool borrow_prefix,
                  const std::function<void(std::size_t)>& block_read);
-    tyloinfer::qsa::MicroblockImage reconstruction_image(std::size_t id);
+    tyloi::encoding::qsa::MicroblockImage reconstruction_image(std::size_t id);
     tyloinfer::qsa::AdaptiveCacheStats stats() const;
     QsaRamMemory memory() const;
     void charge_host_storage(std::span<const Tensor> storage);

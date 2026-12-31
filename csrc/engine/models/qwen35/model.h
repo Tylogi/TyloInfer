@@ -26,31 +26,31 @@ namespace tyloi::models::qwen35 {
 
 struct Full {
     ::tyloi::models::FullAttention attention;
-    ::tyloi::Tensor ffn_norm;
+    tensor::Tensor ffn_norm;
     ::tyloi::models::Ffn ffn;
 };
 
 struct Linear {
     ::tyloi::models::LinearAttention attention;
-    ::tyloi::Tensor ffn_norm;
+    tensor::Tensor ffn_norm;
     ::tyloi::models::Ffn ffn;
 };
 
 struct LoopMix {
-    Tensor attention, attention_bias, ffn, ffn_bias;
+    tensor::Tensor attention, attention_bias, ffn, ffn_bias;
 };
 
 struct Layer {
     std::variant<Full, Linear> weights;
-    tyloi::Device device;
+    tensor::Device device;
     std::shared_ptr<const LoopMix> loop_mix;
 
     template <class Visitor> void visit_tensors(Visitor visit) {
-        const auto add = [&](Tensor& value) {
+        const auto add = [&](tensor::Tensor& value) {
             if (value.defined())
                 visit(value);
         };
-        const auto group = [&](std::vector<Tensor>& values) {
+        const auto group = [&](std::vector<tensor::Tensor>& values) {
             for (auto& value : values)
                 add(value);
         };
@@ -103,15 +103,15 @@ struct Model : tyloi::models::CausalModel {
     std::shared_ptr<const tyloi::ModelSource> source;
     tyloi::ModelGraph graph;
     Config config;
-    tyloi::Device device;
+    tensor::Device device;
     tyloi::models::CausalLmMetadata metadata;
     tyloi::ops::RopeTable rope, cpu_rope;
     std::unordered_map<int, tyloi::ops::RopeTable> device_ropes;
-    ::tyloi::Tensor embed;
-    ::tyloi::Tensor lm_head;
-    ::tyloi::Tensor output_norm;
+    tensor::Tensor embed;
+    tensor::Tensor lm_head;
+    tensor::Tensor output_norm;
     std::optional<DecisionSpec> decision;
-    Tensor decision_head;
+    tensor::Tensor decision_head;
     std::shared_ptr<tyloi::weights::LayerStream> layer_stream;
     std::size_t ram_embedding_bytes = 0, ram_head_bytes = 0;
     std::vector<Layer> layers;
@@ -128,8 +128,8 @@ struct Model : tyloi::models::CausalModel {
     tyloi::StepSequence<tyloi::models::Prepared> prepare(const std::vector<std::int64_t>& tokens,
                                                          const engine::MultimodalInput& media,
                                                          tyloi::models::State& state) const override;
-    ::tyloi::Tensor forward(tyloi::models::Input input, tyloi::models::State& state,
-                            const tyloi::models::ForwardOptions& options = {}) const override;
+    tensor::Tensor forward(tyloi::models::Input input, tyloi::models::State& state,
+                           const tyloi::models::ForwardOptions& options = {}) const override;
     models::PrefillPlan prefill_plan(const models::State&, const models::PrefillOptions&) const override;
     StepSequence<models::Prefill> prefill(models::Input, models::State&, const models::ForwardOptions&,
                                           const models::PrefillOptions&) const override;
@@ -137,14 +137,14 @@ struct Model : tyloi::models::CausalModel {
                                          const models::DecodeOptions&) const override;
     StepSequence<bool> replay(State& state, std::int64_t accepted, bool capture) const;
     bool supports_speculation() const noexcept override;
-    ::tyloi::Tensor embedding(const tyloi::Tensor& ids, int primary = 0) const override;
-    ::tyloi::Tensor normalize(const tyloi::Tensor& hidden, std::int64_t batch, std::int64_t tokens) const override;
-    ::tyloi::Tensor
-    logits(const tyloi::Tensor& hidden, bool capped = true,
+    tensor::Tensor embedding(const tensor::Tensor& ids, int primary = 0) const override;
+    tensor::Tensor normalize(const tensor::Tensor& hidden, std::int64_t batch, std::int64_t tokens) const override;
+    tensor::Tensor
+    logits(const tensor::Tensor& hidden, bool capped = true,
            tyloi::models::LogitPrecision precision = tyloi::models::LogitPrecision::model) const override;
     const DecisionSpec* decisions() const noexcept override { return decision ? &*decision : nullptr; }
-    Tensor decision_logits(const Tensor& hidden, const Tensor& labels) const override;
-    ::tyloi::Tensor softcap(const tyloi::Tensor& logits) const override;
+    tensor::Tensor decision_logits(const tensor::Tensor& hidden, const tensor::Tensor& labels) const override;
+    tensor::Tensor softcap(const tensor::Tensor& logits) const override;
 };
 
 } // namespace tyloi::models::qwen35

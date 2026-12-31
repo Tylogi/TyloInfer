@@ -26,11 +26,11 @@ std::vector<CompactDistribution> distributions(const std::pair<std::vector<float
 
 } // namespace
 
-bool compact_sampling(const SamplingParams& parameters, Device device) noexcept {
+bool compact_sampling(const SamplingParams& parameters, tensor::Device device) noexcept {
     return parameters.temperature > 0 && parameters.top_k > 1 && parameters.top_k <= ops::compact_topk_limit(device);
 }
 
-void draw_conditional_block(const Tensor& edges, int depth, std::int64_t vocabulary,
+void draw_conditional_block(const tensor::Tensor& edges, int depth, std::int64_t vocabulary,
                             const SamplingParams& parameters, const std::function<double()>& uniform,
                             std::vector<std::int32_t>& tokens, std::vector<CompactDistribution>& proposals,
                             bool adapt_depth) {
@@ -81,15 +81,16 @@ void draw_conditional_block(const Tensor& edges, int depth, std::int64_t vocabul
     }
 }
 
-std::vector<float> probabilities(const Tensor& logits, const SamplingParams& parameters) {
+std::vector<float> probabilities(const tensor::Tensor& logits, const SamplingParams& parameters) {
     return distribution(ops::read_floats(logits), parameters.temperature, parameters.top_k, parameters.top_p);
 }
 
-std::vector<CompactDistribution> compact_rows(const Tensor& logits, const SamplingParams& parameters) {
+std::vector<CompactDistribution> compact_rows(const tensor::Tensor& logits, const SamplingParams& parameters) {
     return distributions(ops::read_topk(logits, parameters.top_k), parameters);
 }
 
-std::vector<CompactDistribution> compact_rows(const Tensor& logits, std::span<const SamplingParams> parameters) {
+std::vector<CompactDistribution> compact_rows(const tensor::Tensor& logits,
+                                              std::span<const SamplingParams> parameters) {
     if (parameters.empty() || logits.dim() != 2 || std::size_t(logits.size(0)) != parameters.size())
         throw std::invalid_argument("compact sampling rows differ from request parameters");
     const auto count = std::ranges::max(parameters, {}, &SamplingParams::top_k).top_k;
@@ -107,7 +108,8 @@ std::vector<CompactDistribution> compact_rows(const Tensor& logits, std::span<co
     return result;
 }
 
-std::vector<CompactDistribution> compact_rows_from_packed(const Tensor& packed, const SamplingParams& parameters) {
+std::vector<CompactDistribution> compact_rows_from_packed(const tensor::Tensor& packed,
+                                                          const SamplingParams& parameters) {
     return distributions(ops::unpack_topk(packed, parameters.top_k), parameters);
 }
 

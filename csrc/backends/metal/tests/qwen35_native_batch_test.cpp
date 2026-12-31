@@ -16,20 +16,20 @@
 
 namespace {
 namespace mx = mlx::core;
-using tyloi::Tensor;
 using tyloi::models::Batch;
 using tyloi::models::BatchState;
+using tyloi::tensor::Tensor;
 
 void require(bool condition, const char* message) {
     if (!condition)
         throw std::runtime_error(message);
 }
 
-Tensor tokens(std::initializer_list<std::int64_t> values, int rows = 1) {
+tyloi::tensor::Tensor tokens(std::initializer_list<std::int64_t> values, int rows = 1) {
     return tyloi::metal::tensor(mx::array(values.begin(), {rows, int(values.size()) / rows}));
 }
 
-void compare(const Tensor& actual, const Tensor& expected, const char* label) {
+void compare(const tyloi::tensor::Tensor& actual, const tyloi::tensor::Tensor& expected, const char* label) {
     auto a = mx::contiguous(mx::astype(tyloi::metal::as_array(actual), mx::float32));
     auto b = mx::contiguous(mx::astype(tyloi::metal::as_array(expected), mx::float32));
     require(a.shape() == b.shape(), "native batch output geometry differs");
@@ -57,13 +57,15 @@ std::vector<tyloi::models::Decoded> finish(tyloi::StepSequence<std::vector<tyloi
     return std::move(*output);
 }
 
-Tensor serial(tyloi::models::qwen35::Model& model, tyloi::models::State& state, const Tensor& ids) {
+tyloi::tensor::Tensor serial(tyloi::models::qwen35::Model& model, tyloi::models::State& state,
+                             const tyloi::tensor::Tensor& ids) {
     tyloi::models::Input input;
     input.ids = ids;
     return model.logits(model.forward(std::move(input), state));
 }
 
-Tensor decode(Batch& batch, std::span<BatchState* const> states, std::initializer_list<std::int64_t> values) {
+tyloi::tensor::Tensor decode(Batch& batch, std::span<BatchState* const> states,
+                             std::initializer_list<std::int64_t> values) {
     require(states.size() == values.size(), "native decode token count differs from active requests");
     const auto ids = tokens(values, int(states.size()));
     std::vector<tyloi::models::BatchRow> rows;
@@ -194,7 +196,7 @@ void check_prefix_restore(bool paged, tyloi::metal::Executor& executor) {
         restore->publish();
         auto roundtrip = restored->target()->capture_text_session_state({2, 5, 3});
         const auto& restored_blocks = std::get<std::vector<HybridBlockSessionState>>(roundtrip.payload);
-        const auto placement = tyloi::Device{tyloi::DeviceType::metal, 0};
+        const auto placement = tyloi::tensor::Device{tyloi::tensor::DeviceType::metal, 0};
         compare(restored_blocks[0].full_attention.k, tyloi::ops::copy(blocks[0].full_attention.k, placement),
                 "restored prefix keys");
         compare(restored_blocks[0].full_attention.v, tyloi::ops::copy(blocks[0].full_attention.v, placement),
@@ -218,7 +220,7 @@ void check_prefix_restore(bool paged, tyloi::metal::Executor& executor) {
 }
 
 void check_paged_restore_rows(tyloi::metal::Executor& executor) {
-    const auto device = tyloi::Device{tyloi::DeviceType::metal, 0};
+    const auto device = tyloi::tensor::Device{tyloi::tensor::DeviceType::metal, 0};
     tyloi::state::PagedKv pool({{device, 3, 32}}, 64, 2, true);
     tyloi::state::PagedKv::Sequence first, second;
     pool.ensure_tokens(first, 17);
@@ -229,7 +231,8 @@ void check_paged_restore_rows(tyloi::metal::Executor& executor) {
     auto values = tyloi::metal::tensor(mx::astype(mx::reshape(mx::arange(3 * 19 * 32), {1, 3, 19, 32}), mx::float16));
     pool.write(first, 0, sentinel, sentinel, 17);
     for (bool host : {false, true}) {
-        auto source = host ? tyloi::ops::copy(values, tyloi::Device{tyloi::DeviceType::cpu, 0}) : values;
+        auto source =
+            host ? tyloi::ops::copy(values, tyloi::tensor::Device{tyloi::tensor::DeviceType::cpu, 0}) : values;
         pool.write(second, 0, source, source, 19);
         executor.drain();
         const auto restored = pool.read(second, 0, 19);
@@ -299,18 +302,19 @@ void check_mtp_activation() {
     }
     for (int step = 0; step < 3; ++step) {
         std::vector<tyloi::models::MtpRow> rows;
-        std::vector<Tensor> expected;
+        std::vector<tyloi::tensor::Tensor> expected;
         for (int lane = 0; lane < 2; ++lane) {
             const auto hidden = tyloi::metal::tensor(mx::full({1, 1, 32}, .2f + .1f * lane, mx::float16));
             const auto ids = tokens({2 + lane + step});
             auto serial = owner.step(*serial_states[lane], hidden, ids, {}, {});
-            require(serial.sample_hidden.scalar_type() == tyloi::kFloat16, "native MTP promoted model activations");
+            require(serial.sample_hidden.scalar_type() == tyloi::tensor::kFloat16,
+                    "native MTP promoted model activations");
             expected.push_back(serial.sample_hidden);
             rows.push_back({batch_states[lane].get(), hidden, ids, {}});
         }
         const auto output = owner.batch_step(rows, {});
         for (int lane = 0; lane < 2; ++lane) {
-            require(output[lane].sample_hidden.scalar_type() == tyloi::kFloat16,
+            require(output[lane].sample_hidden.scalar_type() == tyloi::tensor::kFloat16,
                     "batched MTP promoted model activations");
             compare(output[lane].sample_hidden, expected[lane],
                     "MTP batch normalization differs from independent steps");
@@ -325,7 +329,7 @@ void check_page_boundaries() {
     std::vector<std::unique_ptr<BatchState>> requests;
     std::vector<std::unique_ptr<tyloi::models::State>> references;
     std::vector<BatchState*> active;
-    std::vector<Tensor> prompts;
+    std::vector<tyloi::tensor::Tensor> prompts;
     for (int length : {17, 31, 33}) {
         auto state = batch->make_state(length);
         state->initialize();

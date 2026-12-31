@@ -15,13 +15,14 @@
 #include <iostream>
 #include <string>
 using Batch = tyloi::cuda::RecordedGdnReplayBatch;
-static ::tyloi::DenseTensor data(std::vector<int64_t> shape, float phase, float scale) {
-    auto a = ::tyloi::cuda::empty(shape, ::tyloi::TensorOptions().device(::tyloi::kCPU).dtype(::tyloi::kFloat32));
+static tyloi::tensor::DenseTensor data(std::vector<int64_t> shape, float phase, float scale) {
+    auto a = ::tyloi::cuda::empty(
+        shape, tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kFloat32));
     for (int64_t i = 0; i < a.numel(); ++i)
         a.data_ptr<float>()[i] = scale * std::sin(float(i) * .037f + phase);
-    return a.to(::tyloi::kCUDA);
+    return a.to(tyloi::tensor::kCUDA);
 }
-static void exact(const ::tyloi::DenseTensor& a, const ::tyloi::DenseTensor& b, const char* label) {
+static void exact(const tyloi::tensor::DenseTensor& a, const tyloi::tensor::DenseTensor& b, const char* label) {
     auto x = a.cpu().contiguous(), y = b.cpu().contiguous();
     if (x.sizes() != y.sizes() || x.scalar_type() != y.scalar_type() ||
         std::memcmp(x.data_ptr(), y.data_ptr(), x.nbytes()))
@@ -48,18 +49,19 @@ static void check_independent_snapshots() {
                         auto gate = data({batch, tokens, nv * 128}, .3f, .1f);
                         auto alpha = data({batch, tokens, nv}, .4f, .1f), beta = data({batch, tokens, nv}, .5f, .1f);
                         if (half) {
-                            qkv = qkv.to(kFloat16);
-                            gate = gate.to(kFloat16);
-                            alpha = alpha.to(kFloat16);
-                            beta = beta.to(kFloat16);
+                            qkv = qkv.to(tyloi::tensor::kFloat16);
+                            gate = gate.to(tyloi::tensor::kFloat16);
+                            alpha = alpha.to(tyloi::tensor::kFloat16);
+                            beta = beta.to(tyloi::tensor::kFloat16);
                         }
                         auto weights = data({channels, 1, 4}, .6f, .1f), bias = data({nv}, .7f, .1f);
                         auto a_log = data({nv}, .8f, .1f), norm = data({128}, .9f, .1f);
-                        std::vector<DenseTensor> conv, state, expected, expected_state, expected_conv;
-                        std::vector<std::vector<DenseTensor>> snapshots_c(batch), snapshots_s(batch),
+                        std::vector<tyloi::tensor::DenseTensor> conv, state, expected, expected_state, expected_conv;
+                        std::vector<std::vector<tyloi::tensor::DenseTensor>> snapshots_c(batch), snapshots_s(batch),
                             reference_c(batch), reference_s(batch);
-                        auto host =
-                            cuda::empty({batch, 2 + 2 * (tokens - 1)}, TensorOptions().device(kCPU).dtype(kInt64));
+                        auto host = cuda::empty(
+                            {batch, 2 + 2 * (tokens - 1)},
+                            tyloi::tensor::TensorOptions().device(tyloi::tensor::kCPU).dtype(tyloi::tensor::kInt64));
                         for (int row = 0; row < batch; ++row) {
                             conv.push_back(data({1, 3, channels}, .1f * row, .1f));
                             state.push_back(data({1, nv, 128, 128}, .2f * row, .01f));
@@ -122,7 +124,7 @@ static void check_independent_snapshots() {
 
 static void check_prefill_state_backing() {
     using namespace tyloi;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, mfq_current_cuda_device());
     constexpr int hidden = 32, width = 128, channels = 3 * width;
     ops::GdnWeights weights;
     weights.input_projection = {data({channels, hidden}, .1f, .01f), data({width, hidden}, .2f, .01f),
@@ -176,7 +178,7 @@ static void check_prefill_state_backing() {
 
 static void check_projected_verification() {
     using namespace tyloi;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, mfq_current_cuda_device());
     constexpr int hidden = 32, width = 128, channels = 3 * width;
     ops::GdnWeights weights;
     weights.input_projection = {data({channels, hidden}, .1f, .01f), data({width, hidden}, .2f, .01f),
@@ -195,22 +197,22 @@ static void check_projected_verification() {
                         continue;
                     std::array<ops::Gdn::State, 2> actual, reference;
                     std::vector<ops::Gdn::RequestRow> requests;
-                    std::vector<Tensor> expected;
+                    std::vector<tyloi::tensor::Tensor> expected;
                     for (int lane = 0; lane < 2; ++lane) {
-                        const Tensor prefix = data({1, 3, hidden}, .9f + lane, .1f);
+                        const tyloi::tensor::Tensor prefix = data({1, 3, hidden}, .9f + lane, .1f);
                         (void)gdn.forward(actual[lane], prefix, true);
                         (void)gdn.forward(reference[lane], prefix, true);
-                        const Tensor input = data({1, tokens, hidden}, 1.2f + lane, .1f);
+                        const tyloi::tensor::Tensor input = data({1, tokens, hidden}, 1.2f + lane, .1f);
                         requests.push_back({&actual[lane], input, gdn.project_inputs(input), 1, 3});
                         expected.push_back(gdn.forward(reference[lane], input, true, 1, 3));
                     }
-                    std::vector<Tensor> outputs;
+                    std::vector<tyloi::tensor::Tensor> outputs;
                     if (!mode)
                         outputs = gdn.forward_batch(requests, false);
                     else {
-                        std::array<std::vector<Tensor>, 2> conv, state;
+                        std::array<std::vector<tyloi::tensor::Tensor>, 2> conv, state;
                         std::vector<ops::Gdn::GraphRow> rows;
-                        std::vector<Tensor> inputs, projections;
+                        std::vector<tyloi::tensor::Tensor> inputs, projections;
                         for (int lane = 0; lane < 2; ++lane) {
                             for (int i = 1; i < tokens; ++i) {
                                 conv[lane].emplace_back(cuda::empty_like(actual[lane].conv.dense()));
@@ -220,10 +222,11 @@ static void check_projected_verification() {
                             inputs.push_back(requests[lane].input);
                         }
                         for (int i = 0; i < 4; ++i) {
-                            const std::array<Tensor, 2> values{requests[0].projections[i], requests[1].projections[i]};
+                            const std::array<tyloi::tensor::Tensor, 2> values{requests[0].projections[i],
+                                                                              requests[1].projections[i]};
                             projections.push_back(ops::cat(values, 0));
                         }
-                        Tensor packed;
+                        tyloi::tensor::Tensor packed;
                         std::array<ops::Gdn::VerificationRecord, 2> records;
                         if (mode == 2) {
                             for (auto& state : actual)
@@ -249,7 +252,7 @@ static void check_projected_verification() {
                                     {record.qkv.dense(), record.updates.dense(), target.conv.dense(),
                                      target.conv.dense(), target.recurrent.dense(), record.key_heads, record.transposed,
                                      record.tiled_heads}};
-                                std::vector<DenseTensor> scratch;
+                                std::vector<tyloi::tensor::DenseTensor> scratch;
                                 std::shared_ptr<Batch> batch = Batch::create(std::move(layers), scratch);
                                 gdn.bind_verification_commit(
                                     target, std::make_shared<cuda::RecordedGdnCommit>(std::move(batch)), 3, tokens);
@@ -262,14 +265,14 @@ static void check_projected_verification() {
                         if (project_output) {
                             const auto actual = projected.dense().cpu().contiguous(),
                                        wanted = expected[lane].dense().cpu().contiguous();
-                            if (actual.sizes() != wanted.sizes() || actual.scalar_type() != kFloat32 ||
-                                wanted.scalar_type() != kFloat32)
+                            if (actual.sizes() != wanted.sizes() || actual.scalar_type() != tyloi::tensor::kFloat32 ||
+                                wanted.scalar_type() != tyloi::tensor::kFloat32)
                                 throw std::runtime_error("Batched GDN output projection geometry differs");
                             // The packed projection chooses a different GEMM tile width.
                             for (int64_t i = 0; i < actual.numel(); ++i)
-                                test_check::require_close(actual.data_ptr<float>()[i], wanted.data_ptr<float>()[i],
-                                                          2e-6f + 1e-5f * std::abs(wanted.data_ptr<float>()[i]),
-                                                          "Batched GDN output projection differs");
+                                tyloi::test::require_close(actual.data_ptr<float>()[i], wanted.data_ptr<float>()[i],
+                                                           2e-6f + 1e-5f * std::abs(wanted.data_ptr<float>()[i]),
+                                                           "Batched GDN output projection differs");
                         } else
                             exact(projected.dense(), expected[lane].dense(),
                                   "Precomputed GDN verification output differs");
@@ -289,14 +292,14 @@ static void check_projected_verification() {
 }
 struct Fixture {
     std::vector<Batch::Layer> layers;
-    std::vector<::tyloi::DenseTensor> initial, reference_state, reference_conv;
+    std::vector<tyloi::tensor::DenseTensor> initial, reference_state, reference_conv;
     int tokens;
     Fixture(int n, int t, bool uniform = false) : tokens(t) {
         for (int i = 0; i < n; ++i) {
             const int nk = uniform ? 16 : (i % 3 + 1), nv = uniform ? 48 : 2 * nk, channels = (2 * nk + nv) * 128;
             auto qkv = data({1, t, channels + (uniform ? 0 : 7)}, .3f + i, .4f);
             if (i % 2)
-                qkv = qkv.to(::tyloi::kFloat16);
+                qkv = qkv.to(tyloi::tensor::kFloat16);
             qkv = qkv.narrow(2, 0, channels);
             auto updates = data({t, nv, 257}, .17f + i, .02f);
             auto host = updates.cpu();
@@ -373,8 +376,8 @@ static void check_replay_growth() {
     const auto context = cuda::default_context(device.index);
     const auto before = context->memory_stats().allocated;
     const auto check_growth = [&](const std::optional<Batch::Plan>& plan, std::size_t scratch) {
-        const std::vector<std::pair<Device, std::size_t>> expected{{device, descriptors + scratch},
-                                                                   {Device(kCPU), descriptors}};
+        const std::vector<std::pair<tyloi::tensor::Device, std::size_t>> expected{
+            {device, descriptors + scratch}, {tyloi::tensor::Device(tyloi::tensor::kCPU), descriptors}};
         if (!plan || plan->growth() != expected)
             throw std::runtime_error("GDN replay admission misstated descriptor or scratch growth");
     };
@@ -382,7 +385,7 @@ static void check_replay_growth() {
     check_growth(Batch::plan(fixture.layers, {}), first_bytes + second_bytes);
     if (context->memory_stats().allocated != before)
         throw std::runtime_error("planning fresh GDN replay allocated device memory");
-    std::vector<DenseTensor> workspace{cuda::empty_like(fixture.layers[0].convolution)};
+    std::vector<tyloi::tensor::DenseTensor> workspace{cuda::empty_like(fixture.layers[0].convolution)};
     workspace.push_back(workspace.front());
     const auto* reused = workspace.front().data_ptr();
     const auto after_fixture = context->memory_stats().allocated;
@@ -413,21 +416,21 @@ static void check_replay_growth() {
 static void check_gdn_weight_preparation() {
     using namespace tyloi;
     using Gdn = ops::Gdn;
-    const Device device(kCUDA, mfq_current_cuda_device());
+    const tyloi::tensor::Device device(tyloi::tensor::kCUDA, mfq_current_cuda_device());
     constexpr int hidden = 32, width = 128, kernel = 4, channels = 3 * width;
     ops::GdnWeights half;
     half.input_projection = {data({channels, hidden}, .1f, .01f), data({width, hidden}, .2f, .01f),
                              data({1, hidden}, .3f, .01f), data({1, hidden}, .4f, .01f)};
     half.output = data({hidden, width}, .5f, .01f);
-    half.conv = data({channels, kernel}, .6f, .02f).to(kBFloat16);
-    half.dt_bias = data({1}, .7f, .01f).to(kBFloat16);
-    half.a_log = data({1}, .8f, .01f).to(kBFloat16);
-    half.norm = (data({width}, .9f, .1f) + 1.0).to(kBFloat16);
+    half.conv = data({channels, kernel}, .6f, .02f).to(tyloi::tensor::kBFloat16);
+    half.dt_bias = data({1}, .7f, .01f).to(tyloi::tensor::kBFloat16);
+    half.a_log = data({1}, .8f, .01f).to(tyloi::tensor::kBFloat16);
+    half.norm = (data({width}, .9f, .1f) + 1.0).to(tyloi::tensor::kBFloat16);
     auto single_precision = half;
     std::size_t prepared_bytes = 0;
     for (auto* constant :
          {&single_precision.conv, &single_precision.dt_bias, &single_precision.a_log, &single_precision.norm}) {
-        *constant = constant->dense().to(kFloat32);
+        *constant = constant->dense().to(tyloi::tensor::kFloat32);
         prepared_bytes += constant->nbytes();
     }
     const auto load = [&](ops::GdnWeights source, weights::Memory& ledger) {
@@ -443,21 +446,21 @@ static void check_gdn_weight_preparation() {
     enum class Path { single, independent, verify };
     struct Evaluation {
         std::array<Gdn::State, 2> lanes;
-        std::array<DenseTensor, 2> initial_conv, initial_recurrent;
-        Tensor addresses, output;
+        std::array<tyloi::tensor::DenseTensor, 2> initial_conv, initial_recurrent;
+        tyloi::tensor::Tensor addresses, output;
         Gdn::VerificationRecord record;
-        DenseTensor accepted_conv, accepted_recurrent;
+        tyloi::tensor::DenseTensor accepted_conv, accepted_recurrent;
     };
     for (const auto path : {Path::single, Path::independent, Path::verify}) {
         const int lane_count = path == Path::independent ? 2 : 1;
         const int tokens = path == Path::verify ? 3 : 1;
-        auto input = data({lane_count, tokens, hidden}, .7f, .2f).to(kFloat16);
+        auto input = data({lane_count, tokens, hidden}, .7f, .2f).to(tyloi::tensor::kFloat16);
         Evaluation candidate, baseline;
         const auto initialize = [&](const Gdn& gdn, Evaluation& eval) {
             for (int lane = 0; lane < lane_count; ++lane) {
                 auto& state = eval.lanes[lane];
                 gdn.initialize_request_cache(state);
-                gdn.forward_chunk(state, data({1, 5, hidden}, .2f + lane, .15f).to(kFloat16), true);
+                gdn.forward_chunk(state, data({1, 5, hidden}, .2f + lane, .15f).to(tyloi::tensor::kFloat16), true);
                 eval.initial_conv[lane] = state.conv.dense().clone();
                 eval.initial_recurrent[lane] = state.recurrent.dense().clone();
             }
@@ -537,7 +540,7 @@ static void check_gdn_weight_preparation() {
         reset(candidate);
         reset(baseline);
         for (const float phase : {.1f, -.6f, .8f}) {
-            input.copy_(data({lane_count, tokens, hidden}, phase, .3f).to(kFloat16));
+            input.copy_(data({lane_count, tokens, hidden}, phase, .3f).to(tyloi::tensor::kFloat16));
             graph.run();
             expected.run();
             compare();
@@ -563,13 +566,14 @@ int main() try {
     int cases = 0, graph_cases = 0, rejections = 0;
     for (int tokens : {1, 2, 3, 4, 5, 6, 7, 8}) {
         Fixture f(3, tokens);
-        std::vector<::tyloi::DenseTensor> scratch{f.layers.front().convolution}; // Must replace an aliased workspace.
+        std::vector<tyloi::tensor::DenseTensor> scratch{
+            f.layers.front().convolution}; // Must replace an aliased workspace.
         std::shared_ptr<Batch> batch = Batch::create(f.layers, scratch);
         if (!batch)
             throw std::runtime_error("Valid mixed batch rejected");
         if (scratch.front().data_ptr() == f.layers.front().convolution.data_ptr())
             throw std::runtime_error("Aliased scratch reused");
-        std::vector<::tyloi::DenseTensor> immutable;
+        std::vector<tyloi::tensor::DenseTensor> immutable;
         for (const auto& x : f.layers)
             immutable.push_back(x.initial_convolution.clone());
         for (int keep = 1; keep <= tokens; ++keep) {
@@ -621,7 +625,7 @@ int main() try {
             ++rejections;
         }
     }
-    std::vector<::tyloi::DenseTensor> shared;
+    std::vector<tyloi::tensor::DenseTensor> shared;
     Fixture small(3, 4), large(3, 8, true);
     auto small_batch = Batch::create(small.layers, shared);
     auto large_batch = Batch::create(large.layers, shared);
@@ -658,7 +662,7 @@ int main() try {
     alias.reset();
     alias.layers[0].convolution.copy_(alias.layers[0].initial_convolution);
     alias.layers[0].initial_convolution = alias.layers[0].convolution;
-    std::vector<::tyloi::DenseTensor> alias_work;
+    std::vector<tyloi::tensor::DenseTensor> alias_work;
     auto alias_batch = Batch::create(alias.layers, alias_work);
     if (!alias_batch)
         throw std::runtime_error("Exact conv alias rejected");

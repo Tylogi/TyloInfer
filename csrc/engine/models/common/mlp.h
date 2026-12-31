@@ -14,12 +14,12 @@ struct Mlp {
     double swiglu_limit = 0.0;
     std::unique_ptr<Mlp> important_neurons;
 
-    const std::vector<Tensor>& gate_up() const noexcept { return projections->gate_up; }
-    std::vector<Tensor>& gate_up() noexcept { return projections->gate_up; }
-    const Tensor& down() const noexcept { return projections->down; }
-    Tensor& down() noexcept { return projections->down; }
+    const std::vector<tensor::Tensor>& gate_up() const noexcept { return projections->gate_up; }
+    std::vector<tensor::Tensor>& gate_up() noexcept { return projections->gate_up; }
+    const tensor::Tensor& down() const noexcept { return projections->down; }
+    tensor::Tensor& down() noexcept { return projections->down; }
 };
 
-Tensor mlp(const Mlp& weights, const Tensor& input);
+tensor::Tensor mlp(const Mlp& weights, const tensor::Tensor& input);
 
 } // namespace tyloi::models

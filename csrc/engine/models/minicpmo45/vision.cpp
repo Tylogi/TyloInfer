@@ -9,17 +9,17 @@ namespace tyloi::cuda::minicpmo45::text {
 namespace vision = tyloi::models::vision;
 namespace {
 
-StepSequence<Tensor> encode(const Model& model, const engine::MultimodalInput& media, Device device) {
+StepSequence<tensor::Tensor> encode(const Model& model, const engine::MultimodalInput& media, tensor::Device device) {
     auto pixels = tyloi::ops::reshape(tyloi::ops::tensor(media.pixel_values, device), media.pixel_shape);
-    auto mask = cuda::tensor(media.patch_mask).reshape(media.patch_mask_shape).to(kBool);
+    auto mask = cuda::tensor(media.patch_mask).reshape(media.patch_mask_shape).to(tensor::kBool);
     auto sizes = cuda::tensor(media.target_sizes).reshape(media.target_sizes_shape);
-    auto steps = model.vision->forward_steps(pixels, Tensor(mask), Tensor(sizes));
+    auto steps = model.vision->forward_steps(pixels, tensor::Tensor(mask), tensor::Tensor(sizes));
     while (auto step = steps.next()) {
         if (!step.value) {
             co_yield std::move(step);
             continue;
         }
-        auto projected = model.resampler->forward(*step.value, Tensor(sizes));
+        auto projected = model.resampler->forward(*step.value, tensor::Tensor(sizes));
         co_yield tyloi::ops::reshape(projected, {-1, model.config.hidden_size});
     }
 }
@@ -33,7 +33,7 @@ StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens
         throw std::invalid_argument("MiniCPM-o state belongs to a different model");
     if (!vision || !resampler || !audio)
         throw std::invalid_argument("model has no multimodal component");
-    const Device device{kCUDA, primary};
+    const tensor::Device device{tensor::kCUDA, primary};
     auto prompt = vision::embed(*this, tokens, device);
     const auto images = models::minicpmo45::media_bounds(media.image_bounds);
     if (!images.empty()) {
@@ -46,7 +46,7 @@ StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens
                 bound.end - bound.begin != queries)
                 throw std::invalid_argument("MiniCPM-o image bound does not match encoded length");
         }
-        Tensor features;
+        tensor::Tensor features;
         auto encoding = encode(*this, media, device);
         while (auto step = encoding.next()) {
             if (step.layer || step.graph)
@@ -75,8 +75,8 @@ StepSequence<models::Prepared> Model::prepare(const std::vector<int64_t>& tokens
             tyloi::ops::reshape(tyloi::ops::tensor(media.audio_features, device), media.audio_features_shape);
         auto lengths = cuda::tensor(media.audio_lengths);
         MiniCPMO45AudioEncoder::State audio_state(*audio);
-        auto steps = audio->forward_steps(features, Tensor(lengths), audio_state, false);
-        Tensor encoded;
+        auto steps = audio->forward_steps(features, tensor::Tensor(lengths), audio_state, false);
+        tensor::Tensor encoded;
         while (auto step = steps.next()) {
             if (step.value)
                 encoded = std::move(*step.value);

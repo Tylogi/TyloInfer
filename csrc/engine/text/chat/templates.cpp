@@ -15,38 +15,38 @@
 #include <stdexcept>
 #include <utility>
 
-namespace tyloi::engine {
+namespace tyloi::text::chat {
 namespace {
 
 using json = nlohmann::ordered_json;
 
-bool valid_reasoning_format(ReasoningFormat format) {
+bool valid_reasoning_format(engine::ReasoningFormat format) {
     switch (format) {
-    case ReasoningFormat::None:
-    case ReasoningFormat::Auto:
-    case ReasoningFormat::DeepSeek:
-    case ReasoningFormat::DeepSeekLegacy:
+    case engine::ReasoningFormat::None:
+    case engine::ReasoningFormat::Auto:
+    case engine::ReasoningFormat::DeepSeek:
+    case engine::ReasoningFormat::DeepSeekLegacy:
         return true;
     }
     return false;
 }
 
-bool valid_tool_choice(ToolChoice choice) {
+bool valid_tool_choice(engine::ToolChoice choice) {
     switch (choice) {
-    case ToolChoice::Auto:
-    case ToolChoice::Required:
-    case ToolChoice::None:
+    case engine::ToolChoice::Auto:
+    case engine::ToolChoice::Required:
+    case engine::ToolChoice::None:
         return true;
     }
     return false;
 }
 
-bool valid_continuation(Continuation mode) {
+bool valid_continuation(engine::Continuation mode) {
     switch (mode) {
-    case Continuation::None:
-    case Continuation::Auto:
-    case Continuation::Reasoning:
-    case Continuation::Content:
+    case engine::Continuation::None:
+    case engine::Continuation::Auto:
+    case engine::Continuation::Reasoning:
+    case engine::Continuation::Content:
         return true;
     }
     return false;
@@ -59,7 +59,7 @@ struct ChatTemplates {
     std::map<std::string, std::pair<std::string, bool>> prefix_policies;
     std::mutex prefix_policy_mutex;
 
-    std::pair<std::string, bool> prefix_policy(const TemplateInputs& inputs) {
+    std::pair<std::string, bool> prefix_policy(const engine::TemplateInputs& inputs) {
         std::lock_guard<std::mutex> lock(prefix_policy_mutex);
         json key{{"kwargs", inputs.chat_template_kwargs},
                  {"thinking", inputs.enable_thinking},
@@ -75,7 +75,7 @@ struct ChatTemplates {
             auto probe = inputs;
             probe.messages.clear();
             probe.messages.emplace_back("user", "probe");
-            probe.continue_final_message = Continuation::None;
+            probe.continue_final_message = engine::Continuation::None;
             probe.add_generation_prompt = true;
             const auto with = common_chat_templates_apply(handle.get(), probe).prompt;
             probe.add_generation_prompt = false;
@@ -103,38 +103,41 @@ std::shared_ptr<ChatTemplates> load_chat_templates(const Tokenizer& tokenizer) {
     return result;
 }
 
-std::string render_chat(ChatTemplates* templates, const Tokenizer& tokenizer, ChatInput& chat, InferenceRequest& work,
-                        bool capture_system, std::vector<std::int64_t>& system_prefix) {
+std::string render_chat(ChatTemplates* templates, const Tokenizer& tokenizer, engine::ChatInput& chat,
+                        engine::InferenceRequest& work, bool capture_system, std::vector<std::int64_t>& system_prefix) {
     std::string prompt;
     common_chat_parser_params parser;
     auto& inputs = chat.template_inputs;
     if (!valid_reasoning_format(inputs.reasoning_format))
-        throw InferenceInputError(InferenceInputErrorCode::Invalid, "invalid reasoning format", "reasoning_format");
+        throw engine::InferenceInputError(engine::InferenceInputErrorCode::Invalid, "invalid reasoning format",
+                                          "reasoning_format");
     parser.reasoning_format = inputs.reasoning_format;
-    parser.reasoning_in_content = work.stream && inputs.reasoning_format == ReasoningFormat::DeepSeekLegacy;
+    parser.reasoning_in_content = work.stream && inputs.reasoning_format == engine::ReasoningFormat::DeepSeekLegacy;
     if (chat.preformatted_prompt) {
         prompt = std::move(*chat.preformatted_prompt);
         work.cache_plan.cache_output_tokens = true;
         parser.parse_tool_calls = false;
         if (!inputs.json_schema.empty()) {
             try {
-                work.token_constraint =
-                    make_grammar_constraint(tokenizer, json_schema_to_grammar(json::parse(inputs.json_schema)));
+                work.token_constraint = engine::make_grammar_constraint(
+                    tokenizer, grammar::json_schema_to_grammar(json::parse(inputs.json_schema)));
             } catch (const std::exception& error) {
-                throw InferenceInputError(InferenceInputErrorCode::Invalid, error.what(), "json_schema");
+                throw engine::InferenceInputError(engine::InferenceInputErrorCode::Invalid, error.what(),
+                                                  "json_schema");
             }
         }
     } else {
         if (!templates) {
-            throw InferenceInputError(InferenceInputErrorCode::Unsupported,
-                                      "the tokenizer has no chat template; provide input.preformatted_prompt",
-                                      "messages");
+            throw engine::InferenceInputError(engine::InferenceInputErrorCode::Unsupported,
+                                              "the tokenizer has no chat template; provide input.preformatted_prompt",
+                                              "messages");
         }
         if (!valid_tool_choice(inputs.tool_choice))
-            throw InferenceInputError(InferenceInputErrorCode::Invalid, "invalid tool choice", "tool_choice");
+            throw engine::InferenceInputError(engine::InferenceInputErrorCode::Invalid, "invalid tool choice",
+                                              "tool_choice");
         if (!valid_continuation(inputs.continue_final_message))
-            throw InferenceInputError(InferenceInputErrorCode::Invalid, "invalid continuation",
-                                      "continue_final_message");
+            throw engine::InferenceInputError(engine::InferenceInputErrorCode::Invalid, "invalid continuation",
+                                              "continue_final_message");
         if (chat.parallel_tool_calls) {
             inputs.parallel_tool_calls = *chat.parallel_tool_calls;
         } else {
@@ -147,21 +150,22 @@ std::string render_chat(ChatTemplates* templates, const Tokenizer& tokenizer, Ch
             if (!params.parser.empty())
                 parser.parser.load(params.parser);
         } catch (const std::exception& error) {
-            throw InferenceInputError(InferenceInputErrorCode::Invalid,
-                                      std::string("chat template application failed: ") + error.what(), "messages");
+            throw engine::InferenceInputError(engine::InferenceInputErrorCode::Invalid,
+                                              std::string("chat template application failed: ") + error.what(),
+                                              "messages");
         }
         try {
             if (!params.grammar.empty()) {
-                work.token_constraint = make_token_constraint(tokenizer, params.grammar, params.grammar_lazy,
-                                                              params.grammar_triggers, params.generation_prompt);
+                work.token_constraint = grammar::make_token_constraint(
+                    tokenizer, params.grammar, params.grammar_lazy, params.grammar_triggers, params.generation_prompt);
             }
         } catch (const std::exception& error) {
-            throw InferenceInputError(InferenceInputErrorCode::Invalid,
-                                      std::string("chat template application failed: ") + error.what(),
-                                      inputs.json_schema.empty() ? "messages" : "json_schema");
+            throw engine::InferenceInputError(engine::InferenceInputErrorCode::Invalid,
+                                              std::string("chat template application failed: ") + error.what(),
+                                              inputs.json_schema.empty() ? "messages" : "json_schema");
         }
         prompt = std::move(params.prompt);
-        if (inputs.continue_final_message == Continuation::None && inputs.add_generation_prompt) {
+        if (inputs.continue_final_message == engine::Continuation::None && inputs.add_generation_prompt) {
             const auto policy = templates->prefix_policy(inputs);
             const bool open_think =
                 !params.thinking_start_tag.empty() &&
@@ -176,10 +180,10 @@ std::string render_chat(ChatTemplates* templates, const Tokenizer& tokenizer, Ch
             const auto end = std::find_if(inputs.messages.begin(), inputs.messages.end(),
                                           [](const auto& message) { return message.role != "system"; });
             if (end != inputs.messages.begin() && end != inputs.messages.end()) {
-                TemplateInputs system_inputs;
+                engine::TemplateInputs system_inputs;
                 system_inputs.messages.assign(inputs.messages.begin(), end);
                 system_inputs.add_generation_prompt = false;
-                system_inputs.continue_final_message = Continuation::None;
+                system_inputs.continue_final_message = engine::Continuation::None;
                 system_inputs.tools = inputs.tools;
                 system_inputs.tool_choice = inputs.tool_choice;
                 system_inputs.parallel_tool_calls = inputs.parallel_tool_calls;
@@ -202,7 +206,7 @@ std::string render_chat(ChatTemplates* templates, const Tokenizer& tokenizer, Ch
         parser.format = params.format;
         parser.generation_prompt = std::move(params.generation_prompt);
         parser.parse_tool_calls = true;
-        parser.is_continuation = inputs.continue_final_message != Continuation::None;
+        parser.is_continuation = inputs.continue_final_message != engine::Continuation::None;
         for (const auto& text : params.preserved_tokens) {
             const auto tokens = tokenizer.tokenize(text, true);
             work.preserved_tokens.insert(tokens.begin(), tokens.end());
@@ -213,4 +217,4 @@ std::string render_chat(ChatTemplates* templates, const Tokenizer& tokenizer, Ch
     return prompt;
 }
 
-} // namespace tyloi::engine
+} // namespace tyloi::text::chat

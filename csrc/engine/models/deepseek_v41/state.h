@@ -34,23 +34,23 @@ class State : public tyloi::models::State {
 
     void preallocate() override {}
     // This family allocates its request cache during reset or forward.
-    std::vector<std::pair<tyloi::Device, std::size_t>> preallocate_growth() const override { return {}; }
+    std::vector<std::pair<tensor::Device, std::size_t>> preallocate_growth() const override { return {}; }
     void reset(std::int64_t batch) override;
-    std::vector<std::pair<tyloi::Device, std::size_t>> reset_growth(std::int64_t batch) const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> reset_growth(std::int64_t batch) const override;
     void allocate();
-    std::vector<std::pair<tyloi::Device, std::size_t>> allocation_growth() const;
-    std::vector<std::pair<tyloi::Device, std::size_t>>
+    std::vector<std::pair<tensor::Device, std::size_t>> allocation_growth() const;
+    std::vector<std::pair<tensor::Device, std::size_t>>
     ced_growth(std::int64_t position, std::int64_t tokens, std::int64_t first_layer, std::int64_t last_layer) const;
-    std::vector<std::pair<tyloi::Device, std::size_t>> growth(const tyloi::models::Input& input,
-                                                              const tyloi::models::ForwardOptions&) const override;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth(const tyloi::models::Input& input,
+                                                               const tyloi::models::ForwardOptions&) const override;
     std::int64_t position() const noexcept override { return cache_pos; }
     void advance(std::int64_t tokens) noexcept override { cache_pos += tokens; }
     void set_position_delta(std::int64_t delta) noexcept override { decode_position_delta = delta; }
     tyloi::cache::Media images;
-    void set_image_mask(::tyloi::Tensor mask);
+    void set_image_mask(tensor::Tensor mask);
     void begin_forward(bool capture_raw_hidden);
-    std::vector<::tyloi::Tensor> storage() const override;
-    std::vector<tyloi::Tensor*> graph_state() override { return {}; }
+    std::vector<tensor::Tensor> storage() const override;
+    std::vector<tensor::Tensor*> graph_state() override { return {}; }
 
     bool supports_text_session_state() const override;
     bool supports_paged_text_session_state() const override;

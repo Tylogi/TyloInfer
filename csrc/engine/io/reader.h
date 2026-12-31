@@ -7,7 +7,7 @@
 #include <vector>
 #include "engine/tensor/encoding/readers/span.h"
 
-namespace tyloi {
+namespace tyloi::io {
 
 enum class FileReadMode { Buffered, Direct };
 const char* file_read_mode_name(FileReadMode mode) noexcept;
@@ -57,7 +57,7 @@ inline void add_file_read_stats(FileReadStats& result, const FileReadStats& valu
 class FileRangeReader;
 struct FileReadRange {
     std::shared_ptr<const FileRangeReader> reader;
-    ReadSpan span;
+    encoding::ReadSpan span;
 };
 
 class FileRangeReader final {
@@ -67,12 +67,12 @@ class FileRangeReader final {
     FileRangeReader(const FileRangeReader&) = delete;
     FileRangeReader& operator=(const FileRangeReader&) = delete;
     void read(std::uint64_t offset, std::byte* destination, std::size_t size) const;
-    void read_contiguous(const std::vector<ReadSpan>& spans) const;
+    void read_contiguous(const std::vector<encoding::ReadSpan>& spans) const;
     // Submit independent ranges together; all requests finish before returning.
-    void read_batch(const std::vector<ReadSpan>& spans) const;
+    void read_batch(const std::vector<encoding::ReadSpan>& spans) const;
     // Coalesce overlapping/adjacent source ranges, then scatter in caller order.
     // The aligned read buffer is shared with direct I/O, avoiding a second copy.
-    void read_coalesced(const std::vector<ReadSpan>& spans) const;
+    void read_coalesced(const std::vector<encoding::ReadSpan>& spans) const;
     // Ranges from independent retained files share one bounded I/O queue.
     static void read_many(const std::vector<FileReadRange>& ranges);
     std::uint64_t size() const noexcept;
@@ -89,11 +89,11 @@ class AsyncRangeReader {
   public:
     explicit AsyncRangeReader(const std::filesystem::path& path, FileReadMode mode = FileReadMode::Direct);
     ~AsyncRangeReader();
-    void read(const std::vector<ReadSpan>& spans) const;
+    void read(const std::vector<encoding::ReadSpan>& spans) const;
     FileReadStats stats() const noexcept;
 
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace tyloi
+} // namespace tyloi::io

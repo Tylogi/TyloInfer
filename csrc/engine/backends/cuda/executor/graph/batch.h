@@ -18,19 +18,19 @@
 namespace tyloi::cuda {
 
 struct BatchGraphOutput {
-    Tensor logits, raw;
+    tensor::Tensor logits, raw;
 };
 
 // Called outside recording, after admission and before any row advances.
-inline Tensor allocate_graph_output(const Tensor& source) {
+inline tensor::Tensor allocate_graph_output(const tensor::Tensor& source) {
     return ::tyloi::ops::empty(source.dense().sizes(), source.options());
 }
 
-inline void add_gdn_checkpoint_growth(std::vector<std::pair<Device, std::size_t>>& growth, Device layer_device,
-                                      std::size_t batch, std::size_t width) {
+inline void add_gdn_checkpoint_growth(std::vector<std::pair<tensor::Device, std::size_t>>& growth,
+                                      tensor::Device layer_device, std::size_t batch, std::size_t width) {
     const auto bytes = engine::prefill_budget_mul(batch, engine::prefill_budget_mul(width, 2 * sizeof(int64_t)));
     add_graph_growth(growth, layer_device, bytes);
-    add_graph_growth(growth, Device(kCPU), bytes);
+    add_graph_growth(growth, tensor::Device(tensor::kCPU), bytes);
 }
 
 class BatchTokenLayout {
@@ -49,7 +49,7 @@ class BatchTokenLayout {
     std::int64_t batch() const { return packed_ ? 1 : static_cast<std::int64_t>(widths_.size()); }
     std::int64_t width() const { return packed_ || widths_.empty() ? tokens() : widths_.front(); }
 
-    DenseTensor row(const DenseTensor& value, std::size_t index, std::int64_t token_axis = 1) const {
+    tensor::DenseTensor row(const tensor::DenseTensor& value, std::size_t index, std::int64_t token_axis = 1) const {
         return packed_ ? value.narrow(token_axis, offsets_[index], width(index)) : value.narrow(0, index, 1);
     }
 
@@ -58,8 +58,8 @@ class BatchTokenLayout {
     bool packed_ = false;
 };
 
-template <class States> std::vector<Tensor> batch_graph_storage(const States& states) {
-    std::vector<Tensor> result;
+template <class States> std::vector<tensor::Tensor> batch_graph_storage(const States& states) {
+    std::vector<tensor::Tensor> result;
     for (const auto* state : states) {
         auto tensors = state->storage();
         result.insert(result.end(), std::make_move_iterator(tensors.begin()), std::make_move_iterator(tensors.end()));
@@ -67,30 +67,30 @@ template <class States> std::vector<Tensor> batch_graph_storage(const States& st
     return result;
 }
 
-inline void add_routed_graph_growth(std::vector<std::pair<Device, std::size_t>>& growth, Device device,
+inline void add_routed_graph_growth(std::vector<std::pair<tensor::Device, std::size_t>>& growth, tensor::Device device,
                                     const RoutedGraphRequirements& experts, std::size_t upload_bytes,
-                                    std::vector<std::pair<Device, std::size_t>>* pinned_growth = nullptr) {
+                                    std::vector<std::pair<tensor::Device, std::size_t>>* pinned_growth = nullptr) {
     for (const auto& [target, bytes] : experts.tables)
         add_graph_growth(growth, target, bytes);
     for (const auto& [target, bytes] : experts.pinned_growth)
         add_graph_pinned_growth(pinned_growth, target, bytes);
     add_graph_growth(growth, device, upload_bytes);
-    add_graph_growth(growth, Device{kCPU}, upload_bytes);
+    add_graph_growth(growth, tensor::Device{tensor::kCPU}, upload_bytes);
     add_graph_pinned_growth(pinned_growth, device, upload_bytes);
 }
 
-inline auto batch_graph_fixed_growth(Device device, bool timings, std::size_t tokens,
+inline auto batch_graph_fixed_growth(tensor::Device device, bool timings, std::size_t tokens,
                                      const RoutedGraphRequirements& experts,
-                                     std::vector<std::pair<Device, std::size_t>>* pinned_growth = nullptr,
+                                     std::vector<std::pair<tensor::Device, std::size_t>>* pinned_growth = nullptr,
                                      bool position_history = false, std::size_t row_signals = 0) {
     auto growth = DecodeWindow::fixed_growth(device, timings, false, row_signals, pinned_growth);
     add_graph_growth(growth, device, tokens, 3 * sizeof(std::int64_t));
     const auto host_stride = (position_history ? 4 : 3) * sizeof(std::int64_t);
-    add_graph_growth(growth, Device{kCPU}, tokens, host_stride);
+    add_graph_growth(growth, tensor::Device{tensor::kCPU}, tokens, host_stride);
     add_graph_pinned_growth(pinned_growth, device, tokens, host_stride);
     add_routed_graph_growth(growth, device, experts, 0, pinned_growth);
     add_graph_growth(growth, device, experts.peak_images);
-    add_graph_growth(growth, Device{kCPU}, experts.peak_images);
+    add_graph_growth(growth, tensor::Device{tensor::kCPU}, experts.peak_images);
     // record_forward admits the actual new pinned packet after variants have
     // shared their upload storage. A retained packet needs no new pin quota.
     return growth;
@@ -98,11 +98,11 @@ inline auto batch_graph_fixed_growth(Device device, bool timings, std::size_t to
 
 class GraphStateSnapshots {
   public:
-    void add(Tensor& state) {
+    void add(tensor::Tensor& state) {
         if (!state.defined())
             return;
         entries_.push_back({&state, {}, state.dense().data_ptr()});
-        const auto at = std::ranges::find(growth_, state.device(), &std::pair<Device, std::size_t>::first);
+        const auto at = std::ranges::find(growth_, state.device(), &std::pair<tensor::Device, std::size_t>::first);
         if (at == growth_.end())
             growth_.emplace_back(state.device(), state.nbytes());
         else
@@ -115,7 +115,7 @@ class GraphStateSnapshots {
     void save() {
         for (auto& entry : entries_) {
             const auto& value = entry.state->dense();
-            entry.snapshot = device_ || !value.is_cuda() ? value.clone() : value.to(kCPU);
+            entry.snapshot = device_ || !value.is_cuda() ? value.clone() : value.to(tensor::kCPU);
         }
     }
 
@@ -131,12 +131,12 @@ class GraphStateSnapshots {
 
   private:
     struct Entry {
-        Tensor* state;
-        DenseTensor snapshot;
+        tensor::Tensor* state;
+        tensor::DenseTensor snapshot;
         const void* address;
     };
     std::vector<Entry> entries_;
-    std::vector<std::pair<Device, std::size_t>> growth_;
+    std::vector<std::pair<tensor::Device, std::size_t>> growth_;
     bool device_ = true;
 };
 
@@ -151,20 +151,20 @@ StepSequence<bool>
 record_forward(DecodeWindow& window, Output& output, Forward forward, Restore restore,
                std::function<void()> release_warm = {}, std::function<void()> release_restored_state = {},
                std::size_t routed_upload_bytes = 0, std::optional<BatchGraphScope> batch = std::nullopt) {
-    const Device device{kCUDA, current_stream().device_index()};
-    std::vector<std::pair<Device, std::size_t>> pending;
-    std::vector<std::pair<Device, std::size_t>> pinned;
+    const tensor::Device device{tensor::kCUDA, current_stream().device_index()};
+    std::vector<std::pair<tensor::Device, std::size_t>> pending;
+    std::vector<std::pair<tensor::Device, std::size_t>> pinned;
     const auto* readout = batch ? VerificationReadout::current() : nullptr;
     const auto readout_rows = readout ? readout->rows() : 0;
     if (readout_rows) {
         pending.emplace_back(device, sizeof(std::int32_t));
-        pending.emplace_back(Device{kCPU}, std::size_t(readout_rows) * 64 * sizeof(std::int64_t));
+        pending.emplace_back(tensor::Device{tensor::kCPU}, std::size_t(readout_rows) * 64 * sizeof(std::int64_t));
         add_graph_pinned_growth(&pinned, device, std::size_t(readout_rows) * 64 * sizeof(std::int64_t));
     }
     if (const auto bytes = window.routed_upload_growth(routed_upload_bytes)) {
         // Growing the packet keeps its old allocation live until replacement.
         pending.emplace_back(device, bytes);
-        pending.emplace_back(Device{kCPU}, bytes);
+        pending.emplace_back(tensor::Device{tensor::kCPU}, bytes);
         add_graph_pinned_growth(&pinned, device, bytes);
     }
     if (batch)
@@ -210,17 +210,17 @@ record_forward(DecodeWindow& window, Output& output, Forward forward, Restore re
                 else
                     output = forward();
                 if (readout_rows) {
-                    if constexpr (std::is_same_v<Output, Tensor> || std::is_same_v<Output, DenseTensor>)
-                        window.record_verification_readout(Tensor{output});
+                    if constexpr (std::is_same_v<Output, tensor::Tensor> || std::is_same_v<Output, tensor::DenseTensor>)
+                        window.record_verification_readout(tensor::Tensor{output});
                     else if constexpr (requires { output.decoded.logits; })
                         window.record_verification_readout(output.decoded.logits);
                     else if constexpr (requires { output.lanes; }) {
-                        std::vector<Tensor> logits;
+                        std::vector<tensor::Tensor> logits;
                         for (const auto& lane : output.lanes)
                             if (lane.logits)
                                 logits.push_back(lane.logits);
                         if (!logits.empty()) {
-                            std::vector<DenseTensor> rows;
+                            std::vector<tensor::DenseTensor> rows;
                             for (const auto& values : logits)
                                 rows.push_back(values.dense().reshape({-1, values.size(-1)}));
                             window.record_verification_readout(cuda::cat(rows, 0));
@@ -239,7 +239,7 @@ record_forward(DecodeWindow& window, Output& output, Forward forward, Restore re
             restore();
         }
         record->complete();
-        if constexpr (std::is_same_v<Output, Tensor>)
+        if constexpr (std::is_same_v<Output, tensor::Tensor>)
             window.retain_result(output);
     } catch (...) {
         const auto failure = std::current_exception();

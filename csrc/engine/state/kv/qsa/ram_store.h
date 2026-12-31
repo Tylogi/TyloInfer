@@ -19,9 +19,9 @@ struct RamKvReadSource {
     void validate(std::size_t offset, std::size_t count) const;
     std::vector<std::uint8_t> read(std::size_t offset, std::size_t count) const;
     void read_into(std::size_t offset, std::uint8_t* destination, std::size_t count) const;
-    void read_into_batch(const std::vector<tyloi::ReadSpan>& spans) const;
-    std::function<void(const std::vector<tyloi::ReadSpan>&)> read_ranges_into;
-    std::shared_ptr<const tyloi::FileRangeReader> file_reader;
+    void read_into_batch(const std::vector<tyloi::encoding::ReadSpan>& spans) const;
+    std::function<void(const std::vector<tyloi::encoding::ReadSpan>&)> read_ranges_into;
+    std::shared_ptr<const tyloi::io::FileRangeReader> file_reader;
     std::uint64_t file_offset = 0;
 };
 struct RamKvBacking {
@@ -40,7 +40,7 @@ struct RamKvBacking {
 struct RamKvChange {
     std::size_t id = 0;
     std::uint64_t generation = 0;
-    RamKvImagePtr image, previous;
+    tyloi::encoding::qsa::RamKvImagePtr image, previous;
     RamKvTier tier = RamKvTier::Fp16;
     // SSD descriptors have null payload pointers, but GPU cache hits still
     // need this exact version's byte lengths and precision flags.
@@ -62,12 +62,12 @@ struct RamKvStoreStats {
     std::uint64_t ssd_written_bytes = 0, ssd_read_bytes = 0, prefix_reused_bytes = 0;
 };
 struct RamKvSnapshotBlock {
-    RamKvImagePtr image;
+    tyloi::encoding::qsa::RamKvImagePtr image;
     std::shared_ptr<const RamKvBacking> backing;
     std::array<std::size_t, 3> bytes{};
     std::uint64_t generation = 0, access = 0;
     RamKvTier tier = RamKvTier::Fp16;
-    MicroblockImage read() const;
+    tyloi::encoding::qsa::MicroblockImage read() const;
 };
 struct RamKvReadInto {
     const RamKvSnapshotBlock* source = nullptr;
@@ -76,7 +76,7 @@ struct RamKvReadInto {
 };
 struct RamKvRelocation {
     std::size_t index = 0;
-    RamKvImagePtr image;
+    tyloi::encoding::qsa::RamKvImagePtr image;
 };
 struct RamKvSnapshot {
     std::vector<RamKvSnapshotBlock> blocks;
@@ -94,7 +94,7 @@ class RamKvPrefixImages {
     ~RamKvPrefixImages();
     RamKvPrefixImages(const RamKvPrefixImages&) = delete;
     RamKvPrefixImages& operator=(const RamKvPrefixImages&) = delete;
-    RamKvImagePtr find(const RamKvSnapshotBlock& block) const;
+    tyloi::encoding::qsa::RamKvImagePtr find(const RamKvSnapshotBlock& block) const;
     void remember(const RamKvSnapshot& source, const RamKvSnapshot& resident);
 
   private:
@@ -103,17 +103,20 @@ class RamKvPrefixImages {
 };
 class RamKvStore {
   public:
-    using Allocate = std::function<RamKvImagePtr(const MicroblockImage&)>;
+    using Allocate = std::function<tyloi::encoding::qsa::RamKvImagePtr(const tyloi::encoding::qsa::MicroblockImage&)>;
     // Synchronously copy a borrowed encoded image directly into backend
     // storage, without constructing temporary owning K/V arrays. A null
     // result declines optional SSD-to-RAM admission.
-    using AllocateView = std::function<RamKvImagePtr(const RamKvImage&)>;
-    using RestoreAllocate = std::function<RamKvImagePtr(const MicroblockImage&, std::size_t)>;
+    using AllocateView = std::function<tyloi::encoding::qsa::RamKvImagePtr(const tyloi::encoding::qsa::RamKvImage&)>;
+    using RestoreAllocate =
+        std::function<tyloi::encoding::qsa::RamKvImagePtr(const tyloi::encoding::qsa::MicroblockImage&, std::size_t)>;
     // Reserve writable storage for this layout, with V at align16(key_bytes).
     // The count includes this image and the remaining images of the same size
     // in the batch. Blocks kept exclusively on SSD are excluded.
-    using RestoreReserve = std::function<RamKvImagePtr(const RamKvImage&, std::size_t)>;
-    using Encode = std::function<std::vector<RamKvImagePtr>(const std::vector<RamKvImagePtr>&, RamKvTier)>;
+    using RestoreReserve =
+        std::function<tyloi::encoding::qsa::RamKvImagePtr(const tyloi::encoding::qsa::RamKvImage&, std::size_t)>;
+    using Encode = std::function<std::vector<tyloi::encoding::qsa::RamKvImagePtr>(
+        const std::vector<tyloi::encoding::qsa::RamKvImagePtr>&, RamKvTier)>;
     // Queue descriptors in stream order and retain each previous owner until
     // preceding GPU readers finish. Publication must have a strong exception
     // guarantee: throwing leaves its descriptor queue unchanged.
@@ -123,12 +126,12 @@ class RamKvStore {
     ~RamKvStore();
     RamKvStore(const RamKvStore&) = delete;
     RamKvStore& operator=(const RamKvStore&) = delete;
-    std::size_t append(RamKvImagePtr image, std::array<std::size_t, 3> tier_bytes, std::uint64_t epoch,
-                       std::shared_ptr<const RamKvBacking> prefix = {});
+    std::size_t append(tyloi::encoding::qsa::RamKvImagePtr image, std::array<std::size_t, 3> tier_bytes,
+                       std::uint64_t epoch, std::shared_ptr<const RamKvBacking> prefix = {});
     // A newly decoded microblock may enter at a higher tier while a full
     // background quantization batch accumulates. Its actual bytes are charged.
-    std::size_t append_at_tier(RamKvImagePtr image, std::array<std::size_t, 3> tier_bytes, RamKvTier tier,
-                               std::uint64_t epoch, std::shared_ptr<const RamKvBacking> prefix = {});
+    std::size_t append_at_tier(tyloi::encoding::qsa::RamKvImagePtr image, std::array<std::size_t, 3> tier_bytes,
+                               RamKvTier tier, std::uint64_t epoch, std::shared_ptr<const RamKvBacking> prefix = {});
     void touch(const std::vector<std::size_t>& ids, std::uint64_t epoch);
     // Touch and retain selected resident versions under one lock. SSD entries
     // are omitted; retained RAM images cannot be evicted during admission.
@@ -142,20 +145,22 @@ class RamKvStore {
     RamPressurePlan spill_preserving_precision(std::size_t budget);
     // Replace immutable physical images without changing precision, LRU,
     // generation or backing. Publication retains every previous reader.
-    using Relocate = std::function<std::vector<RamKvRelocation>(const std::vector<RamKvImagePtr>&)>;
+    using Relocate =
+        std::function<std::vector<RamKvRelocation>(const std::vector<tyloi::encoding::qsa::RamKvImagePtr>&)>;
     std::size_t relocate(const Relocate& relocate);
     // Fetch an SSD miss even if it is too cold to displace RAM. Admission
     // retains its actual encoded precision and replaces only older TQ4
     // blocks; higher-precision floors stay protected. Recall never fits KV.
-    RamKvImagePtr read(std::size_t id, std::size_t budget, bool admit = true);
+    tyloi::encoding::qsa::RamKvImagePtr read(std::size_t id, std::size_t budget, bool admit = true);
     // Immutable CPU reads do not call the backend allocator or encoder. They
     // are safe while a device graph waits for its host I/O task.
     RamKvSnapshotBlock source(std::size_t id) const;
-    MicroblockImage read_cpu(const RamKvSnapshotBlock& source);
+    tyloi::encoding::qsa::MicroblockImage read_cpu(const RamKvSnapshotBlock& source);
     // Retain the encoded backing without splitting K/V into new arrays.
     // retained_bytes is the temporary allocation capacity, or zero when
     // the resident storage is already included in the backend's accounting.
-    RamKvImage read_cpu_view(const RamKvSnapshotBlock& source, std::size_t* retained_bytes = nullptr);
+    tyloi::encoding::qsa::RamKvImage read_cpu_view(const RamKvSnapshotBlock& source,
+                                                   std::size_t* retained_bytes = nullptr);
     // K starts at destination and V at align16(key_bytes). The caller owns
     // this separate buffer and retains it until all readers have finished.
     void read_cpu_into(const RamKvSnapshotBlock& source, std::uint8_t* destination, std::size_t capacity);
@@ -166,14 +171,15 @@ class RamKvStore {
     void read_cpu_into_batch(const std::vector<RamKvReadInto>& requests, bool sequential);
     // Read tightly packed K/V pairs for bulk transfer without image padding.
     void read_packed_cpu_into_batch(const std::vector<RamKvReadInto>& requests, bool sequential = true);
-    void admit_read(std::size_t id, std::uint64_t generation, const MicroblockImage& image, std::size_t budget);
+    void admit_read(std::size_t id, std::uint64_t generation, const tyloi::encoding::qsa::MicroblockImage& image,
+                    std::size_t budget);
     // A borrowed view is consumed synchronously; rejected admissions do not copy it.
-    void admit_read(std::size_t id, std::uint64_t generation, const RamKvImage& image, std::size_t budget,
-                    bool evict_cold = true);
-    void admit_read(std::size_t id, std::uint64_t generation, RamKvImagePtr image, std::size_t budget,
-                    bool evict_cold = true);
+    void admit_read(std::size_t id, std::uint64_t generation, const tyloi::encoding::qsa::RamKvImage& image,
+                    std::size_t budget, bool evict_cold = true);
+    void admit_read(std::size_t id, std::uint64_t generation, tyloi::encoding::qsa::RamKvImagePtr image,
+                    std::size_t budget, bool evict_cold = true);
     bool graph_reads_supported() const;
-    RamKvImagePtr resident(std::size_t id) const;
+    tyloi::encoding::qsa::RamKvImagePtr resident(std::size_t id) const;
     std::uint64_t generation(std::size_t id) const;
     std::shared_ptr<const RamKvBacking> backing(std::size_t id) const;
     void truncate(std::size_t blocks);
@@ -205,10 +211,11 @@ class RamKvStore {
                             const std::function<void(std::size_t)>& block_read, const RestoreAllocate& allocate_batch,
                             const Encode& encode_batch, std::size_t append_bytes,
                             const RestoreReserve& reserve_batch = {},
-                            const std::vector<RamKvImagePtr>* shared_images = nullptr);
+                            const std::vector<tyloi::encoding::qsa::RamKvImagePtr>* shared_images = nullptr);
     void restore_reserved(const RamKvSnapshot& state, std::size_t budget, bool borrow_prefix,
                           const std::function<void(std::size_t)>& block_read, const RestoreReserve& reserve_batch,
-                          std::size_t append_bytes = 0, const std::vector<RamKvImagePtr>* shared_images = nullptr);
+                          std::size_t append_bytes = 0,
+                          const std::vector<tyloi::encoding::qsa::RamKvImagePtr>* shared_images = nullptr);
 
   private:
     enum class PressureMode { Adaptive, Backed, ExactSpill };
@@ -219,7 +226,7 @@ class RamKvStore {
     void restore_impl(const RamKvSnapshot& state, std::size_t budget, bool borrow_prefix, bool reuse_resident,
                       const std::function<void(std::size_t)>& block_read, const RestoreAllocate& allocate_batch,
                       const RestoreReserve& reserve_batch, const Encode& encode_batch, std::size_t append_bytes,
-                      const std::vector<RamKvImagePtr>* shared_images);
+                      const std::vector<tyloi::encoding::qsa::RamKvImagePtr>* shared_images);
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };

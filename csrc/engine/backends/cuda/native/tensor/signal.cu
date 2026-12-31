@@ -10,9 +10,9 @@ namespace tyloi::cuda {
 using namespace native_ops_detail;
 namespace {
 template <typename Value>
-__global__ void conv1d_kernel(TensorView output, TensorView input, TensorView weight, TensorView bias, bool has_bias,
-                              std::int64_t elements, std::int64_t output_length, std::int64_t stride,
-                              std::int64_t padding, std::int64_t dilation, std::int64_t groups) {
+__global__ void conv1d_kernel(tensor::TensorView output, tensor::TensorView input, tensor::TensorView weight,
+                              tensor::TensorView bias, bool has_bias, std::int64_t elements, std::int64_t output_length,
+                              std::int64_t stride, std::int64_t padding, std::int64_t dilation, std::int64_t groups) {
     const auto input_channels = input.sizes[1];
     const auto output_channels = output.sizes[1];
     const auto input_length = input.sizes[2];
@@ -50,10 +50,10 @@ __global__ void conv1d_kernel(TensorView output, TensorView input, TensorView we
 }
 
 template <typename Value>
-__global__ void conv2d_kernel(TensorView output, TensorView input, TensorView weight, TensorView bias, bool has_bias,
-                              std::int64_t elements, std::int64_t stride_h, std::int64_t stride_w,
-                              std::int64_t padding_h, std::int64_t padding_w, std::int64_t dilation_h,
-                              std::int64_t dilation_w, std::int64_t groups) {
+__global__ void conv2d_kernel(tensor::TensorView output, tensor::TensorView input, tensor::TensorView weight,
+                              tensor::TensorView bias, bool has_bias, std::int64_t elements, std::int64_t stride_h,
+                              std::int64_t stride_w, std::int64_t padding_h, std::int64_t padding_w,
+                              std::int64_t dilation_h, std::int64_t dilation_w, std::int64_t groups) {
     const auto input_channels = input.sizes[1];
     const auto output_channels = output.sizes[1];
     const auto input_h = input.sizes[2];
@@ -104,8 +104,8 @@ __global__ void conv2d_kernel(TensorView output, TensorView input, TensorView we
 }
 
 template <typename Value>
-__global__ void avg_pool1d_kernel(TensorView output, TensorView input, std::int64_t elements, std::int64_t kernel,
-                                  std::int64_t stride, std::int64_t padding) {
+__global__ void avg_pool1d_kernel(tensor::TensorView output, tensor::TensorView input, std::int64_t elements,
+                                  std::int64_t kernel, std::int64_t stride, std::int64_t padding) {
     const auto output_length = output.sizes[2];
     const auto input_length = input.sizes[2];
     const auto* source = static_cast<const Value*>(input.data);
@@ -127,8 +127,8 @@ __global__ void avg_pool1d_kernel(TensorView output, TensorView input, std::int6
 }
 
 template <typename Value>
-__global__ void cumsum_kernel(TensorView output, TensorView input, std::int64_t outer, std::int64_t length,
-                              std::int64_t inner) {
+__global__ void cumsum_kernel(tensor::TensorView output, tensor::TensorView input, std::int64_t outer,
+                              std::int64_t length, std::int64_t inner) {
     const auto rows = outer * inner;
     const auto* source = static_cast<const Value*>(input.data);
     auto* destination = static_cast<Value*>(output.data);
@@ -180,9 +180,10 @@ __global__ void multinomial_one_kernel(const Value* probabilities, std::int64_t*
 
 } // namespace
 
-DenseTensor conv1d(const DenseTensor& input_source, const DenseTensor& weight_source, const DenseTensor& bias_source,
-                   std::span<const std::int64_t> stride, std::span<const std::int64_t> padding,
-                   std::span<const std::int64_t> dilation, std::int64_t groups) {
+tensor::DenseTensor conv1d(const tensor::DenseTensor& input_source, const tensor::DenseTensor& weight_source,
+                           const tensor::DenseTensor& bias_source, std::span<const std::int64_t> stride,
+                           std::span<const std::int64_t> padding, std::span<const std::int64_t> dilation,
+                           std::int64_t groups) {
     input_source.require_dense();
     weight_source.require_dense();
     bias_source.require_dense();
@@ -192,8 +193,8 @@ DenseTensor conv1d(const DenseTensor& input_source, const DenseTensor& weight_so
     }
     auto input = input_source.contiguous();
     auto weight = weight_source.to(input.device(), input.scalar_type()).contiguous();
-    auto bias =
-        bias_source.defined() ? bias_source.to(input.device(), input.scalar_type()).contiguous() : DenseTensor{};
+    auto bias = bias_source.defined() ? bias_source.to(input.device(), input.scalar_type()).contiguous()
+                                      : tensor::DenseTensor{};
     if (!floating(input.scalar_type()) || input.size(1) % groups != 0 || weight.size(0) % groups != 0 ||
         weight.size(1) != input.size(1) / groups) {
         throw std::invalid_argument("conv1d channel geometry is invalid");
@@ -208,17 +209,18 @@ DenseTensor conv1d(const DenseTensor& input_source, const DenseTensor& weight_so
     auto launch = [&]<typename Value>() {
         conv1d_kernel<Value><<<blocks, threads, 0, stream_value>>>(
             output.view_descriptor(), input.view_descriptor(), weight.view_descriptor(),
-            bias.defined() ? bias.view_descriptor() : TensorView{}, bias.defined(), output.numel(), output_length,
-            stride[0], padding[0], dilation[0], groups);
+            bias.defined() ? bias.view_descriptor() : tensor::TensorView{}, bias.defined(), output.numel(),
+            output_length, stride[0], padding[0], dilation[0], groups);
     };
     dispatch_numeric(input.scalar_type(), launch);
     TYLOINFER_NATIVE_CUDA_CHECK(cudaGetLastError());
     return output;
 }
 
-DenseTensor conv2d(const DenseTensor& input_source, const DenseTensor& weight_source, const DenseTensor& bias_source,
-                   std::span<const std::int64_t> stride, std::span<const std::int64_t> padding,
-                   std::span<const std::int64_t> dilation, std::int64_t groups) {
+tensor::DenseTensor conv2d(const tensor::DenseTensor& input_source, const tensor::DenseTensor& weight_source,
+                           const tensor::DenseTensor& bias_source, std::span<const std::int64_t> stride,
+                           std::span<const std::int64_t> padding, std::span<const std::int64_t> dilation,
+                           std::int64_t groups) {
     input_source.require_dense();
     weight_source.require_dense();
     bias_source.require_dense();
@@ -228,8 +230,8 @@ DenseTensor conv2d(const DenseTensor& input_source, const DenseTensor& weight_so
     }
     auto input = input_source.contiguous();
     auto weight = weight_source.to(input.device(), input.scalar_type()).contiguous();
-    auto bias =
-        bias_source.defined() ? bias_source.to(input.device(), input.scalar_type()).contiguous() : DenseTensor{};
+    auto bias = bias_source.defined() ? bias_source.to(input.device(), input.scalar_type()).contiguous()
+                                      : tensor::DenseTensor{};
     if (!floating(input.scalar_type()) || input.size(1) % groups != 0 || weight.size(0) % groups != 0 ||
         weight.size(1) != input.size(1) / groups) {
         throw std::invalid_argument("conv2d channel geometry is invalid");
@@ -245,7 +247,7 @@ DenseTensor conv2d(const DenseTensor& input_source, const DenseTensor& weight_so
     auto launch = [&]<typename Value>() {
         conv2d_kernel<Value><<<blocks, threads, 0, stream_value>>>(
             output.view_descriptor(), input.view_descriptor(), weight.view_descriptor(),
-            bias.defined() ? bias.view_descriptor() : TensorView{}, bias.defined(), output.numel(), stride[0],
+            bias.defined() ? bias.view_descriptor() : tensor::TensorView{}, bias.defined(), output.numel(), stride[0],
             stride[1], padding[0], padding[1], dilation[0], dilation[1], groups);
     };
     dispatch_numeric(input.scalar_type(), launch);
@@ -253,8 +255,8 @@ DenseTensor conv2d(const DenseTensor& input_source, const DenseTensor& weight_so
     return output;
 }
 
-DenseTensor avg_pool1d(const DenseTensor& input_source, std::span<const std::int64_t> kernel,
-                       std::span<const std::int64_t> stride, std::span<const std::int64_t> padding) {
+tensor::DenseTensor avg_pool1d(const tensor::DenseTensor& input_source, std::span<const std::int64_t> kernel,
+                               std::span<const std::int64_t> stride, std::span<const std::int64_t> padding) {
     input_source.require_dense();
     if (input_source.dim() != 3 || kernel.size() != 1 || stride.size() != 1 ||
         (!padding.empty() && padding.size() != 1)) {
@@ -275,7 +277,7 @@ DenseTensor avg_pool1d(const DenseTensor& input_source, std::span<const std::int
     return output;
 }
 
-DenseTensor cumsum(const DenseTensor& input_source, std::int64_t dimension) {
+tensor::DenseTensor cumsum(const tensor::DenseTensor& input_source, std::int64_t dimension) {
     input_source.require_dense();
     auto input = input_source.contiguous();
     const auto selected = normalize_dimension(dimension, input.dim());
@@ -298,7 +300,8 @@ DenseTensor cumsum(const DenseTensor& input_source, std::int64_t dimension) {
     return output;
 }
 
-DenseTensor multinomial(const DenseTensor& probabilities_source, std::int64_t samples, bool replacement) {
+tensor::DenseTensor multinomial(const tensor::DenseTensor& probabilities_source, std::int64_t samples,
+                                bool replacement) {
     probabilities_source.require_dense();
     if (samples != 1 || replacement) {
         throw std::invalid_argument("native inference multinomial currently supports one sample without replacement");
@@ -312,13 +315,14 @@ DenseTensor multinomial(const DenseTensor& probabilities_source, std::int64_t sa
     const auto rows = probabilities.numel() / columns;
     auto shape = probabilities.sizes().vec();
     shape.back() = 1;
-    auto output = empty(shape, probabilities.options().dtype(kInt64));
+    auto output = empty(shape, probabilities.options().dtype(tensor::kInt64));
     std::mt19937_64 generator(static_cast<std::uint64_t>(native_random_seed.fetch_add(1, std::memory_order_relaxed)));
     std::uniform_real_distribution<double> distribution(0.0, 1.0);
     std::vector<double> host_uniforms(static_cast<std::size_t>(rows));
     for (auto& value : host_uniforms)
         value = distribution(generator);
-    auto uniforms = tensor(host_uniforms, TensorOptions{}.dtype(kFloat64).device(probabilities.device()));
+    auto uniforms =
+        tensor(host_uniforms, tensor::TensorOptions{}.dtype(tensor::kFloat64).device(probabilities.device()));
     const auto [blocks, threads] = launch_geometry(rows);
     const auto stream_value = current_stream(probabilities.get_device()).stream();
     auto launch = [&]<typename Value>() {

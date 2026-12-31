@@ -19,7 +19,7 @@
 namespace tyloi::weights {
 namespace {
 
-std::shared_ptr<const MfeTensor> mfe(const Tensor& weight) {
+std::shared_ptr<const MfeTensor> mfe(const tensor::Tensor& weight) {
     return std::dynamic_pointer_cast<const MfeTensor>(weight.implementation());
 }
 
@@ -29,13 +29,13 @@ std::shared_ptr<const MfeTensor> cpu_expert(const std::shared_ptr<const MfeTenso
 
 } // namespace
 
-ExpertBatch::ExpertBatch(std::span<const Tensor> banks, const Tensor& down, const Tensor& ids, std::int64_t row_offset,
-                         std::int64_t row_total, ops::MlpActivation activation, bool prefill)
+ExpertBatch::ExpertBatch(std::span<const tensor::Tensor> banks, const tensor::Tensor& down, const tensor::Tensor& ids,
+                         std::int64_t row_offset, std::int64_t row_total, ops::MlpActivation activation, bool prefill)
     : impl_(std::make_unique<Impl>()) {
     if ((banks.size() != 1 && banks.size() != 2) || !down || !ids || ids.dim() != 2 ||
-        !ids.representation<DenseTensor>() || !ids.is_cuda() ||
-        (ids.scalar_type() != kInt32 && ids.scalar_type() != kInt64) || !ids.is_contiguous() || ids.size(0) <= 0 ||
-        ids.size(1) <= 0 || ids.size(0) > INT_MAX / ids.size(1))
+        !ids.representation<tensor::DenseTensor>() || !ids.is_cuda() ||
+        (ids.scalar_type() != tensor::kInt32 && ids.scalar_type() != tensor::kInt64) || !ids.is_contiguous() ||
+        ids.size(0) <= 0 || ids.size(1) <= 0 || ids.size(0) > INT_MAX / ids.size(1))
         throw std::invalid_argument("invalid selected expert banks or route IDs");
     if (row_offset < 0 || row_total <= 0 || row_offset > row_total || ids.size(0) > row_total - row_offset)
         throw std::invalid_argument("invalid packed MoE route row coordinates");
@@ -52,32 +52,32 @@ ExpertBatch::ExpertBatch(std::span<const Tensor> banks, const Tensor& down, cons
     if (b.split) {
         b.gate = mfe(banks[0]);
         b.up = mfe(banks[1]);
-        b.dense_gate = std::dynamic_pointer_cast<const DenseTensor>(banks[0].implementation());
-        b.dense_up = std::dynamic_pointer_cast<const DenseTensor>(banks[1].implementation());
+        b.dense_gate = std::dynamic_pointer_cast<const tensor::DenseTensor>(banks[0].implementation());
+        b.dense_up = std::dynamic_pointer_cast<const tensor::DenseTensor>(banks[1].implementation());
         b.tq = tq_banks(banks[0], banks[1], down);
     } else {
         if (ungated) {
             b.up = mfe(banks[0]);
-            b.dense_up = std::dynamic_pointer_cast<const DenseTensor>(banks[0].implementation());
+            b.dense_up = std::dynamic_pointer_cast<const tensor::DenseTensor>(banks[0].implementation());
             b.tq = tq_banks({}, banks[0], down);
         } else {
             b.gate_up = mfe(banks[0]);
-            b.dense_gate_up = std::dynamic_pointer_cast<const DenseTensor>(banks[0].implementation());
+            b.dense_gate_up = std::dynamic_pointer_cast<const tensor::DenseTensor>(banks[0].implementation());
             b.tq = tq_banks({}, {}, down);
         }
     }
     b.down = mfe(down);
-    b.dense_down = std::dynamic_pointer_cast<const DenseTensor>(down.implementation());
+    b.dense_down = std::dynamic_pointer_cast<const tensor::DenseTensor>(down.implementation());
     b.cpu_gate = cpu_expert(b.gate);
     b.cpu_up = cpu_expert(b.up);
     b.cpu_gate_up = cpu_expert(b.gate_up);
     b.cpu_down = cpu_expert(b.down);
     b.sharded = !b.split && expert_parallel(banks[0], down);
-    b.ggml = down.representation<GgmlExpertBank>() && std::all_of(banks.begin(), banks.end(), [](const Tensor& bank) {
-                 return bank.representation<GgmlExpertBank>() != nullptr;
-             });
+    b.ggml = down.representation<GgmlExpertBank>() &&
+             std::all_of(banks.begin(), banks.end(),
+                         [](const tensor::Tensor& bank) { return bank.representation<GgmlExpertBank>() != nullptr; });
     const bool fused_tq = b.split && b.tq.gate && b.tq.up && b.tq.down && activation == ops::MlpActivation::silu_gated;
-    const auto image_projection = [&](const Tensor& bank) {
+    const auto image_projection = [&](const tensor::Tensor& bank) {
         return expert_images(bank, ids.device()) &&
                (fused_tq || cuda::supports_indexed_experts(bank, ids.size(0), ids.size(1)) ||
                 bool(cuda::expert_prefill_operator(bank, ids.device()).project));
@@ -108,15 +108,15 @@ ExpertBatch::ExpertBatch(std::span<const Tensor> banks, const Tensor& down, cons
 
     for (const auto& weight : {b.dense_gate, b.dense_up, b.dense_gate_up, b.dense_down}) {
         if (weight && (!weight->is_contiguous() || weight->device() != ids.device() ||
-                       (weight->scalar_type() != kFloat16 && weight->scalar_type() != kBFloat16 &&
-                        weight->scalar_type() != kFloat32)))
+                       (weight->scalar_type() != tensor::kFloat16 && weight->scalar_type() != tensor::kBFloat16 &&
+                        weight->scalar_type() != tensor::kFloat32)))
             throw std::invalid_argument("dense expert banks must be contiguous CUDA F16/BF16/F32 on the route device");
     }
     // Indexed projections accept native narrow or wide IDs. Legacy route
     // plans retain their required narrow representation at this boundary.
     MfqCudaGuard guard(ids.device().index);
-    if (!b.indexed_images && b.ids.scalar_type() != kInt32)
-        b.ids = Tensor{b.ids.dense().to(kInt32)};
+    if (!b.indexed_images && b.ids.scalar_type() != tensor::kInt32)
+        b.ids = tensor::Tensor{b.ids.dense().to(tensor::kInt32)};
     auto& executor = cuda::Executor::current();
     if (!tq_routed && !b.indexed_images) {
         b.route = executor.profiler().measure("moe.route_map", [&] {
@@ -163,7 +163,7 @@ void ExpertBatch::Impl::start_route_readback() {
     try {
         route_readback = cuda::Executor::current().route_readbacks().acquire(stream);
         route_readback->submit(source, true);
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         if (route_readback)
             route_readback->drain();
         route_readback.reset();

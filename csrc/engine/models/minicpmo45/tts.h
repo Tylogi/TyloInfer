@@ -19,37 +19,42 @@
 
 #include <array>
 
-using ::tyloi::indexing::Slice;
+using tyloi::tensor::Slice;
 
 struct MiniCPMO45TtsSamplingOps {
-    using DenseTensor = ::tyloi::DenseTensor;
+    using DenseTensor = tyloi::tensor::DenseTensor;
     std::mt19937* evaluator_rng = nullptr;
-    static DenseTensor temperature(DenseTensor scores, double value) { return scores / value; }
-    static DenseTensor penalties(DenseTensor scores, std::span<const DenseTensor> history, double penalty) {
+    static tyloi::tensor::DenseTensor temperature(tyloi::tensor::DenseTensor scores, double value) {
+        return scores / value;
+    }
+    static tyloi::tensor::DenseTensor penalties(tyloi::tensor::DenseTensor scores,
+                                                std::span<const tyloi::tensor::DenseTensor> history, double penalty) {
         auto counts = ::tyloi::cuda::zeros_like(scores);
         for (const auto& token : history)
             counts.scatter_add_(1, token.reshape({1, 1}), ::tyloi::cuda::ones({1, 1}, counts.options()));
         auto alpha = ::tyloi::cuda::pow(::tyloi::cuda::full_like(counts, penalty), counts);
         return ::tyloi::cuda::where(scores < 0, scores * alpha, scores / alpha);
     }
-    static void mask_eos(DenseTensor& scores, int64_t token) {
+    static void mask_eos(tyloi::tensor::DenseTensor& scores, int64_t token) {
         scores.index_put_({Slice(), token}, -std::numeric_limits<float>::infinity());
     }
-    DenseTensor reference(DenseTensor scores, int64_t top_k, double top_p, int64_t minimum_keep) const {
-        auto host = scores.reshape({-1}).to(::tyloi::kCPU, ::tyloi::kFloat32).contiguous();
+    tyloi::tensor::DenseTensor reference(tyloi::tensor::DenseTensor scores, int64_t top_k, double top_p,
+                                         int64_t minimum_keep) const {
+        auto host = scores.reshape({-1}).to(tyloi::tensor::kCPU, tyloi::tensor::kFloat32).contiguous();
         auto token = tyloi::engine::sample_top_k_top_p(std::span<const float>(host.data_ptr<float>(), host.numel()),
                                                        top_k, top_p, minimum_keep, *evaluator_rng);
-        return ::tyloi::cuda::tensor(std::vector<int64_t>{token},
-                                     ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64));
+        return ::tyloi::cuda::tensor(
+            std::vector<int64_t>{token},
+            tyloi::tensor::TensorOptions().device(tyloi::tensor::kCUDA).dtype(tyloi::tensor::kInt64));
     }
-    static DenseTensor top_k(DenseTensor scores, int64_t count) {
+    static tyloi::tensor::DenseTensor top_k(tyloi::tensor::DenseTensor scores, int64_t count) {
         if (count >= scores.size(1))
             return scores;
         auto values = std::get<0>(::tyloi::cuda::topk(scores, count, -1, true, true));
         auto threshold = values.select(1, count - 1).unsqueeze(1);
         return scores.masked_fill(scores < threshold, -std::numeric_limits<float>::infinity());
     }
-    static DenseTensor top_p(DenseTensor scores, double value) {
+    static tyloi::tensor::DenseTensor top_p(tyloi::tensor::DenseTensor scores, double value) {
         auto sorted = ::tyloi::cuda::sort(scores, -1, true);
         auto logits = std::get<0>(sorted);
         auto indices = std::get<1>(sorted);
@@ -62,22 +67,22 @@ struct MiniCPMO45TtsSamplingOps {
         scores.scatter_(1, indices, logits);
         return scores;
     }
-    static DenseTensor min_p(DenseTensor scores, double value) {
+    static tyloi::tensor::DenseTensor min_p(tyloi::tensor::DenseTensor scores, double value) {
         auto maximum = std::get<0>(::tyloi::cuda::max(scores, -1, true));
         return scores.masked_fill(scores < maximum + std::log(value), -std::numeric_limits<float>::infinity());
     }
-    static DenseTensor sample(DenseTensor scores) {
-        return ::tyloi::cuda::multinomial(::tyloi::cuda::softmax(scores, -1), 1).reshape({1}).to(::tyloi::kInt64);
+    static tyloi::tensor::DenseTensor sample(tyloi::tensor::DenseTensor scores) {
+        return ::tyloi::cuda::multinomial(::tyloi::cuda::softmax(scores, -1), 1).reshape({1}).to(tyloi::tensor::kInt64);
     }
 };
 
 namespace tyloi::cuda::minicpmo45 {
 
 struct Tts {
-    using Payload = ::tyloi::Tensor;
+    using Payload = tensor::Tensor;
     struct Layer {
         ::tyloi::models::FullAttention attention;
-        ::tyloi::Tensor ffn_norm;
+        tensor::Tensor ffn_norm;
         tyloi::models::Mlp ffn;
     };
 
@@ -97,14 +102,14 @@ struct Tts {
     tyloi::models::ModelConfig config;
     int device = 0;
     tyloi::ops::RopeTable rope;
-    ::tyloi::Tensor text_embedding;
-    ::tyloi::Tensor code_embedding;
+    tensor::Tensor text_embedding;
+    tensor::Tensor code_embedding;
     tyloi::weights::BiasWeight semantic_projector1;
     tyloi::weights::BiasWeight semantic_projector2;
     tyloi::weights::BiasWeight speaker_projector1;
     tyloi::weights::BiasWeight speaker_projector2;
     std::vector<Layer> layers;
-    ::tyloi::Tensor output_norm, code_head;
+    tensor::Tensor output_norm, code_head;
     static Tts load(const tyloi::weights::Loader& weights) {
         MfqCudaGuard guard(weights.placement.target.index);
         Tts result;
@@ -112,7 +117,7 @@ struct Tts {
         result.config = tyloi::models::minicpmo45::tts_decoder_config();
         result.rope =
             tyloi::ops::rope_table(result.config.max_position_embeddings, result.config.rotary_dim,
-                                   result.config.rope_base, ::tyloi::Device(::tyloi::kCUDA, result.device), 0, -1);
+                                   result.config.rope_base, tensor::Device(tensor::kCUDA, result.device), 0, -1);
         result.text_embedding = weights.weight("tts.text_embedding.weight");
         result.code_embedding = weights.weight("tts.code_embedding.0.weight");
         result.semantic_projector1 =
@@ -134,10 +139,10 @@ struct Tts {
         }
         const auto& head_g = head_g_tensor.dense();
         const auto& head_v = head_v_tensor.dense();
-        auto head_v_f32 = head_v.to(::tyloi::kFloat32);
+        auto head_v_f32 = head_v.to(tensor::kFloat32);
         auto row_norm = ::tyloi::cuda::sqrt(::tyloi::cuda::sum(head_v_f32.square(), -1, true)).clamp_min(1e-12);
-        auto code_head = (head_g.to(::tyloi::kFloat32) * head_v_f32 / row_norm).to(head_v.scalar_type()).contiguous();
-        result.code_head = std::make_shared<::tyloi::DenseTensor>(std::move(code_head));
+        auto code_head = (head_g.to(tensor::kFloat32) * head_v_f32 / row_norm).to(head_v.scalar_type()).contiguous();
+        result.code_head = std::make_shared<tensor::DenseTensor>(std::move(code_head));
         result.layers.reserve(20);
         TransformerWeightLoader loader{weights};
         for (int index = 0; index < 20; ++index) {
@@ -155,8 +160,8 @@ struct Tts {
         auto projected = tyloi::ops::linear(hidden_value, semantic_projector1.weight, semantic_projector1.bias).dense();
         projected = ::tyloi::cuda::relu(projected);
         projected = tyloi::ops::linear(projected, semantic_projector2.weight, semantic_projector2.bias).dense();
-        auto norm = ::tyloi::cuda::sqrt(::tyloi::cuda::sum(projected.to(::tyloi::kFloat32).square(), -1, true))
-                        .clamp_min(1e-12);
+        auto norm =
+            ::tyloi::cuda::sqrt(::tyloi::cuda::sum(projected.to(tensor::kFloat32).square(), -1, true)).clamp_min(1e-12);
         return (projected / norm.to(projected.scalar_type())).contiguous();
     }
 
@@ -184,7 +189,7 @@ struct Tts {
         auto semantic_dense = semantic.dense().to(text.scalar_type());
         auto merged = (text + semantic_dense).contiguous();
         auto suffix_ids = ::tyloi::cuda::tensor(std::vector<int64_t>{151692, 151687},
-                                                ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCUDA))
+                                                tensor::TensorOptions().dtype(tensor::kInt64).device(tensor::kCUDA))
                               .reshape({1, 2});
         auto suffix = minicpmo45_embedding(text_embedding, suffix_ids, text.scalar_type());
         return ::tyloi::cuda::cat({merged, suffix}, 1).contiguous();
@@ -204,7 +209,7 @@ struct Tts {
             language_hidden.size(2) != 4096 || audio_bos_token < 0 || audio_bos_token >= text_embedding.size(0)) {
             throw std::runtime_error("MiniCPM-o duplex TTS condition has invalid geometry or audio BOS");
         }
-        ::tyloi::DenseTensor condition;
+        tensor::DenseTensor condition;
         if (text_ids.size(1) > 0) {
             auto text = minicpmo45_embedding(text_embedding, text_ids);
             auto semantic = semantic_projection(language_hidden);
@@ -212,9 +217,9 @@ struct Tts {
             condition = (text + semantic_dense).contiguous();
         }
         auto bos_ids = ::tyloi::cuda::tensor(std::vector<int64_t>{audio_bos_token},
-                                             ::tyloi::TensorOptions().dtype(::tyloi::kInt64).device(::tyloi::kCUDA))
+                                             tensor::TensorOptions().dtype(tensor::kInt64).device(tensor::kCUDA))
                            .reshape({1, 1});
-        auto bos = minicpmo45_embedding(text_embedding, bos_ids, ::tyloi::kBFloat16);
+        auto bos = minicpmo45_embedding(text_embedding, bos_ids, tensor::kBFloat16);
         return condition.defined() ? ::tyloi::cuda::cat({condition, bos}, 1).contiguous() : bos.contiguous();
     }
 
@@ -234,14 +239,13 @@ struct Tts {
         if (state.position == 0)
             state.reset(batch);
         auto positions = ::tyloi::cuda::arange(state.position, state.position + tokens,
-                                               ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64));
-        MfqOptional<::tyloi::DenseTensor> sequence_length = mfq_nullopt;
+                                               tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt64));
+        MfqOptional<tensor::DenseTensor> sequence_length = mfq_nullopt;
         if (state.position > 0) {
-            sequence_length =
-                ::tyloi::cuda::full({batch}, state.position + tokens,
-                                    ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64));
+            sequence_length = ::tyloi::cuda::full({batch}, state.position + tokens,
+                                                  tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt64));
         }
-        auto hidden = input_embeddings.to(::tyloi::kBFloat16).contiguous();
+        auto hidden = input_embeddings.to(tensor::kBFloat16).contiguous();
         input_embeddings = {};
         for (const auto& layer : layers) {
             const auto& attention = layer.attention;
@@ -250,17 +254,17 @@ struct Tts {
                 const auto capacity = mode.kv_capacity > 0 ? std::max(state.position + tokens, mode.kv_capacity)
                                                            : attention.max_position_embeddings;
                 cache = tyloi::state::allocate_kv(batch, attention.kv_heads, capacity, attention.attention_head_dim,
-                                                  false, hidden.device(), ::tyloi::kFloat16, attention.kv_quantization);
+                                                  false, hidden.device(), tensor::kFloat16, attention.kv_quantization);
             }
             cache.quantization = attention.kv_quantization;
             auto* layer_trace = mode.trace_layer == attention.layer ? mode.trace : nullptr;
-            ::tyloi::models::AttentionStep step{::tyloi::Tensor(positions),
-                                                sequence_length ? ::tyloi::Tensor(*sequence_length) : ::tyloi::Tensor{},
+            ::tyloi::models::AttentionStep step{tensor::Tensor(positions),
+                                                sequence_length ? tensor::Tensor(*sequence_length) : tensor::Tensor{},
                                                 {},
                                                 state.position,
                                                 0,
                                                 0};
-            auto output = attention.forward(::tyloi::Tensor(std::move(hidden)), step, cache, rope, layer_trace);
+            auto output = attention.forward(tensor::Tensor(std::move(hidden)), step, cache, rope, layer_trace);
             hidden = ::tyloi::models::full_ffn(layer.ffn, layer.ffn_norm, output[0], output[1], attention.rms_norm_eps,
                                                attention.norm_weight_offset, attention.official_bf16,
                                                attention.attention_output_gate, layer_trace)
@@ -268,7 +272,7 @@ struct Tts {
         }
         state.position += tokens;
         auto flat = hidden.reshape({batch * tokens, config.hidden_size});
-        auto normalized_f32 = flat.to(::tyloi::kFloat32);
+        auto normalized_f32 = flat.to(tensor::kFloat32);
         normalized_f32 = normalized_f32 * ::tyloi::cuda::rsqrt(::tyloi::cuda::mean(normalized_f32.square(), -1, true) +
                                                                config.rms_norm_eps);
         const auto& weight = output_norm.dense();
@@ -284,29 +288,29 @@ struct Tts {
     }
 
     struct ChunkResult {
-        ::tyloi::Tensor codes;
+        tensor::Tensor codes;
         bool finished = false;
     };
 
     ChunkResult generate_duplex_chunk(State& state, const tyloi::models::ForwardOptions& mode,
-                                      ::tyloi::Tensor condition_embeddings_value, int64_t max_new_tokens,
+                                      tensor::Tensor condition_embeddings_value, int64_t max_new_tokens,
                                       int64_t minimum_new_tokens, int64_t eos_token, double temperature,
                                       double repetition_penalty) const {
         MfqCudaGuard guard(device);
         auto condition_embeddings =
-            condition_embeddings_value.defined() ? condition_embeddings_value.dense() : ::tyloi::DenseTensor();
+            condition_embeddings_value.defined() ? condition_embeddings_value.dense() : tensor::DenseTensor();
         if (condition_embeddings.dim() != 3 || condition_embeddings.size(0) != 1 ||
             condition_embeddings.size(2) != config.hidden_size || max_new_tokens <= 0 || minimum_new_tokens < 0 ||
             eos_token < 0 || eos_token >= code_embedding.size(0) || temperature <= 0.0 || repetition_penalty <= 0.0) {
             throw std::runtime_error("MiniCPM-o duplex TTS generation limits are invalid");
         }
-        std::vector<::tyloi::DenseTensor> sampled;
+        std::vector<tensor::DenseTensor> sampled;
         sampled.reserve(static_cast<size_t>(max_new_tokens));
-        auto current = condition_embeddings.to(::tyloi::kBFloat16).contiguous();
+        auto current = condition_embeddings.to(tensor::kBFloat16).contiguous();
         bool finished = false;
         for (int64_t step = 0; step < max_new_tokens; ++step) {
             auto hidden = hidden_forward(state, mode, current).dense();
-            auto step_logits = logits(hidden.index({Slice(), -1, Slice()})).dense().to(::tyloi::kFloat32) / temperature;
+            auto step_logits = logits(hidden.index({Slice(), -1, Slice()})).dense().to(tensor::kFloat32) / temperature;
             if (!sampled.empty() && repetition_penalty != 1.0) {
                 const size_t begin = sampled.size() > 16 ? sampled.size() - 16 : 0;
                 auto counts = ::tyloi::cuda::zeros_like(step_logits);
@@ -321,7 +325,7 @@ struct Tts {
                 step_logits.index_put_({Slice(), eos_token}, -std::numeric_limits<float>::infinity());
             }
             auto token =
-                ::tyloi::cuda::multinomial(::tyloi::cuda::softmax(step_logits, -1), 1).reshape({1}).to(::tyloi::kInt64);
+                ::tyloi::cuda::multinomial(::tyloi::cuda::softmax(step_logits, -1), 1).reshape({1}).to(tensor::kInt64);
             sampled.push_back(token);
             finished = token.eq(eos_token).all().item<bool>();
             if (finished)
@@ -329,12 +333,12 @@ struct Tts {
             current = minicpmo45_embedding(code_embedding, token.unsqueeze(1));
         }
         const int64_t returned = std::max<int64_t>(0, static_cast<int64_t>(sampled.size()) - 1);
-        ::tyloi::DenseTensor codes;
+        tensor::DenseTensor codes;
         if (returned > 0) {
             codes = ::tyloi::cuda::stack(sampled, 1).narrow(1, 0, returned).unsqueeze(-1).contiguous();
         } else {
             codes =
-                ::tyloi::cuda::empty({1, 0, 1}, ::tyloi::TensorOptions().device(::tyloi::kCUDA).dtype(::tyloi::kInt64));
+                ::tyloi::cuda::empty({1, 0, 1}, tensor::TensorOptions().device(tensor::kCUDA).dtype(tensor::kInt64));
         }
         return {codes, finished};
     }
@@ -353,8 +357,8 @@ struct Tts {
         if (condition_embeddings.dim() != 3 || condition_embeddings.size(0) != 1)
             throw std::runtime_error("official MiniCPM-o TTS generation requires batch size one");
         state.reset(1);
-        using DenseTensor = ::tyloi::DenseTensor;
-        std::vector<DenseTensor> generated;
+        using DenseTensor = tensor::DenseTensor;
+        std::vector<tensor::DenseTensor> generated;
         generated.reserve(static_cast<size_t>(steps));
         auto current = condition_embeddings;
         MiniCPMO45TtsSamplingOps sampling_ops{evaluator_rng};
@@ -362,16 +366,18 @@ struct Tts {
             steps,
             [&](int64_t step) {
                 auto hidden = hidden_forward(state, mode, current).dense();
-                auto raw_step_logits = logits(hidden.index({Slice(), -1, Slice()})).dense().to(::tyloi::kFloat32);
+                auto raw_step_logits = logits(hidden.index({Slice(), -1, Slice()})).dense().to(tensor::kFloat32);
                 if (logits_trace)
                     logits_trace->push_back(raw_step_logits.clone());
                 return tyloi::models::minicpmo45::sample_tts(sampling_ops, std::move(raw_step_logits), config,
-                                                             std::span<const DenseTensor>(generated), step,
+                                                             std::span<const tensor::DenseTensor>(generated), step,
                                                              evaluator_rng != nullptr);
             },
-            [&](const DenseTensor& token, int64_t) { generated.push_back(token); },
-            [&](const DenseTensor& token) { return token.eq(eos_token).all().item<bool>(); },
-            [&](const DenseTensor& token) { current = minicpmo45_embedding(code_embedding, token.unsqueeze(1)); });
+            [&](const tensor::DenseTensor& token, int64_t) { generated.push_back(token); },
+            [&](const tensor::DenseTensor& token) { return token.eq(eos_token).all().item<bool>(); },
+            [&](const tensor::DenseTensor& token) {
+                current = minicpmo45_embedding(code_embedding, token.unsqueeze(1));
+            });
         auto sampled = ::tyloi::cuda::stack(generated, 1);
         return sampled.narrow(1, 0, result.tokens - (result.hit_eos ? 1 : 0)).unsqueeze(-1).contiguous();
     }

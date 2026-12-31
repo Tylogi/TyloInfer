@@ -37,10 +37,10 @@ inline std::vector<uint8_t> tokenizer_bytes(int vocab) {
 
 // Exercise the real engine-owned grammar cursor, including independent clones.
 inline tyloi::engine::TokenConstraintPtr grammar_constraint(int vocab, const std::string& grammar) {
-    static std::map<int, std::unique_ptr<tyloi::engine::Tokenizer>> tokenizers;
+    static std::map<int, std::unique_ptr<tyloi::text::Tokenizer>> tokenizers;
     auto& tokenizer = tokenizers[vocab];
     if (!tokenizer) {
-        tokenizer = std::make_unique<tyloi::engine::Tokenizer>(tokenizer_bytes(vocab));
+        tokenizer = std::make_unique<tyloi::text::Tokenizer>(tokenizer_bytes(vocab));
     }
     return tyloi::engine::make_grammar_constraint(*tokenizer, grammar);
 }

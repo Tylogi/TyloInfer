@@ -8,16 +8,16 @@
 
 namespace tyloi::cuda {
 
-inline ::tyloi::DenseTensor biased(const Projector& projector, const ::tyloi::Tensor& weight,
-                                   const ::tyloi::DenseTensor* bias, ::tyloi::DenseTensor input) {
+inline tensor::DenseTensor biased(const Projector& projector, const tensor::Tensor& weight,
+                                  const tensor::DenseTensor* bias, tensor::DenseTensor input) {
     if (!bias || !bias->defined())
         return projector.run(weight, input).to(input.scalar_type()).contiguous();
-    const auto* dense = weight.representation<::tyloi::DenseTensor>();
+    const auto* dense = weight.representation<tensor::DenseTensor>();
     if (dense != nullptr) {
         check_projection(weight, input);
         const auto output_dtype = input.scalar_type();
         const auto dense_dtype = dense->scalar_type();
-        std::optional<::tyloi::DenseTensor> dense_bias = std::nullopt;
+        std::optional<tensor::DenseTensor> dense_bias = std::nullopt;
         if (bias && bias->defined()) {
             dense_bias = bias->to(dense_dtype);
         }
@@ -34,14 +34,14 @@ inline ::tyloi::DenseTensor biased(const Projector& projector, const ::tyloi::Te
     return output.to(output_dtype).contiguous();
 }
 
-inline ::tyloi::DenseTensor biased(const Projector& projector, const weights::BiasWeight& value,
-                                   ::tyloi::DenseTensor input) {
+inline tensor::DenseTensor biased(const Projector& projector, const weights::BiasWeight& value,
+                                  tensor::DenseTensor input) {
     const auto* bias = value.bias ? &value.bias.dense() : nullptr;
     return biased(projector, value.weight, bias, std::move(input));
 }
 
-inline ::tyloi::DenseTensor affine(const Projector& projector, const weights::BiasWeight& value,
-                                   ::tyloi::DenseTensor input) {
+inline tensor::DenseTensor affine(const Projector& projector, const weights::BiasWeight& value,
+                                  tensor::DenseTensor input) {
     const auto* bias = value.bias ? &value.bias.dense() : nullptr;
 
     auto output = projector.run(value.weight, std::move(input));

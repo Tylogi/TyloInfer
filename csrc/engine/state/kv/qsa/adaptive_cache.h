@@ -12,13 +12,13 @@ namespace tyloinfer::qsa {
 struct BlockReplacement {
     std::size_t block = 0;
     std::uint8_t tier = 5;
-    std::shared_ptr<const MicroblockImage> image;
+    std::shared_ptr<const tyloi::encoding::qsa::MicroblockImage> image;
 };
 struct AdaptiveCacheConfig {
     PrecisionPolicyConfig policy;
     std::size_t rows_per_kind = 0;
-    std::uint8_t canonical_tag = affine8_tag;
-    RowPrecisionAllocation row_allocation = RowPrecisionAllocation::Energy;
+    std::uint8_t canonical_tag = tyloi::encoding::qsa::affine8_tag;
+    tyloi::encoding::qsa::RowPrecisionAllocation row_allocation = tyloi::encoding::qsa::RowPrecisionAllocation::Energy;
     std::uint8_t tq_state_bits = 16;
     std::size_t io_buffer_bytes = 8ULL << 20;
     // Without originals on SSD, retain only the current compressed image and
@@ -37,9 +37,11 @@ struct AdaptiveCacheStats {
 
 class AdaptiveCache {
   public:
-    using Reencode = std::function<MicroblockImage(const MicroblockImage&, Precision)>;
-    using ReencodeBatch =
-        std::function<std::vector<MicroblockImage>(const std::vector<MicroblockImage>&, const std::vector<Precision>&)>;
+    using Reencode = std::function<tyloi::encoding::qsa::MicroblockImage(const tyloi::encoding::qsa::MicroblockImage&,
+                                                                         tyloi::encoding::qsa::Precision)>;
+    using ReencodeBatch = std::function<std::vector<tyloi::encoding::qsa::MicroblockImage>(
+        const std::vector<tyloi::encoding::qsa::MicroblockImage>&,
+        const std::vector<tyloi::encoding::qsa::Precision>&)>;
     // A publisher must retain source images through its asynchronous copies
     // and publish descriptors only after those copies and prior readers finish.
     // A throwing publisher must leave device descriptors unchanged.
@@ -49,10 +51,10 @@ class AdaptiveCache {
     ~AdaptiveCache();
     AdaptiveCache(const AdaptiveCache&) = delete;
     AdaptiveCache& operator=(const AdaptiveCache&) = delete;
-    std::size_t append(MicroblockImage canonical, std::uint64_t token_begin);
+    std::size_t append(tyloi::encoding::qsa::MicroblockImage canonical, std::uint64_t token_begin);
     // Publish contiguous microblocks together. Returns their first block ID;
     // an empty batch leaves the cache unchanged.
-    std::size_t append_batch(std::vector<MicroblockImage> canonical, std::uint64_t token_begin);
+    std::size_t append_batch(std::vector<tyloi::encoding::qsa::MicroblockImage> canonical, std::uint64_t token_begin);
     // Observations are consumed once. A pending request coalesces observations
     // instead of discarding them when another re-quantization is in progress.
     void update(std::uint64_t tokens, std::size_t budget, std::vector<double> hits, std::vector<double> attention_mass);
@@ -60,8 +62,8 @@ class AdaptiveCache {
     void wait();
     void truncate(std::size_t blocks);
     // Immutable original, including after the resident image was demoted.
-    MicroblockImage canonical_image(std::size_t block) const;
-    MicroblockImage reconstruction_image(std::size_t block) const;
+    tyloi::encoding::qsa::MicroblockImage canonical_image(std::size_t block) const;
+    tyloi::encoding::qsa::MicroblockImage reconstruction_image(std::size_t block) const;
     AdaptiveCacheStats stats() const;
     std::array<std::size_t, 6> tier_bytes() const;
 

@@ -28,27 +28,27 @@ class TqTensor final : public EncodedTensor {
   public:
     TqTensor() = default;
 
-    TqTensor(const DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout);
+    TqTensor(const tensor::DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout);
 
     const Tq& layout() const noexcept { return layout_; }
     // Dense uint8 view of the packed payload sharing the backing storage.
-    const DenseTensor& image() const noexcept { return image_; }
+    const tensor::DenseTensor& image() const noexcept { return image_; }
 
     std::int64_t numel() const override { return defined() ? rows_ * columns_ : 0; }
     std::size_t backing_nbytes() const override { return image_.backing_nbytes(); }
-    std::vector<const DenseTensor*> buffers() const override { return {&image_}; }
-    const std::shared_ptr<TensorStorage>& storage() const noexcept { return image_.storage(); }
+    std::vector<const tensor::DenseTensor*> buffers() const override { return {&image_}; }
+    const std::shared_ptr<tensor::TensorStorage>& storage() const noexcept { return image_.storage(); }
     std::size_t byte_offset() const noexcept { return image_.byte_offset(); }
     void record_stream(std::uintptr_t stream, std::shared_ptr<void> lifetime = {}) const override {
         image_.record_stream(stream, std::move(lifetime));
     }
-    std::shared_ptr<TensorImpl> relocated(Device target) const override {
+    std::shared_ptr<tensor::TensorImpl> relocated(tensor::Device target) const override {
         auto moved = std::make_shared<TqTensor>(*this);
         if (image_.device() != target)
             moved->image_ = image_.to(target);
         return moved;
     }
-    std::shared_ptr<TensorImpl> with_buffers(std::span<const DenseTensor> replacements) const override {
+    std::shared_ptr<tensor::TensorImpl> with_buffers(std::span<const tensor::DenseTensor> replacements) const override {
         if (replacements.size() != 1)
             throw std::invalid_argument("TQ weight requires one image");
         return std::make_shared<TqTensor>(replacements.front(), rows_, columns_, layout_);
@@ -56,18 +56,18 @@ class TqTensor final : public EncodedTensor {
 
   private:
     std::shared_ptr<EncodedTensor> cloned() const override { return std::make_shared<TqTensor>(*this); }
-    const DenseTensor& primary() const override { return image_; }
+    const tensor::DenseTensor& primary() const override { return image_; }
     std::int64_t logical_rows() const override { return rows_; }
     std::int64_t logical_columns() const override { return columns_; }
-    ScalarType logical_type() const noexcept override { return kFloat16; }
+    tensor::ScalarType logical_type() const noexcept override { return tensor::kFloat16; }
 
-    DenseTensor image_;
+    tensor::DenseTensor image_;
     std::int64_t rows_ = 0, columns_ = 0;
     Tq layout_{};
 };
 
-inline TqTensor::TqTensor(const DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout) {
-    if (!image.defined() || image.is_encoded() || image.scalar_type() != kUInt8 || image.dim() != 1 ||
+inline TqTensor::TqTensor(const tensor::DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout) {
+    if (!image.defined() || image.is_encoded() || image.scalar_type() != tensor::kUInt8 || image.dim() != 1 ||
         !image.is_contiguous() || rows < 1 || columns < 1 || layout.stored_columns < columns ||
         layout.stored_columns > INT32_MAX || rows > INT32_MAX ||
         layout.bytes > static_cast<std::size_t>(image.numel()) || image.byte_offset() > image.storage()->bytes ||
@@ -89,11 +89,11 @@ inline TqTensor::TqTensor(const DenseTensor& image, std::int64_t rows, std::int6
     layout_ = std::move(layout);
 }
 
-inline TqTensor tq_tensor(const DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout) {
+inline TqTensor tq_tensor(const tensor::DenseTensor& image, std::int64_t rows, std::int64_t columns, Tq layout) {
     return TqTensor(image, rows, columns, std::move(layout));
 }
 
 inline const Tq& tq_layout(const TqTensor& tensor) { return tensor.layout(); }
-inline DenseTensor tq_image(const TqTensor& tensor) { return tensor.image(); }
+inline tensor::DenseTensor tq_image(const TqTensor& tensor) { return tensor.image(); }
 
 } // namespace tyloi::encoding

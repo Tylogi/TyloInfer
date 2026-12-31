@@ -17,7 +17,7 @@ void verify_routed_startup_profile() {
         {3, "model.block.3.mlp.experts.gate_up.weight", {{1, 1, false, false}, {1, 1, false, false}}},
         {4, "model.block.3.mlp.experts.down.weight", {{1, 1, false, false}, {1, 1, false, false}}},
     };
-    MoeCacheProfile profile;
+    weights::MoeCacheProfile profile;
     profile.layers[7].ranking = {0, 2};
     profile.layers[7].frequencies = {{2, 9.0}};
     profile.layers[3].ranking = {1};
@@ -31,10 +31,10 @@ void verify_routed_startup_profile() {
     // Host-only planning invokes no CUDA allocation and limits admission to
     // one complete pair, despite a conflicting checkpoint rank.
     plan.warm(
-        Device(kCPU), 0, [] { return std::size_t(0); }, [&] { return RoutedStartupHostSpace{room, 0}; },
+        tensor::Device(tensor::kCPU), 0, [] { return std::size_t(0); }, [&] { return RoutedStartupHostSpace{room, 0}; },
         [] { return std::size_t(0); },
         [&](RoutedStartupTier tier, std::uint64_t source, std::span<const std::int64_t> experts,
-            std::span<const DenseTensor> slots) {
+            std::span<const tensor::DenseTensor> slots) {
             if (tier != RoutedStartupTier::host || !slots.empty())
                 throw std::runtime_error("profile test unexpectedly allocated a device image");
             for (const auto expert : experts) {
@@ -80,7 +80,7 @@ void verify_routed_startup_profile() {
     }
 }
 
-void verify_routed_required_residency(tyloi::Device device) {
+void verify_routed_required_residency(tensor::Device device) {
     using namespace tyloi;
     using namespace tyloi::weights;
     constexpr std::int64_t count = 3, bytes = 256;
@@ -107,7 +107,7 @@ void verify_routed_required_residency(tyloi::Device device) {
     bool rejected = false;
     try {
         cache->require_resident(device);
-    } catch (const ResourceExhausted&) {
+    } catch (const engine::ResourceExhausted&) {
         rejected = true;
     }
     if (!rejected || reads)
@@ -123,7 +123,7 @@ void verify_routed_required_residency(tyloi::Device device) {
         auto images = cache->prepare(*bank, ids);
         images.wait();
         for (std::size_t i = 0; i < ids.size(); ++i) {
-            const auto host = images.images[i].to(kCPU);
+            const auto host = images.images[i].to(tensor::kCPU);
             if (std::memcmp(host.data_ptr(), original.data() + ids[i] * bytes, bytes))
                 throw std::runtime_error("required residency changed RAM-to-device bytes");
         }

@@ -82,7 +82,7 @@ inline void row_math() {
             std::vector<std::byte> packed(source.find_tensor("projection")->nbytes);
             source.tensor_reader("projection")(0, packed.data(), packed.size());
             row_payload(packed, type);
-            const auto stride = tyloi::gguf::row_bytes(type, columns);
+            const auto stride = encoding::ggml::row_bytes(type, columns);
             const host_math::Projection weights{reinterpret_cast<const std::uint8_t*>(packed.data()), stride, type,
                                                 rows, columns};
             require(host_math::input_supported(type) && host_math::down_supported(type),
@@ -95,8 +95,8 @@ inline void row_math() {
             std::array<float*, tokens> results;
             std::vector<float> input(columns), decoded_input(tokens * columns), decoded_weights(rows * columns);
             for (int row = 0; row < rows; ++row)
-                tyloi::gguf::decode_row(type, packed.data() + row * stride, decoded_weights.data() + row * columns,
-                                        columns);
+                encoding::ggml::decode_row(type, packed.data() + row * stride, decoded_weights.data() + row * columns,
+                                           columns);
             for (int token = 0; token < tokens; ++token) {
                 for (int col = 0; col < columns; ++col)
                     input[col] = .31f * std::sin(float(col * 13 + token * 23) * .017f);
@@ -205,7 +205,7 @@ struct CpuMetrics {
     }
 };
 
-Fixture::Fixture(Device target, ggml_type down_type, ggml_type gate_type, ggml_type up_type)
+Fixture::Fixture(tensor::Device target, ggml_type down_type, ggml_type gate_type, ggml_type up_type)
     : device(target), cache(std::make_shared<weights::RoutedExpertCache>(0, 8 << 20, 0)) {
     constexpr std::array names{"gate", "up", "down"};
     const std::array types{gate_type, up_type, down_type};
@@ -217,7 +217,7 @@ Fixture::Fixture(Device target, ggml_type down_type, ggml_type gate_type, ggml_t
         bank->experts = routes;
         bank->image.out = bank->image.neuron_len = width;
         bank->image.type = types[role];
-        bank->image.row_bytes = tyloi::gguf::row_bytes(types[role], width);
+        bank->image.row_bytes = encoding::ggml::row_bytes(types[role], width);
         bank->expert_bytes = width * bank->image.row_bytes;
         auto image = std::make_shared<std::vector<std::byte>>(bank->total_bytes());
         for (std::size_t i = 0; i < image->size(); ++i)
@@ -243,12 +243,13 @@ Fixture::Fixture(Device target, ggml_type down_type, ggml_type gate_type, ggml_t
         banks[role] = std::move(bank);
         images[role] = std::move(image);
     }
-    gate_up = {Tensor(banks[0]), Tensor(banks[1])};
-    down = Tensor(banks[2]);
-    const auto options = TensorOptions{}.device(device).dtype(kFloat16);
-    shared_gate_up = {Tensor(cuda::zeros({width, width}, options)), Tensor(cuda::zeros({width, width}, options))};
-    shared_down = Tensor(cuda::zeros({width, width}, options));
-    shared_gate = Tensor(cuda::zeros({1, width}, options));
+    gate_up = {tensor::Tensor(banks[0]), tensor::Tensor(banks[1])};
+    down = tensor::Tensor(banks[2]);
+    const auto options = tensor::TensorOptions{}.device(device).dtype(tensor::kFloat16);
+    shared_gate_up = {tensor::Tensor(cuda::zeros({width, width}, options)),
+                      tensor::Tensor(cuda::zeros({width, width}, options))};
+    shared_down = tensor::Tensor(cuda::zeros({width, width}, options));
+    shared_gate = tensor::Tensor(cuda::zeros({1, width}, options));
     cache->prime_sources(device, 0, {});
     for (int expert = 0; expert < routes; ++expert) {
         std::size_t pageable = 0;
@@ -284,20 +285,21 @@ void Fixture::resident_expert_zero() {
     require(cache->resident_bytes() == budget, "CPU auto fixture must have exactly one complete resident expert");
 }
 
-DenseTensor Fixture::forward(const DenseTensor& input, const DenseTensor& ids, const DenseTensor& scores) {
-    weights::ExpertBatch batch(gate_up, down, Tensor(ids), 0, input.size(0));
-    return tyloi::ops::Ffn::routed_shared(Tensor(input), Tensor(scores), batch, shared_gate_up, shared_down,
-                                          Tensor(input), shared_gate, {})
+tensor::DenseTensor Fixture::forward(const tensor::DenseTensor& input, const tensor::DenseTensor& ids,
+                                     const tensor::DenseTensor& scores) {
+    weights::ExpertBatch batch(gate_up, down, tensor::Tensor(ids), 0, input.size(0));
+    return tyloi::ops::Ffn::routed_shared(tensor::Tensor(input), tensor::Tensor(scores), batch, shared_gate_up,
+                                          shared_down, tensor::Tensor(input), shared_gate, {})
         .dense();
 }
 
-DenseTensor input_for(int rows, Device device) {
+tensor::DenseTensor input_for(int rows, tensor::Device device) {
     std::vector<float> input(rows * width);
     for (std::size_t i = 0; i < input.size(); ++i)
         input[i] = .1f * std::sin(float(i * 13) * .017f);
-    return cuda::tensor(input, TensorOptions{}.device(kCPU).dtype(kFloat32))
+    return cuda::tensor(input, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kFloat32))
         .reshape({rows, width})
-        .to(kFloat16)
+        .to(tensor::kFloat16)
         .to(device);
 }
 
@@ -309,13 +311,14 @@ std::vector<std::int32_t> pattern_ids(int rows, int pattern) {
     return result;
 }
 
-void write_ids(DenseTensor& target, const std::vector<std::int32_t>& ids) {
-    target.copy_(
-        cuda::tensor(ids, TensorOptions{}.device(kCPU).dtype(kInt32)).to(target.scalar_type()).reshape(target.sizes()));
+void write_ids(tensor::DenseTensor& target, const std::vector<std::int32_t>& ids) {
+    target.copy_(cuda::tensor(ids, tensor::TensorOptions{}.device(tensor::kCPU).dtype(tensor::kInt32))
+                     .to(target.scalar_type())
+                     .reshape(target.sizes()));
 }
 
-Values cpu_pairs(const Fixture& fixture, const DenseTensor& input, const std::vector<std::int32_t>& ids) {
-    const auto host = input.to(kFloat32).cpu();
+Values cpu_pairs(const Fixture& fixture, const tensor::DenseTensor& input, const std::vector<std::int32_t>& ids) {
+    const auto host = input.to(tensor::kFloat32).cpu();
     const auto down_type = fixture.banks[2]->image.type;
     const auto gate_type = fixture.banks[0]->image.type, up_type = fixture.banks[1]->image.type;
     std::vector<std::byte> in_packet(host_math::input_bytes(width, gate_type));
@@ -342,8 +345,8 @@ Values cpu_pairs(const Fixture& fixture, const DenseTensor& input, const std::ve
     return pairs;
 }
 
-inline std::array<Values, 3> gpu_pairs(Fixture& fixture, const DenseTensor& input,
-                                       DenseTensor& ids, DenseTensor& scores,
+inline std::array<Values, 3> gpu_pairs(Fixture& fixture, const tensor::DenseTensor& input, tensor::DenseTensor& ids,
+                                       tensor::DenseTensor& scores,
                                        const std::array<std::vector<std::int32_t>, 3>& patterns) {
     auto output = cuda::empty_like(input);
     DecodeWindow window(mfq_current_cuda_stream());
@@ -365,7 +368,7 @@ inline std::array<Values, 3> gpu_pairs(Fixture& fixture, const DenseTensor& inpu
             fixture.cache->begin_routes(ids.size(0));
             window.run();
             fixture.cache->discard_routes();
-            const auto values = output.to(kFloat32).cpu();
+            const auto values = output.to(tensor::kFloat32).cpu();
             for (int row = 0; row < input.size(0); ++row)
                 std::copy_n(values.data_ptr<float>() + row * width, width,
                             pairs.data() + (row * routes + route) * width);
@@ -377,9 +380,9 @@ inline std::array<Values, 3> gpu_pairs(Fixture& fixture, const DenseTensor& inpu
 
 inline float half_round(float value) { return ggml_fp16_to_fp32(ggml_fp32_to_fp16(value)); }
 
-inline void check_merge(const DenseTensor& output, const std::vector<std::int32_t>& ids, const Values& cpu,
+inline void check_merge(const tensor::DenseTensor& output, const std::vector<std::int32_t>& ids, const Values& cpu,
                         const Values& gpu, const std::function<bool(int)>& cpu_expert) {
-    const auto actual = output.to(kFloat32).cpu();
+    const auto actual = output.to(tensor::kFloat32).cpu();
     float error = 0, peak = 0;
     for (int row = 0; row < output.size(0); ++row)
         for (int col = 0; col < width; ++col) {
@@ -398,8 +401,8 @@ inline void check_merge(const DenseTensor& output, const std::vector<std::int32_
     require(error < 1e-6f + 1e-5f * peak, "CPU/GPU expert merge changed the serial reference");
 }
 
-inline void check_envelope(const DenseTensor& output, const Values& cpu, const Values& gpu) {
-    const auto actual = output.to(kFloat32).cpu();
+inline void check_envelope(const tensor::DenseTensor& output, const Values& cpu, const Values& gpu) {
+    const auto actual = output.to(tensor::kFloat32).cpu();
     for (int row = 0; row < output.size(0); ++row)
         for (int col = 0; col < width; ++col) {
             float lower = 0, upper = 0;
@@ -416,12 +419,12 @@ inline void check_envelope(const DenseTensor& output, const Values& cpu, const V
         }
 }
 
-inline void cpu_batch_matches_serial(const Fixture& fixture, const DenseTensor& input,
+inline void cpu_batch_matches_serial(const Fixture& fixture, const tensor::DenseTensor& input,
                                      const std::vector<std::int32_t>& ids, const Values& serial) {
     require(host_math::available() && gguf::HostExpertMath::supports(fixture.views(), input.size(0)),
             "CPU expert operator rejected supported row geometry");
     RoutedHostBuffers buffers(input.size(0), routes, width, width);
-    buffers.input.copy_(input.to(kFloat32).cpu());
+    buffers.input.copy_(input.to(tensor::kFloat32).cpu());
     gguf::HostExpertMath math(buffers, fixture.views());
     const std::vector<std::int64_t> selected(ids.begin(), ids.end());
     auto missing = std::vector<std::int64_t>{0, 1, 2};
@@ -449,8 +452,8 @@ void verify_gguf_cpu_expert_contract() {
     mode.batch_serial = false;
     auto ffn_scope = Executor::current().enter(mode);
     row_math();
-    const Device device(kCUDA, mfq_current_cuda_device());
-    const auto options = TensorOptions{}.device(device);
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
+    const auto options = tensor::TensorOptions{}.device(device);
     for (std::size_t index = 0; index < cpu_formats.size(); ++index) {
         const auto gate = cpu_formats[index], up = cpu_formats[(index + 1) % cpu_formats.size()];
         Fixture fixture(device, gate, gate, up);
@@ -472,8 +475,8 @@ void verify_gguf_cpu_expert_contract() {
             fixture.banks[0]->expert_bytes + fixture.banks[1]->expert_bytes + fixture.banks[2]->expert_bytes;
         for (int rows = 1; rows <= 4; ++rows) {
             const auto input = input_for(rows, device);
-            auto ids = cuda::zeros({rows, routes}, options.dtype(kInt32));
-            auto scores = cuda::full({rows, routes}, .3, options.dtype(kFloat32));
+            auto ids = cuda::zeros({rows, routes}, options.dtype(tensor::kInt32));
+            auto scores = cuda::full({rows, routes}, .3, options.dtype(tensor::kFloat32));
             std::array<std::vector<std::int32_t>, 3> patterns;
             for (int pattern = 0; pattern < routes; ++pattern) {
                 patterns[pattern] = pattern_ids(rows, 0);
@@ -560,7 +563,7 @@ void verify_gguf_cpu_auto_balance_contract() {
         std::cout << "CPU GGUF auto split skipped: required CPU ISA unavailable\n";
         return;
     }
-    MoeCpuSplit stalled;
+    weights::MoeCpuSplit stalled;
     stalled.observe(1, 1, 1, true, 2000., 1000., 1800.);
     for (int step = 0; step < 128; ++step)
         require(stalled.quota(1, false) == 0, "learning-disabled CPU quota issued an exploratory transfer");
@@ -571,14 +574,14 @@ void verify_gguf_cpu_auto_balance_contract() {
     auto mode = Executor::current_ffn();
     mode.batch_serial = false;
     auto ffn_scope = Executor::current().enter(mode);
-    const Device device(kCUDA, mfq_current_cuda_device());
-    const auto options = TensorOptions{}.device(device);
+    const tensor::Device device(tensor::kCUDA, mfq_current_cuda_device());
+    const auto options = tensor::TensorOptions{}.device(device);
     for (int rows : {1, 2, 4}) {
         Fixture fixture(device, GGML_TYPE_Q2_0);
         fixture.resident_expert_zero();
         auto input = input_for(rows, device);
-        auto ids = cuda::zeros({rows, routes}, options.dtype(kInt32));
-        auto scores = cuda::full({rows, routes}, .3, options.dtype(kFloat32));
+        auto ids = cuda::zeros({rows, routes}, options.dtype(tensor::kInt32));
+        auto scores = cuda::full({rows, routes}, .3, options.dtype(tensor::kFloat32));
         const std::array patterns{pattern_ids(rows, 0), pattern_ids(rows, 1), pattern_ids(rows, 2)};
         const auto gpu = gpu_pairs(fixture, input, ids, scores, patterns);
         std::array<Values, 3> cpu;

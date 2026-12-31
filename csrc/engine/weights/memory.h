@@ -18,30 +18,30 @@ class Memory {
     struct Backing {
         std::weak_ptr<void> owner;
         const void* identity;
-        Device device;
+        tensor::Device device;
         std::size_t bytes;
     };
-    std::vector<std::weak_ptr<tyloi::TensorStorage>> weights_;
+    std::vector<std::weak_ptr<tensor::TensorStorage>> weights_;
     std::vector<Backing> backings_;
     std::vector<std::weak_ptr<DenseProjections>> dense_projections_;
     std::vector<Payload> ple_;
 
   public:
-    void observe(const Tensor& tensor);
+    void observe(const tensor::Tensor& tensor);
     void observe(const std::shared_ptr<DenseProjections>& weights);
     void observe_ple(const std::shared_ptr<void>& owner, std::size_t bytes);
     std::size_t resident_bytes(int device = -1) const;
-    std::size_t resident_bytes(Device device) const;
+    std::size_t resident_bytes(tensor::Device device) const;
     std::size_t ple_bytes() const;
 
   private:
-    std::size_t resident_bytes(int index, const Device* device) const;
+    std::size_t resident_bytes(int index, const tensor::Device* device) const;
     friend class LoadScope;
 };
 
 class AllocationScope {
   public:
-    using Log = std::vector<std::weak_ptr<TensorStorage>>;
+    using Log = std::vector<std::weak_ptr<tensor::TensorStorage>>;
 
     // Selecting a log does not enable recording; inner scopes enable it.
     AllocationScope() : previous_log_(log_), previous_enabled_(enabled_) { enabled_ = true; }
@@ -54,7 +54,7 @@ class AllocationScope {
     AllocationScope(const AllocationScope&) = delete;
     AllocationScope& operator=(const AllocationScope&) = delete;
 
-    static void record(const std::shared_ptr<TensorStorage>& storage) {
+    static void record(const std::shared_ptr<tensor::TensorStorage>& storage) {
         if (log_ && enabled_ && storage)
             log_->push_back(storage);
     }
@@ -78,6 +78,6 @@ class LoadScope {
 };
 
 void observe_streamed_ple(const std::shared_ptr<void>& owner, std::size_t bytes);
-void observe_weight(const Tensor& tensor);
+void observe_weight(const tensor::Tensor& tensor);
 void observe_dense_projections(const std::shared_ptr<DenseProjections>& weights);
 } // namespace tyloi::weights
